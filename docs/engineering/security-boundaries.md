@@ -58,7 +58,8 @@ references that layout holds, and names only files the owner's file reads show. 
 gives an app an address only when the owner published that folder to the
 workspace, never a Member app with the same folder name. It checks the session
 again, then checks ownership and builds the whole answer in one read. It refuses
-an intake workspace. The other account
+an intake workspace. The answer names its account, so a page opened by one account
+shows nothing answered for another. The other account
 routes, member management, settings, and sharing still refuse a cookie. A
 browser can't read General, direct messages, or agent chats. Each new read checks the session
 again, so signing the browser out ends its access. A history read already

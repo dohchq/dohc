@@ -732,7 +732,10 @@ export function FileView(props: {
   cache?: BlobPreviewCache;
   onSelect: (path: string) => void;
   onStaleBlob: (path: string, blobSha256: string) => Promise<boolean>;
+  /** The page names a file that `files` lacks, as when only this file has been read. */
+  onMissingFile?: () => void;
 }) {
+  const missing = useRef(false);
   const cacheKey = `${props.session}:${props.file.blobSha256}`;
   const initial = props.cache?.get(cacheKey);
   const [previewText, setPreviewText] = useState<string | null>(
@@ -797,6 +800,17 @@ export function FileView(props: {
     };
   }, [cacheKey, props.cache, props.file.path, props.onStaleBlob, readAttempt, rendersTextPreview]);
 
+  const onMissingFile = props.onMissingFile;
+  useEffect(() => {
+    if (!missing.current) return;
+    missing.current = false;
+    onMissingFile?.();
+  });
+  const found = <T,>(href: string, value: T | null): T | null => {
+    if (value === null && !/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/iu.test(href)) missing.current = true;
+    return value;
+  };
+
   if (fileStatus === "refreshing") {
     return <p className="file-status muted">This file changed. Refreshing.</p>;
   }
@@ -822,8 +836,12 @@ export function FileView(props: {
     return (
       <MarkdownContent
         markdown={previewText}
-        resolveImage={(href) => resolveSharedImage(href, props.file.path, fileMap, props.session)}
-        resolveLink={(href) => resolveSharedFile(href, props.file.path, fileMap)?.path ?? null}
+        resolveImage={(href) =>
+          found(href, resolveSharedImage(href, props.file.path, fileMap, props.session))
+        }
+        resolveLink={(href) =>
+          found(href, resolveSharedFile(href, props.file.path, fileMap)?.path ?? null)
+        }
         onNavigate={props.onSelect}
         collapseProperties
       />

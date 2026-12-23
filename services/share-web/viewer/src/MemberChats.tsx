@@ -141,6 +141,7 @@ export function MemberChats({
   onEnded,
   onUnread,
   memberLevel,
+  only,
 }: {
   found: MemberListing;
   // Counts the reads of the Groups that arrived, so a follow that came back 404 starts again after one.
@@ -155,8 +156,10 @@ export function MemberChats({
   onUnread(count: number): void;
   // A Group listed at View only for a member who can comment is closed by its own rule, so its note names who posts.
   memberLevel: ShareAccess;
+  /** Shows only this Group, without the list or its name, as a canvas shows its Room. */
+  only?: string;
 }) {
-  const [open, setOpen] = useState<string | null>(null),
+  const [open, setOpen] = useState<string | null>(only ?? null),
     [unread, setUnread] = useState<ReadonlyMap<string, number>>(new Map());
   const onEndedRef = useRef(onEnded);
   onEndedRef.current = onEnded;
@@ -252,35 +255,37 @@ export function MemberChats({
   return (
     <section
       className="comments-panel link-channel member-chats"
-      aria-label="Chats"
+      aria-label={only ? "Room" : "Chats"}
       aria-busy={found === "loading"}
     >
       {group && opened && hub ? (
         <>
-          <div className="chats-head">
-            {opened.groups.length > 1 && (
-              <button
-                ref={back}
-                className="icon-button"
-                type="button"
-                aria-label={others > 0 ? `All Groups, ${others} unread` : "All Groups"}
-                title="All Groups"
-                onClick={() => go(null)}
-              >
-                <Icon name="chevron-left" />
-                {others > 0 && <span className="unread-count">{others}</span>}
-              </button>
-            )}
-            <span className="chats-hash">
-              <Icon name="hash" size={14} />
-            </span>
-            <h2>{group.name ?? "Group"}</h2>
-          </div>
+          {!only && (
+            <div className="chats-head">
+              {opened.groups.length > 1 && (
+                <button
+                  ref={back}
+                  className="icon-button"
+                  type="button"
+                  aria-label={others > 0 ? `All Groups, ${others} unread` : "All Groups"}
+                  title="All Groups"
+                  onClick={() => go(null)}
+                >
+                  <Icon name="chevron-left" />
+                  {others > 0 && <span className="unread-count">{others}</span>}
+                </button>
+              )}
+              <span className="chats-hash">
+                <Icon name="hash" size={14} />
+              </span>
+              <h2>{group.name ?? "Group"}</h2>
+            </div>
+          )}
           {/* A Group rule can set its level apart from the member level. A changed level reaches the open Group in place. */}
           <ChannelView
             key={`${opened.shareId}\n${group.channelWireId}\n${follows}`}
             client={hub.client(group, opened.moderates)}
-            name={group.name}
+            name={only ? null : group.name}
             onEnded={followGone}
             readOnlyNote={
               group.access === "read-only" && memberLevel !== "view"
@@ -294,13 +299,19 @@ export function MemberChats({
         </>
       ) : (
         <>
-          <div className="chats-head">
-            <h2>Groups</h2>
-          </div>
+          {!only && (
+            <div className="chats-head">
+              <h2>Groups</h2>
+            </div>
+          )}
           {found === "loading" ? (
-            <p className="chat-state">Loading Groups…</p>
+            <p className="chat-state">{only ? "Loading the Room…" : "Loading Groups…"}</p>
           ) : found === "failed" ? (
             <LoadFailed onRetry={onRetry} />
+          ) : only ? (
+            <p className="chat-state">
+              This Room can&apos;t open in a browser. Open it in the dohc app.
+            </p>
           ) : !found.groups.length ? (
             <p className="chat-state">No Groups in this workspace yet.</p>
           ) : (

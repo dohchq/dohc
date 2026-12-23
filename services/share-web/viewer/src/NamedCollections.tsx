@@ -8,6 +8,16 @@ import "./namedCollections.css";
 
 export type CollectionTarget = { grantId: string } | { workspaceId: string };
 export type Collection = { datasetId: string; name: string };
+/** One table of a Collection and the search, filters and sort a widget saved with it. */
+export type CollectionWidget = {
+  tableId: string;
+  view?: {
+    kind: "table" | "board" | "calendar";
+    search?: string;
+    filters?: readonly { fieldId: string; value: unknown }[];
+    sort?: { fieldId: string; direction: "asc" | "desc" } | null;
+  };
+};
 type RelationMeta = { many: boolean };
 type RelationOption = { value: string | number; label: string };
 type Field = {
@@ -566,10 +576,17 @@ export function CollectionList(props: {
 export function CollectionTable(props: {
   target: CollectionTarget;
   collection: Collection;
+  /** Opens only this table, as the widget saved it. */
+  widget?: CollectionWidget;
   onDirty(dirty: boolean): void;
   onRefused?: OnRefused;
 }) {
-  const { target, collection } = props;
+  const { target, collection, widget } = props;
+  const savedView = JSON.stringify([
+    widget?.view?.search || undefined,
+    widget?.view?.filters?.length ? widget.view.filters : undefined,
+    widget?.view?.sort ?? undefined,
+  ]);
   const key = targetKey(target);
   const [described, setDescribed] = useState<Described | null>(null),
     [tableId, setTableId] = useState<string | null>(null),
@@ -577,7 +594,11 @@ export function CollectionTable(props: {
     [files, setFiles] = useState<Record<string, string>>({}),
     [relations, setRelations] = useState<Record<string, Record<string, string>>>({}),
     [next, setNext] = useState<unknown>(null),
-    [state, setState] = useState<"loading" | "slow" | "failed" | "no-read" | "ready">("loading"),
+    [state, setState] = useState<"loading" | "slow" | "failed" | "no-table" | "no-read" | "ready">(
+      "loading",
+    ),
+    // The saved search, filters and sort could not run, so every record shows.
+    [unfiltered, setUnfiltered] = useState(false),
     [editing, setEditing] = useState<Editing | null>(null),
     [creating, setCreating] = useState<Creating | null>(null),
     [deleting, setDeleting] = useState<Deleting | null>(null),
@@ -613,16 +634,46 @@ export function CollectionTable(props: {
         controller.signal,
         props.onRefused,
       )) as unknown as Described;
-      const picked = rules.tables.find((table) => table.tableId === chosen) ?? rules.tables[0];
-      if (!picked) throw Error("Unavailable");
-      const page = await call(
-        target,
-        "collectionRecords",
-        { datasetId: collection.datasetId, tableId: picked.tableId, ...(after ? { after } : {}) },
-        controller.signal,
-        props.onRefused,
-      );
-      if (controller.signal.aborted) return;
+      const picked = widget
+        ? rules.tables.find((table) => table.tableId === widget.tableId)
+        : (rules.tables.find((table) => table.tableId === chosen) ?? rules.tables[0]);
+      if (!picked) {
+        if (!widget) throw Error("Unavailable");
+        return setState("no-table");
+      }
+      const records = (query: object) =>
+        call(
+          target,
+          "collectionRecords",
+          {
+            datasetId: collection.datasetId,
+            tableId: picked.tableId,
+            ...query,
+            ...(after ? { after } : {}),
+          },
+          controller.signal,
+          props.onRefused,
+        );
+      const [search, filters, sort] = JSON.parse(savedView) as unknown[];
+      const query = {
+        ...(search ? { search } : {}),
+        ...(filters ? { filters } : {}),
+        ...(sort ? { sort } : {}),
+      };
+      // A later page continues the read that gave its cursor, so it asks the same question.
+      let queried = Object.keys(query).length > 0 && !(after && unfiltered);
+      // A filter on a field that has since gone is refused outright. Any other failure keeps the saved view.
+      let page = await records(queried ? query : {}).catch((error: unknown) => {
+        if (queried && !after && error instanceof Error && error.cause === 400) return null;
+        throw error;
+      });
+      if (queried && (!page || page.reason === "unsupported-query")) {
+        if (after) throw Error("Unavailable");
+        queried = false;
+        page = await records({});
+      }
+      if (controller.signal.aborted || !page) return;
+      setUnfiltered(!queried && Object.keys(query).length > 0);
       setDescribed(rules);
       setTableId(picked.tableId);
       if (page.status !== "ready") return setState("no-read");
@@ -676,7 +727,7 @@ export function CollectionTable(props: {
       uploads.current?.abort();
       downloads.current?.abort();
     };
-  }, [key, collection.datasetId]);
+  }, [key, collection.datasetId, widget?.tableId, savedView]);
 
   const editField = table?.fields.find((field) => field.fieldId === editing?.fieldId),
     editRow = rows?.find((row) => row.id === editing?.rowId);
@@ -1012,6 +1063,13 @@ export function CollectionTable(props: {
       </section>
     );
 
+  if (state === "no-table")
+    return (
+      <section className="content named-collection">
+        <p>This table can&apos;t open in a browser. Open it in the dohc app.</p>
+      </section>
+    );
+
   const renderFieldInput = (
     field: Pick<Field, "fieldId" | "name" | "type" | "options" | "relation">,
     draft: DraftValue,
@@ -1277,7 +1335,7 @@ export function CollectionTable(props: {
     <section className="content named-collection" aria-label={collection.name}>
       <div className="named-collection-header">
         <h2>{collection.name}</h2>
-        {described && described.tables.length > 1 && (
+        {!widget && described && described.tables.length > 1 && (
           <select
             aria-label="Table"
             value={tableId ?? ""}
@@ -1327,6 +1385,16 @@ export function CollectionTable(props: {
           Refresh
         </button>
       </div>
+      {widget?.view && widget.view.kind !== "table" && (
+        <p className="named-collection-note">
+          Saved as a {widget.view.kind}. A browser shows it as a table.
+        </p>
+      )}
+      {unfiltered && (
+        <p className="named-collection-note" role="status">
+          This widget&apos;s saved filters and sort aren&apos;t applied here.
+        </p>
+      )}
       {table?.canCreate && hasUnsupportedRequiredCreate && !creating && (
         <p className="named-collection-note">
           Adding records in the browser isn&apos;t available yet because this table requires a field

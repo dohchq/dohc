@@ -25,12 +25,14 @@ import { LaunchFailure } from "./OpenSharedApp";
 import { readDraft, writeDraft } from "./drafts";
 import {
   filesFromAccumulator,
+  folderFile,
   isMarkdown,
   type FileAccumulator,
   type ShareAccess,
   type SharedFile,
   type ViewMeta,
 } from "./model";
+import { forgetCanvases } from "./lastCanvas";
 import { accountUser, namedRequest } from "./namedRecipient";
 import { SignInForm, signInErrorMessage } from "./NamedSignIn";
 import { WORKSPACES_PATH } from "./pages";
@@ -54,11 +56,13 @@ import {
   ViewResponseError,
   waitForRetry,
 } from "./viewFiles";
-import { viewSession, type WorkspaceTarget } from "./workspaceTarget";
+import { ownerCanvasPath, viewSession, type WorkspaceTarget } from "./workspaceTarget";
 import { WorkspaceList, WorkspacesOpening } from "./WorkspaceList";
 import "./join.css";
 import "./workspace.css";
 
+// Someone reading files never loads the canvas.
+const OwnerCanvas = lazy(() => import("./OwnerCanvas"));
 // The live editor loads only once a page opens for editing.
 const MemberLivePage = lazy(() => import("./MemberLivePage"));
 const DiscardDraft = lazy(() =>
@@ -424,6 +428,7 @@ function MemberEntry({
     const controller = start("sign-out");
     void namedRequest("/api/account/sign-out", controller.signal, {}).then(
       () => {
+        if (account) forgetCanvases(account.id);
         if (current(controller)) {
           setAccount(null);
           setPending(null);
@@ -515,6 +520,23 @@ function MemberEntry({
         onSignOut={signOut}
         onSessionEnded={sessionEnded}
       />
+    );
+  if (target.kind === "owner" && target.canvas !== undefined)
+    return (
+      <Suspense fallback={<WorkspaceOpening />}>
+        <OwnerCanvas
+          key={`${account.id}\n${targetKey}`}
+          workspaceId={target.workspaceId}
+          asked={target.canvas}
+          account={account}
+          signingOut={pending === "sign-out"}
+          signOutError={error === SIGN_OUT_FAILED ? error : null}
+          onSignOut={signOut}
+          onSessionEnded={sessionEnded}
+          onCollectionDirty={onCollectionDirty}
+          kept={kept}
+        />
+      </Suspense>
     );
   return (
     <MemberWorkspace
@@ -786,7 +808,7 @@ function MemberWorkspace({
   useEffect(() => {
     if (failures === 0) setBehindDismissed(false);
   }, [failures]);
-  const [selectedPath, setSelectedPath] = useState("");
+  const [selectedPath, setSelectedPath] = useState((owner && target.file) || "");
   const [selectedCollection, setSelectedCollection] = useState<Collection | null>(null);
   const [tableReset, setTableReset] = useState(0);
   const [leavingCollection, setLeavingCollection] = useState<(() => void) | null>(null);
@@ -817,7 +839,9 @@ function MemberWorkspace({
   useEffect(() => {
     if (!files) return;
     setSelectedPath((path) =>
-      files.files.some((file) => file.path === path) ? path : (files.files[0]?.path ?? ""),
+      files.files.some((file) => file.path === path)
+        ? path
+        : (folderFile(files.files, path) ?? files.files[0]?.path ?? ""),
     );
   }, [files]);
   const listing = useMemberListing(view.status === "ready" ? place : null, account.id, (reason) =>
@@ -1085,6 +1109,26 @@ function MemberWorkspace({
             <DohcMark />
           </span>
           <h1 className="workspace-name">{name}</h1>
+          {owner && (
+            <a
+              className="icon-button workspace-canvas"
+              href={ownerCanvasPath(target.workspaceId)}
+              onClick={(event) => {
+                if (
+                  event.button === 0 &&
+                  !event.metaKey &&
+                  !event.ctrlKey &&
+                  !event.shiftKey &&
+                  !event.altKey
+                ) {
+                  event.preventDefault();
+                  guardLeave(() => window.location.assign(ownerCanvasPath(target.workspaceId)));
+                }
+              }}
+            >
+              Canvas
+            </a>
+          )}
           <a
             className="icon-button workspace-all"
             href={WORKSPACES_PATH}

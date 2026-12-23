@@ -124,6 +124,7 @@ export function createNamedCanvasesRoute(options: {
       }
       return {
         ok: true,
+        userId,
         workspaceId,
         cursor: storage.shareLogHead(workspaceId),
         epochLogFloor,
