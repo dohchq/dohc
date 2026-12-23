@@ -438,3 +438,37 @@ async fn a_large_file_in_use_is_named_as_open() {
         assert_eq!(home.disk(FILM), shows);
     }
 }
+
+/// Another program renames the folder a large file is in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_renamed_folder_keeps_its_large_file_tracked() {
+    let home = Home::new().await;
+    std::fs::create_dir(home.root().join("clips")).unwrap();
+    save(&home, "clips/film.mov", &content(1)).await;
+    home.call("files.trackLarge", track("clips/film.mov", true))
+        .await;
+    home.look().await;
+
+    std::fs::rename(home.root().join("clips"), home.root().join("films")).unwrap();
+    home.look().await;
+    assert_eq!(
+        head(&home, "main", "films/film.mov"),
+        Some(sha(&content(1)))
+    );
+
+    // The same after a move dohc made.
+    let hold = home.call("capture.hold", json!({})).await["holdId"].clone();
+    home.call(
+        "capture.moveFile",
+        json!({"holdId": hold, "fromPath": "films/film.mov", "toPath": "films/final.mov"}),
+    )
+    .await;
+    home.call("capture.release", json!({"holdId": hold})).await;
+    home.look().await;
+    std::fs::rename(home.root().join("films"), home.root().join("cuts")).unwrap();
+    home.look().await;
+    assert_eq!(
+        head(&home, "main", "cuts/final.mov"),
+        Some(sha(&content(1)))
+    );
+}
