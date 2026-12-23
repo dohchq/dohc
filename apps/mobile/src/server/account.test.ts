@@ -234,6 +234,14 @@ describe("signing in", () => {
     await end(relaunched);
     await (await launch()).signOut();
     expect((await launch()).state()).toMatchObject({ origin: null, ended: false });
+
+    // Signing out says so when what it should delete is still there.
+    await store.save({ origin: SAVED.origin, userId: SAVED.userId, home: null });
+    const stuck = await launch();
+    vi.spyOn(store, "clear").mockRejectedValueOnce(new Error("Keychain"));
+    await expect(stuck.signOut()).rejects.toThrow("Keychain");
+    await stuck.signOut();
+    expect(await store.load()).toBeNull();
   });
 
   it("reads back a saved or ended sign-in, and nothing damaged", () => {
@@ -244,6 +252,7 @@ describe("signing in", () => {
       "{",
       "null",
       JSON.stringify({ ...SAVED, email: undefined }),
+      JSON.stringify({ ...SAVED, origin: "not an address" }),
       JSON.stringify({ ...ended, origin: "not an address" }),
       JSON.stringify({ ...ended, origin: SAVED.origin + "/path" }),
       JSON.stringify({ ...ended, userId: 1 }),

@@ -52,13 +52,12 @@ export function parseSignIn(value: string): StoredSignIn | EndedSignIn | null {
   }
   const { origin, token, userId, email, home } = saved ?? {};
   if (typeof origin !== "string" || typeof userId !== "string") return null;
+  // The app names this server as it opens, so an address it can't read must not reach a screen.
+  const checked = checkServerAddress(origin, { developmentServer: true });
+  if (!("origin" in checked) || checked.origin !== origin) return null;
   if (typeof token === "string")
     return typeof email === "string" ? { origin, token, userId, email } : null;
-  // The sign-in screen names this server as it opens, so an address it can't read must not reach it.
-  const checked = checkServerAddress(origin, { developmentServer: true });
-  return "origin" in checked && checked.origin === origin
-    ? { origin, userId, home: typeof home === "string" ? home : null }
-    : null;
+  return { origin, userId, home: typeof home === "string" ? home : null };
 }
 
 export interface SignIn {
@@ -308,10 +307,6 @@ export function createAccount(options: {
     null;
   function signOut(): Promise<void> {
     previous = null;
-    void write(async () => {
-      const stored = await store.load();
-      if (stored && !("token" in stored)) await store.clear();
-    }).catch(() => undefined);
     const ending = saved ?? unrevoked;
     if (signingOut !== null && signingOut.ending === ending) return signingOut.done;
     const done: Promise<void> = endSignIn().finally(() => {
@@ -347,7 +342,11 @@ export function createAccount(options: {
       unrevoked = ending;
       revokeFailed = false;
       setState(signedOut(origin, false));
-      if (!ending) return;
+      if (!ending)
+        return write(async () => {
+          const stored = await store.load();
+          if (stored && !("token" in stored)) await store.clear();
+        });
       try {
         await revoke(ending.origin, ending.token);
       } catch (error) {
