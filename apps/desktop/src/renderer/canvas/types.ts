@@ -5,12 +5,15 @@ import type {
 } from "../../ipc/bridgeContract";
 
 import type { DateChoice } from "../collections/calendarDateChoice";
-import type { CanvasView, Point, Source } from "../../canvasLayout";
+import type { Bounds, CanvasView, Point, Source } from "../../canvasLayout";
 import type { ErrorDetailField } from "../shell/copyDetails";
 import type { ShellError } from "../shell/useShellError";
 import type { TypeAheadHold } from "./typeAhead";
 export type { Bounds, CanvasView, Point, Source } from "../../canvasLayout";
 export type { Placement } from "../../canvasPlacement";
+// A widget's finished move or resize, from where it was saved.
+export type Move = { id: string; from: Bounds; to: Bounds };
+export type MoveInput = "drag" | "resize" | "key";
 export type Camera = Point & { zoom: number };
 // How the drawing editor shares the stage's camera.
 export type CameraLink = {

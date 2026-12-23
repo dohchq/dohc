@@ -76,6 +76,17 @@ export function savedView(view: CollectionTableView): CanvasView {
   };
 }
 
+/** Move widgets and raise them above the rest, stacked among themselves as they were. */
+export function moveCards(layout: Layout, places: ReadonlyMap<string, Bounds>): Layout {
+  const moved = layout.cards.filter((c) => places.has(c.id)).toSorted((a, b) => a.z - b.z);
+  if (!moved.length) return layout;
+  const top = nextZ(layout.cards);
+  const raised = new Map(
+    moved.map((c, i) => [c.id, { ...c, bounds: places.get(c.id)!, z: top + i }]),
+  );
+  return { ...layout, cards: layout.cards.map((c) => raised.get(c.id) ?? c) };
+}
+
 export function removeCard(layout: Layout, id: string): Layout {
   const cards = layout.cards.filter((c) => c.id !== id);
   return cards.length === layout.cards.length ? layout : { ...layout, cards };
