@@ -383,7 +383,6 @@ export function DecisionCard({
                   </Text>
                 </RipplePressable>
               ) : null}
-              {/* One row that wraps: a row wrapping inside another loses its height on a narrow phone. */}
               <View style={styles.pollActionsGap} />
               {selection !== null ? (
                 <RipplePressable
@@ -530,7 +529,9 @@ const styles = StyleSheet.create({
     marginTop: 2,
   },
   pollActionsGap: { flexGrow: 1 },
+  // Neither button grows: in a row that wraps, Android's clip has room to spare, which a grown button would fill.
   quietButton: {
+    flexGrow: 0,
     minHeight: TOUCH,
     minWidth: TOUCH,
     paddingHorizontal: 10,
@@ -541,6 +542,7 @@ const styles = StyleSheet.create({
   },
   quietButtonText: { fontSize: 16, fontWeight: "500" },
   submitButton: {
+    flexGrow: 0,
     minHeight: TOUCH,
     minWidth: TOUCH,
     paddingHorizontal: 16,
