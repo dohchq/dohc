@@ -30,6 +30,7 @@ import {
   type ShareViewFileChangeValue,
 } from "./shareViewFiles";
 import type { ShareViewFilesOwnerCapability } from "./shareViewFilesOwner";
+import type { KeptShareEdit } from "./shareViewKeptEdits";
 import { withStaleSensitiveWorkspaceOperation } from "./workspaceAssets";
 import {
   SharedFileReadOnlyError,
@@ -1089,6 +1090,7 @@ describe("a shared view refresh that stops partway", () => {
       shareId: SHARE_ID,
       ended: false,
     };
+    const kept: KeptShareEdit[] = [];
     const refresh = ({
       pull = harness.pullFor(target),
       ...preserved
@@ -1105,6 +1107,7 @@ describe("a shared view refresh that stops partway", () => {
           pull,
           recordRefusals: async () => undefined,
           captured: captured.captured,
+          onKeptEdits: (edits) => kept.push(...edits),
         });
       });
     // Reads the disk and pulls nothing. The fake relay would apply a page again
@@ -1127,7 +1130,7 @@ describe("a shared view refresh that stops partway", () => {
     relay.addWrite(ONE, "one-B");
     relay.addWrite(TWO, "two-B");
     relay.addWrite(TWO, "two-C");
-    return { rootDir, relay, store, refresh, capture, file, disk, stored, debt, record };
+    return { rootDir, relay, store, refresh, capture, file, disk, stored, debt, record, kept };
   }
   type StoppedShare = Awaited<ReturnType<typeof stoppedShare>>;
 
@@ -1200,6 +1203,29 @@ describe("a shared view refresh that stops partway", () => {
     await refreshKeepingTwo(share);
     expect(await share.disk(ONE)).toBe("one-C");
     expect(await share.disk(TWO)).toBe("two-C");
+  });
+
+  it("reports an edit made here once the owner's version replaces it", async () => {
+    const share = await stoppedShare();
+    await writeFile(share.file(TWO), "two-mine");
+    expect(await share.refresh()).toMatchObject({ ok: true });
+    expect(await share.disk(TWO)).toBe("two-C");
+    expect(share.kept).toEqual([{ path: TWO, momentId: expect.any(String) }]);
+    const moment = await share.store.getMoment({
+      workspaceId: WORKSPACE,
+      momentId: share.kept[0]!.momentId,
+    });
+    expect(moment?.payload.after?.text).toBe("two-mine");
+    // Told once: the newest version is the owner's from now on.
+    expect(await share.refresh()).toMatchObject({ ok: true });
+    expect(share.kept).toHaveLength(1);
+  });
+
+  it("reports an edit a pull replaced before it failed", async () => {
+    const share = await stoppedShare();
+    await writeFile(share.file(TWO), "two-mine");
+    await stopBeforeRecording(share);
+    expect(share.kept).toEqual([{ path: TWO, momentId: expect.any(String) }]);
   });
 
   it("keeps the owner's newer writes to a file it could not read", async () => {

@@ -7096,8 +7096,22 @@ const UnjournalableSharePaths = z.array(
   }),
 );
 
+// The person's own newest version of a file, which the owner's replaced. It
+// is kept in History under this change. A file moved, deleted or no longer
+// shared is `removed`. History can't show a `binary` file.
+const KeptShareEdits = z.array(
+  z.object({
+    path: z.string(),
+    momentId: z.string(),
+    removed: z.literal(true).optional(),
+    binary: z.literal(true).optional(),
+  }),
+);
+export type KeptShareEdit = z.infer<typeof KeptShareEdits>[number];
+
 const RefreshSharedViewSuccessResult = z.object({
   ok: z.literal(true),
+  keptEdits: KeptShareEdits.optional(),
   probed: z.literal(true).optional(),
   // "ended" means the granter revoked the share: the local view stays
   // readable but stops refreshing, and the UI says so honestly.
@@ -7127,6 +7141,9 @@ export const SHARE_EDITING_NOT_READY_MESSAGE =
 
 const RefreshSharedViewFailureResult = z.object({
   ok: z.literal(false),
+  // Each page of a pull is saved as it arrives, so one that fails can still
+  // have replaced some.
+  keptEdits: KeptShareEdits.optional(),
   probed: z.literal(true).optional(),
   errorKind: z.enum(["unauthorized", "transient", "collision-record"]).optional(),
   // Capture runs before the pull. A failed pull can still leave repaired

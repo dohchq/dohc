@@ -2001,3 +2001,86 @@ describe("moving widgets on a received canvas", () => {
     expect(second.defaultPrevented).toBe(false);
   });
 });
+
+describe("when the owner's version replaced an unsent edit", () => {
+  const texts: Record<string, string> = { "moment-plan": "My plan", "moment-trip": "My trip" };
+  const plan = { path: "docs/Plan.md", momentId: "moment-plan" };
+  const trip = { path: "docs/Trip.md", momentId: "moment-trip" };
+
+  // The refresh that runs as the window opens brings the news once.
+  function openWith(keptEdits: RefreshSharedViewResult["keptEdits"], failed = false) {
+    let told = false;
+    refreshResult = (payload) => {
+      const result = failed
+        ? { ok: false as const, changedPaths: 0, errorMessage: "The server stopped answering." }
+        : UNCHANGED(payload);
+      if (told || !keptEdits) return result;
+      told = true;
+      return { ...result, keptEdits };
+    };
+    fake("readEngineMoment").mockImplementation(async ({ momentId }: { momentId: string }) => ({
+      moment: { id: momentId, afterText: texts[momentId] ?? null },
+    }));
+    render(show(withShare({ access: "edit" })));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  }
+  const notices = () => screen.getByTestId("notices").textContent;
+
+  it("says so, and opens the person's whole version to copy", async () => {
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    openWith([plan]);
+    fireEvent.click(await screen.findByRole("button", { name: "Open your version" }));
+    expect(notices()).toContain(
+      "The owner changed Plan.md after you did. Your version is kept in History.",
+    );
+    expect((await screen.findByTestId("kept-version-text")).textContent).toBe("My plan");
+    expect(screen.getByRole("dialog", { name: "Your version" })).toBeTruthy();
+    fireEvent.click(screen.getByTestId("kept-version-copy"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("My plan"));
+    Reflect.deleteProperty(navigator, "clipboard");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByTestId("kept-versions-dialog")).toBeNull();
+    // Closing it loses nothing: the notice opens it again.
+    fireEvent.click(screen.getByRole("button", { name: "Open your version" }));
+    expect(await screen.findByTestId("kept-version-text")).toBeTruthy();
+  });
+
+  it("says so even when that refresh failed", async () => {
+    openWith([plan], true);
+    await waitFor(() => expect(notices()).toContain("Your version is kept in History."));
+  });
+
+  it("files one notice for several files, and opens each", async () => {
+    openWith([plan, trip]);
+    fireEvent.click(await screen.findByRole("button", { name: "Open your versions" }));
+    expect(notices()).toContain(
+      "The owner changed 2 files after you did. Your versions are kept in History.",
+    );
+    expect((await screen.findByTestId("kept-version-text")).textContent).toBe("My plan");
+    const dialog = screen.getByRole("dialog", { name: "Your versions" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Trip.md" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("kept-version-text").textContent).toBe("My trip"),
+    );
+  });
+
+  it("offers nothing to open for a file History can't show", async () => {
+    openWith([{ path: "docs/logo.png", momentId: "moment-logo", binary: true }]);
+    await waitFor(() =>
+      expect(notices()).toContain(
+        "The owner changed logo.png after you did. Their file replaced yours.",
+      ),
+    );
+    expect(screen.queryByRole("button", { name: /Open your version/ })).toBeNull();
+  });
+
+  it("says when the file is gone from its place", async () => {
+    openWith([{ ...plan, removed: true }]);
+    await waitFor(() =>
+      expect(notices()).toContain(
+        "The owner moved or removed Plan.md after you changed it. Your version is kept in History.",
+      ),
+    );
+  });
+});
