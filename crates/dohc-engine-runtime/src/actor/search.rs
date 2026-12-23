@@ -52,7 +52,7 @@ impl ActorHandle {
                             // read builds and reads again.
                             let incomplete =
                                 page_needs_index(conn, &root, &workspace, &version, &query, limit)?;
-                            Ok((!incomplete).then_some(page))
+                            Ok::<_, SearchError>((!incomplete).then_some(page))
                         })
                         .map_err(RuntimeError::from)
                 })
