@@ -270,8 +270,8 @@ export function isServerBusy(error: unknown): error is RelayError {
 }
 
 /** When to ask again, for an answer that says the server is busy. */
-export function retryAfter(status: number, code: string): Record<string, string> {
-  return status === 503 && (code === "server_busy" || code === "personal_agent_unavailable")
+function retryAfter(code: RelayErrorCode): Record<string, string> {
+  return code === "server_busy" || code === "personal_agent_unavailable"
     ? { "retry-after": "2" }
     : {};
 }
@@ -281,7 +281,7 @@ export function errorBody(code: RelayErrorCode): Response {
   return jsonResponse(
     { ok: false, error: RELAY_ERROR_MESSAGES[code], code },
     status,
-    retryAfter(status, code),
+    retryAfter(code),
   );
 }
 
@@ -316,7 +316,7 @@ export function errorResponse(error: unknown, { owner = false } = {}): Response 
       },
       error.statusCode,
       error.retryAfterSeconds === undefined
-        ? retryAfter(error.statusCode, error.code)
+        ? retryAfter(error.code)
         : { "retry-after": String(error.retryAfterSeconds) },
     );
   }
