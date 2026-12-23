@@ -65,6 +65,8 @@ import { documentActions, exportMarkdownFile } from "./documentActions";
 import { cachedEditorHtmlUri, editorHtmlUri, isOutOfSpace } from "./editorFile";
 import { editorHost, editorPool, type TakenEditor } from "./editorPool";
 import { FileCommentsSheet } from "./FileCommentsSheet";
+import { createKeptPage, type KeptPageEdits } from "./keptPage";
+import type { KeptPage } from "./pageDrafts";
 import { createPageHost, pageMountKey, type HeldPageMount } from "./pageHost";
 import { createPageImages } from "./pageImages";
 import {
@@ -302,7 +304,7 @@ function PageScreen(props: {
   const problemText = useProblemText();
   const kept = useKeptContentProblem(state.problem, retry);
   const focused = useIsFocused();
-  const { data, livePages } = useAccountStores();
+  const { data, livePages, pageDrafts } = useAccountStores();
   const signIn = useSignIn();
   // The web view this mount took, and no other.
   const web = useRef<TakenEditor | null>(null);
@@ -725,6 +727,7 @@ function PageScreen(props: {
     }
     if (typeof data !== "object" || data === null || !("kind" in data)) return;
     if (data.kind === "live") hostState.live?.receive(data);
+    if (data.kind === "keep") keptEdits.current?.receive(data);
     if (data.kind === "started") setStarted(from);
     if (data.kind === "painted") {
       host.painted(from);
@@ -849,8 +852,7 @@ function PageScreen(props: {
         }
       });
     });
-  // Leaving with edits the server hasn't applied asks first: only this web view's memory holds them. The way out runs
-  // once the next render has let the page go.
+  // Leaving with edits the server hasn't applied asks first. The way out runs once the next render has let the page go.
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   usePreventRemove(holdsUnsent(liveState) && !leaving, ({ repeat }) => {
     const leave = () => setLeaving(() => repeat);
@@ -860,12 +862,120 @@ function PageScreen(props: {
       [
         { text: confirmWords.cancel, style: "cancel" },
         { text: documentWords.copyAsMarkdown, onPress: () => copyMarkdown(leave) },
-        { text: documentWords.discardEdits, style: "destructive", onPress: leave },
+        {
+          text: documentWords.discardEdits,
+          style: "destructive",
+          onPress() {
+            keptEdits.current?.discard();
+            leave();
+          },
+        },
       ],
       { cancelable: true },
     );
   });
   useEffect(() => leaving?.(), [leaving]);
+
+  // Edits an earlier editor left unconfirmed (keptPage.ts) go back into the page. Ones that can't are asked about, one
+  // at a time: only Discard deletes them.
+  const asked = useRef<Promise<unknown>>(Promise.resolve());
+  const askedOf = useRef(new Set<string>());
+  const askDiscard = useCallback((page: KeptPage) => {
+    if (askedOf.current.has(page.id)) return Promise.resolve(false);
+    askedOf.current.add(page.id);
+    const answer = asked.current.then(
+      () =>
+        new Promise<boolean>((resolve) => {
+          if (!mountedRef.current) return resolve(false);
+          Alert.alert(
+            documentWords.unsentTitle,
+            documentWords.unsentBody,
+            [
+              { text: confirmWords.cancel, style: "cancel", onPress: () => resolve(false) },
+              {
+                text: documentWords.copyAsMarkdown,
+                onPress() {
+                  copyText(page.draft.markdown);
+                  resolve(false);
+                },
+              },
+              {
+                text: documentWords.discardEdits,
+                style: "destructive",
+                onPress: () => resolve(true),
+              },
+            ],
+            { cancelable: true, onDismiss: () => resolve(false) },
+          );
+        }),
+    );
+    asked.current = answer;
+    return answer;
+  }, []);
+  const keptEdits = useRef<KeptPageEdits | null>(null);
+  useEffect(() => {
+    if (!live || workspaceId === undefined) return;
+    let own: KeptPageEdits | null = null;
+    // Its file is known once the page is live, before it takes an edit.
+    const start = () => {
+      const { objectId } = live.state();
+      if (own || !objectId) return;
+      keptEdits.current = own = createKeptPage({
+        drafts: pageDrafts,
+        signIn,
+        workspaceId,
+        objectId,
+        path,
+        offer: (edits) =>
+          web.current?.injectJavaScript(`window.__dohcRestore?.(${JSON.stringify(edits)}); true;`),
+        ask: askDiscard,
+      });
+    };
+    start();
+    const unsubscribe = live.subscribe(start);
+    return () => {
+      unsubscribe();
+      own?.end();
+      if (keptEdits.current === own) keptEdits.current = null;
+    };
+  }, [live, pageDrafts, signIn, workspaceId, path, askDiscard]);
+  // A page that won't open again can't take them back.
+  const stuck =
+    needsNewer ||
+    state.value?.kind === "missing" ||
+    state.value?.kind === "too-large" ||
+    (liveState.phase === "refused" &&
+      liveState.reason !== "capacity-refused" &&
+      liveState.reason !== "live_host_full");
+  const stuckObjectId = expectedObjectId ?? readObjectId;
+  useEffect(() => {
+    if (!stuck || liveState.shown || !focused || workspaceId === undefined) return;
+    let current = true;
+    pageDrafts.stranded(signIn, workspaceId, { objectId: stuckObjectId, path }).then(
+      async (pages) => {
+        for (const page of pages) {
+          if (!current) return;
+          if (await askDiscard(page)) pageDrafts.drop(signIn, workspaceId, page.id);
+        }
+      },
+      // Ones that can't be read stay kept for the next opening.
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [
+    stuck,
+    live,
+    liveState.shown,
+    focused,
+    workspaceId,
+    pageDrafts,
+    signIn,
+    stuckObjectId,
+    path,
+    askDiscard,
+  ]);
 
   // "Done" is the system's word for closing the keyboard (a platform difference): it shows only while typing. The page
   // hears how much the keyboard covers and keeps the caret above it. Child modal sheets keep their own keyboard state.

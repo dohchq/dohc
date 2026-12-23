@@ -1,11 +1,15 @@
 // @vitest-environment jsdom
+import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
 import { act, createElement as h, useLayoutEffect, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { SignIn } from "../server/account";
+import { keptDisk } from "../server/testKeptDisk";
 import { editorPool } from "./editorPool";
 import { outgoing, type FromPage, type LiveFacts } from "./liveBridge";
 import { facts, liveServer, ready } from "./liveFixtures";
+import { createPageDrafts } from "./pageDrafts";
 import { createScopedEnds } from "./pageLive";
 import { ServerPage } from "./ServerPage";
 
@@ -17,7 +21,9 @@ class Page {
   say(message: object) {
     editorPool.message(this.id, JSON.stringify(message));
   }
+  readonly scripts: string[] = [];
   injectJavaScript(script: string) {
+    this.scripts.push(script);
     if (script.startsWith("window.__dohcPage = ")) this.say({ kind: "painted" });
   }
   report(next: LiveFacts) {
@@ -30,10 +36,19 @@ const world = vi.hoisted(() => ({
   signIn: null as unknown,
   pages: [] as unknown[],
   retry: null as (() => void) | null,
+  page: null as unknown,
+  read: (value: unknown) => ({
+    retry() {},
+    state: { value, loading: false, stale: false, problem: null, fromCache: false },
+  }),
+  alerts: [] as { text: string; onPress?: () => void }[][],
 }));
 
 vi.mock("react-native", () => ({
-  Alert: {},
+  Alert: {
+    alert: (_title: string, _body: string, buttons: (typeof world.alerts)[number]) =>
+      world.alerts.push(buttons),
+  },
   PixelRatio: { getFontScale: () => 1 },
   Platform: { OS: "ios" },
   Pressable: () => null,
@@ -100,17 +115,12 @@ vi.mock("../workspace/ListStates", () => ({
 }));
 vi.mock("../workspace/useView", async () => {
   const { views } = await import("../server/workspaceData");
-  const read = (value: unknown) => ({
-    retry() {},
-    state: { value, loading: false, stale: false, problem: null, fromCache: false },
-  });
-  const collections = read([]);
-  const page = read({ kind: "page", markdown: "Hello", objectId: "obj-1" });
+  const collections = world.read([]);
   return {
     useFeed: () => ({ state: { reach: "answering" } }),
     useKeptContentProblem: () => null,
     useProblemText: () => () => "",
-    useView: (view: unknown) => (view === views.documentCollections ? collections : page),
+    useView: (view: unknown) => (view === views.documentCollections ? collections : world.page),
   };
 });
 vi.mock("./documentActions", () => ({}));
@@ -132,6 +142,7 @@ vi.mock("./pageParts", () => ({
 let server: ReturnType<typeof liveServer>;
 let screen: HTMLElement;
 let unmount: () => Promise<void>;
+let drafts: ReturnType<typeof createPageDrafts>;
 
 const settle = () => act(async () => void (await new Promise((done) => setTimeout(done, 5))));
 
@@ -145,7 +156,11 @@ beforeEach(async () => {
     origin: "https://example.test",
     userId: "someone",
   };
+  world.page = world.read({ kind: "page", markdown: "Hello", objectId: "obj-1" });
+  world.alerts = [];
+  drafts = createPageDrafts({ store: keptDisk().launch(), held: () => false });
   world.stores = {
+    pageDrafts: drafts,
     data: { workspaceId: "ws-1", instance: 1, isOpen: () => true },
     livePages: createScopedEnds(),
   };
@@ -195,4 +210,42 @@ it("says nothing of edits when the server had them all", async () => {
   await act(async () => page.report(facts("live")));
   await end(page);
   expect(screen.textContent).toBe(documentWords.couldntOpen);
+});
+
+const draft = { lineage: "claim-1", updates: ["AAA="], markdown: "Hello there", refused: false };
+/** The page tells the app what the server hasn't confirmed. */
+const keep = (page: Page) =>
+  act(async () => page.say({ kind: "keep", n: 1, draft, restored: [], setAside: [] }));
+
+it("gives the next editor the edits the last one still held", async () => {
+  const page = await editing();
+  await act(async () => page.report(facts("live", 1)));
+  await keep(page);
+  await end(page);
+  await act(async () => world.retry?.());
+  const next = await editing();
+  await settle();
+  const offered = next.scripts.find((script) => script.startsWith("window.__dohcRestore"));
+  expect(offered).toContain('"lineage":"claim-1","updates":["AAA="]');
+  expect(world.alerts).toEqual([]);
+});
+
+it("asks about edits kept for a page that no longer opens, and deletes them only on Discard", async () => {
+  const session = drafts.open(world.signIn as SignIn, "ws-1", "obj-1");
+  session.keep({ ...draft, path: "Notes/Plan.md" });
+  session.end();
+  await unmount();
+  world.page = world.read({ kind: "missing" });
+  const again = document.createElement("div");
+  const root = createRoot(again);
+  unmount = () => act(async () => root.unmount());
+  await act(async () => root.render(h(ServerPage)));
+  await settle();
+  expect(world.alerts.map((buttons) => buttons.map(({ text }) => text))).toEqual([
+    [confirmWords.cancel, documentWords.copyAsMarkdown, documentWords.discardEdits],
+  ]);
+  const signIn = world.signIn as SignIn;
+  expect(await drafts.count(signIn)).toBe(1);
+  await act(async () => world.alerts[0]!.at(-1)!.onPress?.());
+  expect(await drafts.count(signIn)).toBe(0);
 });

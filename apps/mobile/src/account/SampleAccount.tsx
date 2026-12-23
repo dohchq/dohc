@@ -12,6 +12,7 @@ import {
 import { createDraftStore } from "../conversation/drafts";
 import { demoMode } from "../demo";
 import { createSampleNoticeStore } from "../notices/sample";
+import type { PageDrafts } from "../pages/pageDrafts";
 import { createScopedEnds } from "../pages/pageLive";
 import { createSampleRelay, samplePageOps } from "../pages/sample";
 import type { SignIn } from "../server/account";
@@ -95,6 +96,17 @@ const sampleStores = (): AccountStores => ({
   sketchDrafts: inert<SketchDrafts>("unsaved sketches", {
     read: () => Promise.resolve(null),
     write: nothing,
+  }),
+  pageDrafts: inert<PageDrafts>("unsaved page edits", {
+    open: () => ({
+      take: () => Promise.resolve([]),
+      keep: nothing,
+      setAside: nothing,
+      drop: nothing,
+      discard: nothing,
+      end: nothing,
+    }),
+    stranded: () => Promise.resolve([]),
   }),
   chooseWorkspace: nothing,
   preloadWorkspace: nothing,
