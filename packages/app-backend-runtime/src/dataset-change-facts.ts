@@ -37,7 +37,7 @@ export class DatasetChangeFactsError extends Error {
 /** A stored SQLite value. Integers are bigints, so none loses precision. */
 export type ChangesetValue = null | bigint | number | string | Uint8Array;
 
-export interface ChangesetRow {
+export interface ChangesetRow<Value = ChangesetValue> {
   table: string;
   operation: "insert" | "update" | "delete";
   /** Whether the change came from a trigger or foreign key action. */
@@ -45,9 +45,20 @@ export interface ChangesetRow {
   /** Primary key flags, one per column. */
   primaryKey: readonly boolean[];
   /** One entry per column, undefined where the change holds no value. Empty for an INSERT. */
-  old: ReadonlyArray<ChangesetValue | undefined>;
+  old: ReadonlyArray<Value | undefined>;
   /** One entry per column, undefined where the change holds no value. Empty for a DELETE. */
-  new: ReadonlyArray<ChangesetValue | undefined>;
+  new: ReadonlyArray<Value | undefined>;
+}
+
+/**
+ * A row change as recorded, with each value's own bytes, and where its bytes are. An UPDATE here can give its row a new
+ * primary key, which SQLite can't apply.
+ */
+export interface ChangesetRecord<Value = Uint8Array> extends ChangesetRow<Value> {
+  /** Where the header that names its table starts. That table's first record starts where the header ends. */
+  header: number;
+  start: number;
+  end: number;
 }
 
 export interface DatasetFieldChange {
@@ -157,14 +168,34 @@ function readValue(reader: Reader): ChangesetValue | undefined {
   }
 }
 
-function readRecord(
+/** A value's type and bytes as the change holds them, so text that is not UTF-8 stays as it is. */
+function readBytes(reader: Reader): Uint8Array | undefined {
+  const start = reader.offset;
+  const type = reader.byte();
+  if (type === 0) return undefined;
+  if (type === 1 || type === 2) reader.take(8);
+  else if (type === 3 || type === 4) reader.take(reader.varint());
+  else if (type !== 5) fail("The saved change holds a value of an unknown type.");
+  return reader.bytes.subarray(start, reader.offset);
+}
+
+/** What a value's bytes hold, with text as its bytes. */
+export function changesetValue(bytes: Uint8Array): null | bigint | number | Uint8Array {
+  const reader = new Reader(bytes);
+  if (bytes[0] !== 3) return readValue(reader) as null | bigint | number | Uint8Array;
+  reader.byte();
+  return reader.take(reader.varint());
+}
+
+function readRecord<Value>(
   reader: Reader,
   columns: number,
   defined: boolean,
-): Array<ChangesetValue | undefined> {
-  const values: Array<ChangesetValue | undefined> = [];
+  read: (reader: Reader) => Value | undefined,
+): Array<Value | undefined> {
+  const values: Array<Value | undefined> = [];
   for (let column = 0; column < columns; column += 1) {
-    const value = readValue(reader);
+    const value = read(reader);
     if (defined && value === undefined) fail("An added or removed record lacks a value.");
     values.push(value);
   }
@@ -173,8 +204,29 @@ function readRecord(
 
 /** Every change in a changeset, in order. Stops at the first thing it cannot read. */
 export function* decodeChangeset(bytes: Uint8Array): Generator<ChangesetRow> {
+  for (const { header: _header, start: _start, end: _end, ...row } of readChangeset(
+    bytes,
+    readValue,
+  )) {
+    if (row.operation === "update") checkUpdate(row.primaryKey, row.old, row.new);
+    yield row;
+  }
+}
+
+/** Every change in a changeset, in order, as recorded. */
+export const changesetRecords = (bytes: Uint8Array) => readChangeset(bytes, readBytes);
+
+/** The values in an INSERT or DELETE record. */
+export const changesetRecordValues = (record: Uint8Array, columns: number) =>
+  readRecord(new Reader(record.subarray(2)), columns, true, readBytes) as Uint8Array[];
+
+function* readChangeset<Value>(
+  bytes: Uint8Array,
+  read: (reader: Reader) => Value | undefined,
+): Generator<ChangesetRecord<Value>> {
   const reader = new Reader(bytes);
   while (!reader.done) {
+    const block = reader.offset;
     const header = reader.byte();
     if (header === PATCHSET_HEADER) fail("The saved change has the wrong format.");
     if (header !== TABLE_HEADER) fail("The saved change does not name its table.");
@@ -194,15 +246,26 @@ export function* decodeChangeset(bytes: Uint8Array): Generator<ChangesetRow> {
       reader.bytes[reader.offset] === PATCHSET_HEADER;
     if (reader.done || nextHeader()) fail("The saved change names a table without changes.");
     while (!reader.done && !nextHeader()) {
+      const start = reader.offset;
       const operation = OPERATIONS.get(reader.byte());
       if (operation === undefined) fail("The saved change holds an unknown kind of edit.");
       const indirect = reader.byte();
       if (indirect > 1) fail("The saved change holds an unreadable edit.");
-      const old = operation === "insert" ? [] : readRecord(reader, columns, operation === "delete");
+      const old =
+        operation === "insert" ? [] : readRecord(reader, columns, operation === "delete", read);
       const next =
-        operation === "delete" ? [] : readRecord(reader, columns, operation === "insert");
-      if (operation === "update") checkUpdate(primaryKey, old, next);
-      yield { table, operation, indirect: indirect === 1, primaryKey, old, new: next };
+        operation === "delete" ? [] : readRecord(reader, columns, operation === "insert", read);
+      yield {
+        table,
+        operation,
+        indirect: indirect === 1,
+        primaryKey,
+        old,
+        new: next,
+        header: block,
+        start,
+        end: reader.offset,
+      };
     }
   }
 }

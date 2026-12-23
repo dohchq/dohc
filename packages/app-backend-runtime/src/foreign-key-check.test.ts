@@ -211,11 +211,6 @@ it(
             if (!prepared.some((sql) => sql.includes("foreign_key_check"))) settled++;
             expectNoScan(db, prepared, context);
             expect(answer, context).toBe(!broken(db).length);
-            for (const table of TABLES)
-              expect(
-                checks[index]!.holdsAfter(changesets, [table]),
-                `${context}\nonly ${table}`,
-              ).toBe(!broken(db, table).length);
           }
           if (holds) held++;
           else broke++;

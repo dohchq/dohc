@@ -67,6 +67,8 @@ export const DATASET_AUTOMATION_CLAIM_LIMIT =
   "This change was too large for dohc to start automations for every record. Change fewer records at a time.";
 export const DATASET_AUTOMATION_RECORD_ID_TOO_LONG =
   "This record's ID is too long for dohc to start an automation for it. Use a shorter ID.";
+const RECORD_ID_REPEATED =
+  "This change gave a record a new ID that reads the same as its old one, so dohc could not start an automation for it.";
 export const DATASET_AUTOMATION_RECLAIM_EXHAUSTED = "reclaim-exhausted";
 /** Why Try again refuses a claim that failed before it started, in either ledger. */
 export const AUTOMATION_NEVER_STARTED_REFUSAL =
@@ -631,7 +633,9 @@ export function createDatasetAutomationClaims(options: {
         const planned: Array<{
           subscription: (typeof subscriptions)[number];
           fact: DatasetChangeFact;
+          repeated?: boolean;
         }> = [];
+        const plannedByRecord = new Map<string, (typeof planned)[number]>();
         let refusal: string | undefined;
         try {
           for (const fact of datasetChangeFacts({
@@ -643,8 +647,22 @@ export function createDatasetAutomationClaims(options: {
               if (
                 planned.length <= DATASET_AUTOMATION_CLAIMS_PER_COMMIT &&
                 wants(subscription, fact)
-              )
-                planned.push({ subscription, fact });
+              ) {
+                // A key column that holds both 1 and 1.0 can change one to the other, and both read as 1.
+                const key = JSON.stringify([
+                  subscription.automationId,
+                  subscription.tableId,
+                  fact.recordId,
+                ]);
+                const earlier = plannedByRecord.get(key);
+                if (earlier) {
+                  earlier.repeated = true;
+                  continue;
+                }
+                const plan = { subscription, fact };
+                plannedByRecord.set(key, plan);
+                planned.push(plan);
+              }
             }
           }
         } catch (error) {
@@ -716,7 +734,7 @@ export function createDatasetAutomationClaims(options: {
               insert(automationId, "", "", refusal);
           }
         } else
-          planned.forEach(({ subscription, fact }, index) => {
+          planned.forEach(({ subscription, fact, repeated }, index) => {
             const recordKey = JSON.stringify(fact.recordId),
               tooLong = Buffer.byteLength(recordKey) > RECORD_ID_BYTES;
             const error =
@@ -724,15 +742,17 @@ export function createDatasetAutomationClaims(options: {
                 ? DATASET_AUTOMATION_CLAIM_LIMIT
                 : tooLong
                   ? DATASET_AUTOMATION_RECORD_ID_TOO_LONG
-                  : stopped
-                    ? DATASET_AUTOMATION_CHAIN_STOPPED
-                    : null;
+                  : repeated
+                    ? RECORD_ID_REPEATED
+                    : stopped
+                      ? DATASET_AUTOMATION_CHAIN_STOPPED
+                      : null;
             insert(
               subscription.automationId,
               fact.tableId,
               digest(recordKey),
               error,
-              tooLong ? undefined : { fact, fieldIds: subscription.fieldIds },
+              tooLong || repeated ? undefined : { fact, fieldIds: subscription.fieldIds },
             );
           });
       }

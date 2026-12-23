@@ -43,6 +43,7 @@ import {
 import { assertReplayableSchema, authorizeMigration, verifyDatasetSchema } from "./migration.js";
 import { replayThroughShadow } from "./replay.js";
 import { createForeignKeyCheck } from "./foreign-key-check.js";
+import { createKeyChangeCorrection } from "./key-changes.js";
 import { sqliteFilePath } from "./sqlite-path.js";
 import { createMigrationPreviewReport, recoverColumn } from "./migration-preview-report.js";
 import { acquireWorkerLease } from "./worker-ownership.js";
@@ -76,15 +77,15 @@ import type {
 let db: DatabaseSync | undefined;
 let config: OpenRequest;
 let prior: DatabaseSync | undefined;
+let committed: DatabaseSync | undefined;
 let recovery: ReturnType<typeof recoverColumn> | undefined;
 let cursor: DatasetCursor;
 // Each approved table's columns in the order a changeset records them. The schema is fixed while the worker is open.
 let columns: Record<string, string[]>;
-// Approved tables whose SQL names DEFERRABLE. Only a deferred key can outlive the statement that broke it.
-let deferredKeyTables: string[];
 let foreignKeys: ReturnType<typeof createForeignKeyCheck>;
-// Whether every foreign key was checked at the current cursor. A write here leaves its immediate keys to SQLite.
+// Whether every foreign key was checked at the current cursor.
 let allKeysChecked = false;
+let keyChanges: ReturnType<typeof createKeyChangeCorrection>;
 let pending: { id: string; changesetSha256: string; changeset: Uint8Array } | undefined;
 let sidecar: ReturnType<typeof createSearchSidecar> | undefined;
 let transaction = false;
@@ -96,11 +97,24 @@ const EMPTY_CHANGESET = new Uint8Array(0);
 const EMPTY_CHANGESET_SHA256 = digest(EMPTY_CHANGESET);
 const marker = "dohc_applied";
 const markerSchema = `CREATE TABLE ${marker}(id INTEGER PRIMARY KEY CHECK(id=1), scope TEXT NOT NULL, revision INTEGER NOT NULL, digest TEXT NOT NULL)`;
+
 const databaseOptions = {
   allowExtension: false,
   enableForeignKeyConstraints: true,
   enableDoubleQuotedStringLiterals: false,
 };
+
+/** The records without the running action's changes, which only its own connection sees. */
+function committedRecords(): DatabaseSync {
+  if (!committed) {
+    committed = new DatabaseSync(sqliteFilePath(join(config.directory, "app.sqlite")), {
+      ...databaseOptions,
+      readOnly: true,
+    });
+    committed.exec("PRAGMA trusted_schema=OFF;");
+  }
+  return committed;
+}
 // Exported by Node's SQLite binding but missing from the installed Node type declarations.
 const changesetConstraint = (
   constants as typeof constants & { SQLITE_CHANGESET_CONSTRAINT: number }
@@ -309,11 +323,19 @@ const foreignKeysHoldAfter = (events: readonly Uint8Array[]) =>
   datasetCheck(databaseBytes(db!), () =>
     allKeysChecked ? foreignKeys.holdsAfter(events) : foreignKeys.scan(),
   );
-// With foreign keys on, SQLite refuses an immediate key's violation at the end of its statement.
-// Apply, applyBatch, and replay run with foreign keys off, so they check every key.
-const writeKeysHold = (changeset: Uint8Array) =>
-  !deferredKeyTables.length ||
-  datasetCheck(databaseBytes(db!), () => foreignKeys.holdsAfter([changeset], deferredKeyTables));
+
+/** Whether every index matches its table. Accepted records can stop meeting a CHECK, such as one that reads the time. */
+function indexesHold(): boolean {
+  db!.exec("PRAGMA ignore_check_constraints=ON");
+  try {
+    return datasetCheck(
+      databaseBytes(db!),
+      () => db!.prepare("PRAGMA integrity_check(1)").get()!.integrity_check === "ok",
+    );
+  } finally {
+    db!.exec("PRAGMA ignore_check_constraints=OFF");
+  }
+}
 
 function initialize(input: OpenRequest): DatasetCursor {
   if (db) reject("invalid_state", "The worker is already open.");
@@ -432,14 +454,9 @@ function initialize(input: OpenRequest): DatasetCursor {
         .map((column) => String(column.name)),
     ]),
   );
-  const tableSql = opened.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?");
-  deferredKeyTables = config.tables.filter((table) =>
-    sqlTokens(String(tableSql.get(table)?.sql)).some(
-      (token) => !token.quoted && token.value === "deferrable",
-    ),
-  );
   foreignKeys = createForeignKeyCheck(opened, config.tables, columns);
   allKeysChecked = true;
+  keyChanges = createKeyChangeCorrection(opened, config.tables, columns);
   cursor = { ...config.cursor };
   sidecar = createSearchSidecar({
     directory: config.directory,
@@ -451,22 +468,30 @@ function initialize(input: OpenRequest): DatasetCursor {
   return cursor;
 }
 
+/** Returns the change as applied. */
 function applyEvent(
   event: Extract<PersistentCommand, { kind: "apply" }>["input"],
   triggersDropped: boolean,
-): DatasetCursor {
+): Uint8Array {
   if (!db) reject("invalid_state", "The worker is not open.");
   if (!batching) progress("reapplying a saved change");
   // Each event passed the app's CPU budget when it was prepared, so each gets the whole budget again.
   appCharged = 0n;
   nextCursor(event);
-  const { changeset, changesetSha256 } = event;
+  const { changeset: saved, changesetSha256 } = event;
   if (
-    !(changeset instanceof Uint8Array) ||
-    changeset.byteLength > config.limits.databaseBytes ||
-    digest(changeset) !== changesetSha256
+    !(saved instanceof Uint8Array) ||
+    saved.byteLength > config.limits.databaseBytes ||
+    digest(saved) !== changesetSha256
   )
     reject("invalid_input", "Invalid saved change.");
+  // History can hold key changes saved before prepare corrected them.
+  const changeset = keyChanges.needed
+    ? datasetCheck(databaseBytes(db) + saved.byteLength, () => keyChanges.correct(saved, () => db!))
+    : saved;
+  const recordedHolds = () =>
+    changeset === saved ||
+    datasetCheck(databaseBytes(db!) + saved.byteLength, () => keyChanges.holds(saved, db!));
   if (recovery) datasetCheck(changeset.byteLength, () => recovery!.check(changeset));
   const triggers = triggersDropped
     ? []
@@ -497,7 +522,12 @@ function applyEvent(
           },
         }),
       );
-    if (!applied || forbidden || (!batching && !foreignKeysHoldAfter([changeset])))
+    if (
+      !applied ||
+      forbidden ||
+      !recordedHolds() ||
+      (!batching && !foreignKeysHoldAfter([changeset]))
+    )
       reject("invalid_changeset", "dohc cannot apply this saved change to the Collection.");
     for (const trigger of triggers) db.exec(String(trigger.sql));
     writeMarker(event);
@@ -506,7 +536,7 @@ function applyEvent(
     if (!batching) allKeysChecked = true;
     sidecar!.record(changeset);
     cursor = { revision: event.revision, digest: event.digest };
-    return cursor;
+    return changeset;
   } catch (error) {
     rollback();
     if (!constraintConflict || forbidden) throw error;
@@ -519,14 +549,18 @@ function applyEvent(
         databaseBytes: config.limits.databaseBytes,
         checkForeignKeys: !batching,
       },
-      () => writeMarker(event),
+      () => {
+        if (!recordedHolds())
+          reject("invalid_changeset", "dohc cannot apply this saved change to the Collection.");
+        writeMarker(event);
+      },
       { progress, datasetCheck },
     );
     // The replay rewrote whole tables. On its own it checked every key; a batch does that at its end.
     allKeysChecked = !batching;
     sidecar!.record(changeset);
     cursor = { revision: event.revision, digest: event.digest };
-    return cursor;
+    return changeset;
   } finally {
     db.exec("PRAGMA foreign_keys=ON; PRAGMA ignore_check_constraints=OFF");
   }
@@ -543,6 +577,8 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
     prior?.close();
     prior = undefined;
     recovery = undefined;
+    committed?.close();
+    committed = undefined;
     db.close();
     db = undefined;
     lease?.close();
@@ -565,7 +601,6 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
     writeMarker(command.input);
     db.exec("COMMIT");
     transaction = false;
-    allKeysChecked = false;
     sidecar!.record(pending.changeset);
     pending = undefined;
     cursor = { revision: command.input.revision, digest: command.input.digest };
@@ -609,8 +644,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
     const applied: Uint8Array[] = [];
     for (const [index, event] of command.input.entries()) {
       progress(`reapplying saved change ${index + 1} of ${command.input.length}`);
-      applyEvent(event, true);
-      applied.push(event.changeset);
+      applied.push(applyEvent(event, true));
       if (command.chunkMs !== undefined && performance.now() - started >= command.chunkMs) break;
     }
     if (triggers.length) {
@@ -648,7 +682,8 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
     let resultJson: string,
       attachedFileIds: string[],
       changeset: Uint8Array = EMPTY_CHANGESET,
-      metrics: OperationMetrics | undefined;
+      metrics: OperationMetrics | undefined,
+      typeRefused = false;
     try {
       if (command.guest.tables.some((table) => !config.tables.includes(table)))
         reject("invalid_input", "Operation tables exceed Collection access.");
@@ -669,6 +704,7 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
           limits.resultBytes,
           command.profile,
         );
+        typeRefused = evaluated.typeRefused;
         return {
           // The checked copy has the guest's keys and values, so its JSON is the guest's,
           // unless the guest escaped a character differently.
@@ -692,9 +728,27 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
         reject("invalid_state", "A Collection action that only reads tried to change records.");
       rollback();
     } else {
+      if (typeRefused) {
+        // REPLACE can remove index entries before a STRICT table refuses a value's type, and SQLite 3.53.0 doesn't always
+        // put them back. An action that caught the error would save the damage.
+        progress("checking the action's indexes");
+        if (!indexesHold())
+          throw new AppBackendRuntimeError({
+            code: "invalid_input",
+            message: "This action tried to save a value of the wrong type. Nothing was saved.",
+          });
+      }
+      if (keyChanges.needed)
+        changeset = datasetCheck(databaseBytes(db) + changeset.byteLength, () =>
+          keyChanges.correct(changeset, committedRecords),
+        );
       progress("checking the action's foreign keys");
-      if (!writeKeysHold(changeset))
-        reject("invalid_changeset", "This change breaks a foreign key between records.");
+      if (!foreignKeysHoldAfter([changeset]))
+        throw new AppBackendRuntimeError({
+          code: "relation_conflict",
+          message:
+            "This change would leave a record linked to one that doesn't exist. Nothing was saved.",
+        });
       if (changeset.byteLength > config.limits.databaseBytes)
         throw new AppBackendLimitError(
           appBackendLimit(
@@ -812,7 +866,8 @@ async function handle(command: PersistentCommand): Promise<PersistentResult> {
     }
   }
   if (command.kind === "apply") {
-    return applyEvent(command.input, false);
+    applyEvent(command.input, false);
+    return cursor;
   }
   if (command.kind === "migrateCheckpoint") {
     progress("copying the Collection for the change");
@@ -998,6 +1053,8 @@ async function receive(message: { id: number; command: PersistentCommand }): Pro
     if (message.command.kind === "open" || message.command.kind === "applyBatch") {
       prior?.close();
       prior = undefined;
+      committed?.close();
+      committed = undefined;
       recovery = undefined;
       sidecar?.close();
       sidecar = undefined;
@@ -1036,6 +1093,7 @@ else {
   process.on("disconnect", () => {
     try {
       rollback();
+      committed?.close();
       prior?.close();
       sidecar?.close();
       db?.close();

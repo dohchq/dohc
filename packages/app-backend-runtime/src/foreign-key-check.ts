@@ -220,25 +220,24 @@ export function createForeignKeyCheck(
     return true;
   };
   return {
-    /** Reads every row of `children`. */
-    scan: (children: readonly string[] = tables) => scan(children),
+    /** Reads every row. */
+    scan: () => scan(tables),
     /**
-     * Whether every key of `children` holds, given that all of them held before `changesets`, and that the database
-     * now holds those changesets' result.
+     * Whether every key holds, given that all of them held before `changesets`, and that the database now holds those
+     * changesets' result.
      */
-    holdsAfter(changesets: readonly Uint8Array[], children: readonly string[] = tables): boolean {
+    holdsAfter(changesets: readonly Uint8Array[]): boolean {
       keys ??= load();
-      const checked = keys.filter((key) => children.includes(key.child.name));
-      if (!checked.length) return true;
+      if (!keys.length) return true;
       const bytes = changesets.reduce((sum, changeset) => sum + changeset.byteLength, 0);
-      if (replaces || bytes > databaseBytes(db) * SCAN_SHARE) return scan(children);
+      if (replaces || bytes > databaseBytes(db) * SCAN_SHARE) return scan(tables);
       const unsettled = new Set<string>();
       try {
         for (const changeset of changesets)
           for (const row of decodeChangeset(changeset)) {
             const table = infos.get(fold(row.table));
-            if (!table || table.recorded.length !== row.primaryKey.length) return scan(children);
-            for (const key of checked) {
+            if (!table || table.recorded.length !== row.primaryKey.length) return scan(tables);
+            for (const key of keys) {
               if (unsettled.has(key.child.name)) continue;
               if (key.child === table && row.operation !== "delete") {
                 const id = valuesAt(row.operation === "insert" ? row.new : row.old, key.childKey);
@@ -266,7 +265,7 @@ export function createForeignKeyCheck(
       } catch (error) {
         // The decoder refuses some bytes SQLite accepts, such as text that is not UTF-8.
         if (!(error instanceof DatasetChangeFactsError)) throw error;
-        return scan(children);
+        return scan(tables);
       }
       return scan(unsettled);
     },
