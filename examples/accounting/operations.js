@@ -106,6 +106,84 @@
     return DEBIT_NORMAL.has(type) ? debit - credit : credit - debit;
   }
 
+  const K = [
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
+    0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
+    0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
+    0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
+    0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
+    0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+    0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+  ];
+  function utf8(value) {
+    const bytes = [];
+    for (const character of value) {
+      let code = character.codePointAt(0);
+      if (code < 0x80) bytes.push(code);
+      else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 63));
+      else if (code < 0x10000)
+        bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
+      else
+        bytes.push(
+          0xf0 | (code >> 18),
+          0x80 | ((code >> 12) & 63),
+          0x80 | ((code >> 6) & 63),
+          0x80 | (code & 63),
+        );
+    }
+    return bytes;
+  }
+  // dohc before app level 5 has no ctx.sha256. Both give the same hash, so saved rows still match.
+  function sha256(ctx, value) {
+    if (ctx.sha256) return ctx.sha256(value);
+    const bytes = utf8(value);
+    const words = new Array(((bytes.length + 72) >> 6) << 4).fill(0);
+    for (let index = 0; index < bytes.length; index++)
+      words[index >> 2] |= bytes[index] << (24 - (index & 3) * 8);
+    words[bytes.length >> 2] |= 0x80 << (24 - (bytes.length & 3) * 8);
+    words[words.length - 1] = bytes.length * 8;
+    const hash = [
+      0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+      0x5be0cd19,
+    ];
+    const w = new Array(64);
+    for (let block = 0; block < words.length; block += 16) {
+      for (let t = 0; t < 16; t++) w[t] = words[block + t];
+      for (let t = 16; t < 64; t++) {
+        const x = w[t - 15],
+          y = w[t - 2];
+        const s0 = ((x >>> 7) | (x << 25)) ^ ((x >>> 18) | (x << 14)) ^ (x >>> 3);
+        const s1 = ((y >>> 17) | (y << 15)) ^ ((y >>> 19) | (y << 13)) ^ (y >>> 10);
+        w[t] = (w[t - 16] + s0 + w[t - 7] + s1) | 0;
+      }
+      let [a, b, c, d, e, f, g, h] = hash;
+      for (let t = 0; t < 64; t++) {
+        const s1 = ((e >>> 6) | (e << 26)) ^ ((e >>> 11) | (e << 21)) ^ ((e >>> 25) | (e << 7));
+        const t1 = (h + s1 + ((e & f) ^ (~e & g)) + K[t] + w[t]) | 0;
+        const s0 = ((a >>> 2) | (a << 30)) ^ ((a >>> 13) | (a << 19)) ^ ((a >>> 22) | (a << 10));
+        const t2 = (s0 + ((a & b) ^ (a & c) ^ (b & c))) | 0;
+        h = g;
+        g = f;
+        f = e;
+        e = (d + t1) | 0;
+        d = c;
+        c = b;
+        b = a;
+        a = (t1 + t2) | 0;
+      }
+      hash[0] = (hash[0] + a) | 0;
+      hash[1] = (hash[1] + b) | 0;
+      hash[2] = (hash[2] + c) | 0;
+      hash[3] = (hash[3] + d) | 0;
+      hash[4] = (hash[4] + e) | 0;
+      hash[5] = (hash[5] + f) | 0;
+      hash[6] = (hash[6] + g) | 0;
+      hash[7] = (hash[7] + h) | 0;
+    }
+    return hash.map((word) => (word >>> 0).toString(16).padStart(8, "0")).join("");
+  }
+
   const MINOR_DIGITS = new Map([
     ..."ADP AFN ALL BIF BYR CLP COP DJF ESP GNF HUF IDR IQD IRR ISK ITL JPY KMF KPW KRW LAK LBP LUF MGA MGF MMK MRO PKR PYG RWF SLL SOS STD SYP TMM TRL UGX UYI VND VUV XAF XOF XPF YER ZMK ZWD"
       .split(" ")
@@ -1071,7 +1149,8 @@
           `The amount on ${where} must be a nonzero ${rowCurrency} amount with ${digits ? `at most ${digits} decimals` : "no decimals"}.`,
         );
       const description = row[1].trim().replace(/\s+/g, " ");
-      const base = ctx.sha256(
+      const base = sha256(
+        ctx,
         [bank.id, row[0], String(amountCents), rowCurrency, description.toLowerCase()].join("\n"),
       );
       return { lineNo: input.firstLine + index, date: row[0], description, amountCents, base };
@@ -1087,7 +1166,7 @@
     for (const row of parsed) {
       const occurrence = (priorCounts.get(row.base) || 0) + 1;
       priorCounts.set(row.base, occurrence);
-      row.hash = ctx.sha256(`${row.base}\n${occurrence}`);
+      row.hash = sha256(ctx, `${row.base}\n${occurrence}`);
     }
     const known = new Set(
       ctx.db
@@ -1660,10 +1739,10 @@
         .map((item) => item.hash),
     );
     let occurrence = existing.size + 1;
-    let nextHash = ctx.sha256(`${row.baseHash}\n${occurrence}`);
+    let nextHash = sha256(ctx, `${row.baseHash}\n${occurrence}`);
     while (existing.has(nextHash)) {
       occurrence += 1;
-      nextHash = ctx.sha256(`${row.baseHash}\n${occurrence}`);
+      nextHash = sha256(ctx, `${row.baseHash}\n${occurrence}`);
     }
     execute(
       ctx,
