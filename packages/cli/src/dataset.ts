@@ -828,8 +828,13 @@ export function isReceivedListRequest(
  * window reads and uses that list by id. Main refuses these anywhere else.
  * `account` is whose change it is, or null while nobody was signed in. Main refuses a change to a list on a
  * server as `other_account`, unsent, unless that account is signed in.
+ * `onlyHere`: the window takes the Collection for one on this computer alone, and keeps no copy of the change.
+ * Once the Collection is on a server, main refuses it as `moved` before it is sent.
  */
-const madeBy = { account: z.string().max(200).nullable().optional() };
+const madeBy = {
+  account: z.string().max(200).nullable().optional(),
+  onlyHere: z.literal(true).optional(),
+};
 export const DesktopDatasetRequest = z.union([
   z.discriminatedUnion("action", [
     datasetAction({ ...uploadFields, bytes: rawBytes, ...madeBy }),
@@ -843,13 +848,7 @@ export const DesktopDatasetRequest = z.union([
       ...DATASET_RULE_OPTIONS.approveMigration.shape,
       onlyIfUnused: z.literal(true).optional(),
     }),
-    // The window keeps no copy of a change to a Collection it believes is only on this computer. Once the
-    // Collection is on a server, main refuses the change as `moved` before it is sent.
-    datasetAction({
-      ...DATASET_RULE_OPTIONS.invoke.shape,
-      onlyHere: z.literal(true).optional(),
-      ...madeBy,
-    }),
+    datasetAction({ ...DATASET_RULE_OPTIONS.invoke.shape, ...madeBy }),
     historyRestoreRequest.extend({
       undoRemoval: identity.optional(),
       reviewRemovedField: z.literal(true).optional(),
@@ -877,7 +876,7 @@ export const DesktopDatasetRequest = z.union([
   DatasetCallRequest,
   z.discriminatedUnion("action", [
     ReceivedListRequest.options[0],
-    ReceivedListRequest.options[1].extend(madeBy),
+    ReceivedListRequest.options[1].extend({ account: madeBy.account }),
   ]),
 ]);
 export type DesktopDatasetRequest = z.infer<typeof DesktopDatasetRequest>;

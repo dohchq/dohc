@@ -335,6 +335,8 @@ type Flight = {
   write?: QueuedWrite;
   /** The request left for the host. Until then the change waits for its save, and nothing ran. */
   handed: boolean;
+  /** Which session of the account it was handed over in. */
+  session?: number;
 };
 type Saving = { json: string; call: number; ended: Promise<void> };
 /** A record whose version no receipt reported. `lookup`: a page's read left it out, so the queue reads it by its key. `stuck`: that read can't run, or failed. */
@@ -448,6 +450,8 @@ export class WriteQueue {
   private server = false;
   /** Main had no session of the account for a change, so nothing goes until the window hears more of it. */
   private turnedAway = false;
+  /** Rises each time main says the account has a session. */
+  private sessions = 0;
   private checking: object | null = null;
   private lastOrder = 0;
   /** Handed-back changes this computer keeps until the person lets go of what they gave. */
@@ -463,6 +467,8 @@ export class WriteQueue {
   /** Each change main had no room for, as it was then. */
   private readonly unfit = new Map<string, { json: string; call: number }>();
   private saveCalls = 0;
+  /** The first save that went to the file the account has now. What an earlier one says no longer counts. */
+  private fileFrom = 1;
   private readonly savesOut = new Set<Promise<void>>();
   private saveFailed = false;
   /** The saves that took too long and have not answered. While there are any, changes go without waiting for theirs. */
@@ -798,9 +804,13 @@ export class WriteQueue {
   discard(id: number): void {
     const write = this.find(id);
     if (!write || write.state !== "unconfirmed") return;
-    this.outcome();
-    this.forget(write);
-    this.drop(write, DISCARDED);
+    // A signed-out copy reads no record again, and holds nothing of the account's for whoever signs in next.
+    if (this.copy) this.remove(write);
+    else {
+      this.outcome();
+      this.forget(write);
+      this.drop(write, DISCARDED);
+    }
     this.changed();
     this.pump();
   }
@@ -898,8 +908,9 @@ export class WriteQueue {
     if (this.copy) return;
     // A list on this computer finishes what was entered in it, whoever is here.
     if (this.parked) return this.pump();
+    this.sessions++;
     this.turnedAway = this.offlineHeld = false;
-    this.saved.clear();
+    this.newFile();
     this.retrySaves();
     this.changed();
     this.remind(true);
@@ -907,12 +918,24 @@ export class WriteQueue {
   }
   /** Something about the account changed while its lists stayed open. */
   accountChanged(relayMoved: boolean): void {
-    if (!listAccount().expired) this.turnedAway = this.offlineHeld = false;
-    if (this.expired) for (const write of this.writes) write.waited ||= write.state === "queued";
-    // Another relay address has a file of its own, which holds none of this yet.
-    if (relayMoved) for (const held of [this.saved, this.unfit]) held.clear();
+    if (!listAccount().expired) {
+      this.sessions++;
+      this.turnedAway = this.offlineHeld = false;
+    }
+    if (this.expired) this.sessionOut();
+    // Another relay address has a file of its own.
+    if (relayMoved) {
+      this.takeBackUnhanded();
+      this.newFile();
+    }
     this.changed();
     this.pump();
+  }
+  /** What main said of a change before says nothing of it once the account is back, as another window can let go of it meanwhile. */
+  private sessionOut(): void {
+    this.takeBackUnhanded();
+    this.uncheck();
+    for (const write of this.writes) write.waited ||= write.state === "queued";
   }
   /**
    * Its account can have a second queue of the table: the one someone typed in before the account signed in. They
@@ -1304,6 +1327,7 @@ export class WriteQueue {
       .then(
         (result) => this.saveAnswered(call, sent, change.remove, result),
         (error: unknown) => {
+          if (call < this.fileFrom) return;
           this.slow.delete(call);
           for (const key of change.remove)
             if (this.forgetting.get(key) === call) this.forgetting.delete(key);
@@ -1341,6 +1365,7 @@ export class WriteQueue {
     removed: readonly string[],
     { notKept, gone }: OfflineCollectionWritesSaved,
   ): void {
+    if (call < this.fileFrom) return this.forgetGone(gone);
     const older = [...this.slow].filter((slow) => slow < call),
       failed = this.saveFailed || older.length > 0;
     this.saveFailed = false;
@@ -1417,14 +1442,21 @@ export class WriteQueue {
       this.saveIdentity(),
     );
   }
+  /** A save that hangs may never answer, so what it carries goes again. */
+  private forgetSaves(): void {
+    for (const out of [this.unfit, this.saving, this.forgetting, this.slow]) out.clear();
+    this.saveFailed = false;
+  }
   private retrySaves(): void {
-    this.unfit.clear();
-    // A save that hangs may never answer, so what it carries goes again.
-    this.saving.clear();
-    this.forgetting.clear();
-    this.slow.clear();
-    this.saveFailed = this.saveReported = false;
+    this.forgetSaves();
+    this.saveReported = false;
     this.saveNow();
+  }
+  /** The account's file is another one now, or a new one, and holds none of this yet. */
+  private newFile(): void {
+    this.saved.clear();
+    this.fileFrom = this.saveCalls + 1;
+    this.forgetSaves();
   }
   /** Changes another window settled or discarded. Nothing sends them again, and their records are read again. */
   private forgetGone(keys: readonly string[]): void {
@@ -1812,6 +1844,7 @@ export class WriteQueue {
       return;
     }
     flight.handed = true;
+    flight.session = this.sessions;
     let answer: Promise<{ result: AppBackendJson }>;
     try {
       answer = rules.invoke(request, flight.abort.signal);
@@ -2067,9 +2100,10 @@ export class WriteQueue {
       // With no page open, only the person can have one read it.
       if (!open) this.remind(true);
     } else if (code === "other_account") {
-      // Main has no session of this change's account now, and nothing ran.
+      // Main had no session of this change's account, and nothing ran. When it has said since that there is one, the change goes on.
       this.unsend(flight, write);
-      this.turnedAway = write.waited = true;
+      this.turnedAway = flight.session === this.sessions;
+      this.sessionOut();
     } else if (offline && !write.doubted) {
       if (rules.allowOfflineQueue) {
         // The connection never opened, so the server ran nothing. Keep this write and all later unsent ones queued until reconnect.

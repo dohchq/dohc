@@ -26,6 +26,7 @@ import {
 } from "../testing/listPage";
 import { hasKeptRecordDraft } from "./keptRecords";
 import { parkedWork } from "./listAccount";
+import { tableChangesAtRisk, tableDelivery } from "./transactionalWriteQueue";
 
 // The paths through a change of account that reviews of it found, on the real page.
 vi.mock("@dohc/collection-views", async () => (await import("../testing/listPage")).plainBoard);
@@ -530,4 +531,201 @@ describe("when main doesn't say at start who is signed in", () => {
     },
     10_000,
   );
+});
+
+describe("a file or import, whoever is signed in", () => {
+  const sessions = {
+    "nobody signed in": [null, false],
+    "the session run out": ["A", true],
+    "A signed in": ["A", false],
+  } as const;
+  const attach = async () => {
+    await hand.editCell("File");
+    fireEvent.change(document.querySelector('input[type="file"]')!, {
+      target: { files: [new File(["x"], "ticket.txt", { type: "text/plain" })] },
+    });
+  };
+  const paste = async () => {
+    fireEvent.click(hand.cell("Name"));
+    fireEvent.paste(screen.getAllByRole("grid")[0]!, {
+      clipboardData: { getData: () => "Lisbon\nFaro" },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: /^Add 2/ }));
+  };
+
+  it.each(Object.keys(sessions) as (keyof typeof sessions)[])(
+    "goes into a list on this computer with %s",
+    async (session) => {
+      const [account, expired] = sessions[session];
+      const { main, said } = await open("here", account, { expired });
+      await attach();
+      await screen.findByText(/ticket.txt · 1 bytes/);
+      hand.press("Save");
+      await waitFor(() =>
+        expect(main.ran.at(-1)?.input?.values).toEqual({ File: "file-0000000000001" }),
+      );
+      await paste();
+      await waitFor(() => expect(main.ran.at(-1)?.rows).toHaveLength(2));
+      expect(main.asked).toHaveLength(main.ran.length);
+      expect(said()).not.toMatch(/account|upload/);
+    },
+  );
+
+  it.each([
+    ["file", attach],
+    ["import", paste],
+  ])("a new %s for a list that has moved to a server never runs unseen", async (_, send) => {
+    const { main } = await open("here");
+    main.place = "server";
+    await send();
+    await waitFor(() => expect(main.asked).toHaveLength(1));
+    await quiet();
+    expect(main.ran).toEqual([]);
+    // The page reads the list again, so the next try goes as A's to the server.
+    await waitFor(() => expect(onScreen()).toContain("From relay.test"));
+  });
+});
+
+describe("a value picked and not saved comes back as it was picked", () => {
+  type Main = ReturnType<typeof listMain>;
+  const rule = (main: Main, name: string, more: object) =>
+    Object.assign(
+      main.rules.tables[0]!.fields.find(({ fieldId }) => fieldId === name)!,
+      more,
+    );
+  const numbered = (main: Main) => {
+    rule(main, "Code", { type: "number" });
+    main.rows.forEach((row, at) => (row.values.Code = at + 1));
+  };
+  const picks: Record<string, [string, unknown, (main: Main) => void, () => Promise<unknown>]> = {
+    "a record found by a number": ["Friend", 2, numbered, () => hand.chooseFriend("Bea")],
+    "no record": [
+      "Friend",
+      null,
+      (main) => (main.rows[0]!.values.Friend = "c2"),
+      async () => hand.press("Remove c2 from Friend"),
+    ],
+    "no file": [
+      "File",
+      null,
+      (main) => (main.rows[0]!.values.File = "file-0000000000001"),
+      async () => hand.press("Remove file"),
+    ],
+    "choices that read like the one before": [
+      "Tags",
+      ["Red", "Blue"],
+      (main) => {
+        rule(main, "Tags", { options: ["Red, Blue", "Red", "Blue"] });
+        main.rows[0]!.values.Tags = ["Red, Blue"];
+      },
+      async () => {
+        for (const option of ["Red, Blue", "Red", "Blue"]) await hand.chooseTag(option);
+      },
+    ],
+    "no date": ["Day", null, () => {}, async () => type(hand.editorInput(), "")],
+  };
+
+  it.each(Object.keys(picks))("on a cell: %s", async (what) => {
+    const [name, value, set, pick] = picks[what]!;
+    const main = listMain("here"),
+      shell = listShell();
+    set(main);
+    main.set("A");
+    openListWindow(shell, listPlace(shell));
+    await listReady();
+    await hand.editCell(name);
+    await pick();
+    await main.become("B");
+    await listReady();
+    expect(parkedWork()).toHaveLength(1);
+    await main.become("A");
+    await listReady();
+    expect(hand.mark(name)).toBe("refused");
+    const input = await hand.editCell(name);
+    if (name === "Tags") {
+      const chosen = await screen.findAllByRole("option", { selected: true });
+      return expect(chosen.map(({ textContent }) => textContent)).toEqual(value);
+    }
+    if (screen.queryByRole("button", { name: "Save" })) hand.press("Save");
+    else key(input, "Enter");
+    await quiet();
+    expect(main.asked.map((asked) => asked.input?.values)).toEqual([{ [name]: value }]);
+  });
+
+  const fill = async (...fields: string[]) => {
+    for (const field of fields) {
+      const input = await hand.editField(field);
+      type(input, "Lisbon");
+      key(input, "Enter");
+    }
+  };
+  it.each([
+    ["a record found by a number", "Friend", 2],
+    ["no record", "Friend", null],
+    ["no date where the list gives one", "Day", null],
+  ])("in a new record: %s", async (what, name, value) => {
+    const main = listMain("here", listRules({ panel: true })),
+      shell = listShell();
+    if (value === 2) numbered(main);
+    rule(main, "Day", { default: "2026-11-11" });
+    main.set("A");
+    openListWindow(shell, listPlace(shell));
+    await listReady();
+    await hand.startPanel();
+    await fill("Name", "Hidden");
+    const input = await hand.editField(name);
+    if (name === "Day") type(input, "");
+    else await hand.chooseFriend("Bea");
+    if (what === "no record") {
+      hand.press("Save", hand.panel());
+      await hand.editField(name);
+      hand.press("Remove c2 from Friend");
+    }
+    await main.become("B");
+    await listReady();
+    await main.become("A");
+    await listReady();
+    hand.press("Create record", hand.panel());
+    await waitFor(() => expect(main.created()).toHaveLength(1));
+    expect(main.created()[0]!.values![name]).toBe(value);
+  });
+
+  it("a date not finished in a new record stops its Create, which says why", async () => {
+    const { main } = await open("here", "A", { panel: true });
+    await hand.startPanel();
+    await fill("Name", "Hidden");
+    type(await hand.editField("Day"), "2026-1x");
+    await main.become("B");
+    await listReady();
+    await main.become("A");
+    await listReady();
+    expect(onScreen(hand.panel())).toContain("2026-1x");
+    hand.press("Create record", hand.panel());
+    await quiet();
+    expect(main.asked).toEqual([]);
+    expect(onScreen(hand.panel())).toContain("Enter a date");
+  });
+});
+
+describe("a change let go of in the signed-out copy", () => {
+  it("leaves nothing of A's for B, its record's name included", async () => {
+    const { main } = await open("server");
+    main.gate = async ({ operationId }) => {
+      if (operationId === "edit") throw new Error("lost");
+    };
+    const input = await hand.editCell("Code");
+    type(input, "secret");
+    key(input, "Enter");
+    await waitFor(() => expect(hand.mark("Code")).toBe("unconfirmed"));
+    await waitFor(() => expect(main.disk.size).toBe(1));
+    await main.become(null);
+    await waitFor(() => expect(hand.mark("Code")).toBe("unconfirmed"));
+    hand.press("Discard");
+    await waitFor(() => expect(main.disk.size).toBe(0));
+    await main.become("B");
+    await listReady();
+    await quiet();
+    expect(tableChangesAtRisk()).toEqual([]);
+    expect(tableDelivery("home")).toBeNull();
+  });
 });

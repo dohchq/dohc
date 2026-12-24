@@ -32,7 +32,16 @@ export function useCanvasListChanges(
             onDismiss,
           ),
         onSettled: (identity) => current.current.clearIdentity(identity),
-        onNotice: (message) => current.current.showSuccess(message),
+        onNotice: (message, undo, options) =>
+          current.current.showSuccess(
+            message,
+            undo,
+            undefined,
+            undefined,
+            undefined,
+            options?.identity,
+            options?.onDismiss,
+          ),
       }),
     [workspaceId],
   );

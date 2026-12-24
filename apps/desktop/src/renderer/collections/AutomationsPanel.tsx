@@ -20,6 +20,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -439,9 +440,13 @@ function useScheduleHost(workspaceId: string, wanted: boolean, onError: ErrorRep
     request.next();
     setHost(null);
     if (!wanted) return;
-    void read();
+    // With its session out there is nobody to ask for. The read goes once main says the account is back.
+    const ask = () => {
+      if (!listAccount().expired) void read();
+    };
+    ask();
     const offHost = bridge().onScheduleHostChanged((changed) => {
-      if (changed === workspaceId) void read();
+      if (changed === workspaceId) ask();
     });
     const offSession = bridge().onCloudSessionChanged(({ phase, account }) => {
       if (account?.expired) return;
@@ -694,8 +699,8 @@ function OwnerAutomationsPanel(props: {
   // asking, such as on a workspace switch, opens again here.
   const draftKey = JSON.stringify([workspaceId, collectionPath, table?.name ?? null]);
   const account = useContext(ListAccountContext);
-  const [waiting] = useState(() => [...keptDrafts.of(draftKey, account)]);
-  const [editing, setEditing] = useState<Editing | null>(() => waiting[0] ?? null);
+  const [waiting] = useState<Editing[]>(() => []);
+  const [editing, setEditing] = useState<Editing | null>(null);
   // A Collection on the server: the server runs its automations, and says itself which it runs.
   const onServer = file?.status === "read" ? file.onServer : undefined;
   // The builder shows it under a schedule it edits.
@@ -721,18 +726,12 @@ function OwnerAutomationsPanel(props: {
   const editingRef = useRef(editing);
   editingRef.current = editing;
   const latestDraft = useRef<{ automation: Automation; dirty: boolean } | null>(null);
-  // Another draft kept for this panel shows once the one before it is saved or let go.
-  useEffect(() => {
-    if (editing !== null)
-      waiting.splice(
-        0,
-        waiting.length,
-        ...waiting.filter((draft) => draft.session !== editing.session),
-      );
-    else if (waiting.length > 0 && runsOf === null && switchOf === null) setEditing(waiting[0]!);
-  }, [editing, runsOf]);
-  useEffect(() => {
-    keptDrafts.take(draftKey, account);
+  // A switched-off automation's notice, and Try again on its run, go to its
+  // switch in the list, which takes focus once its row shows.
+  const [switchOf, setSwitchOf] = useState<{ automationId: string } | null>(null);
+  useLayoutEffect(() => {
+    // Read and taken in one step, as another place may open the table's builder in the same commit.
+    waiting.splice(0, waiting.length, ...keptDrafts.take(draftKey, account));
     return () => {
       const open = editingRef.current;
       if (open && latestDraft.current?.dirty)
@@ -744,6 +743,16 @@ function OwnerAutomationsPanel(props: {
       );
     };
   }, [draftKey, account, waiting]);
+  // Another draft kept for this panel shows once the one before it is saved or let go.
+  useLayoutEffect(() => {
+    if (editing !== null)
+      waiting.splice(
+        0,
+        waiting.length,
+        ...waiting.filter((draft) => draft.session !== editing.session),
+      );
+    else if (waiting.length > 0 && runsOf === null && switchOf === null) setEditing(waiting[0]!);
+  }, [editing, runsOf, switchOf, waiting]);
   // Back, Close, Cancel, and a notice leave the builder through here, so a
   // draft with changes asks first.
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
@@ -756,9 +765,6 @@ function OwnerAutomationsPanel(props: {
     if (leavingRef.current) props.onStayed?.();
     setLeaving(null);
   };
-  // A switched-off automation's notice, and Try again on its run, go to its
-  // switch in the list, which takes focus once its row shows.
-  const [switchOf, setSwitchOf] = useState<{ automationId: string } | null>(null);
   const showControls = (automationId: string) =>
     leave(() => {
       setEditing(null);

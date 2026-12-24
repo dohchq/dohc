@@ -91,6 +91,7 @@ import type { LocalAppRow } from "../workspaces/localAppStore";
 import { intakeAppId, intakeLocalCompatibilityRefusal } from "../workspaces/localIntakes";
 import { APP_PUBLICATION_LIMITS } from "../workspaces/ownerAppPublication";
 import { MAIN_ONLY_SCHEMA_CHANGES } from "../workspaces/localPreviewStore";
+import { MOVED, notTheirs, OTHER_ACCOUNT } from "./changeAccount";
 import { collectionHistoryAuthors, type CollectionHistoryNames } from "./collectionHistoryAuthors";
 import {
   assertSourcePathsNotHeld,
@@ -151,16 +152,6 @@ const NAMED_ACTIONS: readonly string[] = [
   "removeGrant",
   "approval",
 ];
-
-// What a change's page hears when nothing ran, so it keeps the change as it was.
-const OTHER_ACCOUNT: AppOperationRefusal = {
-  code: "other_account",
-  message: "This change was made in another account. It waits until that account signs in.",
-};
-const MOVED: AppOperationRefusal = {
-  code: "moved",
-  message: "This Collection is on a server now. Try again.",
-};
 
 /** A window's request, and apart from it the account whose change it is, which nothing below may take for authority. */
 function parseRequest(raw: unknown): DesktopDatasetRequest & { account?: string | null } {
@@ -305,21 +296,19 @@ export function createDatasetHandler<
         throw new Error("Too many Collection requests are running. Wait for one to finish.");
       invocations.set(invocationId, invocation);
     }
-    const onlyHere = request.action === "invoke" && "onlyHere" in request && request.onlyHere;
+    const onlyHere = "onlyHere" in request && request.onlyHere;
     // The data a change goes through holds one sign-in and refuses once that changes, so asking on arrival and
     // right before it sends is enough. A list on this computer takes its change whoever is signed in.
-    const notTheirs = () =>
-      account !== undefined &&
-      !onlyHere &&
-      (account === null || dependencies.signedInAccount?.() !== account);
+    const isNotTheirs = () =>
+      notTheirs({ account, onlyHere }, dependencies.signedInAccount?.() ?? null);
     const assertTheirs = () => {
-      if (notTheirs()) throw new AppBackendRuntimeError(OTHER_ACCOUNT);
+      if (isNotTheirs()) throw new AppBackendRuntimeError(OTHER_ACCOUNT);
     };
     const refusalOf = (error: unknown): AppOperationRefusal | null => {
       if (isAppBackendRuntimeError(error)) return error.refusal;
       if (!failedBeforeServer(error)) return null;
       if (onlyHere) return MOVED;
-      return notTheirs() ? OTHER_ACCOUNT : null;
+      return isNotTheirs() ? OTHER_ACCOUNT : null;
     };
     let formFailure: ((error: unknown) => CreationPartial) | undefined;
     let formPartial: CreationPartial | undefined;

@@ -11,7 +11,7 @@ import { type LocalDatasetHost, type LocalDatasetInvocation } from "../workspace
 import { generateDatasetSources } from "../workspaces/datasetGenerator";
 import { type AppDatasetCapability, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import { reachingServer, type OwnerDatasetData } from "../workspaces/remoteDataset";
+import { onServer, reachingServer, type OwnerDatasetData } from "../workspaces/remoteDataset";
 import type { NamedDatasetData } from "../workspaces/namedDataset";
 import { DatasetResult, type DatasetPlace } from "@dohc/cli/dataset";
 import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
@@ -976,6 +976,65 @@ describe("a change and the account it was made in", () => {
       ).toMatchObject({ kind: "refused", code: "moved" });
     },
   );
+
+  const field = "00000000-0000-4000-8000-000000000004";
+  const { operationId: _, input: __, idempotencyKey: ___, ...asked } = change;
+  const uploads = {
+    ...asked,
+    action: "upload",
+    name: "ticket.txt",
+    contentType: "text/plain",
+    bytes: new Uint8Array([1]),
+    idempotencyKey: "file",
+    fieldId: field,
+  };
+  const imports = {
+    ...asked,
+    action: "invokeMany",
+    operationId: datasetId,
+    rows: [{ input: {}, idempotencyKey: "row" }],
+  };
+  /** The list, with a field for files. */
+  const withFiles = async () => ({
+    tables: [{ fields: [{ fieldId: field, type: "attachment" }] }],
+    operations: [{ fieldIds: [field], readOnly: false }],
+  });
+
+  it.each([
+    ["a file, nobody signed in", uploads, null, null],
+    ["a file, the session run out", uploads, "ana", null],
+    ["a file, someone else signed in", uploads, "ana", "ben"],
+    ["an import, nobody signed in", imports, null, null],
+    ["an import, the session run out", imports, "ana", null],
+    ["an import, someone else signed in", imports, "ana", "ben"],
+  ])("a list on this computer takes %s", async (_what, request, account, signedIn) => {
+    const upload = vi.fn(async (_input: object) => ({ file: {}, replayed: false })),
+      invokeMany = vi.fn(async (_input: object) => ({ rows: [] })),
+      invoke = vi.fn();
+    const f = home(
+      signedIn,
+      async () =>
+        ({ upload, invokeMany, invoke, describe: withFiles }) as unknown as OwnerDatasetData,
+    );
+    const send = request === uploads ? upload : invokeMany;
+    await f.handler("window", { ...request, account, onlyHere: true });
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0]![0]).not.toHaveProperty("account");
+    // Once the list is on a server, neither goes there unseen.
+    const there = home(signedIn, async () =>
+      onServer(
+        { upload, invokeMany, invoke, describe: withFiles } as unknown as OwnerDatasetData,
+        "relay.example",
+      ),
+    );
+    await expect(there.handler("window", { ...request, account, onlyHere: true })).rejects.toThrow(
+      "on relay.example now",
+    );
+    await expect(there.handler("window", { ...request, account })).rejects.toThrow(
+      "another account",
+    );
+    expect(send).toHaveBeenCalledOnce();
+  });
 
   it("still runs a change to a list on this computer after another account signed in", async () => {
     const f = home("ben");

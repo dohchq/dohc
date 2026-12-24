@@ -249,6 +249,8 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
   // The last read found the Collection on a server. Someone else's always is.
   const [heldOnServer, setHeldOnServer] = useState(false);
   const onServer = !owner || heldOnServer || copy !== undefined;
+  // What a change goes with. Nothing here keeps one to a Collection this page knows only from this computer.
+  const madeBy = { account, ...(!onServer && { onlyHere: true as const }) };
   // Rises when automations changed records; the table reads them again in place.
   const [recordsChanged, setRecordsChanged] = useState(0);
   // Rises with each change this page makes, which History beside the table shows.
@@ -396,8 +398,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
           ...addressInput(input),
           action: "invoke",
           ...(invocationId ? { invocationId } : {}),
-          // Nothing here keeps a change to a Collection this page knows only from this computer.
-          ...(changes && { account, ...(!onServer && { onlyHere: true as const }) }),
+          ...(changes && madeBy),
         });
       result = changes ? await send() : await whenSettled(send, signal);
     } finally {
@@ -415,13 +416,17 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     if (changes) setWrites((value) => value + 1);
     return result;
   };
+  /** When a Collection taken for one on this computer turns down a file or an import, the page reads again where it is. */
+  const orReadAgain = <Result,>(sent: Promise<Result>): Promise<Result> =>
+    sent.catch((error: unknown) => {
+      if (!onServer) readQuietly(false);
+      throw error;
+    });
   const invokeMany: CsvInvokeMany = async (input, signal) => {
     signal.throwIfAborted();
-    const result = await bridge().dataset({
-      ...addressInput(input),
-      action: "invokeMany",
-      account,
-    });
+    const result = await orReadAgain(
+      bridge().dataset({ ...addressInput(input), action: "invokeMany", ...madeBy }),
+    );
     signal.throwIfAborted();
     if (result.kind !== "invoked-many") throw Error("dohc could not confirm the save.");
     if (result.rows.some((row) => row.kind === "saved")) setWrites((value) => value + 1);
@@ -1232,14 +1237,16 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
             signal.throwIfAborted();
             const bytes = new Uint8Array(await file.arrayBuffer());
             signal.throwIfAborted();
-            const result = await bridge().dataset({
-              ...addressInput(input),
-              action: "upload",
-              name: file.name,
-              contentType: file.type,
-              bytes,
-              account,
-            });
+            const result = await orReadAgain(
+              bridge().dataset({
+                ...addressInput(input),
+                action: "upload",
+                name: file.name,
+                contentType: file.type,
+                bytes,
+                ...madeBy,
+              }),
+            );
             signal.throwIfAborted();
             if (result.kind !== "uploaded") throw Error("dohc could not confirm the file upload.");
             return result.file;

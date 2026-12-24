@@ -68,6 +68,10 @@ export const DatasetCatalogPage = z
   })
   .strict();
 
+/** `onlyHere`: the window took the Collection for one on this computer alone, so a server's refuses the change unsent. */
+interface FromWindow {
+  onlyHere?: boolean;
+}
 export interface OwnerDatasetData {
   prepareMigrationCandidate?(
     input: Parameters<RuntimeDatasetHost["prepareMigration"]>[1],
@@ -154,18 +158,17 @@ export interface OwnerDatasetData {
    */
   approvedRevision(datasetId: string, options?: { current?: boolean }): Promise<DatasetRevision>;
   /**
-   * With `after`, the owner's server returns the journal from there, when it fits. `onlyHere`: the window
-   * took the Collection for one on this computer alone, so a server's refuses it unsent.
+   * With `after`, the owner's server returns the journal from there, when it fits.
    */
   invoke(
-    input: LocalDatasetInvocation & { after?: DatasetCursor; onlyHere?: boolean },
+    input: LocalDatasetInvocation & { after?: DatasetCursor } & FromWindow,
   ): Promise<DatasetInvocationResult & { catchUp?: DatasetCatchUp; place?: DatasetPlace }>;
   /** Runs one write on many records. Each row answers its own outcome, in order. */
   invokeMany?(
-    input: LocalDatasetBatch,
+    input: LocalDatasetBatch & FromWindow,
   ): Promise<{ rows: DatasetRowOutcome[]; place?: DatasetPlace }>;
   upload(
-    input: Extract<DatasetRequest, { action: "upload" }> & { signal?: AbortSignal },
+    input: Extract<DatasetRequest, { action: "upload" }> & { signal?: AbortSignal } & FromWindow,
   ): Promise<{ file: AppBackendFile; replayed: boolean }>;
   file(
     input: Extract<DatasetRequest, { action: "file" }> & { signal?: AbortSignal },
@@ -1137,6 +1140,17 @@ export function createDatasetAuthorityRouter(
  */
 export function onServer(data: OwnerDatasetData, host: string): OwnerDatasetData {
   const place = { kind: "server" as const, host };
+  const refusing =
+    <Input extends FromWindow, Result>(send: (input: Input) => Promise<Result>) =>
+    async ({ onlyHere, ...input }: Input): Promise<Result> => {
+      if (onlyHere)
+        throw new AppBackendRuntimeError({
+          code: "moved",
+          message: `This Collection is on ${host} now. Try again.`,
+        });
+      return send(input as Input);
+    };
+  const { invokeMany } = data;
   return {
     ...data,
     inspect: async (datasetId, options) => ({
@@ -1145,14 +1159,9 @@ export function onServer(data: OwnerDatasetData, host: string): OwnerDatasetData
         : { dataset: await data.describe(datasetId, options) }),
       place,
     }),
-    invoke: async ({ onlyHere, ...input }) => {
-      if (onlyHere)
-        throw new AppBackendRuntimeError({
-          code: "moved",
-          message: `This Collection is on ${host} now. Try again.`,
-        });
-      return data.invoke(input);
-    },
+    invoke: refusing((input) => data.invoke(input)),
+    upload: refusing((input) => data.upload(input)),
+    ...(invokeMany && { invokeMany: refusing((input) => invokeMany.call(data, input)) }),
   };
 }
 

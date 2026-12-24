@@ -479,6 +479,158 @@ describe("while an account's session has run out", () => {
   });
 });
 
+// Another window lets go of a change while its account's session is out. What main said of it before is out of date.
+describe("a change checked before its session ran out, and let go of meanwhile", () => {
+  const saves = {
+    "the next save works": async (_pc: Computer) => {},
+    "the next save fails": async (pc: Computer) => {
+      pc.hold(async () => {
+        throw new Error("EIO");
+      });
+    },
+    "the next save hangs": async (pc: Computer) => {
+      pc.hold(() => new Promise(() => {}));
+    },
+  };
+  const waitsForSave = { "the next save hangs": 2100 } as Record<string, number>;
+
+  it.each(Object.keys(saves) as (keyof typeof saves)[])("never goes when %s", async (how) => {
+    const pc = computer(),
+      a = windowOn(pc, { offline: true });
+    a.queue.enqueue(create("first"));
+    a.queue.enqueue(create("second"));
+    await vi.waitFor(() => expect(pc.disk.size).toBe(2));
+    a.page.sync({ ...a, offline: false });
+    await vi.waitFor(() => expect(a.sent).toHaveLength(1));
+    const { key } = pc.entries().find((entry) => valuesOf(entry) === "second")!;
+    await stay("A", { expired: true });
+    a.sent[0]!.answer.resolve({ result: { id: 1 } });
+    await tick();
+    pc.disk.delete(key);
+    pc.removed.add(key);
+    a.checkChanges.mockImplementation((async () => ({
+      serverOnline: true,
+      otherEpoch: [],
+      gone: [key],
+    })) as never);
+    await saves[how](pc);
+    await stay("A");
+    await new Promise((resolve) => setTimeout(resolve, waitsForSave[how] ?? 20));
+    expect(a.sent).toHaveLength(1);
+    expect(a.queue.size).toBe(0);
+  });
+
+  it("goes back to the person when the server was reset meanwhile", async () => {
+    const pc = computer(),
+      a = windowOn(pc, { offline: true });
+    a.queue.enqueue(create("first"));
+    a.queue.enqueue(create("second"));
+    await vi.waitFor(() => expect(pc.disk.size).toBe(2));
+    a.page.sync({ ...a, offline: false });
+    await vi.waitFor(() => expect(a.sent).toHaveLength(1));
+    await stay("A", { expired: true });
+    a.sent[0]!.answer.resolve({ result: { id: 1 } });
+    await tick();
+    a.checkChanges.mockImplementation((async (keys: string[]) => ({
+      serverOnline: true,
+      otherEpoch: keys,
+      gone: [],
+    })) as never);
+    await stay("A");
+    await tick();
+    expect(a.sent).toHaveLength(1);
+    expect(seen(a.queue)).toEqual([["record", "second", false]]);
+  });
+
+  it("is asked about again when its own save was still out", async () => {
+    const pc = computer(),
+      a = windowOn(pc, { offline: true });
+    a.queue.enqueue(create("Lisbon"));
+    await vi.waitFor(() => expect(pc.disk.size).toBe(1));
+    const slow = deferred<void>();
+    pc.hold(() => slow.promise);
+    a.page.sync({ ...a, offline: false });
+    await tick();
+    expect(a.sent).toHaveLength(0);
+    const [key] = pc.disk.keys();
+    await stay("A", { expired: true });
+    pc.disk.clear();
+    pc.removed.add(key!);
+    a.checkChanges.mockImplementation((async () => ({
+      serverOnline: true,
+      otherEpoch: [],
+      gone: [key],
+    })) as never);
+    await stay("A");
+    slow.resolve();
+    await tick();
+    expect(a.sent).toHaveLength(0);
+    expect(a.queue.size).toBe(0);
+  });
+});
+
+it("a late word that main had no session finds the account back, and goes again", async () => {
+  const a = windowOn(computer(), noFile);
+  a.queue.enqueue(create("Lisbon"));
+  expect(a.sent).toHaveLength(1);
+  await stay("A", { expired: true });
+  await stay("A");
+  a.sent[0]!.answer.reject(refused("other_account"));
+  await vi.waitFor(() => expect(a.sent).toHaveLength(2));
+  expect(a.sent[1]!.request).toEqual(a.sent[0]!.request);
+});
+
+describe("a new relay address while a save to the old one's file is out", () => {
+  const moved = async (offline = true) => {
+    const old = computer(),
+      now = computer(),
+      slow = deferred<void>();
+    old.hold(() => slow.promise);
+    let pc = old;
+    const a = windowOn(old, { offline, saveChanges: (change) => pc.save(change) });
+    a.queue.enqueue(create("Lisbon"));
+    await tick();
+    pc = now;
+    return { old, now, slow, a };
+  };
+
+  it("saves again there, with no page of the list open, whatever the old save says", async () => {
+    const { now, slow, a } = await moved();
+    a.close();
+    await stay("A", { relay: "new.test" });
+    await vi.waitFor(() => expect(now.entries().map(valuesOf)).toEqual(["Lisbon"]));
+    slow.reject(new Error("EIO"));
+    await tick();
+    expect(tableChangesAtRisk()).toEqual([]);
+  });
+
+  it("isn't safe to quit when only the old file has it", async () => {
+    const { now, slow, a } = await moved();
+    now.hold(async () => {
+      throw new Error("EIO");
+    });
+    a.close();
+    await stay("A", { relay: "new.test" });
+    slow.resolve();
+    await tick();
+    expect(now.disk.size).toBe(0);
+    expect(tableChangesAtRisk()).toHaveLength(1);
+  });
+
+  it("a request still waiting for the old save goes once the new file has it", async () => {
+    const { now, slow, a } = await moved(false);
+    const there = deferred<void>();
+    now.hold(() => there.promise);
+    await stay("A", { relay: "new.test" });
+    slow.resolve();
+    await tick();
+    expect(a.sent).toHaveLength(0);
+    there.resolve();
+    await vi.waitFor(() => expect(a.sent).toHaveLength(1));
+    expect(now.entries().map(valuesOf)).toEqual(["Lisbon"]);
+  });
+});
+
 it("saves again for a new relay address, with no page of the list open", async () => {
   const pc = computer(),
     a = windowOn(pc, { offline: true });

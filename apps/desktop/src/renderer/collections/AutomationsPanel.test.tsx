@@ -478,6 +478,52 @@ describe("a list's ⚡ panel, when another account signs in", () => {
     await waitFor(() => expect(name()).toBe(first === "Secret one" ? "Secret two" : "Secret one"));
   });
 
+  it("gives a kept draft to one of two builders that open together", async () => {
+    makeBridge(read([summary(stamp), summary(nudge)]));
+    const user = userEvent.setup();
+    await signIn("A");
+    open();
+    await rename(user, "Secret one");
+    cleanup();
+    render(
+      <AccountGate>
+        <ListPanel />
+        <ListPanel />
+      </AccountGate>,
+    );
+    await screen.findByRole("button", { name: "Stamp the finish date" });
+    expect(name()).toBe("Secret one");
+    cleanup();
+    open();
+    await waitFor(() => expect(name()).toBe("Secret one"));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await screen.findByRole("button", { name: "Secret one" });
+    expect(name()).toBeUndefined();
+  });
+
+  it("asks which computer runs schedules only while its account has a session", async () => {
+    const { bridge, hostChanged } = makeBridge(read([summary(stamp), summary(nudge)]));
+    const user = userEvent.setup();
+    await signIn("A");
+    const session = (expired: boolean) => {
+      const account = { account: "A", expired, relay: null, changes: answers, answer: ++answers };
+      return act(async () => {
+        hearListAccount(account, true);
+        for (const [listener] of bridge.onCloudSessionChanged.mock.calls as unknown as [
+          (event: object) => void,
+        ][])
+          listener({ phase: "ready", account });
+      });
+    };
+    await session(true);
+    open();
+    await user.click(await screen.findByRole("button", { name: "Stamp the finish date" }));
+    await act(async () => hostChanged("ws-1"));
+    expect(bridge.readScheduleHost).not.toHaveBeenCalled();
+    await session(false);
+    await waitFor(() => expect(bridge.readScheduleHost).toHaveBeenCalled());
+  });
+
   it("does nothing on a Try again of the account that left", async () => {
     const { bridge } = makeBridge(read([summary(stamp), summary(nudge)]));
     const user = userEvent.setup();

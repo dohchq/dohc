@@ -1,6 +1,5 @@
 import type { CollectionValue } from "@dohc/workspace-contracts";
 import { useMemo, useRef } from "react";
-import type { CanvasContext } from "./canvas/types";
 import { collectionChangeShell, type CollectionChangeReports } from "./collectionChangeShells";
 import {
   discardCollectionFieldWrite,
@@ -14,9 +13,7 @@ import { display, jsonValue } from "./transactionalCollectionModel";
 export interface NoticeOwner {
   readonly account: string | null;
 }
-export interface ListReports extends Pick<CollectionChangeReports, "onError" | "onSettled"> {
-  onNotice?: CanvasContext["notice"];
-}
+export type ListReports = Pick<CollectionChangeReports, "onError" | "onSettled" | "onNotice">;
 
 const posted = new Map<string, { owner: NoticeOwner; clear(): void }>();
 

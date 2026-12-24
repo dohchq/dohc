@@ -40,6 +40,8 @@ interface Kind {
   shows?: "board";
   /** A new record, which comes back in the panel. Other typing comes back on its cell. */
   draft?: true;
+  /** What the list's first record holds before. */
+  holds?: Record<string, string>;
   mine: Typing;
   /** The same kind of typing by someone else, or by the same person later. */
   other: Typing;
@@ -97,6 +99,31 @@ const kinds: Record<string, Kind> = {
         expect(hand.mark("Friend")).toBe("refused");
       },
       sent: /"Friend":"c2"/,
+    },
+    other: {
+      start: async () => {
+        await hand.editCell("Friend");
+        await hand.chooseFriend("Alice");
+      },
+      shown: () => {
+        expect(hand.cell("Friend").textContent).toMatch(/Alice|c1/);
+        expect(hand.mark("Friend")).toBe("refused");
+      },
+      sent: /"Friend":"c1"/,
+    },
+  },
+  "a relation taken away": {
+    holds: { Friend: "c2" },
+    mine: {
+      start: async () => {
+        await hand.editCell("Friend");
+        hand.press("Remove c2 from Friend");
+      },
+      shown: () => {
+        expect(hand.cell("Friend").textContent).not.toMatch(/Bea|c2|Alice|c1/);
+        expect(hand.mark("Friend")).toBe("refused");
+      },
+      sent: /"Friend":(null|"")/,
     },
     other: {
       start: async () => {
@@ -221,6 +248,7 @@ describe.each(cases)("%s, in a list %s", (name, place: Place) => {
   const open = async (account: string | null) => {
     const main = listMain(place, listRules(kind.rules)),
       shell = listShell();
+    Object.assign(main.rows[0]!.values, kind.holds);
     main.set(account);
     openListWindow(shell, listPlace(shell, kind.shows ? { shows: kind.shows } : {}));
     await listReady();

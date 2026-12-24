@@ -5,6 +5,7 @@ import type { BoardViewProps } from "@dohc/collection-views";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type { WindowAccountAnswer } from "../ipc/bridgeContract";
+import { MOVED, notTheirs, OTHER_ACCOUNT } from "../ipc/changeAccount";
 import type {
   OfflineCollectionWritesChange,
   PersistedOfflineWrite,
@@ -45,7 +46,7 @@ const field = (fieldId: string, type: string, more: object = {}) => ({
   unique: false,
   ...more,
 });
-const shown = ["Name", "Amount", "Tags", "Day", "Friend", "Code", "Status"];
+const shown = ["Name", "Amount", "Tags", "Day", "Friend", "Code", "Status", "File"];
 
 /** `panel`: a new record needs a field the table doesn't show, so it opens in the panel. */
 export const listRules = ({ panel = false, creates = true } = {}): DatasetDescription =>
@@ -68,6 +69,7 @@ export const listRules = ({ panel = false, creates = true } = {}): DatasetDescri
           }),
           field("Code", "text"),
           field("Status", "select", { options: ["Todo", "Done"] }),
+          field("File", "attachment"),
           field("Hidden", "text", { required: panel }),
         ],
       },
@@ -87,6 +89,11 @@ interface Asked {
   operationId?: string;
   idempotencyKey?: string;
   input?: { values?: Record<string, AppBackendJson>; group?: { fieldId: string; value: unknown } };
+  /** Of an upload. */
+  name?: string;
+  bytes?: Uint8Array;
+  /** Of an import. */
+  rows?: Pick<Asked, "input" | "idempotencyKey">[];
 }
 
 /** Main, for one window. Another computer's window would have its own. */
@@ -173,7 +180,8 @@ export function listMain(place: "here" | "server", rules = listRules()) {
     host: HOST,
   });
   const dataset = async (asked: Asked) => {
-    const changesIt = asked.action === "invoke" && asked.operationId !== "read";
+    const sends = asked.action === "upload" || asked.action === "invokeMany",
+      changesIt = sends || (asked.action === "invoke" && asked.operationId !== "read");
     if (changesIt) main.asked.push(asked);
     await main.gate?.(asked);
     const there = main.place === "server" ? { place: { kind: "server", host: HOST } } : {};
@@ -184,7 +192,7 @@ export function listMain(place: "here" | "server", rules = listRules()) {
         ...there,
         ...(main.place === "server" ? { copy: copy() } : {}),
       };
-    if (asked.action !== "invoke") return { kind: "none" };
+    if (!sends && asked.action !== "invoke") return { kind: "none" };
     if (!changesIt) {
       const group = asked.input?.group;
       return {
@@ -197,16 +205,45 @@ export function listMain(place: "here" | "server", rules = listRules()) {
         ...(main.place === "server" ? { copy: copy() } : {}),
       };
     }
-    const no = (code: string) => ({ kind: "refused", code, message: code });
-    if (asked.onlyHere && main.place === "server") return no("moved");
-    if (!asked.onlyHere && (!main.signed() || asked.account !== now.account))
-      return no("other_account");
+    // A page hears of a refused file or import as an error.
+    const no = (code: string, message = code) => {
+      if (sends) throw new Error(message);
+      return { kind: "refused", code, message: code };
+    };
+    if (asked.onlyHere && main.place === "server") return no(MOVED.code, MOVED.message);
+    if (notTheirs(asked, main.signed() ? now.account : null))
+      return no(OTHER_ACCOUNT.code, OTHER_ACCOUNT.message);
     const refused = main.refuse?.(asked);
     if (refused) return no(refused);
     const again = main.ran.findIndex(
       ({ idempotencyKey }) => idempotencyKey === asked.idempotencyKey,
     );
     if (again < 0) main.ran.push(asked);
+    if (asked.action === "upload")
+      return {
+        kind: "uploaded",
+        file: {
+          fileId: "file-0000000000001",
+          name: asked.name,
+          contentType: "text/plain",
+          byteLength: asked.bytes!.byteLength,
+          sha256: "a".repeat(64),
+        },
+        replayed: false,
+      };
+    if (asked.action === "invokeMany") {
+      for (const { input } of asked.rows!)
+        main.rows.push({ id: main.rows.length + 1, version: 1, values: input!.values! });
+      return {
+        kind: "invoked-many",
+        rows: asked.rows!.map(() => ({
+          kind: "saved",
+          result: { id: 1, version: 1 },
+          revision: 1,
+          replayed: false,
+        })),
+      };
+    }
     const values = asked.input?.values ?? {};
     const { id } = asked.input as { id?: number };
     const row = main.rows.find((entry) => entry.id === id);
@@ -252,6 +289,9 @@ export function listMain(place: "here" | "server", rules = listRules()) {
     readWorkspaceText: async () => {
       throw new Error("missing");
     },
+    createWorkspaceFile: async ({ relativePath }: { relativePath: string }) => ({
+      path: relativePath,
+    }),
     findDatasetCollection: async () => ({ status: "unavailable" }),
     listAutomationHolds: async () => ({ holds: [], stops: [], unreadable: false }),
   };

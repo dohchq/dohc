@@ -1,6 +1,7 @@
 import { parseAppBackendJson, type AppBackendJson } from "@dohc/security-contract/app-backend";
 import {
   datasetColumnFields,
+  isDatasetDate,
   isDatasetWebAddress,
   type DatasetColumnField,
   type DatasetDescription,
@@ -206,6 +207,8 @@ export function inputProblem(field: TransactionalField, value: AppBackendJson): 
   if (value === null || value === "") return field.required ? `Enter ${field.name}.` : null;
   if (field.type === "number" && (typeof value !== "number" || !Number.isFinite(value)))
     return "Enter a number.";
+  if (field.type === "date" && (typeof value !== "string" || !isDatasetDate(value)))
+    return "Enter a date.";
   if (
     field.type === "attachment" &&
     (typeof value !== "string" || !/^[A-Za-z0-9_-]{16,128}$/.test(value))

@@ -1,0 +1,20 @@
+import type { AppOperationRefusal } from "@dohc/app-backend-runtime";
+
+// What a change's page hears when nothing ran, so it keeps the change as it was.
+export const OTHER_ACCOUNT: AppOperationRefusal = {
+  code: "other_account",
+  message: "This change was made in another account. It waits until that account signs in.",
+};
+export const MOVED: AppOperationRefusal = {
+  code: "moved",
+  message: "This Collection is on a server now. Try again.",
+};
+
+/** Whose change a window's request is, and whether its page takes the Collection for one on this computer alone. */
+export interface MadeBy {
+  account?: string | null;
+  onlyHere?: boolean;
+}
+/** Whether main turns the change away: `signedIn` is the account with a session now. A list on this computer takes its change whoever that is. */
+export const notTheirs = ({ account, onlyHere }: MadeBy, signedIn: string | null): boolean =>
+  account !== undefined && !onlyHere && (account === null || signedIn !== account);

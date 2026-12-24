@@ -429,6 +429,12 @@ function cellValue(
 const sameValue = (a: AppBackendJson, b: AppBackendJson) =>
   JSON.stringify(a) === JSON.stringify(b) || (isEmptyValue(a) && isEmptyValue(b));
 
+/** What an editor that went had in it: its value, or its text where the field can't take that. */
+function leftValue({ value, text }: TableAbandonedDraft): AppBackendJson {
+  const taken = value === undefined ? undefined : jsonValue(value);
+  return taken === undefined ? text : taken;
+}
+
 // The page draws again whenever a change is queued or confirmed. The table's props stay the same
 // through that, so the table does not: each cell reads its own change from the queue.
 const DataTable = memo(TableView);
@@ -1586,7 +1592,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   function keepDraftText(left: TableAbandonedDraft): void {
     const field = table?.fields.find((entry) => entry.fieldId === left.field);
     if (!field) return;
-    const value = left.value === undefined ? left.text : (jsonValue(left.value) ?? left.text);
+    const value = leftValue(left);
     if (alive.current) {
       changeDraft(field.fieldId, value);
       return;
@@ -2124,9 +2130,14 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       if (draft.recordId === NEW_RECORD) return leftInDraft.current(draft);
       if (!field) return;
       const shown = view.statuses.get(draft.recordId, draft.field),
-        value = (Array.isArray(draft.value) && jsonValue(draft.value)) || draft.text;
-      // What the cell shows already is no change to keep.
-      if (row && display(value) === display(cellValue(shown, row.values[draft.field]))) return;
+        value = draft.picker ? leftValue(draft) : draft.text,
+        there = row && (cellValue(shown, row.values[draft.field]) ?? null);
+      // What the cell shows already is no change to keep. Choices can read alike and differ.
+      if (
+        there !== undefined &&
+        (draft.picker ? sameValue(value, there) : value === display(there))
+      )
+        return;
       queue.hold(
         { id: JSON.parse(draft.recordId) as string | number },
         field,
@@ -2548,6 +2559,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                           field: field.fieldId,
                           text: display(value),
                           value: value as CollectionValue,
+                          picker: true,
                         })
                       }
                     />
