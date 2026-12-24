@@ -1,7 +1,18 @@
-import { createContext, use } from "react";
+import { createContext, use, useEffect } from "react";
 import { z } from "zod";
+import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type { AppData } from "../../ipc/bridgeContract";
+import { textHash } from "../textHash";
 import { answered, AppReads, ownWrite, readsDue, readsShown, type AppRead } from "./appReads";
+import {
+  listRead,
+  ListReads,
+  listWrote,
+  noReads,
+  type ListAnswer,
+  type ListAsk,
+  type ListWrite,
+} from "./listReads";
 
 // What each widget last showed this person, kept on this device. It holds short fingerprints and
 // ids, never names, paths or contents. A widget whose content differs from it is due a mark.
@@ -11,6 +22,8 @@ const Entry = z.object({
   unseen: z.literal(true).optional(),
   // The answers an app got here.
   app: AppReads.optional(),
+  // The records a list showed here.
+  list: ListReads.optional(),
 });
 type Entry = z.infer<typeof Entry>;
 type Widget = Entry & {
@@ -19,9 +32,10 @@ type Widget = Entry & {
   // Moves with each change that is due. 0 while none is.
   beat: number;
   saving: boolean;
-  // The app's writes still out, and the answers that came meanwhile with the writes each waits for.
+  // The app's or list's writes still out, and the answers that came meanwhile with the writes each
+  // waits for. Comparing one says whether a mark is due.
   writes: Set<string>;
-  held: { read: AppRead; waits: Set<string> }[];
+  held: { compare(): boolean; waits: Set<string> }[];
   // Its live editors. One that has reported an edit reports all of them.
   editors: number;
   reports: boolean;
@@ -129,17 +143,59 @@ export class SeenCanvas {
       if (event.id > known) this.show(id, "work", String(event.id));
       return;
     }
-    const reads = (widget.app ??= {});
     if (event.kind === "write") {
       widget.writes.add(event.id);
       return;
     }
     if (event.kind === "wrote") {
-      widget.writes.delete(event.id);
-      if (event.saved) ownWrite(reads, event.saved.dataset, event.saved.revision);
-      for (const { waits } of widget.held) waits.delete(event.id);
-    } else widget.held.push({ read: event, waits: new Set(widget.writes) });
-    this.compare(id, widget, reads);
+      const { saved } = event;
+      this.wrote(id, widget, event.id, () => {
+        if (saved) ownWrite((widget.app ??= {}), saved.dataset, saved.revision);
+      });
+    } else this.answer(id, widget, () => answered((widget.app ??= {}), event));
+  }
+
+  /** A list in this widget now shows this answer. */
+  list(id: string, ask: ListAsk, answer: ListAnswer): void {
+    const widget = this.widget(id);
+    this.answer(id, widget, () => {
+      const due = listRead((widget.list ??= noReads()), ask, answer);
+      // What changed is taken over here, so only this says that a mark is still due.
+      if (due) widget.unseen = true;
+      return due;
+    });
+  }
+
+  /** A list in this widget has these fields, under the rules with this hash. */
+  fields(id: string, fields: string, rules: string): void {
+    const widget = this.widget(id);
+    this.answer(id, widget, () => {
+      this.show(id, "fields", fields, widget.list?.rules.includes(rules));
+      return false;
+    });
+  }
+
+  /** A list in this widget started a write. Call what this returns once it ends, with what it saved. */
+  writing(id: string): (saved: readonly ListWrite[]) => void {
+    const widget = this.widget(id);
+    const write = crypto.randomUUID();
+    widget.writes.add(write);
+    return (saved) =>
+      this.wrote(id, widget, write, () => {
+        if (saved.length) listWrote((widget.list ??= noReads()), saved);
+      });
+  }
+
+  private answer(id: string, widget: Widget, compare: () => boolean) {
+    widget.held.push({ compare, waits: new Set(widget.writes) });
+    this.compare(id, widget);
+  }
+
+  private wrote(id: string, widget: Widget, write: string, take: () => void) {
+    widget.writes.delete(write);
+    take();
+    for (const { waits } of widget.held) waits.delete(write);
+    this.compare(id, widget);
   }
 
   /** The app started again, so nobody says how the writes it had out ended. */
@@ -147,14 +203,13 @@ export class SeenCanvas {
     if (widget.writes.size === 0) return;
     widget.writes.clear();
     for (const { waits } of widget.held) waits.clear();
-    this.compare(id, widget, (widget.app ??= {}));
+    this.compare(id, widget);
   }
 
-  private compare(id: string, widget: Widget, reads: AppReads) {
+  private compare(id: string, widget: Widget) {
     let due = false;
     // In the order they came.
-    while (widget.held[0]?.waits.size === 0)
-      due = answered(reads, widget.held.shift()!.read) || due;
+    while (widget.held[0]?.waits.size === 0) due = widget.held.shift()!.compare() || due;
     this.save(id, widget, APP_SAVE_MS);
     if (due) this.due(id, widget);
   }
@@ -205,6 +260,7 @@ export class SeenCanvas {
         shown: { ...kept?.shown },
         ...(kept?.unseen ? { unseen: true as const } : {}),
         ...(kept?.app ? { app: kept.app } : {}),
+        ...(kept?.list ? { list: kept.list } : {}),
         next: new Map(),
         beat: kept?.unseen || (kept?.app && readsDue(kept.app)) ? ++beats : 0,
         saving: false,
@@ -252,6 +308,7 @@ export class SeenCanvas {
       shown: widget.shown,
       ...(widget.unseen ? { unseen: true } : {}),
       ...(widget.app ? { app: widget.app } : {}),
+      ...(widget.list ? { list: widget.list } : {}),
     };
     try {
       localStorage.setItem(this.prefix + id, JSON.stringify(entry));
@@ -298,6 +355,9 @@ export interface SeenWidget {
   show(part: string, value: string, own?: boolean): void;
   markUnseen(): void;
   app(event: AppData): void;
+  list(ask: ListAsk, answer: ListAnswer): void;
+  fields(fields: string, rules: string): void;
+  writing(): (saved: readonly ListWrite[]) => void;
   editing(): () => void;
   edited(here: boolean): void;
   /** Whether an edit made in this window was made in this widget: the person is in no other one. */
@@ -308,3 +368,15 @@ export interface SeenWidget {
 /** The widget this component is drawn in. Null outside a canvas. */
 export const SeenWidgetContext = createContext<SeenWidget | null>(null);
 export const useSeenWidget = () => use(SeenWidgetContext);
+
+/** Tells the widget this list is in which fields it shows, under the rules with this hash. */
+export function useSeenFields(
+  table: DatasetDescription["tables"][number] | undefined,
+  rules: string | undefined,
+): void {
+  const widget = useSeenWidget();
+  const fields = table && textHash(JSON.stringify([table.name, table.fields])).toString(36);
+  useEffect(() => {
+    if (fields && rules) widget?.fields(fields, rules);
+  }, [widget, fields, rules]);
+}

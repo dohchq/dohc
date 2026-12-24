@@ -26,6 +26,8 @@ import {
   type TransactionalRow,
 } from "./transactionalCollectionModel";
 import type { TransactionalInvoke } from "./TransactionalCollectionPage";
+import { madeIn } from "./canvas/ownWrites";
+import type { SeenWidget } from "./canvas/seen";
 
 /** A value the person gave, with the field's definition they gave it under, so a later change to the field can tell whether it still fits. */
 export type Typed = { value: AppBackendJson; under: TransactionalField };
@@ -98,6 +100,8 @@ export interface WriteQueueRules {
  */
 export interface WriteQueueHost
   extends WriteQueueRules, Pick<CollectionChangeReports, "onError" | "onSettled"> {
+  /** The canvas widget the page is in. */
+  widget?: SeenWidget | null;
   confirmed(write: QueuedWrite, receipt: AppBackendJson): void;
   /**
    * A change that will not be sent again. True when the page's form shows
@@ -362,6 +366,7 @@ export class WriteQueue {
   private rulesFrom: Page | null = null;
   /** The page that made each change, which hears first what became of it. */
   private readonly madeBy = new WeakMap<QueuedWrite, WriteQueuePage>();
+  private readonly widgets = new WeakMap<QueuedWrite, SeenWidget>();
   /** The table's row in Notices for the changes that need the person, as its words and whether it offers Try again. Null while Notices holds none. */
   private reminded: string | null = null;
   /** The shell whose Notices hold that row and the rows below. A shell that opens later starts with none. */
@@ -620,6 +625,8 @@ export class WriteQueue {
       ...(queuedOffline ? { offlineQueued: true } : {}),
     };
     if (from) this.madeBy.set(write, from);
+    const widget = [...this.pages].find((page) => page.view === from)?.host?.widget;
+    if (widget) this.widgets.set(write, widget);
     if (queuedOffline && this.serializeOfflineWrites().length >= MAX_OFFLINE_WRITES_PER_TABLE) {
       const actual = this.serializeOfflineWrites().length + 1;
       const reason = `Offline queue limit exceeded: maximum ${MAX_OFFLINE_WRITES_PER_TABLE} queued changes per table (got ${actual}).`;
@@ -1340,6 +1347,7 @@ export class WriteQueue {
     this.changed();
     let answer: Promise<{ result: AppBackendJson }>;
     try {
+      madeIn(write.request, this.widgets.get(write) ?? null);
       answer = rules.invoke(write.request, flight.abort.signal);
     } catch (cause) {
       answer = Promise.reject(cause);

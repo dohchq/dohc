@@ -39,7 +39,7 @@ const collection = (reads: AppReads, dataset: string): Collection =>
   (reads[dataset] ??= { reads: [], own: [] });
 
 /** Moves `revision` up through the writes this widget made right after it. */
-function past(own: readonly number[], revision: number): number {
+export function past(own: readonly number[], revision: number): number {
   let at = revision;
   while (own.includes(at + 1)) at += 1;
   return at;

@@ -1,3 +1,4 @@
+import { useSeenWidget } from "./canvas/seen";
 import type { DateChoice } from "./collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "./fieldRemoval";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
@@ -235,7 +236,11 @@ export interface TransactionalCollectionPageProps extends CollectionResources {
   tableId: string;
   datasetPath?: string;
   onOpenRelatedTable?(target: { datasetPath: string; tableId: string; datasetId: string }): boolean;
-  invoke(request: TransactionalInvoke, signal: AbortSignal): Promise<{ result: AppBackendJson }>;
+  /** `revision`: how many changes the Collection had saved when it answered. */
+  invoke(
+    request: TransactionalInvoke,
+    signal: AbortSignal,
+  ): Promise<{ result: AppBackendJson; revision?: number }>;
   /** `identity` names one row in Notices, which a newer report with it replaces. */
   onError(fallback: string, error: unknown, retry: (() => void) | null, identity?: string): void;
   /** The records loaded, so the row their last failed load left in Notices goes. */
@@ -670,7 +675,18 @@ export function clearRememberedFieldLookupsForTests(): void {
   rememberedFieldLookups.clear();
 }
 function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
-  const { workspaceId, dataset, tableId, invoke, onError, confirmDelete, onCustomAction } = props;
+  const { workspaceId, dataset, tableId, onError, confirmDelete, onCustomAction } = props;
+  // On a canvas, the widget compares the records it reads with those it last showed.
+  const seen = useSeenWidget();
+  const invoke: typeof props.invoke = !seen
+    ? props.invoke
+    : async (input, signal) => {
+        const { result, revision } = await props.invoke(input, signal);
+        const operation = dataset.operations.find((op) => op.operationId === input.operationId);
+        if (revision !== undefined && operation?.readOnly && operation.tableId === tableId)
+          seen.list(input, { result, revision });
+        return { result, revision };
+      };
   const offline = props.copy?.offline ?? false;
   const savedPages =
     props.copy !== undefined && "coverage" in props.copy && props.copy.coverage === "saved-pages";
@@ -1044,6 +1060,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       updateFailed: props.copy?.updateFailed ?? false,
       offlineHost: props.copy?.host,
       persistOfflineWrites: props.onSaveOfflineWrites,
+      widget: seen,
       verifyOfflineReplay: props.onVerifyOfflineReplay,
       invoke,
       onError,
@@ -2317,6 +2334,18 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               }
             }
             for (const fieldId of target.fieldIds) next.set(fieldId, map);
+            if (!seen || response.revision === undefined) return;
+            // The names the page's records show. Others can come and go without changing it.
+            const named = new Set(
+              (page?.rows ?? []).flatMap((row) =>
+                target.fieldIds.flatMap((id) => row.values[id] ?? []).map((v) => JSON.stringify(v)),
+              ),
+            );
+            const rows = [...map]
+              .filter(([id]) => named.has(id))
+              .map(([id, name]) => ({ id, name }));
+            const operationId = `names:${target.representativeFieldId}`;
+            seen.list({ operationId }, { result: { rows }, revision: response.revision });
           } catch (cause) {
             if (abort.signal.aborted) return;
             if (!failed) {

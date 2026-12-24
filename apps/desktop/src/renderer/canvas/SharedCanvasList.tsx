@@ -10,6 +10,8 @@ import {
 import { transactionalDescription } from "../transactionalCollectionModel";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
+import { makerOf, ownWrites } from "./ownWrites";
+import { useSeenFields, useSeenWidget } from "./seen";
 import type { Report } from "./types";
 
 type Props = {
@@ -76,7 +78,10 @@ export function SharedCanvasList(props: Props) {
       operations: changes ? operations : operations.filter((op) => op.readOnly),
     });
   }, [value, copy, writable]);
-  const title = dataset?.tables.find((table) => table.tableId === tableId)?.name;
+  const widget = useSeenWidget();
+  const table = dataset?.tables.find((table) => table.tableId === tableId);
+  useSeenFields(table, dataset?.revisionSha256);
+  const title = table?.name;
   useEffect(() => onTitle(title ?? ""), [title, onTitle]);
   // Searching and sorting here stay with this person. The owner's layout doesn't change.
   const [view, setView] = useState(() => tableView(props.placementId, props.view));
@@ -89,7 +94,11 @@ export function SharedCanvasList(props: Props) {
     );
   const shown = value?.read;
   const invoke = async (input: TransactionalInvoke, signal: AbortSignal) => {
-    const result = await bridge().dataset({ ...input, action: "invoke" });
+    const writes = dataset.operations.some(
+      (item) => item.operationId === input.operationId && !item.readOnly,
+    );
+    const api = writes ? ownWrites(makerOf(input, widget), bridge()) : bridge();
+    const result = await api.dataset({ ...input, action: "invoke" });
     signal.throwIfAborted();
     if (result.kind === "refused")
       throw Object.assign(new Error(result.message), {

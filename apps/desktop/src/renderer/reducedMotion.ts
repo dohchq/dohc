@@ -43,7 +43,6 @@ export function glow(el: Element) {
   const still = prefersReducedMotion();
   return el.animate([{ opacity: 1 }, { opacity: still ? 1 : 0 }], {
     duration: still ? ACK_MS : GLOW_MS,
-    easing: "ease-out",
   });
 }
 

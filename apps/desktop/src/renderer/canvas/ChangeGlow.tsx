@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { glow } from "../reducedMotion";
-import type { AppData } from "../../ipc/bridgeContract";
-import { SeenWidgetContext, type SeenCanvas } from "./seen";
+import { SeenWidgetContext, type SeenCanvas, type SeenWidget } from "./seen";
 
 // How much of the light has to have been on screen for the change to count as shown.
 const SHOWN_MS = 300;
@@ -21,17 +20,20 @@ function fills({ intersectionRatio, intersectionRect, rootBounds }: Intersection
 export function SeenWidgetProvider(props: { seen: SeenCanvas; id: string; children: ReactNode }) {
   const { seen, id } = props;
   const widget = useMemo(
-    () => ({
-      show: (part: string, value: string, own?: boolean) => seen.show(id, part, value, own),
+    (): SeenWidget => ({
+      show: (part, value, own) => seen.show(id, part, value, own),
       markUnseen: () => seen.markUnseen(id),
-      app: (event: AppData) => seen.app(id, event),
+      app: (event) => seen.app(id, event),
+      list: (ask, answer) => seen.list(id, ask, answer),
+      fields: (fields, rules) => seen.fields(id, fields, rules),
+      writing: () => seen.writing(id),
       editing: () => seen.editing(id),
-      edited: (here: boolean) => seen.edited(id, here),
+      edited: (here) => seen.edited(id, here),
       here: () => {
         const card = document.activeElement?.closest<HTMLElement>("[data-cv-id]");
         return !card || card.dataset.cvId === id;
       },
-      file: (token: string) => seen.file(id, token),
+      file: (token) => seen.file(id, token),
     }),
     [seen, id],
   );
