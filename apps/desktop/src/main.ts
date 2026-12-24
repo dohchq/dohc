@@ -3898,7 +3898,8 @@ function recoverOutageTyping(
   if (existing) return existing;
   const pending = (async () => {
     await testCaptureSeams().beforeTypingImport?.();
-    return importTypingCheckpoints(
+    let unread = false;
+    await importTypingCheckpoints(
       join(stateDir(), "live-draft-recovery"),
       workspace.workspaceId,
       async (input) => {
@@ -3917,6 +3918,7 @@ function recoverOutageTyping(
         return result;
       },
       (failure) => {
+        if (!failure.checkpointId) unread = true;
         if (current()) reportTypingRecoveryFailure(workspace.workspaceId, failure);
       },
       (path, checkpointId, result) => {
@@ -3927,6 +3929,13 @@ function recoverOutageTyping(
         }
       },
     );
+    // Every file could be read this time, so an earlier failure to read one ends.
+    if (
+      !unread &&
+      current() &&
+      typingRecoveryFailures.get(workspace.workspaceId)?.delete("import:")
+    )
+      notifyRenderer({ workspaceId: workspace.workspaceId });
   })()
     .catch((error) => {
       if (current())
