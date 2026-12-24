@@ -1,3 +1,4 @@
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import type { DraftFlush } from "./useAutosavedTextDraft";
 
 export const EDITOR_WRITE_STALL_MS = 20_000;
@@ -57,6 +58,22 @@ export function pendingEditorDraftPaths(workspaceId: string): string[] {
     if (target.workspaceId === workspaceId) paths.add(target.path);
   }
   return [...paths];
+}
+
+/** Whether an editor in this window still holds unsaved text for a file, once it has saved if asked. */
+export async function editorHoldsDraft(ask: {
+  workspaceId: string;
+  path: string;
+  save: boolean;
+}): Promise<boolean> {
+  const key = pathCollisionKey(ask.path);
+  const holding = () =>
+    [...editors].filter((editor) => {
+      const target = editor.pending() ? editor.target?.() : undefined;
+      return target?.workspaceId === ask.workspaceId && pathCollisionKey(target.path) === key;
+    });
+  if (ask.save) await Promise.allSettled(holding().map((editor) => editor.flush()));
+  return holding().length > 0;
 }
 
 export function onPendingEditorDraftSettled(listener: () => void): () => void {

@@ -405,6 +405,7 @@ export function RelayShareDialog(props: {
               target={props.target}
               retiredGrantIds={local.retired}
               canvasLists={canvasLists}
+              sharesRevision={`${invitedRevision} ${linkPane.linkHolders}`}
               onSent={() => {
                 props.shareRemovals?.changed?.(props.workspaceId);
                 reloadInvited();

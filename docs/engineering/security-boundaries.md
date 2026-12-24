@@ -1112,13 +1112,16 @@ The tests are in [canvasShareCollections.test.ts](../../services/sync-relay/src/
 
 ## Share canvas moves a file in only when nobody's access changes
 
-A canvas share reaches one folder. A file placed from elsewhere in the home stays outside it, and Share canvas names each one and says the other person won't see it. **Move here** moves that one file into the canvas's folder. The move grants nothing: the invitation the owner sends next does.
+A canvas share reaches one folder. A file placed from elsewhere in the home stays outside it, and Share canvas names each one and says the other person won't see it. **Move here** moves that one file into the canvas's folder, and **Move back** returns it. A move grants nothing: the invitation the owner sends next does.
 
-- dohc offers the move only while the server's current list of shares shows nobody can open the canvas or the file. It asks again on the click. A list that is out of date or missing offers nothing. A share made on another computer in the last minute can be missing from it.
-- Once anyone has the canvas, by name or by link, a move would show them the file too. A file someone already has where it is would leave their share. Share canvas offers neither.
-- A list's record, a file in an app's folder, another canvas's sketch, another person's file and a file kept out of sharing have no button.
+The window asks and shows the answer. Main decides, with one rule for the buttons and for the click ([canvasFileMoves.ts](../../apps/desktop/src/workspaces/canvasFileMoves.ts)). For the click it holds the workspace's lock, and the file moves only when all of this is true:
 
-The check is in [CanvasShareFiles.tsx](../../apps/desktop/src/renderer/canvas/CanvasShareFiles.tsx). It guards the owner against surprise. The relay still decides what each share reaches.
+- Main is the open version, and the widget's reference still names a file at the path the dialog showed.
+- The file isn't another person's, kept out of sharing, part of a list or app, another canvas's sketch or too large to sync. Neither is the place it lands on, and nothing is there.
+- No window holds unsaved text for it. Each window saves its own first.
+- A listing of the home's shares that started after the click shows nobody else can open the canvas, the file or the path it lands on. A share is kept by path and outlives its file, so the check reads the shares themselves and an empty path counts. No listing within the relay's timeout means no move.
+
+A share this computer sends meanwhile waits until the file has moved ([shareChangeGate.ts](../../apps/desktop/src/workspaces/shareChangeGate.ts)). A share made on another computer after the listing can't be seen, so the listing runs with the lock already held and the file moves right after it. The relay still decides what each share reaches.
 
 ## Canvas layouts in a share
 

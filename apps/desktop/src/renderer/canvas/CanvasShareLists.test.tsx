@@ -17,16 +17,17 @@ import { EmailShareForm } from "../EmailShareForm";
 import { webhooksAShareReaches } from "../../ipc/incomingWebhookShareReach";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { useCanvasShareLists, type DocumentList } from "./CanvasShareLists";
+import type { CanvasFile, CanvasFileStay } from "../../ipc/canvasFileMoveOperations";
 import type { Source } from "./types";
 
 const bridgeMock = {
   automationShareImpact: vi.fn(),
+  checkCanvasFileMoves: vi.fn(),
   createRelayShare: vi.fn(),
   dataset: vi.fn(),
-  getObjectAccess: vi.fn(),
   listWorkspaceFiles: vi.fn(),
-  moveWorkspacePath: vi.fn(),
-  requestAccessRefresh: vi.fn(),
+  moveCanvasFile: vi.fn(),
+  stopCanvasFileMove: vi.fn(),
   onWorkspaceActivity: vi.fn(),
 };
 vi.mock("../bridge", () => ({ bridge: () => bridgeMock }));
@@ -76,19 +77,14 @@ const orders: DatasetDescription = {
   ],
 } as unknown as DatasetDescription;
 
-// The server's answer for a path that `people` people can open.
-const reached = (people: number, freshness = "fresh") => ({
-  coverage: { kind: "granted" },
-  freshness,
-  rows: Array.from({ length: people }, (_, n) => ({ grantId: `g${n}` })),
-});
-
 beforeEach(() => {
   vi.resetAllMocks();
   bridgeMock.automationShareImpact.mockResolvedValue({ stops: [] });
   bridgeMock.onWorkspaceActivity.mockReturnValue(() => undefined);
-  bridgeMock.requestAccessRefresh.mockResolvedValue({ status: "requested" });
-  bridgeMock.getObjectAccess.mockResolvedValue(reached(0));
+  bridgeMock.checkCanvasFileMoves.mockImplementation(async ({ files }: { files: unknown[] }) => ({
+    stays: files.map(() => null),
+  }));
+  bridgeMock.stopCanvasFileMove.mockResolvedValue(undefined);
   store.readRoomWire.mockResolvedValue("room-wire");
   bridgeMock.createRelayShare.mockResolvedValue({
     shareId: "share-1",
@@ -231,10 +227,11 @@ describe("What this invitation includes", () => {
     operations: stock.operations.map((op) => ({ ...op, kind: op.name, tableId })),
   };
   const live = (canvas = CANVAS) => {
-    function Sheet({ canvas }: { canvas: string }) {
+    function Sheet({ canvas, revision }: { canvas: string; revision?: string }) {
       const lists = useCanvasShareLists("ws-1", canvas);
       return (
         <EmailShareForm
+          sharesRevision={revision}
           key={canvas}
           workspaceId="ws-1"
           target={{ kind: "paths", paths: ["canvas-" + canvas], canvas: { id: canvas } }}
@@ -242,7 +239,10 @@ describe("What this invitation includes", () => {
         />
       );
     }
-    return render(<Sheet canvas={canvas} />, { wrapper: inSession });
+    const sheet = render(<Sheet canvas={canvas} />, { wrapper: inSession });
+    const sharesChanged = (revision: string) =>
+      sheet.rerender(<Sheet canvas={canvas} revision={revision} />);
+    return { ...sheet, sharesChanged };
   };
   let tell: (event: { workspaceId?: string; paths: string[]; chatChanged?: true }) => void;
   beforeEach(() => {
@@ -514,11 +514,12 @@ describe("What this invitation includes", () => {
       visibility: { status: "ready", rules: [] },
     });
     bridgeMock.listWorkspaceFiles.mockResolvedValue(listing(...files));
+    bridgeMock.checkCanvasFileMoves.mockResolvedValue({ stays: ["part-of"] });
     live();
     await screen.findByRole("button", { name: "Include Leads" });
     expect(detail("Leads")).toContain("List left out");
     const outside = () => screen.queryByRole("region", { name: "Files outside this canvas" });
-    expect(outside()!.textContent).toContain("AnaPart of a list or app");
+    await waitFor(() => expect(outside()!.textContent).toContain("AnaPart of a list or app"));
     await u.click(screen.getByRole("button", { name: "Include Leads" }));
     expect(outside()).toBeNull();
     expect(detail("Leads")).toContain("List included · read records");
@@ -541,213 +542,236 @@ describe("What this invitation includes", () => {
     expect(bridgeMock.createRelayShare.mock.calls[0]![0].canvas).not.toHaveProperty("collections");
   });
   describe("files outside the canvas", () => {
-    const layout = `${folder}/canvas.dohc.json`;
     const section = () => screen.findByRole("region", { name: "Files outside this canvas" });
+    const button = (name: string) => screen.findByRole("button", { name });
+    const noButtons = () => expect(screen.queryByRole("button", { name: /^Move/ })).toBeNull();
+    const ref = (n: number) => String(n).repeat(43);
     // Where each widget's file is now. A move changes it, as the engine's own lookup does.
     let at: string[];
+    // Main's answer for a file at a path, and what a click on it does.
+    let stays: Record<string, CanvasFileStay | null>;
     function place(...paths: string[]) {
       at = paths;
-      const references = paths.map((_, n) => String(n).repeat(43));
-      store.readLayout.mockResolvedValue({ layout: { cards: references.map(placed) } });
+      stays = {};
+      store.readLayout.mockResolvedValue({
+        layout: { cards: paths.map((_, n) => placed(ref(n), n)) },
+      });
       store.resolveCardsReporting.mockImplementation(async () => ({
-        sources: new Map<string, Source>(
-          at.map((path, n) => [references[n]!, { kind: "file", path }]),
-        ),
+        sources: new Map<string, Source>(at.map((path, n) => [ref(n), { kind: "file", path }])),
         unread: new Set(),
         missed: false,
       }));
       bridgeMock.listWorkspaceFiles.mockImplementation(async () => ({
         files: at.map((path) => ({ path })),
-        visibility: { status: "ready", rules: [{ path: "Home/Diary.md", visibility: "hidden" }] },
+        visibility: { status: "ready", rules: [] },
       }));
-      canOpen({});
-      bridgeMock.moveWorkspacePath.mockImplementation(
-        async ({ fromPath, toPath }: { fromPath: string; toPath: string }) => {
-          at = at.map((path) => (path === fromPath ? toPath : path));
-          return { path: toPath };
-        },
+      bridgeMock.checkCanvasFileMoves.mockImplementation(
+        async ({ files }: { files: CanvasFile[] }) => ({
+          stays: files.map(({ path }) => stays[path] ?? null),
+        }),
       );
+      bridgeMock.moveCanvasFile.mockImplementation(async ({ file }: { file: CanvasFile }) => {
+        const why = stays[file.path];
+        if (why) return { stays: why };
+        const to = file.backTo ?? `${folder}/${file.path.split("/").at(-1)}`;
+        at = at.map((path, n) => (ref(n) === file.reference ? to : path));
+        return { path: to };
+      });
     }
-    const canOpen = (who: Record<string, ReturnType<typeof reached>>) =>
-      bridgeMock.getObjectAccess.mockImplementation(
-        async ({ ref: { path } }: { ref: { path: string } }) => {
-          // Like the app, it can't say who opens a file that isn't there. A folder stays when it empties.
-          const holds = path === layout || path === "Trips" || at.includes(path);
-          return holds
-            ? (who[path] ?? reached(0))
-            : { ...reached(0), coverage: { kind: "unknown" } };
-        },
-      );
 
     it("moves nothing and shares only the canvas's folder when the owner makes no choice", async () => {
       const u = userEvent.setup();
       place("Trips/Lisbon plan.md");
       live();
-      await screen.findByRole("button", { name: "Move Lisbon plan here" });
+      await button("Move Lisbon plan here");
       expect((await section()).textContent).toContain("They won’t see Lisbon plan.");
       await u.type(screen.getByTestId("share-email"), "ben@dohc.test{Enter}");
       await waitFor(() => expect(bridgeMock.createRelayShare).toHaveBeenCalledOnce());
-      expect(bridgeMock.moveWorkspacePath).not.toHaveBeenCalled();
+      expect(bridgeMock.moveCanvasFile).not.toHaveBeenCalled();
       expect(bridgeMock.createRelayShare.mock.calls[0]![0]).toMatchObject({
         paths: [folder],
         canvas: { lists: [] },
       });
-      expect(at).toEqual(["Trips/Lisbon plan.md"]);
     });
 
-    it("moves only the named file on one click, says what they can do with it, and moves it back", async () => {
+    it("moves only the named file on one click, and back, and keeps keyboard focus", async () => {
       const u = userEvent.setup();
       place("Trips/Lisbon plan.md", "Trips/Budget.md");
       live();
-      await u.dblClick(await screen.findByRole("button", { name: "Move Lisbon plan here" }));
-      await screen.findByRole("button", { name: "Move Lisbon plan back" });
-      expect(bridgeMock.moveWorkspacePath.mock.calls).toEqual([
+      await u.dblClick(await button("Move Lisbon plan here"));
+      await button("Move Lisbon plan back");
+      expect(bridgeMock.moveCanvasFile.mock.calls).toEqual([
         [
           {
             workspaceId: "ws-1",
-            fromPath: "Trips/Lisbon plan.md",
-            toPath: `${folder}/Lisbon plan.md`,
+            canvasId: CANVAS,
+            moveId: expect.any(String),
+            file: { reference: ref(0), path: "Trips/Lisbon plan.md" },
           },
         ],
       ]);
       // The move sent no invitation, and the other file still stays out.
       expect(bridgeMock.createRelayShare).not.toHaveBeenCalled();
       expect((await section()).textContent).toContain("They won’t see Budget.");
-      expect((await section()).textContent).toContain("They can read it");
-      // Keyboard focus stays on the button, which now moves the file back.
-      expect(document.activeElement?.getAttribute("aria-label")).toBe("Move Lisbon plan back");
+      // Nobody is invited yet, so it says only where the file is.
+      expect((await section()).textContent).toContain("In this canvas now");
+      expect((await section()).textContent).not.toContain("They can");
+      const focused = () => document.activeElement?.getAttribute("aria-label");
+      expect(focused()).toBe("Move Lisbon plan back");
       await waitFor(() => expect(detail("Lisbon plan")).toContain("In this folder"));
-      await u.click(screen.getByTestId("share-access"));
-      await u.click(await screen.findByTestId("share-access-edit"));
-      expect((await section()).textContent).toContain("They can edit it");
-      await u.click(screen.getByRole("button", { name: "Move Lisbon plan back" }));
-      await screen.findByRole("button", { name: "Move Lisbon plan here" });
+      await waitFor(() => expect(document.activeElement?.getAttribute("aria-disabled")).toBeNull());
+      await u.keyboard("{Enter}");
+      await button("Move Lisbon plan here");
       expect(at).toEqual(["Trips/Lisbon plan.md", "Trips/Budget.md"]);
+      expect(focused()).toBe("Move Lisbon plan here");
     });
 
-    it("offers no move that would show a file to people who already have the canvas", async () => {
+    it("offers nothing until main answers, and says what couldn't be checked", async () => {
+      const u = userEvent.setup();
       place("Trips/Lisbon plan.md");
-      canOpen({ [layout]: reached(1) });
+      const slow = Promise.withResolvers<{ stays: CanvasFileStay[] }>();
+      bridgeMock.checkCanvasFileMoves.mockReturnValueOnce(slow.promise);
       live();
-      await waitFor(async () =>
-        expect((await section()).textContent).toContain(
-          "also show it to everyone who already has this canvas",
-        ),
+      await section();
+      noButtons();
+      expect((await section()).textContent).not.toContain("Move a file here");
+      await act(async () => slow.resolve({ stays: ["unchecked"] }));
+      noButtons();
+      // Try again asks again at once.
+      await u.click(within(screen.getByTestId("canvas-share-files-unchecked")).getByRole("button"));
+      await button("Move Lisbon plan here");
+      expect(bridgeMock.checkCanvasFileMoves).toHaveBeenCalledTimes(2);
+      expect((await section()).textContent).toContain("Move a file here to include it.");
+    });
+
+    it("offers no Move back when main can't say who can open the old place", async () => {
+      const u = userEvent.setup();
+      place("Trips/Lisbon plan.md");
+      live();
+      const here = await button("Move Lisbon plan here");
+      stays[`${folder}/Lisbon plan.md`] = "unchecked";
+      await u.click(here);
+      await screen.findByTestId("canvas-share-files-unchecked");
+      noButtons();
+      // Focus stays in this section, which still says where the file is.
+      expect(document.activeElement).toBe(await section());
+    });
+
+    it("shows main's refusal when something changed since the dialog asked", async () => {
+      const u = userEvent.setup();
+      place("Trips/Lisbon plan.md");
+      live();
+      const here = await button("Move Lisbon plan here");
+      stays["Trips/Lisbon plan.md"] = "canvas-shared";
+      await u.click(here);
+      expect((await within(await section()).findByRole("alert")).textContent).toBe(
+        "It didn’t move. Someone already has this canvas.",
       );
-      expect(screen.queryByRole("button", { name: /^Move/ })).toBeNull();
+      await waitFor(noButtons);
+      expect(at).toEqual(["Trips/Lisbon plan.md"]);
     });
 
-    it("offers no move that would take a file from people it is already shared with", async () => {
-      place("Trips/Lisbon plan.md", "Trips/Budget.md");
-      canOpen({ "Trips/Budget.md": reached(1) });
-      live();
-      await screen.findByRole("button", { name: "Move Lisbon plan here" });
-      expect(screen.queryByRole("button", { name: "Move Budget here" })).toBeNull();
-      expect((await section()).textContent).toContain("BudgetShared where it is");
-    });
-
-    it("offers no move until the server's current answer says who can open the canvas", async () => {
-      const u = userEvent.setup();
+    it("asks main again when a link or person changes in the same dialog", async () => {
       place("Trips/Lisbon plan.md");
-      canOpen({ [layout]: reached(0, "stale") });
-      live();
-      const unchecked = await screen.findByTestId("canvas-share-files-unchecked");
-      expect(screen.queryByRole("button", { name: /^Move/ })).toBeNull();
-      canOpen({});
-      await u.click(within(unchecked).getByRole("button", { name: "Try again" }));
-      await screen.findByRole("button", { name: "Move Lisbon plan here" });
+      const sheet = live();
+      await button("Move Lisbon plan here");
+      stays["Trips/Lisbon plan.md"] = "canvas-shared";
+      sheet.sharesChanged("a link was made");
+      await waitFor(noButtons);
+      expect((await section()).textContent).toContain("Someone already has this canvas");
     });
 
-    it("checks again on the click, so someone given the canvas meanwhile gets nothing", async () => {
-      const u = userEvent.setup();
+    it("takes its buttons back when asking again fails", async () => {
       place("Trips/Lisbon plan.md");
+      const sheet = live();
+      await button("Move Lisbon plan here");
+      bridgeMock.checkCanvasFileMoves.mockRejectedValueOnce(new Error("offline"));
+      sheet.sharesChanged("a link was made");
+      await screen.findByTestId("canvas-share-files-unchecked");
+      noButtons();
+    });
+
+    it("tells two files of one name apart, and says a name is taken without the canvas's id", async () => {
+      const u = userEvent.setup();
+      place("Trips/Menu.md", "Menu.md");
       live();
-      const button = await screen.findByRole("button", { name: "Move Lisbon plan here" });
-      canOpen({ [layout]: reached(1) });
-      await u.click(button);
-      expect((await within(await section()).findByRole("alert")).textContent).toContain(
-        "it didn’t move",
+      await button("Move Menu (top of this home) here");
+      expect((await section()).textContent).toContain(
+        "They won’t see Menu (top of this home) or Menu (Trips).",
       );
-      expect(bridgeMock.moveWorkspacePath).not.toHaveBeenCalled();
-      await waitFor(() => expect(screen.queryByRole("button", { name: /^Move/ })).toBeNull());
+      stays["Trips/Menu.md"] = "name-taken";
+      await u.click(await button("Move Menu (Trips) here"));
+      const alert = await within(await section()).findByRole("alert");
+      expect(alert.textContent).toBe("It didn’t move. A file there has the same name.");
     });
 
-    it("moves nothing back once someone has the canvas", async () => {
+    it("lists a new file at the old path as its own, beside the one that moved", async () => {
       const u = userEvent.setup();
       place("Trips/Lisbon plan.md");
       live();
-      await u.click(await screen.findByRole("button", { name: "Move Lisbon plan here" }));
-      const back = await screen.findByRole("button", { name: "Move Lisbon plan back" });
-      const moves = bridgeMock.moveWorkspacePath.mock.calls.length;
-      canOpen({ [layout]: reached(1) });
-      await u.click(back);
-      expect((await within(await section()).findByRole("alert")).textContent).toContain(
-        "it didn’t move",
-      );
-      expect(bridgeMock.moveWorkspacePath).toHaveBeenCalledTimes(moves);
-      await waitFor(() => expect(screen.queryByRole("button", { name: /^Move/ })).toBeNull());
+      await u.click(await button("Move Lisbon plan here"));
+      await button("Move Lisbon plan back");
+      at = [...at, "Trips/Lisbon plan.md"];
+      store.readLayout.mockResolvedValue({
+        layout: { cards: at.map((_, n) => placed(ref(n), n)) },
+      });
+      act(() => tell({ paths: [`${folder}/canvas.dohc.json`] }));
+      await button("Move Lisbon plan (Trips) here");
+      expect(within(await section()).getAllByRole("listitem")).toHaveLength(2);
     });
 
-    it("moves nothing back into a folder someone else can open now", async () => {
+    it("stops a move main is still checking when the dialog closes", async () => {
       const u = userEvent.setup();
       place("Trips/Lisbon plan.md");
-      live();
-      await u.click(await screen.findByRole("button", { name: "Move Lisbon plan here" }));
-      const back = await screen.findByRole("button", { name: "Move Lisbon plan back" });
-      canOpen({ Trips: reached(1) });
-      await u.click(back);
-      expect((await within(await section()).findByRole("alert")).textContent).toContain(
-        "it didn’t move",
-      );
-      expect(at).toEqual([`${folder}/Lisbon plan.md`]);
+      bridgeMock.moveCanvasFile.mockReturnValueOnce(new Promise(() => undefined));
+      const sheet = live();
+      await u.click(await button("Move Lisbon plan here"));
+      const { moveId } = bridgeMock.moveCanvasFile.mock.calls[0]![0];
+      sheet.unmount();
+      expect(bridgeMock.stopCanvasFileMove.mock.calls).toEqual([[{ workspaceId: "ws-1", moveId }]]);
     });
 
-    it("holds Share while a file moves, and says why a move was refused", async () => {
+    it("holds Share while a file moves", async () => {
       const u = userEvent.setup();
       place("Trips/Lisbon plan.md");
-      const refusal = Promise.withResolvers<{ path: string }>();
-      bridgeMock.moveWorkspacePath.mockReturnValueOnce(refusal.promise);
+      const answer = Promise.withResolvers<{ path: string }>();
+      bridgeMock.moveCanvasFile.mockReturnValueOnce(answer.promise);
       live();
-      await u.click(await screen.findByRole("button", { name: "Move Lisbon plan here" }));
-      await waitFor(() => expect(bridgeMock.moveWorkspacePath).toHaveBeenCalledOnce());
+      await u.click(await button("Move Lisbon plan here"));
       await u.type(screen.getByTestId("share-email"), "ben@dohc.test{Enter}");
-      expect((screen.getByTestId("share-create") as HTMLButtonElement).disabled).toBe(true);
-      await act(async () =>
-        refusal.reject(new Error("Destination already exists: Lisbon plan.md")),
-      );
+      const share = () => (screen.getByTestId("share-create") as HTMLButtonElement).disabled;
+      expect(share()).toBe(true);
+      await act(async () => answer.reject(new Error("The disk is full.")));
       expect((await within(await section()).findByRole("alert")).textContent).toContain(
-        "already exists",
+        "The disk is full.",
       );
       expect(bridgeMock.createRelayShare).not.toHaveBeenCalled();
-      expect((screen.getByTestId("share-create") as HTMLButtonElement).disabled).toBe(false);
+      expect(share()).toBe(false);
     });
 
-    it("names files that have to stay where they are, without a button", async () => {
-      place(
-        "Home/Diary.md",
-        "Shop/index.html",
-        "Shop/Prices.md",
-        "shared-with-me/ana/Menu.md",
-        "Work/Leads/Ana.md",
-      );
-      const listed = [...at, "Work/Leads/dataset.json"];
-      bridgeMock.listWorkspaceFiles.mockResolvedValue({
-        files: listed.map((path) => ({ path })),
-        visibility: { status: "ready", rules: [{ path: "Home/Diary.md", visibility: "hidden" }] },
-      });
+    it("says why each file stays, in main's order", async () => {
+      place("Home/Diary.md", "Shop/Prices.md", "shared-with-me/ana/Menu.md");
+      stays = {
+        "Home/Diary.md": "kept-out",
+        "Shop/Prices.md": "part-of",
+        "shared-with-me/ana/Menu.md": "another-persons",
+      };
       live();
-      const rows = within(await section()).getAllByRole("listitem");
-      expect(rows.map((row) => row.textContent)).toEqual([
-        "DiaryKept out of sharing",
-        "PricesPart of a list or app",
-        expect.stringContaining("Part of a list or app"),
-        "AnaPart of a list or app",
-        "MenuAnother person’s file",
-      ]);
-      expect(screen.queryByRole("button", { name: /^Move/ })).toBeNull();
-      expect(bridgeMock.getObjectAccess).not.toHaveBeenCalled();
+      await waitFor(async () =>
+        expect(
+          within(await section())
+            .getAllByRole("listitem")
+            .map((row) => row.textContent),
+        ).toEqual([
+          "DiaryKept out of sharing",
+          "PricesPart of a list or app",
+          "MenuAnother person’s file",
+        ]),
+      );
+      noButtons();
     });
   });
+
   it("finishes a single Share after an unchanged refresh during the automation check", async () => {
     const u = userEvent.setup();
     live();
@@ -865,7 +889,7 @@ describe("Share canvas", () => {
     roomRead?: { wire: string | null };
     roomFailed?: boolean;
     retryRoom?: () => void;
-    retry?: () => void;
+    retry?: () => Promise<void>;
     pending?: boolean;
     readRoom?: () => Promise<string | null>;
   };
@@ -879,8 +903,7 @@ describe("Share canvas", () => {
   const read = (lists: Lists = {}) => ({
     lists: lists.lists ?? [stock],
     collections: lists.collections ?? NO_FILES,
-    outside: [],
-    inside: [],
+    files: [],
     inventory: lists.pending
       ? undefined
       : {
@@ -891,7 +914,7 @@ describe("Share canvas", () => {
           listFolders: new Set<string>(),
         },
     missed: lists.missed ?? false,
-    retry: lists.retry ?? (() => undefined),
+    retry: lists.retry ?? (async () => undefined),
     pending: lists.pending ?? false,
     room: lists.room === undefined ? "room-wire" : lists.room,
     roomRead: lists.roomRead ?? ROOM_READ,

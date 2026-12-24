@@ -705,6 +705,20 @@ export function createShareRosters(dependencies: {
     return await known(workspaceId, state, pulledSinceListing(workspaceId, state));
   }
 
+  /**
+   * The shares as the relay lists them now, from a listing that starts after
+   * this call, or null when none dohc can use answers within the relay's
+   * timeout. A pull doesn't matter here, unlike in `forShare`: it can bring
+   * someone's edits, but only the relay's own listing says who has a share.
+   */
+  async function sharesNow(workspaceId: string): Promise<RosterListing | null> {
+    let listed: "requested" | "unavailable" | undefined;
+    await bounded(refresh(workspaceId).then((status) => (listed = status)));
+    if (listed !== "requested") return null;
+    const { listing, freshness } = observation(workspaceId);
+    return freshness === "fresh" ? listing : null;
+  }
+
   // What this computer knows now, with no listing.
   async function known(
     workspaceId: string,
@@ -914,6 +928,7 @@ export function createShareRosters(dependencies: {
 
     forRun,
     forShare,
+    sharesNow,
 
     /**
      * What the roster says now, without listing again, for showing reach.

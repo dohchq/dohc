@@ -18,7 +18,6 @@ import {
   type ListPick,
   type Picked,
 } from "./canvas/CanvasShareLists";
-import { canvasFolder } from "../canvasLayout";
 import { CanvasInvitation } from "./canvas/CanvasInvitation";
 import { CanvasShareFiles } from "./canvas/CanvasShareFiles";
 import type { RelayShareTarget } from "./RelayShareDialog";
@@ -36,11 +35,10 @@ const CORE_LEVELS = ["view", "edit"] as const;
 const NO_LISTS: CanvasListsRead = {
   lists: [],
   collections: [],
-  outside: [],
-  inside: [],
+  files: [],
   inventory: undefined,
   missed: false,
-  retry: () => undefined,
+  retry: async () => undefined,
   pending: false,
   room: null,
   roomRead: undefined,
@@ -84,6 +82,8 @@ export function EmailShareForm(props: {
   retiredGrantIds?: readonly string[];
   // With a canvas target: the lists on it that the owner can include.
   canvasLists?: CanvasListsRead;
+  // Changes whenever this dialog changes who has the target, by email or link.
+  sharesRevision?: string;
   // A share was made, so whoever lists this selection's people shows them.
   onCreated?: (person: {
     shareId: string;
@@ -270,7 +270,7 @@ export function EmailShareForm(props: {
       if (canvas) {
         if (sent) setRefusedUnder(lists.lists);
         else lists.retryRoom();
-        lists.retry();
+        void lists.retry();
       }
     } finally {
       if (current()) setPhase("idle");
@@ -349,13 +349,11 @@ export function EmailShareForm(props: {
         <div className="mt-3 flex flex-col gap-3">
           <CanvasShareFiles
             workspaceId={props.workspaceId}
-            folder={canvasFolder(canvas.id)}
-            files={lists.outside}
-            inside={lists.inside}
+            canvasId={canvas.id}
+            files={lists.files}
             collections={collections}
-            access={access}
             disabled={busy}
-            revision={made?.result.grantId ?? ""}
+            revision={props.sharesRevision ?? ""}
             onMoving={setMoving}
             onMoved={lists.retry}
           />

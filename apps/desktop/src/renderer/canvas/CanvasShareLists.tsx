@@ -25,8 +25,7 @@ import {
   readRoomWire,
   resolveCardsReporting,
 } from "./canvasStore";
-import { onlyFirstClick } from "./CanvasShareFiles";
-import { outsideFiles, type OutsideFile } from "./outsideFiles";
+import { onlyFirstClick, type PlacedFile } from "./CanvasShareFiles";
 import type { Source } from "./types";
 
 /** A list the owner included, under the rules they saw when they picked. */
@@ -53,10 +52,10 @@ export type DocumentList = {
  * Another owner's list, received under shared-with-me, can't come with it.
  * The Room's wire id follows the canvas's chats and layout while the sheet is open.
  */
+const LIST_DEFINITION = /(?:^|\/)(?:collection\.yaml|dataset\.json)$/i;
 const NO_LISTS: readonly DatasetDescription[] = [];
 const NO_COLLECTIONS: readonly DocumentList[] = [];
-const NO_OUTSIDE: readonly OutsideFile[] = [];
-const NO_PATHS: readonly string[] = [];
+const NO_FILES: readonly PlacedFile[] = [];
 
 // The folder whose list a file widget shows, when this home can share it.
 function collectionFolderOf(source: Source): string | null {
@@ -91,8 +90,7 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
         }),
       );
       signal.throwIfAborted();
-      // A file widget can show a file inside a list folder, which the relay leaves out, or one
-      // outside the canvas, which the share doesn't reach.
+      // A file widget can show a file inside a list folder, which the relay leaves out.
       const folder = canvasFolder(canvasId!);
       const placed = new Set<string>();
       for (const source of sources.values()) {
@@ -127,11 +125,11 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
               .filter((path) => policy(path).visibility !== "hidden"),
           )
         : [];
-      const outside = outsideFiles(
-        folder,
-        sources.values(),
-        (listing?.files ?? []).map((file) => file.path),
-        policy,
+      // A list's own widget has its own section.
+      const files = [...sources].flatMap(([reference, source]) =>
+        source.kind === "file" && !LIST_DEFINITION.test(source.path)
+          ? [{ reference, path: source.path }]
+          : [],
       );
       const lists = read.flatMap((answer) => (answer.status === "fulfilled" ? [answer.value] : []));
       // Sync can report activity during the share check without changing any widget.
@@ -144,7 +142,6 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
         listing?.visibility,
         [...listFolders].sort(),
         collections,
-        outside,
       ]);
       return {
         inventory: { cards: layout.cards, sources, unread, policy, listFolders },
@@ -152,10 +149,7 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
         hash,
         lists,
         collections,
-        outside,
-        inside: [...sources.values()].flatMap((s) =>
-          s.kind === "file" && s.path.startsWith(folder + "/") ? [s.path] : [],
-        ),
+        files,
         missed:
           missed || (checkFiles && !policy) || read.some((answer) => answer.status === "rejected"),
       };
@@ -178,6 +172,7 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
   const retry = useCallback(() => {
     refreshing.current ??= Promise.withResolvers<void>();
     void refresh();
+    return refreshing.current.promise;
   }, [refresh]);
   useLayoutEffect(() => {
     if (query.pending) return;
@@ -206,18 +201,17 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
         event.paths?.some((p) => isDatasetDescriptor(p) || p.endsWith("/collection.yaml")) ||
         activityMovesSources(event, sources ?? new Map(), bridge().platform)
       )
-        retry();
+        void retry();
     });
   }, [canvasId, reread, retry, sources, workspaceId]);
   return {
     inventory: unavailable ? undefined : query.value?.inventory,
     lists: query.value?.lists ?? NO_LISTS,
     collections: query.value?.collections ?? NO_COLLECTIONS,
-    /** The files with a widget here that a share of the canvas doesn't reach. */
-    outside: (unavailable ? undefined : query.value?.outside) ?? NO_OUTSIDE,
-    /** The files with a widget here that are in the canvas's own folder. */
-    inside: (unavailable ? undefined : query.value?.inside) ?? NO_PATHS,
+    /** The files with a widget here, in the canvas's own folder or outside it. */
+    files: (unavailable ? undefined : query.value?.files) ?? NO_FILES,
     missed: !!query.value?.missed || unavailable,
+    /** Reads the lists and files again, and resolves once they are shown. */
     retry,
     /** The lists are being read, as again after a refusal. */
     pending: query.pending,

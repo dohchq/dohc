@@ -361,3 +361,43 @@ it("doesn't list again for a Room while the last listing is fresh", async () => 
   await r.forRoom("w");
   expect(h.list).toHaveBeenCalledTimes(1);
 });
+
+it("answers who has a share from a listing that starts after it is asked, even within the paced minute", async () => {
+  const h = harness();
+  const r = h.make();
+  await r.requestRefresh("w");
+  await h.advance(1_000);
+  expect(await r.requestRefresh("w")).toBe("paced");
+  expect(await r.sharesNow("w")).toEqual(listing);
+  expect(h.list).toHaveBeenCalledTimes(2);
+
+  // One under way may have been read before a share, so it asks again after it.
+  const underWay = deferred<RosterAnswer>();
+  h.list.mockImplementationOnce(() => underWay.promise);
+  const first = r.sharesNow("w");
+  const second = r.sharesNow("w");
+  underWay.resolve(answered);
+  await Promise.all([first, second]);
+  expect(h.list).toHaveBeenCalledTimes(4);
+
+  // A running pull holds nothing up: it can need the lock the caller has.
+  r.pullStarting("w");
+  expect(await r.sharesNow("w")).toEqual(listing);
+});
+
+it("answers nothing when a fresh listing fails, is unreadable or takes too long", async () => {
+  const h = harness();
+  const r = h.make();
+  await r.requestRefresh("w");
+  h.list.mockResolvedValueOnce({ kind: "unanswered", next: "timeout", partial: false });
+  expect(await r.sharesNow("w")).toBeNull();
+  h.list.mockResolvedValueOnce({
+    kind: "answered",
+    listing: { grants: null, problem: { kind: "unusable-listing" } },
+  });
+  expect(await r.sharesNow("w")).toBeNull();
+  h.list.mockImplementationOnce(() => new Promise(() => undefined));
+  const slow = r.sharesNow("w");
+  await h.advance(RELAY_FETCH_TIMEOUT_MS);
+  expect(await slow).toBeNull();
+});

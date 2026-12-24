@@ -1,0 +1,420 @@
+import { existsSync } from "node:fs";
+import { mkdir, readFile, rm, truncate, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import type { RosterListing } from "@dohc/automation-executor/roster-listing";
+import { canvasFolder } from "@dohc/workspace-contracts/canvas";
+import type { WorkReferenceView } from "@dohc/workspace-contracts/links";
+import { describe, expect, it, vi } from "vitest";
+import type { CanvasFile } from "../ipc/canvasFileMoveOperations";
+import { deferred } from "../testing/deferred";
+import { createCanvasFileMoves } from "./canvasFileMoves";
+import { createShareChangeGate } from "./shareChangeGate";
+import { createTestScratch } from "./testTemp";
+import { createWorkspaceFileMutationOwner } from "./workspaceFileMutationOwner";
+
+const CANVAS = "11111111-2222-4333-8444-555555555555";
+const OTHER = "99999999-2222-4333-8444-555555555555";
+const folder = canvasFolder(CANVAS);
+const MENU = "m".repeat(43);
+const menu: CanvasFile = { reference: MENU, path: "Trips/Menu.md" };
+const menuBack: CanvasFile = {
+  reference: MENU,
+  path: `${folder}/Menu.md`,
+  backTo: "Trips/Menu.md",
+};
+
+type Selector =
+  | { paths: string[]; versionId: string | null; collections?: string[] }
+  | { kind: "workspace"; role: "member" };
+const person = {
+  granterUserId: "owner",
+  granterEmail: null,
+  subjectName: null,
+  sharerName: null,
+  generation: 1,
+  status: "active" as const,
+  recipientUserId: "ben",
+  recipientEmail: "ben@dohc.test",
+  access: "view" as const,
+};
+/** The shares the server lists: each to a named person, or to whoever holds a link. */
+function shares(...selectors: Selector[]): RosterListing {
+  return {
+    grants: selectors.map((selector, n) => ({
+      ...person,
+      shareId: `s${n}`,
+      grantId: `g${n}`,
+      selector,
+      ...("kind" in selector && {
+        memberReach: { role: "member", level: "view", rules: [], groups: [] },
+      }),
+    })),
+    links: [],
+    formerGrants: [],
+    endedGrants: [],
+  } as unknown as RosterListing;
+}
+const on = (...paths: string[]) => shares({ paths, versionId: null });
+
+async function home(at = "Trips/Menu.md") {
+  const rootPath = await createTestScratch("canvas-file-moves");
+  const write = async (path: string, text = path) => {
+    await mkdir(dirname(join(rootPath, path)), { recursive: true });
+    await writeFile(join(rootPath, path), text);
+  };
+  await write(`${folder}/canvas.dohc.json`, "{}");
+  await mkdir(join(rootPath, "Trips"), { recursive: true });
+  await write(at, "Soup at noon.");
+  const workspace = { workspaceId: "home", rootPath };
+  // What the engine says each widget's reference names now.
+  const names = new Map([[MENU, at]]);
+  const world = {
+    version: "main" as string | null,
+    listing: shares() as RosterListing | null,
+    unsaved: false,
+  };
+  const gate = createShareChangeGate(async (_input, init) => {
+    world.listing = on(JSON.parse(String(init?.body)).path as string);
+    return new Response("{}");
+  });
+  const asked: { save: boolean; path: string }[] = [];
+  const sharesNow = vi.fn(async () => world.listing);
+  const draftsSaved = vi.fn(async (ask: { save: boolean; path: string }) => {
+    asked.push(ask);
+    return !world.unsaved;
+  });
+  const owner = createWorkspaceFileMutationOwner<object, typeof workspace>({
+    historyFor: () => ({}) as never,
+    assertTrustedSender: () => undefined,
+    withRendererWorkspaceOperation: async (_event, _id, work) =>
+      work({
+        authorityId: Symbol("attachment"),
+        workspace,
+        signal: new AbortController().signal,
+        capture: {
+          changePathsAs: async (_paths: unknown, _change: unknown, run: (e: null) => unknown) =>
+            run(null),
+          beginFileRename: async () => async () => undefined,
+        } as never,
+        yDocSessions: {} as never,
+        assertCurrent: () => undefined,
+      }),
+    shareViewFiles: {} as never,
+    trashItem: async () => undefined,
+    localPerson: async () => ({ kind: "human", humanId: "owner" }),
+    notifyRenderer: () => undefined,
+    shareViewEdited: () => undefined,
+    logError: () => undefined,
+  });
+  const moves = createCanvasFileMoves<object, typeof workspace>({
+    describe: async (_workspace, references) =>
+      references.map((reference): WorkReferenceView => {
+        const path = names.get(reference);
+        return path === undefined
+          ? { reference, kind: null, label: "", open: null }
+          : { reference, kind: "file", label: path, open: { to: "file", path } };
+      }),
+    openVersion: async () => world.version,
+    sharesNow,
+    holdShares: gate.hold,
+    draftsSaved,
+    movePath: owner.movePath,
+  });
+  const move = (file: CanvasFile = { reference: MENU, path: at }, moveId = "m1") =>
+    moves.move({}, { workspaceId: "home", canvasId: CANVAS, moveId, file });
+  const check = async (file: CanvasFile = { reference: MENU, path: at }) =>
+    (await moves.check(workspace, { canvasId: CANVAS, files: [file] }))[0];
+  /** The button and the click give the same reason, and nothing moved. */
+  const stays = async (why: string, file: CanvasFile = { reference: MENU, path: at }) => {
+    expect.soft(await check(file)).toBe(why);
+    expect.soft(await move(file)).toEqual({ stays: why });
+  };
+  const has = (path: string) => existsSync(join(rootPath, path));
+  const read = (path: string) => readFile(join(rootPath, path), "utf8");
+  return {
+    rootPath,
+    write,
+    names,
+    world,
+    gate,
+    asked,
+    sharesNow,
+    draftsSaved,
+    moves,
+    move,
+    check,
+    stays,
+    has,
+    read,
+  };
+}
+
+describe("a file the owner moves into a canvas before sharing it", () => {
+  it("moves in, and back out again, while nobody else can open either place", async () => {
+    const h = await home();
+    expect(await h.check()).toBeNull();
+    expect(await h.move()).toEqual({ path: `${folder}/Menu.md` });
+    expect(await h.read(`${folder}/Menu.md`)).toBe("Soup at noon.");
+    h.names.set(MENU, `${folder}/Menu.md`);
+    expect(await h.check(menuBack)).toBeNull();
+    expect(await h.move(menuBack)).toEqual({ path: "Trips/Menu.md" });
+    expect(h.has(`${folder}/Menu.md`)).toBe(false);
+  });
+
+  describe("who can open it", () => {
+    it.each([
+      ["the canvas", [folder], "canvas-shared"],
+      ["the file where it is", ["Trips/Menu.md"], "shared"],
+      ["the folder it is in", ["Trips"], "shared"],
+      // A share is kept by path and outlives its file, so nothing is there to ask about.
+      ["the empty path it lands on", [`${folder}/Menu.md`], "shared-there"],
+    ])("stays when someone can open %s", async (_what, paths, why) => {
+      const h = await home();
+      h.world.listing = on(...paths);
+      await h.stays(why);
+      expect(h.has("Trips/Menu.md")).toBe(true);
+    });
+
+    it("stays when a workspace member or a link holder can open it, or a list there is shared", async () => {
+      const h = await home();
+      h.world.listing = shares({ kind: "workspace", role: "member" });
+      await h.stays("canvas-shared");
+      const link = on(`${folder}/Menu.md`) as Extract<RosterListing, { links: unknown[] }>;
+      h.world.listing = {
+        ...shares(),
+        links: [
+          {
+            grant: { ...link.grants[0]!, recipientUserId: null, recipientEmail: null },
+            ended: false,
+            automationsGeneration: null,
+          },
+        ],
+      } as unknown as RosterListing;
+      await h.stays("shared-there");
+      h.world.listing = shares({ paths: ["Elsewhere"], versionId: null, collections: ["Trips"] });
+      await h.stays("shared");
+    });
+
+    it("ignores a share of a named version, which a move in Main doesn't change", async () => {
+      const h = await home();
+      h.world.listing = shares({ paths: ["Trips"], versionId: "v1" });
+      expect(await h.move()).toEqual({ path: `${folder}/Menu.md` });
+    });
+
+    it.each([
+      ["the canvas", [folder], "canvas-shared"],
+      ["the file in the canvas", [`${folder}/Menu.md`], "shared"],
+      ["its old folder", ["Trips"], "shared-there"],
+      ["its old, empty path", ["Trips/Menu.md"], "shared-there"],
+    ])("doesn't go back when someone can open %s", async (_what, paths, why) => {
+      const h = await home(`${folder}/Menu.md`);
+      h.world.listing = on(...paths);
+      await h.stays(why, menuBack);
+      expect(h.has(`${folder}/Menu.md`)).toBe(true);
+    });
+
+    it("doesn't go back to the top of the home when that path is shared", async () => {
+      const h = await home(`${folder}/Menu.md`);
+      h.world.listing = on("Menu.md");
+      await h.stays("shared-there", { ...menuBack, backTo: "Menu.md" });
+    });
+
+    it("stays when the server gives no answer dohc can use", async () => {
+      const h = await home();
+      h.world.listing = null;
+      await h.stays("unchecked");
+      h.world.listing = { ...shares(), grants: [{ shareId: 1 }] } as unknown as RosterListing;
+      await h.stays("unchecked");
+      h.sharesNow.mockRejectedValue(new Error("offline"));
+      await h.stays("unchecked");
+      h.world.version = null;
+      await h.stays("unchecked");
+    });
+
+    it("sees a share that arrives between the dialog and the click", async () => {
+      const h = await home();
+      expect(await h.check()).toBeNull();
+      h.world.listing = on(`${folder}/Menu.md`);
+      expect(await h.move()).toEqual({ stays: "shared-there" });
+      expect(h.has("Trips/Menu.md")).toBe(true);
+    });
+
+    it("lists once for the whole dialog, and again for the click", async () => {
+      const h = await home();
+      await h.write("Trips/Budget.md");
+      h.names.set("b".repeat(43), "Trips/Budget.md");
+      const budget = { reference: "b".repeat(43), path: "Trips/Budget.md" };
+      expect(
+        await h.moves.check(
+          { workspaceId: "home", rootPath: h.rootPath },
+          {
+            canvasId: CANVAS,
+            files: [menu, budget],
+          },
+        ),
+      ).toEqual([null, null]);
+      expect(h.sharesNow).toHaveBeenCalledTimes(1);
+      await h.move();
+      expect(h.sharesNow).toHaveBeenCalledTimes(2);
+    });
+
+    it("makes a share started on this computer meanwhile wait until the file has moved", async () => {
+      const h = await home();
+      const listed = deferred<RosterListing | null>();
+      h.sharesNow.mockImplementationOnce(() => listed.promise);
+      const moving = h.move();
+      await vi.waitFor(() => expect(h.sharesNow).toHaveBeenCalled());
+      let shared = false;
+      const sharing = h.gate
+        .fetch("https://relay.test/sync/home/shares", {
+          method: "POST",
+          body: JSON.stringify({ path: folder }),
+        })
+        .then(() => (shared = h.has(`${folder}/Menu.md`)));
+      listed.resolve(shares());
+      expect(await moving).toEqual({ path: `${folder}/Menu.md` });
+      await sharing;
+      expect(shared).toBe(true);
+    });
+  });
+
+  describe("what it is", () => {
+    it("stays when another file has its path now", async () => {
+      const h = await home();
+      h.names.set(MENU, "Old/Menu.md");
+      await h.stays("changed");
+      h.names.delete(MENU);
+      await h.stays("changed");
+      expect(await h.read("Trips/Menu.md")).toBe("Soup at noon.");
+    });
+
+    it("stays when it is replaced while the server is asked", async () => {
+      const h = await home();
+      h.sharesNow.mockImplementationOnce(async () => {
+        h.names.delete(MENU);
+        return shares();
+      });
+      expect(await h.move()).toEqual({ stays: "changed" });
+      expect(h.has("Trips/Menu.md")).toBe(true);
+    });
+
+    it("stays when a folder has its path now", async () => {
+      const h = await home();
+      await rm(join(h.rootPath, "Trips/Menu.md"));
+      await h.write("Trips/Menu.md/Private.md");
+      await h.stays("changed");
+      expect(h.has("Trips/Menu.md/Private.md")).toBe(true);
+    });
+
+    it("stays while a named version is open", async () => {
+      const h = await home();
+      h.world.version = "v1";
+      await h.stays("not-main");
+    });
+
+    it("stays when the open version changes while the server is asked", async () => {
+      const h = await home();
+      h.sharesNow.mockImplementationOnce(async () => {
+        h.world.version = "v1";
+        return shares();
+      });
+      expect(await h.move()).toEqual({ stays: "not-main" });
+      expect(h.has("Trips/Menu.md")).toBe(true);
+    });
+
+    it.each(["collection.yaml", "Dataset.json", "app.publish.json", "index.html"])(
+      "stays once its folder holds %s",
+      async (name) => {
+        const h = await home();
+        await h.write(`Trips/${name}`);
+        await h.stays("part-of");
+      },
+    );
+
+    it.each(["index.html", "app.publish.json"])(
+      "leaves an app's %s at the top of the home",
+      async (name) => {
+        await (await home(name)).stays("part-of");
+      },
+    );
+
+    it("doesn't go back into a folder that became a list", async () => {
+      const h = await home(`${folder}/Menu.md`);
+      await h.write("Trips/collection.yaml");
+      await h.stays("part-of", menuBack);
+    });
+
+    it("leaves another canvas's sketch in any letter case, and moves an ordinary one", async () => {
+      const sketch = `${canvasFolder(OTHER)}/drawing-${OTHER}.EXCALIDRAW`;
+      await (await home(sketch)).stays("other-sketch");
+      const h = await home("Trips/Map.excalidraw");
+      expect(await h.move()).toEqual({ path: `${folder}/Map.excalidraw` });
+    });
+
+    it("stays when it is another person's, kept out of sharing, or over what syncs", async () => {
+      await (await home("shared-with-me/ana/Menu.md")).stays("another-persons");
+      const hidden = await home();
+      await hidden.write(
+        ".dohc/visibility.toml",
+        '[[rule]]\npath = "Trips/**"\nvisibility = "hidden"\n',
+      );
+      await hidden.stays("kept-out");
+      const large = await home("Trips/Film.mp4");
+      await truncate(join(large.rootPath, "Trips/Film.mp4"), 10 * 1024 * 1024 + 1);
+      await large.stays("too-large");
+    });
+
+    it("stays when the canvas has a file of that name, and overwrites nothing", async () => {
+      const h = await home();
+      await h.write(`${folder}/Menu.md`, "The canvas's own.");
+      await h.stays("name-taken");
+      expect(await h.read(`${folder}/Menu.md`)).toBe("The canvas's own.");
+    });
+
+    it("stays when folder rules differ where it lands", async () => {
+      const h = await home();
+      await h.write("Trips/.dohc-access");
+      await h.stays("rules");
+    });
+  });
+
+  describe("its unsaved text", () => {
+    it("is saved before the move waits for its turn", async () => {
+      const h = await home();
+      await h.move();
+      expect(h.asked.map(({ save, path }) => [save, path])).toEqual([
+        [true, "Trips/Menu.md"],
+        [false, "Trips/Menu.md"],
+      ]);
+    });
+
+    it("keeps the file where it is when it can't be saved", async () => {
+      const h = await home();
+      h.world.unsaved = true;
+      expect(await h.move()).toEqual({ stays: "unsaved" });
+      expect(h.has("Trips/Menu.md")).toBe(true);
+    });
+
+    it("keeps the file where it is when someone types while the server is asked", async () => {
+      const h = await home();
+      h.sharesNow.mockImplementationOnce(async () => {
+        h.world.unsaved = true;
+        return shares();
+      });
+      expect(await h.move()).toEqual({ stays: "unsaved" });
+      expect(h.has("Trips/Menu.md")).toBe(true);
+    });
+  });
+
+  it("moves nothing once the dialog that asked closes", async () => {
+    const h = await home();
+    const listed = deferred<RosterListing | null>();
+    h.sharesNow.mockImplementationOnce(() => listed.promise);
+    const moving = h.move(menu, "m7");
+    await vi.waitFor(() => expect(h.sharesNow).toHaveBeenCalled());
+    h.moves.stop("m7");
+    listed.resolve(shares());
+    expect(await moving).toEqual({ stays: "stopped" });
+    expect(h.has("Trips/Menu.md")).toBe(true);
+  });
+});

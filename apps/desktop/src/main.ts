@@ -340,6 +340,10 @@ import { createIntakePublication, drainLocalIntakesBeforeSync } from "./ipc/inta
 import { createSharedChannelsIpc } from "./ipc/sharedChannelsIpc";
 import { createShareHandoffIpcHandlers, sendShareHandoffStatus } from "./ipc/shareHandoffIpc";
 import { createDesktopSharedChannelSync } from "./workspaces/desktopSharedChannelSync";
+import { canvasFileMoveOperations } from "./ipc/canvasFileMoveOperations";
+import { createCanvasFileMoves } from "./workspaces/canvasFileMoves";
+import { createShareChangeGate } from "./workspaces/shareChangeGate";
+import { createEditorDraftAsks } from "./window/editorDraftAsks";
 import { createWorkspaceFilesIpc } from "./ipc/workspaceFilesIpc";
 import {
   removeEarlierMarkedCopies,
@@ -2398,7 +2402,8 @@ async function recordSyncedIfNeeded(workspace: RegistryEntry): Promise<void> {
 // legacy workspace-api). The token is the same signed-in session bearer and
 // only ever goes to the relay this machine signed in with.
 
-const relayShareFetch = relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS);
+const shareChanges = createShareChangeGate(relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS));
+const relayShareFetch = shareChanges.fetch;
 
 const relayShareUnauthorized = (credentials: RelayShareCredentials) =>
   handleRelayUnauthorized({
@@ -9923,6 +9928,43 @@ const workspaceFileMutations = createWorkspaceFileMutationOwner({
   shareViewEdited: (workspaceId) => shareDirectWrites?.shareViewEdited(workspaceId),
   logError: (message, error) => console.error(message, error),
 });
+const editorDraftAsks = createEditorDraftAsks({
+  windows: (workspaceId) =>
+    BrowserWindow.getAllWindows()
+      .filter((window) => !window.isDestroyed() && !window.webContents.isDestroyed())
+      .map((window) => window.webContents)
+      .filter(
+        (contents) => rendererWorkspaceSessions.current(contents)?.workspaceId === workspaceId,
+      )
+      .map((contents) => contents.id),
+  ask: (event) => windowEmit.editorDraftsAsked(event),
+});
+const describeFilesNow = createDescribeWorkReferencesHandler<
+  DesktopRendererWorkspaceOperation["workspace"],
+  { workspace: DesktopRendererWorkspaceOperation["workspace"]; signal: AbortSignal }
+>({ withEngineAdapter });
+const canvasFileMoves = createCanvasFileMoves<
+  IpcMainInvokeEvent,
+  DesktopRendererWorkspaceOperation["workspace"]
+>({
+  describe: async (workspace, references) => {
+    const signal = AbortSignal.timeout(RELAY_FETCH_TIMEOUT_MS);
+    const { workspaceId } = workspace;
+    return (
+      await describeFilesNow({ workspaceId, references }, { operation: { workspace, signal } })
+    ).links;
+  },
+  openVersion: async (workspace) =>
+    (
+      await withEngineAdapter(workspace, (adapter) =>
+        adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
+      )
+    )?.id ?? null,
+  sharesNow: (workspaceId) => shareRosters.sharesNow(workspaceId),
+  holdShares: shareChanges.hold,
+  draftsSaved: editorDraftAsks.saved,
+  movePath: workspaceFileMutations.movePath,
+});
 const ensureOwnedProjectionTargetCurrent = createOwnedProjectionRepairer(shareViewFiles);
 
 const workspaceSearchOwner = new WorkspaceSearchOwner<
@@ -11513,6 +11555,14 @@ function registerIpcHandlers(): AgentDoors {
     },
   });
   registerOperations(operationBoundary, workspaceFileOperations, workspaceFilesIpc);
+  registerOperations(operationBoundary, canvasFileMoveOperations, {
+    checkCanvasFileMoves: async (input, { operation }) => ({
+      stays: await canvasFileMoves.check(operation!.workspace, input),
+    }),
+    moveCanvasFile: (input, { event }) => canvasFileMoves.move(event, input),
+    stopCanvasFileMove: async ({ moveId }) => canvasFileMoves.stop(moveId),
+    answerEditorDrafts: async (input, { event }) => editorDraftAsks.answer(event.sender.id, input),
+  });
 
   const historyScopeIds = new WeakMap<object, string>();
   const workspaceEngineIpc = createWorkspaceEngineIpc<

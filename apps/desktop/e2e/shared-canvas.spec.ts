@@ -329,6 +329,24 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     await placeCanvasFile(desk, plan, title);
     await placeCanvasFile(desk, "Supplier.md");
     await placeCanvasFile(desk, "Trips/Menu.md");
+    // Someone was given an earlier Menu in the canvas's folder. The share outlives that file.
+    const menu = `${folder}/Menu.md`;
+    await writeWorkspaceFiles(ownerTemp, [{ path: menu, contents: "# Menu\n\nAn older one." }]);
+    await waitForWorkspaceFile(desk, ws, menu);
+    const earlier = await desk.evaluate(
+      async ({ workspaceId, path, recipientEmail }) => {
+        const api = (window as unknown as ApiWindow).dohcDesktop;
+        const share = await api.createRelayShare({
+          workspaceId,
+          paths: [path],
+          recipientEmail,
+          access: "view",
+        });
+        await api.deleteWorkspacePath({ workspaceId, relativePath: path });
+        return { shareId: share.shareId, grantId: share.grantId };
+      },
+      { workspaceId: ws, path: menu, recipientEmail: `${EDITOR}@dohc.test` },
+    );
 
     // A second canvas brings the tab strip. The first canvas's tab menu opens its Share sheet,
     // which lists both lists and shares neither until the owner includes one.
@@ -354,7 +372,18 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     await expect(outside.getByRole("button", { name: "Move Supplier here" })).toBeVisible({
       timeout: 30_000,
     });
-    await outside.getByRole("button", { name: "Move Menu here" }).click();
+    // The earlier share would open whatever lands at its path, so Menu waits until it ends.
+    await expect(outside).toContainText("An older share would show it");
+    await expect(outside.getByRole("button", { name: /^Move Menu/ })).toHaveCount(0);
+    await desk.evaluate(
+      async (grant) => (window as unknown as ApiWindow).dohcDesktop.revokeRelayShareGrant(grant),
+      { workspaceId: ws, ...earlier },
+    );
+    await sheet.getByRole("button", { name: "Close" }).click();
+    await tabs.getByRole("button", { name: title, exact: true }).click({ button: "right" });
+    await desk.getByRole("menuitem", { name: "Share canvas…" }).click();
+    await sheet.getByRole("button", { name: "Include Stock" }).click();
+    await outside.getByRole("button", { name: "Move Menu here" }).click({ timeout: 30_000 });
     await expect(outside.getByRole("button", { name: "Move Menu back" })).toBeVisible({
       timeout: 30_000,
     });
@@ -422,12 +451,9 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
               workReferences?: unknown[];
             };
             const paths = new Set(ops.map((op) => op.payload.payloadAfterPath ?? op.payload.path));
-            const missing = [
-              `${folder}/canvas.dohc.json`,
-              plan,
-              packing,
-              `${folder}/Menu.md`,
-            ].filter((path) => !paths.has(path));
+            const missing = [`${folder}/canvas.dohc.json`, plan, packing, menu].filter(
+              (path) => !paths.has(path),
+            );
             // Said in full, so a failure names what the server left out.
             return !missing.length && !paths.has("Supplier.md") && workReferences.length === 3
               ? "served"

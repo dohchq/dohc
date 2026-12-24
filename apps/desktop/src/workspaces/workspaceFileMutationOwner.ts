@@ -80,14 +80,30 @@ type WorkspaceFileMutationIpcHandler<Event, Result = void> = (
   payload: unknown,
 ) => Promise<Result>;
 
-export interface WorkspaceFileMutationOwner<Event> {
+/** What a caller checks around a move, throwing to refuse it. */
+export interface MoveGuard<Workspace> {
+  /** Before the move waits for the workspace's lock, so open editors can still save. */
+  before(workspace: Readonly<Workspace>): Promise<void>;
+  /** With the lock held, and again right before the disk changes. */
+  admit(workspace: Readonly<Workspace>): Promise<void>;
+}
+
+export interface WorkspaceFileMutationOwner<
+  Event,
+  Workspace extends WorkspaceFileMutationWorkspace = WorkspaceFileMutationWorkspace,
+> {
   createFile: WorkspaceFileMutationIpcHandler<Event, CreateWorkspaceFileResult>;
   createFolder: WorkspaceFileMutationIpcHandler<Event, CreateWorkspaceFileResult>;
   duplicateFile: WorkspaceFileMutationIpcHandler<
     Event,
     import("zod").infer<typeof DuplicateWorkspaceFileResult>
   >;
-  movePath: WorkspaceFileMutationIpcHandler<Event, MoveWorkspacePathResult>;
+  /** `guard` can refuse a move in a workspace this computer owns. */
+  movePath(
+    event: Event,
+    payload: unknown,
+    guard?: MoveGuard<Workspace>,
+  ): Promise<MoveWorkspacePathResult>;
   deletePath: WorkspaceFileMutationIpcHandler<Event, DeleteWorkspacePathResult>;
   undoHistoryOperation: WorkspaceFileMutationIpcHandler<Event, DeleteUndoResult>;
   readHistoryOperation: WorkspaceFileMutationIpcHandler<
@@ -235,7 +251,7 @@ export function createWorkspaceFileMutationOwner<
   // share view's journal. The shell answers with a direct push.
   shareViewEdited(workspaceId: string): void;
   logError(message: string, error: unknown): void;
-}): WorkspaceFileMutationOwner<IpcEvent> {
+}): WorkspaceFileMutationOwner<IpcEvent, Workspace> {
   const shareTarget = (workspace: { readonly workspaceId: string }) => ({
     kind: "standalone" as const,
     workspaceId: workspace.workspaceId,
@@ -427,7 +443,7 @@ export function createWorkspaceFileMutationOwner<
         },
       );
     },
-    movePath: async (event, payload) => {
+    movePath: async (event, payload, guard) => {
       const request = admitMutation(event, payload, MoveWorkspacePathPayload.parse);
       const person = await dependencies.localPerson();
       let published = false;
@@ -451,6 +467,7 @@ export function createWorkspaceFileMutationOwner<
         }) => {
           if (!receivedShare) {
             assertWritableWorkspace(workspace);
+            await guard?.before(workspace);
             const history = dependencies.historyFor(workspace);
             const moved = MoveWorkspacePathResult.parse(
               await moveWorkspacePathByHand({ workspace, assertCurrent }, input, person, {
@@ -484,19 +501,22 @@ export function createWorkspaceFileMutationOwner<
                   return release;
                 },
                 markDeleted: (path) => yDocSessions.markDeletedUnderPath(authorityId, path),
-                admit: () =>
-                  refuseMoveAcrossShareMount(
+                admit: async () => {
+                  await refuseMoveAcrossShareMount(
                     workspace.rootPath,
                     input.fromPath,
                     input.toPath,
                     storedShareMounts(workspace),
                     shareMountRegistryIsPresent(workspace),
-                  ),
+                  );
+                  await guard?.admit(workspace);
+                },
               }),
             );
             dependencies.onPathSetChanged?.(workspace.workspaceId);
             return moved;
           }
+          if (guard) throw new Error("Move files in the workspace they came from.");
           return withExclusiveWorkspaceOperation(workspace.rootPath, async (markChanged, lease) => {
             const { fromPath, toPath } = normalizeWorkspaceMovePaths(input.fromPath, input.toPath);
             assertMoveDocumentKind(fromPath, toPath, "rename");

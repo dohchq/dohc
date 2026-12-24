@@ -215,6 +215,12 @@ function grantedRows(listing: RosterListing): {
   return { rows: [...rows.values()], members };
 }
 
+/** Who the shares in one listing let open each path. A path needs no file there. */
+export function grantedIndex(listing: RosterListing) {
+  const { rows, members } = grantedRows(listing);
+  return createAccessIndex(rows, members);
+}
+
 function receivedRows(observation: ReceivedObservation, recipientUserId: string): AccessShareRow[] {
   if (!observation.inventory) return [];
   return [
@@ -266,8 +272,7 @@ export function createAccessQuery() {
       if (!observation.listing || observation.listing.grants === null) return null;
       let index = granted.get(observation.listing);
       if (!index) {
-        const { rows, members } = grantedRows(observation.listing);
-        index = createAccessIndex(rows, members);
+        index = grantedIndex(observation.listing);
         granted.set(observation.listing, index);
       }
       return index;
