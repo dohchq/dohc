@@ -228,6 +228,54 @@ it.each(["still asked about", "closed"])(
   },
 );
 
+it("still calls a question closed after another answer puts the list back on its first page", async () => {
+  const changed = activity();
+  await open(asked("first"));
+  press("combine");
+  fireEvent.change(screen.getByTestId("version-conflict-combined-input"), {
+    target: { value: "Print 66.\n" },
+  });
+  lists(asked("other", { conflictId: "c-0", path: "other.md" }));
+  changed();
+  await screen.findByTestId("version-conflict-closed");
+
+  // The next page can't be read.
+  bridge.listWorkspaceVersionConflicts.mockRejectedValue(new Error("unreachable"));
+  bridge.resolveWorkspaceVersionConflict.mockResolvedValueOnce({
+    conflicts: [asked("between", { conflictId: "c-05", path: "between.md" })],
+    nextAfterConflictId: "c-05",
+  });
+  const other = within(screen.getByRole("region", { name: "Conflict in other.md" }));
+  fireEvent.click(other.getByTestId("version-conflict-toggle"));
+  press("keep-current");
+  await screen.findByRole("region", { name: "Conflict in between.md" });
+  const written = within(screen.getByRole("region", { name: "Conflict in notes.md" }));
+  expect(written.getByTestId("version-conflict-closed")).toBeTruthy();
+  expect(written.queryByTestId("version-conflict-apply-combined")).toBeNull();
+});
+
+it("shows what a person wrote when the file is no longer text", async () => {
+  const changed = activity();
+  await open(asked("first"));
+  press("combine");
+  fireEvent.change(screen.getByTestId("version-conflict-combined-input"), {
+    target: { value: "Print 66.\n" },
+  });
+  lists(
+    asked("second", {
+      contentKind: "binary",
+      currentText: null,
+      currentBinary: { byteLength: 8 },
+    } as Partial<WorkspaceVersionConflict>),
+  );
+  changed();
+  expect(await screen.findByText(/This file is no longer text/)).toBeTruthy();
+  expect(screen.getByDisplayValue(/Print 66/)).toBeTruthy();
+  expect(screen.queryByTestId("version-conflict-apply-combined")).toBeNull();
+  press("keep-current");
+  await waitFor(() => expect(sent()).toEqual(["second"]));
+});
+
 it.each([true, false])("leaves no text behind once a choice is applied (%s)", async (typed) => {
   await open(asked("first"));
   press("combine");

@@ -235,6 +235,8 @@ function ConflictResolver(props: {
   // is how the attempt is reported.
   const [refusedBytes, setRefusedBytes] = useState<number | null>(null);
   const isBinary = conflict.contentKind === "binary";
+  // The text can no longer answer the question, but the person may want it.
+  const textOnly = closed || (isBinary && hasDraft);
   // Two names that would look the same are shown in full.
   const [currentPath, incomingPath] =
     conflict.incomingPath === null
@@ -409,18 +411,19 @@ function ConflictResolver(props: {
           className={`shrink-0 text-subtle ${expanded ? "" : "-rotate-90"}`}
         />
       </button>
-      {closed && !busy ? (
+      {textOnly && !busy ? (
         <p
-          data-testid="version-conflict-closed"
+          data-testid={closed ? "version-conflict-closed" : "version-conflict-not-text"}
           role="status"
           className="mb-0 mt-2 text-[12px] leading-4 text-muted"
         >
-          dohc no longer asks about this file. Copy your text if you still need it.
+          {closed ? "dohc no longer asks about this file." : "This file is no longer text."} Copy
+          your text if you still need it.
         </p>
       ) : null}
-      {expanded && closed ? (
+      {expanded && textOnly ? (
         <textarea
-          data-testid="version-conflict-closed-text"
+          data-testid="version-conflict-draft-text"
           aria-label="Combined copy"
           value={combined ?? ""}
           readOnly
@@ -590,9 +593,10 @@ export function ConflictList(props: {
   beginLineageOperation: () => Promise<() => void>;
   onWorkspaceStateChanged: () => void;
   conflicts: WorkspaceVersionConflict[];
-  // Files with an unsent combined copy that are not in `conflicts`. Their
-  // questions are closed only if the list has no more pages.
+  // Files with an unsent combined copy that are not in `conflicts`, and which
+  // of their questions are known to be closed.
   unlistedDrafts: WorkspaceVersionConflict[];
+  closedIds: readonly string[];
   onDraft: (conflictId: string, draft: WorkspaceVersionConflict | null) => void;
   hasMore: boolean;
   onLoadMore: () => Promise<void>;
@@ -649,7 +653,7 @@ export function ConflictList(props: {
           names={props.namesFor(conflict)}
           pair={props.pair}
           expanded={conflict.conflictId === openId}
-          closed={!props.hasMore && unlistedDrafts.includes(conflict)}
+          closed={props.closedIds.includes(conflict.conflictId)}
           onDraft={props.onDraft}
           onToggle={() => setChosenId(conflict.conflictId === openId ? null : conflict.conflictId)}
           onResolved={props.onResolved}
@@ -956,8 +960,23 @@ export function ConflictReviewDialog(props: {
   );
   const hasMoreConflicts = state.status === "ready" && state.nextAfterConflictId !== null;
   // An answer or a reread can leave a file the person is writing about on a
-  // later page. Read on until the list shows it, or ends without it.
-  const seeksDraft = unlistedDrafts.length > 0 && hasMoreConflicts;
+  // later page. Read on until the list shows it, or ends without it. Once it
+  // ended without it, the question is closed until a list shows it again.
+  const [endedWithout, setEndedWithout] = useState<readonly string[]>([]);
+  useEffect(() => {
+    if (state.status !== "ready") return;
+    const listed = new Set(state.conflicts.map((conflict) => conflict.conflictId));
+    const ended = state.nextAfterConflictId === null;
+    setEndedWithout((current) =>
+      drafts
+        .map((draft) => draft.conflictId)
+        .filter((id) => !listed.has(id) && (ended || current.includes(id))),
+    );
+  }, [state, drafts]);
+  const closedIds = unlistedDrafts
+    .map((draft) => draft.conflictId)
+    .filter((id) => !hasMoreConflicts || endedWithout.includes(id));
+  const seeksDraft = closedIds.length < unlistedDrafts.length;
   useEffect(() => {
     // After a failed read the card stays open, and "Show more files" tries again.
     if (seeksDraft) void loadMoreConflicts().catch(() => {});
@@ -1021,6 +1040,7 @@ export function ConflictReviewDialog(props: {
               onWorkspaceStateChanged={props.onWorkspaceStateChanged}
               conflicts={conflicts}
               unlistedDrafts={unlistedDrafts}
+              closedIds={closedIds}
               onDraft={onDraft}
               hasMore={hasMoreConflicts}
               onLoadMore={loadMoreConflicts}
