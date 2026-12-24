@@ -272,15 +272,17 @@ export function createCaptureQueue(options: {
     for (const entry of active.values()) entry.abort.abort();
     active.clear();
   };
-  const mutateDb = (at: number, ...statements: readonly Statement[]) =>
-    serial(async () => {
-      if (epoch !== at || isHeld()) return false;
-      await store.transaction(async (sql) => {
-        if (epoch !== at || isHeld()) return;
-        for (const [sqlText, params] of statements) await sql.run(sqlText, params);
-      });
-      return epoch === at && !isHeld();
+  /** Runs them in one commit, from within a turn of `serial`. */
+  const commit = async (at: number, statements: readonly Statement[]) => {
+    if (epoch !== at || isHeld()) return false;
+    await store.transaction(async (sql) => {
+      if (epoch !== at || isHeld()) return;
+      for (const [sqlText, params] of statements) await sql.run(sqlText, params);
     });
+    return epoch === at && !isHeld();
+  };
+  const mutateDb = (at: number, ...statements: readonly Statement[]) =>
+    serial(() => commit(at, statements));
 
   const readPersisted = async (at: number) => {
     if (epoch !== at || isHeld()) return false;
@@ -665,37 +667,35 @@ export function createCaptureQueue(options: {
       for (const entry of active.values()) if (entry.requestId === requestId) entry.abort.abort();
       const ids = [requestId, ...(item.replaces ?? [])];
       // Withheld on disk first, so when the delete fails a relaunch doesn't send what the person meant gone. One this
-      // run withholds can still be queued there.
-      const run = mutateDb(
-        at,
-        ...ids.map((id): Statement => [
-          "UPDATE captures SET stage = 'withheld', reason = ? WHERE request_id = ? AND origin = ? AND account_id = ?",
-          [workspaceWords.captureCouldntDiscard, id, item.origin, item.accountId],
-        ]),
-      )
-        .catch(() => false)
-        .then(async (safe) => {
+      // run withholds can still be queued there. Both in one turn, so an edit added meanwhile is kept after them.
+      const run = serial(async () => {
+        const safe = await commit(
+          at,
+          ids.map((id) => [
+            "UPDATE captures SET stage = 'withheld', reason = ? WHERE request_id = ? AND origin = ? AND account_id = ?",
+            [workspaceWords.captureCouldntDiscard, id, item.origin, item.accountId],
+          ]),
+        ).catch(() => false);
+        try {
           const deletes = ids.flatMap((id) => rowDeletes(id, item.origin, item.accountId));
-          try {
-            if (!(await mutateDb(at, ...deletes))) return;
-          } catch (error) {
-            const left = items.get(requestId);
-            if (epoch === at && left) {
-              const reason = safe
-                ? workspaceWords.captureCouldntDiscard
-                : workspaceWords.captureMayStillSend;
-              items.set(requestId, { ...left, stage: "withheld", reason });
-              changed();
-            }
-            throw error;
+          if (!(await commit(at, deletes))) return;
+        } catch (error) {
+          const left = items.get(requestId);
+          if (epoch === at && left) {
+            const reason = safe
+              ? workspaceWords.captureCouldntDiscard
+              : workspaceWords.captureMayStillSend;
+            items.set(requestId, { ...left, stage: "withheld", reason });
+            changed();
           }
-          settle(requestId);
-          changed();
-        })
-        .finally(() => {
-          if (discarding.get(requestId) === run) discarding.delete(requestId);
-          pump();
-        });
+          throw error;
+        }
+        settle(requestId);
+        changed();
+      }).finally(() => {
+        if (discarding.get(requestId) === run) discarding.delete(requestId);
+        pump();
+      });
       discarding.set(requestId, run);
       return run;
     },

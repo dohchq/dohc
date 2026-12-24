@@ -834,6 +834,36 @@ describe("a capture's photo", () => {
     expect(server.calls.filter((call) => call.method === "POST")).toEqual([]);
   });
 
+  it.each(["lands", "fails"])(
+    "keeps an edit added while its discard is under way, when that %s",
+    async (outcome) => {
+      const disk = keptDisk();
+      const server = testServer();
+      const queue = await phone(disk, server);
+      queue.workspaces(["ws-1"], []);
+      const photo = {
+        workspaceId: "ws-1",
+        kind: "note",
+        photo: jpeg("p"),
+        requestId: "r-1",
+      } as const;
+      disk.failWrites = /UPDATE captures SET stage = 'queued'/;
+      await expect(queue.enqueue(photo)).rejects.toThrow();
+      disk.failWrites = outcome === "fails" ? /DELETE FROM captures / : null;
+      const release = disk.holdCommits();
+      const discarded = queue.discard("r-1").catch(() => undefined);
+      await waitFor(() => disk.waiting() === 1);
+      const added = queue.enqueue({ ...photo, body: "Edited" });
+      release();
+      await Promise.all([discarded, added]);
+      expect(captures(disk)).toEqual([{ request_id: "r-1", stage: "queued" }]);
+      expect(photos(disk)).toEqual(["r-1"]);
+      expect(queue.state().items).toMatchObject([
+        { requestId: "r-1", stage: "queued", body: "Edited", reason: null },
+      ]);
+    },
+  );
+
   it("says it may be in Incoming when it was being sent as its discard failed", async () => {
     const disk = keptDisk();
     const server = testServer();
