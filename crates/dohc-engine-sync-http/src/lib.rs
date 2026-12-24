@@ -879,8 +879,8 @@ impl HttpRelayTransport {
             return Err(RelayError::InvalidResponse);
         }
         requests.truncate(self.next_share_blobs_width.swap(1, Ordering::Relaxed));
-        // They share one link.
-        let limit = file_limit(requests.len() * MAX_INGEST_BLOB_BYTES);
+        // They share one link, with those of the other shares.
+        let limit = file_limit(MAX_SHARE_BLOB_BATCH * MAX_INGEST_BLOB_BYTES);
         let blobs = if requests.len() == 1 {
             vec![self.get_share_file(&requests[0], limit, &cancelled)]
         } else {

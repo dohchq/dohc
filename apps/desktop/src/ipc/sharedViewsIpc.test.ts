@@ -665,17 +665,19 @@ describe("registered received-view handlers", () => {
   it("does not open a share as complete once another account signs in during its download", async () => {
     const h = await harness();
     h.reconcile.mockClear();
-    h.reconcile.mockImplementationOnce(async () => {
-      h.cache.set({ ...credentials, userId: "someone-else" });
-      return {
-        kind: "refresh" as const,
-        outcome: {
-          ok: false as const,
-          changedPaths: 0,
-          errorKind: "file-arriving" as const,
-          errorMessage: "still downloading",
-        },
-      };
+    h.reconcile.mockResolvedValueOnce({
+      kind: "refresh" as const,
+      outcome: {
+        ok: true as const,
+        status: "unchanged" as const,
+        changedPaths: 0,
+        excludedPaths: [],
+        unjournalablePaths: [],
+        collisionRecordQuarantined: false,
+        refusedOps: 0,
+        refusedDetail: null,
+      },
+      notAsked: true as const,
     });
     await expect(
       h.invoke(sharedViewAccessOperations.openSharedView.channel, h.openPayload),
