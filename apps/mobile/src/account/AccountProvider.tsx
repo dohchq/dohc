@@ -34,6 +34,7 @@ import { DamagedKept } from "../conversation/DamagedKept";
 import { useOutboxState } from "../conversation/useOutbox";
 import { createPageDrafts, type PageDrafts } from "../pages/pageDrafts";
 import { SharedText } from "../../modules/capture-shortcut";
+import { sharedFolder } from "../../modules/shared-folder";
 import { createSharedText, type SharedTextStore } from "../home/sharedText";
 import { createScopedEnds, type ScopedEnds } from "../pages/pageLive";
 import { createAccount, type Account, type AccountState, type SignIn } from "../server/account";
@@ -41,6 +42,7 @@ import { clearBinaryCacheOnSignInChange, clearBinaryFileCache } from "../server/
 import { createCacheRows, type CacheRows } from "../server/cacheRows";
 import { createCaptureQueue, type CaptureQueue } from "../server/captureQueue";
 import { createCacheDatabase, createKeptDatabase, keptHasRoom } from "../server/keptDatabase";
+import { createKeptShares, type KeptShares } from "../server/keptShares";
 import { pictureFiles } from "../server/pictureFiles";
 import { openNow } from "../server/keptStore";
 import {
@@ -86,6 +88,8 @@ export interface AccountStores {
   readonly captureQueue: CaptureQueue;
   /** What other apps shared into dohc, waiting to be added. In memory only. */
   readonly sharedText: SharedTextStore;
+  /** The same store on an iPhone with the share extension, which keeps them, or null. */
+  readonly keptShares: KeptShares | null;
   readonly data: WorkspaceData | null;
   /** The account's Notices, whichever workspace is open. */
   readonly notices: NoticeStore | null;
@@ -176,11 +180,21 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [teardown] = useState(() => appTeardown(runner, livePages, stores));
   // Sign out deletes the account's kept.db rows: the sign-in ends, and its token goes, once that delete has committed.
   // Both files open once per install.
-  const [kept] = useState(createKeptDatabase);
+  const keptSharesRef = useRef<KeptShares | null>(null);
+  const [kept] = useState(() => createKeptDatabase(() => keptSharesRef.current?.foundDamaged()));
   const [cacheFile] = useState(createCacheDatabase);
   const [cacheRows] = useState(() => createCacheRows(cacheFile));
   const [cache] = useState(() => createReadCache(cacheRows, pictureFiles));
-  const [outbox] = useState(() => createOutbox({ store: kept }));
+  const [outbox] = useState(() =>
+    createOutbox({
+      store: kept,
+      // The extension keeps nothing more for an account while its rows go.
+      deleting: {
+        before: async () => keptSharesRef.current?.withdraw(),
+        after: async () => keptSharesRef.current?.purge(),
+      },
+    }),
+  );
   const [drafts] = useState(() => createDraftStore({ store: kept, held: outbox.holding }));
   const [tappedReplies] = useState(() =>
     createTappedReplies({ outbox, drafts, generation: (of) => readGeneration(kept, of) }),
@@ -205,7 +219,18 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       },
     }),
   );
-  const [sharedText] = useState(() => createSharedText(SharedText));
+  const [keptShares] = useState(() =>
+    sharedFolder
+      ? createKeptShares({
+          store: kept,
+          folder: sharedFolder,
+          held: outbox.holding,
+          claimed: (id) => captureQueue.state().items.some((item) => item.share === id),
+        })
+      : null,
+  );
+  keptSharesRef.current = keptShares;
+  const [sharedText] = useState<SharedTextStore>(() => keptShares ?? createSharedText(SharedText));
   const [account] = useState(() =>
     createAccount({
       store: secureSignInStore,
@@ -230,6 +255,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         } finally {
           clearBinaryFileCache();
           captureQueue.releaseSignOut();
+          keptShares?.refresh();
         }
       }),
       pendingSignOuts: pendingSignOuts(kept),
@@ -263,9 +289,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       void account.restoreInFront();
       outbox.wake();
       captureQueue.wake();
+      keptShares?.refresh();
     });
     return () => subscription.remove();
-  }, [account, outbox, captureQueue, drafts]);
+  }, [account, outbox, captureQueue, drafts, keptShares]);
 
   // The saved list shows until the server's answers, so a relaunch opens the last workspace from the cache.
   const list = useMemo<WorkspaceListStore | null>(
@@ -512,6 +539,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     outbox,
     captureQueue,
     sharedText,
+    keptShares,
     data,
     notices,
     questions,

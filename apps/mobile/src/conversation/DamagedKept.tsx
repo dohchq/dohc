@@ -1,3 +1,4 @@
+import { sharedFolder } from "../../modules/shared-folder";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { chatWords } from "@dohc/interface-words/notices";
 import { useState } from "react";
@@ -8,11 +9,16 @@ import { ActionPill } from "../notices/ActionPill";
 import type { Outbox } from "../server/outbox";
 import { useTheme } from "../theme";
 
+/** What goes with a damaged kept.db. */
+export const damagedLoss = sharedFolder
+  ? `${chatWords.deleteDamagedBody} ${chatWords.deleteDamagedShares}`
+  : chatWords.deleteDamagedBody;
+
 /** Asks before anything deletes a damaged kept.db, which can't say whose anything in it is. */
 export async function confirmDeleteDamaged(outbox: Outbox): Promise<boolean> {
   const agreed = await confirm({
     title: chatWords.deleteDamagedTitle,
-    message: chatWords.deleteDamagedBody,
+    message: damagedLoss,
     confirm: chatWords.deleteDamagedConfirm,
     destructive: true,
   });

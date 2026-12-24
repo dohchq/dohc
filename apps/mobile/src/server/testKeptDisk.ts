@@ -57,7 +57,7 @@ export interface FileDisk<S> {
   /** Runs SQL on its own connection, as an earlier build left the file. */
   sql(source: string, ...params: SqlValue[]): Row[];
   /** One run of the app's store over this file. */
-  launch(): S;
+  launch(onDamaged?: () => void): S;
 }
 
 export interface KeptDisk extends FileDisk<KeptStore> {
@@ -89,7 +89,11 @@ export function keptDisk(): KeptDisk {
   });
 }
 
-function fileDisk<S>(path: string, schema: string, create: (file: StoreFile) => S): FileDisk<S> {
+function fileDisk<S>(
+  path: string,
+  schema: string,
+  create: (file: StoreFile, onDamaged?: () => void) => S,
+): FileDisk<S> {
   const open = new Set<DatabaseSync>();
   let run = 0;
   let held: { readonly promise: Promise<void>; readonly release: () => void } | null = null;
@@ -200,19 +204,22 @@ function fileDisk<S>(path: string, schema: string, create: (file: StoreFile) => 
         database.close();
       }
     },
-    launch: () =>
-      create({
-        open: async () => {
-          if (disk.locked)
-            throw Object.assign(new Error("The phone hasn't been unlocked since it started."), {
-              code: "ERR_DURABLE_LOCKED",
-            });
-          return connect();
+    launch: (onDamaged) =>
+      create(
+        {
+          open: async () => {
+            if (disk.locked)
+              throw Object.assign(new Error("The phone hasn't been unlocked since it started."), {
+                code: "ERR_DURABLE_LOCKED",
+              });
+            return connect();
+          },
+          remove: async () => {
+            for (const suffix of ["", "-wal", "-shm"]) rmSync(path + suffix, { force: true });
+          },
         },
-        remove: async () => {
-          for (const suffix of ["", "-wal", "-shm"]) rmSync(path + suffix, { force: true });
-        },
-      }),
+        onDamaged,
+      ),
   };
   return disk;
 }

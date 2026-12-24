@@ -311,6 +311,28 @@ or a 401, everything waiting goes in the same step that names the next one, and 
 does a share a form already holds. One that arrives signed out waits for the next
 sign-in, and no home is chosen for it (`apps/mobile/src/home/sharedText.ts`).
 
+On an iPhone a share extension keeps text and web links in the app group, one
+file each (`SharedFolder.swift` in `apps/mobile/modules/shared-folder`). It holds
+no token, account, server or home, sends nothing, and says "Kept" only once the
+file would survive power loss. It is in a build only when
+`DOHC_SHARE_EXTENSION=1` is set as the project is generated.
+
+The extension files each share under a random name the app leaves it, which only
+kept.db ties to an account. The name is there only while that account is signed
+in, and goes after a 401, at Sign out, or once kept.db is found damaged. The
+extension then keeps nothing and says to sign in. It reads the name before it
+reads anything from the other app, and keeps the share only if the name is still
+the same one. The app and the extension take one lock, so nothing is kept under a
+name that has gone. With the name goes how many files still fit, so an account
+never has more than 50 shares waiting. An account keeps its name and its shares
+through a 401, and another account is never offered them and never deletes them.
+
+Sign out takes the name away, deletes the account's shares, as rows in its one
+commit and then as files, before its token goes, and fails if a file stays. When
+kept.db is damaged nothing says whose a file is, so deleting it deletes every
+waiting share, which its confirmation says
+(`apps/mobile/src/server/keptShares.ts`).
+
 ## A phone edits a page only with its sign-in's ticket
 
 A phone sign-in reaches a page for editing in two steps. Each one checks the

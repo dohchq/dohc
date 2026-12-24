@@ -102,6 +102,7 @@ const sampleStores = (
   // The phone's own queue and kept.db, so the sample's UI tests keep and send a capture as a person's phone does.
   captureQueue: createCaptureQueue({ store: createKeptDatabase() }),
   sharedText: createSharedText(SharedText),
+  keptShares: null,
   data,
   notices,
   questions,

@@ -41,6 +41,8 @@ export interface QueuedCapture extends CaptureDraft {
   readonly photo?: QueuedPhoto;
   /** In memory only: drafts it replaces that an uncertain commit may have left on disk. */
   readonly replaces?: readonly string[];
+  /** In memory only: the share it was made from, whose row a commit that failed may have left on disk. */
+  readonly share?: string;
 }
 
 /** What became of a capture. `path` and `objectId` are where the server saved it. */
@@ -78,11 +80,17 @@ export interface CaptureQueue {
       readonly replaces?: readonly string[];
       /** A JPEG as base64, kept in that same commit. */
       readonly photo?: string;
+      /** The kept share it is made from (keptShares.ts), which goes in that same commit. */
+      readonly share?: string;
     },
   ): Promise<QueuedCapture>;
   /** The signed-in account's capture's photo as base64, or null when it is gone. Rejects when it can't be read now. */
   readPhoto(requestId: string): Promise<string | null>;
-  discard(requestId: string): Promise<void>;
+  /** In the same commit it can put back the share it was made from, as the payload keptShares.ts keeps. */
+  discard(
+    requestId: string,
+    back?: { readonly id: string; readonly payload: string },
+  ): Promise<void>;
   signOutCount(): number | null;
   holdForSignOut(): Promise<void>;
   releaseSignOut(): void;
@@ -561,6 +569,7 @@ export function createCaptureQueue(options: {
               item.accountId === signIn.userId)
           );
         });
+        const share = input.share ?? earlier?.share;
         const forget = () => {
           for (const id of replaced) settle(id);
         };
@@ -578,6 +587,9 @@ export function createCaptureQueue(options: {
         try {
           seq = await store.transaction(async (sql) => {
             if (epoch !== at || isHeld()) throw new Error("Capture queue is unavailable.");
+            const known =
+              (await sql.all("SELECT 1 FROM captures WHERE request_id = ?", [requestId])).length >
+              0;
             await sql.run(
               "INSERT INTO captures (origin, account_id, workspace_id, request_id, payload, stage, reason) VALUES (?, ?, ?, ?, ?, 'withheld', NULL) ON CONFLICT(request_id) DO UPDATE SET payload = excluded.payload, stage = 'withheld', reason = NULL WHERE (captures.stage = 'withheld' OR ?) AND captures.origin = excluded.origin AND captures.account_id = excluded.account_id AND captures.workspace_id = excluded.workspace_id",
               [signIn.origin, signIn.userId, input.workspaceId, requestId, payload, unsent],
@@ -589,6 +601,19 @@ export function createCaptureQueue(options: {
             );
             if (typeof row?.sequence !== "number")
               throw new Error("Another capture has this request ID.");
+            if (share !== undefined) {
+              const owned = [share, signIn.origin, signIn.userId];
+              const found = await sql.all(
+                "SELECT id FROM shares WHERE id = ? AND origin = ? AND account_id = ?",
+                owned,
+              );
+              // A second capture can't be made from a share the first one took. A try again finds its own row.
+              if (found.length === 0 && !known) throw new Error("This share was already added.");
+              await sql.run(
+                "DELETE FROM shares WHERE id = ? AND origin = ? AND account_id = ?",
+                owned,
+              );
+            }
             // One this run withholds can still be queued on disk, where a relaunch would send it beside this one.
             for (const id of replaced)
               for (const [sqlText, params] of rowDeletes(id, signIn.origin, signIn.userId))
@@ -606,7 +631,11 @@ export function createCaptureQueue(options: {
           });
         } catch (error) {
           if (isUncertain(error) && epoch === at && !isHeld()) {
-            items.set(requestId, { ...placeholder(seq), replaces: replaced });
+            items.set(requestId, {
+              ...placeholder(seq),
+              replaces: replaced,
+              ...(share === undefined ? {} : { share }),
+            });
             forget();
             changed();
           }
@@ -627,7 +656,11 @@ export function createCaptureQueue(options: {
             : null;
           if (persisted !== "queued") {
             if (epoch === at && !isHeld()) {
-              items.set(requestId, placeholder(seq));
+              // Its row has gone, but a Discard that puts it back and reports a failure can leave one.
+              items.set(requestId, {
+                ...placeholder(seq),
+                ...(share === undefined ? {} : { share }),
+              });
               changed();
             }
             throw error;
@@ -656,14 +689,15 @@ export function createCaptureQueue(options: {
         throw new Error("The sign-in ended.");
       return photo;
     },
-    discard(requestId) {
+    discard(requestId, back) {
       const at = epoch;
       const item = items.get(requestId);
       // Only the signed-in account's: another's row stays, whoever asks.
       if (!item || item.origin !== session?.origin || item.accountId !== session.userId)
         return Promise.resolve();
       const under = discarding.get(requestId);
-      if (under) return under;
+      // One made from a share can be asked for again with another end for the share, so each runs and the last one holds.
+      if (under && item.share === undefined && !back) return under;
       for (const entry of active.values()) if (entry.requestId === requestId) entry.abort.abort();
       const ids = [requestId, ...(item.replaces ?? [])];
       // Withheld on disk first, so when the delete fails a relaunch doesn't send what the person meant gone. One this
@@ -678,6 +712,16 @@ export function createCaptureQueue(options: {
         ).catch(() => false);
         try {
           const deletes = ids.flatMap((id) => rowDeletes(id, item.origin, item.accountId));
+          if (item.share !== undefined)
+            deletes.push([
+              "DELETE FROM shares WHERE origin = ? AND account_id = ? AND id = ?",
+              [item.origin, item.accountId, item.share],
+            ]);
+          if (back)
+            deletes.push([
+              "INSERT INTO shares (id, origin, account_id, payload) VALUES (?, ?, ?, ?) ON CONFLICT (id) DO NOTHING",
+              [back.id, item.origin, item.accountId, back.payload],
+            ]);
           if (!(await commit(at, deletes))) return;
         } catch (error) {
           const left = items.get(requestId);

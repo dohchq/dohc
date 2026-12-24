@@ -63,16 +63,24 @@ export const accountWords = {
   signOutTitle: (server: string) => `Sign out of ${server}?`,
   /**
    * Sign out's body: what it deletes from the phone, messages not sent and ones that may still send, notes and photos for
-   * Incoming, unsaved sketches and unsaved page edits, or, when the phone can't read one of them, that it can't count them.
+   * Incoming, unsaved sketches, unsaved page edits and shares waiting to be added, or, when the phone can't read one of
+   * them, that it can't count them.
    */
   signOutBody: (
     counts: { readonly unsent: number; readonly maySend: number } | null,
     captures: number | null,
     sketches: number | null,
     pages: number | null,
+    shares: number | null = 0,
   ): string => {
-    if (counts === null || captures === null || sketches === null || pages === null)
-      return "dohc could not check this phone for unsent messages, notes or photos for Incoming, unsaved sketches or unsaved page edits. Signing out deletes any it has.";
+    if (
+      counts === null ||
+      captures === null ||
+      sketches === null ||
+      pages === null ||
+      shares === null
+    )
+      return "dohc could not check this phone for unsent messages, notes or photos for Incoming, shared items, unsaved sketches or unsaved page edits. Signing out deletes any it has.";
     const { unsent, maySend } = counts;
     const lines = [
       unsent === 1
@@ -99,6 +107,11 @@ export const accountWords = {
         ? "1 page has unsaved edits. Signing out deletes them."
         : pages > 1
           ? `${pages} pages have unsaved edits. Signing out deletes them.`
+          : null,
+      shares === 1
+        ? "1 item you shared to dohc hasn't been added. Signing out deletes it."
+        : shares > 1
+          ? `${shares} items you shared to dohc haven't been added. Signing out deletes them.`
           : null,
     ].filter((line) => line !== null);
     return lines.length > 0

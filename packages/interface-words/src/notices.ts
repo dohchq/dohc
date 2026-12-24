@@ -224,6 +224,9 @@ export const chatWords = {
   deleteDamagedTitle: "Delete messages waiting on this phone?",
   deleteDamagedBody:
     "Messages, notes and photos for Incoming that haven't been sent will be lost for every account on this phone, and so will unsaved changes to sketches and pages. Messages the server has stay in their chats.",
+  /** After that, on an iPhone that keeps shares from other apps. */
+  deleteDamagedShares:
+    "Items shared to dohc that haven't been added will be lost too, for every account on this phone.",
   deleteDamagedConfirm: "Delete messages",
   /** The damaged file's delete failed: it stays, still damaged, with Try again. */
   deleteDamagedFailed: "dohc could not delete the damaged file.",

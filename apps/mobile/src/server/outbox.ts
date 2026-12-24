@@ -383,6 +383,11 @@ export function createOutbox(options: {
   readonly retryMs?: (failures: number) => number;
   readonly stalledAfterMs?: number;
   readonly stalledRetryMs?: number;
+  /**
+   * For what only kept.db's rows say who owns, around Sign out's delete or a damaged file's: `before` stops more of it
+   * coming, and nothing is deleted when it rejects. `after` deletes what is left, and Sign out fails when it rejects.
+   */
+  readonly deleting?: { before(): Promise<void>; after(): Promise<void> };
 }): Outbox {
   const { store } = options;
   const now = options.now ?? Date.now;
@@ -452,6 +457,9 @@ export function createOutbox(options: {
   let nudge = new AbortController();
   let snapshot: OutboxState | null = null;
   let agreed = false;
+  /** The file found damaged is still there. A delete queued behind the one that took it must spare its replacement. */
+  let corrupt = false;
+  let recovery: Promise<void> | null = null;
 
   let queue: Promise<unknown> = Promise.resolve();
   function serial<T>(run: () => Promise<T>): Promise<T> {
@@ -468,6 +476,7 @@ export function createOutbox(options: {
   function transact<T>(body: (sql: Sql) => Promise<T>): Promise<T> {
     return store.transaction(body).catch((error: unknown) => {
       if (error instanceof StoreError && error.kind === "damaged" && status !== "damaged") {
+        corrupt = true;
         status = "damaged";
         changed();
       }
@@ -589,6 +598,7 @@ export function createOutbox(options: {
       } catch (error) {
         if (epoch !== at) return;
         const kind = error instanceof StoreError ? error.kind : null;
+        if (kind === "damaged") corrupt = true;
         status = kind === "locked" || kind === "damaged" ? kind : "failed";
         changed();
         return;
@@ -1208,11 +1218,21 @@ export function createOutbox(options: {
 
     deleteDamaged() {
       const at = epoch;
-      return serial(async () => {
+      return (recovery ??= serial(async () => {
         if (epoch !== at || status !== "damaged") throw new OutboxError("closed");
+        await options.deleting?.before();
         await store.destroy();
+        corrupt = false;
         agreed = false;
-      }).then(() => load());
+        // The file has gone, so this has finished, whatever is left to delete after it.
+        if (epoch === at) {
+          status = "loading";
+          changed();
+        }
+        await options.deleting?.after().catch(() => undefined);
+      })
+        .then(() => load())
+        .finally(() => (recovery = null)));
     },
 
     signOutCounts() {
@@ -1306,10 +1326,13 @@ export function createOutbox(options: {
       status = "loading";
       changed();
       return serial(async () => {
+        const whole = damaged && corrupt;
         // A damaged file can't be read for its rows, so it goes whole or not at all.
-        if (damaged) {
-          if (!agreed) throw new OutboxError("not-deleted");
+        if (whole && !agreed) throw new OutboxError("not-deleted");
+        await options.deleting?.before();
+        if (whole) {
           await store.destroy();
+          corrupt = false;
           agreed = false;
         } else if (accounts.some((account) => account !== null)) {
           await transact(async (sql) => {
@@ -1321,6 +1344,7 @@ export function createOutbox(options: {
           // The WAL's older frames still hold the deleted text, so Sign out fails until the checkpoint empties it.
           await store.checkpoint();
         }
+        await options.deleting?.after();
       }).then(
         async () => {
           // A Sign out ends only the failures whose accounts it deleted.
