@@ -9,7 +9,7 @@ permissions:
   contents: read
   actions: read
 env:
-  RC: 92eb8e8f4a02b9f62e6f858e67d79c76c94ba18e
+  RC: 27d5fe7dc00ffd71cd482c4c8fc82c2401842ae0
 jobs:
   mac:
     name: Mac app, unsigned
