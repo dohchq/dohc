@@ -186,6 +186,7 @@ function TestDesk(props: {
   openSearch?: () => void;
   closeTop?: () => boolean;
   openCanvasNumber?: (number: number) => void;
+  openThreadWidget?: (target: { canvas: string; link: string }) => boolean;
   children?: ReactNode;
 }) {
   const { runtime, openCanvasSettings, closeSheets, openChat } = props;
@@ -207,6 +208,7 @@ function TestDesk(props: {
       openCanvasNumber: (number) => desk.current.openCanvasNumber?.(number),
       closeSheets,
       openChat,
+      openThreadWidget: (target) => desk.current.openThreadWidget?.(target) ?? false,
     });
     return () => registerDesk(null);
   }, [registerDesk, openCanvasSettings, closeSheets, openChat]);
@@ -272,6 +274,7 @@ function renderHost(
     openSearch?: () => void;
     closeTop?: () => boolean;
     openCanvasNumber?: (number: number) => void;
+    openThreadWidget?: (target: { canvas: string; link: string }) => boolean;
     desk?: ReactNode;
     onRuntime?: (runtime: CanvasRuntimeHandle) => void;
   },
@@ -314,6 +317,7 @@ function renderHost(
               openSearch={options?.openSearch}
               closeTop={options?.closeTop}
               openCanvasNumber={options?.openCanvasNumber}
+              openThreadWidget={options?.openThreadWidget}
             >
               {options?.desk}
             </TestDesk>
@@ -369,7 +373,10 @@ function pageBridge(text: string) {
 // until the canvas decides.
 type CanvasOpens =
   | { surface: string; shows?: string; query?: string }
-  | { desk: "openChat" | "openAgentSettings" | "openCanvasSettings"; with: unknown };
+  | {
+      desk: "openChat" | "openAgentSettings" | "openCanvasSettings" | "openThreadWidget";
+      with: unknown;
+    };
 const CANVAS_TARGETS: {
   [K in NoticeTarget["to"]]: {
     target: Extract<NoticeTarget, { to: K }>;
@@ -395,6 +402,10 @@ const CANVAS_TARGETS: {
   "chat-channel": {
     target: { to: "chat-channel", channel: "chan-1" },
     opens: { desk: "openChat", with: { channelId: "chan-1" } },
+  },
+  "thread-widget": {
+    target: { to: "thread-widget", canvas: "canvas-1", link: "link-1" },
+    opens: { desk: "openThreadWidget", with: expect.objectContaining({ link: "link-1" }) },
   },
   collection: {
     target: { to: "collection", path: "tasks" },
@@ -1173,7 +1184,12 @@ describe("CanvasRuntimeHost", () => {
           ],
         })),
       });
-      const desk = { openChat: vi.fn(), openAgentSettings: vi.fn(), openCanvasSettings: vi.fn() };
+      const desk = {
+        openChat: vi.fn(),
+        openAgentSettings: vi.fn(),
+        openCanvasSettings: vi.fn(),
+        openThreadWidget: vi.fn(() => true),
+      };
       let runtime: CanvasRuntimeHandle | null = null;
       renderHost(desk.openCanvasSettings, { ...desk, onRuntime: (next) => (runtime = next) });
       // The status has loaded, so a too-large document's Notice can open.
@@ -1194,6 +1210,16 @@ describe("CanvasRuntimeHost", () => {
       else expect(screen.queryByText(/dohc cannot open/)).toBeNull();
     },
   );
+
+  it("says when the canvas of a thread's Notice is gone", async () => {
+    setupBridge();
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { openThreadWidget: () => false, onRuntime: (next) => (runtime = next) });
+    act(() => runtime!.openNoticeTarget({ to: "thread-widget", canvas: "gone", link: "link-1" }));
+    expect(
+      await screen.findByText("This thread's canvas is no longer on this computer."),
+    ).toBeTruthy();
+  });
 
   // A Notice from another workspace, such as a mention, names the message but
   // not its Room; a work link to a file's conversation names no Room either.

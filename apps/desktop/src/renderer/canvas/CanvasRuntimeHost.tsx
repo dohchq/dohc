@@ -169,6 +169,8 @@ export interface CanvasDeskCallbacks {
   openCanvasNumber: (number: number) => void;
   closeSheets?: () => void;
   openChat?: (target: { channelId?: string | null; threadId?: string; messageId?: string }) => void;
+  // Goes to a thread's widget, on whichever canvas it is. False when that canvas is gone.
+  openThreadWidget?: (target: { canvas: string; link: string }) => boolean;
 }
 
 export interface CanvasRuntimeHandle {
@@ -740,6 +742,13 @@ export function CanvasRuntimeHost(props: {
           deskRef.current.openChat({ channelId: target.channel });
           return Promise.resolve(null);
         }
+      }
+      if (target.to === "thread-widget" && deskRef.current?.openThreadWidget) {
+        return Promise.resolve(
+          deskRef.current.openThreadWidget(target)
+            ? null
+            : "This thread's canvas is no longer on this computer.",
+        );
       }
       if (target.to === "history") {
         openHomeHistory();

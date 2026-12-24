@@ -845,6 +845,7 @@ import {
 } from "./workspaces/cloudCredentialStore";
 import { createCloudSessionEnd } from "./workspaces/cloudSessionEnd";
 import { createCanvasThreads } from "./agentThreads/canvasThreads";
+import { createThreadWaits } from "./agentThreads/threadWaits";
 import { createAgentThreads, forwardProblemWords } from "./agentThreads/agentThreads";
 import { cliForThread } from "./agentThreads/forwardedText";
 import { createForwardLedger } from "./agentThreads/forwardLedger";
@@ -1665,8 +1666,10 @@ function notifyRenderer(scope?: WorkspaceActivityScope): void {
 }
 
 function sendRendererActivity(scope?: WorkspaceActivityScope): void {
-  if ((scope?.paths ?? scope?.namedPaths)?.some((path) => path.endsWith("/canvas.dohc.json")))
+  if ((scope?.paths ?? scope?.namedPaths)?.some((path) => path.endsWith("/canvas.dohc.json"))) {
     cachedAgentThreads?.canvasLinksChanged();
+    cachedThreadWaits?.resume();
+  }
   broadcastWorkspaceActivity({
     windows: BrowserWindow.getAllWindows(),
     activeWorkspaceIdOf: (webContentsId) => {
@@ -1999,25 +2002,47 @@ function agentThreadLinesOf(workspaceId: string): AgentThreadLinesEvent {
   };
 }
 
+// The title of a canvas on this computer that is still there, settled or not.
+async function canvasTitleOf(scope: {
+  workspaceId: string;
+  canvasId: string;
+}): Promise<string | null> {
+  const workspace = findWorkspace(scope.workspaceId);
+  if (!workspace || workspace.shareView) return null;
+  try {
+    const record = await readCanvasLayout(workspace.rootPath, "canvas-" + scope.canvasId);
+    return record && !record.layout.deleted ? record.layout.title : null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+}
+let cachedThreadWaits: ReturnType<typeof createThreadWaits> | undefined;
+function threadWaits() {
+  return (cachedThreadWaits ??= createThreadWaits({
+    t3: t3Code(),
+    links: () => canvasThreads().links(),
+    owns: localPersonOwns,
+    canvasTitle: canvasTitleOf,
+    rooms: (workspaceId) => agentThreads().waits(workspaceId),
+    notices: noticeStore(),
+    changed: (event) => windowEmit.waitingAgentQuestions(event),
+    onError: (error) => console.error("[desktop] threads that wait on you:", error),
+  }));
+}
 let cachedCanvasThreads: ReturnType<typeof createCanvasThreads> | undefined;
 function canvasThreads() {
   return (cachedCanvasThreads ??= createCanvasThreads({
     file: join(stateDir(), "canvas-threads.json"),
     connection: t3Code(),
     owns: localPersonOwns,
-    async canvasExists({ workspaceId, canvasId }) {
-      const workspace = findWorkspace(workspaceId);
-      if (!workspace || workspace.shareView) return false;
-      try {
-        const record = await readCanvasLayout(workspace.rootPath, "canvas-" + canvasId);
-        return !!record && !record.layout.deleted;
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-        throw error;
-      }
-    },
+    canvasExists: async (scope) => (await canvasTitleOf(scope)) !== null,
     open: (url) => shell.openExternal(url),
-    changed: () => agentThreads().canvasLinksChanged(),
+    changed: () => {
+      agentThreads().canvasLinksChanged();
+      void threadWaits().look();
+    },
+    answered: (requestId) => threadWaits().answered(requestId),
   }));
 }
 function agentThreads(): ReturnType<typeof createAgentThreads> {
@@ -2058,7 +2083,10 @@ function agentThreads(): ReturnType<typeof createAgentThreads> {
     roomHome,
     relistRoom,
     waitRoom: (workspaceId) => roomRosters.waitRoom(workspaceId),
-    onLines: (workspaceId) => windowEmit.agentThreadLines(agentThreadLinesOf(workspaceId)),
+    onLines: (workspaceId) => {
+      windowEmit.agentThreadLines(agentThreadLinesOf(workspaceId));
+      threadWaits().roomChanged(workspaceId);
+    },
     onError: (error) => console.error("[desktop] agent threads:", error),
     readSettings: async () => (await readCachedUserSettingsFile(stateDir())).settings,
     workspace: (workspaceId) => {
@@ -3267,6 +3295,7 @@ const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
     // was undone alike. Forwarding lets the workspace go and files nothing after.
     cachedAgentThreads?.unwatch(workspaceId);
     cachedAgentThreads?.canvasLinksChanged();
+    void cachedThreadWaits?.look();
     forwardProblems.delete(workspaceId);
     chatDispatchNotices.clear(workspaceId, "forward-stuck");
   },
@@ -9735,6 +9764,7 @@ const desktopEngine = createDesktopEngine({
     // A window's reads that came before this open, such as its settings, read again.
     notifyRenderer({ workspaceId });
     agentThreads().watch(workspaceId);
+    threadWaits().resume();
     if (workspace)
       void withWorkspaceAttachment({ workspaceId }, (lease) =>
         recoverOutageTyping(canonicalWorkspaceFor(lease)),
@@ -10646,6 +10676,7 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
       stopNoticeRefusals: () => noticeStore().stopWorkspaceRefusals(),
       stopAutomationWakes: async () => {
         cachedAgentThreads?.stop();
+        cachedThreadWaits?.stop();
         await Promise.all([
           automationWakeConsumer.stop(),
           chatWakes.stop(),
@@ -14939,6 +14970,10 @@ function registerIpcHandlers(): AgentDoors {
   registerOperations(operationBoundary, agentThreadOperations, {
     ...canvasThreads().handlers,
     readAgentThreadLines: ({ workspaceId }) => agentThreadLinesOf(workspaceId),
+    readWaitingAgentQuestions: ({ workspaceId }) => {
+      threadWaits().resume();
+      return threadWaits().read(workspaceId);
+    },
     // An agent that is off still has its thread, and its page opens it.
     openAgentThread: async ({ workspaceId, agentId }) => {
       const agent = await agentWithThreadFor(workspaceId, agentId);
@@ -14954,6 +14989,7 @@ function registerIpcHandlers(): AgentDoors {
       );
       // The thread goes on, or someone answered first: the line is looked at again now.
       agentThreads().look(workspaceId);
+      threadWaits().answered(requestId);
       return { status };
     },
     readT3CodeConnection: t3CodeConnectionState,
@@ -14974,6 +15010,7 @@ function registerIpcHandlers(): AgentDoors {
       } finally {
         if (allowingT3Code === allowing) allowingT3Code = null;
       }
+      void threadWaits().look();
       return t3CodeConnectionState();
     },
     cancelAllowDohcInT3Code: () => {

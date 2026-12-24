@@ -1913,6 +1913,17 @@ function Desk({
     if (roomReveal.canvas === id && card) stage.current?.reveal(card.bounds);
   }, [roomReveal, id, current]);
 
+  // A thread widget opened from elsewhere comes into view once its canvas has read its threads.
+  const [threadReveal, setThreadReveal] = useState<{ canvas: string; link: string } | null>(null);
+  useLayoutEffect(() => {
+    if (!threadReveal || (threadReveal.canvas === id && (!localThreads || threads.pending))) return;
+    setThreadReveal(null);
+    const link = localThreads?.find((each) => each.id === threadReveal.link);
+    if (threadReveal.canvas !== id || !link) return;
+    setActive("thread:" + link.id);
+    stage.current?.reveal(link.bounds);
+  }, [threadReveal, id, localThreads, threads.pending]);
+
   function select(canvas: string) {
     if (!live.current) return;
     if (selected.current && selected.current !== canvas) previous.current = selected.current;
@@ -2543,6 +2554,12 @@ function Desk({
     deskCallbackRef.current.closeSync?.();
     setSettingsPage(null);
   }
+  function openThreadWidget(target: { canvas: string; link: string }) {
+    if (!records.some((record) => record.layout.id === target.canvas)) return false;
+    select(target.canvas);
+    setThreadReveal({ canvas: target.canvas, link: target.link });
+    return true;
+  }
   function openChatTarget(target: {
     channelId?: string | null;
     threadId?: string;
@@ -2878,6 +2895,7 @@ function Desk({
     openAgentSettings,
     close,
     openChatTarget,
+    openThreadWidget,
     retryDeletion,
     replacementFor,
     closeSync: runtime.syncSettings?.close,
@@ -2914,6 +2932,7 @@ function Desk({
         deskCallbackRef.current.close();
       },
       openChat: (target) => deskCallbackRef.current.openChatTarget(target),
+      openThreadWidget: (target) => deskCallbackRef.current.openThreadWidget(target),
     });
     return () => registerDesk(null);
   }, [registerDesk, openHomeFiles, files, folders, canvasTitles, current]);

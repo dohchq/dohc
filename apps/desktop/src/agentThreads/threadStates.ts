@@ -121,8 +121,11 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
   // The last message order read in each row's chat thread, so a reply is looked for once.
   const read = new Map<string, number>();
   const lastAnswer = new Map<string, { atMs: number; failedLooks: number }>();
+  // What waits on the person in each row's thread, and since when dohc has seen it wait.
+  const asks = new Map<string, { what: string; sinceMs: number }>();
   const answeredThisLook = new Map<string, number | false>();
   let stopped = false;
+  let ready = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let checking: Promise<void> | null = null;
   // What a look that is asked for during another must cover: every workspace, or these.
@@ -142,6 +145,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
   // meets the row it may already have.
   let writes: Promise<void> = ledger.list().then((saved) => {
     for (const row of saved.slice(-maxRows)) rows.set(keyOf(row), row);
+    ready = true;
   }, failed);
   const loaded = writes;
   const write = (work: () => Promise<void>): Promise<void> => {
@@ -158,6 +162,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     lines.delete(key);
     read.delete(key);
     lastAnswer.delete(key);
+    asks.delete(key);
     void write(() => ledger.remove(row)).catch(() => undefined);
     return true;
   };
@@ -288,6 +293,10 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
   /** Sets a row's line from what its thread is doing, and reminds the thread when its work ended in silence. */
   async function follow(row: ForwardRow, thread: T3CodeThreadState): Promise<void> {
     const { reminder } = row;
+    const key = keyOf(row);
+    const what = thread.questionId ?? thread.waitingItemId ?? "";
+    if (!thread.waitingOnPerson) asks.delete(key);
+    else if (asks.get(key)?.what !== what) asks.set(key, { what, sinceMs: nowMs() });
     // What the thread waits on, for a message whose work waits or is in line behind work that does.
     const waiting = thread.waitingOnPerson
       ? { on: true, questionId: thread.questionId }
@@ -373,6 +382,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
       if (!isCurrent(first)) continue;
       const key = keyOf(first);
       const before = lines.get(key);
+      const asked = asks.get(key);
       const settled = before?.state === "silent";
       const chatChanged = scope.all || scope.workspaces.has(first.workspaceId);
       try {
@@ -399,7 +409,8 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
         }
       }
       tallyLook(key);
-      if (lines.get(key) !== before || !rows.has(key)) changed.add(first.workspaceId);
+      if (lines.get(key) !== before || asks.get(key) !== asked || !rows.has(key))
+        changed.add(first.workspaceId);
     }
     for (const workspaceId of changed) {
       try {
@@ -510,6 +521,19 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
           ? [`${row.agentId}:${row.chatThreadId}`]
           : [],
       );
+    },
+    /**
+     * The rows whose threads dohc still asks about, with what waits on the
+     * person in each. A row dohc has not heard about yet has no line. Null
+     * until the saved rows are read.
+     */
+    followed(workspaceId: string) {
+      if (!ready) return null;
+      return [...rows].flatMap(([key, row]) => {
+        const line = lines.get(key);
+        if (row.workspaceId !== workspaceId || line?.state === "silent") return [];
+        return [{ toolThreadId: row.toolThreadId, line, asks: asks.get(key) }];
+      });
     },
     /** Forgets every row that matches, such as a workspace's when it leaves this computer or an agent's when it is removed. */
     async forget(match: (row: ForwardRow) => boolean): Promise<void> {

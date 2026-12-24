@@ -8854,6 +8854,45 @@ export const CanvasThreadWork = z.strictObject({
     .optional(),
 });
 export type CanvasThreadWork = z.infer<typeof CanvasThreadWork>;
+// One thing in T3 Code that waits on this computer's person, with where to answer it.
+// The question itself travels only when the person asks to see it.
+export const WaitingAgentQuestion = z.strictObject({
+  // The same for as long as this wait lasts, also after a restart. Another wait gets another.
+  id: z.string().min(1),
+  source: z.discriminatedUnion("from", [
+    // A thread linked to a canvas, settled or not. A thread linked to several is given once.
+    z.strictObject({
+      from: z.literal("widget"),
+      canvasId: z.uuid(),
+      linkId: z.uuid(),
+      // The child thread that asks, when it is one the widget can show.
+      childId: AgentThread.shape.id.optional(),
+    }),
+    // An agent dohc forwards a Room's messages to.
+    z.strictObject({
+      from: z.literal("room"),
+      chatThreadId: z.string().min(1),
+      agentId: z.string().min(1),
+    }),
+  ]),
+  // The thread's title, or the Room agent's name.
+  title: z.string(),
+  // Null when it can only be handled in T3 Code, such as an approval or a private prompt.
+  requestId: AgentThreadQuestionTarget.requestId.nullable(),
+  // When dohc first saw it wait.
+  sinceMs: z.number().int().nonnegative(),
+});
+export type WaitingAgentQuestion = z.infer<typeof WaitingAgentQuestion>;
+// Everything in T3 Code that waits on the person in one home, longest wait first.
+export const WaitingAgentQuestions = z.strictObject({
+  workspaceId: z.string().min(1),
+  // A later answer has a higher number, whether it was read or sent.
+  revision: z.number().int().nonnegative(),
+  waiting: z.array(WaitingAgentQuestion),
+  // False while dohc has not heard from T3 Code about every thread, so more may wait than is listed.
+  complete: z.boolean(),
+});
+export type WaitingAgentQuestions = z.infer<typeof WaitingAgentQuestions>;
 export const canvasThreadOperations = {
   listCanvasThreads: {
     capabilityId: "agent.thread.canvas.read",
@@ -9006,6 +9045,16 @@ export const agentThreadOperations = {
     result: AgentThreadLinesEvent,
     guard: "active-workspace",
     inactiveMessage: "Open this workspace to see what its agents' threads are doing.",
+  },
+  readWaitingAgentQuestions: {
+    capabilityId: "agent.thread.canvas.read",
+    scope: "workspace",
+    channel: "desktop:read-waiting-agent-questions",
+    payload: z.strictObject({ workspaceId: z.string().min(1) }),
+    // A received share or a joined workspace has none, and is complete.
+    result: WaitingAgentQuestions,
+    guard: "active-workspace",
+    inactiveMessage: "Open this home to see which agents wait for you.",
   },
   readT3CodeConnection: {
     capabilityId: "agent.thread.t3code.read",
@@ -10281,6 +10330,12 @@ export const windowEvents = {
   agentThreadLines: {
     channel: "desktop:agent-thread-lines",
     payload: AgentThreadLinesEvent,
+    audience: "workspace",
+  },
+  // What waits on the person in T3 Code changed, or whether dohc knows all of it.
+  waitingAgentQuestions: {
+    channel: "desktop:waiting-agent-questions",
+    payload: WaitingAgentQuestions,
     audience: "workspace",
   },
   // Main wrote or removed a draft it set aside for this workspace, so

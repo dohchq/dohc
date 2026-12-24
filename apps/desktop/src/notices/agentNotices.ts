@@ -1,6 +1,7 @@
 import type { NoticeRow, WorkspaceSummary } from "../ipc/bridgeContract";
 import {
   ACCESS_ENDED_NOTE,
+  isThreadWidgetNotice,
   opensControls,
   sentNoticeTarget,
   type SentNoticeTarget,
@@ -23,12 +24,16 @@ export interface AgentNotice {
 
 // An older CLI or MCP server reads `opens` strictly, so a settings page the
 // notice's own text names is not one of them.
-export type AgentNoticeOpens = Exclude<SentNoticeTarget, { to: "automations-settings" }>;
+export type AgentNoticeOpens = Exclude<
+  SentNoticeTarget,
+  { to: "automations-settings" | "thread-widget" }
+>;
 
 /**
  * The rows about one workspace: its own, and those of a share it views or
  * holds in shared-with-me. A caller that reaches this workspace reads only
- * these, never a row that opens in another workspace or an unadded share.
+ * these, never a row that opens in another workspace or an unadded share. A
+ * thread the person linked to a canvas is theirs alone, so its rows stay out.
  */
 export function agentNotices(
   notices: readonly NoticeRow[],
@@ -37,6 +42,7 @@ export function agentNotices(
 ): AgentNotice[] {
   return notices
     .flatMap((notice): AgentNotice[] => {
+      if (isThreadWidgetNotice(notice)) return [];
       const place = sentNoticePlace(notice, workspaces, workspaceId);
       if (place.kind === "access-ended") {
         return notice.workspaceId === workspaceId
@@ -63,7 +69,7 @@ function agentNotice(
       notice.senderKind === null ? null : { kind: notice.senderKind, label: notice.senderLabel },
     createdAtMs: notice.createdAtMs,
     read: notice.readAtMs !== null,
-    opens: opens?.to === "automations-settings" ? null : opens,
+    opens: opens?.to === "automations-settings" || opens?.to === "thread-widget" ? null : opens,
     ...(note === undefined ? {} : { note }),
   };
 }

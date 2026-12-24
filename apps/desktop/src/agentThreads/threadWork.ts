@@ -44,7 +44,7 @@ interface Known {
 type Row = Omit<T3CodeThreadActivity, "updatedAtMs"> & { endedAtMs: number | null };
 
 // The refusal itself when it is about one thread or project, which must not hide the others.
-async function unlessRefused<T>(answer: Promise<T>): Promise<T | T3CodeError> {
+export async function unlessRefused<T>(answer: Promise<T>): Promise<T | T3CodeError> {
   try {
     return await answer;
   } catch (error) {
@@ -52,7 +52,7 @@ async function unlessRefused<T>(answer: Promise<T>): Promise<T | T3CodeError> {
     return error;
   }
 }
-async function each<T>(all: Iterable<T>, act: (one: T) => Promise<void>) {
+export async function each<T>(all: Iterable<T>, act: (one: T) => Promise<void>) {
   const left = [...all];
   while (left.length) await Promise.all(left.splice(0, TOGETHER).map(act));
 }

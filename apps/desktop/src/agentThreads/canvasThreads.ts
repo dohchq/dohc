@@ -44,6 +44,8 @@ export function createCanvasThreads(deps: {
   canvasExists(scope: Scope): Promise<boolean>;
   open(url: string): Promise<void>;
   changed(): void;
+  /** T3 Code took the person's answer to a question, or says it no longer waits. */
+  answered?(requestId: string): void;
 }) {
   const t3 = deps.connection;
   const threadWork = createThreadWork(t3);
@@ -277,11 +279,15 @@ export function createCanvasThreads(deps: {
     },
     async answerCanvasThreadQuestion(target, { operation }) {
       const id = await question(target, operation);
-      return { status: id ? await t3.answer(id, target.requestId, target.answers) : "closed" };
+      const status = id ? await t3.answer(id, target.requestId, target.answers) : "closed";
+      if (id) deps.answered?.(target.requestId);
+      return { status };
     },
   };
   return {
     handlers,
+    /** Every link on this computer, oldest first. */
+    links: load,
     async hasLinks() {
       const rows = await load();
       for (const { row, until } of removed.values()) if (until > Date.now()) rows.push(row);

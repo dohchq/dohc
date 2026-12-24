@@ -855,6 +855,8 @@ export interface T3CodeThreadState {
    * question, and may come from earlier work than the run dohc follows.
    */
   questionId: string | null;
+  /** T3 Code's id for the oldest approval, private box or question that waits, where its newest activity names one. */
+  waitingItemId?: string;
   /** The thread was archived or settled, so it takes no more work. */
   closed: boolean;
   /** The thread's newest runs, newest first, as many as T3 Code gives at once. */
@@ -895,13 +897,23 @@ const ThreadRead = z.object({
       completedAt: time.nullable(),
     }),
   ),
-  // The thread's newest activity, read only for a private box that waits.
-  items: z.array(z.object({ type: z.string(), status: z.string(), runId: z.string().nullable() })),
+  // The thread's newest activity, read only for what waits on the person.
+  items: z.array(
+    z.object({
+      itemId: z.string().nullish(),
+      type: z.string(),
+      status: z.string(),
+      runId: z.string().nullable(),
+    }),
+  ),
 });
 
 // How much of a thread's newest activity dohc reads for a private box. The
 // agent's run waits on the box, so little comes after it.
 const ACTIVITY_READ = 20;
+
+// What waits on the person among a thread's activity.
+const ASKS = ["secret_request", "approval_request", "user_input_request"];
 
 // T3 Code's words for a run that is over, whatever way it ended.
 const ENDED = ["completed", "interrupted", "failed", "cancelled", "rolled_back"];
@@ -1125,12 +1137,16 @@ export async function readT3CodeThread(
     first.length <= MAX_ID_CHARS
       ? first
       : null;
+  const waitingItemId = items.find(
+    (item) => ASKS.includes(item.type) && item.status === "waiting",
+  )?.itemId;
   return {
     title: thread.title,
     working: thread.activeRunId !== null,
     activeRunId: thread.activeRunId,
     waitingOnPerson: thread.pendingRequestCount > 0 || privateBoxWaits,
     questionId,
+    ...(waitingItemId ? { waitingItemId } : {}),
     closed: thread.archived || thread.settled,
     runs: recentRuns.map((run) => ({
       id: run.runId,
@@ -1284,14 +1300,16 @@ export interface T3CodeThreadActivity {
   subagentOf: string | null;
   status: string;
   runId: string | null;
-  waiting: boolean;
+  // Whether it waits on the person. Null from a T3 Code that does not say.
+  waiting: boolean | null;
   updatedAtMs: number;
 }
-const AT_WORK = ["preparing", "starting", "running"];
-/** One page of what a project's threads are doing, newest activity first. No titles leave this call. */
+// A run that waits on background work can also wait on the person.
+const OPEN_NOW = ["preparing", "starting", "running", "waiting"];
+/** One page of what threads are doing, newest activity first. A null project reads every project's. No titles leave this call. */
 export async function listT3CodeThreadActivity(
   session: T3CodeSession,
-  input: { projectId: string; atWork: boolean; cursor?: number },
+  input: { projectId: string | null; atWork: boolean; cursor?: number },
   signal?: AbortSignal,
 ): Promise<{ threads: T3CodeThreadActivity[]; nextCursor: number | null }> {
   const page = shaped(
@@ -1299,10 +1317,10 @@ export async function listT3CodeThreadActivity(
     await session.call(
       "t3_thread_list",
       {
-        projectId: input.projectId,
+        ...(input.projectId === null ? { allProjects: true } : { projectId: input.projectId }),
         includeSubagents: true,
         limit: input.atWork ? 100 : 25,
-        ...(input.atWork ? { statuses: AT_WORK } : {}),
+        ...(input.atWork ? { statuses: OPEN_NOW } : {}),
         ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
       },
       signal,
@@ -1315,7 +1333,7 @@ export async function listT3CodeThreadActivity(
         thread.relationshipToParent === "subagent" ? (thread.parentThreadId ?? null) : null,
       status: thread.status,
       runId: thread.latestRunId ?? null,
-      waiting: thread.waitingForInput === true,
+      waiting: thread.waitingForInput ?? null,
       updatedAtMs: thread.updatedAt,
     })),
     nextCursor: page.nextCursor,

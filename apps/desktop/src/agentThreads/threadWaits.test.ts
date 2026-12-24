@@ -1,0 +1,541 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it, vi } from "vitest";
+import { WaitingAgentQuestions, type WaitingAgentQuestion } from "../ipc/bridgeContract";
+import { agentNotices } from "../notices/agentNotices";
+import { createNoticeStore } from "../notices/noticeStore";
+import { sentNoticeTarget } from "../notices/noticeTarget";
+import { browser, startFakeT3Code } from "../testing/fakeT3Code";
+import { createCanvasThreads } from "./canvasThreads";
+import { createT3CodeConnection } from "./t3CodeConnection";
+import { createT3CodeSignInStore } from "./t3CodeSignInStore";
+import { createThreadWaits, type RoomWaits } from "./threadWaits";
+
+const cleanups: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+  for (const cleanup of cleanups.splice(0).reverse()) await cleanup();
+});
+
+const cipher = {
+  isAvailable: () => true,
+  encrypt: (plain: string) => Buffer.from(plain).toString("base64"),
+  decrypt: (sealed: string) => Buffer.from(sealed, "base64").toString("utf8"),
+};
+const SECRET_TITLE = "Private title from the first message";
+const bounds = { x: 0, y: 0, width: 400, height: 300 };
+const at = (ms: number) => new Date(ms).toISOString();
+
+interface Thread {
+  title: string;
+  parent: string | null;
+  status: string;
+  asks: { questions: string[]; approval: string | null };
+  settled: boolean;
+  updatedAtMs: number;
+}
+
+async function setup() {
+  const t3 = await startFakeT3Code();
+  cleanups.push(t3.close);
+  const home = await mkdtemp(join(tmpdir(), "dohc-thread-waits-"));
+  cleanups.push(() => rm(home, { recursive: true, force: true }));
+  await mkdir(join(home, "userdata"), { recursive: true });
+  const runtimeFile = join(home, "userdata", "server-runtime.json");
+  await writeFile(runtimeFile, JSON.stringify({ origin: t3.origin }));
+  let closed = false;
+
+  const threads = new Map<string, Thread>();
+  let clock = 1_800_000_000_000;
+  const put = (id: string, more: Partial<Thread> = {}) =>
+    threads.set(id, {
+      title: SECRET_TITLE,
+      parent: null,
+      status: "running",
+      asks: { questions: [], approval: null },
+      settled: false,
+      ...threads.get(id),
+      updatedAtMs: (clock += 1),
+      ...more,
+    });
+  const asking = ({ asks }: Thread) => asks.questions.length + (asks.approval ? 1 : 0);
+  const threadOf = (id: unknown) => {
+    const thread = threads.get(String(id));
+    if (!thread) throw new Error("thread_not_found");
+    return thread;
+  };
+  const wire = (id: string, thread: Thread) => ({
+    threadId: id,
+    title: thread.title,
+    projectId: "p",
+    model: "codex",
+    status: thread.status,
+    parentThreadId: thread.parent,
+    relationshipToParent: thread.parent && "subagent",
+    waitingForInput: asking(thread) > 0,
+    pendingRequestCount: asking(thread),
+    activeRunId: thread.status === "running" ? `run-${id}` : null,
+    latestRunId: `run-${id}`,
+    updatedAt: at(thread.updatedAtMs),
+    archived: false,
+    settled: thread.settled,
+  });
+  t3.tools.t3_thread_list = ({ statuses }) => ({
+    threads: [...threads]
+      .filter(([, thread]) => !statuses || (statuses as string[]).includes(thread.status))
+      .map(([id, thread]) => wire(id, thread)),
+    nextCursor: null,
+  });
+  t3.tools.t3_thread_read = ({ threadId, view }) => {
+    const thread = threadOf(threadId);
+    return {
+      thread: wire(String(threadId), thread),
+      recentRuns: [],
+      items:
+        view === "activity" && thread.asks.approval
+          ? [
+              {
+                itemId: thread.asks.approval,
+                type: "approval_request",
+                status: "waiting",
+                runId: `run-${String(threadId)}`,
+              },
+            ]
+          : [],
+    };
+  };
+  t3.tools.t3_pending_request = ({ action, threadId }) => {
+    const thread = threadOf(threadId);
+    if (action === "list") return { requestIds: thread.asks.questions };
+    thread.asks = { ...thread.asks, questions: thread.asks.questions.slice(1) };
+    return {};
+  };
+
+  const connection = createT3CodeConnection({
+    home,
+    store: createT3CodeSignInStore({ dir: home, cipher }),
+    fetch: (...input) => (closed ? Promise.reject(new TypeError("fetch failed")) : fetch(...input)),
+  });
+  await connection.signIn({ open: browser });
+
+  const canvases = new Map<string, string>();
+  const canvas = (title: string) => {
+    const canvasId = crypto.randomUUID();
+    canvases.set(canvasId, title);
+    return { workspaceId: "home", canvasId };
+  };
+  const own = new Set(["home"]);
+  const owns = async (workspaceId: string) => own.has(workspaceId);
+  const state = { room: { waiting: [], toolThreadIds: new Set(), complete: true } as RoomWaits };
+  const context = {
+    operation: { assertCurrent: () => {}, signal: new AbortController().signal },
+    event: null,
+  };
+
+  // dohc itself, which a restart makes again over the same files.
+  const start = () => {
+    const events: WaitingAgentQuestions[] = [];
+    const notices = createNoticeStore({
+      directory: join(home, "notices"),
+      session: async () => null,
+      installId: () => "install",
+      onChanged: () => {},
+    });
+    const post = vi.spyOn(notices, "postNotice");
+    const errors: unknown[] = [];
+    const canvasThreads = createCanvasThreads({
+      file: join(home, "links.json"),
+      connection,
+      owns,
+      canvasExists: async ({ canvasId }) => canvases.has(canvasId),
+      open: async () => {},
+      changed: () => void waits.look(),
+      answered: (requestId) => waits.answered(requestId),
+    });
+    const waits = createThreadWaits({
+      t3: connection,
+      links: canvasThreads.links,
+      owns,
+      canvasTitle: async ({ canvasId }) => canvases.get(canvasId) ?? null,
+      rooms: async () => state.room,
+      notices,
+      changed: (event) => void events.push(WaitingAgentQuestions.parse(event)),
+      onError: (error) => void errors.push(error),
+      // Each look here is asked for.
+      pollMs: 3_600_000,
+    });
+    cleanups.push(() => {
+      waits.stop();
+      expect(errors).toEqual([]);
+    });
+    return {
+      waits,
+      events,
+      post,
+      handlers: canvasThreads.handlers,
+      link: async (scope: ReturnType<typeof canvas>, threadId: string) => {
+        const { id } = await canvasThreads.handlers.linkCanvasThread(
+          { ...scope, source: { kind: "existing", threadId }, bounds },
+          context,
+        );
+        return { ...scope, linkId: id };
+      },
+      listed: async () => (await notices.list()).notices,
+      read: async () => WaitingAgentQuestions.parse(await waits.read("home")),
+    };
+  };
+  return {
+    t3,
+    home,
+    threads,
+    put,
+    ask: (id: string, ...questions: string[]) => put(id, { asks: { questions, approval: null } }),
+    canvas,
+    canvases,
+    own,
+    state,
+    context,
+    connection,
+    start,
+    // Nothing listens at its address, as when the person quits T3 Code.
+    close: () => void (closed = true),
+    reopen: () => void (closed = false),
+  };
+}
+const widget = (waiting: WaitingAgentQuestion[]) => waiting.map((wait) => wait.source);
+
+it("tells of a question on another canvas once, says nothing it asks, and opens its widget", async () => {
+  const { t3, home, put, ask, canvas, start } = await setup();
+  put("thread-raw-id");
+  const app = start();
+  const target = await app.link(canvas("Launch"), "thread-raw-id");
+  await app.waits.look();
+  expect(await app.read()).toMatchObject({ waiting: [], complete: true });
+  expect(await app.listed()).toEqual([]);
+
+  ask("thread-raw-id", "q1");
+  await app.waits.look();
+  await app.waits.look();
+
+  const { waiting, complete } = await app.read();
+  expect(complete).toBe(true);
+  expect(waiting).toEqual([
+    {
+      id: expect.any(String),
+      source: { from: "widget", canvasId: target.canvasId, linkId: target.linkId },
+      title: SECRET_TITLE,
+      requestId: "q1",
+      sinceMs: expect.any(Number),
+    },
+  ]);
+  expect(app.events.at(-1)).toMatchObject({ waiting, complete: true });
+  const [notice, ...others] = await app.listed();
+  expect(others).toEqual([]);
+  expect(notice).toMatchObject({
+    store: "local",
+    noticeId: waiting[0]!.id,
+    title: 'A T3 Code thread on "Launch" is waiting for your answer',
+    body: "",
+  });
+  const workspace = { workspaceId: "home" } as never;
+  expect(
+    sentNoticeTarget(
+      notice!,
+      { kind: "workspace", workspace, path: notice!.target!.path!, mount: null },
+      false,
+    ),
+  ).toEqual({ to: "thread-widget", canvas: target.canvasId, link: target.linkId });
+  // An agent that reads this home's Notices learns nothing of the person's thread.
+  expect(agentNotices([notice!], [workspace], "home")).toEqual([]);
+  const saved = await readFile(join(home, "notices", "local.json"), "utf8");
+  for (const kept of [SECRET_TITLE, "thread-raw-id", "q1"]) expect(saved).not.toContain(`"${kept}`);
+  expect(JSON.stringify(waiting)).not.toContain("thread-raw-id");
+  // dohc never asks what the question says.
+  expect(t3.calls.filter((call) => call.args.action === "read")).toEqual([]);
+});
+
+it("takes the Notice back when the question is answered in T3 Code, and tells of the next one", async () => {
+  const { ask, canvas, start } = await setup();
+  ask("a", "q1");
+  const app = start();
+  await app.link(canvas("Launch"), "a");
+  await app.waits.look();
+  expect(await app.listed()).toHaveLength(1);
+
+  ask("a");
+  await app.waits.look();
+  expect(await app.listed()).toEqual([]);
+  expect(app.events.at(-1)).toMatchObject({ waiting: [], complete: true });
+
+  ask("a", "q2");
+  await app.waits.look();
+  expect(await app.listed()).toHaveLength(1);
+  expect(app.post).toHaveBeenCalledTimes(2);
+});
+
+it("takes the Notice back when the question is answered in the widget, though T3 Code lists it a while longer", async () => {
+  const { t3, ask, canvas, start, context } = await setup();
+  ask("a", "q1");
+  const app = start();
+  const target = await app.link(canvas("Launch"), "a");
+  await app.waits.look();
+  expect(await app.listed()).toHaveLength(1);
+
+  const respond = t3.tools.t3_pending_request!;
+  t3.tools.t3_pending_request = (args) => (args.action === "respond" ? {} : respond(args));
+  expect(
+    await app.handlers.answerCanvasThreadQuestion(
+      { ...target, requestId: "q1", answers: { q: "Yes" } },
+      context,
+    ),
+  ).toEqual({ status: "answered" });
+  await app.waits.look();
+  expect(await app.listed()).toEqual([]);
+  expect((await app.read()).waiting).toEqual([]);
+});
+
+it("takes the Notice back when the thread is unlinked, its canvas is deleted, or it is settled in T3 Code", async () => {
+  const { put, ask, canvas, canvases, start, context, close } = await setup();
+  for (const id of ["a", "b", "c"]) ask(id, `q-${id}`);
+  const app = start();
+  const a = await app.link(canvas("Launch"), "a");
+  const b = await app.link(canvas("Plans"), "b");
+  await app.link(canvas("Money"), "c");
+  await app.waits.look();
+  expect(await app.listed()).toHaveLength(3);
+
+  put("c", { settled: true });
+  await app.waits.look();
+  expect(await app.listed()).toHaveLength(2);
+  // These need no answer from T3 Code.
+  close();
+  await app.handlers.unlinkCanvasThread(a, context);
+  await app.waits.look();
+  expect(widget((await app.read()).waiting)).toMatchObject([{ linkId: b.linkId }]);
+  canvases.delete(b.canvasId);
+  await app.waits.look();
+  expect(await app.listed()).toEqual([]);
+  // "c" is still linked, and T3 Code is closed.
+  expect(await app.read()).toMatchObject({ waiting: [], complete: false });
+});
+
+it("claims nothing while T3 Code is closed, keeps what waited, and catches up when it opens", async () => {
+  const { ask, canvas, start, close, reopen } = await setup();
+  ask("a", "q1");
+  ask("b");
+  const app = start();
+  await app.link(canvas("Launch"), "a");
+  await app.link(canvas("Plans"), "b");
+  await app.waits.look();
+  const { waiting } = await app.read();
+
+  close();
+  await app.waits.look();
+  expect(await app.read()).toMatchObject({ waiting, complete: false });
+  expect(app.events.at(-1)).toMatchObject({ waiting, complete: false });
+  expect(await app.listed()).toHaveLength(1);
+
+  ask("a");
+  ask("b", "q2");
+  reopen();
+  await app.waits.look();
+  expect(await app.read()).toMatchObject({ waiting: [{ requestId: "q2" }], complete: true });
+  expect(await app.listed()).toMatchObject([
+    { title: 'A T3 Code thread on "Plans" is waiting for your answer' },
+  ]);
+});
+
+it("posts nothing twice after a restart, even dismissed, and takes back what was answered meanwhile", async () => {
+  const { home, ask, canvas, start, close, reopen } = await setup();
+  for (const id of ["a", "b", "c"]) ask(id, `q-${id}`);
+  const before = start();
+  await before.link(canvas("Launch"), "a");
+  await before.link(canvas("Plans"), "b");
+  await before.link(canvas("Money"), "c");
+  await before.waits.look();
+  const was = await before.read();
+  expect(await before.listed()).toHaveLength(3);
+  before.waits.stop();
+  const dismissed = was.waiting.find((wait) => wait.requestId === "q-b")!;
+
+  close();
+  const app = start();
+  await app.waits.look();
+  // dohc doesn't know yet, so the Notices stay.
+  expect(await app.read()).toMatchObject({ waiting: [], complete: false });
+  expect(await app.listed()).toHaveLength(3);
+  app.waits.stop();
+
+  reopen();
+  ask("c");
+  const store = createNoticeStore({
+    directory: join(home, "notices"),
+    session: async () => null,
+    installId: () => "install",
+    onChanged: () => {},
+  });
+  await store.mark([{ store: "local", noticeId: dismissed.id }], "dismissed", null);
+  const last = start();
+  await last.waits.look();
+  expect(last.post.mock.calls.map(([input]) => input.noticeId)).toEqual([dismissed.id]);
+  expect((await last.listed()).map((row) => row.noticeId)).toEqual([
+    was.waiting.find((wait) => wait.requestId === "q-a")!.id,
+  ]);
+  expect((await last.read()).waiting.map((wait) => wait.id).sort()).toEqual(
+    was.waiting
+      .filter((wait) => wait.requestId !== "q-c")
+      .map((wait) => wait.id)
+      .sort(),
+  );
+});
+
+it("tells of a child thread at its parent's widget, and of one further down as T3 Code's to answer", async () => {
+  const { put, ask, canvas, start } = await setup();
+  put("parent", { status: "completed" });
+  put("child", { parent: "parent", status: "completed" });
+  put("stranger", { parent: "unlinked-parent", asks: { questions: ["no"], approval: null } });
+  ask("child", "q1");
+  put("child", { status: "running" });
+  const app = start();
+  const target = await app.link(canvas("Launch"), "parent");
+  await app.waits.look();
+  const source = { from: "widget", canvasId: target.canvasId, linkId: target.linkId };
+  expect((await app.read()).waiting).toMatchObject([
+    { source: { ...source, childId: "child" }, requestId: "q1" },
+  ]);
+
+  ask("child");
+  put("child", { status: "completed" });
+  put("grandchild", { parent: "child", asks: { questions: ["q2"], approval: null } });
+  await app.waits.look();
+  const { waiting } = await app.read();
+  expect(waiting).toMatchObject([{ source, requestId: null }]);
+  expect(waiting[0]!.source).not.toHaveProperty("childId");
+  expect(await app.listed()).toMatchObject([
+    { title: 'A T3 Code thread on "Launch" needs you in T3 Code' },
+  ]);
+});
+
+it("drops everything when the person takes dohc's access away, and claims nothing", async () => {
+  const { t3, ask, canvas, start, connection } = await setup();
+  ask("a", "q1");
+  const app = start();
+  await app.link(canvas("Launch"), "a");
+  await app.waits.look();
+  expect(await app.listed()).toHaveLength(1);
+
+  await connection.forget();
+  t3.calls.length = 0;
+  await app.waits.look();
+  expect(await app.listed()).toEqual([]);
+  expect(await app.read()).toMatchObject({ waiting: [], complete: false });
+  expect(t3.calls).toEqual([]);
+});
+
+it("posts one Notice for a thread on two canvases, and moves it when the first is unlinked", async () => {
+  const { ask, canvas, start, context } = await setup();
+  ask("a", "q1");
+  const app = start();
+  const first = await app.link(canvas("Launch"), "a");
+  const second = await app.link(canvas("Plans"), "a");
+  await app.waits.look();
+  expect(widget((await app.read()).waiting)).toMatchObject([{ linkId: first.linkId }]);
+  expect(await app.listed()).toHaveLength(1);
+
+  await app.handlers.unlinkCanvasThread(first, context);
+  await app.waits.look();
+  expect(widget((await app.read()).waiting)).toMatchObject([{ linkId: second.linkId }]);
+  expect(await app.listed()).toMatchObject([{ target: { record: second.linkId } }]);
+});
+
+it("tells each approval of one run apart, and leaves its answer to T3 Code", async () => {
+  const { put, canvas, start } = await setup();
+  put("a", { asks: { questions: [], approval: "item-1" } });
+  const app = start();
+  await app.link(canvas("Launch"), "a");
+  await app.waits.look();
+  const [one] = (await app.read()).waiting;
+  expect(one).toMatchObject({ requestId: null });
+  put("a", { asks: { questions: [], approval: "item-2" } });
+  await app.waits.look();
+  const [two] = (await app.read()).waiting;
+  expect(two!.id).not.toBe(one!.id);
+  expect((await app.listed()).map((row) => row.noticeId)).toEqual([two!.id]);
+});
+
+it("gives each question once when a Room agent runs in a linked thread, and leaves its Notice to the Room", async () => {
+  const { ask, canvas, start, state } = await setup();
+  ask("a", "q1");
+  const app = start();
+  await app.link(canvas("Launch"), "a");
+  const room = {
+    id: "agent-waiting:chief:1",
+    source: { from: "room" as const, chatThreadId: "chat", agentId: "chief" },
+    title: "Chief",
+    requestId: "q1",
+    sinceMs: 1,
+  };
+  state.room = {
+    waiting: [{ ...room, toolThreadId: "a" }],
+    toolThreadIds: new Set(["a"]),
+    complete: true,
+  };
+  await app.waits.look();
+  expect((await app.read()).waiting).toEqual([room]);
+  expect(await app.listed()).toEqual([]);
+  // dohc hasn't heard about a Room's thread yet.
+  state.room = { ...state.room, waiting: [], complete: false };
+  expect((await app.read()).complete).toBe(false);
+});
+
+it("gives nothing for a home that isn't the person's own", async () => {
+  const { t3, ask, canvas, own, start, state } = await setup();
+  ask("a", "q1");
+  const app = start();
+  await app.link(canvas("Launch"), "a");
+  await app.waits.look();
+  own.clear();
+  state.room = { ...state.room, complete: false };
+  t3.calls.length = 0;
+  await app.waits.look();
+  expect(await app.read()).toMatchObject({ waiting: [], complete: true });
+  expect(await app.listed()).toEqual([]);
+  expect(t3.calls).toEqual([]);
+});
+
+it("keeps a wait that slips out of T3 Code's list until its own thread says it is over", async () => {
+  const { t3, ask, canvas, start } = await setup();
+  ask("a", "q1");
+  const app = start();
+  await app.link(canvas("Launch"), "a");
+  await app.waits.look();
+  const list = t3.tools.t3_thread_list!;
+  t3.tools.t3_thread_list = () => ({ threads: [], nextCursor: null });
+  await app.waits.look();
+  expect((await app.read()).waiting).toHaveLength(1);
+  t3.tools.t3_thread_list = list;
+  await app.waits.look();
+  expect(app.post).toHaveBeenCalledTimes(1);
+});
+
+it("asks T3 Code once a look for 25 linked threads, and not at all when nothing is linked", async () => {
+  const { t3, put, canvas, start, context } = await setup();
+  const app = start();
+  await app.waits.look();
+  expect(t3.calls).toEqual([]);
+  const scope = canvas("Launch");
+  const links = [];
+  for (let i = 0; i < 25; i++) {
+    put(`t${i}`);
+    links.push(await app.link(scope, `t${i}`));
+  }
+  await app.waits.look();
+  t3.calls.length = 0;
+  for (let i = 0; i < 6; i++) await app.waits.look();
+  expect(t3.calls.map((call) => call.tool)).toEqual(Array(6).fill("t3_thread_list"));
+  for (const link of links) await app.handlers.unlinkCanvasThread(link, context);
+  await app.waits.look();
+  t3.calls.length = 0;
+  await app.waits.look();
+  expect(t3.calls).toEqual([]);
+});
