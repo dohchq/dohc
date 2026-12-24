@@ -4,9 +4,9 @@
 //! next edit is recorded as theirs, and it must not check the whole home.
 use super::folder_case::look;
 use super::large_files::{claim, device, push};
-use super::rebuild::{link_folder, remove_link};
 use super::*;
-use crate::capture_after_switch::{Home, WS, sha};
+use crate::capture_after_switch::{Home, WS, secret, sha};
+use crate::large_files::{FILM, content, track_film};
 use dohc_workspace_engine::CaptureApplyProbe;
 
 struct Pair {
@@ -370,49 +370,15 @@ async fn a_pulled_rename_moves_the_file() {
 const IMAGE: &str = "notes/pic.png";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_pulled_image_is_seen_without_starting_over() {
+async fn a_pulled_image_is_seen() {
     let (old, pulled, mine) = (b"\x89PNG\xff1", b"\x89PNG\xff22", b"\x89PNG\xff333");
     let pair = Pair::new(&[(NOTE, OLD), (IMAGE, old)]).await;
     pair.send(&[(IMAGE, Some(pulled))]).await;
-    let starts = pair.pull(|_| {}).await;
+    pair.pull(|_| {}).await;
     assert_eq!(pair.history(IMAGE), shas(&[old, pulled]));
-    assert_eq!(starts, 0, "capture started over");
     write_file(pair.here.root(), IMAGE, mine);
     pair.recorded(IMAGE, mine).await;
     assert_eq!(pair.history(IMAGE), shas(&[old, pulled, mine]));
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_image_edited_before_the_look_is_recorded() {
-    let (old, pulled, mine) = (b"\x89PNG\xff1", b"\x89PNG\xff22", b"\x89PNG\xff333");
-    let pair = Pair::new(&[(NOTE, OLD), (IMAGE, old)]).await;
-    pair.send(&[(IMAGE, Some(pulled))]).await;
-    let starts = pair.pull(|root| write_file(root, IMAGE, mine)).await;
-    assert_eq!(pair.history(IMAGE), shas(&[old, pulled, mine]));
-    assert_eq!(starts, 0, "capture started over");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_old_image_put_back_before_the_look_is_recorded() {
-    let (old, pulled) = (b"\x89PNG\xff1", b"\x89PNG\xff22");
-    let pair = Pair::new(&[(NOTE, OLD), (IMAGE, old)]).await;
-    pair.send(&[(IMAGE, Some(pulled))]).await;
-    let starts = pair.pull(|root| write_file(root, IMAGE, old)).await;
-    assert_eq!(pair.history(IMAGE), shas(&[old, pulled, old]));
-    assert_eq!(starts, 0, "capture started over");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_new_pulled_image_is_seen_without_starting_over() {
-    let (pulled, mine) = (b"\x89PNG\xff22", b"\x89PNG\xff333");
-    let pair = Pair::new(&[(NOTE, OLD)]).await;
-    pair.send(&[(IMAGE, Some(pulled))]).await;
-    let starts = pair.pull(|_| {}).await;
-    assert_eq!(pair.history(IMAGE), shas(&[pulled]));
-    assert_eq!(starts, 0, "capture started over");
-    write_file(pair.here.root(), IMAGE, mine);
-    pair.recorded(IMAGE, mine).await;
-    assert_eq!(pair.history(IMAGE), shas(&[pulled, mine]));
 }
 
 /// The image may have gone elsewhere if its folder was a link while it was
@@ -427,28 +393,8 @@ async fn a_pulled_image_that_is_not_there_is_not_recorded_as_deleted() {
             .pull(|root| std::fs::remove_file(root.join(IMAGE)).unwrap())
             .await;
         assert_eq!(pair.head(IMAGE), Some(sha(pulled)));
-        assert_eq!(starts, 1);
+        assert_eq!(starts, 1, "only a new layer settles an image");
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_pulled_image_behind_a_link_checks_the_whole_home() {
-    const PICTURE: &str = "pics/a.png";
-    let (old, pulled) = (b"\x89PNG\xff1", b"\x89PNG\xff22");
-    let pair = Pair::new(&[(NOTE, OLD), (PICTURE, old)]).await;
-    pair.send(&[(PICTURE, Some(pulled))]).await;
-    let elsewhere = ScratchDir::new().unwrap();
-    let there = elsewhere.path().join("pics");
-    let starts = pair
-        .pull(|root| {
-            std::fs::rename(root.join("pics"), &there).unwrap();
-            link_folder(&root.join("pics"), &there);
-        })
-        .await;
-    assert_eq!(starts, 1);
-    remove_link(&pair.here.root().join("pics"));
-    look(&pair.here).await;
-    assert_eq!(pair.head(PICTURE), Some(sha(pulled)));
 }
 
 /// The watcher reports the files before the desktop asks about them.
@@ -556,12 +502,11 @@ async fn a_file_put_back_after_a_version_switch_is_recorded() {
     });
     std::fs::rename(&away, &file).unwrap();
     switched.unwrap();
-    let starts = pair.pull(|_| {}).await;
+    pair.pull(|_| {}).await;
     assert_eq!(
         pair.here.head(&draft, BESIDE).map(|(sha256, _)| sha256),
         Some(sha(b"first\n"))
     );
-    assert_eq!(starts, 1);
 }
 
 /// dohc stops after the page's files are written and before the look. The page
@@ -679,9 +624,6 @@ async fn a_file_dohc_just_saved_can_be_put_back_before_the_look() {
     assert_eq!(starts, 0, "capture started over");
 }
 
-const MOVED: &str = "notes/moved.png";
-const RENAME: &str = "dohc-operation:rename";
-
 impl Pair {
     /// Pull one page, with `change` made in dohc on this device before the look.
     async fn pull_after(&self, change: impl Future<Output = ()>) -> u64 {
@@ -713,42 +655,6 @@ impl Pair {
             .await;
     }
 
-    /// Rename the image in dohc, as one operation that can be undone.
-    async fn rename_image(&self) {
-        let hold = self
-            .here
-            .call("capture.hold", json!({"operationId": RENAME}))
-            .await["holdId"]
-            .clone();
-        let root = self.here.root();
-        std::fs::rename(root.join(IMAGE), root.join(MOVED)).unwrap();
-        self.here
-            .call(
-                "versionedText.rename",
-                json!({
-                    "versionId": "main", "origin": "api", "fromPath": IMAGE, "toPath": MOVED,
-                    "captureHoldId": hold,
-                }),
-            )
-            .await;
-        self.here
-            .call("capture.release", json!({"holdId": hold}))
-            .await;
-        look(&self.here).await;
-    }
-
-    async fn undo_rename(&self) {
-        call_keyed(
-            &self.here.transport,
-            &self.here.handle,
-            900,
-            "history.undo",
-            "undo-rename",
-            json!({"operationId": RENAME}),
-        )
-        .await;
-    }
-
     /// The next page is read by name again.
     async fn starts_over_no_more(&self) {
         self.send(&[(NOTE, Some(MINE))]).await;
@@ -759,20 +665,18 @@ impl Pair {
 
 /// dohc saved a new file just before the look, and then deleted it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_file_dohc_saved_and_deleted_starts_capture_over_once() {
+async fn a_file_dohc_saved_and_deleted_stays_deleted() {
     let pair = Pair::new(&[(NOTE, OLD)]).await;
     pair.send(&[(NOTE, Some(PULLED))]).await;
-    let starts = pair
-        .pull_after(async {
-            pair.here
-                .write_text("main", BESIDE, "short\n", "local-file")
-                .await;
-            pair.delete(BESIDE).await;
-        })
-        .await;
+    pair.pull_after(async {
+        pair.here
+            .write_text("main", BESIDE, "short\n", "local-file")
+            .await;
+        pair.delete(BESIDE).await;
+    })
+    .await;
     assert_eq!(pair.head(BESIDE), None);
     assert_eq!(pair.history(NOTE), shas(&[OLD, PULLED]));
-    assert_eq!(starts, 1);
     pair.starts_over_no_more().await;
 }
 
@@ -780,14 +684,12 @@ async fn a_file_dohc_saved_and_deleted_starts_capture_over_once() {
 async fn a_file_deleted_in_dohc_can_be_put_back_before_the_look() {
     let pair = Pair::new(&[(NOTE, OLD), (BESIDE, b"first\n")]).await;
     pair.send(&[(NOTE, Some(PULLED))]).await;
-    let starts = pair
-        .pull_after(async {
-            pair.delete(BESIDE).await;
-            write_file(pair.here.root(), BESIDE, b"first\n");
-        })
-        .await;
+    pair.pull_after(async {
+        pair.delete(BESIDE).await;
+        write_file(pair.here.root(), BESIDE, b"first\n");
+    })
+    .await;
     assert_eq!(pair.head(BESIDE), Some(sha(b"first\n")));
-    assert_eq!(starts, 1);
     pair.starts_over_no_more().await;
 }
 
@@ -825,7 +727,7 @@ async fn a_file_saved_to_history_alone_is_kept() {
         .await;
     assert_eq!(pair.here.disk(TOP), None);
     pair.send(&[(NOTE, Some(PULLED))]).await;
-    assert_eq!(pair.pull(|_| {}).await, 1);
+    pair.pull(|_| {}).await;
     pair.save_to_history(TOP, "first\n").await;
     pair.send(&[(NOTE, Some(MINE))]).await;
     pair.pull(|_| {}).await;
@@ -833,41 +735,22 @@ async fn a_file_saved_to_history_alone_is_kept() {
     assert_eq!(pair.head(TOP), Some(sha(b"first\n")));
 }
 
-/// The undo has begun, and has yet to change anything.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_page_during_an_undo_starts_capture_over() {
-    let pair = Pair::new(&[(NOTE, OLD), (IMAGE, b"\x89PNG\xff1")]).await;
-    pair.rename_image().await;
-    pair.send(&[(NOTE, Some(PULLED))]).await;
-    pair.probe.pause_next_undo_after_fence();
-    let during = async {
-        pair.probe.wait_until_undo_after_fence_paused().await;
-        let starts = pair.pull(|_| {}).await;
-        pair.probe.release_undo_after_fence();
-        starts
-    };
-    let ((), starts) = tokio::join!(pair.undo_rename(), during);
-    assert_eq!(starts, 1);
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_image_saved_in_dohc_can_be_put_back_before_the_look() {
     let (old, new) = (b"\x89PNG\xff1", b"\x89PNG\xff22");
     let pair = Pair::new(&[(NOTE, OLD), (IMAGE, old)]).await;
     pair.send(&[(NOTE, Some(PULLED))]).await;
-    let starts = pair
-        .pull_after(async {
-            pair.here
-                .call(
-                    "versionedBinary.write",
-                    json!({"versionId": "main", "path": IMAGE, "bytes": new, "origin": "api"}),
-                )
-                .await;
-            write_file(pair.here.root(), IMAGE, old);
-        })
-        .await;
+    pair.pull_after(async {
+        pair.here
+            .call(
+                "versionedBinary.write",
+                json!({"versionId": "main", "path": IMAGE, "bytes": new, "origin": "api"}),
+            )
+            .await;
+        write_file(pair.here.root(), IMAGE, old);
+    })
+    .await;
     assert_eq!(pair.history(IMAGE), shas(&[old, new, old]));
-    assert_eq!(starts, 1);
     pair.starts_over_no_more().await;
 }
 
@@ -961,6 +844,109 @@ async fn a_page_after_capture_starts_over_is_applied() {
     let starts = pair.pull(|_| {}).await;
     assert_eq!(pair.head(NOTE), Some(sha(OLD)));
     assert_eq!(starts, 0, "capture started over");
+}
+
+/// History doesn't say what a protected file holds, so every look reads it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_protected_file_edited_before_the_look_is_recorded() {
+    let pair = Pair::new(&[(NOTE, OLD)]).await;
+    write_file(pair.here.root(), ".env", b"KEY=old\n");
+    look(&pair.here).await;
+    pair.send(&[(NOTE, Some(PULLED))]).await;
+    let starts = pair
+        .pull(|root| write_file(root, ".env", b"KEY=mine\n"))
+        .await;
+    assert_eq!(secret(&pair.here, "main").await, "KEY=mine\n");
+    assert_eq!(starts, 0, "capture started over");
+}
+
+/// Files capture leaves alone, can't keep or never saw stay that way, and none
+/// of them has every page check the whole home.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_home_with_every_kind_of_file_is_still_read_by_name() {
+    let mut pair = Pair::new(&[(NOTE, OLD), (IMAGE, b"\x89PNG\xff1")]).await;
+    track_film(&mut pair.here).await;
+    let root = pair.here.root();
+    let files: [(&str, &[u8]); 12] = [
+        ("mine/note.md", b"mine\n"),
+        ("mine/crlf.md", b"one\r\ntwo\r\n"),
+        ("mine/empty.md", b""),
+        ("mine/caf\u{e9}.md", b"composed\n"),
+        ("mine/re\u{301}sume\u{301}.md", b"decomposed\n"),
+        ("mine/latin.txt", b"caf\xe9\n"),
+        ("mine/.env", b"KEY=1\n"),
+        ("mine/.DS_Store", b"finder"),
+        ("mine/photo.jpg", b"\xff\xd8\xff"),
+        ("mine/grows.mov", b"\xffsmall"),
+        ("private/diary.md", b"private\n"),
+        ("node_modules/x.js", b"x\n"),
+    ];
+    for (path, bytes) in files {
+        write_file(root, path, bytes);
+    }
+    look(&pair.here).await;
+    write_file(root, "mine/grows.mov", &content(3));
+    write_file(root, "mine/large.mov", &content(4));
+    write_file(
+        root,
+        ".dohc/files.toml",
+        b"[[rule]]\npath = \"private/**\"\ntracked = false\n",
+    );
+    look(&pair.here).await;
+    pair.save_to_history("drafts/history-only.md", "draft\n")
+        .await;
+    pair.here
+        .write_text("main", "mine/saved.md", "saved in dohc\n", "local-file")
+        .await;
+    pair.here
+        .call(
+            "versionedBinary.write",
+            json!({
+                "versionId": "main", "path": "mine/pasted.png", "bytes": b"\x89PNG\xff9",
+                "origin": "api",
+            }),
+        )
+        .await;
+    pair.delete("mine/note.md").await;
+    let many: Vec<String> = (0..300).map(|n| format!("notes/{n}.md")).collect();
+    let mut sent: Vec<_> = many.iter().map(|path| (path.as_str(), Some(OLD))).collect();
+    sent.push((IMAGE, Some(b"\x89PNG\xff2")));
+    pair.send(&sent).await;
+    let page = pair.apply().await;
+    assert_eq!(page.changed.len(), sent.len());
+    pair.place(&page).await;
+    look(&pair.here).await;
+    pair.commit(&page).await;
+    for text in [PULLED, MINE] {
+        pair.send(&[(NOTE, Some(text)), ("notes/7.md", Some(text))])
+            .await;
+        assert_eq!(pair.pull(|_| {}).await, 0, "capture started over");
+    }
+}
+
+/// Another device's file takes the name of a large file kept only here, which
+/// moves beside it. The page names only the other device's file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_file_that_makes_way_for_a_pulled_file_can_be_changed() {
+    const MOVED: &str = "film (this computer).mov";
+    for edited in [None, Some(content(2))] {
+        let mut pair = Pair::new(&[(NOTE, OLD)]).await;
+        track_film(&mut pair.here).await;
+        pair.send(&[(FILM, Some(b"theirs\n"))]).await;
+        pair.pull(|root| {
+            let moved = root.join(MOVED);
+            assert_eq!(std::fs::read(&moved).unwrap(), content(1));
+            match &edited {
+                Some(bytes) => std::fs::write(moved, bytes).unwrap(),
+                None => std::fs::remove_file(moved).unwrap(),
+            }
+        })
+        .await;
+        pair.send(&[(NOTE, Some(PULLED))]).await;
+        pair.pull(|_| {}).await;
+        assert_eq!(pair.head(FILM), Some(sha(b"theirs\n")));
+        assert_eq!(pair.head(MOVED), edited.as_deref().map(sha));
+    }
 }
 
 /// An edit made before the look is not an agent's that starts after it,

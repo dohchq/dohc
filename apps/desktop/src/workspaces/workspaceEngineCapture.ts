@@ -3041,17 +3041,14 @@ export function createWorkspaceEngineCapture(
   // Applies engine-owned state to the workspace folder, registering each
   // delete as an expected removal so the watcher does not read it as a user
   // edit. Throws on the first failed operation; that operation's registration
-  // is cancelled so it can never swallow a later real user edit. Returns the
-  // files capture can check on their own: text the engine itself wrote, and
-  // images with no copy kept.
+  // is cancelled so it can never swallow a later real user edit.
   async function materialize(
     operations: readonly MaterializeOperation[],
     policy: WorkspaceEnginePolicySnapshot,
     // Keep a copy promises a copy, even of bytes History recorded earlier.
     copy: "unrecorded" | "always" = "unrecorded",
     engineHeads?: { path: string; diskSha256: string | null }[],
-  ): Promise<string[]> {
-    const written: string[] = [];
+  ): Promise<void> {
     let context:
       | Promise<{ engine: Awaited<ReturnType<typeof engineStore>>; versionId: string }>
       | undefined;
@@ -3191,7 +3188,6 @@ export function createWorkspaceEngineCapture(
           ? registerExpectedEngineEvents([{ path: operation.path }])
           : () => undefined;
       let copied = false;
-      let plain = false;
       let keptProtected = false;
       try {
         if (operation.kind === "write-binary" || !operation.protected) {
@@ -3206,11 +3202,8 @@ export function createWorkspaceEngineCapture(
             async (path, sha256) => copy === "unrecorded" && isRecorded(operation, path, sha256),
           );
           copied = checked.kept;
-          // Not with a copy kept, or in a folder behind a link.
-          plain = checked.engine !== null;
           if (engineHeads && operation.kind === "write" && checked.engine) {
             engineHeads.push({ path: operation.path, diskSha256: checked.engine.diskSha256 });
-            written.push(operation.path);
             continue;
           }
         } else {
@@ -3225,7 +3218,6 @@ export function createWorkspaceEngineCapture(
           await diskWriter.writeTextFile(absolute, operation.text);
         } else if (operation.kind === "write-binary") {
           await diskWriter.writeBinaryFile(absolute, operation.bytes);
-          if (plain) written.push(operation.path);
         } else {
           await diskWriter.deletePath(absolute);
         }
@@ -3240,7 +3232,6 @@ export function createWorkspaceEngineCapture(
         if (keptProtected) await reportProtectedCopies();
       }
     }
-    return written;
   }
 
   // The secret half of a version switch: protected files follow the
@@ -9517,7 +9508,7 @@ export function createWorkspaceEngineCapture(
             materializations.push(await materializeWriteForSnapshot(engine, snapshot));
           }
           const heads: { path: string; diskSha256: string | null }[] = [];
-          const written = await materialize(materializations, policy, "unrecorded", heads);
+          await materialize(materializations, policy, "unrecorded", heads);
           if (heads.length) {
             await engine.materializeHeads(heads).catch((error: unknown) => {
               const target = heads.length === 1 ? heads[0]!.path : `${heads.length} files`;
@@ -9530,9 +9521,11 @@ export function createWorkspaceEngineCapture(
           // The daemon watcher must manifest the pulled disk state before the
           // caller can make its next edit. Otherwise a fast local edit can
           // coalesce with this materialization as the path's first sight, and
-          // capture correctly refuses to claim the foreign sync head. When it
-          // can check every changed file on its own, the rest can wait.
-          await engine.reconcileCapture?.(written.length === changes ? written : undefined);
+          // capture correctly refuses to claim the foreign sync head. When the
+          // engine wrote every changed file, capture can check those alone.
+          await engine.reconcileCapture?.(
+            heads.length === changes ? heads.map((head) => head.path) : undefined,
+          );
         };
         return await task(materializePage);
       });

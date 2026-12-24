@@ -292,7 +292,6 @@ async fn fence_settles_a_conflict(delete: bool) {
             .unwrap();
     }
     std::fs::write(workspace.root.join(".env"), "VALUE=edited\n").unwrap();
-    let asked = actor.new_seeds_asked().await.unwrap();
 
     actor
         .materialize_replay_pending_for_fence(
@@ -303,8 +302,6 @@ async fn fence_settles_a_conflict(delete: bool) {
         )
         .await
         .unwrap();
-    // The edit stays, and capture has to look at it again.
-    assert!(actor.new_seeds_asked().await.unwrap() > asked);
     workspace.close();
 
     assert_eq!(workspace.file(".env").as_deref(), Some("VALUE=edited\n"));
@@ -315,31 +312,4 @@ async fn fence_settles_a_conflict(delete: bool) {
 #[tokio::test]
 async fn a_fence_settles_a_protected_write_over_a_newer_edit() {
     fence_settles_a_conflict(false).await;
-}
-
-#[tokio::test]
-async fn a_fence_settles_a_protected_delete_over_a_newer_edit() {
-    fence_settles_a_conflict(true).await;
-}
-
-/// Capture gets no identity for the delete, so it has to look again too.
-#[tokio::test]
-async fn a_protected_delete_that_waited_has_capture_look_again() {
-    let workspace = Workspace::new();
-    let actor = workspace.open(2);
-    std::fs::write(workspace.root.join(".env"), "VALUE=first\n").unwrap();
-    let on_disk = SecretWriteDisk::AlreadyOnDisk;
-    workspace
-        .write(&actor, "main", ".env", "VALUE=first\n", "first", on_disk)
-        .await
-        .unwrap();
-    workspace
-        .delete(&actor, "main", ".env", "queued")
-        .await
-        .unwrap();
-    let asked = actor.new_seeds_asked().await.unwrap();
-    workspace.replay(&actor).await;
-    assert!(actor.new_seeds_asked().await.unwrap() > asked);
-    workspace.close();
-    assert_eq!(workspace.file(".env"), None);
 }

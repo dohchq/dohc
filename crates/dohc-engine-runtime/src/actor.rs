@@ -1046,34 +1046,6 @@ impl ActorHandle {
         self.run(move |_, _| Ok(work())).await
     }
 
-    /// [`Self::between_writes`], where `work` can ask for the digest of a path's
-    /// head in the version the root holds and whether it is binary, `None` for
-    /// a path without one. `None`, without `work`, when the store has asked for
-    /// a new seed since [`Self::new_seeds_asked`] said `seeds_asked`.
-    pub async fn between_writes_with_heads<R: Send + 'static>(
-        &self,
-        workspace_id: String,
-        seeds_asked: u64,
-        work: impl FnOnce(
-            &mut dyn FnMut(&str) -> Result<Option<(String, bool)>, RuntimeError>,
-        ) -> Result<Option<R>, RuntimeError>
-        + Send
-        + 'static,
-    ) -> Result<Option<R>, RuntimeError> {
-        self.run(move |store, _| {
-            if store.new_seeds_asked() != seeds_asked {
-                return Ok(None);
-            }
-            work(&mut |path| materialization::active_head(store, &workspace_id, path))
-        })
-        .await
-    }
-
-    /// See [`EngineStore::new_seeds_asked`].
-    pub async fn new_seeds_asked(&self) -> Result<u64, RuntimeError> {
-        self.run(|store, _| Ok(store.new_seeds_asked())).await
-    }
-
     async fn run_with_registrations<R: Send + 'static>(
         &self,
         work: impl FnOnce(

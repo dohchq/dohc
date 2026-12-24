@@ -18,12 +18,12 @@ use dohc_engine_crypto::SecretDataKey;
 use dohc_engine_domain::{
     CaptureIngest, CaptureIngestBatchContext, CaptureIngestBinary, CaptureIngestBinaryResult,
     CaptureManifestSeedEntry, CaptureRetire, CaptureRetireResult, CaptureSecret,
-    CaptureSecretRetire, DomainError, SecretFileStore, SecretMomentRecord, SecretWriteResult,
-    VersionedTextStore, WriteResult, capture_ingest_binary_with_admission_in_tx,
+    CaptureSecretRetire, DomainError, KnownFilesCheck, SecretFileStore, SecretMomentRecord,
+    SecretWriteResult, VersionedTextStore, WriteResult, capture_ingest_binary_with_admission_in_tx,
     capture_ingest_in_batch_with_admission_in_tx, capture_ingest_with_admission_in_tx,
     capture_manifest_seed, capture_manifest_seed_with_last_look, capture_retire_absent_in_tx,
     capture_retire_in_tx, capture_retire_respelled_in_tx, capture_secret_retire_with,
-    ensure_main_version_in_tx,
+    compare_known_files, ensure_main_version_in_tx,
 };
 use dohc_engine_files::floor::path_collision_key;
 use dohc_engine_files::policy::{PathClassification, classify_engine_file_path};
@@ -32,6 +32,7 @@ use dohc_engine_storage::capture_first_imports;
 use dohc_engine_storage::held_outside_changes::{self, HeldOutsideChange};
 use dohc_engine_storage::{EngineStore, FaultInjector, StorageError, TxnOutcome};
 use rusqlite::{Connection, Transaction, params};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
@@ -1343,6 +1344,33 @@ impl ActorHandle {
                 capture_manifest_seed_with_last_look(store, &workspace_id, &version_id)?;
             let entries = finish_manifest_seed(store, &workspace_id, &version_id, entries)?;
             Ok((entries, last_look))
+        })
+        .await
+    }
+
+    /// [`Self::between_writes`], where `work` learns how `known`, the files a
+    /// running layer knows with their hashes, compares with what
+    /// [`Self::capture_manifest_seed`] would tell a new one. `None`, without
+    /// `work`, when only a new layer will do (see [`compare_known_files`]), as
+    /// while a held file or a switch's unwritten secrets change that list.
+    pub async fn between_writes_knowing<R: Send + 'static>(
+        &self,
+        workspace_id: String,
+        known: HashMap<String, String>,
+        work: impl FnOnce(KnownFilesCheck) -> Option<R> + Send + 'static,
+    ) -> Result<Option<R>, RuntimeError> {
+        self.run(move |store, _| {
+            let check = store.read_with(|conn| -> Result<_, RuntimeError> {
+                let version =
+                    dohc_engine_domain::get_active_version_in(conn, &workspace_id)?.version_id;
+                if !capture_file_holds::list_in(conn, &workspace_id)?.is_empty()
+                    || !unwritten_switch_secrets(conn, &workspace_id, &version)?.is_empty()
+                {
+                    return Ok(None);
+                }
+                Ok(compare_known_files(conn, &workspace_id, &version, known)?)
+            })?;
+            Ok(check.and_then(work))
         })
         .await
     }

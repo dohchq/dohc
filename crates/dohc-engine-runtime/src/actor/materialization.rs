@@ -1404,8 +1404,6 @@ fn replay_materializations(
                         },
                     ) {
                         Ok(JobOutcome::Completed | JobOutcome::AlreadyMaterialized) => {
-                            // It leaves capture no identity.
-                            store.ask_for_new_seed();
                             summary.completed += 1;
                         }
                         Ok(JobOutcome::Conflict) if ordinary_secret => summary.completed += 1,
@@ -1919,15 +1917,6 @@ pub(super) fn active_head_sha(
     workspace_id: &str,
     path: &str,
 ) -> Result<Option<String>, RuntimeError> {
-    Ok(active_head(store, workspace_id, path)?.map(|(sha256, _)| sha256))
-}
-
-/// [`active_head_sha`], with whether that head is binary.
-pub(super) fn active_head(
-    store: &mut EngineStore,
-    workspace_id: &str,
-    path: &str,
-) -> Result<Option<(String, bool)>, RuntimeError> {
     let version = match VersionedTextStore::new(store).get_active_version(workspace_id) {
         Ok(version) => version,
         Err(DomainError::WorkspaceNotFound) => return Ok(None),
@@ -1935,15 +1924,10 @@ pub(super) fn active_head(
     };
     Ok(store.read_with(|conn| {
         conn.query_row(
-            "SELECT COALESCE(blob_sha256,binary_sha256), blob_sha256 IS NULL FROM snapshots \
+            "SELECT COALESCE(blob_sha256,binary_sha256) FROM snapshots \
              WHERE workspace_id=?1 AND version_id=?2 AND path=?3",
             params![workspace_id, version.version_id, path],
-            |row| {
-                let binary = row.get(1)?;
-                Ok(row
-                    .get::<_, Option<String>>(0)?
-                    .map(|sha256| (sha256, binary)))
-            },
+            |row| row.get::<_, Option<String>>(0),
         )
         .optional()
         .map(Option::flatten)

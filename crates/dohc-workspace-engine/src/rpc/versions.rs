@@ -1040,9 +1040,6 @@ impl VersionFence {
                     target_version_id,
                     now_ms: switch_now_ms,
                 } => {
-                    // The switch writes no job for a file that is away as it
-                    // looks, so nothing else says that file left the version.
-                    capture_status.need_new_seed();
                     let switched = open
                         .actor
                         .set_active_version(

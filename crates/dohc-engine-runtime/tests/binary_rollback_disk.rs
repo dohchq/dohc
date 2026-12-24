@@ -1,5 +1,5 @@
 use dohc_engine_domain::{
-    CaptureIngestBinary, DeleteTextFile, RenameTextFile, RollbackTextFileMutation, WriteBinary,
+    CaptureIngestBinary, RenameTextFile, RollbackTextFileMutation, WriteBinary,
     binary_rename_delete_job_id, binary_rename_write_job_id, binary_rollback_job_identity,
 };
 use dohc_engine_files::{
@@ -7,7 +7,7 @@ use dohc_engine_files::{
     ScanManifest, Scanner,
 };
 use dohc_engine_runtime::{
-    CancellationToken, NoFaults, PostCommitMaterializeOutcome, RuntimeError, WorkspaceSupervisor,
+    CancellationToken, NoFaults, PostCommitMaterializeOutcome, WorkspaceSupervisor,
 };
 use dohc_engine_storage::FaultPoint;
 use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
@@ -303,133 +303,5 @@ async fn rollback_replay_cannot_delete_another_workspaces_file() {
         .expect("workspace A restore job");
     assert_eq!(status, "pending");
     drop(connection);
-    supervisor.close(&db).expect("close actor");
-}
-
-/// Another program saves `changed` while a rename waits to reach the disk. How
-/// many of the rename's two jobs then fail, and how many full checks that asks
-/// of capture.
-async fn waiting_rename_meets(changed: &str) -> (usize, u64) {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 1).expect("open actor").actor;
-    actor
-        .versioned_binary_write(
-            binary_write("old.bin", "waiting-rename-seed"),
-            scratch.path().to_path_buf(),
-            Arc::new(()),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("binary seed");
-    let faults = ScriptedFaults::crash_at(FaultPoint::MaterializeAfterJobCommit);
-    actor
-        .versioned_text_rename(
-            RenameTextFile {
-                workspace_id: WORKSPACE.to_owned(),
-                version_id: "main".to_owned(),
-                from_path: "old.bin".to_owned(),
-                to_path: "new.bin".to_owned(),
-                moment_id: "waiting-rename".to_owned(),
-                request_id: None,
-                metadata_origin: "api".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 20,
-            },
-            scratch.path().to_path_buf(),
-            Arc::new(()),
-            faults.clone(),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("committed rename with waiting jobs");
-    assert!(faults.fired());
-    std::fs::write(scratch.path().join(changed), UPDATED_BYTES).expect("another file");
-
-    let asked = actor.new_seeds_asked().await.expect("asked before");
-    let replay = actor
-        .materialize_replay_pending_for_fence(
-            scratch.path().to_path_buf(),
-            WORKSPACE.to_owned(),
-            Arc::new(()),
-            30,
-        )
-        .await;
-    let Err(RuntimeError::ActiveVersionMaterializationIncomplete { failed_jobs }) = replay else {
-        panic!("{replay:?}");
-    };
-    for path in ["old.bin", "new.bin"] {
-        let expected = if path == changed {
-            UPDATED_BYTES
-        } else {
-            BYTES
-        };
-        assert_eq!(
-            std::fs::read(scratch.path().join(path)).expect(path),
-            expected
-        );
-    }
-    let asked = actor.new_seeds_asked().await.expect("asked after") - asked;
-    supervisor.close(&db).expect("close actor");
-    (failed_jobs, asked)
-}
-
-/// Either file changing stops the old one's delete. That file stays, so capture
-/// is asked to compare the home with History again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_file_a_waiting_rename_left_behind_is_looked_at_again() {
-    for (changed, jobs) in [("new.bin", 2), ("old.bin", 1)] {
-        let (failed, asked) = waiting_rename_meets(changed).await;
-        assert_eq!((failed, asked > 0), (jobs, true), "{changed}");
-    }
-}
-
-/// The same for a delete that runs as soon as it is saved.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_changed_file_a_delete_left_is_looked_at_again() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = engine_db_path(&scratch).expect("db");
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 1).expect("open actor").actor;
-    actor
-        .versioned_binary_write(
-            binary_write("old.bin", "delete-seed"),
-            scratch.path().to_path_buf(),
-            Arc::new(()),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("binary seed");
-    std::fs::write(scratch.path().join("old.bin"), UPDATED_BYTES).expect("another program");
-    let asked = actor.new_seeds_asked().await.expect("asked before");
-    actor
-        .versioned_text_delete(
-            DeleteTextFile {
-                workspace_id: WORKSPACE.to_owned(),
-                version_id: "main".to_owned(),
-                path: "old.bin".to_owned(),
-                moment_id: "delete".to_owned(),
-                request_id: None,
-                metadata_origin: "api".to_owned(),
-                metadata_summary: None,
-                metadata_correlation_id: None,
-                author_json: None,
-                now_ms: 20,
-            },
-            scratch.path().to_path_buf(),
-            Arc::new(()),
-            Arc::new(NoFaults),
-            CancellationToken::new(),
-        )
-        .await
-        .expect("committed delete");
-    let kept = std::fs::read(scratch.path().join("old.bin")).expect("kept");
-    assert_eq!(kept, UPDATED_BYTES);
-    assert!(actor.new_seeds_asked().await.expect("asked after") > asked);
     supervisor.close(&db).expect("close actor");
 }

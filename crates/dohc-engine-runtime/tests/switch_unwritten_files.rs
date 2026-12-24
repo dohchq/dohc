@@ -218,6 +218,15 @@ impl Fixture {
         assert_eq!(self.switch_jobs(), 0, "a refused switch leaves no write");
     }
 
+    /// Whether capture can go on without being told every file again.
+    async fn capture_can_go_on(&self) -> bool {
+        let known = ["both.md", "target.env"].map(|path| (path.to_owned(), String::new()));
+        let compared = self
+            .actor
+            .between_writes_knowing(WS.into(), known.into(), |_| Some(()));
+        compared.await.unwrap().is_some()
+    }
+
     async fn assert_switches(&self) {
         let switched = self.switch().await;
         assert_eq!(
@@ -464,12 +473,14 @@ async fn a_folder_in_a_protected_files_place_leaves_its_write_waiting() {
     assert_eq!(left(home.switch_with(Arc::new(comes_in)).await), named);
     assert_eq!(left(home.switch().await), named);
     assert!(home.file("target.env/new.md").is_file(), "it stays");
+    assert!(!home.capture_can_go_on().await);
 
     // An empty folder gives way.
     std::fs::remove_file(home.file("target.env/new.md")).unwrap();
     home.assert_switches().await;
     let secret = std::fs::read_to_string(home.file("target.env")).unwrap();
     assert_eq!(secret, "KEY=target\n");
+    assert!(home.capture_can_go_on().await);
     home.close();
 }
 

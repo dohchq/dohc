@@ -12,6 +12,7 @@ use crate::rpc::request::validated_author;
 use crate::rpc::workspace::CaptureHold;
 use crate::rpc::workspace::CaptureHolds;
 use crate::rpc::workspace::OpenWorkspace;
+use dohc_engine_domain::SECRET_SEED_SENTINEL_SHA;
 use dohc_engine_files::policy::{PathClassification, classify_engine_file_path_normalized};
 use dohc_engine_protocol::error::ErrorCode;
 use dohc_engine_protocol::error::WireError;
@@ -818,59 +819,56 @@ impl EngineService {
         };
         let live = lock(&open.capture)
             .as_ref()
-            .filter(|driver| !driver.stopped() && !driver.status().needs_new_seed())
-            .and_then(|driver| Some((driver.live_files()?, driver.status().seeds_asked())));
-        let Some((files, seeds_asked)) = live else {
+            .filter(|driver| !driver.stopped())
+            .and_then(capture_driver::CaptureDriver::live_files);
+        let Some(files) = live else {
+            return Ok(false);
+        };
+        let Ok(known) = files.known_files().await else {
             return Ok(false);
         };
         let self_writes = self.self_writes.scoped(&open.root);
         let workspace_id = open.workspace_id.clone();
         let written = open
             .actor
-            .between_writes_with_heads(open.workspace_id.clone(), seeds_asked, move |head| {
+            .between_writes_knowing(open.workspace_id.clone(), known, move |check| {
                 let mut heads = BTreeMap::new();
-                let mut images = Vec::new();
-                for path in paths {
-                    let found = head(&path)?;
-                    if let Some((sha256, true)) = &found {
-                        images.push((path.clone(), sha256.clone()));
-                    }
-                    heads.insert(path, found.map(|(sha256, _)| sha256));
+                for path in &paths {
+                    heads.insert(path.clone(), Some(check.head(path)?.clone()));
                 }
                 // Read any other file dohc wrote that no pass has seen: its
-                // old text put back would look unchanged.
-                let mut others = BTreeMap::new();
+                // old text put back would look unchanged. Leave out one a new
+                // layer wouldn't be told of: it may be in History alone, and
+                // no file there is then no delete.
                 for path in self_writes.unseen_paths(&workspace_id) {
-                    if heads.contains_key(&path) {
-                        continue;
-                    }
-                    let found = head(&path)?;
-                    others.insert(path.clone(), found.is_some());
-                    if let Some((sha256, _)) = found {
-                        heads.insert(path, Some(sha256));
+                    if check.differ.get(&path).is_none_or(|(_, listed)| *listed)
+                        && let Some(sha256) = check.head(&path)
+                    {
+                        heads.insert(path, Some(sha256.clone()));
                     }
                 }
-                let Some(mut written) = self_writes.last_unseen(&workspace_id, heads) else {
-                    return Ok(None);
-                };
-                // The desktop writes a pulled image itself, which leaves no
-                // identity.
-                let mut expected = Vec::new();
-                for (path, sha256) in images {
-                    expected.push(path.clone());
-                    written.entry(path).or_default().get_or_insert(sha256);
+                let mut written = self_writes.last_unseen(&workspace_id, heads)?;
+                // Any other difference is one only a rebuild settles. So is a
+                // file of the page that dohc has no unseen write for, such as
+                // an image, which the desktop writes itself.
+                let unsettled = check.differ.iter().any(|(path, (_, listed))| {
+                    (*listed || paths.contains(path)) && !matches!(written.get(path), Some(Some(_)))
+                });
+                if unsettled {
+                    return None;
                 }
-                Ok(Some((written, others, expected)))
+                let protected = check.protected.into_iter();
+                written.extend(
+                    protected.map(|path| (path, Some(SECRET_SEED_SENTINEL_SHA.to_owned()))),
+                );
+                Some(written)
             })
             .await
             .map_err(map_runtime)?;
-        let Some((written, others, images)) = written else {
+        let Some(written) = written else {
             return Ok(false);
         };
-        if let Some(driver) = lock(&open.capture).as_ref() {
-            driver.status().expect_images(images);
-        }
-        Ok(files.expect_pulled(written, others).await.unwrap_or(false))
+        Ok(files.expect_pulled(written).await.unwrap_or(false))
     }
 
     /// Scan the whole folder if capture has read only a pull's files since its
@@ -1255,67 +1253,6 @@ mod tests {
         let status = service.watcher_status(Some(handle.clone())).await.unwrap();
         assert_eq!(status["degraded"], json!(false), "{status}");
         service.workspace_close(Some(handle)).await.unwrap();
-    }
-
-    /// A delete that gives up leaves a file capture may count as known, so the
-    /// next files a pull names are checked with the whole home, once.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_delete_that_gives_up_has_the_whole_home_checked_once() {
-        let scratch = ScratchDir::new().unwrap();
-        for (path, text) in [("a.md", "first"), ("b.md", "second")] {
-            std::fs::write(scratch.path().join(path), text).unwrap();
-        }
-        let probe = capture_driver::CaptureApplyProbe::default();
-        let service = EngineService::with_capture_apply_probe_for_harness(probe.clone());
-        let handle = open_retry_workspace(&service, &scratch, "delete-gives-up").await;
-        let open = service.open(Some(&handle)).unwrap();
-        let starts = async |paths: serde_json::Value| {
-            let ctx = RequestContext::unbounded();
-            let before = probe.layer_start_count();
-            let mut result = service
-                .capture_reconcile(&ctx, Some(handle.clone()), paths)
-                .await
-                .unwrap();
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
-            while result["settled"] != true {
-                assert!(tokio::time::Instant::now() < deadline, "{result}");
-                result = service
-                    .capture_flush(&ctx, Some(handle.clone()))
-                    .await
-                    .unwrap();
-            }
-            probe.layer_start_count() - before
-        };
-        starts(json!({})).await;
-        assert_eq!(starts(json!({"paths": ["a.md"]})).await, 0);
-
-        let db = rusqlite::Connection::open(open.actor.database_path()).unwrap();
-        db.execute(
-            "INSERT INTO materialization_jobs (job_id, target_path, content_sha256, \
-             preimage_present, preimage_sha256, target_generation, created_at_ms, operation, \
-             workspace_id) VALUES ('waiting', 'b.md', ?1, 1, ?1, 999, 0, 'delete', ?2)",
-            [
-                &dohc_engine_storage::hex_sha256(b"first"),
-                &open.workspace_id,
-            ],
-        )
-        .unwrap();
-        open.actor
-            .materialize_replay_pending(open.root.clone(), open.workspace_id.clone(), 1)
-            .await
-            .unwrap();
-        let status: String = db
-            .query_row(
-                "SELECT status FROM materialization_jobs WHERE job_id = 'waiting'",
-                [],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(status, "conflict");
-        assert!(scratch.path().join("b.md").exists());
-        assert_eq!(starts(json!({"paths": ["a.md"]})).await, 1);
-        assert_eq!(starts(json!({"paths": ["a.md"]})).await, 0);
-        service.workspace_close(Some(handle.clone())).await.unwrap();
     }
 
     #[cfg(unix)]

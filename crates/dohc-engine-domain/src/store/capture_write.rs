@@ -24,6 +24,7 @@ use dohc_engine_storage::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 
 impl<'a> VersionedTextStore<'a> {
     /// Write text and its history in one storage transaction.
@@ -1523,6 +1524,23 @@ fn head_content(row: &rusqlite::Row<'_>) -> rusqlite::Result<Option<(String, u64
     Ok(sha256.zip(len.map(|len| len.max(0) as u64)))
 }
 
+/// Files a pending rollback has yet to delete, as rows beside those of
+/// [`listed_heads_sql`], with the same parameters.
+const PENDING_ROLLBACK_DELETES_SQL: &str = "SELECT j.target_path, 'binary', NULL, NULL, \
+            j.content_sha256, bb.byte_length, 0 \
+     FROM materialization_jobs j \
+     JOIN binary_blobs bb ON bb.sha256 = j.content_sha256 \
+      WHERE j.status = 'pending' AND j.operation = 'delete' \
+        AND (j.workspace_id = ?1 OR j.workspace_id = '') \
+         AND (substr(j.job_id, 1, length(?3)) = ?3 \
+             OR substr(j.job_id, \
+                   length('binary-rename-1-delete-mat_') + 1, \
+                   length(?3)) = ?3) \
+        AND NOT EXISTS ( \
+            SELECT 1 FROM path_aliases a \
+            WHERE a.workspace_id = ?1 AND a.version_id = ?2 \
+             AND a.path = j.target_path)";
+
 fn capture_manifest_seed_in(
     conn: &Connection,
     ws: &str,
@@ -1533,21 +1551,7 @@ fn capture_manifest_seed_in(
     let mut stmt = conn
         .prepare(&format!(
             "{heads} \
-             UNION ALL \
-             SELECT j.target_path, 'binary', NULL, NULL, \
-                    j.content_sha256, bb.byte_length, 0 \
-             FROM materialization_jobs j \
-             JOIN binary_blobs bb ON bb.sha256 = j.content_sha256 \
-              WHERE j.status = 'pending' AND j.operation = 'delete' \
-                AND (j.workspace_id = ?1 OR j.workspace_id = '') \
-                 AND (substr(j.job_id, 1, length(?3)) = ?3 \
-                     OR substr(j.job_id, \
-                           length('binary-rename-1-delete-mat_') + 1, \
-                           length(?3)) = ?3) \
-                AND NOT EXISTS ( \
-                    SELECT 1 FROM path_aliases a \
-                    WHERE a.workspace_id = ?1 AND a.version_id = ?2 \
-                     AND a.path = j.target_path) \
+             UNION ALL {PENDING_ROLLBACK_DELETES_SQL} \
              ORDER BY 1",
             heads = listed_heads_sql(false),
         ))
@@ -1642,6 +1646,121 @@ fn capture_manifest_seed_in(
         });
     }
     Ok(entries)
+}
+
+/// How the files a running capture layer knows compare with History. See
+/// [`compare_known_files`].
+#[derive(Debug)]
+pub struct KnownFilesCheck {
+    known: HashMap<String, String>,
+    /// Each file whose head isn't what the layer knows: that head's hash, and
+    /// whether a new layer would be told of it.
+    pub differ: BTreeMap<String, (String, bool)>,
+    /// The protected files a new layer would read again whatever they hold,
+    /// since History doesn't say their hash.
+    pub protected: Vec<String>,
+}
+
+impl KnownFilesCheck {
+    /// The hash of the head at `path`.
+    pub fn head(&self, path: &str) -> Option<&String> {
+        let differs = self.differ.get(path).map(|(sha256, _)| sha256);
+        differs.or_else(|| self.known.get(path))
+    }
+}
+
+/// Files that differ take a few lookups each. A page brings up to 500.
+const MAX_DIFFERING_HEADS: usize = 1_000;
+
+/// Compare `known`, the files a running capture layer knows with their hashes,
+/// with what [`capture_manifest_seed`] would tell a new one. That list takes
+/// far longer to read than every head, so only the heads that differ are held
+/// against its rules. `None` when only a new layer will do: too many differ, or
+/// one has a file the other lacks and no head says what it holds.
+pub fn compare_known_files(
+    conn: &Connection,
+    workspace_id: &str,
+    version_id: &str,
+    mut known: HashMap<String, String>,
+) -> Result<Option<KnownFilesCheck>, DomainError> {
+    let mut deletes = conn
+        .prepare_cached(PENDING_ROLLBACK_DELETES_SQL)
+        .map_err(DomainError::sql_corrupt)?;
+    let rollbacks = binary_rollback_job_version_prefix(workspace_id, version_id);
+    if deletes
+        .exists(params![workspace_id, version_id, rollbacks])
+        .map_err(DomainError::sql_corrupt)?
+    {
+        return Ok(None);
+    }
+    let mut protected = Vec::new();
+    let mut secrets = conn
+        .prepare_cached(
+            "SELECT f.path, m.capture_owned FROM secret_files f \
+             JOIN secret_moments m ON m.workspace_id = f.workspace_id \
+               AND m.moment_id = f.latest_moment_id \
+             WHERE f.workspace_id = ?1 AND f.version_id = ?2",
+        )
+        .map_err(DomainError::sql_corrupt)?;
+    let mut rows = secrets
+        .query(params![workspace_id, version_id])
+        .map_err(DomainError::sql_corrupt)?;
+    while let Some(row) = rows.next().map_err(DomainError::sql_corrupt)? {
+        let path: String = row.get(0).map_err(DomainError::sql_corrupt)?;
+        let is_known = known.remove(&path).is_some();
+        if row.get(1).map_err(DomainError::sql_corrupt)? {
+            if !is_known {
+                return Ok(None);
+            }
+            protected.push(path);
+        }
+    }
+    let mut with_head = 0;
+    let mut differ = BTreeMap::new();
+    let mut objects: Vec<String> = Vec::new();
+    let mut heads = conn
+        .prepare_cached(
+            "SELECT path, COALESCE(blob_sha256, binary_sha256), object_id FROM snapshots \
+             WHERE workspace_id = ?1 AND version_id = ?2",
+        )
+        .map_err(DomainError::sql_corrupt)?;
+    let mut rows = heads
+        .query(params![workspace_id, version_id])
+        .map_err(DomainError::sql_corrupt)?;
+    while let Some(row) = rows.next().map_err(DomainError::sql_corrupt)? {
+        let text = |column| -> Result<&str, DomainError> {
+            let value = row.get_ref(column).map_err(DomainError::sql_corrupt)?;
+            value.as_str().map_err(|_| DomainError::StateCorrupt {
+                reason: "a head is missing its path or content",
+            })
+        };
+        let (path, sha256) = (text(0)?, text(1)?);
+        let is_known = known.get(path);
+        with_head += usize::from(is_known.is_some());
+        if is_known.is_none_or(|known| known != sha256) {
+            let marker = dohc_engine_files::is_access_marker(path);
+            differ.insert(path.to_owned(), (sha256.to_owned(), marker));
+            objects.push(text(2)?.to_owned());
+        }
+    }
+    if with_head != known.len() || objects.len() > MAX_DIFFERING_HEADS {
+        return Ok(None);
+    }
+    for path in CaptureManifestSeedEntry::release_candidate_paths_for_objects(
+        conn,
+        workspace_id,
+        version_id,
+        &objects,
+    )? {
+        if let Some((_, listed)) = differ.get_mut(&path) {
+            *listed = true;
+        }
+    }
+    Ok(Some(KnownFilesCheck {
+        known,
+        differ,
+        protected,
+    }))
 }
 
 /// Heads of the active version that [`head_on_disk_sql`] leaves off capture's
@@ -3221,6 +3340,7 @@ mod tests {
     };
     use dohc_engine_testkit::ScratchDir;
     use rusqlite::params;
+    use std::collections::BTreeMap;
 
     fn capture_input(path: &str, text: String, now_ms: i64) -> CaptureIngest {
         CaptureIngest {
@@ -3662,6 +3782,139 @@ mod tests {
             !plan_lines.iter().any(|line| line.contains("SCAN a")),
             "unexpected full scan on path_aliases: {plan_lines:?}"
         );
+    }
+
+    #[test]
+    fn known_files_are_compared_with_what_a_new_layer_would_be_told() {
+        let scratch = ScratchDir::new().expect("scratch");
+        let db = dohc_engine_testkit::engine_db_path(&scratch).expect("db");
+        let mut store = EngineStore::open(&db, 1).expect("open store");
+        VersionedTextStore::new(&mut store)
+            .ensure_main_version("ws", "main", 1, &NoFaults)
+            .expect("ensure main version");
+        VersionedTextStore::new(&mut store)
+            .capture_ingest(
+                &capture_input("notes/a.md", "captured".to_owned(), 2),
+                &NoFaults,
+            )
+            .expect("capture ingest");
+        // Saved to History alone, a folder marker among them.
+        for path in ["notes/api.md", "notes/.dohc-access"] {
+            VersionedTextStore::new(&mut store)
+                .write_text(
+                    &WriteText {
+                        workspace_id: "ws".to_owned(),
+                        version_id: "main".to_owned(),
+                        object_id: path.to_owned(),
+                        path: path.to_owned(),
+                        text: path.to_owned(),
+                        moment_id: path.to_owned(),
+                        metadata_origin: "api".to_owned(),
+                        metadata_summary: None,
+                        metadata_correlation_id: None,
+                        author_json: None,
+                        now_ms: 3,
+                        request_id: None,
+                    },
+                    &NoFaults,
+                )
+                .expect("api write");
+        }
+        let key = dohc_engine_crypto::SecretDataKey::from_bytes(&[0x11; 32]).expect("key");
+        for (path, owned) in [("mine/.env", true), ("theirs/.env", false)] {
+            crate::SecretFileStore::new(&mut store, &key)
+                .capture_secret(
+                    &crate::CaptureSecret {
+                        workspace_id: "ws".to_owned(),
+                        version_id: "main".to_owned(),
+                        path: path.to_owned(),
+                        text: "KEY=1".to_owned(),
+                        metadata_origin: "local-file".to_owned(),
+                        metadata_summary: None,
+                        metadata_correlation_id: None,
+                        now_ms: 4,
+                        claim_foreign_head: false,
+                    },
+                    &NoFaults,
+                )
+                .expect("capture secret");
+            store
+                .write_with(&NoFaults, |tx| {
+                    tx.execute(
+                        "UPDATE secret_moments SET capture_owned = ?1 WHERE path = ?2",
+                        params![owned, path],
+                    )
+                    .map_err(DomainError::sql_persist)
+                })
+                .expect("say who owns the secret");
+        }
+        let compare = |store: &EngineStore, known: &[(&str, String)]| {
+            let known = known
+                .iter()
+                .map(|(path, sha256)| ((*path).to_owned(), sha256.clone()))
+                .collect();
+            store
+                .read_with(|conn| super::compare_known_files(conn, "ws", "main", known))
+                .expect("compare")
+        };
+        let captured = text_blob_sha256("captured");
+        let api = ("notes/api.md", text_blob_sha256("notes/api.md"));
+        let marker = text_blob_sha256("notes/.dohc-access");
+        let env = ("mine/.env", "read once".to_owned());
+
+        let all = [("notes/a.md", captured.clone()), api.clone(), env.clone()];
+        let check = compare(&store, &all).expect("nothing needs a new layer");
+        assert_eq!(check.protected, ["mine/.env"]);
+        // A new layer places every folder's marker first.
+        let marker_differs = ("notes/.dohc-access".to_owned(), (marker, true));
+        assert_eq!(check.differ, BTreeMap::from([marker_differs.clone()]));
+        assert_eq!(check.head("notes/a.md"), Some(&captured));
+        for path in ["mine/.env", "theirs/.env", "notes/none.md"] {
+            assert_eq!(check.head(path), None, "{path}");
+        }
+
+        // A head it knows otherwise, or not at all. Only the first was on disk.
+        for known in [
+            vec![("notes/a.md", "older".to_owned()), env.clone()],
+            vec![env.clone()],
+        ] {
+            let check = compare(&store, &known).expect("nothing needs a new layer");
+            let expected = BTreeMap::from([
+                ("notes/a.md".to_owned(), (captured.clone(), true)),
+                ("notes/api.md".to_owned(), (api.1.clone(), false)),
+                marker_differs.clone(),
+            ]);
+            assert_eq!(check.differ, expected);
+            assert_eq!(check.head("notes/a.md"), Some(&captured));
+        }
+
+        // A file no head explains, and a protected one it has yet to see.
+        let gone = [all.as_slice(), &[("notes/gone.md", captured)]].concat();
+        assert!(compare(&store, &gone).is_none());
+        assert!(compare(&store, &all[..2]).is_none());
+        // A protected file capture didn't record is neither.
+        let theirs = [all.as_slice(), &[("theirs/.env", "read once".to_owned())]].concat();
+        assert_eq!(
+            compare(&store, &theirs).expect("fine").protected,
+            ["mine/.env"]
+        );
+
+        // An undo has yet to delete a file.
+        store
+            .write_with(&NoFaults, |tx| {
+                let sha256 = put_binary_blob(tx, b"picture")?;
+                let prefix = super::binary_rollback_job_version_prefix("ws", "main");
+                tx.execute(
+                    "INSERT INTO materialization_jobs (job_id, target_path, content_sha256, \
+                     preimage_present, preimage_sha256, target_generation, created_at_ms, \
+                     operation, workspace_id) \
+                     VALUES (?1, 'notes/picture.bin', ?2, 1, ?2, 5, 5, 'delete', 'ws')",
+                    params![format!("{prefix}moment"), sha256],
+                )
+                .map_err(DomainError::sql_persist)
+            })
+            .expect("a pending delete");
+        assert!(compare(&store, &all).is_none());
     }
 
     /// Which heads off the startup list dohc's last look may vouch for: one

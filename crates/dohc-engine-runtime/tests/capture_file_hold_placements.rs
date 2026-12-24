@@ -5,6 +5,7 @@ use dohc_engine_domain::{CaptureIngest, VersionedTextStore};
 use dohc_engine_runtime::{ActorHandle, CancellationToken, WorkspaceSupervisor};
 use dohc_engine_storage::{EngineStore, NoFaults};
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 const WS: &str = "held-placement";
@@ -120,6 +121,13 @@ async fn a_held_outside_edit_survives_a_dohc_edit_and_restart() {
         capture_outside(&actor, &scratch, &outside, 6).await,
         Err("capture-file-held")
     );
+    // Only a new capture layer is told of the file on disk.
+    let known = HashMap::from([(
+        FILE.into(),
+        dohc_engine_storage::hex_sha256(initial.as_bytes()),
+    )]);
+    let compared = actor.between_writes_knowing(WS.into(), known, |_| Some(()));
+    assert_eq!(compared.await.unwrap(), None);
     // Opening the note is refused, so a person can't make this edit in dohc.
     // Forced in the store, its settle is refused as stale, keeping the file.
     actor

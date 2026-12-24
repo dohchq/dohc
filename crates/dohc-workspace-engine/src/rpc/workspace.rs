@@ -143,12 +143,6 @@ impl OpenWorkspace {
     pub(super) fn projects_collections(&self) -> bool {
         self.projects_collections
     }
-    /// See [`capture_driver::DriverStatus::need_new_seed`].
-    pub(super) fn need_new_seed(&self) {
-        if let Some(driver) = lock(&self.capture).as_ref() {
-            driver.status().need_new_seed();
-        }
-    }
     pub(super) fn is_local_owner(&self) -> bool {
         self.handle_kind.owns_binding() && self.mode == WorkspaceOpenMode::Full
     }

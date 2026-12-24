@@ -23,7 +23,7 @@ use crate::reconcile::{
 };
 use crate::scan::{ScanOutcome, Scanner};
 use crate::watch::MAX_SCOPED_WATCH_HINTS;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::sync_channel as std_sync_channel;
@@ -175,8 +175,10 @@ enum Command {
     },
     ExpectPulled {
         written: BTreeMap<String, Option<String>>,
-        others: BTreeMap<String, bool>,
         reply: oneshot::Sender<bool>,
+    },
+    KnownFiles {
+        reply: oneshot::Sender<HashMap<String, String>>,
     },
     RescanIfOwed {
         reply: oneshot::Sender<bool>,
@@ -483,15 +485,20 @@ impl FilesHandle {
     pub async fn expect_pulled(
         &self,
         written: BTreeMap<String, Option<String>>,
-        others: BTreeMap<String, bool>,
     ) -> Result<bool, FilesError> {
         let (reply, reply_rx) = oneshot::channel();
         self.tx
-            .send(Command::ExpectPulled {
-                written,
-                others,
-                reply,
-            })
+            .send(Command::ExpectPulled { written, reply })
+            .await
+            .map_err(|_| FilesError::ActorUnavailable)?;
+        reply_rx.await.map_err(|_| FilesError::ActorUnavailable)
+    }
+
+    /// Every file the manifest tracks, with its hash.
+    pub async fn known_files(&self) -> Result<HashMap<String, String>, FilesError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.tx
+            .send(Command::KnownFiles { reply })
             .await
             .map_err(|_| FilesError::ActorUnavailable)?;
         reply_rx.await.map_err(|_| FilesError::ActorUnavailable)
@@ -713,13 +720,12 @@ fn worker_main(
             Command::OfferRetireCandidates { paths } => {
                 controller.offer_retire_candidates(paths);
             }
-            Command::ExpectPulled {
-                written,
-                others,
-                reply,
-            } => {
+            Command::ExpectPulled { written, reply } => {
                 let max_files = scanner.bounds().max_files;
-                let _ = reply.send(controller.expect_pulled(written, &others, max_files));
+                let _ = reply.send(controller.expect_pulled(written, max_files));
+            }
+            Command::KnownFiles { reply } => {
+                let _ = reply.send(controller.known_files());
             }
             Command::RescanIfOwed { reply } => {
                 let _ = reply.send(controller.rescan_if_owed());
