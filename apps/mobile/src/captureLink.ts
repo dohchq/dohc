@@ -38,10 +38,11 @@ export const captureShown = () => {
  * link started the app.
  */
 export function routedLink(link: string, initial = false): string {
-  const capture = /^dohc:\/\/\/?capture(?:[/?#]|$)/i.test(link);
-  const routed = sheets > 0 && capture ? "" : link;
+  const routed = sheets > 0 && /^dohc:\/\/\/?capture(?:[/?#]|$)/i.test(link) ? "" : link;
+  // Only what Expo Router opens as the form.
+  const opens = /^dohc:\/\/\/?capture\/?(?:[?#]|$)/.test(routed);
+  if (initial) launching = opens;
   // The shortcut can post the link that started the app again, so only another link ends the start.
-  if (initial) launching = /^dohc:\/\/\/?capture\/?(?:[?#]|$)/i.test(routed);
-  else if (!capture) launching = false;
+  else if (routed && !opens) launching = false;
   return routed;
 }

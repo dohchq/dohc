@@ -15,20 +15,26 @@ it("leaves an open sheet in place when the capture shortcut is picked", () => {
 
 it("knows the app started into capture until the form has shown or another link opens", () => {
   const starts = (link: string) => (routedLink(link, true), launchesCapture());
-  expect(["dohc:///notices", "dohc://capture/extra", "dohc://captured"].map(starts)).toEqual([
-    false,
-    false,
-    false,
-  ]);
-  expect(["dohc://capture", "dohc:///capture/", "dohc://capture?x=1"].map(starts)).toEqual([
-    true,
-    true,
-    true,
-  ]);
+  for (const link of [
+    "dohc:///notices",
+    "dohc://capture/extra",
+    "dohc://CAPTURE",
+    "dohc://captured",
+  ])
+    expect(starts(link)).toBe(false);
+  for (const link of ["dohc://capture", "dohc:///capture/", "dohc://capture?x=1"])
+    expect(starts(link)).toBe(true);
+  // Neither the same link again nor one an open sheet holds back ends it.
   routedLink("dohc://capture");
+  const end = holdLinks();
+  routedLink("dohc://capture/extra");
+  end();
   expect(launchesCapture()).toBe(true);
-  routedLink("dohc:///notices");
-  expect(launchesCapture()).toBe(false);
+  for (const link of ["dohc:///notices", "dohc://capture/extra"]) {
+    starts("dohc://capture");
+    routedLink(link);
+    expect(launchesCapture()).toBe(false);
+  }
   starts("dohc://capture");
   captureShown();
   expect(launchesCapture()).toBe(false);
