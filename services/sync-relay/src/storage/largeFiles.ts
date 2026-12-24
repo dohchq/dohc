@@ -230,7 +230,6 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
       return row ? { path: String(row.replaced_path), sha256: String(row.replaced_sha256) } : null;
     },
     asApplied(row) {
-      if (!present) return row;
       if (row.opKind === "version.create") {
         if (!row.payloadJson.includes('"forkBaseOnly"')) return row;
         const op = JSON.parse(row.payloadJson) as Record<string, unknown>;

@@ -234,6 +234,7 @@ interface CurrentFileStatements {
   key: ReturnType<SqliteDb["prepare"]>;
   remove: ReturnType<SqliteDb["prepare"]>;
   ofObject: ReturnType<SqliteDb["prepare"]>;
+  begunWith: ReturnType<SqliteDb["prepare"]>;
   isAnotherFile: ReturnType<SqliteDb["prepare"]>;
   follows: ReturnType<SqliteDb["prepare"]>;
 }
@@ -342,11 +343,28 @@ export function currentFileStatements(db: SqliteDb): CurrentFileStatements {
        WHERE m.workspace_id = ? AND m.object_id = ? AND m.version_id = ?
        ORDER BY m.relay_seq DESC LIMIT 1`,
     ),
-    // A file a version began with is not known by its object here.
+    // The same for a file that is still as its version began with it.
+    begunWith: db.prepare(
+      `SELECT f.path, f.blob_sha256, s.relay_seq,
+         (SELECT json_extract(e.value, '$.latestMomentId')
+          FROM sync_relay_log l, json_each(l.payload_json, '$.forkSnapshots') e
+          WHERE l.relay_seq = s.relay_seq
+            AND json_extract(e.value, '$.objectId') = s.object_id
+            AND json_extract(e.value, '$.path') = s.path) AS moment_id
+       FROM sync_relay_work_reference_snapshot_objects s
+       JOIN sync_relay_current_files f INDEXED BY idx_sync_relay_current_files_path
+         ON f.workspace_id = s.workspace_id AND f.version_id = s.version_id
+        AND f.path = s.path AND f.state_relay_seq = s.relay_seq
+       WHERE s.workspace_id = ? AND s.object_id = ? AND s.version_id = ?`,
+    ),
     isAnotherFile: db.prepare(
       `SELECT 1 FROM sync_relay_current_files f INDEXED BY idx_sync_relay_current_files_path
        JOIN sync_relay_log l ON l.relay_seq = f.state_relay_seq
-       WHERE f.workspace_id = ? AND f.version_id = ? AND f.path = ? AND l.op_kind = 'moment.append'`,
+       LEFT JOIN sync_relay_work_reference_snapshot_objects s
+         ON s.workspace_id = f.workspace_id AND s.version_id = f.version_id
+        AND s.path = f.path AND s.relay_seq = f.state_relay_seq
+       WHERE f.workspace_id = ? AND f.version_id = ? AND f.path = ?
+         AND COALESCE(s.object_id, json_extract(l.payload_json, '$.objectId')) <> ?`,
     ),
     follows: db.prepare(
       `SELECT json_extract(l.payload_json, '$.beforeLatestMomentId') AS before,
@@ -400,7 +418,7 @@ function comesAfter(
   const next = [payload.beforeLatestMomentId, payload.answersMomentId];
   const seen = new Set<string>();
   while (next.length > 0 && seen.size < MAX_CHANGES_BEHIND) {
-    const momentId = readableString(next.pop());
+    const momentId = readableString(next.shift());
     if (!momentId || seen.has(momentId)) continue;
     if (momentId === here.moment_id) return true;
     seen.add(momentId);
@@ -479,9 +497,15 @@ export function applyCurrentFileOp(
 
   const objectId = readableString(payload.objectId);
   if (objectId !== null && wasLarge(objectId)) {
-    const here = statements.ofObject.get(workspaceId, objectId, versionId);
+    const here =
+      statements.ofObject.get(workspaceId, objectId, versionId) ??
+      statements.begunWith.get(workspaceId, objectId, versionId);
     // Another file at the name it starts from is not the file it is about.
-    if (!here && before && statements.isAnotherFile.get(workspaceId, versionId, before.path))
+    if (
+      !here &&
+      before &&
+      statements.isAnotherFile.get(workspaceId, versionId, before.path, objectId)
+    )
       return "outdated";
     if (here && (before?.path !== here.path || before?.blobSha256 !== here.blob_sha256)) {
       if (!comesAfter(statements, { workspaceId, objectId, versionId, payload, here }))

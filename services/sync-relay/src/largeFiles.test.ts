@@ -604,58 +604,58 @@ describe("access", () => {
     }
   });
 
-  it("keeps one name for a file that two computers renamed, whichever is chosen", async () => {
+  it.each([
+    ["docs/cut.mov", "docs/end.mov"],
+    ["private/cut.mov", "docs/end.mov"],
+    ["docs/cut.mov", "private/end.mov"],
+    [null, "docs/end.mov"],
+  ])("keeps one name for a file renamed to %s and to %s at once", async (one, two) => {
     const [first, last, note] = ["first", "last", "note"].map(sha256Hex) as [
       string,
       string,
       string,
     ];
     const clip = "docs/clip.mov";
-    for (const [one, two] of [
-      ["docs/cut.mov", "docs/end.mov"],
-      ["private/cut.mov", "docs/end.mov"],
-      ["docs/cut.mov", "private/end.mov"],
-      [null, "docs/end.mov"],
-    ] as const)
-      for (const kept of ["one", "two"] as const)
-        for (const startsFrom of ["one", "two"] as const) {
-          if (!one && startsFrom === "one") continue;
-          const { write, remove, log, storage } = await shared();
-          await write(clip, first, file.sha256);
-          await write(clip, file.sha256, first);
-          if (one) await write(one, first, last, "clip", clip);
-          else await remove(clip, first, "clip");
-          await write(two, first, note, "clip", clip, { beforeLatestMomentId: "moment-2" });
-          // As with any file, a folder keeps what it had of one that is moved out
-          // of it, and doesn't show a move back in.
-          const moved = one?.startsWith("private/") ? [[clip, first]] : undefined;
-          await log("edit", moved);
-          await log("view", moved);
-          const [from, content] = startsFrom === "one" ? [one!, last] : [two, note];
-          const answer =
-            startsFrom === "one"
-              ? { beforeLatestMomentId: "moment-3", answersMomentId: "moment-4" }
-              : { beforeLatestMomentId: "moment-4", answersMomentId: "moment-3" };
-          if (kept === "two") await write(two, content, note, "clip", from, answer);
-          else if (one) await write(one, content, last, "clip", from, answer);
-          else await remove(two, content, "clip", answer);
-          const chosen = kept === "two" ? [two, note] : one && [one, last];
-          const { db } = storage as unknown as { db: SqliteDb };
-          expect(
-            db
-              .prepare("SELECT path, blob_sha256 FROM sync_relay_current_files")
-              .all()
-              .map((row) => [row.path, row.blob_sha256]),
-          ).toEqual(chosen ? [chosen] : []);
-          const leaves = kept === "two" && two.startsWith("private/");
-          await log("edit", leaves ? [[one!, last]] : moved);
-          await log("view", leaves ? [] : moved);
-          await closeTestStorages();
-        }
+    for (const kept of ["one", "two"] as const)
+      for (const startsFrom of ["one", "two"] as const) {
+        if (!one && startsFrom === "one") continue;
+        const { write, remove, log, storage } = await shared();
+        await write(clip, first, file.sha256);
+        await write(clip, file.sha256, first);
+        if (one) await write(one, first, last, "clip", clip);
+        else await remove(clip, first, "clip");
+        await write(two, first, note, "clip", clip, { beforeLatestMomentId: "moment-2" });
+        // As with any file, a folder keeps what it had of one that is moved out
+        // of it, and doesn't show a move back in.
+        const moved = one?.startsWith("private/") ? [[clip, first]] : undefined;
+        await log("edit", moved);
+        await log("view", moved);
+        const [from, content] = startsFrom === "one" ? [one!, last] : [two, note];
+        const answer =
+          startsFrom === "one"
+            ? { beforeLatestMomentId: "moment-3", answersMomentId: "moment-4" }
+            : { beforeLatestMomentId: "moment-4", answersMomentId: "moment-3" };
+        if (kept === "two") await write(two, content, note, "clip", from, answer);
+        else if (one) await write(one, content, last, "clip", from, answer);
+        else await remove(two, content, "clip", answer);
+        const chosen = kept === "two" ? [two, note] : one && [one, last];
+        const { db } = storage as unknown as { db: SqliteDb };
+        expect(
+          db
+            .prepare("SELECT path, blob_sha256 FROM sync_relay_current_files")
+            .all()
+            .map((row) => [row.path, row.blob_sha256]),
+        ).toEqual(chosen ? [chosen] : []);
+        const leaves = kept === "two" && two.startsWith("private/");
+        await log("edit", leaves ? [[one!, last]] : moved);
+        await log("view", leaves ? [] : moved);
+        await closeTestStorages();
+      }
   });
 
-  it("shows no file that a version keeps only for merging", async () => {
-    const { h, now } = await shared();
+  it.each([true, false])("shows no file kept only for merging (setting %s)", async (largeFiles) => {
+    const { h, now } = await home({ largeFiles });
+    for (const text of ["last", "note"]) await putBlob(h, OWNER, HOME, text);
     const row = (path: string, text: string) => ({
       path,
       objectId: path,

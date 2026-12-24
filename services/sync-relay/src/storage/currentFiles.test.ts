@@ -172,6 +172,7 @@ function largeFileHome() {
       .run("ws", "origin", sequence, opKind, json, sequence);
     sequence += 1;
     const relaySeq = Number(row.lastInsertRowid);
+    if (opKind === "version.create") indexWorkReferenceSnapshot(storageDb, "ws", json, relaySeq);
     const made = opKind === "moment.append" ? objectMomentFromMomentPayload(json) : null;
     if (made)
       moment.run(
@@ -335,15 +336,69 @@ it("leaves a large file as it is when an answer can't take its name, then goes o
   }
 });
 
+/** A version that began with these files, and what each is there. */
+function versionOf(home: ReturnType<typeof largeFileHome>, files: Record<string, string>) {
+  const forkSnapshots = Object.entries(files).map(([objectId, path]) => ({
+    objectId,
+    path,
+    blobSha256: sha("a"),
+    contentKind: "binary",
+    latestMomentId: `${objectId}-0`,
+  }));
+  home.append("version.create", { versionId: "copy", forkSnapshots });
+  return (objectId: string) => ({ id: `${objectId}-0`, path: files[objectId]!, sha: sha("a") });
+}
+const copy = { versionId: "copy" };
+
 it("takes the first change to a large file that a version began with", () => {
   const home = largeFileHome();
   try {
-    const row = { path: "film.mov", objectId: "film", blobSha256: sha("a"), contentKind: "binary" };
-    home.append("version.create", { versionId: "copy", forkSnapshots: [row] });
-    const start = { id: "m0", path: "film.mov", sha: sha("a") };
-    home.change("c1", start, { path: "cut.mov", sha: sha("b") }, { versionId: "copy" });
+    const start = versionOf(home, { film: "film.mov" })("film");
+    home.change("c1", start, { path: "cut.mov", sha: sha("b") }, copy);
     expect(home.files("copy")).toEqual(["cut.mov=b"]);
     expect(home.files()).toEqual([]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("goes on from an outdated change to a large file that a version began with", () => {
+  const home = largeFileHome();
+  try {
+    const start = versionOf(home, { film: "film.mov" })("film");
+    const other = { ...copy, objectId: "other" };
+    const cut = home.change("n0", null, { path: "cut.mov", sha: sha("b") }, other);
+    const moved = home.change("m1", start, { path: "cut.mov", sha: sha("a") }, copy);
+    home.change("n1", cut, null, other);
+    expect(home.files("copy")).toEqual(["film.mov=a"]);
+    home.change("m2", moved, { path: "cut.mov", sha: sha("c") }, copy);
+    expect(home.files("copy")).toEqual(["cut.mov=c"]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("removes no other file that a version began with", () => {
+  const home = largeFileHome();
+  try {
+    const start = versionOf(home, { film: "film.mov", other: "cut.mov" })("film");
+    home.change("m1", start, null, copy);
+    const moved = home.change("m2", start, { path: "cut.mov", sha: sha("a") }, copy);
+    home.change("m3", moved, null, { ...copy, answersMomentId: "m1" });
+    expect(home.files("copy")).toEqual(["cut.mov=a"]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("goes on from a change to a large file that has no time", () => {
+  const home = largeFileHome();
+  try {
+    const start = home.change("m0", null, { path: "film.mov", sha: sha("a") });
+    const after = { path: "cut.mov", sha: sha("b") };
+    const moved = home.change("m1", start, after, { recordedAtMs: undefined });
+    home.change("m2", moved, { path: "cut.mov", sha: sha("c") });
+    expect(home.files()).toEqual(["cut.mov=c"]);
   } finally {
     home.db.close();
   }
@@ -368,21 +423,28 @@ it("finds a large file here without reading every other file", () => {
     const plans: string[] = [];
     const spy = {
       prepare: (sql: string) => {
-        if (sql.includes("moment_id") && sql.includes("sync_relay_current_files f"))
+        const names = [
+          ["ws", "film", "main"],
+          ["ws", "main", "film.mov", "film"],
+        ].find(({ length }) => length === sql.split("?").length - 1);
+        if (names && sql.includes("sync_relay_current_files f INDEXED"))
           plans.push(
             ...db
               .prepare(`EXPLAIN QUERY PLAN ${sql}`)
-              .all("ws", "film", "main")
+              .all(...names)
               .map((row) => String(row.detail)),
           );
         return db.prepare(sql);
       },
     };
     currentFileStatements(spy as unknown as SqliteDb);
-    expect(plans).toEqual([
-      expect.stringMatching(/^SEARCH m USING .*workspace_id=\?.* AND object_id=\?\)$/u),
-      expect.stringMatching(/^SEARCH f USING .*path=\?/u),
+    expect(plans.filter((step) => step.startsWith("SEARCH f "))).toHaveLength(3);
+    // The one list read through is that of the version the file is in.
+    expect(plans.filter((step) => !/^SEARCH .*=\?/u.test(step))).toEqual([
+      expect.stringMatching(/^CORRELATED SCALAR SUBQUERY/u),
+      expect.stringMatching(/^SCAN e VIRTUAL TABLE/u),
     ]);
+    expect(plans.join("\n")).toMatch(/SEARCH m USING .* AND object_id=\?\)/u);
   } finally {
     db.close();
   }
@@ -430,14 +492,6 @@ it("lists no file a version keeps only for merging", () => {
       forkSnapshots: [row("film.mov", "a"), { ...row("old.mov", "b"), forkBaseOnly: true }],
     });
     expect(home.files("draft")).toEqual(["film.mov=a"]);
-    const log = home.db.prepare("SELECT relay_seq,payload_json FROM sync_relay_log").get()!;
-    const relaySeq = Number(log.relay_seq);
-    indexWorkReferenceSnapshot(
-      home.db as unknown as SqliteDb,
-      "ws",
-      String(log.payload_json),
-      relaySeq,
-    );
     expect(
       home.db.prepare("SELECT path FROM sync_relay_work_reference_snapshot_objects").all(),
     ).toEqual([{ path: "film.mov" }]);
