@@ -11,7 +11,6 @@ import {
 
 export type DescribeWorkRefAdapter = Pick<
   VersionedLiveAdapter,
-  | "compareTextFileVersions"
   | "getActiveVersion"
   | "listMoments"
   | "resolveFiles"
@@ -24,57 +23,10 @@ export type DescribeWorkRefAdapter = Pick<
 
 type Resolution = Awaited<ReturnType<DescribeWorkRefAdapter["resolveWorkReference"]>>;
 
-type VersionFile = { versionId: string; objectId: string };
-
-/** Whether a merge or an update between two versions wrote one of these files at `path` as a copy of the other. */
-async function copiedByMerge(
-  adapter: DescribeWorkRefAdapter,
-  workspaceId: string,
-  path: string,
-  one: VersionFile,
-  other: VersionFile,
-  signal: AbortSignal,
-): Promise<boolean> {
-  // What the last merge at this path copied, or the file both versions started from.
-  const { base } = await adapter.compareTextFileVersions({
-    workspaceId,
-    sourceVersionId: one.versionId,
-    targetVersionId: other.versionId,
-    path,
-  });
-  signal.throwIfAborted();
-  const copy =
-    base?.objectId === one.objectId ? other : base?.objectId === other.objectId ? one : null;
-  if (!copy) return false;
-  // The other file is that copy only if the merge is how it began here.
-  let beforeMomentOrder: number | undefined;
-  for (;;) {
-    const page = await adapter.listMoments({
-      workspaceId,
-      ...copy,
-      limit: 500,
-      metadataOnly: true,
-      ...(beforeMomentOrder !== undefined ? { beforeMomentOrder } : {}),
-    });
-    signal.throwIfAborted();
-    if (page.nextBeforeMomentOrder === null) {
-      const began = page.moments.at(-1);
-      return (
-        began !== undefined &&
-        !began.beforePresent &&
-        began.path === path &&
-        /^version-(?:merge|update)-/.test(began.metadataCorrelationId ?? "")
-      );
-    }
-    beforeMomentOrder = page.nextBeforeMomentOrder;
-  }
-}
-
 /**
  * The same file or app in the open version, for a reference made in another.
- * A version starts with the ids of the version it was made from. A merge gives
- * a file that is new to the other version its own id at the same path. Any
- * other file at that path is different work.
+ * A file keeps its id in every version it reaches, by a fork, a merge or an
+ * update. Another file at its old path is different work.
  */
 async function inOpenVersion(
   adapter: DescribeWorkRefAdapter,
@@ -84,29 +36,74 @@ async function inOpenVersion(
   signal: AbortSignal,
 ): Promise<Resolution> {
   if (versionId === null || resolution.status !== "found") return resolution;
-  const { target, path } = resolution;
+  const { target } = resolution;
   if ((target.kind !== "file" && target.kind !== "app") || target.versionId === versionId)
     return resolution;
   const { results } = await adapter.resolveFiles({
     workspaceId,
     versionId,
-    targets: [{ objectId: target.objectId }, ...(path === undefined ? [] : [{ path }])],
+    targets: [{ objectId: target.objectId }],
     signal,
   });
-  const [byId, byPath] = results;
-  let here = byId?.status === "found" ? byId : null;
-  if (!here && path !== undefined && byPath?.status === "found") {
-    const found = { versionId, objectId: byPath.objectId };
-    if (await copiedByMerge(adapter, workspaceId, path, target, found, signal)) here = byPath;
-  }
-  return here
-    ? {
-        ...resolution,
-        state: "live",
-        path: here.path,
-        target: { ...target, versionId, objectId: here.objectId },
-      }
+  const here = results[0];
+  return here?.status === "found"
+    ? { ...resolution, state: "live", path: here.path, target: { ...target, versionId } }
     : resolution;
+}
+
+const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+
+/**
+ * Whether the file an app is known by is still what makes its folder that app.
+ * An index.html stops being it when it moves into a folder that is an app
+ * already. An app that gains its app.publish.json later stays the same app.
+ */
+async function isStillThatApp(
+  adapter: DescribeWorkRefAdapter,
+  workspaceId: string,
+  versionId: string,
+  { objectId, path }: { objectId: string; path: string },
+  signal: AbortSignal,
+): Promise<boolean> {
+  const folder = folderOf(path);
+  const inFolder = (name: string) => (folder ? `${folder}/${name}` : name);
+  if (path === inFolder("app.publish.json")) return true;
+  if (path !== inFolder("index.html")) return false;
+  const { results } = await adapter.resolveFiles({
+    workspaceId,
+    versionId,
+    targets: [{ path: inFolder("app.publish.json") }],
+    signal,
+  });
+  const manifest = results[0];
+  if (manifest?.status !== "found") return true;
+  const newest = async (id: string, before?: number) => {
+    const { moments } = await adapter.listMoments({
+      workspaceId,
+      objectId: id,
+      limit: before === undefined ? 200 : 1,
+      metadataOnly: true,
+      ...(before !== undefined ? { beforeMomentOrder: before } : {}),
+    });
+    signal.throwIfAborted();
+    return moments;
+  };
+  const arrived = (await newest(objectId)).find(
+    (moment) =>
+      moment.operation === "rename" &&
+      folderOf(moment.path) === folder &&
+      moment.beforePath &&
+      folderOf(moment.beforePath) !== folder,
+  );
+  if (!arrived) return true;
+  // The folder itself moved, and its app.publish.json came along, or that file was made later.
+  const from = folderOf(arrived.beforePath!);
+  const [then] = await newest(manifest.objectId, arrived.momentOrder);
+  return (
+    !then ||
+    folderOf(then.path) === from ||
+    (!!then.beforePath && folderOf(then.beforePath) === from)
+  );
 }
 
 export function createDescribeWorkReferencesHandler<
@@ -148,10 +145,24 @@ export function createDescribeWorkReferencesHandler<
         });
         // Agent lookups keep to references made in the open version, and so does a
         // received share, which agents read through here too.
-        const resolution =
+        const here =
           agent || shareView
             ? made
             : await inOpenVersion(adapter, workspaceId, activeVersionId, made, operation.signal);
+        const moved =
+          here.status === "found" &&
+          here.target.kind === "app" &&
+          here.path !== undefined &&
+          here.target.versionId === activeVersionId &&
+          !shareView &&
+          !(await isStillThatApp(
+            adapter,
+            workspaceId,
+            activeVersionId,
+            { objectId: here.target.objectId, path: here.path },
+            operation.signal,
+          ));
+        const resolution: Resolution = moved ? { ...here, state: "deleted" } : here;
         // A received share opens a list by its id, so it never looks for a dataset.json.
         const isData =
           resolution?.status === "found" &&

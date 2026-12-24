@@ -68,6 +68,10 @@ export function useVersionRounds(
         )
         .catch(() => undefined);
     });
+    // It can answer from here on, so main asks it.
+    void bridge()
+      .joinVersionRounds({ workspaceId })
+      .catch(() => undefined);
     // Leaving the workspace lets go of its holds, so a change still waiting
     // on this window must not run on its earlier ready: if the window came
     // back, it would edit without holding while the change ran.
@@ -81,6 +85,9 @@ export function useVersionRounds(
       }
       holds.clear();
       setChanging(false);
+      void bridge()
+        .joinVersionRounds({ workspaceId: null })
+        .catch(() => undefined);
     };
   }, [workspaceId]);
   return changing;

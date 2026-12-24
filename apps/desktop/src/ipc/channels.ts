@@ -343,6 +343,7 @@ export const CHANNELS = {
   // ready or refused with the round id, and hears the round's end.
   versionRound: "desktop:version-round",
   versionRoundAnswer: "desktop:version-round-answer",
+  versionRoundJoin: "desktop:version-round-join",
   holdQuit: "desktop:hold-quit",
   resumeQuit: "desktop:resume-quit",
   workspaceActivity: "desktop:workspace-activity",

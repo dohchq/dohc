@@ -62,25 +62,43 @@ export async function readLayout(workspaceId: string, id: string) {
 }
 
 export class OccupiedFolder extends Error {}
-export async function saveCanvas(workspaceId: string, layout: Layout, expectedContentHash: string) {
+// The layout belongs to the version it was made in, and another one is open now.
+export class LayoutVersionChanged extends Error {}
+export async function saveCanvas(
+  workspaceId: string,
+  layout: Layout,
+  expectedContentHash: string,
+  expectedVersionId?: string,
+) {
   const result = await bridge().writeWorkspaceText({
     workspaceId,
     relativePath: marker(layout.id),
     text: print(layout),
     expectedContentHash,
+    ...(expectedVersionId !== undefined ? { expectedVersionId } : {}),
   });
   if (result.status === "conflict") throw new LayoutConflict();
+  if (result.status === "version-changed") throw new LayoutVersionChanged();
   return result.contentHash;
 }
 
-export async function saveChanges(workspaceId: string, base: CanvasRecord, layout: Layout) {
+export async function saveChanges(
+  workspaceId: string,
+  base: CanvasRecord,
+  layout: Layout,
+  versionId?: string,
+) {
   try {
-    return { ...base, layout, hash: await saveCanvas(workspaceId, layout, base.hash) };
+    return { ...base, layout, hash: await saveCanvas(workspaceId, layout, base.hash, versionId) };
   } catch (error) {
     if (!(error instanceof LayoutConflict)) throw error;
     const disk = await readLayout(workspaceId, layout.id);
     const merged = mergeLayout(base.layout, layout, disk.layout);
-    return { ...base, layout: merged, hash: await saveCanvas(workspaceId, merged, disk.hash) };
+    return {
+      ...base,
+      layout: merged,
+      hash: await saveCanvas(workspaceId, merged, disk.hash, versionId),
+    };
   }
 }
 
@@ -249,6 +267,14 @@ export async function createCanvas(workspaceId: string, plan: Layout): Promise<C
 export async function loadHome(workspaceId: string, signal?: AbortSignal) {
   await bridge().openWorkspace({ workspaceId });
   signal?.throwIfAborted();
+  // Read first: if the version changes while the rest loads, the home it names is
+  // not the open one and loads again.
+  const { versions, activeVersionId } = await bridge().listWorkspaceVersions({ workspaceId });
+  signal?.throwIfAborted();
+  const version = {
+    id: activeVersionId,
+    name: versions.find(({ id }) => id === activeVersionId)?.name,
+  };
   const reading = new AbortController();
   const onAbort = () => reading.abort(signal?.reason);
   signal?.addEventListener("abort", onAbort, { once: true });
@@ -281,7 +307,7 @@ export async function loadHome(workspaceId: string, signal?: AbortSignal) {
     const records = read.records.sort(
       (a, b) => b.channel.createdAtMs - a.channel.createdAtMs || rank(a) - rank(b),
     );
-    return { records, unavailable, files };
+    return { records, unavailable, files, version };
   } finally {
     signal?.removeEventListener("abort", onAbort);
     reading.abort();

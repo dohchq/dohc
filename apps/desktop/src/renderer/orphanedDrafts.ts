@@ -1,6 +1,7 @@
 import { bridge } from "./bridge";
-import { useSyncExternalStore } from "react";
+import { useMemo, useSyncExternalStore } from "react";
 import { base64ToBytes } from "./base64";
+import { openVersionOf, useReopenKey } from "./documentVersionKey";
 import type { LiveDraftRecoveryRecord } from "../ipc/bridgeContract";
 import {
   clearStoredDrafts,
@@ -46,6 +47,9 @@ export type OrphanedDraft = {
   // carries it.
   capturedAtMs: number;
   recovery?: DraftRecoveryIdentity;
+  // The version the text was made in, where its editor knew. Only that
+  // version's file offers it.
+  versionId?: string;
 };
 
 // The order every surface reads: oldest first. Capture time is the key, and
@@ -209,16 +213,17 @@ export function captureOrphanedDraft(
   path: string,
   text: string,
   recovery?: DraftRecoveryIdentity,
+  versionId?: string,
 ): number {
   const key = keyFor(workspaceId, path);
   const id = allocateDraftId();
   // One reading for both halves, or the copy that outlives the run would sort
   // against a different clock than the copy on screen.
   const capturedAtMs = Date.now();
-  void storeDraft({ id, workspaceId, path, text, capturedAtMs, recovery });
+  void storeDraft({ id, workspaceId, path, text, capturedAtMs, recovery, versionId });
   // Append, never overwrite: a second reopen with the first notice still up
   // must not destroy the first draft.
-  drafts.set(key, [...(drafts.get(key) ?? EMPTY), { id, text, capturedAtMs, recovery }]);
+  drafts.set(key, [...(drafts.get(key) ?? EMPTY), { id, text, capturedAtMs, recovery, versionId }]);
   scheduleNotify();
   return id;
 }
@@ -264,6 +269,7 @@ export function replaceOrphanedDraft(
     text,
     capturedAtMs: captured.capturedAtMs,
     recovery: replacement.recovery,
+    versionId: captured.versionId,
   });
   scheduleNotify();
 }
@@ -284,7 +290,13 @@ export async function restoreOrphanedDrafts(nowMs: number = Date.now()): Promise
     const key = keyFor(row.workspaceId, row.path);
     drafts.set(key, [
       ...(drafts.get(key) ?? EMPTY),
-      { id: row.id, text: row.text, capturedAtMs: row.capturedAtMs, recovery: row.recovery },
+      {
+        id: row.id,
+        text: row.text,
+        capturedAtMs: row.capturedAtMs,
+        recovery: row.recovery,
+        versionId: row.versionId,
+      },
     ]);
     // Storage maps each local handle to its durable key. Reserve restored
     // handles so this renderer's new captures cannot reuse them.
@@ -395,10 +407,20 @@ function subscribe(listener: () => void): () => void {
   return () => listeners.delete(listener);
 }
 
+export const isFromOpenVersion = (draft: OrphanedDraft, open: string | undefined) =>
+  draft.versionId === undefined || open === undefined || draft.versionId === open;
+
+/** The text set aside for this file in the open version. */
 export function useOrphanedDrafts(workspaceId: string, path: string): readonly OrphanedDraft[] {
-  return useSyncExternalStore(subscribe, () => {
+  const kept = useSyncExternalStore(subscribe, () => {
     return drafts.get(keyFor(workspaceId, path)) ?? EMPTY;
   });
+  useReopenKey(workspaceId);
+  const open = openVersionOf(workspaceId);
+  return useMemo(() => {
+    const here = kept.filter((draft) => isFromOpenVersion(draft, open));
+    return here.length === kept.length ? kept : here;
+  }, [kept, open]);
 }
 
 // Every path in one workspace that holds a set-aside draft. The tab strip

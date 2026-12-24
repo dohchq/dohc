@@ -1426,6 +1426,8 @@ export const WriteWorkspaceTextPayload = z.object({
   relativePath: PATH_STRING,
   // Require History to check Main at write time, even if another version has identical bytes.
   localMainOnly: z.literal(true).optional(),
+  // The version the text was made in. A save refuses once another one is open.
+  expectedVersionId: z.string().min(1).max(200).optional(),
   // Editor saves are bounded like reads; the handler re-checks UTF-8 bytes.
   text: WORKSPACE_EDITOR_TEXT,
   // SHA-256 of the exact bytes returned by the last complete read. Main uses
@@ -1526,6 +1528,8 @@ export const WriteWorkspaceTextResult = z.discriminatedUnion("status", [
     // History saved the text before the file changed.
     keptInHistory: z.literal(true).optional(),
   }),
+  // Another version is open now, so nothing was written.
+  z.object({ status: z.literal("version-changed") }),
 ]);
 export type WriteWorkspaceTextResult = z.infer<typeof WriteWorkspaceTextResult>;
 
@@ -7780,6 +7784,9 @@ export const VersionRoundAnswerPayload = z.discriminatedUnion("ready", [
   }),
 ]);
 export type VersionRoundAnswerPayload = z.infer<typeof VersionRoundAnswerPayload>;
+// The workspace whose canvas this window now shows, or null once it left.
+export const JoinVersionRoundsPayload = z.object({ workspaceId: WORKSPACE_ID.nullable() });
+export type JoinVersionRoundsPayload = z.infer<typeof JoinVersionRoundsPayload>;
 
 export const updateOperations = {
   checkForUpdates: {
@@ -10358,6 +10365,8 @@ export interface DohcDesktopBridge
   // main asks the window to save its open edits, then says what changed.
   onVersionRound(listener: (message: VersionRoundMessage) => void): () => void;
   answerVersionRound(payload: VersionRoundAnswerPayload): Promise<void>;
+  // Main asks only the windows that joined: the ones whose canvas can answer.
+  joinVersionRounds(payload: JoinVersionRoundsPayload): Promise<void>;
   // A late draft vetoes an approved exit's unload; the renderer tells main
   // the approval is off, and resumes the quit once the user confirms.
   holdQuit(): Promise<void>;

@@ -569,7 +569,9 @@ function PublicationDialog(
     };
   }, []);
 
+  // Links, publications and phones are Main's, so a version's review asks for none of them.
   useEffect(() => {
+    if (!main) return setLoading(false);
     let current = true;
     setLoading(true);
     setLoadError(null);
@@ -637,7 +639,7 @@ function PublicationDialog(
     return () => {
       current = false;
     };
-  }, [api, props.workspaceId, props.appRoot, reload]);
+  }, [api, props.workspaceId, props.appRoot, main, reload]);
   useEffect(
     () =>
       api.onLocalAppsChanged((event) => {
@@ -653,6 +655,7 @@ function PublicationDialog(
   const linksSignedOut =
     !!props.access && accessReasonForLane(props.access.context.facts, "granted") === "signed-out";
   useEffect(() => {
+    if (!main) return setPublicationsLoading(false);
     let current = true;
     setPublicationsLoading(true);
     setPublicationsError(null);
@@ -724,7 +727,7 @@ function PublicationDialog(
     return () => {
       current = false;
     };
-  }, [api, props.workspaceId, props.appRoot, publicationsReload, linksSignedOut]);
+  }, [api, props.workspaceId, props.appRoot, main, publicationsReload, linksSignedOut]);
 
   useEffect(() => {
     let current = true;
@@ -745,6 +748,7 @@ function PublicationDialog(
   const [phones, setPhones] = useState<Phones>(null);
   const [phonesReload, setPhonesReload] = useState(0);
   useEffect(() => {
+    if (!main) return;
     let current = true;
     void (async () => {
       const settings = await api.getUserSettings();
@@ -762,7 +766,7 @@ function PublicationDialog(
     return () => {
       current = false;
     };
-  }, [api, props.workspaceId, props.appRoot, phonesReload]);
+  }, [api, props.workspaceId, props.appRoot, main, phonesReload]);
   const retryPhones = async (appRoot: string | null) => {
     try {
       await api.retryPhoneApp({ workspaceId: props.workspaceId, appRoot });
@@ -2008,6 +2012,8 @@ function PublicationDialog(
                       tone="text-warning"
                       text="The app's source changed since you approved it."
                     >
+                      {/* What dohc compares a changed app with is Main's approval. It says nothing about
+                          this version's, so a version's review never shows that comparison. */}
                       {main ? (
                         <More>Changes that need new access wait for your permission.</More>
                       ) : null}

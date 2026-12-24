@@ -1764,6 +1764,9 @@ const desktopWindows = createDesktopWindows({
   get exitRounds() {
     return exitRounds;
   },
+  get versionRounds() {
+    return versionRounds;
+  },
 });
 const {
   workspaceWindows,

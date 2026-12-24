@@ -10,6 +10,10 @@
 // round's end, and each window moves to the version the change left active
 // and stops holding.
 //
+// Only a window whose canvas opened can answer, and it holds no edits before
+// that, so each window joins once it can. One that closes, crashes or reloads
+// leaves, and holds nothing more.
+//
 // A window that never answers may be busy, so silence refuses the change and
 // nothing changes. The deadline outlasts the window's own wait for its
 // Collection writes, so a window that gives up says why first. A window that
@@ -35,6 +39,7 @@ export function createVersionRounds<Window>(options: {
 }) {
   const timeoutMs = options.timeoutMs ?? VERSION_ROUND_TIMEOUT_MS;
   let sequence = 0;
+  const joined = new Map<number, string>();
   const open = new Map<
     number,
     {
@@ -67,6 +72,20 @@ export function createVersionRounds<Window>(options: {
     if (allReady(round)) round.settle(null);
   }
 
+  /** The window can answer for this workspace, or with null no longer holds anything of one. */
+  function join(windowId: number, workspaceId: string | null): void {
+    if (workspaceId !== null) {
+      joined.set(windowId, workspaceId);
+      return;
+    }
+    joined.delete(windowId);
+    for (const round of open.values()) {
+      if (!round.members.has(windowId)) continue;
+      round.ready.add(windowId);
+      if (allReady(round)) round.settle(null);
+    }
+  }
+
   async function run<Result>(
     workspaceId: string,
     change: () => Promise<Result>,
@@ -79,7 +98,7 @@ export function createVersionRounds<Window>(options: {
       options
         .windowsShowing(workspaceId)
         .map((window) => [options.windowId(window), window] as const)
-        .filter(([id]) => id !== asker),
+        .filter(([id]) => id !== asker && joined.get(id) === workspaceId),
     );
     const end = (changed: VersionChange | null) => {
       for (const window of members.values()) {
@@ -124,5 +143,5 @@ export function createVersionRounds<Window>(options: {
     return result;
   }
 
-  return { run, answer };
+  return { run, answer, join };
 }

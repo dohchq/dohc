@@ -13,6 +13,7 @@ type PendingEditorDraft = {
   capture(): void;
   target?: () => PendingEditorDraftTarget;
   saved?: () => boolean;
+  unsaved?: () => boolean;
   retired: boolean;
 };
 const editors = new Set<PendingEditorDraft>();
@@ -39,8 +40,19 @@ export function registerPendingEditorDraft(
   capture: () => void,
   target?: () => PendingEditorDraftTarget,
   saved?: () => boolean,
+  // Work that is not in its file, whatever became of its recovery copy. Closing
+  // can leave it, but a version change can't.
+  unsaved?: () => boolean,
 ): () => void {
-  const editor: PendingEditorDraft = { pending, flush, capture, target, saved, retired: false };
+  const editor: PendingEditorDraft = {
+    pending,
+    flush,
+    capture,
+    target,
+    saved,
+    unsaved,
+    retired: false,
+  };
   editors.add(editor);
   return () => {
     editor.retired = true;
@@ -95,31 +107,49 @@ export async function saveShareDrafts(workspaceId: string): Promise<boolean> {
   }
 }
 
+/** Says itself, in words for the person, why it can't let the version change. */
+export class VersionChangeRefused extends Error {}
+
 /**
- * Saves the workspace's open edits before its version changes. A recovery
- * copy does not count: the edit belongs to the version being left. Failed
- * text stays in its editor, still unsaved.
+ * Saves the workspace's open edits before its version changes, or says what
+ * could not be saved. A recovery copy does not count: the edit belongs to the
+ * version being left. Failed text stays in its editor, still unsaved.
  */
-export async function saveDraftsBeforeVersionChange(workspaceId: string): Promise<boolean> {
-  const pending = () =>
+export async function saveDraftsBeforeVersionChange(workspaceId: string): Promise<string | null> {
+  const waiting = () =>
     [...editors].filter(
       (editor) =>
-        editor.pending() && (!editor.target || editor.target().workspaceId === workspaceId),
+        (editor.pending() || editor.unsaved?.() === true) &&
+        (!editor.target || editor.target().workspaceId === workspaceId),
     );
+  const refusal = (editor: PendingEditorDraft | undefined, error?: unknown) => {
+    if (error instanceof VersionChangeRefused) return error.message;
+    if (!editor?.target) return "Open edits could not be saved before changing versions.";
+    const path = editor.target().path;
+    const name = path.slice(path.lastIndexOf("/") + 1);
+    return `“${name}” could not be saved. Save or close it, then try again.`;
+  };
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const stalled = new Promise<false>((resolve) => {
-    timer = setTimeout(() => resolve(false), EDITOR_WRITE_STALL_MS);
+  const stalled = new Promise<"stalled">((resolve) => {
+    timer = setTimeout(() => resolve("stalled"), EDITOR_WRITE_STALL_MS);
   });
   try {
-    // Someone can type while a save runs. An editor that can't write stays pending however often it is asked.
-    for (let pass = 0; pass < 3 && pending().length > 0; pass += 1) {
-      const saving = Promise.all(pending().map((editor) => editor.flush())).then(
-        () => true,
-        () => false,
-      );
-      if (!(await Promise.race([saving, stalled]))) return false;
+    // Someone can type while a save runs. An editor that can't write stays waiting however often it is asked.
+    for (let pass = 0; pass < 3 && waiting().length > 0; pass += 1) {
+      const asked = waiting();
+      const saving = Promise.all(
+        asked.map((editor) =>
+          editor.flush().then(
+            () => null,
+            (error: unknown) => refusal(editor, error),
+          ),
+        ),
+      ).then((failures) => failures.find((failure) => failure !== null) ?? null);
+      const failure = await Promise.race([saving, stalled]);
+      if (failure !== null) return failure === "stalled" ? refusal(waiting()[0]) : failure;
     }
-    return pending().length === 0;
+    const left = waiting();
+    return left.length > 0 ? refusal(left[0]) : null;
   } finally {
     clearTimeout(timer);
   }

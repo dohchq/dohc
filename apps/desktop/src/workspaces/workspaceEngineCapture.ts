@@ -1404,6 +1404,16 @@ export class HistoryBehindDiskError extends AuthoredTextChangedError {
   }
 }
 
+// An authored write named a version that is no longer the open one. Nothing was written.
+export class AuthoredVersionChangedError extends Error {
+  constructor() {
+    super(
+      "The workspace version changed. Ask your agent to switch back, or run dohc version switch with its name. Then try again.",
+    );
+    this.name = "AuthoredVersionChangedError";
+  }
+}
+
 // An authored write found History unable to take it before it sent anything
 // to the engine. Nothing was written.
 export class CaptureNotReadyError extends Error {
@@ -3397,7 +3407,12 @@ export function createWorkspaceEngineCapture(
       const respelled = new Set(
         deletedPaths.filter((path) => writtenKeys.has(pathCollisionKey(path))),
       );
-      const mergeSteps = changedPaths.filter((path) => !respelled.has(path));
+      // A renamed file leaves its old name before it takes the new one, so it stays one file.
+      const rest = changedPaths.filter((path) => !respelled.has(path));
+      const mergeSteps = [
+        ...rest.filter((path) => deleted.has(path)),
+        ...rest.filter((path) => !deleted.has(path)),
+      ];
       const ordered = await orderFileSteps(
         engine,
         mergeSteps.map((path) => ({ path, delete: deleted.has(path) })),
@@ -7159,7 +7174,15 @@ export function createWorkspaceEngineCapture(
         const engine = await beforeSend(engineStore);
         const versionId = await beforeSend(async () => {
           await engine.flushCapture?.({ signal: admittedCaptureWaitAbort.signal });
-          const versionId = writeOptions.versionId ?? (await activeVersionIdOf(engine));
+          return writeOptions.versionId ?? (await activeVersionIdOf(engine));
+        });
+        // A version switch ahead of this write can leave the content hash unchanged.
+        if (
+          writeOptions.expectedVersionId !== undefined &&
+          versionId !== writeOptions.expectedVersionId
+        )
+          throw new AuthoredVersionChangedError();
+        await beforeSend(async () => {
           // The engine puts a write on disk only over the text History holds.
           // A file changed outside dohc that capture has not taken in, such as
           // one edited while dohc was closed, would refuse the write as a
@@ -7170,17 +7193,7 @@ export function createWorkspaceEngineCapture(
             if (head?.sha256 !== expected)
               throw new Error(`History has not taken in ${path} as it is on disk yet.`);
           }
-          return versionId;
         });
-        // A version switch ahead of this write can leave the content hash unchanged.
-        if (
-          writeOptions.expectedVersionId !== undefined &&
-          versionId !== writeOptions.expectedVersionId
-        ) {
-          throw new Error(
-            "The workspace version changed. Ask your agent to switch back, or run dohc version switch with its name. Then try again.",
-          );
-        }
         const metadata: ActorNeutralWriteMetadata = {
           origin: localFileOrApi(author),
           summary: `${writeOptions.createOnly ? "Created" : "Updated"} ${pathBasename(path)}`,

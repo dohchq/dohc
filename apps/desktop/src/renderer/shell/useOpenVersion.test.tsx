@@ -3,7 +3,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { PropsWithChildren } from "react";
 import { afterEach, expect, it, vi } from "vitest";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
-import { useActiveVersion, useBackToMain } from "./useOpenVersion";
+import { useActiveVersion, useBackToMain, type ActiveVersion } from "./useOpenVersion";
 
 const versions = [
   { id: "main", name: "Main", kind: "main" },
@@ -15,7 +15,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-function open() {
+function open(home: ActiveVersion | null = null) {
   const steps: string[] = [];
   let activeVersionId = "draft";
   const save = vi.fn(async () => {
@@ -30,12 +30,15 @@ function open() {
   const listWorkspaceVersions = vi.fn(async () => ({ versions, activeVersionId }));
   vi.stubGlobal("dohcDesktop", { listWorkspaceVersions, switchWorkspaceVersion });
   const reportError = vi.fn();
+  const onMoved = vi.fn();
   const view = renderHook(
     ({ versionEpoch }: { versionEpoch: number }) => {
       const { version, changedTo } = useActiveVersion({
         workspaceId: "home",
         ready: true,
         versionEpoch,
+        home,
+        onMoved,
       });
       const back = useBackToMain({
         workspaceId: "home",
@@ -69,6 +72,7 @@ function open() {
     listWorkspaceVersions,
     switchWorkspaceVersion,
     reportError,
+    onMoved,
     named,
     back,
   };
@@ -120,4 +124,18 @@ it("reopens documents and lets go of the edits when the switch fails", async () 
   await back();
   expect(steps).toEqual(["save", "reopen", "release"]);
   expect(reportError).toHaveBeenCalledOnce();
+});
+
+it("knows the version the canvases were read in at once, and says so when another one is open", async () => {
+  const same = open({ id: "draft", name: "Cheaper trip" });
+  expect(same.result.current.version).toEqual({ id: "draft", name: "Cheaper trip" });
+  await waitFor(() => expect(same.listWorkspaceVersions).toHaveBeenCalled());
+  await act(async () => undefined);
+  expect(same.onMoved).not.toHaveBeenCalled();
+  cleanup();
+  // It changed while this window was still opening, so nobody asked it.
+  const moved = open({ id: "main", name: "Main" });
+  expect(moved.result.current.version?.id).toBe("main");
+  await waitFor(() => expect(moved.onMoved).toHaveBeenCalledExactlyOnceWith("draft"));
+  expect(moved.result.current.version?.name).toBe("Cheaper trip");
 });

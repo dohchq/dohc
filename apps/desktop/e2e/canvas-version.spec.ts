@@ -24,6 +24,22 @@ const agent = (temp: TempWorkspace, ...args: string[]) =>
   runDohcCli(temp, ["version", ...args, "--json"]);
 const onDisk = (temp: TempWorkspace, path: string) => readFile(join(temp.rootPath, path), "utf8");
 
+/** Renames a file through dohc's own move, which every rename in the app uses. */
+async function renameInDohc(page: Page, fromPath: string, toPath: string) {
+  await page.evaluate(
+    async (paths) => {
+      type Api = {
+        getWorkspaceRegistry(): Promise<{ workspaces: { workspaceId: string }[] }>;
+        moveWorkspacePath(move: typeof paths & { workspaceId: string }): Promise<unknown>;
+      };
+      const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
+      const { workspaceId } = (await api.getWorkspaceRegistry()).workspaces[0]!;
+      await api.moveWorkspacePath({ workspaceId, ...paths });
+    },
+    { fromPath, toPath },
+  );
+}
+
 async function typeAtEnd(page: Page, widget: Locator, line: string, text: string) {
   await widget.getByText(line, { exact: true }).click();
   await page.keyboard.press("End");
@@ -163,7 +179,7 @@ test("@canvas-cutover-home a widget never shows other work a version keeps at it
     await expect(canvasWidget(page, "Plan.txt")).toContainText("Dinner at eight");
     expect(await onDisk(temp, "Plan.txt")).toBe("Dinner at eight\n");
 
-    // A merge gives a file made in the version a new id on Main. Its widget finds that copy, both ways.
+    // A merge brings a file made in the version to Main as the same file, so its widget shows it in both.
     await agent(temp, "create", "Seats");
     await writeWorkspaceFiles(temp, [{ path: "Tickets.md", contents: "Two seats\n" }]);
     const tickets = await placeCanvasFile(page, "Tickets.md");
@@ -175,6 +191,26 @@ test("@canvas-cutover-home a widget never shows other work a version keeps at it
     await expect(tickets).toContainText("Two seats");
     await expect(gone).toHaveCount(0);
     await page.screenshot({ path: shot("3-merged") });
+    await agent(temp, "switch", "Seats");
+    await expect(version).toContainText("Seats");
+    await expect(tickets).toContainText("Two seats");
+
+    // So does a version made after the merge, and Main again once that version renames the file.
+    await agent(temp, "switch", "Main");
+    await expect(version).toBeHidden();
+    await agent(temp, "create", "Later");
+    await expect(version).toContainText("Later");
+    await expect(tickets).toContainText("Two seats");
+    await renameInDohc(page, "Tickets.md", "Booked.md");
+    const booked = canvasWidget(page, "Booked");
+    await expect(booked).toContainText("Two seats");
+    await agent(temp, "switch", "Main");
+    await expect(tickets).toContainText("Two seats");
+    await agent(temp, "merge", "Later");
+    await expect(booked).toContainText("Two seats");
+    await expect(gone).toHaveCount(0);
+    await page.screenshot({ path: shot("4-renamed-and-merged") });
+    // The version it was made in keeps its own name for it.
     await agent(temp, "switch", "Seats");
     await expect(version).toContainText("Seats");
     await expect(tickets).toContainText("Two seats");

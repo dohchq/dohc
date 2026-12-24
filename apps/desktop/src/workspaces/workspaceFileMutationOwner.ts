@@ -50,6 +50,7 @@ import {
 } from "./workspaceAssets";
 import {
   AuthoredTextChangedError,
+  AuthoredVersionChangedError,
   CaptureNotReadyError,
   requirePublishedWrite,
   type WorkspaceEngineCapture,
@@ -157,6 +158,7 @@ async function writeAsPerson(
   options: {
     expectedContentHash?: string;
     expectedVersionId?: string;
+    historyOnly?: boolean;
     createOnly?: boolean;
     signal: AbortSignal;
   },
@@ -170,11 +172,12 @@ async function writeAsPerson(
   if (size > MAX_VERSIONED_BINARY_FILE_BYTES) return false;
   if (!historyPathAdmission(await readWorkspaceEnginePolicy(rootPath))(path)) return false;
   try {
+    const { historyOnly = false, ...write } = options;
     const outcome = await capture.writeAuthoredFile(absolutePath, content, person, {
-      ...options,
-      // Only unpinned writes can fall back to disk. Keep version and content
-      // conflicts distinct when this write must go through History.
-      typedNotReady: options.expectedVersionId === undefined,
+      ...write,
+      // A write that must go through History can't fall back to disk. Keep its
+      // version and content conflicts distinct.
+      typedNotReady: !historyOnly,
       beforeWrite: async (resolvedAbsolute) => {
         if (resolvedAbsolute !== absolutePath) throw pathChanged();
       },
@@ -676,6 +679,7 @@ export function createWorkspaceFileMutationOwner<
                   capture,
                   signal,
                   input.localMainOnly,
+                  input.expectedVersionId,
                 );
                 if (input.localMainOnly && !saved)
                   throw new Error("History is unavailable. Try again when it’s ready.");
@@ -754,6 +758,7 @@ async function saveTextAs(
   capture: MutationCapture | null,
   signal: AbortSignal,
   localMainOnly?: boolean,
+  expectedVersionId?: string,
 ): Promise<WriteWorkspaceTextResult | null> {
   const contentHash = createHash("sha256").update(text).digest("hex");
   try {
@@ -771,7 +776,8 @@ async function saveTextAs(
           writeAsPerson(capture, rootPath, realTarget, text, person, {
             expectedContentHash,
             signal,
-            ...(localMainOnly && { expectedVersionId: "main" }),
+            ...(expectedVersionId !== undefined && { expectedVersionId }),
+            ...(localMainOnly && { expectedVersionId: "main", historyOnly: true }),
           })
         );
       },
@@ -779,6 +785,8 @@ async function saveTextAs(
     if (!written) return null;
     return { status: "written", contentHash };
   } catch (error) {
+    if (!localMainOnly && error instanceof AuthoredVersionChangedError)
+      return { status: "version-changed" };
     if (!(error instanceof AuthoredTextChangedError)) throw error;
     return {
       status: "conflict",

@@ -164,7 +164,6 @@ async function createRealHostHarness() {
               versionId: versionId!,
               results: targets.map(() => ({ status: "absent" as const })),
             }),
-            compareTextFileVersions: async () => ({ base: null }) as never,
             listMoments: async () => ({ moments: [], nextBeforeMomentOrder: null }) as never,
             captureSourceMetadata: async () => ({ sources: [] }) as never,
             hydrateCapturedSources: async () => ({ sources: [] }) as never,

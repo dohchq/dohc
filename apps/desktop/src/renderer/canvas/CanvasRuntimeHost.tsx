@@ -213,6 +213,8 @@ export function CanvasRuntimeHost(props: {
   statusReady?: boolean;
   onEngineStoreRebuilt?: () => void;
   onWorkspaceStateChanged?: () => void;
+  /** The version the canvases shown were read in, or null before they open. */
+  home?: ActiveVersion | null;
   initialFiles?: readonly WorkspaceFileEntry[];
   initialFolders?: readonly string[];
   children: (runtime: CanvasRuntimeHandle) => ReactNode;
@@ -941,9 +943,10 @@ export function CanvasRuntimeHost(props: {
     const release = await beginCollectionLineageOperation(workspaceId, async () => {
       // An open document's typing reaches main as Y.Doc updates, apart from
       // the drafts; both must land before the version changes under them.
-      if (!(await settleYDocDeliveries()) || !(await saveDraftsBeforeVersionChange(workspaceId))) {
+      if (!(await settleYDocDeliveries()))
         throw new Error("Open edits could not be saved before changing versions.");
-      }
+      const refusal = await saveDraftsBeforeVersionChange(workspaceId);
+      if (refusal !== null) throw new Error(refusal);
     });
     let resume: () => void;
     try {
@@ -958,10 +961,13 @@ export function CanvasRuntimeHost(props: {
     };
   }, [workspaceId]);
 
+  const stateChanged = useRef<(activeVersionId?: string) => void>(() => {});
   const { version, changedTo } = useActiveVersion({
     workspaceId,
     ready: statusReady,
     versionEpoch,
+    home: props.home ?? null,
+    onMoved: (id) => stateChanged.current(id),
   });
   const onWorkspaceStateChanged = useCallback(
     (activeVersionId?: string) => {
@@ -983,6 +989,7 @@ export function CanvasRuntimeHost(props: {
     ],
   );
 
+  stateChanged.current = onWorkspaceStateChanged;
   const changing = useVersionRounds(workspaceId, beginLineageOperation, onWorkspaceStateChanged);
   const { switching, backToMain } = useBackToMain({
     workspaceId,

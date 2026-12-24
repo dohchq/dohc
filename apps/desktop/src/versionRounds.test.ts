@@ -4,14 +4,16 @@ import { createVersionRounds } from "./versionRounds";
 
 type Window = { id: number; gone?: boolean; heard: VersionRoundMessage[] };
 
-function rounds(windows: Window[], timeoutMs?: number) {
-  return createVersionRounds<Window>({
+function rounds(windows: Window[], timeoutMs?: number, joined = windows) {
+  const made = createVersionRounds<Window>({
     windowsShowing: () => windows,
     windowId: (window) => window.id,
     isGone: (window) => window.gone === true,
     send: (window, message) => window.heard.push(message),
     ...(timeoutMs === undefined ? {} : { timeoutMs }),
   });
+  for (const { id } of joined) made.join(id, "workspace");
+  return made;
 }
 
 const window = (id: number): Window => ({ id, heard: [] });
@@ -86,5 +88,27 @@ describe("version rounds", () => {
     answer(1, 1, { ready: true });
     expect(change).not.toHaveBeenCalled();
     expect(a.heard.at(-1)).toEqual({ kind: "end", roundId: 1, changed: false });
+  });
+
+  it("stops waiting for a window that goes away while it is asked", async () => {
+    const [a, b] = [window(1), window(2)];
+    const { run, answer, join } = rounds([a, b]);
+    const change = vi.fn(async () => undefined);
+    const result = run("workspace", change, { done: () => ({}) });
+    join(1, null);
+    await settled();
+    expect(change).not.toHaveBeenCalled();
+    answer(2, 1, { ready: true });
+    await result;
+    expect(change).toHaveBeenCalledOnce();
+  });
+
+  it("doesn't ask a window that hasn't opened the canvas, or opened another workspace's", async () => {
+    const [opening, elsewhere] = [window(1), window(2)];
+    const { run, join } = rounds([opening, elsewhere], undefined, []);
+    join(2, "another");
+    await run("workspace", async () => undefined, { done: () => ({}) });
+    expect(opening.heard).toEqual([]);
+    expect(elsewhere.heard).toEqual([]);
   });
 });

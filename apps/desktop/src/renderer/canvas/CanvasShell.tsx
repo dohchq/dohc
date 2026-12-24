@@ -453,6 +453,7 @@ function Home(props: Props) {
       statusReady={!blocked && (Boolean(opened) || Boolean(home.error))}
       onEngineStoreRebuilt={reloadHome}
       onWorkspaceStateChanged={reloadHome}
+      home={opened?.version ?? null}
       initialFiles={opened?.files.files}
       initialFolders={opened?.files.folders}
     >
@@ -759,6 +760,7 @@ function Desk({
     initial.unavailable,
     runningApps,
     clearReport,
+    initial.version.id,
   );
   const records = useMemo(() => allRecords.filter((r) => !r.layout.deleted), [allRecords]);
   const deleted = useMemo(() => allRecords.filter((r) => r.layout.deleted), [allRecords]);

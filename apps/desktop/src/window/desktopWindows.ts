@@ -54,6 +54,8 @@ interface DesktopWindowsDependencies {
   >;
   // A workspace window that finishes loading during a pending exit round
   // joins it; one that closes leaves it.
+  /** A window that closes, crashes or loads another page holds no version change back. */
+  readonly versionRounds?: { join(windowId: number, workspaceId: null): void };
   readonly exitRounds?: {
     enroll(window: BrowserWindow): void;
     remove(participantId: number): void;
@@ -152,10 +154,15 @@ export function createDesktopWindows(dependencies: DesktopWindowsDependencies) {
     workspaceWindows.track(window);
     const contents = window.webContents;
     const participantId = contents.id;
+    const leaveVersionRounds = () => dependencies.versionRounds?.join(participantId, null);
+    contents.on("render-process-gone", leaveVersionRounds);
+    // The page that joined is gone once another one is in its place.
+    contents.on("did-navigate", leaveVersionRounds);
     window.on("closed", () => {
       preferredWorkspaceIds.delete(contents);
       workspaceWindows.forget(window);
       dependencies.exitRounds?.remove(participantId);
+      leaveVersionRounds();
       // With no window left, a File click opens one, so its commands answer.
       refreshApplicationMenuOffers();
     });

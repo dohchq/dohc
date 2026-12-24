@@ -287,10 +287,12 @@ describe("owner app publication", () => {
     expect(await screen.findByRole("heading", { name: "Publish" })).toBeTruthy();
     expect(screen.getByRole("switch")).toBeTruthy();
     rows = [{ ...approved, versionId: "draft" }] as Checked["ended"];
+    for (const read of [api.getUserSettings, api.listRelayShareLinks]) read.mockClear();
     const words = await show(draft);
     expect(words).toContain("Approved for this version");
     expect(words).not.toContain("Approved on this device");
-    await waitFor(() => expect(api.getSyncStatus).toHaveBeenCalled());
+    expect(api.listRelayShareLinks).not.toHaveBeenCalled();
+    expect(api.getUserSettings).not.toHaveBeenCalled();
     expect(screen.queryByRole("heading", { name: "Publish" })).toBeNull();
     expect(screen.queryByTestId("app-publish-rows")).toBeNull();
     expect(screen.queryByRole("switch")).toBeNull();

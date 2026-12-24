@@ -1033,6 +1033,12 @@ describe("a person's own file writes", () => {
         "workspace version changed",
       );
       expect(await readFile(path, "utf8")).toBe("later");
+      // Text typed on Main, with the same bytes open in the version that opened since.
+      const typed = { ...input, localMainOnly: undefined, expectedContentHash: hash("later") };
+      await expect(
+        test.owner.writeText(trustedEvent, { ...typed, expectedVersionId: "main" }),
+      ).resolves.toEqual({ status: "version-changed" });
+      expect(await readFile(path, "utf8")).toBe("later");
     } finally {
       await engine.stop();
     }

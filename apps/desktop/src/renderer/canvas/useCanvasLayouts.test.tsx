@@ -56,7 +56,11 @@ function fixture() {
       const text = JSON.stringify(this.disk);
       return { text, contentHash: text, truncated: false };
     },
-    async writeWorkspaceText(input: { text: string; expectedContentHash: string }) {
+    async writeWorkspaceText(input: {
+      text: string;
+      expectedContentHash: string;
+      expectedVersionId?: string;
+    }): Promise<{ status: string; contentHash?: string }> {
       if (JSON.stringify(this.disk) !== input.expectedContentHash) return { status: "conflict" };
       this.disk = JSON.parse(input.text);
       return { status: "written", contentHash: JSON.stringify(this.disk) };
@@ -65,7 +69,7 @@ function fixture() {
   vi.stubGlobal("dohcDesktop", desk);
   const report = vi.fn();
   const clear = vi.fn();
-  const open = (running: { key: string }[] = [], missing = false) =>
+  const open = (running: { key: string }[] = [], missing = false, versionId = "main") =>
     renderHook(
       () => ({
         session: useWorkspaceSession(),
@@ -77,6 +81,7 @@ function fixture() {
           missing ? [id] : [],
           running,
           clear,
+          versionId,
         ),
       }),
       {
@@ -324,22 +329,75 @@ it("keeps exit blocked when disk and recovery storage fail, then drains on retry
   expect(store.rows()).toMatchObject([{ draft: { title: "In memory" } }]);
 });
 
-it("lets a window close on a kept arrangement that didn't save, but not change versions on it", async () => {
-  const { desk, id, open } = fixture();
-  const { result } = open();
-  const saving = deferred<void>();
-  vi.spyOn(desk, "writeWorkspaceText").mockImplementationOnce(async () => {
-    await saving.promise;
-    throw Error("disk full");
-  });
-  act(() => void result.current.edit(id, (l) => ({ ...l, title: "Not saved" })));
-  const changing = saveDraftsBeforeVersionChange("home");
-  const closing = settlePendingEditorDrafts();
-  await act(async () => {
-    saving.resolve();
-    expect(await changing).toBe(false);
-    expect(await closing).toBe(true);
-  });
+/** A layout whose save failed a while ago: only its recovery copy is left, and nothing is pending. */
+async function failedSave(versionId = "main") {
+  const f = fixture();
+  const view = f.open([], false, versionId);
+  const writes = vi.spyOn(f.desk, "writeWorkspaceText").mockRejectedValue(Error("disk full"));
+  act(() => void view.result.current.edit(f.id, (l) => ({ ...l, title: "Not saved" })));
+  await waitFor(() => expect(f.store.rows()).toHaveLength(1));
+  await waitFor(() => expect(hasPendingEditorDrafts()).toBe(false));
+  return { ...f, ...view, writes };
+}
+
+it("saves a layout that failed earlier before the version changes", async () => {
+  const { desk, writes, result, store } = await failedSave();
+  writes.mockRestore();
+  await act(async () => expect(await saveDraftsBeforeVersionChange("home")).toBeNull());
+  expect(desk.disk.title).toBe("Not saved");
+  expect(result.current.recoveries).toEqual([]);
+  await waitFor(() => expect(store.rows()).toEqual([]));
+});
+
+it.each([
+  ["restore", "Not saved"],
+  ["discard", "Fair"],
+] as const)(
+  "stays in the version while a layout can't be saved, until someone chooses to %s it",
+  async (choice, title) => {
+    const { desk, writes, result } = await failedSave();
+    await act(async () =>
+      expect(await saveDraftsBeforeVersionChange("home")).toContain("The layout of “Not saved”"),
+    );
+    // Closing the window still only needs the recovery copy.
+    await act(async () => expect(await settlePendingEditorDrafts()).toBe(true));
+    const [review] = result.current.recoveries;
+    expect(review).toMatchObject({ active: true, draft: { title: "Not saved" } });
+    // Asking again while it waits for that choice still refuses.
+    await act(async () => expect(await saveDraftsBeforeVersionChange("home")).not.toBeNull());
+    writes.mockRestore();
+    act(() => result.current.resolveDraft(review!, choice));
+    await waitFor(() => expect(result.current.recoveries).toEqual([]));
+    await waitFor(() => expect(desk.disk.title).toBe(title));
+    await act(async () => expect(await saveDraftsBeforeVersionChange("home")).toBeNull());
+  },
+);
+
+it("offers a layout draft only in the version it was made in", async () => {
+  const { open, unmount } = await failedSave("draft");
+  unmount();
+  await loadDraftFiles();
+  const main = open([], false, "main");
+  expect(main.result.current.recoveries).toEqual([]);
+  main.unmount();
+  const draft = open([], false, "draft");
+  expect(draft.result.current.recoveries).toMatchObject([{ draft: { title: "Not saved" } }]);
+});
+
+it("never saves a layout into another version, and keeps it for its own", async () => {
+  const { desk, id, open, report, store } = fixture();
+  const { result } = open([], false, "draft");
+  const writes = vi
+    .spyOn(desk, "writeWorkspaceText")
+    .mockResolvedValue({ status: "version-changed" });
+  act(() => void result.current.edit(id, (l) => ({ ...l, title: "Moved late" })));
+  await waitFor(() =>
+    expect(report).toHaveBeenCalledWith(expect.stringContaining("belongs to the version you left")),
+  );
+  expect(writes).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ expectedVersionId: "draft" }),
+  );
+  expect(store.rows()).toMatchObject([{ versionId: "draft", draft: { title: "Moved late" } }]);
 });
 
 it("does not overwrite a conflicting title when a queued edit races an independent merge", async () => {

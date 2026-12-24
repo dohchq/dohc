@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { VersionRoundAnswerPayload, VersionRoundMessage } from "../../ipc/bridgeContract";
+import type {
+  JoinVersionRoundsPayload,
+  VersionRoundAnswerPayload,
+  VersionRoundMessage,
+} from "../../ipc/bridgeContract";
 import { useVersionRounds } from "./useVersionRounds";
 
 const listeners = new Set<(message: VersionRoundMessage) => void>();
@@ -13,6 +17,7 @@ const bridge = {
     };
   }),
   answerVersionRound: vi.fn(async (_payload: VersionRoundAnswerPayload) => undefined),
+  joinVersionRounds: vi.fn(async (_payload: JoinVersionRoundsPayload) => undefined),
 };
 const hear = (message: VersionRoundMessage) =>
   act(() => {
@@ -71,4 +76,18 @@ it("refuses with the reason its edits could not be saved", async () => {
       reason: "A Collection write failed. Try again.",
     }),
   );
+});
+
+it("is asked only while it shows the workspace", () => {
+  bridge.joinVersionRounds.mockImplementation(async () => {
+    // Main asks as soon as the window joins, so it must already be listening.
+    expect(listeners.size).toBe(1);
+    return undefined;
+  });
+  bridge.joinVersionRounds.mockClear();
+  const { unmount } = renderHook(() => useVersionRounds("workspace", vi.fn(), vi.fn()));
+  expect(bridge.joinVersionRounds).toHaveBeenLastCalledWith({ workspaceId: "workspace" });
+  bridge.joinVersionRounds.mockResolvedValue(undefined);
+  unmount();
+  expect(bridge.joinVersionRounds).toHaveBeenLastCalledWith({ workspaceId: null });
 });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { bridge } from "../bridge";
+import { noteOpenVersion } from "../documentVersionKey";
 import { ipcErrorMessage } from "../ipcError";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -16,9 +17,17 @@ export function useActiveVersion(options: {
   ready: boolean;
   /** Moves when the open version may have changed. */
   versionEpoch: number;
+  /** The version the canvases shown were read in. */
+  home: ActiveVersion | null;
+  /** The version changed without anyone telling this window, as while it was opening. */
+  onMoved: (versionId: string) => void;
 }) {
-  const { workspaceId, ready, versionEpoch } = options;
-  const [version, setVersion] = useState<ActiveVersion | null>(null);
+  const { workspaceId, ready, versionEpoch, home } = options;
+  const [known, setKnown] = useState<ActiveVersion | null>(null);
+  const version = !known || (known.id === home?.id && !known.name) ? (home ?? known) : known;
+  if (version) noteOpenVersion(workspaceId, version.id);
+  const latest = useRef({ version, onMoved: options.onMoved });
+  latest.current = { version, onMoved: options.onMoved };
   const { value, error, retry } = useWorkspaceQuery(useWorkspaceSession(), {
     key: "open-version",
     manual: true,
@@ -32,7 +41,9 @@ export function useActiveVersion(options: {
   }, [ready, versionEpoch, retry]);
   useEffect(() => {
     if (!value) return;
-    setVersion((now) => (now?.id === value.id && now.name === value.name ? now : value));
+    const { version, onMoved } = latest.current;
+    setKnown((now) => (now?.id === value.id && now.name === value.name ? now : value));
+    if (version && version.id !== value.id) onMoved(value.id);
   }, [value]);
   useEffect(() => {
     if (!error) return;
@@ -41,7 +52,7 @@ export function useActiveVersion(options: {
   }, [error, retry]);
   // A change says which version it left open, so another version's name never outlives it.
   const changedTo = useCallback(
-    (id: string) => setVersion((now) => (now?.id === id ? now : { id })),
+    (id: string) => setKnown((now) => (now?.id === id ? now : { id })),
     [],
   );
   return { version, changedTo };
