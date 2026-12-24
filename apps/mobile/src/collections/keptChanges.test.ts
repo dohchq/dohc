@@ -455,6 +455,49 @@ it("sends nothing when a server that named the list's history stops naming it", 
   expect(list.sent).toHaveLength(1);
 });
 
+it.each([
+  ["opens", "opened"],
+  ["says it's gone, for", "gone"],
+] as const)("%s an unsent edit's record at once after a restore", async (_, answer) => {
+  const disk = keptDisk();
+  const list = listServer();
+  const before = await launch(disk, list);
+  list.next = "lose-request";
+  before.edit("Maya");
+  await before.settled();
+  before.collections.stop();
+  const { collections, unsent } = await launch(disk, list);
+  list.restore();
+  if (answer === "gone") list.rows = [];
+  list.next = "save";
+  const [entry] = unsent();
+  expect(await collections.sendAgain(entry!.id)).toBe("kept");
+  expect(await collections.openUnsent(entry!.id)).toBe(answer);
+  expect(collections.view()!.description!.history).toBe(RESTORED);
+  expect(collections.view()!.opened?.record.values).toEqual(
+    answer === "opened" ? { "f-name": "a0" } : undefined,
+  );
+});
+
+it("opens nothing after a restore once the person has moved on", async () => {
+  const list = listServer();
+  const phone = await launch(keptDisk(), list);
+  const { collections } = phone;
+  list.next = "lose-request";
+  phone.edit("Maya");
+  await phone.settled();
+  list.restore();
+  let left = false;
+  collections.subscribe(() => {
+    if (left || collections.view()!.reading !== "refresh") return;
+    left = true;
+    collections.closeRecord();
+  });
+  expect(await collections.openUnsent(phone.unsent()[0]!.id)).toBe("failed");
+  expect(left).toBe(true);
+  expect(collections.view()!.opened).toBeNull();
+});
+
 it("drops an opened record and its editor when the list was restored", async () => {
   const list = listServer();
   const phone = await launch(keptDisk(), list);

@@ -361,6 +361,8 @@ export function createWorkspaceCollections(
   let stopped = false;
   const viewReads = requestGenerations();
   const recordReads = requestGenerations();
+  // Which record the person last asked for. Unlike `recordReads`, reading a restored list again doesn't end it.
+  const recordAsks = requestGenerations();
   const listeners = new Set<() => void>();
   let view: CollectionView | null = null;
   const held = new Map<string, CollectionView | Pick<CollectionView, "tableId">>();
@@ -871,7 +873,9 @@ export function createWorkspaceCollections(
     datasetId: string,
     tableId: string,
     id: RecordId,
+    again?: number,
   ): Promise<"opened" | "gone" | "failed"> {
+    const asked = again ?? recordAsks.next();
     const table = view?.description?.tables.find((table) => table.tableId === tableId);
     if (view?.datasetId !== datasetId || !table) return "failed";
     const request = recordReads.next();
@@ -880,9 +884,13 @@ export function createWorkspaceCollections(
       const answer = await operations.record(datasetId, table, id);
       if (!lands()) return "failed";
       if (answer.history !== view?.description?.history) {
-        // The list was restored since it was read.
-        void read("refresh", true);
-        return "failed";
+        // The list was restored since it was read, so the record opens once the list is read again.
+        const refreshed = read("refresh", true);
+        if (again !== undefined) return "failed";
+        await refreshed;
+        return isLive() && recordAsks.isLatest(asked) && !view?.problem
+          ? await show(datasetId, tableId, id, asked)
+          : "failed";
       }
       if (!answer.record) return "gone";
       forget(recordKey(datasetId, tableId, id));
@@ -1055,6 +1063,7 @@ export function createWorkspaceCollections(
         : Promise.resolve(),
     openRecord(record) {
       recordReads.next();
+      recordAsks.next();
       if (!view?.tableId) return;
       forget(recordKey(view.datasetId, view.tableId, record.id));
       update(view.datasetId, {
@@ -1067,7 +1076,10 @@ export function createWorkspaceCollections(
         await this.chooseTable(tableId);
       return (await show(datasetId, tableId, id)) === "opened";
     },
-    closeRecord: () => void recordReads.next(),
+    closeRecord() {
+      recordReads.next();
+      recordAsks.next();
+    },
     changes: () => all().changes,
     edit(fieldId) {
       const opened = view?.opened;

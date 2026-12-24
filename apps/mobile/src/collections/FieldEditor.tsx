@@ -193,6 +193,7 @@ function Editor(props: {
   );
   const uploading = upload.uploadingField !== null;
   // Save reads the latest render's draft, so the header is sent again only when what it shows changes.
+  // It stays as it is while saving: `save` ignores a second press, and the screen closes the moment that ends.
   const headerActions = useLatest({ save });
   const options = useMemo(
     () => ({
@@ -210,12 +211,12 @@ function Editor(props: {
         <HeaderButton
           label={collectionWords.save}
           onPress={() => void headerActions.current.save()}
-          disabled={uploading || saving}
+          disabled={uploading}
           strong
         />
       ),
     }),
-    [field.name, theme, router, uploading, saving, headerActions],
+    [field.name, theme, router, uploading, headerActions],
   );
   const header = <Stack.Screen options={options} />;
   const held = props.reread
