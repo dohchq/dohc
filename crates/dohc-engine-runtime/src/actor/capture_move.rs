@@ -14,8 +14,8 @@ use dohc_engine_collab::{DocKey, LeaseRegistry};
 use dohc_engine_domain::store::CAPTURE_ORIGIN;
 use dohc_engine_domain::{
     CaptureMove, CaptureMoveKind, CaptureMoveOutcome, CaptureMoveRefusal, DomainError,
-    RenameResult, capture_move_admit_in_tx, capture_moves_unrecorded_in, captures_large_file,
-    derive_capture_object_id, head_on_disk_at, rename_text_in_tx,
+    RenameResult, RenameTextFile, capture_move_admit_in_tx, capture_moves_unrecorded_in,
+    captures_large_file, derive_capture_object_id, head_on_disk_at, rename_text_in_tx,
 };
 use dohc_engine_files::folder_names::{folders_above, last_name, stored_as};
 use dohc_engine_files::{ProjectionProbe, ProjectionTargetKind, RespelledFolder};
@@ -215,7 +215,9 @@ fn follow_respelled_folders_on_store(
         let version_id = dohc_engine_domain::store::get_active_version_in(conn, ws)?.version_id;
         let mut files = Vec::new();
         let mut not_captures = Vec::new();
-        for (file, is_captures) in files_below(conn, ws, &version_id, &outermost.history)? {
+        for (file, object_id, is_captures) in
+            files_below(conn, ws, &version_id, &outermost.history)?
+        {
             if !is_captures {
                 let kind = if captures_large_file(conn, ws, &version_id, &file)? {
                     ProjectionTargetKind::LargeFile
@@ -225,7 +227,7 @@ fn follow_respelled_folders_on_store(
                 let counted = head_on_disk_at(conn, ws, &version_id, &file)?;
                 not_captures.push((file.clone(), kind, counted));
             }
-            files.push(file);
+            files.push((file, object_id));
         }
         Ok::<_, DomainError>((version_id, files, not_captures))
     })?;
@@ -244,35 +246,48 @@ fn follow_respelled_folders_on_store(
         .collect();
     let on_disk = heads_on_disk(root_dir, &uncounted);
     let on_disk: HashMap<&String, String> = on_disk.into_iter().collect();
-    let mut renames: Vec<(String, String)> = files
+    let mut renames: Vec<(CaptureMove, DocKey)> = files
         .into_iter()
-        .map(|from| {
-            let to = path_on_disk(&input.folders, &from);
-            (from, to)
-        })
-        .collect();
-    // In the order every other step sends a folder's files.
-    renames.sort_by_key(|(_, to)| dohc_engine_files::marker_step_order(to, false));
-    let refused = Refused::default();
-    let outcome = store.write_with(faults, |tx| {
-        for (from, to) in &renames {
+        .map(|(from, object_id)| {
             let file = CaptureMove {
                 workspace_id: input.workspace_id.clone(),
                 version_id: version_id.clone(),
-                from_path: from.clone(),
-                to_path: to.clone(),
-                sha256: on_disk.get(from).cloned().unwrap_or_default(),
+                to_path: path_on_disk(&input.folders, &from),
+                sha256: on_disk.get(&from).cloned().unwrap_or_default(),
+                from_path: from,
                 kind: CaptureMoveKind::WithFolder,
                 metadata_correlation_id: Some(input.correlation_id.clone()),
                 author_json: input.author_json.clone(),
                 now_ms: input.now_ms,
             };
-            rename_in_tx(tx, &file, root_dir, leases, &refused)?;
+            Ok((file, DocKey::new(ws, &version_id, &object_id)?))
+        })
+        .collect::<Result<_, RuntimeError>>()?;
+    // In the order every other step sends a folder's files.
+    renames.sort_by_key(|(file, _)| dohc_engine_files::marker_step_order(&file.to_path, false));
+    // An open page keeps its folder waiting, so most tries end here.
+    if renames.iter().any(|(_, document)| leases.is_held(document)) {
+        return refuse(CaptureMoveRefusal::LiveSession);
+    }
+    let refused = Refused::default();
+    let outcome = store.write_with(faults, |tx| {
+        // Ask for every file before renaming any. A try that is refused then
+        // has no renames to undo, which can hold up saves for seconds.
+        for (file, _) in &renames {
+            admit_in_tx(tx, file, &refused)?;
+        }
+        for (file, _) in &renames {
+            rename_in_tx(tx, file, root_dir, leases, &refused)?;
         }
         Ok(())
     });
     match outcome {
-        Ok(TxnOutcome::Committed(())) => Ok(RespelledFoldersOutcome::Recorded(renames)),
+        Ok(TxnOutcome::Committed(())) => Ok(RespelledFoldersOutcome::Recorded(
+            renames
+                .into_iter()
+                .map(|(file, _)| (file.from_path, file.to_path))
+                .collect(),
+        )),
         Ok(TxnOutcome::Crashed { .. }) => Err(RuntimeError::OperationCrashed),
         Err(error) => match refused.0.take() {
             Some(refusal) => refuse(refusal),
@@ -282,16 +297,17 @@ fn follow_respelled_folders_on_store(
 }
 
 /// The files, none of them protected, that a version has in exactly `folder`
-/// and the folders in it, and whether each head is capture's.
+/// and the folders in it. Each comes with its object and whether its head is
+/// capture's.
 fn files_below(
     conn: &Connection,
     ws: &str,
     version_id: &str,
     folder: &str,
-) -> Result<Vec<(String, bool)>, StorageError> {
+) -> Result<Vec<(String, String, bool)>, StorageError> {
     // "0" is the character after "/".
     conn.prepare_cached(
-        "SELECT a.path, s.metadata_origin = ?4 FROM path_aliases a \
+        "SELECT a.path, a.object_id, s.metadata_origin = ?4 FROM path_aliases a \
              JOIN snapshots s ON s.workspace_id = a.workspace_id \
                AND s.version_id = a.version_id AND s.object_id = a.object_id \
              WHERE a.workspace_id = ?1 AND a.version_id = ?2 \
@@ -300,7 +316,7 @@ fn files_below(
     .and_then(|mut files| {
         files
             .query_map(params![ws, version_id, folder, CAPTURE_ORIGIN], |row| {
-                Ok((row.get(0)?, row.get(1)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })?
             .collect()
     })
@@ -339,13 +355,12 @@ impl Refused {
     }
 }
 
-fn rename_in_tx(
+/// Check that the file can be renamed, changing nothing.
+fn admit_in_tx(
     tx: &Transaction<'_>,
     input: &CaptureMove,
-    root_dir: &Path,
-    leases: &LeaseRegistry,
     refused: &Refused,
-) -> Result<RenameResult, RuntimeError> {
+) -> Result<RenameTextFile, RuntimeError> {
     use CaptureMoveRefusal as Refusal;
     let (ws, ver) = (input.workspace_id.as_str(), input.version_id.as_str());
     let rename =
@@ -363,6 +378,19 @@ fn rename_in_tx(
             return Err(refused.because(Refusal::LivePage));
         }
     }
+    Ok(rename)
+}
+
+fn rename_in_tx(
+    tx: &Transaction<'_>,
+    input: &CaptureMove,
+    root_dir: &Path,
+    leases: &LeaseRegistry,
+    refused: &Refused,
+) -> Result<RenameResult, RuntimeError> {
+    use CaptureMoveRefusal as Refusal;
+    let (ws, ver) = (input.workspace_id.as_str(), input.version_id.as_str());
+    let rename = admit_in_tx(tx, input, refused)?;
     let result = rename_text_in_tx(tx, &rename, |_, _| Ok(()))?;
     let object_id = result.object.object_id.as_str();
     // An open document keeps the old path until it lets go, and a new

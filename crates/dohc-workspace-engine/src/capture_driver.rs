@@ -2793,7 +2793,7 @@ impl RealEnv {
 
     /// Rename in History the folders a person renamed on disk, those whose time
     /// has come. Called where [`follow_disk_names`] may be.
-    async fn follow_renames_on_disk(&mut self) {
+    async fn follow_renames_on_disk(&self) {
         let now = tokio::time::Instant::now();
         let due = crate::lock(&self.status.folders)
             .as_ref()
@@ -2801,11 +2801,6 @@ impl RealEnv {
         let Some(due) = due else {
             return;
         };
-        // Once a pull has renamed a folder, the layer no longer tells whose
-        // change a difference is. The next one does.
-        if self.names.changed(&self.actor, &self.workspace_id).await {
-            return;
-        }
         let refused = follow_disk_names(&self.apply_context(), due).await;
         if let Some(folders) = crate::lock(&self.status.folders).as_mut() {
             folders.tried_in_history(&refused, now);

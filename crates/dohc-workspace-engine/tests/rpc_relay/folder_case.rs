@@ -1077,7 +1077,7 @@ async fn a_folder_renamed_outside_dohc_waits_for_an_open_page() {
     // A pull does not take the person's name off the disk.
     assert_eq!(files(&here), RENAMED);
     assert_eq!(files(&there), DOCS);
-    type_in(&here, &page, "typed docs/sub/c.md\n").await;
+    type_in(&here, &page, "docs/sub/c.md\n").await;
     close_page(&here, &page, true).await;
     look(&here).await;
     wait_for_history(&here, &RENAMED).await;
@@ -1105,6 +1105,37 @@ async fn a_page_that_closes_frees_its_folder_at_once() {
     close_page(&home, &page, false).await;
     settled(&home).await;
     assert_history(&home, "main", &RENAMED);
+    home.close().await;
+}
+
+/// Capture does not record what dohc writes. Text a person brings back is
+/// theirs, though dohc once wrote the same under that name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn text_brought_back_after_outside_renames_is_recorded() {
+    let home = Home::new().await;
+    if !disk_ignores_case(&home) {
+        return;
+    }
+    fill(&home).await;
+    // Capture sees neither write, because the file ends as it was.
+    let hold = home.call("capture.hold", json!({})).await["holdId"].clone();
+    for written in ["draft\n", "docs/a.md\n"] {
+        home.write_text("main", "docs/a.md", written, "api").await;
+        wait_for("the file", || vec![text(&home, "docs/a.md")], &[written]).await;
+    }
+    home.call("capture.release", json!({"holdId": hold})).await;
+    settled(&home).await;
+    rename_on_disk(&home, "docs", "Docs");
+    wait_for_history(&home, &RENAMED).await;
+    write_file(home.root(), "Docs/a.md", b"edited between\n");
+    look(&home).await;
+    assert_recorded(&home, "main", "Docs/a.md", "edited between\n");
+    rename_on_disk(&home, "Docs", "docs");
+    wait_for_history(&home, &DOCS).await;
+    settled(&home).await;
+    write_file(home.root(), "docs/a.md", b"draft\n");
+    look(&home).await;
+    assert_recorded(&home, "main", "docs/a.md", "draft\n");
     home.close().await;
 }
 
@@ -1305,17 +1336,23 @@ async fn open_page(home: &Home, path: &str) -> Value {
     .await
 }
 
-/// Type in an open page. The test never gives the page the file's text, as the
-/// app does, so `text` becomes all of it.
+/// Type "typed " at the start of an open page. As the app does, first give the
+/// page `text`, which its file has.
 async fn type_in(home: &Home, page: &Value, text: &str) {
-    let update =
-        base64::engine::general_purpose::STANDARD.encode(Ydoc::wire().plaintext_insert(0, text));
-    home.call(
-        "ydoc.recordUpdate",
-        json!({"sessionId": page["sessionId"], "updateBase64": update,
-            "expectedLineageClaimId": page["lineageClaimId"]}),
-    )
-    .await;
+    let document = Ydoc::wire();
+    let mut claim = page["lineageClaimId"].clone();
+    for inserted in [text, "typed "] {
+        let update = document.plaintext_insert(0, inserted);
+        let update = base64::engine::general_purpose::STANDARD.encode(update);
+        let recorded = home
+            .call(
+                "ydoc.recordUpdate",
+                json!({"sessionId": page["sessionId"], "updateBase64": update,
+                    "expectedLineageClaimId": claim}),
+            )
+            .await;
+        claim = recorded["lineageClaimId"].clone();
+    }
 }
 
 async fn close_page(home: &Home, page: &Value, typed: bool) {
@@ -1343,7 +1380,7 @@ async fn a_page_open_while_its_folder_is_renamed_is_the_same_page() {
     // The page's old name opens it, not a second one.
     let again = open_page(&there, "docs/a.md").await;
     assert_eq!(again["objectId"], page["objectId"]);
-    type_in(&there, &again, "typed docs/a.md\n").await;
+    type_in(&there, &again, "docs/a.md\n").await;
     close_page(&there, &again, true).await;
     sync(&relay, &here, &there).await;
     for home in [&here, &there] {
@@ -1366,7 +1403,7 @@ async fn a_page_typed_in_while_its_folder_is_renamed_asks_and_loses_nothing() {
         return;
     }
     let page = open_page(&there, "docs/a.md").await;
-    type_in(&there, &page, "typed docs/a.md\n").await;
+    type_in(&there, &page, "docs/a.md\n").await;
     rename_in_app(&here, "main", &pairs()).await;
     push(&here, &relay).await;
     pull(&there).await;
