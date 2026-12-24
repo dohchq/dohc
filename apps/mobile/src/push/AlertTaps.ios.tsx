@@ -31,6 +31,8 @@ export function AlertTaps() {
   } | null>(null);
   const [failed, setFailed] = useState<ServerProblemKind | null>(null);
   const [attempt, setAttempt] = useState(0);
+  /** The phone couldn't read what says whose reply the alert holds. */
+  const [unread, setUnread] = useState(false);
   /** A reply that wasn't sent, whose question this phone can't open, or can't yet. */
   const [lost, setLost] = useState<{
     readonly signIn: SignIn;
@@ -57,16 +59,29 @@ export function AlertTaps() {
       const words = reply
         ? recoverReply({ signIn, outbox, drafts, data, reply, generation })
         : Promise.resolve(null);
-      recovered.current = { tap, signIn, words };
+      const made = { tap, signIn, words };
+      recovered.current = made;
+      // Whose words they are isn't known yet, so the next look asks again.
+      words.catch(() => {
+        if (recovered.current === made) recovered.current = null;
+      });
     }
     const { words } = recovered.current;
     if (alertsState.status === "loading") return;
     handled.current = tap;
     setFailed(null);
     setLost(null);
+    setUnread(false);
     const generation = () => alerts?.generation() ?? null;
     void (async () => {
-      const unsent = await words;
+      let unsent: string | null;
+      try {
+        unsent = await words;
+      } catch {
+        if (handled.current !== tap || !signIn.isCurrent()) return;
+        handled.current = null;
+        return setUnread(true);
+      }
       const target = await openTap(signIn, data, generation, workspaceList);
       if (handled.current !== tap || !signIn.isCurrent()) return;
       if (target === null || target === "offline" || target === "server-busy") {
@@ -122,6 +137,20 @@ export function AlertTaps() {
         }}
         keyboardHeight={keyboardHeight}
         onClose={() => setLost(null)}
+      />
+    );
+  if (unread && signIn)
+    return (
+      <Toast
+        message={{
+          tone: "failure",
+          title: accountWords.savedUnreadable,
+          action: {
+            label: noticesWords.tryAgain,
+            onPress: () => setAttempt((count) => count + 1),
+          },
+        }}
+        onClose={() => setUnread(false)}
       />
     );
   if (!failed || !signIn) return null;

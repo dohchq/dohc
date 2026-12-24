@@ -119,7 +119,8 @@ async function verifiedAnswer(
 /**
  * Keeps an unsent reply's words in its chat's draft, with any already there, and gives them to show once they are on
  * disk. Null when the outbox keeps the reply, which its chat shows, or when another account wrote it. An alert shown
- * before dohc ran names its registration. It asks the server nothing. Each call adds the words again, so a tap makes one.
+ * before dohc ran names its registration, and this rejects, having kept nothing, when the phone can't read its own. It
+ * asks the server nothing. Each call that resolves adds the words again, so a tap makes one.
  */
 export async function recoverReply(options: {
   readonly signIn: SignIn;
@@ -135,9 +136,7 @@ export async function recoverReply(options: {
   if (outbox.state().records.some((record) => record.operationId === reply.id)) return null;
   const { owner, workspaceId, threadId } = data;
   const own =
-    owner === undefined
-      ? data.generation === (await generation().catch(() => null))
-      : owner === ownerOf(signIn);
+    owner === undefined ? data.generation === (await generation()) : owner === ownerOf(signIn);
   if (!own) return null;
   // The store saves a draft only once it has read the account's. If it can't yet, it saves this one when it has.
   await drafts.load(signIn).catch(() => undefined);

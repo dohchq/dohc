@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { accountWords } from "@dohc/interface-words/account";
 import { chatWords } from "@dohc/interface-words/notices";
 import { act, createElement as h } from "react";
 import { createRoot } from "react-dom/client";
@@ -8,7 +9,7 @@ import { createDraftStore } from "../conversation/drafts";
 import { createServerClient } from "../server/client";
 import { createOutbox } from "../server/outbox";
 import { saveRegistration } from "../server/pushRegistration";
-import { keptDisk } from "../server/testKeptDisk";
+import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
 import { testServer, type Answer } from "../server/testServer";
 import { ownerOf } from "./alertReply";
 import { createAlerts, type Alerts } from "./alerts";
@@ -43,8 +44,8 @@ const OWNER = { origin: "https://dohc.example.com", userId: "u-1" };
 const NAMED = { generation: 4, workspaceId: "w1", threadId: "t1", messageId: "q1" };
 const never = () => new Promise<Answer>(() => {});
 
-/** dohc opens from a tap on an unsent reply's alert, on a phone whose registration is `generation`, and draws. */
-async function openFrom(data: object, server = testServer()) {
+/** dohc opens from a tap on an unsent reply's alert, on a phone whose registration is 4, and draws. */
+async function openFrom(data: object, server = testServer(), before?: (disk: KeptDisk) => void) {
   const disk = keptDisk();
   const store = disk.launch();
   await saveRegistration(store, OWNER, true, 4);
@@ -76,6 +77,7 @@ async function openFrom(data: object, server = testServer()) {
       onToken: () => () => undefined,
     },
   });
+  before?.(disk);
   world.toasts = [];
   world.stores = { signIn, alerts, workspaceList: null, chooseWorkspace: vi.fn(), outbox, drafts };
   world.response = {
@@ -141,4 +143,36 @@ it("shows the words while the server can't be reached, and Try again doesn't add
   await f.settle();
   expect(world.toasts.at(-1)).toMatchObject({ body: "Tuesday" });
   expect(f.kept()).toEqual([{ chat_id: "t1", text: "Tuesday at noon" }]);
+});
+
+const failRegistration = (disk: KeptDisk) => void (disk.failReads = /push_registrations/);
+
+it("asks again whose words an alert shown before dohc ran holds, when the phone's registration can't be read", async () => {
+  const server = testServer();
+  server.on("GET", "/sync/push/devices", "offline");
+  server.on("GET", "/sync/account/workspaces", "offline");
+  const f = await openFrom({}, server, failRegistration);
+  await f.settle();
+  expect(f.kept()).toEqual([]);
+  // Nothing says the words are gone, or whose they are, and the person can ask again.
+  expect(world.toasts.at(-1)).toMatchObject({ title: accountWords.savedUnreadable });
+
+  f.disk.failReads = null;
+  await act(async () => world.toasts.at(-1)!.action!.onPress());
+  await f.settle();
+  expect(world.toasts.at(-1)).toMatchObject({ title: chatWords.replyNotSent, body: "Tuesday" });
+  await act(async () => world.toasts.at(-1)!.action!.onPress());
+  await f.settle();
+  expect(f.kept()).toEqual([{ chat_id: "t1", text: "Tuesday" }]);
+});
+
+it("keeps the words by itself once alerts have read the registration it couldn't", async () => {
+  const server = testServer();
+  server.on("GET", "/sync/push/devices", "offline");
+  server.on("GET", "/sync/account/workspaces", "offline");
+  const f = await openFrom({}, server, failRegistration);
+  f.disk.failReads = null;
+  await act(() => f.alerts.sync());
+  await f.settle();
+  expect(f.kept()).toEqual([{ chat_id: "t1", text: "Tuesday" }]);
 });
