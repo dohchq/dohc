@@ -18,7 +18,7 @@ import { Overlay } from "./Overlay";
 import { atRiskOrphanedDraftIds, useAllOrphanedDrafts } from "./orphanedDrafts";
 import { RecoveryList } from "./RecoveryList";
 import { subscribeToTableChanges, tableChangesAtRisk } from "./transactionalWriteQueue";
-import { startOfflineWriteSessionSync } from "./offlineCollectionReplay";
+import { parkedWork, startListAccount, useListAccount } from "./listAccount";
 import {
   pausePendingSends,
   pendingSendsAtRisk,
@@ -263,8 +263,24 @@ const SHARED_MOVES = {
   settling: true,
 };
 
+/** What other accounts left here, which goes with dohc. It says how many and nothing else about them. */
+function otherAccounts(): ExitRisk[] {
+  const work = parkedWork();
+  if (work.length === 0) return [];
+  return [
+    {
+      // One more change, or one less, is another question.
+      key: `parked:${work.map(({ key }) => key).join()}`,
+      label: `${work.length} unfinished ${work.length === 1 ? "change" : "changes"} from another account`,
+      reason: `${work.length === 1 ? "It comes" : "They come"} back if that account signs in again before dohc closes.`,
+      settling: work.some(({ settling }) => settling),
+    },
+  ];
+}
+
 function changesAtRisk(): ExitRisk[] {
   return [
+    ...otherAccounts(),
     ...(hasPendingYDocDeliveries() || hasPendingEditorDrafts() ? [DOCUMENTS] : []),
     ...(hasUnsentSharedMoves() ? [SHARED_MOVES] : []),
     ...collectionFieldWritesAtRisk(),
@@ -313,6 +329,7 @@ async function settleWritesForExit(): Promise<void> {
             ...collectionFieldWritesAtRisk(),
             ...tableChangesAtRisk(),
             ...pendingSendsAtRisk(),
+            ...otherAccounts(),
           ];
           if (!risks.some((risk) => risk.settling && unapproved(risk))) resolve();
         };
@@ -476,7 +493,9 @@ export function RecoveryCloseGuard(props: { children: ReactNode }) {
   const liveDrafts = useMemo(() => allDrafts.filter((row) => !row.persisted), [allDrafts]);
   const warningOpen = closeWarning !== null;
   const [, refresh] = useReducer((count: number) => count + 1, 0);
-  useEffect(() => startOfflineWriteSessionSync(), []);
+  useEffect(startListAccount, []);
+  // What other accounts left here changes with the account.
+  useListAccount();
   useEffect(() => {
     if (!warningOpen) return;
     const stops = [

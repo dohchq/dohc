@@ -17,6 +17,8 @@ import type { HeadingTarget } from "../MarkdownView";
 import { dialogPanel, Overlay } from "../Overlay";
 import { basenameOf, dirnameOf, isDatasetDescriptor } from "../path";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "../refreshCauses";
+import { AccountGate } from "../AccountGate";
+import { readSettled } from "../listAccount";
 import { LazyCollectionPage, LazyTransactionalCollection } from "../shell/lazyViews";
 import { pathAllows } from "../shell/pathAllows";
 import { PreloadableFallback } from "../preloadableLazy";
@@ -30,7 +32,7 @@ import {
 } from "./CanvasFileComments";
 import { CanvasFileInspector } from "./useHtmlAppCheck";
 import { canvasFolderLabel, canvasPages } from "./canvasPages";
-import type { Report } from "./types";
+import type { CanvasContext, Report } from "./types";
 
 const NOOP = () => undefined;
 
@@ -51,7 +53,7 @@ export function CanvasFileModal(props: {
   // Who else is in a note or drawing, over the home's relay. Null when signed out or without a relay.
   presence?: ExcalidrawPresenceFactory | null;
   report: Report;
-  notice: (message: string, undo?: () => void) => void;
+  notice: CanvasContext["notice"];
   onOpenPath: (path: string, heading?: HeadingTarget) => void;
   // Where in the page to open, from a section link.
   headingTarget?: HeadingTarget;
@@ -190,22 +192,24 @@ export function CanvasFileModal(props: {
             hidden={showSchema}
             className={`${showSchema ? "hidden" : "flex"} min-h-0 flex-1 flex-col overflow-hidden`}
           >
-            <DatasetList
-              workspaceId={workspaceId}
-              path={path}
-              report={props.report}
-              notice={props.notice}
-              // Open source in Manage list asks for this file: show it here, as a List widget opens it.
-              onOpenPath={(target) =>
-                target === path ? setShowSchema(true) : props.onOpenPath(target)
-              }
-              onOpenSettings={props.onOpenSettings ?? NOOP}
-              onTitle={setListTitle}
-              onNotList={() => setNotList(true)}
-              automationFocus={props.automationFocus ?? null}
-              tableFocus={props.tableFocus ?? null}
-              onAutomationFocused={props.onAutomationFocused ?? NOOP}
-            />
+            <AccountGate pending={<OpeningList />}>
+              <DatasetList
+                workspaceId={workspaceId}
+                path={path}
+                report={props.report}
+                notice={props.notice}
+                // Open source in Manage list asks for this file: show it here, as a List widget opens it.
+                onOpenPath={(target) =>
+                  target === path ? setShowSchema(true) : props.onOpenPath(target)
+                }
+                onOpenSettings={props.onOpenSettings ?? NOOP}
+                onTitle={setListTitle}
+                onNotList={() => setNotList(true)}
+                automationFocus={props.automationFocus ?? null}
+                tableFocus={props.tableFocus ?? null}
+                onAutomationFocused={props.onAutomationFocused ?? NOOP}
+              />
+            </AccountGate>
           </div>
         ) : null}
         {list && !showSchema ? null : collectionFolder !== null && !showSchema ? (
@@ -274,7 +278,7 @@ function DatasetList(props: {
   workspaceId: string;
   path: string;
   report: Report;
-  notice: (message: string, undo?: () => void) => void;
+  notice: CanvasContext["notice"];
   onOpenPath: (path: string) => void;
   onOpenSettings: () => void;
   onTitle: (title: string) => void;
@@ -287,13 +291,18 @@ function DatasetList(props: {
   // An archived List still opens, so its Owner can restore it.
   const described = useWorkspaceQuery(useWorkspaceSession(), {
     key: "list:" + path,
-    load: () =>
-      bridge().dataset({
-        workspaceId,
-        datasetPath: path,
-        action: "describe",
-        includeArchived: true,
-      }),
+    load: (signal) =>
+      readSettled(
+        () =>
+          bridge().dataset({
+            workspaceId,
+            datasetPath: path,
+            action: "describe",
+            includeArchived: true,
+          }),
+        () => null,
+        { signal },
+      ),
   });
   // Only a descriptor no Collection reads becomes a file. Other failures, such as a
   // synced home that is offline, keep the List with Try again.
@@ -324,9 +333,7 @@ function DatasetList(props: {
   const table = tables?.find((entry) => entry.tableId === selected) ?? tables?.[0];
   if (!table)
     return (described.value === undefined && !described.error) || notList ? (
-      <p role="status" className="m-auto text-[13px] text-muted">
-        Opening list…
-      </p>
+      <OpeningList />
     ) : (
       <ListUnavailable retry={described.retry} />
     );
@@ -364,7 +371,9 @@ function DatasetList(props: {
             expectedDatasetId={dataset?.datasetId}
             tableId={table.tableId}
             placementView={{ value: view, change: setView }}
-            onError={props.report}
+            onError={(message, cause, retry, identity) =>
+              props.report(message, cause, retry, identity)
+            }
             onTitle={props.onTitle}
             onNotice={props.notice}
             onOpenFile={props.onOpenPath}
@@ -394,6 +403,14 @@ function tableView(): CollectionTableView {
     filters: [],
     sort: null,
   };
+}
+
+function OpeningList() {
+  return (
+    <p role="status" className="m-auto text-[13px] text-muted">
+      Opening list…
+    </p>
+  );
 }
 
 function ListUnavailable(props: { retry: () => Promise<void> }) {

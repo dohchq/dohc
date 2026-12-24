@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { AccountGate } from "./AccountGate";
+import { hearListAccount, resetListAccountForTests } from "./listAccount";
 import {
   act,
   cleanup,
@@ -147,7 +149,6 @@ vi.mock("./CreateDatasetFormDialog", () => ({
   ),
 }));
 vi.mock("./TransactionalCollectionPage", () => ({
-  hasKeptRecordDraft: () => false,
   TransactionalCollectionPage: (props: {
     invoke: TransactionalCollectionPageProps["invoke"];
     automations?: { open: boolean; count: number; onToggle(): void; close(then: () => void): void };
@@ -307,6 +308,7 @@ const dataset: DatasetDescription = {
 // A builder left with changes keeps its draft for the next panel, so each test starts with none.
 afterEach(() => {
   cleanup();
+  resetListAccountForTests();
   resetAutomationButtonsForTests();
   resetKeptAutomationDraftsForTests();
   vi.clearAllMocks();
@@ -576,14 +578,16 @@ describe("a dataset table's buttons", () => {
   });
 });
 
-it("drops a signed-out copy when an account signs in, reads nothing meanwhile, and shows nothing of it if the next read fails", async () => {
-  const session: Array<
-    (event: { sessionKey: string | null; phase: "changing" | "ready" }) => void
-  > = [];
-  backend.onCloudSessionChanged.mockImplementation(((listener: (typeof session)[number]) => {
-    session.push(listener);
-    return () => session.splice(session.indexOf(listener), 1);
-  }) as never);
+it("drops a signed-out copy when an account signs in, shows none meanwhile, and shows nothing of it if the next read fails", async () => {
+  let answers = 0;
+  const hear = (account: string | null, settled: boolean) =>
+    act(async () =>
+      hearListAccount(
+        { account, expired: false, relay: null, changes: account ? 1 : 0, answer: ++answers },
+        settled,
+      ),
+    );
+  await hear(null, true);
   const copyChanged: Array<(event: { workspaceId: string; datasetId?: string }) => void> = [];
   backend.onCollectionCopyChanged.mockImplementation((listener) => {
     copyChanged.push(listener);
@@ -596,37 +600,32 @@ it("drops a signed-out copy when an account signs in, reads nothing meanwhile, a
   });
   const onError = vi.fn();
   render(
-    <ConnectedTransactionalCollection
-      workspaceId="workspace-a"
-      datasetPath="data/dataset.json"
-      tableId={id(2)}
-      onError={onError}
-      onFormCreated={vi.fn()}
-      onOpenFile={vi.fn()}
-      onOpenScheduleSettings={vi.fn()}
-    />,
+    <AccountGate>
+      <ConnectedTransactionalCollection
+        workspaceId="workspace-a"
+        datasetPath="data/dataset.json"
+        tableId={id(2)}
+        onError={onError}
+        onFormCreated={vi.fn()}
+        onOpenFile={vi.fn()}
+        onOpenScheduleSettings={vi.fn()}
+      />
+    </AccountGate>,
   );
   await screen.findByLabelText("Collection view state");
-  act(() => {
-    for (const listener of [...session]) listener({ sessionKey: "b", phase: "changing" });
-  });
+  await hear(null, false);
   expect(screen.queryByLabelText("Collection view state")).toBeNull();
-  // While the session changes, the page reads nothing: not on a copy change, nor on Try again.
-  const reads = backend.dataset.mock.calls.length;
+  // While the session changes, what a read brings is not shown.
   act(() => {
     for (const listener of copyChanged)
       listener({ workspaceId: "workspace-a", datasetId: dataset.datasetId });
   });
-  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
   await act(async () => {
     await Promise.resolve();
   });
-  expect(backend.dataset.mock.calls.length).toBe(reads);
   expect(screen.queryByLabelText("Collection view state")).toBeNull();
   backend.dataset.mockRejectedValue(new Error("The other account can't read this."));
-  act(() => {
-    for (const listener of [...session]) listener({ sessionKey: "b", phase: "ready" });
-  });
+  await hear("b", true);
   await waitFor(() => expect(onError).toHaveBeenCalled());
   expect(screen.queryByLabelText("Collection view state")).toBeNull();
 });
@@ -732,10 +731,13 @@ describe("keeping the owner's changes on this computer", () => {
     expect(sent()[0]).not.toHaveProperty("onlyHere");
     const change = { put: [], remove: [id(9)] };
     await page.props!.onSaveChanges!(change);
+    // For the account the page opened for. Without one, main keeps nothing and says so.
     expect(backend.saveOfflineCollectionWrites).toHaveBeenCalledWith({
       workspaceId: "workspace-a",
       datasetId: id(1),
       tableId: id(2),
+      account: null,
+      copyToken: undefined,
       change,
     });
   });
@@ -859,7 +861,7 @@ it("deletes an archived Collection with its reviewed cursor and updates the shel
     acknowledge: true,
   });
   expect(onLifecycleChanged).toHaveBeenCalledOnce();
-  expect(onNotice).toHaveBeenCalledWith("Collection deleted");
+  expect(onNotice.mock.calls.map(([message]) => message)).toEqual(["Collection deleted"]);
   expect(onError).not.toHaveBeenCalled();
 });
 it.each([

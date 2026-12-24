@@ -18,7 +18,7 @@ describe("checkCollectionChanges", () => {
     (globalThis as { window?: unknown }).window = {
       dohcDesktop: { readOfflineCollectionWrites },
     };
-    const input = { workspaceId: "w", datasetId: "d", tableId: "t" };
+    const input = { workspaceId: "w", datasetId: "d", tableId: "t", account: "A" };
     await expect(checkCollectionChanges(input, ["a", "b", "c"])).resolves.toEqual(answer);
     expect(readOfflineCollectionWrites).toHaveBeenCalledWith({
       ...input,
@@ -31,7 +31,7 @@ describe("checkCollectionChanges", () => {
     (globalThis as { window?: unknown }).window = {
       dohcDesktop: { readOfflineCollectionWrites },
     };
-    const input = { workspaceId: "w", datasetId: "d", tableId: "t" };
+    const input = { workspaceId: "w", datasetId: "d", tableId: "t", account: "A" };
     await expect(checkCollectionChanges(input, ["a"])).rejects.toThrow("closed");
   });
 });

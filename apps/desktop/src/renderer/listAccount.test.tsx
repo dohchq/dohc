@@ -29,11 +29,11 @@ const says = (
 });
 
 let broadcast: (event: unknown) => void = () => {};
-const onBridge = (cloudStatus?: () => Promise<unknown>) => {
+const onBridge = (cloudStatus: () => Promise<unknown>) => {
   Object.defineProperty(window, "dohcDesktop", {
     configurable: true,
     value: {
-      ...(cloudStatus ? { cloudStatus: vi.fn(cloudStatus) } : {}),
+      cloudStatus: vi.fn(cloudStatus),
       onCloudSessionChanged: (listener: (event: unknown) => void) => {
         broadcast = listener;
         return () => {
@@ -42,7 +42,7 @@ const onBridge = (cloudStatus?: () => Promise<unknown>) => {
       },
     },
   });
-  return window.dohcDesktop.cloudStatus as unknown as ReturnType<typeof vi.fn>;
+  return window.dohcDesktop?.cloudStatus as unknown as ReturnType<typeof vi.fn>;
 };
 const settle = (account: WindowAccountAnswer) =>
   act(async () => broadcast({ sessionKey: null, phase: "ready", settled: true, account }));
@@ -141,12 +141,6 @@ describe("the first answer", () => {
     await act(async () => vi.advanceTimersByTimeAsync(3_100));
     await settle(says(null, 0));
     expect(log).toEqual(["open null"]);
-  });
-
-  it("is nobody at once where there is no account to ask about", () => {
-    onBridge();
-    gate();
-    expect(screen.queryByText("list of nobody")).not.toBeNull();
   });
 
   it("asks main once for the whole window", async () => {

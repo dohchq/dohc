@@ -16,13 +16,23 @@ import {
 import type { FieldDefinition } from "@dohc/workspace-contracts";
 import { nextDue } from "@dohc/workspace-contracts/automation-schedule";
 import { AUTOMATION_SERVER_OFF } from "@dohc/workspace-contracts/relay";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import type {
   ListCollectionAutomationsResult,
   ScheduleHostResult,
   WriteCollectionAutomationsResult,
 } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
+import { KeptWork } from "../keptWork";
+import { listAccount, ListAccountContext } from "../listAccount";
 import { relativeTime } from "../relativeTime";
 import { computerInSentence, shownScheduleHost } from "../scheduleHost";
 import { SwitchControl } from "../settings/SettingRow";
@@ -79,11 +89,9 @@ interface Editing {
 let sessions = 0;
 const nextSession = () => (sessions += 1);
 // Drafts with changes a panel held when it went away without asking, by
-// workspace and Collection. The panel opens the draft again.
-const keptDrafts = new Map<string, Editing>();
-export function hasKeptAutomationDraft(workspaceId: string) {
-  return [...keptDrafts.keys()].some((key) => JSON.parse(key)[0] === workspaceId);
-}
+// workspace and Collection, for each account. The panel opens them again.
+const keptDrafts = new KeptWork<Editing>();
+export const hasKeptAutomationDraft = (workspaceId: string) => keptDrafts.inWorkspace(workspaceId);
 
 /** Tests start without drafts an earlier test's panel kept. */
 export function resetKeptAutomationDraftsForTests(): void {
@@ -417,7 +425,8 @@ function useScheduleHost(workspaceId: string, wanted: boolean, onError: ErrorRep
         note: result.kind === "note" ? result.message : null,
       }));
     } catch (error) {
-      if (request.isCurrent(token)) {
+      // While its session is out the panel stays as it is, and says nothing of it.
+      if (request.isCurrent(token) && !listAccount().expired) {
         reportError.current(
           "dohc could not read which computer runs schedules.",
           error,
@@ -434,7 +443,8 @@ function useScheduleHost(workspaceId: string, wanted: boolean, onError: ErrorRep
     const offHost = bridge().onScheduleHostChanged((changed) => {
       if (changed === workspaceId) void read();
     });
-    const offSession = bridge().onCloudSessionChanged(({ phase }) => {
+    const offSession = bridge().onCloudSessionChanged(({ phase, account }) => {
+      if (account?.expired) return;
       request.next();
       setHost(null);
       if (phase === "ready") void read();
@@ -683,7 +693,9 @@ function OwnerAutomationsPanel(props: {
   // What the builder edits. A draft kept when the panel went away without
   // asking, such as on a workspace switch, opens again here.
   const draftKey = JSON.stringify([workspaceId, collectionPath, table?.name ?? null]);
-  const [editing, setEditing] = useState<Editing | null>(() => keptDrafts.get(draftKey) ?? null);
+  const account = useContext(ListAccountContext);
+  const [waiting] = useState(() => [...keptDrafts.of(draftKey, account)]);
+  const [editing, setEditing] = useState<Editing | null>(() => waiting[0] ?? null);
   // A Collection on the server: the server runs its automations, and says itself which it runs.
   const onServer = file?.status === "read" ? file.onServer : undefined;
   // The builder shows it under a schedule it edits.
@@ -709,14 +721,29 @@ function OwnerAutomationsPanel(props: {
   const editingRef = useRef(editing);
   editingRef.current = editing;
   const latestDraft = useRef<{ automation: Automation; dirty: boolean } | null>(null);
+  // Another draft kept for this panel shows once the one before it is saved or let go.
   useEffect(() => {
-    keptDrafts.delete(draftKey);
+    if (editing !== null)
+      waiting.splice(
+        0,
+        waiting.length,
+        ...waiting.filter((draft) => draft.session !== editing.session),
+      );
+    else if (waiting.length > 0 && runsOf === null && switchOf === null) setEditing(waiting[0]!);
+  }, [editing, runsOf]);
+  useEffect(() => {
+    keptDrafts.take(draftKey, account);
     return () => {
       const open = editingRef.current;
       if (open && latestDraft.current?.dirty)
-        keptDrafts.set(draftKey, { ...open, start: latestDraft.current.automation });
+        keptDrafts.put(draftKey, account, [{ ...open, start: latestDraft.current.automation }]);
+      keptDrafts.put(
+        draftKey,
+        account,
+        waiting.filter((draft) => draft.session !== open?.session),
+      );
     };
-  }, [draftKey]);
+  }, [draftKey, account, waiting]);
   // Back, Close, Cancel, and a notice leave the builder through here, so a
   // draft with changes asks first.
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
@@ -740,7 +767,7 @@ function OwnerAutomationsPanel(props: {
       setSwitchOf({ automationId });
     });
   const [saving, setSaving] = useState(false);
-  useFieldRemovalBlocker(() => !!editingRef.current || saving);
+  useFieldRemovalBlocker(() => !!editingRef.current || waiting.length > 0 || saving);
   const [reformat, setReformat] = useState<(() => void) | null>(null);
   // Rises when the workspace or Collection changes, or the panel closes: a
   // save or Allow that answers after that changes nothing here.

@@ -1672,7 +1672,17 @@ export function CanvasRuntimeHost(props: {
           mountContentEpoch={notices.shareMounts.mountContentEpoch}
           presence={chatCollaboration}
           report={report}
-          notice={notices.showSuccess}
+          notice={(message, undo, options) =>
+            notices.showSuccess(
+              message,
+              undo,
+              undefined,
+              undefined,
+              undefined,
+              options?.identity,
+              options?.onDismiss,
+            )
+          }
           onOpenPath={openHomeFile}
           {...(homeFileHeading ? { headingTarget: homeFileHeading } : {})}
           onRefreshFiles={() => deskRef.current?.refreshFiles()}

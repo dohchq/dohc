@@ -6,6 +6,7 @@ import {
   type DatasetDescription,
   type DatasetOperation,
 } from "@dohc/security-contract/dataset";
+import type { CollectionValue } from "@dohc/workspace-contracts";
 
 export type TransactionalField = Omit<DatasetColumnField, "sqlColumn">;
 /** The grid, Library and field review use the same read. A second operation has its own field list. */
@@ -125,6 +126,19 @@ export function parsePage(
     nextCursor = { id: key(cursor.id), value: cursor.value! };
   }
   return { rows, nextCursor };
+}
+/** A value from the table as the Collection's operations take it, or undefined for a kind they can't take. */
+export function jsonValue(value: CollectionValue): AppBackendJson | undefined {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
+  if (!Array.isArray(value)) return undefined;
+  const items: AppBackendJson[] = [];
+  for (const entry of value) {
+    const item = jsonValue(entry);
+    if (item === undefined) return undefined;
+    items.push(item);
+  }
+  return items;
 }
 export function display(value: AppBackendJson | undefined): string {
   if (value === undefined || value === null) return "";

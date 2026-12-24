@@ -369,6 +369,7 @@ function PropertyRow(props: RowProps) {
                 subscribeToDiscardedWrites={props.subscribeToDiscardedWrites}
                 carried={props.carried}
                 fromRecord={!status}
+                refused={status?.state === "refused"}
                 // The edit starts from what was typed, so a refused value is not typed twice.
                 indexed={editStart(
                   field,
@@ -393,6 +394,7 @@ function PropertyRow(props: RowProps) {
                           field: field.name,
                           text,
                           ...(value === undefined ? {} : { value }),
+                          ...(popover !== null && { picker: true }),
                         })
                     : undefined
                 }

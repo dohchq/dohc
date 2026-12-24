@@ -339,7 +339,9 @@ describe("while the window shows another workspace", () => {
     expect(back.onError).not.toHaveBeenCalled();
     rules.calls[1]!.answer.resolve({ result: { id: 2, version: 5 } });
     await vi.waitFor(() =>
-      expect(back.onNotice).toHaveBeenCalledExactlyOnceWith("Saved the edit in People"),
+      expect(back.onNotice.mock.calls.map(([words]) => words)).toEqual([
+        "Saved the edit in People",
+      ]),
     );
     expect(other.onNotice).not.toHaveBeenCalled();
   });

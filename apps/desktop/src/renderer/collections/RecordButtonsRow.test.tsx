@@ -1,5 +1,13 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CollectionRecord } from "@dohc/workspace-contracts";
 import type { AutomationButtonState } from "@dohc/automation-executor/automation-buttons";
@@ -11,11 +19,13 @@ import type {
   WorkspaceActivityEvent,
 } from "../../ipc/bridgeContract";
 import { deferred } from "../../testing/deferred";
+import { hearListAccount, resetListAccountForTests } from "../listAccount";
 import { RecordButtonsRow } from "./RecordButtonsRow";
 import {
   automationButtonsFor,
   disposeAutomationButtons,
   resetAutomationButtonsForTests,
+  useAutomationButtons,
 } from "./useAutomationButtons";
 
 const focus = vi.hoisted(() => ({ focused: false }));
@@ -93,6 +103,7 @@ function stub(
 afterEach(() => {
   cleanup();
   resetAutomationButtonsForTests();
+  resetListAccountForTests();
   vi.unstubAllGlobals();
   focus.focused = false;
 });
@@ -225,5 +236,60 @@ describe("RecordButtonsRow in an Edit share view", () => {
     await store.refresh();
     expect(bridge.listAutomationButtons).toHaveBeenCalledTimes(4);
     expect(onError).not.toHaveBeenCalled();
+  });
+});
+
+describe("a list's buttons, when another account signs in", () => {
+  let answers = 0;
+  const signIn = (account: string) =>
+    act(async () =>
+      hearListAccount(
+        { account, expired: false, relay: null, changes: ++answers, answer: answers },
+        true,
+      ),
+    );
+  const of = { datasetId: "trips", table: "people" };
+  const record = { id: "1", label: "Secret town" };
+
+  it("goes with every run and Try again of the account that left", async () => {
+    const bridge = stub({ record: null });
+    const onError = vi.fn(),
+      onNotice = vi.fn();
+    await signIn("A");
+    const mine = renderHook(() =>
+      useAutomationButtons({ workspaceId: "ws-1", of, onError, onNotice }),
+    ).result.current!;
+    bridge.pressAutomationButton.mockRejectedValueOnce(new Error("no connection"));
+    await act(() => mine.press("Mark paid", record));
+    expect(onError).toHaveBeenCalledOnce();
+    const again = onError.mock.calls[0]![2] as () => void;
+    // Another press is still out.
+    const slow = deferred<PressAutomationButtonResult>();
+    bridge.pressAutomationButton.mockReturnValueOnce(slow.promise);
+    const pressed = mine.press("Send", record);
+
+    await signIn("B");
+    const theirs = automationButtonsFor("ws-1", of);
+    expect(theirs).not.toBe(mine);
+    expect(theirs.view("Send", record.id).running).toBe(false);
+    await act(async () => {
+      slow.reject(new Error("no connection"));
+      await pressed;
+    });
+    act(again);
+    await signIn("A");
+    act(again);
+    await act(async () => {});
+    expect(onError).toHaveBeenCalledOnce();
+    expect(onNotice).not.toHaveBeenCalled();
+    expect(bridge.pressAutomationButton).toHaveBeenCalledTimes(2);
+  });
+
+  it("leaves those of a Collection kept as files alone", async () => {
+    stub({ record: null });
+    await signIn("A");
+    const files = automationButtonsFor("ws-1", { collectionPath: "Invoices" });
+    await signIn("B");
+    expect(automationButtonsFor("ws-1", { collectionPath: "Invoices" })).toBe(files);
   });
 });

@@ -42,6 +42,26 @@ export type CellMove = "down" | "next" | "previous";
  */
 export type CellClose = (to?: CellMove | "away") => void;
 
+/**
+ * Reports what a picker holds when it leaves the page with it neither saved nor cancelled. `left`: what to
+ * report, or null for nothing. Returns the close that ends the edit.
+ */
+export function useAbandonedPick(left: (() => void) | null, close: CellClose): CellClose {
+  const now = useRef(left);
+  const done = useRef(false);
+  now.current = left;
+  useEffect(
+    () => () => {
+      if (!done.current) now.current?.();
+    },
+    [],
+  );
+  return (to) => {
+    done.current = true;
+    close(to);
+  };
+}
+
 type OptionField = Extract<FieldDefinition, { type: "select" | "multi-select" }>;
 
 /** A person the host lets a person field name. */
@@ -486,12 +506,16 @@ export function TagsPicker({
   acknowledgedWriteId,
   subscribeToDiscardedWrites,
   carried,
+  refused,
   emit,
   close,
+  abandon,
   onCreateOption,
   onColor,
 }: OptionPickerProps & {
   value: CollectionValue;
+  refused?: boolean;
+  abandon?: (text: string, value: CollectionValue) => void;
   ids: string[];
   acknowledgedWriteId: number;
   subscribeToDiscardedWrites?: (listener: (writeId: number) => void) => () => void;
@@ -539,8 +563,13 @@ export function TagsPicker({
         : { ...draft, added: [...draft.added, option] },
     );
   };
+  const unsaved = !sameSelection(picks, base);
+  const end = useAbandonedPick(
+    abandon && unsaved ? () => abandon(picks.join(", "), picks) : null,
+    close,
+  );
   const save = () => {
-    if (sameSelection(picks, base)) return;
+    if (!unsaved && !refused) return;
     select(picks);
     setFlushed(null);
     setDraft(NO_PICKS);
@@ -577,7 +606,7 @@ export function TagsPicker({
     });
   }
   return (
-    <PickerFrame save={save} close={close}>
+    <PickerFrame save={save} close={end}>
       <SearchList
         multi
         searchLabel="Search options"
@@ -690,21 +719,28 @@ const MONTH_BUTTON =
 export function DatePicker({
   label,
   current,
+  refused = false,
   emit,
   close,
+  abandon,
 }: {
   label: string;
-  /** The stored value. Anything that is not a date opens on today. */
+  /** The stored value, or the refused one. Anything that is not a date opens on today. */
   current: string | null;
+  refused?: boolean;
   emit: (value: CollectionValue) => number;
   close: CellClose;
+  abandon?: (text: string, value: CollectionValue | undefined) => void;
 }) {
   const [today] = useState(() => new Date());
   const parsed = current === null ? null : parse(current, DATE_VALUE_FORMAT, today);
   const stored = parsed !== null && isValid(parsed) ? parsed : null;
   const [cursor, setCursor] = useState(stored ?? today);
-  const [draft, setDraft] = useState(() => (stored ? format(stored, DATE_VALUE_FORMAT) : ""));
-  const [edited, setEdited] = useState(false);
+  const [draft, setDraft] = useState(() =>
+    stored ? format(stored, DATE_VALUE_FORMAT) : refused ? (current ?? "") : "",
+  );
+  // A refused value is not saved yet, so Enter saves it as it stands.
+  const [edited, setEdited] = useState(refused);
   const [invalid, setInvalid] = useState(false);
   const grid = useRef<HTMLDivElement>(null);
   useEffect(() => grid.current?.focus({ preventScroll: true }), []);
@@ -712,9 +748,17 @@ export function DatePicker({
   const errorId = useId();
   const dayId = (day: Date) => `${gridId}-${format(day, DATE_VALUE_FORMAT)}`;
   const parsedDraft = parseDateInput(draft, today);
+  const typed = draft.trim(),
+    date = parsedDraft && format(parsedDraft, DATE_VALUE_FORMAT);
+  const end = useAbandonedPick(
+    abandon && edited
+      ? () => abandon(date ?? typed, typed === "" ? null : (date ?? undefined))
+      : null,
+    close,
+  );
   const pick = (next: string | null) => {
-    if (next !== current) emit(next);
-    close();
+    if (refused || next !== current) emit(next);
+    end();
   };
   // The week starts where the calendar view's does.
   const days = eachDayOfInterval({
@@ -725,7 +769,7 @@ export function DatePicker({
     days.slice(week * 7, week * 7 + 7),
   );
   return (
-    <PickerFrame close={close}>
+    <PickerFrame close={end}>
       <div className="px-1 pt-1">
         <input
           type="text"
@@ -748,7 +792,7 @@ export function DatePicker({
             if (event.key !== "Enter") return;
             event.preventDefault();
             // Untouched, the box still holds the date it opened on, so a date read since stays.
-            if (!edited) return close();
+            if (!edited) return end();
             const trimmed = draft.trim();
             if (trimmed === "") return pick(null);
             const valid = parseDateInput(trimmed, today);

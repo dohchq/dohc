@@ -34,6 +34,7 @@ import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { CanvasFileIcon } from "./CanvasArtwork";
 import { CanvasFile, type FileContext } from "./CanvasFile";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
+import { AccountGate } from "../AccountGate";
 import { useCanvasListChanges, type CanvasListChangeReports } from "./canvasListChanges";
 import { sourceName } from "./canvasReport";
 import { readLayout, resolveCards } from "./canvasStore";
@@ -329,22 +330,24 @@ export function SharedCanvas(props: Props) {
       const list = lists.get(id);
       if (list)
         return (
-          <Suspense fallback={<p role="status">Opening list…</p>}>
-            <LazySharedCanvasList
-              workspaceId={workspaceId}
-              placementId={id}
-              datasetId={list.datasetId}
-              tableId={list.tableId}
-              view={list.view}
-              writable={writable}
-              compact={expanded !== id && bounds.width < 520}
-              revision={listRevision}
-              report={report}
-              onTitle={(title) =>
-                setTitles((old) => (old[id] === title ? old : { ...old, [id]: title }))
-              }
-            />
-          </Suspense>
+          <AccountGate pending={<p role="status">Opening list…</p>}>
+            <Suspense fallback={<p role="status">Opening list…</p>}>
+              <LazySharedCanvasList
+                workspaceId={workspaceId}
+                placementId={id}
+                datasetId={list.datasetId}
+                tableId={list.tableId}
+                view={list.view}
+                writable={writable}
+                compact={expanded !== id && bounds.width < 520}
+                revision={listRevision}
+                report={report}
+                onTitle={(title) =>
+                  setTitles((old) => (old[id] === title ? old : { ...old, [id]: title }))
+                }
+              />
+            </Suspense>
+          </AccountGate>
         );
       const reference = apps.get(id);
       if (reference && !accessEnded)

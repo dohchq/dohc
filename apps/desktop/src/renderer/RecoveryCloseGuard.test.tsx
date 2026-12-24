@@ -27,6 +27,8 @@ import {
   useAllOrphanedDrafts,
 } from "./orphanedDrafts";
 import { draftFilesForTests } from "./orphanedDraftFiles.testHarness";
+import { keepTyped, resetAccountNoticesForTests } from "./accountNotices";
+import { hearListAccount, resetListAccountForTests } from "./listAccount";
 import { deferred, type Deferred } from "../testing/deferred";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
@@ -560,6 +562,71 @@ describe("RecoveryCloseGuard with pending collection writes", () => {
     await userEvent.click(screen.getByRole("button", { name: "Discard unsaved change" }));
     expect(dispatchUnload().defaultPrevented).toBe(false);
     closeSpy.mockRestore();
+  });
+});
+
+describe("RecoveryCloseGuard with another account's unfinished work", () => {
+  let answers = 0;
+  const signIn = (account: string | null) =>
+    act(async () =>
+      hearListAccount(
+        { account, expired: false, relay: null, changes: ++answers, answer: answers },
+        true,
+      ),
+    );
+  const keep = (value: string) =>
+    act(() =>
+      keepTyped("A", {
+        workspaceId: "ws-1",
+        collection: "Secret trips",
+        words: "dohc did not save this.",
+        values: { Town: value },
+      }),
+    );
+  const unload = () => {
+    const event = new Event("beforeunload", { cancelable: true });
+    act(() => void window.dispatchEvent(event));
+    return event.defaultPrevented;
+  };
+  afterEach(() => {
+    resetAccountNoticesForTests();
+    resetListAccountForTests();
+  });
+
+  it("asks before it goes with dohc, and says only how much there is", async () => {
+    const closeSpy = vi.spyOn(window, "close").mockImplementation(() => undefined);
+    await signIn("A");
+    render(<RecoveryCloseGuard>Workspace</RecoveryCloseGuard>);
+    keep("Lisbon");
+    keep("Faro");
+    await signIn("B");
+    expect(unload()).toBe(true);
+    const dialog = await screen.findByTestId("recovery-close-warning");
+    expect(within(dialog).getByText("2 unfinished changes from another account")).toBeTruthy();
+    expect(
+      within(dialog).getByText("They come back if that account signs in again before dohc closes."),
+    ).toBeTruthy();
+    expect(dialog.textContent).not.toMatch(/Lisbon|Faro|Town|Secret trips/);
+    expect(within(dialog).queryByTestId("recovery-change-discard")).toBeNull();
+    expect(within(dialog).queryByTestId("recovery-change-copy")).toBeNull();
+
+    await userEvent.click(within(dialog).getByTestId("recovery-close-anyway"));
+    await waitFor(() => expect(closeSpy).toHaveBeenCalledOnce());
+    expect(unload(), "the person has agreed to these").toBe(false);
+    // One more came back refused after they agreed.
+    keep("Porto");
+    expect(unload()).toBe(true);
+    closeSpy.mockRestore();
+  });
+
+  it("says nothing of it once that account is back", async () => {
+    await signIn("A");
+    render(<RecoveryCloseGuard>Workspace</RecoveryCloseGuard>);
+    keep("Lisbon");
+    await signIn("B");
+    await signIn("A");
+    unload();
+    expect(document.body.textContent).not.toContain("another account");
   });
 });
 

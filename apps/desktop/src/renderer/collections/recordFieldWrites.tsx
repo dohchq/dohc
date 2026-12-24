@@ -910,10 +910,10 @@ export function retryCollectionFieldWrite(id: number): void {
   );
 }
 
-/** The user's explicit decision to drop a retained failure's value. */
-export function discardCollectionFieldWrite(id: number): void {
+/** The user's explicit decision to drop a retained failure's value. False when it was gone already. */
+export function discardCollectionFieldWrite(id: number): boolean {
   const discarded = failures.find((entry) => entry.id === id);
-  if (!discarded) return;
+  if (!discarded) return false;
   failures = failures.filter((entry) => entry.id !== id);
   discarded.onDiscarded?.();
   const key = keyFor(discarded.workspaceId, discarded.collectionPath);
@@ -925,6 +925,7 @@ export function discardCollectionFieldWrite(id: number): void {
     statuses.set(key, { ...current, error: remaining?.message ?? null });
   }
   notify();
+  return true;
 }
 
 /** True while an accepted cell edit has not reached its record's document. */

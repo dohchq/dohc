@@ -187,6 +187,8 @@ export interface TableHostCell {
   editor?(record: CollectionRecord, close: () => void): ReactNode;
 }
 
+export { useAbandonedPick } from "./pickers";
+
 /** Text typed into a cell's editor that was neither saved nor cancelled when the editor left the page. */
 export interface TableAbandonedDraft {
   recordId: string;
@@ -194,6 +196,8 @@ export interface TableAbandonedDraft {
   text: string;
   /** The value a press away from the editor would have saved. Absent when the field cannot take the text, as a number field cannot take a word. */
   value?: CollectionValue;
+  /** From a picker, whose value the person had not saved. */
+  picker?: true;
 }
 
 /** A value that stops a new row's save: its field, and why, in the host's words. */
@@ -2804,6 +2808,9 @@ export function TableView({
                               : undefined
                           }
                           fromRecord={!statuses.get(editing.recordId, editing.field)}
+                          refused={
+                            statuses.get(editing.recordId, editing.field)?.state === "refused"
+                          }
                           // The edit starts from what was typed, so a refused value is not typed twice.
                           indexed={editStart(
                             editingField,
@@ -2831,6 +2838,7 @@ export function TableView({
                                       field: editing.field,
                                       text,
                                       ...(value === undefined ? {} : { value }),
+                                      ...(editingPickerWidth !== null && { picker: true }),
                                     });
                                 }
                               : undefined

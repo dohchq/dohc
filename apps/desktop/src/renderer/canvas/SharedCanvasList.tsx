@@ -2,7 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import type { DatasetCopyStatus } from "@dohc/cli/dataset";
 import type { CanvasView } from "../../canvasLayout";
 import { tableView } from "./canvasPlacement";
+import { useListReports } from "../accountNotices";
 import { bridge } from "../bridge";
+import { readSettled, useListAccount, type ListShown } from "../listAccount";
 import {
   TransactionalCollectionPage,
   type TransactionalInvoke,
@@ -30,6 +32,11 @@ type Props = {
 // relay lists and runs only the operations the grant holds.
 export function SharedCanvasList(props: Props) {
   const { workspaceId, datasetId, tableId, writable, report, onTitle } = props;
+  const { account } = useListAccount();
+  const { onError, onSettled } = useListReports(workspaceId, account, {
+    onError: (fallback, error, retry, identity) => report(fallback, error, retry, identity),
+  });
+  const shows = useRef<ListShown>(null);
   // Each read of the list is numbered, and the page reads its rows again on a new answer.
   const reads = useRef(0);
   const [recordsChanged, setRecordsChanged] = useState(0);
@@ -46,13 +53,18 @@ export function SharedCanvasList(props: Props) {
   const described = useWorkspaceQuery(useWorkspaceSession(), {
     key: `shared-list:${datasetId}`,
     manual: true,
-    load: async () => {
+    load: async (signal) => {
       const read = ++reads.current;
       try {
-        const result = await bridge().dataset({ workspaceId, datasetId, action: "describe" });
+        const result = await readSettled(
+          () => bridge().dataset({ workspaceId, datasetId, action: "describe" }),
+          () => shows.current,
+          { signal, shared: true },
+        );
         if (result.kind !== "description") throw Error("dohc could not read this list.");
         return { dataset: result.dataset, copy: result.copy, read };
       } catch (error) {
+        signal.throwIfAborted();
         setFailed((newest) => Math.max(newest, read));
         throw error;
       }
@@ -66,6 +78,7 @@ export function SharedCanvasList(props: Props) {
   // A change can answer from this computer's saved copy too, until a newer read replaces it.
   const [answered, setAnswered] = useState<{ read: number; copy?: DatasetCopyStatus }>();
   const copy = answered && answered.read === value?.read ? answered.copy : value?.copy;
+  shows.current = !value ? null : copy?.signedOut ? "signed-out" : "server";
   const dataset = useMemo(() => {
     if (!value || value.dataset.archived) return null;
     // Below Edit, and on this computer's saved copy, the list offers no changes.
@@ -89,7 +102,14 @@ export function SharedCanvasList(props: Props) {
     );
   const shown = value?.read;
   const invoke = async (input: TransactionalInvoke, signal: AbortSignal) => {
-    const result = await bridge().dataset({ ...input, action: "invoke" });
+    const changes = value?.dataset.operations.some(
+      (item) => item.operationId === input.operationId && !item.readOnly,
+    );
+    const send = () =>
+      bridge().dataset({ ...input, action: "invoke", ...(changes && { account }) });
+    const result = changes
+      ? await send()
+      : await readSettled(send, () => shows.current, { signal, shared: true });
     signal.throwIfAborted();
     if (result.kind === "refused")
       throw Object.assign(new Error(result.message), {
@@ -111,7 +131,8 @@ export function SharedCanvasList(props: Props) {
         placementView={{ compact: props.compact, value: view, change: setView }}
         copy={copy}
         invoke={invoke}
-        onError={report}
+        onError={onError}
+        onSettled={onSettled}
         onRefresh={reread}
         recordsVersion={value?.read}
         recordsChanged={recordsChanged}

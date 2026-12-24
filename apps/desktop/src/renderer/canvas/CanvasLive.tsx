@@ -12,6 +12,7 @@ import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { useRequestSequence } from "../useRequestSequence";
 import { basenameOf } from "../path";
 import { PreloadableFallback } from "../preloadableLazy";
+import { AccountGate } from "../AccountGate";
 import { LazyTransactionalCollection } from "../shell/lazyViews";
 import type { MenuEntry } from "../ui/Menu";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -629,6 +630,12 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
     [compact, placement.id, viewKey, changeView, props.offerHistory],
   );
   const onOpenFile = useCallback((path: string) => open({ kind: "file", path }), [open]);
+  const report = ctx.report;
+  const onListError = useCallback(
+    (message: string, cause: unknown, retry?: (() => void) | null, identity?: string) =>
+      report(message, cause, retry, identity),
+    [report],
+  );
   const onFormCreated = useCallback((path: string) => open({ kind: "app", path }), [open]);
   const openSettings = ctx.openSettings;
   const onOpenScheduleSettings = useCallback(() => openSettings("automations"), [openSettings]);
@@ -637,24 +644,26 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
   if (source?.kind !== "table") return null;
   return (
     <div className="cv-live cv-live-table">
-      <PreloadableFallback fallback={<p role="status">Loading…</p>}>
-        <LazyTransactionalCollection
-          workspaceId={ctx.workspaceId}
-          datasetPath={source.path}
-          expectedDatasetId={source.datasetId}
-          onKeepCollections={busy ? undefined : keep}
-          tableId={source.tableId}
-          placementView={placementView}
-          directFieldChanges
-          onError={ctx.report}
-          onTitle={onTitle}
-          onNotice={ctx.notice}
-          onLifecycleChanged={ctx.refresh}
-          onOpenFile={onOpenFile}
-          onFormCreated={onFormCreated}
-          onOpenScheduleSettings={onOpenScheduleSettings}
-        />
-      </PreloadableFallback>
+      <AccountGate pending={<p role="status">Loading…</p>}>
+        <PreloadableFallback fallback={<p role="status">Loading…</p>}>
+          <LazyTransactionalCollection
+            workspaceId={ctx.workspaceId}
+            datasetPath={source.path}
+            expectedDatasetId={source.datasetId}
+            onKeepCollections={busy ? undefined : keep}
+            tableId={source.tableId}
+            placementView={placementView}
+            directFieldChanges
+            onError={onListError}
+            onTitle={onTitle}
+            onNotice={ctx.notice}
+            onLifecycleChanged={ctx.refresh}
+            onOpenFile={onOpenFile}
+            onFormCreated={onFormCreated}
+            onOpenScheduleSettings={onOpenScheduleSettings}
+          />
+        </PreloadableFallback>
+      </AccountGate>
     </div>
   );
 }, sameLive);

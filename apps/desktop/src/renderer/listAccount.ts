@@ -28,6 +28,10 @@ export interface AccountWork {
   park?(account: string | null): void;
   /** `account` is about to open. What nobody owned is its own now. */
   claim?(account: string): void;
+  /** Its lists may open now, and the work in it may show and go on. */
+  opened?(): void;
+  /** What is here for accounts that aren't open. `settling`: an answer about it may still come. */
+  parked?(): readonly { key: string; settling: boolean }[];
   /** The account stayed, and something else about it changed. */
   changed?(now: ListAccount, before: ListAccount): void;
 }
@@ -53,8 +57,11 @@ const work = new Set<AccountWork>();
 export const listAccount = (): ListAccount => state;
 
 /** Whether this account's lists are the ones open now, so its work may show, save and send. */
-export const accountIsOpen = (account: string | null): boolean =>
-  state.phase !== "closing" && state.account === account;
+export const accountIsOpen = (account: string | null | undefined): boolean =>
+  account === undefined || (state.phase !== "closing" && state.account === account);
+
+/** What is put away for accounts that aren't open. Quitting would lose it. */
+export const parkedWork = () => [...work].flatMap((holder) => holder.parked?.() ?? []);
 
 export function holdAccountWork(holder: AccountWork): () => void {
   work.add(holder);
@@ -78,6 +85,7 @@ function changeHands(to: WindowAccountAnswer | null): void {
     relay: to?.relay ?? null,
     generation: state.generation + 1,
   });
+  for (const holder of work) holder.opened?.();
 }
 
 /**
@@ -167,13 +175,71 @@ export function startListAccount(): void {
     stopListening?.();
     stopStore = null;
   };
-  if (bridge().cloudStatus) void ask();
-  else asNobody();
+  void ask();
 }
 
 function subscribe(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
+}
+
+/** What a page shows of its list: one on this computer, one on a server, that one's signed-out copy, or nothing yet. */
+export type ListShown = "here" | "server" | "signed-out" | null;
+
+/**
+ * Whether a read of a list has to wait for its account to settle. `came`: undefined before the read, null when it
+ * failed, or what it answered. A list on a server that is on screen stays as it is while its session is out. A
+ * list on this computer never waits.
+ */
+function waits(shown: ListShown, came: object | null | undefined, shared: boolean): boolean {
+  if (shown === "here") return false;
+  const { copy, place } = (came ?? {}) as {
+    copy?: { signedOut?: boolean };
+    place?: { kind: string };
+  };
+  if (shown === null) {
+    if (came === undefined) return false;
+    if (came && !shared && !copy && place?.kind !== "server") return false;
+  }
+  if (state.changing) return true;
+  // Main says a session ran out as it answers with the signed-out copy, so the page hears it soon.
+  if (copy?.signedOut && state.account !== null && !state.expired) return true;
+  return state.expired && shown === "server";
+}
+
+/**
+ * Reads a list, or something of it, until an answer counts: not while an account signs in or out, and not in
+ * place of what is on screen while its session is out. `shared`: the list is someone else's, on a server.
+ */
+export async function readSettled<T extends object>(
+  read: () => Promise<T>,
+  shown: () => ListShown,
+  { signal, shared = false }: { signal?: AbortSignal; shared?: boolean } = {},
+): Promise<T> {
+  const change = async () => {
+    await new Promise<void>((resolve) => {
+      const go = () => {
+        stop();
+        signal?.removeEventListener("abort", go);
+        resolve();
+      };
+      const stop = subscribe(go);
+      signal?.addEventListener("abort", go);
+    });
+    signal?.throwIfAborted();
+  };
+  for (;;) {
+    while (waits(shown(), undefined, shared)) await change();
+    const asked = state;
+    try {
+      const answer = await read();
+      if (!waits(shown(), answer, shared)) return answer;
+    } catch (error) {
+      if (signal?.aborted || !waits(shown(), null, shared)) throw error;
+    }
+    // What came is of no use, and asking again would bring the same until something changes.
+    if (state === asked) await change();
+  }
 }
 
 /** The account a gate opened its lists for. It never changes while they are mounted. */

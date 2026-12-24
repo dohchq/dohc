@@ -3,6 +3,7 @@ import { useFieldRemovalBlocker } from "./fieldRemoval";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { useInWidget, WidgetList } from "./canvas/WidgetSettings";
 import type { OfflineCollectionWritesRead } from "../ipc/offlineCollectionWritesContract";
+import { keepTyped, resetAccountNoticesForTests } from "./accountNotices";
 import {
   Fragment,
   memo,
@@ -77,7 +78,6 @@ import { CopyButton } from "./ui/CopyButton";
 import { Menu, type MenuEntry, type MenuItem } from "./ui/Menu";
 import { isComposingKey } from "./ui/keys";
 import { PendingState } from "./ui/PendingState";
-import { TextNotSavedError } from "./shell/copyDetails";
 import {
   AutomationFieldIcon,
   automationFieldMarkLabel,
@@ -86,10 +86,8 @@ import {
 import { inputClass } from "./collections/FieldForm";
 import { CalendarNeedsDateField } from "./collections/CalendarNeedsDateField";
 import { collectionChangeShell } from "./collectionChangeShells";
-import {
-  discardCollectionFieldWrite,
-  retainUnsavedCollectionRecord,
-} from "./collections/recordFieldWrites";
+import { resetKeptRecordsForTests, useKeptRecords } from "./keptRecords";
+import { listAccount, useListAccount } from "./listAccount";
 import {
   CollectionFrame,
   type CollectionFrameCommand,
@@ -131,6 +129,7 @@ import {
   isGeneratedRecordIdField,
   object,
   isFormCreate,
+  jsonValue,
   parsePage,
   supportsInput,
   type TransactionalCursor,
@@ -151,10 +150,12 @@ import {
 } from "./transactionalVisualQueries";
 import type { HistoryRecords } from "./CollectionHistoryPanel";
 import {
-  onAccountChanged,
   recordOf,
   resetWriteQueuesForTests,
   RULES_DISALLOW,
+  subscribeToTableChanges,
+  tableReady,
+  WriteQueue,
   writeQueueFor,
   type QueuedWrite,
   type Typed,
@@ -413,19 +414,6 @@ function ChangedValue({
   );
 }
 
-/** A value from the table as the Collection's operations take it, or undefined for a kind they can't take. */
-function jsonValue(value: CollectionValue): AppBackendJson | undefined {
-  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
-  if (typeof value === "number") return Number.isFinite(value) ? value : undefined;
-  if (!Array.isArray(value)) return undefined;
-  const items: AppBackendJson[] = [];
-  for (const entry of value) {
-    const item = jsonValue(entry);
-    if (item === undefined) return undefined;
-    items.push(item);
-  }
-  return items;
-}
 /** What a cell shows: a change's value, or for one the Collection refused, the stored value. */
 function cellValue(
   status: TableCellStatus | undefined,
@@ -573,7 +561,7 @@ function UnshownChanges({
 }
 
 /** What an owner's offline page says of its changes: which go by themselves, and which need the person. */
-function offlineLine(queue: ReturnType<typeof writeQueueFor>, host?: string): string {
+function offlineLine(queue: WriteQueue, host?: string): string {
   const queued = queue.offlineQueuedCount(),
     stay = queue.needPersonCount();
   if (queued === 0 && stay === 0)
@@ -615,64 +603,20 @@ function withoutStale(
       }
     : row;
 }
-type KeptEdit = {
-  editor: Editor;
-  draft: Record<string, Typed>;
-  onServer?: boolean;
-  /** The account signed in as it was typed. */
-  account: string | null;
-};
-// A new record in the panel, with changes, that a page held when it closed without asking, as when another file
-// opens in its tab group, by workspace, Collection and table. The page opens it in the panel again.
-const keptEdits = new Map<string, KeptEdit>();
-export function hasKeptRecordDraft(workspaceId: string) {
-  return [...keptEdits.keys()].some((key) => JSON.parse(key)[0] === workspaceId);
-}
-// Another account signed in, which never sees what the one before typed in a Collection on a server.
-onAccountChanged((ended, switched) => {
-  for (const [scope, kept] of keptEdits)
-    if (ended.has(scope) || (switched && kept.onServer)) keptEdits.delete(scope);
-});
 /** Tests start without edits and changes an earlier test's page kept. */
 export function resetKeptCollectionEditsForTests(): void {
-  keptEdits.clear();
+  resetKeptRecordsForTests();
+  resetAccountNoticesForTests();
   resetWriteQueuesForTests();
 }
 
-/** Keep view state across refreshes, but never across Collection identities. */
+/** Keep view state across refreshes, but never across Collection identities, or from a signed-out copy to the Collection. */
 export function TransactionalCollectionPage(props: TransactionalCollectionPageProps) {
   const scope = JSON.stringify([props.workspaceId, props.dataset.datasetId, props.tableId]);
-  // The page opens afresh for another account, with nothing the one before typed or changed.
-  const now = useRef(props);
-  now.current = props;
-  const [account, setAccount] = useState<{ number: number; before?: OfflineCollectionWritesRead }>({
-    number: 0,
-  });
-  useLayoutEffect(
-    () =>
-      onAccountChanged((ended, switched) => {
-        const { offlineWrites } = now.current;
-        if (ended.has(scope))
-          setAccount(({ number, before }) => ({
-            number: number + 1,
-            before: switched ? offlineWrites : before,
-          }));
-      }),
-    [scope],
-  );
-  const reopen = useCallback(
-    () => setAccount(({ number, before }) => ({ number: number + 1, before })),
-    [],
-  );
-  return (
-    <ScopedCollectionPage
-      key={`${scope}:${account.number}`}
-      {...props}
-      reopen={reopen}
-      // Read for the account before, until the page is given a newer read.
-      offlineWrites={props.offlineWrites === account.before ? undefined : props.offlineWrites}
-    />
-  );
+  const signedOut = props.copy?.signedOut === true;
+  const ready = useSyncExternalStore(subscribeToTableChanges, () => tableReady(scope));
+  if (!ready && !signedOut) return <PendingState label="Loading records…" />;
+  return <ScopedCollectionPage key={`${scope}:${signedOut}`} {...props} />;
 }
 /** What the table's callbacks read when they run. They keep one identity, so the table's columns are built once. */
 interface Live {
@@ -736,7 +680,7 @@ function rememberFieldLookup(
 export function clearRememberedFieldLookupsForTests(): void {
   rememberedFieldLookups.clear();
 }
-function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen: () => void }) {
+function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const { workspaceId, dataset, tableId, invoke, onError, confirmDelete, onCustomAction } = props;
   const offline = props.copy?.offline ?? false;
   const savedPages =
@@ -915,16 +859,16 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
     focusInvalid = useRef(false);
   // The changes made to this table that its host has not confirmed. The queue is the table's one, by workspace,
   // Collection and table: every page of the table shares it, and an answer for another table reaches another queue.
-  const queue = useState(() =>
-    writeQueueFor(JSON.stringify([workspaceId, dataset.datasetId, tableId])),
-  )[0];
+  // A signed-out copy shows what the file holds and nothing of this window, so it has one of its own.
+  const queue = useState(() => {
+    const scope = JSON.stringify([workspaceId, dataset.datasetId, tableId]);
+    return props.copy?.signedOut ? new WriteQueue(scope, null, true) : writeQueueFor(scope);
+  })[0];
   // A page in a dialog or a shared canvas gives no way to take a notice back, so its workspace's shell does.
   const settleNotice = (identity: string) =>
     (props.onSettled ?? collectionChangeShell(workspaceId)?.onSettled)?.(identity);
   // This page's view of it, with the confirmed values this page's own records do not show yet.
-  const view = useState(() => queue.page(keptEdits.get(queue.scope)?.account ?? undefined))[0];
-  // Another account signed in, and the Collection is on a server, so what is typed here is not that account's.
-  const ended = view.ended;
+  const view = useState(() => queue.page())[0];
   useSyncExternalStore(queue.subscribe, queue.version);
   // The change the panel's new record sent, while the panel waits for its answer.
   const [awaiting, setAwaiting] = useState<number | null>(null),
@@ -948,8 +892,12 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
     else pendingResources.current.delete(fieldId);
     if (alive.current) setResourceBusy(pendingResources.current.size > 0);
   }
-  // Text an editor of the new record held when it went with the page, by field, which the kept record takes.
-  const leftInEditors = useRef<Record<string, Typed>>({});
+  const account = useListAccount(),
+    expired = props.onServer === true && account.expired;
+  // The session of a Collection on a server ran out or is changing, and no read has shown the records since. The
+  // page may yet have to go.
+  const unsure = useRef(false);
+  if (props.onServer && (account.expired || account.changing)) unsure.current = true;
   const alive = useRef(true),
     sequence = useRef(0),
     readActive = useRef<AbortController | null>(null);
@@ -1019,6 +967,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
   }
   /** A read of records succeeded, in a page, a view, or in place, so nothing about a failed one stays. */
   function settle(): void {
+    unsure.current = expired;
     setFailure(null);
     props.onSettled?.(loadIdentity);
   }
@@ -1065,8 +1014,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
       shown = loaded.rows;
     } catch (cause) {
       if (alive.current && sequence.current === mine && !abort.signal.aborted) {
-        setPage(null);
-        setDetails(null);
+        if (!unsure.current) {
+          setPage(null);
+          setDetails(null);
+        }
         // A placement's search, filters and sort still show, and Refresh reads with them.
         if (placement) setQuery(next);
         failLoad(`dohc could not load ${table?.name ?? "this Collection"}.`, cause, () => {
@@ -1128,8 +1079,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
       read: readForQueue,
       describe: () => props.onRefresh?.(),
     });
-    // The Collection turned out to be on a server, and another account opened this page.
-    if (view.ended()) props.reopen();
   });
   // A page that closes leaves the queue to go on without it: it sends what is unsent, and what it could not
   // confirm is on its cells when a page of the table opens again.
@@ -1235,10 +1184,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
     if (page === null) void load(next, []);
     else void reread(`dohc could not load ${table?.name ?? "this Collection"}.`);
   }, [contractKey]);
-  // A new record in the panel, with changes, when the page closes opens again once the page shows its records.
-  const keptKey = JSON.stringify([workspaceId, dataset.datasetId, tableId]);
-  const restoring = useRef(keptEdits.get(keptKey) ?? null);
-  useFieldRemovalBlocker(() => !!(restoring.current || editor || pendingResources.current.size));
   // The panel's new record's operation, by id in the rules now. Gone, the panel keeps what was typed but can't save it.
   const formOperation =
     (editor &&
@@ -1281,42 +1226,25 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
       draft[field.fieldId] !== undefined &&
       (changed || JSON.stringify(value) !== JSON.stringify(untouched(field))),
   );
-  const keeping = useRef<KeptEdit | null>(null),
-    endedNow = useRef(ended);
-  endedNow.current = ended;
-  keeping.current =
-    editor && typed && (!editor.column || Object.keys(draft).some((id) => id !== editor.column))
-      ? {
-          editor: { operation: editor.operation },
-          draft,
-          onServer: queue.ofAccount(),
-          account: view.account(),
-        }
-      : null;
-  useEffect(() => {
-    keptEdits.delete(keptKey);
-    // A new record whose change is with the queue is not kept: the queue has the change, and reports how it ended.
-    // One not opened again yet, because the page closed before its records showed, stays kept.
-    return () => {
-      const kept = keeping.current ?? restoring.current;
-      // Text an editor gave up before this ran is part of what is kept. Text given up after it is added to what was kept, below.
-      if (kept && awaitingRef.current === null && !endedNow.current())
-        keptEdits.set(keptKey, {
-          ...kept,
-          draft: { ...kept.draft, ...leftInEditors.current },
-        });
-    };
-  }, [keptKey]);
+  // One whose change is with the queue is not kept: the queue has the change, and reports how it ended.
+  const kept = useKeptRecords(queue, (untouched) =>
+    editor &&
+    awaitingRef.current === null &&
+    (untouched ||
+      (typed && (!editor.column || Object.keys(draft).some((id) => id !== editor.column))))
+      ? { operation: editor.operation, draft: { ...draft } }
+      : null,
+  );
+  useFieldRemovalBlocker(() => !!(kept.any() || editor || pendingResources.current.size));
   useLayoutEffect(() => {
-    const kept = restoring.current;
-    if (!kept || (visual ? visualRefresh === 0 || visualBusy : page === null)) return;
-    restoring.current = null;
-    openDraft.current = kept.editor;
+    if (editor || (visual ? visualRefresh === 0 || visualBusy : page === null)) return;
+    const next = kept.next();
+    if (!next) return;
     // Fields that changed while the page was closed flag their values, as for a change while it is open.
-    setDraft(kept.draft);
+    setDraft(next.draft);
     setInvalid({});
-    setEditor(kept.editor);
-  }, [page, visual, visualRefresh, visualBusy]);
+    setEditor({ operation: next.operation });
+  }, [page, visual, visualRefresh, visualBusy, editor]);
   const shownViewId = useRef<string | null>(null);
   useEffect(() => {
     const view = selectedView,
@@ -1647,44 +1575,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
     pendingResources.current.clear();
     setResourceBusy(false);
   }
-  // The record in the panel, as the page last had it, for text an editor gives up once the page has closed.
-  const openDraft = useRef<Editor | null>(null);
-  openDraft.current = editor;
-  // What is typed here is the account's that was signed in as the typing began. The page stays the earlier account's
-  // while anything that one had open is, and is the next one's from the first input after.
-  useLayoutEffect(() => {
-    const inputs = ["keydown", "pointerdown", "click", "focusin"] as const;
-    let earlier: Element[] = [];
-    const stop = () => {
-      for (const input of inputs) document.removeEventListener(input, passOn, true);
-    };
-    const passOn = () => {
-      if (restoring.current || openDraft.current || earlier.some((open) => open.isConnected))
-        return;
-      stop();
-      view.adopt();
-    };
-    const wait = () => {
-      for (const input of inputs) document.addEventListener(input, passOn, true);
-      passOn();
-    };
-    // A draft kept from before the page closed can be an earlier account's.
-    wait();
-    const unlisten = onAccountChanged((_, switched) => {
-      if (!switched) return;
-      earlier = [
-        ...(pageAnchorRef.current
-          ?.closest("section")
-          ?.querySelectorAll("[data-cell-editor], [data-new-record], [data-record-name-editor]") ??
-          []),
-      ];
-      wait();
-    });
-    return () => {
-      stop();
-      unlisten();
-    };
-  }, [view]);
   /**
    * Text still in an editor of the new record when the editor went, neither saved nor cancelled. While the page
    * is open it goes into the record as a value. Once the page has closed, as with its tab or its workspace, it
@@ -1699,20 +1589,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
       changeDraft(field.fieldId, value);
       return;
     }
-    const record = openDraft.current;
-    if (!record || awaitingRef.current !== null || ended()) return;
-    leftInEditors.current = { ...leftInEditors.current, [field.fieldId]: { value, under: field } };
-    const kept = keptEdits.get(keptKey) ?? {
-      editor: record,
-      draft: draftNow.current,
-      onServer: queue.ofAccount(),
-      account: view.account(),
-    };
-    keptEdits.set(keptKey, {
-      ...kept,
-      draft: { ...kept.draft, ...leftInEditors.current },
-    });
+    kept.add(field.fieldId, { value, under: field });
   }
+  const leftInDraft = useRef(keepDraftText);
+  leftInDraft.current = keepDraftText;
   function changeDraft(fieldId: string, value: AppBackendJson): void {
     const field = table?.fields.find((entry) => entry.fieldId === fieldId);
     if (!field) return;
@@ -1820,32 +1700,31 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
     values: Readonly<Record<string, CollectionValue>>,
     text?: { field: string; text: string },
   ): void {
-    if (ended()) return;
+    if (create && rowLeft()) {
+      const typed = Object.entries({ ...values, ...(text ? { [text.field]: text.text } : {}) });
+      const draft = Object.fromEntries(
+        typed.flatMap(([fieldId, value]) => {
+          const under = knownFields.current.get(fieldId),
+            json = jsonValue(value);
+          return under && json !== undefined ? [[fieldId, { value: json, under }]] : [];
+        }),
+      );
+      return kept.keep({ operation: create, draft });
+    }
     const named = (fieldId: string) => knownFields.current.get(fieldId)?.name ?? fieldId;
-    const kept: Record<string, CollectionValue> = Object.fromEntries(
+    const shown: Record<string, CollectionValue> = Object.fromEntries(
       Object.entries(values).map(([fieldId, value]) => [named(fieldId), value]),
     );
-    if (text) kept[named(text.field)] = text.text;
-    const shell = collectionChangeShell(workspaceId);
-    if (shell) {
-      const typed = Object.entries(kept)
-        .map(([field, value]) => `${field}: ${display(jsonValue(value))}`)
-        .join(", ");
-      const message = `${words} You typed: ${typed}`;
-      const identity = `collection-typed:${crypto.randomUUID()}`;
-      onError(message, new TextNotSavedError(message, typed), null, identity);
-      // The shell can close before the account changes, with its notices still on screen.
-      const settle = props.onSettled ?? shell.onSettled;
-      view.typed(() => settle?.(identity));
-    } else {
-      const id = retainUnsavedCollectionRecord(
-        workspaceId,
-        table?.name ?? dataset.name,
-        kept,
-        words,
-      );
-      view.typed(() => discardCollectionFieldWrite(id));
-    }
+    if (text) shown[named(text.field)] = text.text;
+    const collection = table?.name ?? dataset.name;
+    keepTyped(queue.account, { workspaceId, collection, words, values: shown });
+  }
+  /**
+   * The table went with a row half typed, as its account left or while the page can't tell whether the Collection
+   * is still there. The row opens in the panel again and nothing is created. Any other table that closes saves its row.
+   */
+  function rowLeft(): boolean {
+    return !tableSide.current && (listAccount().phase === "closing" || unsure.current);
   }
   /**
    * Saves the table's new row: one create with every value typed in it, and
@@ -1863,6 +1742,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
           : `dohc did not create this record. ${RULES_DISALLOW}`,
         values,
       );
+    if (rowLeft()) return keepUnsaved("", values);
     // The table gives a value back as soon as the create stops taking its field and the row takes typing. One can
     // still reach a save, as from an editor that was open over the row when the rules changed. It is never sent
     // and never dropped in silence: it is kept where the person can copy it, and the rest is saved.
@@ -1902,8 +1782,6 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
       },
       view,
     );
-    // The row has gone, and the table can open the next one in its place, for whoever is signed in now.
-    view.adopt();
   };
   function submitEditor(repeat = false): void {
     if (!editor || awaitingRef.current !== null) return;
@@ -1932,7 +1810,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
     const values: Record<string, Typed> = Object.fromEntries(
       form.map(({ field, value }) => [field.fieldId, { value, under: field }]),
     );
-    if (canQueueOffline || repeat) {
+    // Nothing answers until the server is back, or the person signed in again.
+    if (canQueueOffline || expired || repeat) {
       queue.enqueue(
         {
           kind: "create",
@@ -1943,10 +1822,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
         },
         view,
       );
-      if (repeat && editor.column) {
-        setDraft({ [editor.column]: values[editor.column]! });
-        view.adopt();
-      } else closeEditor();
+      if (repeat && editor.column) setDraft({ [editor.column]: values[editor.column]! });
+      else closeEditor();
       return;
     }
     // The panel waits from before the change is queued, since the queue can answer as it takes the change.
@@ -2242,14 +2119,16 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
       const field = knownFields.current.get(draft.field),
         now = live.current,
         row = now?.rows.get(draft.recordId);
+      if (draft.recordId === NEW_RECORD) return leftInDraft.current(draft);
       if (!field) return;
-      const shown = view.statuses.get(draft.recordId, draft.field);
-      // Text the cell shows already is no change to keep.
-      if (row && draft.text === display(cellValue(shown, row.values[draft.field]))) return;
+      const shown = view.statuses.get(draft.recordId, draft.field),
+        value = (Array.isArray(draft.value) && jsonValue(draft.value)) || draft.text;
+      // What the cell shows already is no change to keep.
+      if (row && display(value) === display(cellValue(shown, row.values[draft.field]))) return;
       queue.hold(
         { id: JSON.parse(draft.recordId) as string | number },
         field,
-        draft.text,
+        value,
         EDIT_LEFT_OPEN,
         row && now ? recordLabel(row, now.fields) : undefined,
         view,
@@ -2657,6 +2536,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps & { reopen
                         commitCell(record.id, field.fieldId, value);
                       }}
                       onClose={close}
+                      refused={status?.state === "refused"}
+                      onAbandon={(value) =>
+                        keepDraft({
+                          recordId: record.id,
+                          field: field.fieldId,
+                          text: display(value),
+                          value: value as CollectionValue,
+                        })
+                      }
                     />
                   );
                 }

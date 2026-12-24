@@ -1,3 +1,4 @@
+import { useAbandonedPick } from "@dohc/collection-views/table";
 import { HOVER_INTENT_MS } from "./reducedMotion";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Link2, Paperclip, Pencil } from "lucide-react";
@@ -319,8 +320,12 @@ export function ResourceCellEditor(props: {
   upload?: CollectionResources["uploadFile"];
   resolve?: CollectionResources["resolveRelation"];
   onError: CollectionResourceError;
+  /** dohc did not save the value it opens on, so Save sends it as it stands. */
+  refused?: boolean;
   onSave(value: AppBackendJson): void;
   onClose(): void;
+  /** The editor went with its page, holding a value neither saved nor cancelled. */
+  onAbandon(value: AppBackendJson): void;
   /** A file started or stopped uploading, for a host that holds what would go without it. */
   onBusy?(busy: boolean): void;
 }) {
@@ -334,6 +339,7 @@ export function ResourceCellEditor(props: {
     root.current?.querySelector<HTMLElement>("input, button")?.focus();
   }, []);
   const changed = JSON.stringify(value) !== JSON.stringify(opened);
+  const close = useAbandonedPick(changed ? () => props.onAbandon(value) : null, props.onClose);
   const input = {
     scope: props.scope,
     field,
@@ -350,7 +356,7 @@ export function ResourceCellEditor(props: {
         if (event.defaultPrevented || isComposingKey(event) || event.key !== "Escape") return;
         event.preventDefault();
         event.stopPropagation();
-        props.onClose();
+        close();
       }}
     >
       {field.type === "attachment" && props.upload ? (
@@ -370,7 +376,7 @@ export function ResourceCellEditor(props: {
         />
       ) : null}
       <div className="flex justify-end gap-2">
-        <SecondaryButton size="compact" onClick={props.onClose}>
+        <SecondaryButton size="compact" onClick={() => close()}>
           Cancel
         </SecondaryButton>
         {/* The table keeps this editor open, and comes back to Save, while it holds a value it has not saved. */}
@@ -379,8 +385,8 @@ export function ResourceCellEditor(props: {
           data-unsaved={changed || undefined}
           disabled={uploading}
           onClick={() => {
-            if (changed) props.onSave(value);
-            props.onClose();
+            if (changed || props.refused) props.onSave(value);
+            close();
           }}
         >
           Save

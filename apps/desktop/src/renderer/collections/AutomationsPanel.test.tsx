@@ -1,7 +1,14 @@
 // @vitest-environment jsdom
 
 import { type ReactElement, type ReactNode } from "react";
-import { cleanup, render as renderBare, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  render as renderBare,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -29,6 +36,9 @@ import {
 } from "./AutomationsPanel";
 import type { Automation, ValidAutomationSummary } from "./automationSentence";
 import type { AutomationTable } from "./automationDraft";
+import { AccountGate } from "../AccountGate";
+import { resetAccountNoticesForTests, useListReports } from "../accountNotices";
+import { hearListAccount, resetListAccountForTests, useListAccount } from "../listAccount";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 
 function Session({ children }: { children: ReactNode }) {
@@ -326,6 +336,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
   // A test that ends with a changed draft leaves it kept, as a panel does.
   resetKeptAutomationDraftsForTests();
+  resetAccountNoticesForTests();
+  resetListAccountForTests();
 });
 
 describe("the ⚡ panel", () => {
@@ -406,5 +418,81 @@ describe("the builder", () => {
       "Stamp the finish date!",
       "Nudge the owner",
     ]);
+  });
+});
+
+describe("a list's ⚡ panel, when another account signs in", () => {
+  let answers = 0;
+  const signIn = (account: string | null) =>
+    act(async () =>
+      hearListAccount(
+        { account, expired: false, relay: null, changes: ++answers, answer: answers },
+        true,
+      ),
+    );
+  const onError = vi.fn();
+  /** The panel as a list's page shows it. */
+  function ListPanel() {
+    const reports = useListReports("ws-1", useListAccount().account, { onError });
+    return (
+      <Panel onError={(words, error, retry) => reports.onError(words, error, retry ?? null)} />
+    );
+  }
+  const open = () =>
+    render(
+      <AccountGate>
+        <ListPanel />
+      </AccountGate>,
+    );
+  const name = () => screen.queryByRole<HTMLInputElement>("textbox", { name: "Name" })?.value;
+  const rename = async (user: ReturnType<typeof userEvent.setup>, to: string) => {
+    await user.click(await screen.findByRole("button", { name: "Stamp the finish date" }));
+    const input = screen.getByRole("textbox", { name: "Name" });
+    await user.clear(input);
+    await user.type(input, to);
+  };
+  afterEach(() => onError.mockReset());
+
+  it("brings back one draft from each side of a sign-out, one after the other", async () => {
+    const { written } = makeBridge(read([summary(stamp), summary(nudge)]), [], {
+      roundTripWrites: true,
+    });
+    const user = userEvent.setup();
+    await signIn("A");
+    open();
+    await rename(user, "Secret one");
+    await signIn(null);
+    await rename(user, "Secret two");
+    await signIn("A");
+    await waitFor(() => expect(name()).toMatch(/^Secret/));
+    const first = name();
+    // B sees neither.
+    await signIn("B");
+    await screen.findByRole("button", { name: "Stamp the finish date" });
+    expect(document.body.textContent).not.toContain("Secret");
+    expect(name()).toBeUndefined();
+    await signIn("A");
+    await waitFor(() => expect(name()).toBe(first));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(written).toHaveLength(1));
+    await waitFor(() => expect(name()).toBe(first === "Secret one" ? "Secret two" : "Secret one"));
+  });
+
+  it("does nothing on a Try again of the account that left", async () => {
+    const { bridge } = makeBridge(read([summary(stamp), summary(nudge)]));
+    const user = userEvent.setup();
+    await signIn("A");
+    open();
+    await rename(user, "Secret one");
+    bridge.writeCollectionAutomations.mockRejectedValueOnce(new Error("no connection"));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(onError).toHaveBeenCalled());
+    const again = onError.mock.calls.at(-1)![2] as (() => void) | null;
+    const asked = bridge.writeCollectionAutomations.mock.calls.length;
+    await signIn("B");
+    await act(async () => again?.());
+    expect(bridge.writeCollectionAutomations).toHaveBeenCalledTimes(asked);
+    await signIn("A");
+    await waitFor(() => expect(name()).toBe("Secret one"));
   });
 });
