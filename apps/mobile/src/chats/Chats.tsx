@@ -14,6 +14,7 @@ import {
 } from "react-native";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import type { AgentState } from "../agents/agentState";
+import { Sight } from "../agents/Sight";
 import { useAgentStates } from "../agents/useAgentStates";
 import { unsentChats } from "../conversation/outboxMessages";
 import { useOutboxState } from "../conversation/useOutbox";
@@ -459,18 +460,20 @@ export function ChatsScreen({
       <ChatsHeader workspace={current} scrolled={scrolled} />
       {notice}
       {showList ? (
-        <LegendList
-          data={items}
-          keyExtractor={keyOf}
-          getItemType={typeOf}
-          estimatedItemSize={44}
-          recycleItems
-          scrollEventThrottle={32}
-          onScroll={onScroll}
-          contentContainerStyle={{ paddingTop: 0, paddingBottom: insets.bottom + 24 }}
-          {...(refresh ?? {})}
-          renderItem={renderItem}
-        />
+        <Sight>
+          <LegendList
+            data={items}
+            keyExtractor={keyOf}
+            getItemType={typeOf}
+            estimatedItemSize={44}
+            recycleItems
+            scrollEventThrottle={32}
+            onScroll={onScroll}
+            contentContainerStyle={{ paddingTop: 0, paddingBottom: insets.bottom + 24 }}
+            {...(refresh ?? {})}
+            renderItem={renderItem}
+          />
+        </Sight>
       ) : null}
     </View>
   );

@@ -10,6 +10,7 @@ import {
   spokenState,
   type AgentStates,
   DONE_MS,
+  HANDOFF_MS,
 } from "./agentState";
 
 const NOW = 1_000_000_000;
@@ -115,7 +116,12 @@ function world() {
     }
   });
   const end = states.start();
-  const leave = states.want();
+  let unwant = states.want();
+  /** The one screen goes, and none takes over. */
+  const leave = () => {
+    unwant();
+    vi.advanceTimersByTime(HANDOFF_MS);
+  };
   return {
     states,
     changes,
@@ -124,6 +130,11 @@ function world() {
     recheckRuns,
     shows: (...chats: string[][]) => void (screen = chats),
     leave,
+    /** One screen goes as another comes, as React runs them: every cleanup, then every effect. */
+    handOver(next = states.want) {
+      unwant();
+      unwant = next();
+    },
     end,
     listening: () => listeners.size,
     publish,
@@ -422,6 +433,40 @@ it("shows a chat's newest finish, though an older one there was never seen", () 
   expect(w.finishes).toHaveBeenCalledTimes(2);
 });
 
+it("keeps a finish and what it watches from one screen to the next", () => {
+  const w = world();
+  w.shows();
+  w.runs(run("r-1"), run("r-2", "t-2", "Ada"));
+  w.notices(ended("r-1", { runResult: mine }));
+  // Ada's run went, and its Notice is still to come.
+  w.runs();
+  w.shows(["t-1"], ["t-2"]);
+  w.handOver(w.states.watch);
+  expect(w.says()).toBe("Nova is done");
+  w.handOver();
+  w.notices(ended("r-1", { runResult: mine }), ended("r-2", { runResult: mine }));
+  expect(w.says("t-2")).toBe("Ada is done");
+  // The app goes in the middle of one.
+  w.handOver(() => {
+    w.states.pause();
+    return w.states.want();
+  });
+  expect(w.says("t-1", "t-2")).toBeNull();
+});
+
+it("has no moment for a job that ended between two visits, however short", () => {
+  const w = world();
+  w.runs(run("r-1"));
+  w.leave();
+  // The runs outlive a visit for a moment, and the first answer of the next says this one went.
+  w.states.want();
+  expect(w.says()).toBe("Nova is working");
+  w.runs();
+  w.notices(ended("r-1", { runResult: mine }));
+  expect(w.finishes).not.toHaveBeenCalled();
+  expect(w.says()).toBeNull();
+});
+
 it("has no moment for a job that ends once the app is away, though no screen has heard", () => {
   const w = world();
   const [first, second] = [run("r-1"), run("r-2", "t-2")];
@@ -440,9 +485,9 @@ it("has no moment for a job that ends once the app is away, though no screen has
   // One the server names anew is watched again.
   w.runs(run("r-3"));
   w.states.pause();
-  expect(w.recheckRuns).toHaveBeenCalledTimes(1);
+  w.recheckRuns.mockClear();
   w.states.resume();
-  expect(w.recheckRuns).toHaveBeenCalledTimes(2);
+  expect(w.recheckRuns).toHaveBeenCalledTimes(1);
   w.runs(run("r-3"));
   w.notices(ended("r-3", { runResult: mine }));
   expect(w.finishes).toHaveBeenCalledTimes(1);
@@ -457,6 +502,7 @@ it("asks for no open questions while only a conversation watches", () => {
   expect(w.says()).toBe("Nova is working");
   expect(w.wantQuestions).not.toHaveBeenCalled();
   unwatch();
+  vi.advanceTimersByTime(HANDOFF_MS);
   expect(w.says()).toBeNull();
 });
 
@@ -500,6 +546,7 @@ it("has no moment for a job that ended unwatched, or whose Notice comes late", a
   w.notices(ended("r-3", { runResult: mine }));
   expect(w.says()).toBe("Nova is done");
   again();
+  vi.advanceTimersByTime(HANDOFF_MS);
   w.states.want();
   expect(w.says()).toBeNull();
   expect(w.finishes).toHaveBeenCalledTimes(1);

@@ -69,6 +69,8 @@ export const NO_FACTS: AgentFacts = { working: new Map(), asking: new Set(), don
 export const DONE_MS = 2_600;
 /** How long after it was last seen going a run's Notice still ends it before the person's eyes. */
 const WATCHED_MS = 30_000;
+/** How long one screen may take to hand over to the next. A finish and the runs watched stay through it. */
+export const HANDOFF_MS = 100;
 
 /** What the chat holding these threads says of its agents, or null for nothing. */
 export function agentState(facts: AgentFacts, threadIds: readonly string[]): AgentState | null {
@@ -139,13 +141,14 @@ export function createAgentStates(options: {
   let finishes = 0;
   let claimed = 0;
   let paused = false;
-  /** The runs held since before the app was last away. Each may have ended there, and a new answer names it anew. */
+  /** The runs held since before nobody last looked. Each may have ended then, and a new answer names it anew. */
   let old: ReadonlySet<PhoneAgentRun> = new Set();
   let fading: ReturnType<typeof setTimeout> | null = null;
   let facts = NO_FACTS;
   let key = "";
   let wants = 0;
   let release: (() => void)[] = [];
+  let leaving: ReturnType<typeof setTimeout> | null = null;
 
   /** Follows this phone's answers, whatever the list names yet, and with no screen wanting any of it. */
   function followAnswers() {
@@ -253,7 +256,15 @@ export function createAgentStates(options: {
     fading = null;
   }
 
+  /** Looks again, at nothing it held until the server says it still goes. */
+  function lookAnew() {
+    old = new Set(wakes.runs(workspaceId));
+    wakes.recheckRuns(workspaceId);
+  }
+
   function leave() {
+    if (leaving !== null) clearTimeout(leaving);
+    leaving = null;
     for (const each of release) each();
     release = [];
     lookAway();
@@ -264,7 +275,12 @@ export function createAgentStates(options: {
 
   function watch() {
     wants += 1;
-    if (wants === 1) {
+    if (leaving !== null) {
+      clearTimeout(leaving);
+      leaving = null;
+      compute();
+    } else if (wants === 1) {
+      lookAnew();
       release = [
         ...[wakes, questions, notices].map((source) => source.subscribe(compute)),
         wakes.wantRuns(workspaceId),
@@ -276,7 +292,7 @@ export function createAgentStates(options: {
       if (!wanted) return;
       wanted = false;
       wants -= 1;
-      if (wants === 0) leave();
+      if (wants === 0) leaving = setTimeout(leave, HANDOFF_MS);
     };
   }
 
@@ -303,14 +319,14 @@ export function createAgentStates(options: {
     },
     pause() {
       paused = true;
+      if (leaving !== null) leave();
       lookAway();
       compute();
     },
     resume() {
       if (!paused) return;
       paused = false;
-      old = new Set(wakes.runs(workspaceId));
-      wakes.recheckRuns(workspaceId);
+      lookAnew();
       compute();
     },
     start() {

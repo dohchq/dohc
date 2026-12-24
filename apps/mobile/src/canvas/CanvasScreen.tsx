@@ -47,6 +47,7 @@ import { useFailureReport, useKeptContentProblem } from "../workspace/useView";
 import { useCanvasSession } from "./CanvasSession";
 import { shownCards, type DrawnCanvas } from "./connected";
 import { canvasRows, gap, selectedCanvas } from "./overview";
+import { Sight } from "../agents/Sight";
 import { RoomWidget } from "./room/RoomWidget";
 import { useCanvasSources } from "./sources/useCanvasSources";
 import { useChatsUnread } from "./useChatsUnread";
@@ -479,109 +480,116 @@ function Overview() {
         <Menu onOpen={taps.cancel} />
       </View>
       {shownLayout ? strip : null}
-      <ScrollView
-        ref={stage}
-        key={drawn?.id ?? selection ?? "empty"}
-        contentContainerStyle={[styles.stage, side, { paddingBottom: 24 + widget.toastHeight }]}
-      >
-        {band}
-        {busy || (confirming && !shownLayout) ? (
-          <HoldScreen />
-        ) : !shownLayout ? (
-          <View style={styles.empty}>
-            {waitingForHome && workspaces.problem ? (
-              <Text style={[styles.message, { color: theme.danger }]} accessibilityRole="alert">
-                {accountWords.problem(workspaces.problem, serverName(signIn.origin))}
-              </Text>
-            ) : currentWorkspaceId === null ? (
-              <NoWorkspace />
-            ) : covered ? null : (
-              <Text style={[styles.message, { color: theme.muted }]}>
-                {unfinished ? words.unfinished(unfinished.title) : empty}
-              </Text>
-            )}
-            {writable && unfinished ? (
-              <ActionPill label={words.finish} onPress={() => create.finish(unfinished)} />
-            ) : canCreate && !drawn ? (
-              <ActionPill label={words.newCanvas} onPress={create.start} />
-            ) : null}
-            {currentWorkspaceId && !covered && (drawn || !canCreate) ? (
-              <ActionPill label={noticesWords.tryAgain} onPress={retry} />
-            ) : null}
-            {!sampleBuild && data ? (
-              <ActionPill label={workspaceWords.allWork} onPress={allWork} />
-            ) : null}
-            {!sampleBuild && !data ? (
-              <ActionPill
-                label={sharingWords.receivedCanvases}
-                onPress={() => router.push("/received")}
-              />
-            ) : null}
-            <ActionPill label={words.chats} onPress={() => router.push("/chats")} />
-            {waitingForHome ? (
-              <ActionPill label={noticesWords.tryAgain} onPress={reloadWorkspaces} />
-            ) : null}
-            {!sampleBuild && !data ? (
-              <ActionPill label={accountWords.settings} onPress={() => router.push("/settings")} />
-            ) : null}
-          </View>
-        ) : rows.length ? (
-          rows.map((row) => (
-            <View
-              key={row[0]!.id}
-              style={styles.row}
-              onLayout={({ nativeEvent }) => {
-                const id = widget.added;
-                if (id && row.some((card) => card.id === id))
-                  setReveal({ id, y: nativeEvent.layout.y });
-              }}
-            >
-              {row.map((card) => {
-                const isRoom = card.reference === "room";
-                const delta = card.bounds.y - Math.min(...row.map((c) => c.bounds.y));
-                return (
-                  <View
-                    key={card.id}
-                    style={{
-                      flex:
-                        row.length > 1 ? Math.max(0.8, Math.min(1.2, card.bounds.width / 400)) : 1,
-                      marginTop: Math.min(32, delta / 3),
-                    }}
-                  >
-                    {isRoom ? (
-                      <RoomWidget
-                        canvas={canvas}
-                        workspaceId={workspaceId}
-                        instance={instance}
-                        visible={visible}
-                        source={room}
-                        sticky={card.sticky}
-                        onPress={() => taps.tap("room")}
-                      />
-                    ) : (
-                      <Widget
-                        source={sources.source(card.id)}
-                        sticky={card.sticky}
-                        onPress={() => open(card.id)}
-                      />
-                    )}
-                  </View>
-                );
-              })}
+      <Sight>
+        <ScrollView
+          ref={stage}
+          key={drawn?.id ?? selection ?? "empty"}
+          contentContainerStyle={[styles.stage, side, { paddingBottom: 24 + widget.toastHeight }]}
+        >
+          {band}
+          {busy || (confirming && !shownLayout) ? (
+            <HoldScreen />
+          ) : !shownLayout ? (
+            <View style={styles.empty}>
+              {waitingForHome && workspaces.problem ? (
+                <Text style={[styles.message, { color: theme.danger }]} accessibilityRole="alert">
+                  {accountWords.problem(workspaces.problem, serverName(signIn.origin))}
+                </Text>
+              ) : currentWorkspaceId === null ? (
+                <NoWorkspace />
+              ) : covered ? null : (
+                <Text style={[styles.message, { color: theme.muted }]}>
+                  {unfinished ? words.unfinished(unfinished.title) : empty}
+                </Text>
+              )}
+              {writable && unfinished ? (
+                <ActionPill label={words.finish} onPress={() => create.finish(unfinished)} />
+              ) : canCreate && !drawn ? (
+                <ActionPill label={words.newCanvas} onPress={create.start} />
+              ) : null}
+              {currentWorkspaceId && !covered && (drawn || !canCreate) ? (
+                <ActionPill label={noticesWords.tryAgain} onPress={retry} />
+              ) : null}
+              {!sampleBuild && data ? (
+                <ActionPill label={workspaceWords.allWork} onPress={allWork} />
+              ) : null}
+              {!sampleBuild && !data ? (
+                <ActionPill
+                  label={sharingWords.receivedCanvases}
+                  onPress={() => router.push("/received")}
+                />
+              ) : null}
+              <ActionPill label={words.chats} onPress={() => router.push("/chats")} />
+              {waitingForHome ? (
+                <ActionPill label={noticesWords.tryAgain} onPress={reloadWorkspaces} />
+              ) : null}
+              {!sampleBuild && !data ? (
+                <ActionPill
+                  label={accountWords.settings}
+                  onPress={() => router.push("/settings")}
+                />
+              ) : null}
             </View>
-          ))
-        ) : (
-          <View style={styles.empty}>
-            {writable &&
-            data
-              ?.state(views.files)
-              .value?.some((f) => f.path === inkPath(canvasFolder(drawn!.id))) ? (
-              <ActionPill label={words.drawing} onPress={() => taps.tap("arrange")} />
-            ) : null}
-            <ActionPill label={words.room} onPress={() => taps.tap("room")} />
-          </View>
-        )}
-      </ScrollView>
+          ) : rows.length ? (
+            rows.map((row) => (
+              <View
+                key={row[0]!.id}
+                style={styles.row}
+                onLayout={({ nativeEvent }) => {
+                  const id = widget.added;
+                  if (id && row.some((card) => card.id === id))
+                    setReveal({ id, y: nativeEvent.layout.y });
+                }}
+              >
+                {row.map((card) => {
+                  const isRoom = card.reference === "room";
+                  const delta = card.bounds.y - Math.min(...row.map((c) => c.bounds.y));
+                  return (
+                    <View
+                      key={card.id}
+                      style={{
+                        flex:
+                          row.length > 1
+                            ? Math.max(0.8, Math.min(1.2, card.bounds.width / 400))
+                            : 1,
+                        marginTop: Math.min(32, delta / 3),
+                      }}
+                    >
+                      {isRoom ? (
+                        <RoomWidget
+                          canvas={canvas}
+                          workspaceId={workspaceId}
+                          instance={instance}
+                          visible={visible}
+                          source={room}
+                          sticky={card.sticky}
+                          onPress={() => taps.tap("room")}
+                        />
+                      ) : (
+                        <Widget
+                          source={sources.source(card.id)}
+                          sticky={card.sticky}
+                          onPress={() => open(card.id)}
+                        />
+                      )}
+                    </View>
+                  );
+                })}
+              </View>
+            ))
+          ) : (
+            <View style={styles.empty}>
+              {writable &&
+              data
+                ?.state(views.files)
+                .value?.some((f) => f.path === inkPath(canvasFolder(drawn!.id))) ? (
+                <ActionPill label={words.drawing} onPress={() => taps.tap("arrange")} />
+              ) : null}
+              <ActionPill label={words.room} onPress={() => taps.tap("room")} />
+            </View>
+          )}
+        </ScrollView>
+      </Sight>
       {!create.saving && !widget.saving && (title || !sampleBuild) ? (
         <View
           onLayout={(e) => setDock(e.nativeEvent.layout.height)}

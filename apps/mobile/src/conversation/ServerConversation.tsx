@@ -1318,9 +1318,11 @@ function Thread({
   const thread = state.value?.kind === "thread" ? state.value : null;
   const { data } = useAccountStores();
   const visible = useVisible();
+  const loaded = thread !== null;
   useWatchAgents(
     visible,
-    useMemo(() => new Set([threadId]), [threadId]),
+    // Not while it only loads, or failed to.
+    useMemo(() => new Set(loaded ? [threadId] : []), [loaded, threadId]),
   );
   // Every message that has been on screen, so the read position never moves back when the person scrolls up. A scroll
   // adds to it at once, and the read mark follows once scrolling rests, or when the thread hides or closes.

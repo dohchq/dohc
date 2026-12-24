@@ -9,8 +9,13 @@ import {
 } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
+import type { NoticeListState } from "../server/noticeStore";
+import { NO_QUESTIONS } from "../server/openQuestions";
+import type { OutboxState } from "../server/outbox";
 import { AgentStateLabel } from "./AgentStateLabel";
-import { NO_FACTS, type AgentFacts, type AgentState } from "./agentState";
+import type { NoticeRecord } from "../server/notices";
+import { createAgentStates, type AgentState, type AgentStates } from "./agentState";
+import { Sight } from "./Sight";
 import { useAgentStates, useWatchAgents } from "./useAgentStates";
 
 const world = vi.hoisted(() => ({
@@ -20,16 +25,19 @@ const world = vi.hoisted(() => ({
   app: "active",
   /** Where the label is in a window 800 high. */
   top: 100,
-  facts: null as unknown,
-  listeners: new Set<() => void>(),
+  /** Where the list it's in starts, 600 high, when it's in one. */
+  list: 100,
+  agents: null as AgentStates | null,
 }));
 
 vi.mock("react-native", () => {
   const Pass = ({ children }: { children?: ReactNode }) => h("span", null, children);
   type Measured = (x: number, y: number, width: number, height: number) => void;
-  const View = ({ children, ref }: { children?: ReactNode; ref?: Ref<unknown> }) => {
+  type Props = { children?: ReactNode; ref?: Ref<unknown>; collapsable?: false };
+  const View = ({ children, ref, collapsable }: Props) => {
     useImperativeHandle(ref, () => ({
-      measureInWindow: (then: Measured) => then(0, world.top, 100, 20),
+      measureInWindow: (then: Measured) =>
+        collapsable === false ? then(0, world.list, 100, 600) : then(0, world.top, 100, 20),
     }));
     return h("span", null, children);
   };
@@ -74,23 +82,29 @@ vi.mock("../account/AccountProvider", () => {
   const agents = {
     claim,
     unclaimed: (finish: number) => finish > world.claimed,
-    facts: () => world.facts,
-    subscribe(listener: () => void) {
-      world.listeners.add(listener);
-      return () => void world.listeners.delete(listener);
-    },
-    want: () => () => undefined,
-    watch: () => () => undefined,
   };
   const stores = { agents };
-  return { useAccountStores: () => stores };
+  const real = {
+    get agents() {
+      return world.agents;
+    },
+  };
+  return { useAccountStores: () => (world.agents ? real : stores) };
 });
 
 let close = async () => {};
 afterEach(async () => {
   await close();
   vi.unstubAllGlobals();
-  Object.assign(world, { entered: 0, claimed: 0, beats: 0, app: "active", top: 100 });
+  Object.assign(world, {
+    entered: 0,
+    claimed: 0,
+    beats: 0,
+    app: "active",
+    top: 100,
+    list: 100,
+    agents: null,
+  });
 });
 
 async function mount() {
@@ -158,6 +172,22 @@ it("has no beat for a row a list draws past its edges", async () => {
   expect(world.beats).toBe(1);
 });
 
+it("has no beat for a row past its list's edges, though still in the window", async () => {
+  const { render } = await mount();
+  const show = async (finish: number) => {
+    await render(null);
+    await render(h(Sight, null, h(AgentStateLabel, done(finish))));
+  };
+  for (const top of [15, 85, 700]) {
+    world.top = top;
+    await show(1);
+    expect(world.beats, String(top)).toBe(0);
+  }
+  world.top = 100;
+  await show(1);
+  expect(world.beats).toBe(1);
+});
+
 /** A chat list with a row for each thread. */
 function List({ visible, threads }: { visible: boolean; threads: string[] }) {
   const agentsIn = useAgentStates(visible);
@@ -173,16 +203,44 @@ function Conversation({ visible, threads }: { visible: boolean; threads: Readonl
 }
 
 it("plays a finish from the screen on top only, and says it once back to the one that shows it", async () => {
-  const finishes = (thread: string, finish: number) =>
+  const listeners = new Set<() => void>();
+  const subscribe = (listener: () => void) => {
+    listeners.add(listener);
+    return () => void listeners.delete(listener);
+  };
+  const none = () => () => undefined;
+  let runs = ["t-a", "t-b", "t-a"].map((threadId, index) => ({
+    runId: `r-${index + 1}`,
+    threadId,
+    messageId: "m-1",
+    agentId: "nova",
+    agentName: "Nova",
+    leaseMs: 30_000,
+  }));
+  const over: NoticeRecord[] = [];
+  world.agents = createAgentStates({
+    workspaceId: "w1",
+    scope: { origin: "https://dohc.test", accountId: "ana" },
+    wakes: {
+      wantRuns: none,
+      runs: () => runs,
+      recheckRuns: () => void (runs = runs.map((run) => ({ ...run }))),
+      subscribe,
+    },
+    questions: { state: () => NO_QUESTIONS, subscribe, want: none, reread: () => 1 },
+    notices: { state: () => ({ agentRuns: over }) as unknown as NoticeListState, subscribe },
+    outbox: { state: () => null as unknown as OutboxState, subscribe },
+  });
+  const finishes = (run: string) =>
     act(async () => {
-      const facts: AgentFacts = {
-        ...NO_FACTS,
-        done: new Map([[thread, { agentId: "nova", name: "Nova", finish }]]),
-      };
-      world.facts = facts;
-      for (const listener of world.listeners) listener();
+      runs = runs.filter((each) => each.runId !== run);
+      over.push({
+        workspaceId: "w1",
+        target: { run },
+        runResult: { outcome: "finished", askedBy: "owner" },
+      } as unknown as NoticeRecord);
+      for (const listener of [...listeners]) listener();
     });
-  world.facts = NO_FACTS;
   const { screen, render } = await mount();
   const [a, b] = [new Set(["t-a"]), new Set(["t-b"])];
   const stack = (top: "list" | "a" | "b") => [
@@ -192,15 +250,15 @@ it("plays a finish from the screen on top only, and says it once back to the one
   ];
   // In b, over a, over the list: a job in a finishes where nothing shows it.
   await render(stack("b"));
-  await finishes("t-a", 1);
+  await finishes("r-1");
   expect(world).toMatchObject({ entered: 0, beats: 0 });
-  expect(screen.textContent).toBe("");
-  await finishes("t-b", 2);
+  expect(screen.textContent).toBe("Novais workingNovais working");
+  await finishes("r-2");
   expect(world.beats, "the reply is on screen").toBe(1);
-  await finishes("t-a", 3);
+  await finishes("r-3");
   expect(world.beats).toBe(1);
-  // Back at the list while it still says so.
+  // Back at the list while it still says so of both: only the one nothing showed has its moment.
   await render(stack("list"));
-  expect(screen.textContent).toBe("\u2713Novais done");
+  expect(screen.textContent).toBe("\u2713Novais done\u2713Novais done");
   expect(world).toMatchObject({ entered: 1, beats: 2 });
 });

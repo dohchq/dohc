@@ -111,7 +111,7 @@ export interface ChatWakes {
   wantRuns(workspaceId: string): () => void;
   /** The agents known to run in the workspace now. The same object until they change. None isn't proof that none does. */
   runs(workspaceId: string): readonly PhoneAgentRun[];
-  /** Asks at once whether the runs it knows still go. They stay until the answer, which is new objects even if the same. */
+  /** Asks whether the runs it knows still go, at once or when next wanted. They stay until the answer, which is new objects even if the same. */
   recheckRuns(workspaceId: string): void;
   /** The conversation's lines' Try again states, by wake ID. The same object until one changes. */
   retries(workspaceId: string, target: WakeTarget): ReadonlyMap<string, WakeRetry>;
@@ -788,6 +788,7 @@ export function createChatWakes(options: {
       if (!place || place.runs.active.length === 0) return;
       place.runs.digest = "";
       place.runs.recheck = true;
+      if (place.runs.wanted === 0) return;
       place.hold?.abort();
       place.hold = null;
       hold(workspaceId);
