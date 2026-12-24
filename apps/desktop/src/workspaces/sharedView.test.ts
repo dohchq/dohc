@@ -1226,6 +1226,39 @@ describe("a shared view refresh that stops partway", () => {
     expect(owedAtFlush[0]).toBe(true);
   });
 
+  it("flushes a kept file's folder before forgetting that it was kept", async () => {
+    const share = await stoppedShare();
+    failFirstRewrite();
+    await share.refresh();
+    await writeFile(share.file(TWO), "my edit");
+    await refreshKeepingTwo(share);
+    await expectHeld(share, TWO, "my edit");
+
+    await rename(share.file(TWO), share.file("mine.md"));
+    const kept = () => readFile(share.record("share-collision-record.json"), "utf8");
+    const atFlush: Array<{ disk: string | null; kept: boolean }> = [];
+    beforeOpen = async (path) => {
+      if (path !== share.file("docs")) return;
+      atFlush.push({
+        disk: await share.disk(TWO).catch(() => null),
+        kept: (await kept()).includes(TWO),
+      });
+    };
+    await share.capture();
+    expect((await share.debt()).collisionPaths).toEqual(new Set());
+    expect(atFlush).toContainEqual({ disk: "two-C", kept: true });
+  });
+
+  it("refreshes when a folder it changed cannot be opened to flush it", async () => {
+    const share = await stoppedShare();
+    beforeOpen = async (path) => {
+      if (path === share.file("docs")) throw Object.assign(new Error("denied"), { code: "EACCES" });
+    };
+    expect(await share.refresh()).toMatchObject({ ok: true });
+    expect(await share.disk(ONE)).toBe("one-B");
+    expect((await share.debt()).pendingPaths).toEqual(new Set());
+  });
+
   it("keeps the owner's newer writes when it stops before recording what the pull changed", async () => {
     const share = await stoppedShare();
     await stopBeforeRecording(share);
