@@ -1,0 +1,169 @@
+import { createContext, use } from "react";
+import { z } from "zod";
+
+// What each widget last showed this person, kept on this device. It holds short fingerprints and
+// ids, never names, paths or contents. A widget whose content differs from it is due a mark.
+const Entry = z.object({
+  shown: z.record(z.string(), z.string()),
+  // Someone else's change the person has not seen, that no part here can compare.
+  unseen: z.literal(true).optional(),
+});
+type Entry = z.infer<typeof Entry>;
+type Widget = Entry & {
+  // Newer values the widget shows, until a mark for them has been on screen.
+  next: Map<string, string>;
+  // Moves with each change that is due. 0 while none is.
+  beat: number;
+  saving: boolean;
+};
+
+const PREFIX = "dohc:seen:";
+let beats = 0;
+
+/** The widgets of one canvas. A damaged, full or unavailable store leaves marks working from memory. */
+export class SeenCanvas {
+  private readonly prefix: string;
+  private readonly widgets = new Map<string, Widget>();
+  private readonly listeners = new Map<string, Set<() => void>>();
+
+  constructor(home: string, canvas: string) {
+    this.prefix = `${PREFIX}${home}:${canvas}:`;
+  }
+
+  /**
+   * A widget has loaded `value` for one part of what it shows. The first value ever is taken quietly.
+   * `own`: the whole difference is a change made in this widget.
+   */
+  show(id: string, part: string, value: string, own = false): void {
+    const widget = this.widget(id);
+    const last = widget.shown[part];
+    if (last === undefined || own || last === value) {
+      const waited = widget.next.delete(part);
+      if (last !== value) {
+        widget.shown[part] = value;
+        this.save(id, widget);
+      }
+      if (waited) this.settle(id, widget);
+      return;
+    }
+    if (widget.next.get(part) === value) return;
+    widget.next.set(part, value);
+    this.due(id, widget);
+  }
+
+  /** Someone else's change that has no value to compare, such as an agent's work in this widget. */
+  markUnseen(id: string): void {
+    const widget = this.widget(id);
+    const known = widget.unseen;
+    widget.unseen = true;
+    if (!known) this.save(id, widget);
+    this.due(id, widget);
+  }
+
+  /** The mark for everything now due has been on screen. */
+  seen(id: string): void {
+    const widget = this.widget(id);
+    if (!widget.beat) return;
+    for (const [part, value] of widget.next) widget.shown[part] = value;
+    widget.next.clear();
+    delete widget.unseen;
+    this.write(id, widget);
+    this.settle(id, widget);
+  }
+
+  /** Drops what is kept for widgets no longer on this canvas. */
+  keep(ids: ReadonlySet<string>): void {
+    for (const id of this.widgets.keys()) if (!ids.has(id)) this.widgets.delete(id);
+    forget((key) => key.startsWith(this.prefix) && !ids.has(key.slice(this.prefix.length)));
+  }
+
+  beat = (id: string): number => this.widget(id).beat;
+
+  subscribe(id: string, listener: () => void): () => void {
+    const all = this.listeners.get(id) ?? new Set();
+    this.listeners.set(id, all.add(listener));
+    return () => void all.delete(listener);
+  }
+
+  private widget(id: string): Widget {
+    let widget = this.widgets.get(id);
+    if (!widget) {
+      const kept = read(this.prefix + id);
+      widget = {
+        shown: { ...kept?.shown },
+        ...(kept?.unseen ? { unseen: true as const } : {}),
+        next: new Map(),
+        beat: kept?.unseen ? ++beats : 0,
+        saving: false,
+      };
+      this.widgets.set(id, widget);
+    }
+    return widget;
+  }
+
+  private due(id: string, widget: Widget) {
+    widget.beat = ++beats;
+    this.tell(id);
+  }
+
+  private settle(id: string, widget: Widget) {
+    if (widget.next.size > 0 || widget.unseen || !widget.beat) return;
+    widget.beat = 0;
+    this.tell(id);
+  }
+
+  private tell(id: string) {
+    for (const listener of this.listeners.get(id) ?? []) listener();
+  }
+
+  // Many parts can load together, so they share one write.
+  private save(id: string, widget: Widget) {
+    if (widget.saving) return;
+    widget.saving = true;
+    queueMicrotask(() => {
+      if (widget.saving && this.widgets.get(id) === widget) this.write(id, widget);
+    });
+  }
+
+  private write(id: string, widget: Widget) {
+    widget.saving = false;
+    const entry: Entry = { shown: widget.shown, ...(widget.unseen ? { unseen: true } : {}) };
+    try {
+      localStorage.setItem(this.prefix + id, JSON.stringify(entry));
+    } catch {
+      // Marks go on from memory. After a restart this widget compares with its last saved record.
+    }
+  }
+}
+
+function read(key: string): Entry | undefined {
+  try {
+    const value = localStorage.getItem(key);
+    return value === null ? undefined : Entry.safeParse(JSON.parse(value)).data;
+  } catch {
+    return undefined;
+  }
+}
+
+function forget(gone: (key: string) => boolean) {
+  try {
+    for (const key of Object.keys(localStorage)) if (gone(key)) localStorage.removeItem(key);
+  } catch {
+    // Nothing kept, nothing to drop.
+  }
+}
+
+/** Drops what is kept for canvases no longer in this home. */
+export function keepSeenCanvases(home: string, canvases: ReadonlySet<string>): void {
+  const prefix = `${PREFIX}${home}:`;
+  forget((key) => key.startsWith(prefix) && !canvases.has(key.slice(prefix.length).split(":")[0]!));
+}
+
+export interface SeenWidget {
+  show(part: string, value: string, own?: boolean): void;
+  markUnseen(): void;
+}
+
+/** The widget this component is drawn in. Null outside a canvas. */
+export const SeenWidgetContext = createContext<SeenWidget | null>(null);
+export const useSeenWidget = () => use(SeenWidgetContext);

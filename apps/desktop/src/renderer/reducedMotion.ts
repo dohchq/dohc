@@ -36,6 +36,17 @@ export function animate(
   });
 }
 
+const GLOW_MS = 900;
+/** One light over `el`, fading once. With reduced motion it holds still, then goes. */
+export function glow(el: Element) {
+  if (typeof el.animate !== "function") return null;
+  const still = prefersReducedMotion();
+  return el.animate([{ opacity: 1 }, { opacity: still ? 1 : 0 }], {
+    duration: still ? ACK_MS : GLOW_MS,
+    easing: "ease-out",
+  });
+}
+
 // GTK updates Electron's native preference without notifying existing media
 // queries. Read that preference only on visible Linux windows.
 export function initReducedMotion(): () => void {

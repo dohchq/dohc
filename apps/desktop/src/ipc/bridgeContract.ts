@@ -1401,6 +1401,15 @@ export const ReadWorkspaceTextPayload = z.object({
 });
 export type ReadWorkspaceTextPayload = z.infer<typeof ReadWorkspaceTextPayload>;
 
+// What each file holds, as short tokens a widget compares with the ones it last showed.
+export const MAX_FILE_TOKENS = 256;
+export const FileTokensPayload = z.object({
+  workspaceId: WORKSPACE_ID,
+  paths: z.array(PATH_STRING).max(MAX_FILE_TOKENS),
+});
+// In the order asked. Null when a file can't be read now, "gone" when there is none.
+export const FileTokensResult = z.object({ tokens: z.array(z.string().max(100).nullable()) });
+
 const previewRequest = z.strictObject({ workspaceId: WORKSPACE_ID, requestId: z.uuid() });
 export const ReadDocumentPreviewPayload = z.union([
   previewRequest.extend({ relativePath: PATH_STRING }),

@@ -94,6 +94,7 @@
   "desktop:read-crash-report": { "guard": "trusted-sender", "scope": "device", "handlerCheck": null, "capability": "crash.read" },
   "desktop:read-old-window-state": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "rendererWorkspaceSessions.current(event.sender)" }, "capability": "window.old.read" },
   "desktop:go-to-workspace-window": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "rendererWorkspaceSessions.current(event.sender)" }, "capability": "window.old.go" },
+  "desktop:file-tokens": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "file.read" },
   "desktop:list-large-files": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "file.list" },
   "desktop:make-work-reference": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "work.reference.make" },
   "desktop:make-message-link": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "chat.message.link" },

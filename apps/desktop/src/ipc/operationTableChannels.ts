@@ -184,6 +184,7 @@ export const OPERATION_TABLE_CHANNELS = {
   readCollectionCopiesLeft: "desktop:read-collection-copies-left",
   readCrashReport: "desktop:read-crash-report",
   readDiagnostics: "desktop:read-diagnostics",
+  fileTokens: "desktop:file-tokens",
   readDocumentPreview: "desktop:read-document-preview",
   readExplorerMenu: "desktop:read-explorer-menu",
   readExternalOpen: "desktop:read-external-open",
