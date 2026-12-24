@@ -8,6 +8,7 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { useSeenDoc } from "./canvas/seenFile";
 import type { ExcalidrawCanvasProps } from "./ExcalidrawCanvas";
 import type { ReportButtonError } from "./collections/useAutomationButtons";
 import {
@@ -149,7 +150,9 @@ export function DrawingView({
     switchReadPending,
     switchUnresyncedRef,
     localBuffer,
+    live: engineMode,
   });
+  useSeenDoc(engine.doc);
   const blankFile = !engineMode && editor.getDraft().trim() === "";
   const [imageLoadFailures, setImageLoadFailures] = useState(0);
   const [imageLoadAttempt, setImageLoadAttempt] = useState(0);

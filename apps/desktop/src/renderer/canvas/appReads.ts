@@ -75,7 +75,8 @@ export function answered(reads: AppReads, read: AppRead, limit = MAX_READS): boo
     return false;
   }
   // The same revision with another answer changed with time alone.
-  const from = last?.[2] ?? (kept.low === undefined ? revision : Math.max(kept.low, kept.covered ?? -1));
+  const from =
+    last?.[2] ?? (kept.low === undefined ? revision : Math.max(kept.low, kept.covered ?? -1));
   const due = from < revision && last?.[1] !== read.answer;
   kept.reads.push([read.read, read.answer, revision]);
   if (due) kept.due = Math.max(kept.due ?? -1, revision);
@@ -100,7 +101,9 @@ function drop(reads: AppReads, limit: number): void {
   for (const { reads: all } of Object.values(reads)) count += all.length;
   for (; count > limit; count -= 1) {
     // The Collection with the most reads gives up its oldest, so a busy one can't push out a quiet one.
-    const fullest = Object.values(reads).reduce((a, b) => (b.reads.length > a.reads.length ? b : a));
+    const fullest = Object.values(reads).reduce((a, b) =>
+      b.reads.length > a.reads.length ? b : a,
+    );
     const [, , revision] = fullest.reads.shift()!;
     fullest.low = Math.min(fullest.low ?? revision, revision);
   }

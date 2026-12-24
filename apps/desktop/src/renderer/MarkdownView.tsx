@@ -1,5 +1,6 @@
 import { documentWords } from "@dohc/interface-words/documents";
 import { hasPrimaryModifier, shortcutText } from "../shortcuts/shortcutRegistry";
+import { useSeenDoc } from "./canvas/seenFile";
 import { COMMAND_ROWS } from "./commands/commandRows";
 import { PENDING_SHARE } from "@dohc/workspace-contracts/save-state";
 import { RecordButtonsRow, type RecordHistoryTarget } from "./collections/RecordButtonsRow";
@@ -593,6 +594,7 @@ export function MarkdownView(props: {
   const readOnlyRef = useRef(readOnly);
   readOnlyRef.current = readOnly;
   const engineMode = displayDoc !== null;
+  useSeenDoc(displayDoc);
   const engineModeRef = useRef(engineMode);
   engineModeRef.current = engineMode;
   // The plain file's autosave: the write chain, conflicts, flushes and

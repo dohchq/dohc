@@ -1,0 +1,66 @@
+import { useEffect } from "react";
+import type * as Y from "yjs";
+import { bridge } from "../bridge";
+import { ENGINE_SOURCED_ORIGIN } from "../collab/engineYDocProvider";
+import { useSeenWidget } from "./seen";
+
+const RETRY_MS = 2_000;
+
+/** Compares the file a widget shows with what it showed last. `revision` moves when the file may have changed. */
+export function useSeenFile(workspaceId: string, path: string, revision: unknown): void {
+  const seen = useSeenWidget();
+  useEffect(() => {
+    if (!seen) return;
+    let retry: ReturnType<typeof setTimeout> | undefined;
+    let current = true;
+    const check = (again: boolean) => {
+      const failed = () => {
+        if (current && again) retry = setTimeout(check, RETRY_MS, false);
+      };
+      bridge()
+        .fileTokens({ workspaceId, paths: [path] })
+        .then(({ tokens: [token] }) => {
+          if (!current) return;
+          if (token) seen.file(token);
+          else failed();
+        }, failed);
+    };
+    check(true);
+    return () => {
+      current = false;
+      clearTimeout(retry);
+    };
+  }, [seen, workspaceId, path, revision]);
+}
+
+/** A widget's source is missing, which it says in place of its content. */
+export function SeenGone(): null {
+  const seen = useSeenWidget();
+  useEffect(() => seen?.file("gone"), [seen]);
+  return null;
+}
+
+/**
+ * Reports the edits a live document takes. One from the engine was made outside this window. Any
+ * other was made here, in this widget unless the person is working in another one.
+ */
+export function useSeenDoc(doc: Y.Doc | null): void {
+  const seen = useSeenWidget();
+  useEffect(() => {
+    if (!seen || !doc) return;
+    const stop = seen.editing();
+    const meta = doc.getMap("meta");
+    const onTransaction = (transaction: Y.Transaction) => {
+      // What the engine notes about the file is not part of what it shows.
+      const shown = [...transaction.changedParentTypes.keys()].some(
+        (type) => type._item === null && type !== (meta as unknown),
+      );
+      if (shown) seen.edited(transaction.origin !== ENGINE_SOURCED_ORIGIN && seen.here());
+    };
+    doc.on("afterTransaction", onTransaction);
+    return () => {
+      doc.off("afterTransaction", onTransaction);
+      stop();
+    };
+  }, [seen, doc]);
+}

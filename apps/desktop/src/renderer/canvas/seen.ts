@@ -21,6 +21,10 @@ type Widget = Entry & {
   // The app's writes still out, and the answers that came meanwhile with the writes each waits for.
   writes: Set<string>;
   held: { read: AppRead; waits: Set<string> }[];
+  // Its live editors. One that has reported an edit reports all of them.
+  editors: number;
+  reports: boolean;
+  elsewhere?: { at: number; later?: ReturnType<typeof setTimeout> };
 };
 
 /** What main saw a widget's app do. A write ends with where it was saved, if it was. */
@@ -30,6 +34,8 @@ export type AppEvent =
   | { kind: "wrote"; id: string; saved?: { dataset: string; revision: number } };
 
 const APP_SAVE_MS = 250;
+// Edits closer together than this are one change, such as a person typing on another computer.
+const RUN_MS = 2_000;
 
 const PREFIX = "dohc:seen:";
 let beats = 0;
@@ -72,6 +78,47 @@ export class SeenCanvas {
     widget.unseen = true;
     if (!known) this.save(id, widget);
     this.due(id, widget);
+  }
+
+  /** An editor in this widget shows its file live, and reports each edit until the returned call. */
+  editing(id: string): () => void {
+    const widget = this.widget(id);
+    widget.editors += 1;
+    return () => {
+      widget.editors -= 1;
+      if (widget.editors === 0) widget.reports = false;
+    };
+  }
+
+  /** A live editor took an edit made in this widget, or anywhere else. */
+  edited(id: string, here: boolean): void {
+    const widget = this.widget(id);
+    widget.reports = true;
+    if (here) return;
+    const last = widget.elsewhere;
+    clearTimeout(last?.later);
+    const now = Date.now();
+    widget.elsewhere = { at: now };
+    if (!last || now - last.at >= RUN_MS) return this.markUnseen(id);
+    // A run of edits lights the widget as it starts, and once more when it is over.
+    widget.elsewhere.later = setTimeout(() => {
+      if (this.widgets.get(id) === widget) this.markUnseen(id);
+    }, RUN_MS);
+  }
+
+  /**
+   * The token of the file this widget shows. A live editor has already reported what changed it. The
+   * token can come before the editor's own report, so an editor that has said nothing yet gets a moment.
+   */
+  file(id: string, token: string): void {
+    const widget = this.widget(id);
+    const last = widget.shown.file;
+    if (last === undefined || last === token || widget.editors === 0 || widget.reports)
+      return this.show(id, "file", token, widget.reports);
+    setTimeout(() => {
+      if (this.widgets.get(id) === widget && widget.shown.file === last)
+        this.show(id, "file", token, widget.reports);
+    }, RUN_MS);
   }
 
   /**
@@ -148,6 +195,8 @@ export class SeenCanvas {
         saving: false,
         writes: new Set(),
         held: [],
+        editors: 0,
+        reports: false,
       };
       this.widgets.set(id, widget);
     }
@@ -220,11 +269,26 @@ export function keepSeenCanvases(home: string, canvases: ReadonlySet<string>): v
   forget((key) => key.startsWith(prefix) && !canvases.has(key.slice(prefix.length).split(":")[0]!));
 }
 
+const canvases = new Map<string, SeenCanvas>();
+
+/** The one record of a canvas in this window, whether or not it is on screen. */
+export function seenCanvas(home: string, canvas: string): SeenCanvas {
+  const key = JSON.stringify([home, canvas]);
+  let seen = canvases.get(key);
+  if (!seen) canvases.set(key, (seen = new SeenCanvas(home, canvas)));
+  return seen;
+}
+
 export interface SeenWidget {
   show(part: string, value: string, own?: boolean): void;
   markUnseen(): void;
   app(event: AppEvent): void;
   appFiles(digest: string): void;
+  editing(): () => void;
+  edited(here: boolean): void;
+  /** Whether an edit made in this window was made in this widget: the person is in no other one. */
+  here(): boolean;
+  file(token: string): void;
 }
 
 /** The widget this component is drawn in. Null outside a canvas. */

@@ -79,6 +79,8 @@ import { isWorkFileRefused, readError } from "../../ipc/errorWords";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { deferCalendarDate } from "../collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "../fieldRemoval";
+import { keepSeenCanvases, seenCanvas } from "./seen";
+import { SeenGone } from "./seenFile";
 import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { closeTopMenu, useDismiss } from "../ui/useDismiss";
@@ -745,6 +747,9 @@ function Desk({
     clearReport,
   );
   const records = useMemo(() => allRecords.filter((r) => !r.layout.deleted), [allRecords]);
+  useEffect(() => {
+    if (records.length) keepSeenCanvases(workspaceId, new Set(records.map((r) => r.layout.id)));
+  }, [workspaceId, records]);
   const deleted = useMemo(() => allRecords.filter((r) => r.layout.deleted), [allRecords]);
   const deletedFolders = useMemo(
     () => new Set(deleted.map((r) => canvasFolder(r.layout.id))),
@@ -3758,6 +3763,17 @@ const CanvasLayer = memo(function CanvasLayer({
     [resolved, sourcesRef],
   );
   const cards = useMemo(() => record.layout.cards.filter(isKnownCard), [record.layout.cards]);
+  const seen = seenCanvas(workspaceId, canvas);
+  useEffect(() => {
+    // Threads load on their own, and only for the canvas on screen.
+    if (visible && !loading && !threadsError)
+      seen.keep(
+        new Set([
+          ...record.layout.cards.map((card) => card.id),
+          ...(localThreads ?? []).map((link) => "thread:" + link.id),
+        ]),
+      );
+  }, [seen, record.layout.cards, localThreads, visible, loading, threadsError]);
   const placements = useMemo<Placement[]>(() => {
     const front = nextZ(record.layout.cards);
     const next: Placement[] = cards.map((c) => ({
@@ -4007,6 +4023,7 @@ const CanvasLayer = memo(function CanvasLayer({
               "Opening…"
             ) : (
               <>
+                {!unread && <SeenGone />}
                 <FileQuestion />
                 <p>
                   {unread
@@ -4195,6 +4212,7 @@ const CanvasLayer = memo(function CanvasLayer({
         ref={stageRef}
         visible={visible}
         loading={loading}
+        seen={seen}
         placements={placements}
         ink={ink}
         camera={camera}

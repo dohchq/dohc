@@ -14,7 +14,7 @@ type Light = {
   play(): void;
 };
 let lights: Light[] = [];
-let views: { ratio(value: number): void; watching: boolean }[] = [];
+let views: { ratio(value: number, window?: number): void; watching: boolean }[] = [];
 let hidden = false;
 
 beforeEach(() => {
@@ -41,9 +41,18 @@ beforeEach(() => {
     class {
       view = {
         watching: false,
-        ratio: (value: number) => act(() => this.heard([{ intersectionRatio: value }])),
+        ratio: (value: number, window = 0) =>
+          act(() =>
+            this.heard([
+              {
+                intersectionRatio: value,
+                intersectionRect: { width: 1000 * window, height: 1000 },
+                rootBounds: { width: 1000, height: 1000 },
+              },
+            ]),
+          ),
       };
-      constructor(readonly heard: (entries: { intersectionRatio: number }[]) => void) {
+      constructor(readonly heard: (entries: unknown[]) => void) {
         views.push(this.view);
       }
       observe() {
@@ -265,4 +274,74 @@ it("forgets removed widgets and canvases, and no other home", async () => {
     "dohc:seen:home:canvas:a",
     "dohc:seen:other:gone:a",
   ]);
+});
+
+it("lights a widget larger than the window, whose shown part is a small share of it", async () => {
+  const seen = canvas();
+  await change(seen, "1");
+  render(<ChangeGlow seen={seen} id="a" open />);
+  await change(seen, "2");
+  views[0]!.ratio(0.01, 0.01);
+  expect(lights).toHaveLength(0);
+  views[0]!.ratio(0.01, 0.6);
+  expect(lights).toHaveLength(1);
+});
+
+const read = (revision: number, answer: string) =>
+  ({ kind: "read", dataset: "d", read: "r", answer, revision }) as const;
+
+it("lights an app whose answer an outside change made different, and not again after", async () => {
+  const seen = canvas();
+  seen.app("a", read(4, "x"));
+  seen.app("a", read(5, "x"));
+  expect(seen.beat("a")).toBe(0);
+  seen.app("a", read(6, "y"));
+  expect(seen.beat("a")).toBeGreaterThan(0);
+  seen.seen("a");
+  seen.app("a", read(6, "y"));
+  // Time alone changed the answer.
+  seen.app("a", read(6, "z"));
+  expect(seen.beat("a")).toBe(0);
+});
+
+it("waits for an app's own write before it judges what the app read meanwhile", async () => {
+  const seen = canvas();
+  seen.app("a", read(4, "x"));
+  seen.app("a", { kind: "write", id: "w1" });
+  seen.app("a", read(5, "y"));
+  expect(seen.beat("a")).toBe(0);
+  seen.app("a", { kind: "wrote", id: "w1", saved: { dataset: "d", revision: 5 } });
+  expect(seen.beat("a")).toBe(0);
+  // This one was refused, so the change is someone else's.
+  seen.app("a", { kind: "write", id: "w2" });
+  seen.app("a", read(6, "z"));
+  // A write sent after the answer can't be in it.
+  seen.app("a", { kind: "write", id: "w3" });
+  seen.app("a", { kind: "wrote", id: "w2" });
+  expect(seen.beat("a")).toBeGreaterThan(0);
+});
+
+it("keeps an app's answers and a waiting light over a restart", async () => {
+  vi.useFakeTimers();
+  const seen = canvas();
+  seen.app("a", read(4, "x"));
+  vi.runAllTimers();
+  const next = canvas();
+  next.app("a", read(5, "y"));
+  vi.runAllTimers();
+  vi.useRealTimers();
+  const last = canvas();
+  expect(last.beat("a")).toBeGreaterThan(0);
+  last.seen("a");
+  expect(canvas().beat("a")).toBe(0);
+});
+
+it("lights an app once for new files, and starts its answers over", async () => {
+  const seen = canvas();
+  seen.appFiles("a", "1");
+  seen.app("a", read(4, "x"));
+  seen.appFiles("a", "2");
+  seen.seen("a");
+  seen.app("a", read(9, "other"));
+  expect(seen.beat("a")).toBe(0);
 });

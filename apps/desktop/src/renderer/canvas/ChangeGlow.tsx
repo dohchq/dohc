@@ -25,6 +25,13 @@ export function SeenWidgetProvider(props: { seen: SeenCanvas; id: string; childr
       markUnseen: () => seen.markUnseen(id),
       app: (event: AppEvent) => seen.app(id, event),
       appFiles: (digest: string) => seen.appFiles(id, digest),
+      editing: () => seen.editing(id),
+      edited: (here: boolean) => seen.edited(id, here),
+      here: () => {
+        const card = document.activeElement?.closest<HTMLElement>("[data-cv-id]");
+        return !card || card.dataset.cvId === id;
+      },
+      file: (token: string) => seen.file(id, token),
     }),
     [seen, id],
   );
@@ -51,10 +58,9 @@ export function ChangeGlow({ seen, id, open }: { seen: SeenCanvas; id: string; o
     const wake = () => setAwake(!document.hidden);
     wake();
     document.addEventListener("visibilitychange", wake);
-    const views = new IntersectionObserver(
-      (entries) => setInView(fills(entries.at(-1)!)),
-      { threshold: STEPS },
-    );
+    const views = new IntersectionObserver((entries) => setInView(fills(entries.at(-1)!)), {
+      threshold: STEPS,
+    });
     views.observe(light.current!);
     return () => {
       document.removeEventListener("visibilitychange", wake);
