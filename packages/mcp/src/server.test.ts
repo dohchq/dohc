@@ -537,6 +537,20 @@ describe("share-level tool profiles", () => {
     expect(await introduction("--share-access", "view")).not.toContain("dohc_start_file_chat");
   });
 
+  it.each([
+    ["an owner's agent", []],
+    ["a view agent", ["--share-access", "view"]],
+    ["a comment agent", ["--share-access", "comment"]],
+    ["an edit agent", ["--share-access", "edit"]],
+    ["an agent with one tool", ["--tool", "dohc_reply_to_chat"]],
+  ])("introduces %s only to tools it has", async (_agent, access) => {
+    const { client, names } = await connectedToolNames(
+      parseArgs(["--workspace", "/w", "--home", "/h", ...access]),
+    );
+    const named = client.getInstructions()?.match(/dohc_[a-z_]+/g) ?? [];
+    expect(named.filter((tool) => !names.includes(tool))).toEqual([]);
+  });
+
   it.each(["view", "comment", "edit"] as const)(
     "offers the %s profile the read tools and only its permitted changes",
     async (shareAccess) => {
