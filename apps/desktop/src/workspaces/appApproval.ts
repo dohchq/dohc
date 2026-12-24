@@ -1,9 +1,14 @@
-import { datasetRevisionsCompatibleWithSources } from "@dohc/app-backend-runtime/dataset-host";
+import type { AppAccessChange } from "@dohc/cli/app-publication";
+import {
+  datasetRevisionsCompatibleWithSources,
+  hasGeneratedDatasetSources,
+} from "@dohc/app-backend-runtime/dataset-host";
 import { addedAppAccess } from "@dohc/security-contract/app-access";
 import { carriesAppGrant } from "@dohc/security-contract/app-grants";
 import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
 import type { AppDatasetCapability, DatasetRevision } from "@dohc/security-contract/dataset";
+import { displayAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
 
 /** Who approves an app, as main knows it. Never built from what a caller says about itself. */
 export interface AppApprover {
@@ -68,27 +73,52 @@ export function assertMayApprove(
     (held, next) => by.keptRules?.has(keptRule(held, next)) === true,
   );
   if (!added.length) return;
-  const asks = `This app asks to ${asksFor(added)}, which ${approval.active ? "its approval doesn't allow" : "no one has approved yet"}.`;
-  const keeps = approval.active ? " The approved version keeps running." : "";
-  if (candidate.versionId !== "main")
-    throw new Error(
-      `${asks} Merge this version into Main first. A person can then approve it in dohc.${keeps}`,
-    );
-  if (by.restoring)
-    throw new Error(
-      `${asks} A person must restore it in dohc: open the app's Earlier versions and choose Review.${keeps}`,
-    );
+  const next =
+    candidate.versionId !== "main"
+      ? "Merge this version into Main first. A person can then approve it in dohc."
+      : by.restoring
+        ? "A person must restore it in dohc: open the app, choose App access, then choose Review beside that version under Earlier versions."
+        : "It is waiting for a person to approve it in dohc: open the app and choose App access.";
   throw new Error(
-    `${asks} It is waiting for a person to approve it in dohc: open the app and choose App access.${keeps}`,
+    `This app asks to ${asksFor(added)}, which ${approval.active ? "its approval doesn't allow" : "no one has approved yet"}. ${next}`,
   );
 }
 
+/** What another build of an app adds to the access it holds and drops from it, for the person who decides. */
+export function compareAccess(
+  held: AppPublicationCandidate,
+  next: AppPublicationCandidate,
+  keptRules: ReadonlySet<string>,
+): AppAccessChange {
+  const bounded = (words: string[]) =>
+    (words.length > 64 ? [...words.slice(0, 63), `use ${words.length - 63} more`] : words).map(
+      (entry) => entry.slice(0, 1200),
+    );
+  return {
+    adds: bounded(addedAppAccess(held, next, (a, b) => keptRules.has(keptRule(a, b)))),
+    // Rules that changed are already in `adds`.
+    drops: bounded(addedAppAccess(next, held, () => true)),
+  };
+}
+
 type RulesWithSources = { revision: DatasetRevision; schemaSql: string; operationSource: string };
-/** Reads a list's rules, now and as an earlier revision saved them. */
+/** Reads a list's rules, now and as an earlier revision saved them. An archived list isn't active. */
 export interface ListRules {
-  current(datasetId: string): Promise<RulesWithSources>;
+  current(datasetId: string): Promise<RulesWithSources & { active: boolean }>;
   saved(datasetId: string, revisionSha256: string): Promise<RulesWithSources>;
 }
+
+const datasetsOf = (candidate: AppPublicationCandidate) =>
+  candidate.capabilities.filter((cap): cap is AppDatasetCapability => cap.kind === "dataset");
+
+/** The fields one of the app's actions uses: all of the action's, unless the app limits a create to fewer. */
+const fieldsUsed = (
+  cap: AppDatasetCapability,
+  { revision }: RulesWithSources,
+  operationId: string,
+) =>
+  cap.createFields?.find((entry) => entry.operationId === operationId)?.fieldIds ??
+  revision.definition.operations.find((entry) => entry.operationId === operationId)?.fieldIds;
 
 /**
  * Which of the app's lists changed rules since `held` without giving its actions more reach: the two revisions are
@@ -100,36 +130,81 @@ export async function checkKeptRules(
   next: AppPublicationCandidate,
   open: () => Promise<ListRules>,
 ): Promise<ReadonlySet<string>> {
+  const pairs = datasetsOf(next).flatMap((cap) => {
+    const prior = held && datasetsOf(held).find((entry) => entry.datasetId === cap.datasetId);
+    return prior && prior.revisionSha256 !== cap.revisionSha256 ? [{ prior, cap }] : [];
+  });
   const kept = new Set<string>();
-  for (const cap of next.capabilities) {
-    if (cap.kind !== "dataset") continue;
-    const prior = held?.capabilities.find(
-      (entry): entry is AppDatasetCapability =>
-        entry.kind === "dataset" && entry.datasetId === cap.datasetId,
-    );
-    if (!prior || prior.revisionSha256 === cap.revisionSha256) continue;
-    try {
-      const rules = await open();
-      const [before, after] = await Promise.all([
-        rules.saved(cap.datasetId, prior.revisionSha256),
-        rules.current(cap.datasetId),
-      ]);
-      if (
-        before.revision.revisionSha256 !== prior.revisionSha256 ||
-        after.revision.revisionSha256 !== cap.revisionSha256 ||
-        !datasetRevisionsCompatibleWithSources(before, after)
-      )
-        continue;
-      const fieldsOf = ({ revision }: RulesWithSources, operationId: string) =>
-        revision.definition.operations.find((entry) => entry.operationId === operationId)?.fieldIds;
-      const gained = cap.operationIds.some((operationId) => {
-        const fields = fieldsOf(before, operationId);
-        return !fields || fieldsOf(after, operationId)?.some((field) => !fields.includes(field));
-      });
-      if (!gained) kept.add(keptRule(prior, cap));
-    } catch {
-      // Unread rules are not kept rules.
-    }
-  }
+  if (!pairs.length) return kept;
+  const rules = await open().catch(() => null);
+  await Promise.all(
+    pairs.map(async ({ prior, cap }) => {
+      try {
+        const [before, after] = await Promise.all([
+          rules!.saved(cap.datasetId, prior.revisionSha256),
+          rules!.current(cap.datasetId),
+        ]);
+        if (
+          before.revision.revisionSha256 === prior.revisionSha256 &&
+          after.revision.revisionSha256 === cap.revisionSha256 &&
+          datasetRevisionsCompatibleWithSources(before, after) &&
+          cap.operationIds.every((operationId) => {
+            const fields = fieldsUsed(prior, before, operationId);
+            return fieldsUsed(cap, after, operationId)?.every((field) => fields?.includes(field));
+          })
+        )
+          kept.add(keptRule(prior, cap));
+      } catch {
+        // Unread rules are not kept rules.
+      }
+    }),
+  );
   return kept;
+}
+
+/** How long the access card waits for lists' rules. A synced home reads them from its server. */
+export const APPROVED_LISTS_WAIT_MS = 3000;
+
+/**
+ * An approval's lists as the card shows them: what each action does under the rules it was approved with, whether
+ * any list has other rules now, and whether those stopped the app. It reads every list at once and leaves out the
+ * ones it can't read in time.
+ */
+export async function readApprovedLists(
+  held: AppPublicationCandidate,
+  open: (signal: AbortSignal) => Promise<ListRules>,
+  signal: AbortSignal,
+): Promise<{ shown: Map<string, AppDatasetCapability>; changed: boolean; stopped: boolean }> {
+  const answer = { shown: new Map<string, AppDatasetCapability>(), changed: false, stopped: false };
+  const lists = datasetsOf(held);
+  if (!lists.length) return answer;
+  const wait = AbortSignal.any([signal, AbortSignal.timeout(APPROVED_LISTS_WAIT_MS)]);
+  const late = new Promise<void>((resolve) =>
+    wait.addEventListener("abort", () => resolve(), { once: true }),
+  );
+  const read = open(wait).then((rules) =>
+    Promise.all(
+      lists
+        .map(async (cap) => {
+          const now = await rules.current(cap.datasetId);
+          const changed = now.revision.revisionSha256 !== cap.revisionSha256;
+          const then = changed ? await rules.saved(cap.datasetId, cap.revisionSha256) : now;
+          if (wait.aborted) return;
+          answer.changed ||= changed;
+          answer.stopped ||=
+            !now.active || (changed && !datasetRevisionsCompatibleWithSources(then, now));
+          answer.shown.set(
+            cap.datasetId,
+            displayAppDatasetCapability(
+              cap,
+              then.revision,
+              hasGeneratedDatasetSources(then.revision, then.schemaSql),
+            ),
+          );
+        })
+        .map((list) => list.catch(() => undefined)),
+    ),
+  );
+  await Promise.race([read.catch(() => undefined), late]);
+  return answer;
 }

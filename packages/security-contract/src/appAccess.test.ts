@@ -155,6 +155,39 @@ describe("addedAppAccess", () => {
     expect(addedAppAccess(app(responses), app(files))).toHaveLength(1);
   });
 
+  it("counts a kind of access it doesn't know, and one that shares a known kind's address", () => {
+    const strange = { ...costs, kind: "stream" } as unknown as AppDatasetCapability;
+    expect(addedAppAccess(app(), app(strange))).toHaveLength(1);
+    expect(addedAppAccess(app(costs), app(strange))).toHaveLength(1);
+    expect(addedAppAccess(app(strange), app(costs))).toEqual(["use Trip costs"]);
+    expect(addedAppAccess(app(strange), app(structuredClone(strange)))).toEqual([]);
+    const files = { ...responses, kind: "collection-stream" } as unknown as typeof responses;
+    expect(addedAppAccess(app(responses), app(files))).toHaveLength(1);
+    expect(addedAppAccess(app(files), app(responses))).toHaveLength(1);
+  });
+
+  it("counts a field it doesn't know as wider when it's dropped, since it may be a limit", () => {
+    const limit = { maxRows: 10 };
+    const limited = { ...costs.operations[0]!, ...limit };
+    for (const held of [
+      { ...app(costs), ...limit },
+      app({ ...costs, ...limit }),
+      app({ ...costs, operations: [limited, costs.operations[1]!] }),
+      app({ ...responses, ...limit }),
+    ] as AppAccess[]) {
+      const next = held.capabilities[0]!.kind === "dataset" ? app(costs) : app(responses);
+      expect(addedAppAccess(held, next)).toHaveLength(1);
+    }
+  });
+
+  it("compares the work summary, agent messages and sign-in by value", () => {
+    for (const key of ["workSummary", "agent", "signIn"] as const) {
+      const wide = { ...app(), [key]: { all: true } } as unknown as AppAccess;
+      expect(addedAppAccess({ ...app(), [key]: true }, wide)).toHaveLength(1);
+      expect(addedAppAccess(wide, structuredClone(wide))).toEqual([]);
+    }
+  });
+
   it("counts a link read that names no fields", () => {
     expect(addedAppAccess(app(costs), app(read()))).toHaveLength(1);
   });

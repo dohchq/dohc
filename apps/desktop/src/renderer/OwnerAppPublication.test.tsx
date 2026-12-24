@@ -121,7 +121,7 @@ function checkedAnswer(
   appRoot: string,
   rows: Checked["ended"],
   source: NonNullable<Checked["source"]> | string,
-  more: Partial<Pick<Checked, "staged" | "history" | "rulesChanged">> = {},
+  more: Partial<Pick<Checked, "staged" | "history" | "collectionsChanged">> = {},
 ): Checked {
   const approval = rows.find((row) => row.approved) ?? null;
   const read = typeof source === "string" ? null : source;
@@ -559,7 +559,11 @@ describe("owner app publication", () => {
     const unread = "dohc could not read this app's source. trip/main.tsx is waiting to be saved.";
     function local(
       rows: LocalRow[] = [],
-      options: { revision?: string; capabilities?: Capability[] } = {},
+      options: {
+        revision?: string;
+        capabilities?: Capability[];
+        change?: NonNullable<Extract<OwnerAppPublicationResult, { kind: "prepared" }>["change"]>;
+      } = {},
     ) {
       return async (request: OwnerAppPublicationRequest): Promise<OwnerAppPublicationResult> => {
         if (request.action === "checkLocal")
@@ -572,6 +576,7 @@ describe("owner app publication", () => {
             ...prepared,
             local: true,
             capabilities: options.capabilities ?? [approvedAccess],
+            ...(options.change ? { change: options.change } : {}),
           };
         if (request.action === "approve")
           return { ...published, publicationId: localRow.publicationId, local: true };
@@ -821,11 +826,14 @@ describe("owner app publication", () => {
           accessApproval,
         }) as LocalRow;
       const access = () => screen.getByTestId("app-access");
+      const same = { adds: [], drops: [] };
+      const changed = (options: Parameters<typeof local>[1], row = approvedFor(wide[0]!)) =>
+        api.publishOwnerApp.mockImplementation(
+          local([row], { revision: "e".repeat(64), ...options }),
+        );
 
       it("shows all the active approval allows when the edited source asks for less", async () => {
-        api.publishOwnerApp.mockImplementation(
-          local([approvedFor(wide[0]!)], { revision: "e".repeat(64), capabilities: narrow }),
-        );
+        changed({ capabilities: narrow, change: { adds: [], drops: ['run "submit" in Orders'] } });
         renderLocal();
         await openLocal();
         await ready();
@@ -833,6 +841,7 @@ describe("owner app publication", () => {
         const pending = screen.getByTestId("app-access-pending");
         expect(pending.textContent).toContain("Reads records");
         expect(pending.textContent).not.toContain("Adds records");
+        expect(pending.textContent).toContain('Can no longer run "submit" in Orders');
         expect(screen.getByRole("heading", { name: "Waiting for your approval" })).toBeTruthy();
       });
 
@@ -853,9 +862,10 @@ describe("owner app publication", () => {
       });
 
       it("shows one list when the change asks for the same access", async () => {
-        api.publishOwnerApp.mockImplementation(
-          local([approvedFor(wide[0]!)], { revision: "e".repeat(64) }),
-        );
+        // The approval came without each action's details, which decides nothing here.
+        const bare = parseAppDatasetCapability(wide[0]!);
+        const operations = bare.operations.map(({ display: _, ...rest }) => rest);
+        changed({ change: same }, approvedFor({ ...bare, operations }));
         renderLocal();
         await openLocal();
         await ready();
@@ -863,11 +873,44 @@ describe("owner app publication", () => {
         expect(await stateText()).toContain("It asks for nothing new.");
       });
 
+      it("says a list's rules changed when no action or field shows it", async () => {
+        changed({ change: { adds: ["use the changed rules of Orders"], drops: [] } });
+        renderLocal();
+        await openLocal();
+        await ready();
+        expect(screen.getByTestId("app-access-pending").textContent).toContain(
+          "Can also use the changed rules of Orders",
+        );
+        expect(await stateText()).not.toContain("nothing new");
+      });
+
+      it("shows the change when main couldn't compare it", async () => {
+        changed({});
+        renderLocal();
+        await openLocal();
+        await ready();
+        expect(screen.getByTestId("app-access-pending")).toBeTruthy();
+      });
+
+      it("says the approved version stopped instead of that it keeps running", async () => {
+        changed({ change: { adds: ["use the changed rules of Orders"], drops: [] } }, {
+          ...approvedFor(wide[0]!),
+          active: false,
+        } as LocalRow);
+        renderLocal();
+        await openLocal();
+        await ready();
+        expect(await stateText()).toContain("The approved version has stopped.");
+        expect(await stateText()).not.toContain("keeps running");
+      });
+
       it("offers the same source for approval once its Collection's rules changed", async () => {
         const answers = local([approvedFor(wide[0]!)]);
         api.publishOwnerApp.mockImplementation(async (request) =>
           request.action === "checkLocal"
-            ? checkedAnswer("trip", [approvedFor(wide[0]!)], checkedSource, { rulesChanged: true })
+            ? checkedAnswer("trip", [approvedFor(wide[0]!)], checkedSource, {
+                collectionsChanged: true,
+              })
             : answers(request),
         );
         renderLocal();

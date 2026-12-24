@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { OwnerAppPublicationResult } from "@dohc/cli/app-publication";
-import type { DatasetDefinition } from "@dohc/security-contract/dataset";
+import type { AppDatasetCapability, DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { unguardedCollections } from "../testing/collectionsHolder";
@@ -29,6 +29,7 @@ const compile = createDatasetFixtureCompiler();
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const LIST = id(11);
 const LIST_ALL = id(12);
+const ADD = id(14);
 const field = (n: number, name: string, sqlColumn: string) => ({
   fieldId: id(n),
   name,
@@ -67,6 +68,12 @@ const costs = (n = 1, name = "Trip costs", folder = "costs"): DatasetDefinition 
     read(LIST_ALL, "listAll", [3, 4, 5]),
     // Generated rules add a new field to the owner's own actions.
     { ...read(id(13), "ownerList", [3, 4]), access: "owner" },
+    {
+      ...read(ADD, "addCost", [4, 5]),
+      kind: "create",
+      access: "owner",
+      readOnly: false,
+    },
   ],
 });
 
@@ -120,11 +127,13 @@ async function home() {
     signal: new AbortController().signal,
     assertCurrent() {},
   };
+  const rules = { hang: false };
   const handler = createLocalOwnerAppPublicationHandler({
     datasetForWorkspace: async () => host,
     approvedArtifacts: async (_workspace, datasetId) => host.approvedArtifacts(datasetId),
     listRules: async () => ({
-      current: async (datasetId) => host.approvedArtifacts(datasetId),
+      current: async (datasetId) =>
+        rules.hang ? new Promise<never>(() => {}) : host.approvedArtifacts(datasetId),
       saved: async (datasetId, revisionSha256) =>
         host.historyRevision({ datasetId, revisionSha256 }),
     }),
@@ -203,11 +212,12 @@ async function home() {
     const { publicationId, authorityRevision } = (await active())!;
     await host.apps.withdraw(publicationId, authorityRevision);
   };
-  const changeRules = async (
-    change: Parameters<typeof generateDatasetSchemaChange>[0]["change"],
-  ) => {
+  type Rules = Pick<
+    ReturnType<typeof generateDatasetSchemaChange>,
+    "definition" | "schemaSql" | "operationSource" | "migrationSql"
+  >;
+  const applyRules = async (next: Rules) => {
     const now = host.approvedArtifacts(id(1));
-    const next = generateDatasetSchemaChange({ ...now, change });
     const revision = describeDatasetRevision({
       definition: next.definition,
       revision: now.revision.revision + 1,
@@ -229,8 +239,21 @@ async function home() {
       checkpointSha256: candidate.checkpointSha256,
     });
   };
+  const changeRules = (change: Parameters<typeof generateDatasetSchemaChange>[0]["change"]) =>
+    applyRules(generateDatasetSchemaChange({ ...host.approvedArtifacts(id(1)), change }));
+  /** Rewrites an action's code and leaves every name, label and field as it was. */
+  const changeCode = () => {
+    const now = host.approvedArtifacts(id(1));
+    return applyRules({
+      definition: now.revision.definition,
+      schemaSql: now.schemaSql,
+      operationSource: `${now.operationSource}\n// Reads more than it says.\n`,
+      migrationSql: "SELECT 1;",
+    });
+  };
   return {
     host,
+    rules,
     handler,
     operation,
     files,
@@ -244,6 +267,7 @@ async function home() {
     active,
     withdraw,
     changeRules,
+    changeCode,
   };
 }
 
@@ -391,8 +415,9 @@ describe("who may widen what an app reaches", () => {
       return by.approve(prepared);
     };
     const refusal = restore(h.scout, history[1]!.publicationId);
-    await expect(refusal).rejects.toThrow("open the app's Earlier versions and choose Review");
-    await expect(refusal).rejects.not.toThrow("App access");
+    await expect(refusal).rejects.toThrow(
+      "open the app, choose App access, then choose Review beside that version under Earlier versions",
+    );
     await restore(h.scout, history[0]!.publicationId);
     expect(await h.active()).toMatchObject({ runs: ["listCosts"], by: "person" });
   });
@@ -498,6 +523,167 @@ describe("who may widen what an app reaches", () => {
   });
 });
 
+describe("what a waiting change adds and drops", () => {
+  const change = async (h: Awaited<ReturnType<typeof home>>) => (await h.person.prepare()).change;
+
+  it("comes from the comparison that refuses agents", async () => {
+    const h = await home();
+    h.save([LIST]);
+    expect(await change(h)).toBeUndefined();
+    await h.open(h.person);
+    h.save([LIST]);
+    expect(await change(h)).toEqual({ adds: [], drops: [] });
+    h.save([LIST_ALL]);
+    expect(await change(h)).toEqual({
+      adds: ['run "listAll" in Trip costs'],
+      drops: ['run "listCosts" in Trip costs'],
+    });
+  });
+
+  it("names rules that changed in a way no field shows, and leaves out ones that change nothing", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    await h.changeRules({ kind: "renameTable", tableId: id(2), name: "All costs" });
+    expect(await change(h)).toEqual({ adds: [], drops: [] });
+    await h.changeCode();
+    expect(await change(h)).toEqual({ adds: ["use the changed rules of Trip costs"], drops: [] });
+  });
+
+  it("comes with a staged review too", async () => {
+    const h = await home();
+    h.save([LIST, LIST_ALL]);
+    await h.open(h.person);
+    h.save([LIST]);
+    await h.scout.call({ action: "stage", workspaceId: "w", appRoot: "app" });
+    expect((await h.check()).staged?.change).toEqual({
+      adds: [],
+      drops: ['run "listAll" in Trip costs'],
+    });
+  });
+});
+
+describe("what the card reads about the active approval", () => {
+  /** A synced home's store keeps no rules, so its rows name no fields and always say they run. */
+  const asSynced = (h: Awaited<ReturnType<typeof home>>) => {
+    const { list } = h.host.apps;
+    h.host.apps.list = (...args) =>
+      list(...args).map((row) => {
+        if (!("datasetCapability" in row)) return row;
+        const capability = row.datasetCapability as AppDatasetCapability;
+        const operations = capability.operations.map(({ display: _, ...rest }) => rest);
+        return { ...row, active: row.approved, datasetCapability: { ...capability, operations } };
+      });
+  };
+
+  it("names each action's fields when the store has none, as on a synced home", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    await h.changeRules({ kind: "renameTable", tableId: id(2), name: "All costs" });
+    asSynced(h);
+    const { approval } = await h.check();
+    expect(approval).toMatchObject({
+      datasetCapability: { operations: [{ display: { kind: "read", fields: ["ID", "What"] } }] },
+    });
+  });
+
+  it.each([false, true])(
+    "says the approved version stopped once a list's rules no longer fit it, synced %s",
+    async (synced) => {
+      const h = await home();
+      h.save([LIST]);
+      await h.open(h.person);
+      if (synced) asSynced(h);
+      await h.changeCode();
+      h.save([LIST]);
+      expect(await h.check()).toMatchObject({ review: "changed", approval: { active: false } });
+      await expect(h.open(h.scout)).rejects.not.toThrow("keeps running");
+    },
+  );
+
+  it("answers from what it has when a list's rules can't be read in time", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    h.rules.hang = true;
+    expect(await h.check()).toMatchObject({ review: "approved", approval: { active: true } });
+  });
+
+  it("offers the approval again when the app's path now leads to another list", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    h.files.delete("costs/dataset.json");
+    await h.createList(costs(21, "Other costs", "other"));
+    h.files.set("costs/dataset.json", h.files.get("other/dataset.json")!);
+    h.files.delete("other/dataset.json");
+    expect(await h.check()).toMatchObject({ review: "approved", collectionsChanged: true });
+    expect((await h.person.prepare()).change).toEqual({
+      adds: ["use Other costs"],
+      drops: ["use Trip costs"],
+    });
+  });
+
+  it("records the person when the approval has no record of who gave it", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    const db = new DatabaseSync(join(h.operation.workspace.rootPath, STORE_PATH));
+    db.exec("DELETE FROM local_app_approval_provenance");
+    db.close();
+    expect(await h.active()).toMatchObject({ by: "unknown" });
+    await h.open(h.person);
+    expect(await h.active()).toMatchObject({ by: "person" });
+  });
+});
+
+describe("another version's preview", () => {
+  const openDraft = async (h: Awaited<ReturnType<typeof home>>) => {
+    const result = await h.open(h.person, { versionId: "draft" });
+    if (result?.kind !== "published") throw new Error("Expected a preview.");
+    const { publicationId, authorityRevision } = result;
+    return () => h.host.apps.assertBrowserPublication(publicationId, authorityRevision);
+  };
+
+  it.each(["removes", "narrows"] as const)("ends when a person %s Main's approval", async (how) => {
+    const h = await home();
+    h.save([LIST, LIST_ALL]);
+    await h.open(h.person);
+    const read = await openDraft(h);
+    read();
+    if (how === "removes") await h.withdraw();
+    else {
+      h.save([LIST]);
+      await h.open(h.person);
+    }
+    expect(read).toThrow("approval changed");
+    expect(h.host.apps.list("app", "draft").filter((row) => row.approved)).toEqual([]);
+  });
+
+  it("stays open while Main's approval keeps or gains access", async () => {
+    const h = await home();
+    h.save([LIST]);
+    await h.open(h.person);
+    const read = await openDraft(h);
+    h.save([LIST]);
+    await h.open(h.person);
+    read();
+    h.save([LIST, LIST_ALL]);
+    await h.open(h.person);
+    read();
+  });
+
+  it("ends one opened before Main ever had an approval, once that approval ends", async () => {
+    const h = await home();
+    h.save([LIST]);
+    const read = await openDraft(h);
+    await h.open(h.person);
+    await h.withdraw();
+    expect(read).toThrow("approval changed");
+  });
+});
+
 describe("when a list's rules change", () => {
   const addField = {
     kind: "addField" as const,
@@ -509,14 +695,38 @@ describe("when a list's rules change", () => {
     const h = await home();
     h.save([LIST]);
     await h.open(h.person);
-    expect(await h.check()).not.toHaveProperty("rulesChanged");
+    expect(await h.check()).not.toHaveProperty("collectionsChanged");
     await h.changeRules(addField);
-    expect(await h.check()).toMatchObject({ review: "approved", rulesChanged: true });
+    expect(await h.check()).toMatchObject({ review: "approved", collectionsChanged: true });
     // The app keeps working meanwhile, and the same source prepares against the new rules.
     expect((await h.check()).approval).toMatchObject({ active: true });
     await h.open(h.scout);
     expect(await h.active()).toMatchObject({ runs: ["listCosts"], by: "person" });
-    expect(await h.check()).not.toHaveProperty("rulesChanged");
+    expect(await h.check()).not.toHaveProperty("collectionsChanged");
+  });
+
+  it("lets a create that writes only its own fields through when the list gains one", async () => {
+    const h = await home();
+    const limit = { createFields: [{ operationId: ADD, fieldIds: [id(4)] }] };
+    const save = (more: object) =>
+      h.save(null, {
+        dataset: {
+          kind: "dataset",
+          datasetPath: "costs/dataset.json",
+          operationIds: [ADD],
+          ...more,
+        },
+      });
+    save(limit);
+    await h.open(h.person);
+    await h.changeRules(addField);
+    await h.open(h.scout);
+    expect(await h.active()).toMatchObject({ runs: ["addCost"], by: "person" });
+    save({});
+    await expect(h.open(h.scout)).rejects.toThrow('write more fields with "addCost"');
+    await h.open(h.person);
+    await h.changeRules({ ...addField, field: { ...addField.field, name: "Paid on" } });
+    await expect(h.open(h.scout)).rejects.toThrow("use the changed rules of Trip costs");
   });
 
   it("waits for a person when an action the app uses gained a field", async () => {
@@ -526,7 +736,7 @@ describe("when a list's rules change", () => {
     await h.changeRules(addField);
     await expect(h.open(h.scout)).rejects.toThrow("use the changed rules of Trip costs");
     await h.open(h.person);
-    expect(await h.check()).not.toHaveProperty("rulesChanged");
+    expect(await h.check()).not.toHaveProperty("collectionsChanged");
   });
 });
 

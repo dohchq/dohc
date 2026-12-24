@@ -754,8 +754,6 @@ export function createServerDatasetApps(options: {
               withdraw(displaced);
           },
         );
-      // The server keeps what it approves, so it hears only of an app this approver may open. The commit checks again.
-      options.store.checkApproval(candidate, by);
       return approve(publicationId, candidate, signal, (approved) => {
         if (approved.publicationId !== publicationId) throw new Error("Invalid app approval.");
         try {

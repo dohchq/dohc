@@ -199,6 +199,7 @@ describe("local app source revision", () => {
     });
     h.compile.mockClear();
     expect(await readLocalAppSource(app, local(h))).toEqual({
+      datasets: [],
       sourceRevision: candidate.sourceRevision,
       sourcePaths: candidate.inputs.map((file) => file.path),
     });

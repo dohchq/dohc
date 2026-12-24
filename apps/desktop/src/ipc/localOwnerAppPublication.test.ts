@@ -105,7 +105,7 @@ function harness(active: string | null = null) {
     },
   ]);
   const local = {
-    apps: { activate, has, withdraw, list },
+    apps: { activate, has, withdraw, list, approval: () => ({ revision: 0, active: null }) },
   } as unknown as Pick<LocalDatasetHost, "apps">;
   const datasetForWorkspace = vi.fn(async () => local);
   const launchLocalDataset = vi.fn(async () => "http://127.0.0.1:43211/bootstrap#handoff");
@@ -487,7 +487,7 @@ describe("local app publication review", () => {
     expect(h.activate).toHaveBeenCalledWith(
       { candidate, files: [], likelySecrets: [] },
       h.controller.signal,
-      { agent: null },
+      { agent: null, keptRules: new Set() },
     );
     expect(
       await h.handler(
@@ -572,6 +572,7 @@ describe("local app publication review", () => {
   it("answers an app's review state from its approval and its source after flushing waiting edits, without preparing it", async () => {
     const h = harness();
     vi.mocked(readLocalAppSource).mockResolvedValue({
+      datasets: [],
       sourceRevision: hash,
       sourcePaths: ["app/main.ts"],
     });
@@ -655,6 +656,7 @@ describe("local app publication review", () => {
   it("answers with the staged review that waits on Main", async () => {
     const h = harness();
     vi.mocked(readLocalAppSource).mockResolvedValue({
+      datasets: [],
       sourceRevision: hash,
       sourcePaths: ["app/main.ts"],
     });
@@ -730,6 +732,7 @@ describe("local app publication review", () => {
   it("reads no staged review for a Personal app", async () => {
     const h = harness();
     vi.mocked(readLocalAppSource).mockResolvedValue({
+      datasets: [],
       sourceRevision: hash,
       sourcePaths: ["app/main.ts"],
     });
@@ -754,6 +757,7 @@ describe("local app publication review", () => {
   it("reads no staged review on a version other than Main", async () => {
     const h = harness("feature");
     vi.mocked(readLocalAppSource).mockResolvedValue({
+      datasets: [],
       sourceRevision: hash,
       sourcePaths: ["app/main.ts"],
     });
@@ -888,6 +892,7 @@ describe("local apps in a workspace whose Collections another computer keeps", (
           ({
             apps: {
               activate,
+              approval: () => ({ revision: 2, active: null }),
               has: vi.fn(() => false),
               withdraw: vi.fn(),
               list: vi.fn(() => []),

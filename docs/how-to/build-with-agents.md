@@ -31,7 +31,7 @@ Send this to your agent in the new workspace.
 Build a trip planner in dohc. Make a Guests Collection with a name and a Paid checkbox. Add two sample guests. Let me mark deposits as paid in the app. Keep it local and show me what to review.
 ```
 
-Open **Review app** in dohc. Check the source and the actions the app requests. It needs to read and update guests. If everything looks right, choose **Approve and open**.
+Open the app in dohc and choose **App access**. Check the source and the actions the app requests. It needs to read and update guests. If everything looks right, choose **Approve and open**.
 
 ## Check that it works
 

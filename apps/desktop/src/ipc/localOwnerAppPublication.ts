@@ -29,7 +29,14 @@ import {
   readLocalAppSource,
   type AppPublicationPreparationDependencies,
 } from "../workspaces/ownerAppPublication";
-import { checkKeptRules, type AppApprover, type ListRules } from "../workspaces/appApproval";
+import {
+  checkKeptRules,
+  compareAccess,
+  readApprovedLists,
+  type AppApprover,
+  type ListRules,
+} from "../workspaces/appApproval";
+import { resolveDatasetAddress } from "../workspaces/datasetAddress";
 import { createLocalStagedApps, type StagedDatasetApproved } from "../workspaces/localStagedApps";
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "../workspaces/closedAppCompiler";
 import type { LocalDatasetHost } from "../workspaces/localDatasetHost";
@@ -111,13 +118,6 @@ export function localReview(
   if (!source) return "unchecked";
   return source.sourceRevision === approval.sourceRevision ? "approved" : "changed";
 }
-
-const datasetsOf = (row: object): AppDatasetCapability[] =>
-  "datasetCapabilities" in row
-    ? (row.datasetCapabilities as AppDatasetCapability[])
-    : "datasetCapability" in row
-      ? [row.datasetCapability as AppDatasetCapability]
-      : [];
 
 // A Collection the app binds that no one has created yet. Only a staged review creates it.
 export function collectionNotSetUp(error: unknown): boolean {
@@ -302,25 +302,64 @@ export function createLocalOwnerAppPublicationHandler<
     const appSource = (adapter: VersionedLiveAdapter): SourceAdapter =>
       deps.appSource?.(operation.workspace, adapter) ?? adapter;
     const workspaceId = operation.workspace.workspaceId;
-    // Who approves, with what it takes to compare the app with Main's approval. The store decides, and decides again
-    // as it commits.
-    const approver = async (
-      apps: Awaited<ReturnType<typeof deps.datasetForWorkspace>>["apps"],
-      candidate: Parameters<typeof apps.checkApproval>[0],
-      restoring = false,
-    ): Promise<AppApprover> => {
-      if (fromWindow) return { agent, window: true };
-      if (room) return { agent, roomLists: room.created };
-      const by = { agent, ...(restoring ? { restoring: true as const } : {}) };
+    type Apps = Awaited<ReturnType<typeof deps.datasetForWorkspace>>["apps"];
+    type Candidate = Parameters<Apps["checkApproval"]>[0];
+    // The lists whose rules changed since Main's approval without giving the app more reach.
+    const keptRulesFor = async (apps: Apps, candidate: Candidate) => {
       const { listRules } = deps;
-      if (!listRules) return by;
-      const keptRules = await checkKeptRules(
+      const kept = await checkKeptRules(
         apps.approval(candidate.appRoot).active,
         candidate,
-        () => listRules(operation.workspace, operation.signal),
+        async () => {
+          if (!listRules) throw new Error("Collection rules are unavailable here.");
+          return listRules(operation.workspace, operation.signal);
+        },
       );
       current();
-      return { ...by, keptRules };
+      return kept;
+    };
+    // Who approves, with what it takes to compare the app with Main's approval. The store decides as it commits.
+    const approver = async (
+      apps: Apps,
+      candidate: Candidate,
+      restoring = false,
+    ): Promise<AppApprover> =>
+      fromWindow
+        ? { agent, window: true }
+        : room
+          ? { agent, roomLists: room.created }
+          : {
+              agent,
+              ...(restoring ? { restoring: true } : {}),
+              keptRules: await keptRulesFor(apps, candidate),
+            };
+    const compareApp = async (apps: Apps, candidate: Candidate) => {
+      const held = apps.approval(candidate.appRoot).active;
+      return held ? compareAccess(held, candidate, await keptRulesFor(apps, candidate)) : undefined;
+    };
+    // Whether the app's paths lead to other lists than its approval names, as after one list replaced another.
+    const usesOtherLists = async (held: Candidate, references: readonly AppDatasetReference[]) => {
+      const approved = new Set(
+        held.capabilities.flatMap((cap) => (cap.kind === "dataset" ? [cap.datasetId] : [])),
+      );
+      const found = await deps
+        .withAdapter(operation.workspace, (adapter) =>
+          Promise.all(
+            references.map(async (reference) =>
+              reference.datasetPath === undefined
+                ? reference.datasetId
+                : resolveDatasetAddress(
+                    adapter,
+                    workspaceId,
+                    reference.datasetPath,
+                    operation.signal,
+                  ),
+            ),
+          ),
+        )
+        // Preparing the app says what is wrong with a path that leads nowhere.
+        .catch(() => null);
+      return !!found?.some((datasetId) => datasetId !== undefined && !approved.has(datasetId));
     };
     const activeVersionId = async () =>
       (
@@ -450,6 +489,7 @@ export function createLocalOwnerAppPublicationHandler<
             local.apps.checkApproval(candidate, by);
             return by;
           },
+          compareApp: (candidate) => compareApp(local.apps, candidate),
           activateApp: (prepared, signal, by) => local.apps.activate(prepared, signal, by),
           withExclusiveDatasets: local.withExclusiveDatasets
             ? (datasetIds, signal, work) =>
@@ -674,11 +714,12 @@ export function createLocalOwnerAppPublicationHandler<
       // A source that can't be read is part of the answer; an ended or stale operation still throws.
       let source: { sourceRevision: string; sourcePaths: string[] } | null = null;
       let sourceError: string | null = null;
+      let datasets: AppDatasetReference[] = [];
       if (approval || !input.sourceIfApproved) {
         try {
           const capture = await deps.flushCapture(operation.workspace);
           current();
-          source = await deps.withAdapter(operation.workspace, (adapter) =>
+          const read = await deps.withAdapter(operation.workspace, (adapter) =>
             readLocalAppSource(
               { workspaceId, appRoot, versionId },
               {
@@ -689,36 +730,50 @@ export function createLocalOwnerAppPublicationHandler<
               },
             ),
           );
-          if (!source) sourceError = `${SOURCE_UNREAD} Restart dohc and try again.`;
+          if (read) ({ datasets, ...source } = read);
+          else sourceError = `${SOURCE_UNREAD} Restart dohc and try again.`;
         } catch (error) {
           sourceError = withErrorWords(SOURCE_UNREAD, error).slice(0, 1024);
         }
         current();
       }
-      // The app keeps its approved access after its Collections' rules change. Approving again takes the new rules, even
-      // with the same source. A check that skips an unapproved app's source skips this read too.
-      let rulesChanged = false;
-      if (approval && !input.sourceIfApproved && !deps.appSource)
-        for (const capability of datasetsOf(approval)) {
-          // Rules that can't be read say nothing here. Preparing the app reports why.
-          const rules = await (async () =>
-            deps.approvedArtifacts?.(
-              operation.workspace,
-              capability.datasetId,
-              operation.signal,
-            ))().catch(() => undefined);
-          current();
-          rulesChanged ||= !!rules && rules.revision.revisionSha256 !== capability.revisionSha256;
-        }
+      // The card names what the active approval gives, and offers it again when its Collections changed under the same
+      // source. A widget's own check skips this, so a synced home asks its server only while the card is open.
+      const { listRules } = deps;
+      const held = local.apps.approval(appRoot).active;
+      let shownApproval = approval;
+      let collectionsChanged = false;
+      if (approval && held && listRules && versionId === "main" && !input.sourceIfApproved) {
+        const lists = await readApprovedLists(
+          held,
+          (signal) => listRules(operation.workspace, signal),
+          operation.signal,
+        );
+        current();
+        const shown = held.capabilities.map((cap) =>
+          cap.kind === "dataset" ? (lists.shown.get(cap.datasetId) ?? null) : null,
+        );
+        shownApproval = {
+          ...approval,
+          active: approval.active && !lists.stopped,
+          ...(shown.length && shown.every((cap) => cap !== null)
+            ? shown.length === 1
+              ? { datasetCapability: shown[0] }
+              : { datasetCapabilities: shown }
+            : {}),
+        };
+        collectionsChanged = lists.changed || (await usesOtherLists(held, datasets));
+        current();
+      }
       return OwnerAppPublicationResult.parse({
         kind: "localChecked",
         appRoot,
         review: localReview(approval, source),
-        approval,
+        approval: shownApproval,
         ended: publications.filter((row) => !row.approved),
         ...histories,
         ...(source ? { source } : sourceError ? { sourceError } : {}),
-        ...(rulesChanged ? { rulesChanged } : {}),
+        ...(collectionsChanged ? { collectionsChanged } : {}),
         ...(staged ? { staged } : {}),
       });
     }
@@ -944,6 +999,13 @@ export function createLocalOwnerAppPublicationHandler<
           throw new Error("Switch to Main to open this app.");
         current();
       }
+      // A computer that doesn't keep the approvals has none to compare with.
+      const approved = opening
+        ? null
+        : await deps.datasetForWorkspace(operation.workspace, operation.signal).catch(() => null);
+      current();
+      const change = approved && (await compareApp(approved.apps, candidate));
+      current();
       const clear = () => {
         pending.delete(approvalId);
         operation.signal.removeEventListener("abort", clear);
@@ -978,6 +1040,7 @@ export function createLocalOwnerAppPublicationHandler<
         ...(candidate.workSummary ? { workSummary: true } : {}),
         ...(candidate.agent ? { agent: true } : {}),
         ...(candidate.signIn ? { signIn: true } : {}),
+        ...(change ? { change } : {}),
         externalNetwork: true,
         local: true,
       });

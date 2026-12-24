@@ -2883,6 +2883,48 @@ export async function localDatasetStoreId(workspaceRoot: string): Promise<string
   });
 }
 
+type StoredApproval = {
+  appRoot: string;
+  publicationId: string;
+  candidate: AppPublicationCandidate;
+};
+/** Main's active approvals, or the one of `appRoot`, read without opening the store for work. */
+async function readActiveApprovals(
+  workspaceRoot: string,
+  appRoot?: string,
+): Promise<StoredApproval[]> {
+  return withStoreHere(await realpath(workspaceRoot), async (path) => {
+    if (path === null) return [];
+    const db = openStore(path, true);
+    try {
+      const exists = (table: string) =>
+        db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(table) !== undefined;
+      if (!exists("local_app_roots")) return [];
+      return (["collection", "dataset", "unconnected"] as const).flatMap((kind) => {
+        const table = `local_${kind}_apps`;
+        if (!exists(table)) return [];
+        const rows = db
+          .prepare(
+            `SELECT r.app_root AS appRoot, p.publication_id AS publicationId, p.candidate FROM local_app_roots r JOIN ${table} p
+               ON r.active_kind=?1 AND p.publication_id=r.active_publication_id AND p.active=1 AND p.authority_revision=r.revision
+             WHERE ?2 IS NULL OR r.app_root=?2 ORDER BY appRoot`,
+          )
+          .all(kind, appRoot ?? null) as Array<Record<keyof StoredApproval, string>>;
+        return rows.map((row) => ({ ...row, candidate: JSON.parse(row.candidate) }));
+      });
+    } finally {
+      db.close();
+    }
+  });
+}
+
+export async function readLocalAppApproval(
+  workspaceRoot: string,
+  appRoot: string,
+): Promise<StoredApproval | null> {
+  return (await readActiveApprovals(workspaceRoot, appRoot))[0] ?? null;
+}
+
 export async function readLocalAppApprovals(workspaceRoot: string): Promise<
   Array<{
     appRoot: string;
@@ -2890,52 +2932,21 @@ export async function readLocalAppApprovals(workspaceRoot: string): Promise<
     sourceRevision: string;
     targets: string[];
     manifestSha256: string | null;
-    publicationId: string;
-    candidate: AppPublicationCandidate;
   }>
 > {
-  return withStoreHere(await realpath(workspaceRoot), async (path) => {
-    if (path === null) return [];
-    const db = openStore(path, true);
-    try {
-      if (!db.prepare("SELECT 1 FROM sqlite_master WHERE name='local_app_roots'").get()) return [];
-      const active = (kind: string, table: string) =>
-        db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(table)
-          ? (db
-              .prepare(
-                `SELECT r.app_root AS appRoot, p.publication_id AS publicationId, p.candidate FROM local_app_roots r JOIN ${table} p
-                   ON r.active_kind=? AND p.publication_id=r.active_publication_id AND p.active=1 AND p.authority_revision=r.revision
-                 ORDER BY appRoot`,
-              )
-              .all(kind) as Array<{ appRoot: string; publicationId: string; candidate: string }>)
-          : [];
-      const rows = [
-        ...active("collection", "local_collection_apps"),
-        ...active("dataset", "local_dataset_apps"),
-        ...active("unconnected", "local_unconnected_apps"),
-      ];
-      return rows.map(({ appRoot, publicationId, candidate: stored }) => {
-        const candidate = JSON.parse(stored) as AppPublicationCandidate;
-        const { capabilities, inputs, versionId, sourceRevision } = candidate;
-        return {
-          publicationId,
-          candidate,
-          appRoot,
-          versionId,
-          sourceRevision,
-          targets: capabilities.map((capability) =>
-            capability.kind === "dataset"
-              ? `dataset-id:${capability.datasetId}`
-              : `collection:${capability.collectionPath}`,
-          ),
-          manifestSha256:
-            inputs.find((input) => input.path === `${appRoot}/app.publish.json`)?.sha256 ?? null,
-        };
-      });
-    } finally {
-      db.close();
-    }
-  });
+  return (await readActiveApprovals(workspaceRoot)).map(({ appRoot, candidate }) => ({
+    appRoot,
+    versionId: candidate.versionId,
+    sourceRevision: candidate.sourceRevision,
+    targets: candidate.capabilities.map((capability) =>
+      capability.kind === "dataset"
+        ? `dataset-id:${capability.datasetId}`
+        : `collection:${capability.collectionPath}`,
+    ),
+    manifestSha256:
+      candidate.inputs.find((input) => input.path === `${appRoot}/app.publish.json`)?.sha256 ??
+      null,
+  }));
 }
 
 /**

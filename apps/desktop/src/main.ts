@@ -202,6 +202,7 @@ import {
   createLocalDatasetHost,
   localDatasetStoreExists,
   localDatasetStoreId,
+  readLocalAppApproval,
   readLocalAppApprovals,
   reconcileExistingLocalCollectionApps,
   type LocalDatasetHost,
@@ -13580,10 +13581,7 @@ function registerIpcHandlers(): AgentDoors {
         work(operation.workspace, operation.signal, credentials),
       );
     },
-    approval: async (workspace, appRoot) =>
-      (await readLocalAppApprovals(workspace.rootPath)).find(
-        (approval) => approval.appRoot === appRoot && approval.versionId === "main",
-      ) ?? null,
+    approval: (workspace, appRoot) => readLocalAppApproval(workspace.rootPath, appRoot),
     soleAuthor: (workspace, { appRoot, sourcePaths }) =>
       liveReloadAllowed(workspace.workspaceId, [appRoot, ...sourcePaths]),
     keptRules: (workspace, held, next, signal) =>

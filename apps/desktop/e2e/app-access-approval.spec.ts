@@ -61,6 +61,26 @@ test("@app-backend-local an agent can't widen an app, and App access shows what 
       await dialog.getByRole("button", { name: "Close" }).click();
       await expect(dialog).toBeHidden();
     };
+    /** The widget reopens an approved app, which closes any menu, so each step waits for the version it approved. */
+    const waitForVersion = (title: string) =>
+      expect
+        .poll(
+          () =>
+            desktop!.app.evaluate(async ({ webContents }) => {
+              const texts = await Promise.all(
+                webContents
+                  .getAllWebContents()
+                  .filter((contents) => contents.getType() === "webview")
+                  .flatMap((contents) => contents.mainFrame.framesInSubtree)
+                  .map((frame) =>
+                    frame.executeJavaScript("document.body.innerText").catch(() => ""),
+                  ),
+              );
+              return texts.join("\n");
+            }),
+          { timeout: 30_000 },
+        )
+        .toContain(title);
     const shot = (name: string) => dialog.screenshot({ path: info.outputPath(`${name}.png`) });
 
     await test.step("The person approves the app", async () => {
@@ -68,6 +88,7 @@ test("@app-backend-local an agent can't widen an app, and App access shows what 
       await openAccess();
       await dialog.getByTestId("staged-app-approve").click();
       await expect(dialog).toBeHidden({ timeout: 30_000 });
+      await waitForVersion("Control Tower");
     });
 
     await test.step("An agent's wider version waits, apart from what the app may use", async () => {
@@ -91,6 +112,7 @@ test("@app-backend-local an agent can't widen an app, and App access shows what 
       const source = await readFile(file("index.tsx"), "utf8");
       await writeFile(file("index.tsx"), source.replace('"Control Tower"', '"Control Tower 2"'));
       expect(await approveAsAgent()).toMatchObject({ kind: "published" });
+      await waitForVersion("Control Tower 2");
       await openAccess();
       await expect(active).not.toContainText("Delete expense");
       await expect(pending).toHaveCount(0);
@@ -107,11 +129,12 @@ test("@app-backend-local an agent can't widen an app, and App access shows what 
       await expect(active).toContainText("Expenses");
       await shot("3-does-not-build");
       await closeAccess();
-      await writeFile(file("index.tsx"), source);
+      await writeFile(file("index.tsx"), source.replace("Control Tower 2", "Control Tower 3"));
       await saveManifest(["listExpenses", "deleteExpense"]);
       await openAccess();
       await dialog.getByTestId("app-publication-approve").click();
       await expect(dialog).toBeHidden({ timeout: 30_000 });
+      await waitForVersion("Control Tower 3");
       await openAccess();
       await expect(active).toContainText("Delete expense", { timeout: 30_000 });
       await shot("4-person-widened");

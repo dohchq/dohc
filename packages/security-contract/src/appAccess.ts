@@ -65,10 +65,11 @@ const COLLECTION_FIELDS = {
 const same = (left: unknown, right: unknown) =>
   exactCapabilityJson(left) === exactCapabilityJson(right);
 
-/** Fields `next` carries that this comparison doesn't know and `held` doesn't hold the same way. */
+/** Fields this comparison doesn't know that the two hold differently. One that's gone may have been a limit. */
 function unknownFields(held: object, next: object, known: object): string[] {
-  return Object.entries(next).flatMap(([key, value]) =>
-    Object.hasOwn(known, key) || same(value, (held as Record<string, unknown>)[key]) ? [] : [key],
+  const value = (of: object, key: string) => (of as Record<string, unknown>)[key];
+  return [...new Set([...Object.keys(held), ...Object.keys(next)])].filter(
+    (key) => !Object.hasOwn(known, key) && !same(value(held, key), value(next, key)),
   );
 }
 
@@ -137,8 +138,14 @@ export function addedAppAccess(
     }
     const prior = held.capabilities.find(
       (entry): entry is AppCollectionCapability =>
-        entry.kind !== "dataset" && entry.collectionPath === capability.collectionPath,
+        entry.kind === "collection-create" && entry.collectionPath === capability.collectionPath,
     );
+    if ((capability.kind as string) !== "collection-create") {
+      // A kind this comparison doesn't know is the same access only when the whole capability is.
+      if (!held.capabilities.some((entry) => same(entry, capability)))
+        added.push(`use "${String(capability.kind)}" access`);
+      continue;
+    }
     if (
       !prior ||
       !narrowsAppCollectionCapability(prior, capability) ||
@@ -149,8 +156,11 @@ export function addedAppAccess(
   for (const operation of next.external ?? [])
     if (!held.external?.some((entry) => same(entry, operation)))
       added.push(`call ${operation.host}`);
-  if (next.workSummary && !held.workSummary) added.push("read the daily work summary");
-  if (next.agent && !held.agent) added.push("message an agent");
-  if (next.signIn && !held.signIn) added.push("let visitors sign in");
+  for (const [key, words] of [
+    ["workSummary", "read the daily work summary"],
+    ["agent", "message an agent"],
+    ["signIn", "let visitors sign in"],
+  ] as const)
+    if (next[key] !== undefined && !same(held[key], next[key])) added.push(words);
   return added;
 }

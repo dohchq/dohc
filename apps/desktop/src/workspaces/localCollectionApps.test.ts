@@ -23,6 +23,7 @@ import {
 } from "./localCollectionApps";
 import {
   createLocalDatasetHost,
+  readLocalAppApproval,
   readLocalAppApprovals,
   type LocalDatasetHost,
 } from "./localDatasetHost";
@@ -447,6 +448,10 @@ describe("local document Collection apps", () => {
           targets,
         }),
       ]);
+      expect(await readLocalAppApproval(f.workspaceRoot, "trip")).toMatchObject({
+        candidate: prepared.candidate,
+      });
+      expect(await readLocalAppApproval(f.workspaceRoot, "elsewhere")).toBeNull();
     }
   }, 60_000);
 

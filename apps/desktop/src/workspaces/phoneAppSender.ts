@@ -56,6 +56,12 @@ const OwnerPage = z.object({
       sourceRevision: z.string().optional(),
       ownerState: z.enum(["pending", "current"]).optional(),
       needsRefresh: z.boolean().optional(),
+      datasetCapabilities: z
+        .union([
+          z.array(z.object({ datasetId: z.string(), revision: z.number().int() })),
+          z.literal("unavailable"),
+        ])
+        .optional(),
     }),
   ),
   nextCursor: z.string().nullable(),
@@ -72,7 +78,7 @@ type Failure = {
   failedAtMs?: number;
   /** The approval the app was compared with, so a new one is tried at once. */
   approvalId?: string;
-  /** Never allowed on this computer. The app waits, and nothing went wrong. */
+  /** Neither allowed on this computer nor on the phone. The app waits, and nothing went wrong. */
   unapproved?: true;
   reason: string;
   seen?: Seen;
@@ -99,6 +105,8 @@ type Watch = {
   reported?: { key: string; atMs: number } | "unsupported";
 };
 const UNAPPROVED = "Allow it here first, and dohc sends it to your phone.";
+const STOPPED =
+  "This version isn't approved on this computer, so your phone keeps the version it has. Approve it in App access to send it.";
 const UNREVIEWED =
   "Someone else can edit this app. Open it here and allow it, and dohc sends it to your phone.";
 const REPORT_REFRESH_MS = 24 * 60 * 60_000;
@@ -111,6 +119,16 @@ const seenOf = (version: Version | null | undefined): Seen =>
   version
     ? { publicationId: version.publicationId, ownerState: version.ownerState ?? "current" }
     : null;
+/** Whether the owner approved the app for another list, or newer rules of one, than the phone's version has. */
+const approvedNewerRules = (approved: AppPublicationCandidate, { datasetCapabilities }: OwnerRow) =>
+  Array.isArray(datasetCapabilities) &&
+  approved.capabilities.some(
+    (cap) =>
+      cap.kind === "dataset" &&
+      !datasetCapabilities.some(
+        (sent) => sent.datasetId === cap.datasetId && sent.revision >= cap.revision,
+      ),
+  );
 const reportable = (appRoot: string) => {
   const path = validateUserWritePath(appRoot);
   return (
@@ -417,9 +435,10 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
         signal.throwIfAborted();
         await deps.upload(credentials, workspaceId, file.sha256, file.bytes, deadline());
       }
-      // Building and uploading take a while, and the approval may have ended or changed meanwhile.
-      if ((await deps.approval(workspace, appRoot))?.publicationId !== approval.publicationId)
-        return later(workspaceId);
+      // Building, uploading and sending take a while, and the approval may have ended or changed meanwhile.
+      const ended = async () =>
+        (await deps.approval(workspace, appRoot))?.publicationId !== approval.publicationId;
+      if (await ended()) return later(workspaceId);
       const request = { audience: "owner", candidate, expectedCurrentPublicationId: expected };
       const row = await post(base, request).catch(async (error: unknown) => {
         if (!(await moved(appRoot, expected))) throw error;
@@ -429,7 +448,10 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
         seen = seenOf(row);
         activePublished.add(appRoot);
       }
-      if (row?.ownerState === "pending") await activate(appRoot, row);
+      if (row?.ownerState === "pending") {
+        if (await ended()) return later(workspaceId);
+        await activate(appRoot, row);
+      }
     };
 
     await admit();
@@ -474,14 +496,19 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
           ),
         );
         revision = source.sourceRevision;
-        if (head?.sourceRevision !== revision || head.ownerState === "pending" || stale) {
+        const approval = await deps.approval(workspace, appRoot);
+        if (
+          head?.sourceRevision !== revision ||
+          head.ownerState === "pending" ||
+          stale ||
+          (approval?.candidate.sourceRevision === revision &&
+            approvedNewerRules(approval.candidate, head))
+        ) {
           // An approval changes no source, so these failures keep no revision and every pass asks again.
-          const approval = await deps.approval(workspace, appRoot);
           if (!approval) {
             settle(workspaceId, appRoot, {
               revision: null,
-              reason: UNAPPROVED,
-              unapproved: true,
+              ...(head ? { reason: STOPPED } : { reason: UNAPPROVED, unapproved: true }),
               seen,
             });
             continue;

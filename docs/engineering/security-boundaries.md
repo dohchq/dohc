@@ -379,15 +379,17 @@ agent messages. An app never approved here opens only if it asks for nothing,
 and one whose approval ended waits for a person. The window is the line because
 the CLI can't tell a person from an agent: a caller names its own actor. The
 window's IPC registration marks its own requests, and each approval there follows
-a click. The store compares the app before anything changes and again inside the
-commit, so an approval that ends meanwhile counts
-([the rule](../../apps/desktop/src/workspaces/appApproval.ts)). On a synced home
-the first check comes before the server hears of the app. The comparison counts
-what it doesn't know as more, including new fields of a candidate or capability.
+a click. The store compares the app before anything changes, here or on a synced
+home's server, and again inside the commit, so an approval that ends meanwhile counts
+([the rule](../../apps/desktop/src/workspaces/appApproval.ts)). The
+comparison counts what it doesn't know as more: another kind of access, and a field
+it doesn't recognize that appears, changes or goes. The card shows the person what
+the same comparison finds.
 
 An update may move to a Collection's changed rules when the two revisions are
-compatible and no action the app uses gained a field. Another version's preview
-reads the same records, so it is held to Main's approval too. The approval keeps
+compatible and no action the app uses gained a field it may use. Another version's
+preview reads the same records, so it is held to Main's approval too, and ends when
+that approval ends or narrows. The approval keeps
 who gave the access: an update within it leaves that unchanged.
 
 This limits apps, not agents. An agent you run still reads your Collections

@@ -75,10 +75,7 @@ async function openWorkspace() {
     prepareMigrationCandidate: (input) => host.prepareMigrationCandidate(input),
     approveMigrationCandidate: (input) => host.approveMigrationCandidate(input),
     discardMigrationCandidate: (input) => host.discardMigrationCandidate(input),
-    admitApp: async (candidate, by) => {
-      host.apps.checkApproval(candidate, by);
-      return by;
-    },
+    admitApp: async () => ({ window: true }),
     activateApp: (prepared, signal, by) => host.apps.activate(prepared, signal, by),
     withExclusiveDatasets: (datasetIds, signal, work) =>
       host.withExclusiveDatasets(datasetIds, signal, (exclusive) =>

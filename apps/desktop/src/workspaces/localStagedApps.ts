@@ -13,6 +13,7 @@ import {
   parseApprovalAgent,
   type ApprovalAgent,
 } from "@dohc/security-contract/approval-provenance";
+import type { AppAccessChange } from "@dohc/cli/app-publication";
 import type { AppApprover } from "./appApproval";
 import {
   isDatasetColumnField,
@@ -136,8 +137,13 @@ export interface LocalStagedAppsDependencies {
     candidateId: string;
     signal?: AbortSignal;
   }): Promise<unknown>;
-  /** Throws when `by` may not give the app what it asks for. Runs before any Collection changes. */
-  admitApp(candidate: AppPublicationCandidate, by: AppApprover): Promise<AppApprover>;
+  /**
+   * Who approves, or a refusal when they may not give the app what it asks for. It runs before any Collection
+   * changes, which the app's own check comes too late for.
+   */
+  admitApp(candidate: AppPublicationCandidate): Promise<AppApprover>;
+  /** What the app adds to its approval's access and drops from it, when it has one. */
+  compareApp?(candidate: AppPublicationCandidate): Promise<AppAccessChange | undefined>;
   activateApp(
     prepared: LocalAppPrepared,
     signal: AbortSignal,
@@ -592,6 +598,11 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
     }
   };
 
+  const summarize = async (proposal: StoredStageProposal): Promise<StagedAppSummary> => {
+    const change = await deps.compareApp?.(proposal.app.candidate);
+    return { ...summarizeStage(proposal), ...(change ? { change } : {}) };
+  };
+
   async function listProposalsIn(root: string): Promise<StoredStageProposal[]> {
     deps.assertCurrent();
     let entries: string[];
@@ -622,7 +633,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
         appRoot === undefined
           ? proposals
           : proposals.filter((proposal) => proposal.appRoot === appRoot);
-      return filtered.map(summarizeStage);
+      return Promise.all(filtered.map(summarize));
     },
 
     async discard(rawStageId: string): Promise<void> {
@@ -1087,7 +1098,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             continue;
           await removeStageDir(root, overflow.stageId, false);
         }
-        return summarizeStage(proposal);
+        return await summarize(proposal);
       } finally {
         releasePublish();
         if (activeStagePublishes.get(publishKey) === publishTail)
@@ -1143,10 +1154,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
           input.fromWindow === true,
         );
         if (refused) throw new Error(refused.reason);
-        const by = await deps.admitApp(proposal.app.candidate, {
-          agent,
-          ...(input.fromWindow === true ? { window: true } : {}),
-        });
+        const by = await deps.admitApp(proposal.app.candidate);
         deps.assertCurrent();
         input.signal.throwIfAborted();
         activeStageApprovals.set(lockKey, { stageId, appRoot: proposal.appRoot });

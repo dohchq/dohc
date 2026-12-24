@@ -47,6 +47,7 @@ type Row = {
   authorityRevision: number;
   sourceRevision: string;
   needsRefresh?: boolean;
+  datasetCapabilities?: AppPublicationCandidate["capabilities"];
 };
 const row = (
   publicationId: string,
@@ -64,7 +65,7 @@ const list = (n: number, revision = "a", operations = 1) => ({
   kind: "dataset" as const,
   datasetId: `list-${n}`,
   name: `List ${n}`,
-  revision: 1,
+  revision: revision.charCodeAt(0) - 96,
   revisionSha256: revision.repeat(64),
   operationIds: Array.from({ length: operations }, (_, index) => `op-${index}`),
   operations: Array.from({ length: operations }, (_, index) => ({
@@ -124,6 +125,7 @@ function harness(input: {
     /** What each app's source asks for. */
     asks: {} as Record<string, object>,
     keptRules: false,
+    onPublish: undefined as (() => void) | undefined,
   };
   const relayJson = vi.fn(async (_credentials: unknown, path: string, init?: RequestInit) => {
     if (state.hang)
@@ -186,7 +188,11 @@ function harness(input: {
       owner.set(published.appRoot, row("from-another-computer", "elsewhere"));
       throw new Error("Another version of this app reached your phones first.");
     }
-    const sent = row(`p${next++}`, published.sourceRevision);
+    const sent = {
+      ...row(`p${next++}`, published.sourceRevision),
+      datasetCapabilities: published.capabilities,
+    };
+    state.onPublish?.();
     const ownerState =
       published.capabilities.length && !state.publishReportsCurrent ? "pending" : "current";
     (ownerState === "pending" ? pending : owner).set(published.appRoot, sent);
@@ -198,7 +204,7 @@ function harness(input: {
       "source",
     );
     if (state.readFails[source.appRoot]) throw new Error(state.readFails[source.appRoot]);
-    return { sourceRevision: state.revisions[source.appRoot]!, sourcePaths: [] };
+    return { sourceRevision: state.revisions[source.appRoot]!, sourcePaths: [], datasets: [] };
   });
   prepare.mockImplementation(async (selection) =>
     prepared(selection.appRoot, state.revisions[selection.appRoot]!, state.asks[selection.appRoot]),
@@ -421,6 +427,72 @@ describe("createPhoneAppSender", () => {
     expect(test.posts).toEqual([]);
     await test.sender.run("ws");
     expect(test.sender.notSent("ws")).toMatchObject([{ appRoot: "apps/trip", unapproved: true }]);
+  });
+
+  it("sends the same source again once its owner approved it for a list's new rules", async () => {
+    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
+    const allow = (publicationId: string, revision: string) => {
+      test.state.approvals["apps/trip"] = {
+        ...approvalOf("apps/trip", "r1", { capabilities: [list(1, revision)] }),
+        publicationId,
+      };
+    };
+    allow("first", "a");
+    test.state.asks["apps/trip"] = { capabilities: [list(1, "a")] };
+    await test.sender.run("ws");
+    expect(test.owner.get("apps/trip")).toMatchObject({ publicationId: "p1" });
+
+    // The list gained a field. The phone keeps what was approved until its owner approves the new rules.
+    test.state.asks["apps/trip"] = { capabilities: [list(1, "b")] };
+    test.sender.datasetsChanged("ws");
+    await test.sender.run("ws");
+    expect(test.owner.get("apps/trip")).toMatchObject({ publicationId: "p1" });
+    allow("second", "b");
+    await test.sender.run("ws");
+    expect(test.owner.get("apps/trip")).toMatchObject({
+      publicationId: "p2",
+      datasetCapabilities: [{ revisionSha256: "b".repeat(64) }],
+    });
+    prepare.mockClear();
+    await test.sender.run("ws");
+    expect(prepare).not.toHaveBeenCalled();
+
+    // A computer whose owner approved only the older rules leaves the newer version alone, with nothing to report.
+    const other = harness({
+      files: html("apps/trip"),
+      revisions: { "apps/trip": "r1" },
+      server: test,
+    });
+    other.state.approvals["apps/trip"] = approvalOf("apps/trip", "r1", {
+      capabilities: [list(1, "a")],
+    });
+    other.state.asks["apps/trip"] = { capabilities: [list(1, "b")] };
+    await other.sender.run("ws");
+    expect(prepare).not.toHaveBeenCalled();
+    expect(other.sender.notSent("ws")).toEqual([]);
+  });
+
+  it("leaves an app unfinished when its approval ends between sending and finishing it", async () => {
+    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
+    const allowed = { capabilities: [list(1)] };
+    test.state.asks["apps/trip"] = allowed;
+    test.state.approvals["apps/trip"] = approvalOf("apps/trip", "r1", allowed);
+    test.state.onPublish = () => {
+      test.state.approvals["apps/trip"] = null;
+    };
+    await test.sender.run("ws");
+    expect(test.posts.map(({ path }) => path)).toEqual(["/sync/ws/app-publications"]);
+    expect(test.owner.size).toBe(0);
+  });
+
+  it("says when an app the phone already has stops updating because it isn't approved here", async () => {
+    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r2" } });
+    test.owner.set("apps/trip", row("sent", "r1"));
+    test.state.approvals["apps/trip"] = null;
+    await test.sender.run("ws");
+    expect(test.sender.notSent("ws")).toEqual([
+      { appRoot: "apps/trip", reason: expect.stringContaining("keeps the version it has") },
+    ]);
   });
 
   it("stays within the approval when a list's changed rules refresh a sent app", async () => {

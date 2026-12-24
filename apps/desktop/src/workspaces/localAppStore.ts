@@ -296,10 +296,11 @@ export function createLocalAppStore(options: {
     // An approval from before dohc kept this says only whether an agent named itself.
     return access ?? { window: false, agent: parseApprovalAgent(agent) };
   }
-  function writeAccess(publicationId: string, access: StoredAccess) {
+  /** `provenance` is the whole record, for an approval that has none. */
+  function writeAccess(publicationId: string, access: StoredAccess, provenance: string) {
     sql(
-      "UPDATE local_app_approval_provenance SET provenance=json_set(provenance,'$.access',json(?)) WHERE publication_id=?",
-    ).run(JSON.stringify(access), publicationId);
+      "INSERT INTO local_app_approval_provenance VALUES(?,?) ON CONFLICT(publication_id) DO UPDATE SET provenance=json_set(provenance,'$.access',json(?))",
+    ).run(publicationId, provenance, JSON.stringify(access));
   }
   function list(appRoot: string) {
     options.assertCurrent();
@@ -481,7 +482,7 @@ export function createLocalAppStore(options: {
     },
     approval,
     checkApproval,
-    accessApproval(publicationId: string): AppAccessApproval {
+    accessApproval(publicationId: string): AppAccessApproval | undefined {
       const { window, agent, atMs } = storedAccess(publicationId);
       return {
         by: window ? "person" : agent ? "agent" : "unknown",
@@ -511,7 +512,6 @@ export function createLocalAppStore(options: {
         candidate = parseAppPublicationCandidate(input.prepared.candidate, APP_PUBLICATION_LIMITS);
       if (input.expectedAuthorityRevision !== undefined)
         assertRootRevision(candidate.appRoot, input.expectedAuthorityRevision);
-      checkApproval(candidate, input.by);
       const atRoot = list(candidate.appRoot),
         previous = atRoot.find((value) => value.kind === input.kind);
       const displaced = atRoot.find((value) => value.kind !== input.kind && held(value));
@@ -529,14 +529,6 @@ export function createLocalAppStore(options: {
           throw new Error("App bundle files changed. Prepare the app again.");
         return { path: file.path, bytes: Uint8Array.from(file.bytes) };
       });
-      if (previous?.publicationId === input.publicationId && held(previous)) {
-        // The person approves here what an agent opened before, so the access becomes theirs.
-        if (input.by.window) writeAccess(input.publicationId, grantedNow(input.by));
-        return {
-          publicationId: input.publicationId,
-          authorityRevision: row(input.publicationId, previous.authorityRevision).authorityRevision,
-        };
-      }
       const json = JSON.stringify(candidate),
         provenance = JSON.stringify({
           agent: parseApprovalAgent(input.by.agent),
@@ -544,6 +536,13 @@ export function createLocalAppStore(options: {
           sourceRevision: candidate.sourceRevision,
           capabilities: candidate.capabilities,
           access: grantedNow(input.by),
+        });
+      if (previous?.publicationId === input.publicationId && held(previous))
+        return options.transaction(() => {
+          const { authorityRevision } = row(input.publicationId, previous.authorityRevision);
+          // The person approves here what an agent opened before, so the access becomes theirs.
+          if (input.by.window) writeAccess(input.publicationId, grantedNow(input.by), provenance);
+          return { publicationId: input.publicationId, authorityRevision };
         });
       const storageBytes =
         Buffer.byteLength(json) +
@@ -555,7 +554,7 @@ export function createLocalAppStore(options: {
         options.transaction(() => {
           signal.throwIfAborted();
           options.assertCurrent();
-          // The approval may have ended or narrowed since the first check.
+          // Read here, so an approval that ended or narrowed since the app was prepared counts.
           checkApproval(candidate, input.by);
           const currentRoot = root(candidate.appRoot);
           if (
@@ -630,7 +629,7 @@ export function createLocalAppStore(options: {
             input.publicationId,
             provenance,
           );
-          if (kept) writeAccess(input.publicationId, kept);
+          if (kept) writeAccess(input.publicationId, kept, provenance);
           for (const file of files)
             sql("INSERT INTO " + storage.artifactTable + " VALUES(?,?,?)").run(
               input.publicationId,

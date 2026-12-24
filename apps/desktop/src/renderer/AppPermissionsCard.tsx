@@ -11,6 +11,7 @@ import {
   Monitor,
   Pencil,
   Play,
+  Minus,
   Plus,
   Send,
   ShieldCheck,
@@ -22,6 +23,7 @@ import {
   Bot,
   LogIn,
 } from "lucide-react";
+import type { AppAccessChange } from "@dohc/cli/app-publication";
 import type { AddressedDatasetDescription } from "@dohc/cli/dataset";
 import type { AppDatasetCapability, DatasetRevision } from "@dohc/security-contract/dataset";
 import { hasGeneratedDatasetOperations } from "@dohc/security-contract/dataset-operations";
@@ -542,6 +544,7 @@ export function ExternalCallsCard({ operations }: { operations: readonly AppExte
 
 export function AppAccessSummary({
   pending = false,
+  change,
   capabilities,
   approved,
   external = null,
@@ -560,6 +563,8 @@ export function AppAccessSummary({
 }: {
   /** What a change asks for, shown apart from what the app may use now. */
   pending?: boolean;
+  /** What main says it adds and drops, which covers rules no action or field shows. */
+  change?: AppAccessChange | undefined;
   capabilities: readonly AppCapability[] | null;
   approved: readonly AppCapability[] | null;
   external?: readonly AppExternalOperation[] | null;
@@ -595,6 +600,22 @@ export function AppAccessSummary({
       >
         {capabilities ? (
           <>
+            {change ? (
+              <ul className="m-0 list-none space-y-1 border-b border-line px-3 py-2 text-[13px] text-ink">
+                {change.adds.map((words) => (
+                  <li key={`+${words}`} className="flex items-start gap-2">
+                    <Plus size={14} aria-hidden className="mt-0.5 shrink-0 text-warning" />
+                    <span className="min-w-0 break-words">Can also {words}</span>
+                  </li>
+                ))}
+                {change.drops.map((words) => (
+                  <li key={`-${words}`} className="flex items-start gap-2">
+                    <Minus size={14} aria-hidden className="mt-0.5 shrink-0 text-muted" />
+                    <span className="min-w-0 break-words">Can no longer {words}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             <div className="flex flex-col gap-4 py-3">
               {capabilities.length ? (
                 capabilities.map((capability) => {

@@ -205,6 +205,7 @@ export function createLocalApps({
       check?: () => void,
     ) {
       const candidate = parseAppPublicationCandidate(prepared.candidate, APP_PUBLICATION_LIMITS);
+      // Before anything changes, here or on the server, which keeps what it approves. The commit checks again.
       store.checkApproval(candidate, by);
       const blocked = candidate.external
         ? external

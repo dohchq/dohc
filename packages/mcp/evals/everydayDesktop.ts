@@ -774,7 +774,7 @@ export async function createEverydayDesktop(
     );
     if (added.length)
       throw new Error(
-        `This app asks to ${added.join(", ")}, which ${active ? "its approval doesn't allow" : "no one has approved yet"}. It is waiting for a person to approve it in dohc: open the app and choose App access.${active ? " The approved version keeps running." : ""}`,
+        `This app asks to ${added.join(", ")}, which ${active ? "its approval doesn't allow" : "no one has approved yet"}. It is waiting for a person to approve it in dohc: open the app and choose App access.`,
       );
   };
 

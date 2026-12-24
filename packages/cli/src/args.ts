@@ -2451,7 +2451,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     notes: [
       "review is unapproved, approved, changed once the source differs from the approval, or unchecked when the source could not be read. sourceError says why.",
       "approval is the approved row, and ended lists this app's rows no longer approved. staged is a staged review that waits on Main; approveStaged takes its stageId.",
-      "accessApproval on a row says who gave the app its access: person, agent, or unknown. An update within that access keeps it. rulesChanged means a Collection the app uses has newer rules than the approval; preparing the same source again takes them.",
+      "accessApproval on a row says who gave the app its access: person, agent, or unknown. An update within that access keeps it. collectionsChanged means the app now uses another Collection than its approval names, or one with newer rules; preparing the same source again takes them. active is false once those rules stopped the approved version.",
       "Reading the source first captures edits not yet saved to history. Set sourceIfApproved to true to skip it for an app with no approval here.",
       "It fails when this computer's approvals or staged reviews can't be read.",
       versionNote,
@@ -2461,6 +2461,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     summary: "Prepare an app to open on this computer.",
     notes: [
       "Review the source and any Collection access it asks for, then approve an app that stays within its active approval, or a new one that uses no data. The app folder holds app.publish.json, or only an index.html with nothing to build, which gets no workspace data.",
+      "change lists what the build adds to its approval's access and what it drops. approve accepts it only when adds is empty.",
       widerAccessNote,
       versionNote,
     ],

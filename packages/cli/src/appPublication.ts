@@ -219,6 +219,14 @@ export type StagedAppCollectionSummary = z.infer<typeof StagedAppCollectionSumma
 const LikelySecrets = z
   .array(z.object({ path: z.string().min(1).max(1024), prefix: z.enum(SECRET_PREFIXES) }).strict())
   .max(512);
+/** What a build adds to the access its approval gives and drops from it, in words. Absent with no approval. */
+const AppAccessChange = z
+  .object({
+    adds: z.array(z.string().min(1).max(1200)).max(64),
+    drops: z.array(z.string().min(1).max(1200)).max(64),
+  })
+  .strict();
+export type AppAccessChange = z.infer<typeof AppAccessChange>;
 export const StagedAppSummary = z
   .object({
     stageId: z.string().uuid(),
@@ -234,6 +242,7 @@ export const StagedAppSummary = z
     workSummary: z.literal(true).optional(),
     agent: z.literal(true).optional(),
     signIn: z.literal(true).optional(),
+    change: AppAccessChange.optional(),
     externalNetwork: z.literal(true),
   })
   .strict();
@@ -701,6 +710,7 @@ const PreparedApp = z
     workSummary: z.literal(true).optional(),
     agent: z.literal(true).optional(),
     signIn: z.literal(true).optional(),
+    change: AppAccessChange.optional(),
     externalNetwork: z.literal(true),
     local: z.literal(true).optional(),
   })
@@ -798,8 +808,8 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
         .strict()
         .optional(),
       sourceError: z.string().min(1).max(1024).optional(),
-      // A Collection the app uses has newer rules than the approval names.
-      rulesChanged: z.literal(true).optional(),
+      // The app uses another Collection than the approval names, or one with newer rules.
+      collectionsChanged: z.literal(true).optional(),
       staged: StagedAppSummary.optional(),
     })
     .strict(),

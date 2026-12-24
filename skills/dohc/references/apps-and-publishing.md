@@ -162,7 +162,7 @@ Every app runs in a sandboxed `srcdoc` iframe with an opaque origin (`window.ori
 
 ## Local approval, staging, and launch (`dohc_publish_app`)
 
-A person approves what an app reaches. From MCP or the CLI you can approve an app that stays within its active approval, and open a new app that uses no data. `approve` and `approveStaged` refuse these, and the approved version keeps running:
+A person approves what an app reaches. From MCP or the CLI you can approve an app that stays within its active approval, and open a new app that uses no data. `approve` and `approveStaged` refuse these and change nothing:
 
 - a new app that uses data
 - an app that asks for another list, another action, more fields, or sign-in
@@ -176,7 +176,7 @@ A list's changed rules don't need the person when the app's actions gained no fi
 Pass `{ request: { action, ... } }` to `dohc_publish_app`:
 
 - **App-only local approval**:
-  1. `{ action: "prepareLocal", workspaceId, appRoot }` -> returns `approvalId`, `candidateDigest`. On Main, an app whose bound Collection is not set up yet answers `{ kind: "staged", stage }` instead: it saved a staged review. It creates the Collection, so it waits for the person.
+  1. `{ action: "prepareLocal", workspaceId, appRoot }` -> returns `approvalId`, `candidateDigest`, and, for an app already approved, `change`: what the build adds to its access and drops from it. You can approve it when `change.adds` is empty. On Main, an app whose bound Collection is not set up yet answers `{ kind: "staged", stage }` instead: it saved a staged review. It creates the Collection, so it waits for the person.
   2. `{ action: "approve", workspaceId, approvalId, candidateDigest }` -> returns `publicationId`.
   3. `{ action: "launchLocal", workspaceId, publicationId }` -> returns a local `url` while dohc is open.
 - **Combined app + Collection staging** (creates or migrates bound Collections and approves the local app in one review):
@@ -185,7 +185,7 @@ Pass `{ request: { action, ... } }` to `dohc_publish_app`:
 - **Rolling back a local approval**:
   1. `{ action: "listLocal", workspaceId, appRoot }` -> returns `publications` (active approval) and up to 3 earlier approved versions in `history` (newest first).
   2. `{ action: "reviewReactivation", workspaceId, publicationId }` -> prepares the stored earlier bundle for review (re-binding Collection operations if the Collection changed without removing or changing those operations) and returns `approvalId`, `candidateDigest`. Restoring changes only the approved bundle, not the source files on disk.
-  3. `{ action: "approve", workspaceId, approvalId, candidateDigest }` -> switches this device back to the restored version. A version that reaches more than the active approval is restored by the person, from the app's Earlier versions.
+  3. `{ action: "approve", workspaceId, approvalId, candidateDigest }` -> switches this device back to the restored version. A version that reaches more than the active approval is restored by the person: in dohc, they open the app, choose **App access**, then **Review** beside that version under **Earlier versions**.
 - **Iterating safely on a live app**:
   - Do not use a workspace Version to iterate on an app; non-Main versions run read-only previews and refuse Collection schema or rule changes.
   - For incremental edits, edit the app in place and rely on earlier versions in `listLocal` `history` to roll back if needed.

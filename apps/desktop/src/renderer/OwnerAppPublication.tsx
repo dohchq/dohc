@@ -19,7 +19,6 @@ import {
 } from "lucide-react";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import type { AppDatasetCapability } from "@dohc/security-contract/dataset";
-import { exactCapabilityJson } from "@dohc/security-contract/app-publication";
 import { secretPrefixLabel } from "@dohc/security-contract/secret-prefix";
 import type { RelayShareLinkRow, SyncStatusResult } from "../ipc/bridgeContract";
 
@@ -150,23 +149,6 @@ const approvedAccess = (row: LocalPublication): ShownAccess => ({
   ...row,
   capabilities: approvedCapabilities(row),
 });
-/** What the person sees an app may do. A list's name, alias and revision change none of it. */
-const accessKey = ({ capabilities, external, workSummary, agent, signIn }: ShownAccess) =>
-  exactCapabilityJson([
-    capabilities
-      .map((capability) =>
-        exactCapabilityJson(
-          capability.kind === "dataset"
-            ? { ...capability, name: "", alias: "", revision: 0, revisionSha256: "" }
-            : capability,
-        ),
-      )
-      .sort(),
-    external ?? [],
-    !!workSummary,
-    !!agent,
-    !!signIn,
-  ]);
 /** The access props a list of it takes, marked against the approval it would replace. */
 const accessProps = (access: ShownAccess, against: ShownAccess | null) => ({
   capabilities: access.capabilities,
@@ -503,7 +485,6 @@ function PublicationDialog(
   // Local approvals need no host, so they load and fail independently of links and shared publications.
   const [localReview, setLocalReview] = useState<LocalReview>({ status: "loading" });
   const [localReload, setLocalReload] = useState(0);
-  const quietReload = useRef(false);
   // The candidate the person approves here. It stays on screen while a replacement prepares.
   const [localCandidate, setLocalCandidate] = useState<Prepared | null>(null);
   const [candidateState, setCandidateState] = useState<"idle" | "loading" | "failed">("idle");
@@ -699,8 +680,6 @@ function PublicationDialog(
         if (event.workspaceId !== props.workspaceId) return;
         setReload((value) => value + 1);
         setPublicationsReload((value) => value + 1);
-        // What is on screen stays until the new answer arrives.
-        quietReload.current = true;
         setLocalReload((value) => value + 1);
       }),
     [api, props.workspaceId],
@@ -837,9 +816,8 @@ function PublicationDialog(
   // The approval here, whether the source still matches it, and any staged review. Nothing here compiles the app.
   useEffect(() => {
     let current = true;
-    const quiet = quietReload.current;
-    quietReload.current = false;
-    if (!quiet) setLocalReview({ status: "loading" });
+    // A known answer stays on screen until the new one arrives.
+    setLocalReview((value) => (value.status === "ready" ? value : { status: "loading" }));
     clearLocal();
     setCandidateState((value) => (value === "failed" ? "idle" : value));
     void (async () => {
@@ -857,7 +835,7 @@ function PublicationDialog(
         failLocal(sourceCheckFailed, new Error(checked.sourceError));
       // A candidate from before the source changed again would offer the older one, so the new source prepares instead.
       const held = localCandidateRef.current;
-      if (quiet && held && checked.source?.sourceRevision !== held.sourceRevision) {
+      if (held && checked.source?.sourceRevision !== held.sourceRevision) {
         cancel(held);
         localCandidateRef.current = null;
         setLocalCandidate(null);
@@ -880,8 +858,8 @@ function PublicationDialog(
     () => () => closePreviewRef.current(),
     [localCandidate, staged?.stageId, staged?.reviewDigest],
   );
-  // New rules for one of its Collections leave the app its old access, until the same source is approved against them.
-  const changed = review?.review === "changed" || review?.rulesChanged === true;
+  // Changed Collections leave the app its old access, until the same source is approved with the new ones.
+  const changed = review?.review === "changed" || review?.collectionsChanged === true;
   // Only a first review stages the island, which creates its Collections. A changed source prepares like any app, so an
   // island that now calls outside services can still be approved here.
   const stageIsland = props.appRoot === ISLAND_APP_ROOT && !approval;
@@ -1557,12 +1535,12 @@ function PublicationDialog(
     path.startsWith(`${props.appRoot}/`) ? path.slice(props.appRoot.length + 1) : path;
   // What the app may use now is always its approval's, whatever its source or a staged review asks for.
   const activeAccess = approval && approvedAccess(approval);
-  const askedAccess: ShownAccess | null = staged ?? (needsCandidate ? localCandidate : null);
-  const asksMoreOrLess =
-    !!activeAccess && !!askedAccess && accessKey(askedAccess) !== accessKey(activeAccess);
+  const askedAccess = staged ?? (needsCandidate ? localCandidate : null);
+  // Main compares the two as it does before it refuses an agent. Without its answer, the change shows.
+  const asksForNothingNew =
+    !!askedAccess?.change && !askedAccess.change.adds.length && !askedAccess.change.drops.length;
   const candidateFailed = candidateState === "failed";
-  const showsPending =
-    !!approval && changed && (!localCandidate || candidateFailed || asksMoreOrLess);
+  const showsPending = !!approval && changed && (candidateFailed || !asksForNothingNew);
   const firstAccess = activeAccess ?? askedAccess;
   // The approved build keeps its access while changed source waits, so its switch stays too.
   const shownSummary = approval?.workSummary;
@@ -1930,13 +1908,16 @@ function PublicationDialog(
                   onRetry={retryLocal}
                 />
               ) : null}
-              <AppAccessSummary
-                pending={!!activeAccess}
-                {...accessProps(staged, activeAccess)}
-                onServer={externalRunHost}
-                failed={false}
-                onRetry={retryLocal}
-              />
+              {activeAccess && asksForNothingNew ? null : (
+                <AppAccessSummary
+                  pending={!!activeAccess}
+                  {...accessProps(staged, activeAccess)}
+                  change={staged.change}
+                  onServer={externalRunHost}
+                  failed={false}
+                  onRetry={retryLocal}
+                />
+              )}
               {staged.external?.length && cloudHost === "failed" ? (
                 <div
                   role="alert"
@@ -2064,9 +2045,11 @@ function PublicationDialog(
                       }
                     >
                       <More>
-                        {localCandidate && !showsPending
-                          ? "It asks for nothing new."
-                          : "The approved version keeps running until you approve the changes."}
+                        {!approval.active
+                          ? "The approved version has stopped. Approve the changes to use the app again."
+                          : showsPending
+                            ? "The approved version keeps running until you approve the changes."
+                            : "It asks for nothing new."}
                       </More>
                       <ApproverLine approval={approval.accessApproval} />
                     </StateLine>
@@ -2125,6 +2108,7 @@ function PublicationDialog(
                       {...(localCandidate
                         ? accessProps(localCandidate, activeAccess)
                         : { capabilities: null, approved: null })}
+                      change={localCandidate?.change}
                       onServer={externalRunHost}
                       failed={candidateFailed}
                       failure={localFailure}

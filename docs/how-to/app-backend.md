@@ -41,7 +41,7 @@ Opening or publishing an app that uses them requires Windows x64, an Apple silic
 
 ## Approve and open the local app
 
-In the desktop app, choose **Review app**, then **Approve and open**.
+In the desktop app, open the app and choose **App access**, then **Approve and open**.
 Only you can give an app access, and only in the desktop app.
 Once it has access, the CLI and your agents can update it within that access:
 
