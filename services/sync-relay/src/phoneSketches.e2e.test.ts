@@ -354,6 +354,7 @@ async function setupE2E() {
     copy,
     call,
     op,
+    serverRoot: replica.root,
     onNextCopySync(hook: () => Promise<void>) {
       beforeCopySync = hook;
     },
@@ -665,10 +666,16 @@ it.skipIf(engine.missing)(
   120_000,
 );
 
-it.skipIf(engine.missing)(
-  "brings a deleted sketch's pictures back with it when the phone undoes the delete",
-  async () => {
-    const { storage, owner, op } = await setupE2E();
+// A phone's delete and a computer's delete reach the server's history in different orders: the
+// computer sends its picture deletes before the sketch's.
+it.skipIf(engine.missing).each([
+  { addedOn: "server", deletedOn: "phone" },
+  { addedOn: "server", deletedOn: "computer" },
+  { addedOn: "computer", deletedOn: "computer" },
+] as const)(
+  "brings back a sketch's picture added on the $addedOn when the $deletedOn deleted it",
+  async ({ addedOn, deletedOn }) => {
+    const { storage, owner, op, serverRoot } = await setupE2E();
     const path = "Pictured.excalidraw";
     const fileId = "picture-1";
     const picture: ElementSnapshot = {
@@ -697,14 +704,41 @@ it.skipIf(engine.missing)(
     });
     const objectId = written.moment.objectId;
     await owner.sync();
-    // The first save moves the picture into its own file, which the sketch then owns.
-    await op("saveSketch", {
-      path,
-      objectId,
-      requestId: "req-pictured-save",
-      elements: [rect("beside", 1, 13, { index: "a1" })],
-    });
+    // The first save moves the picture into its own file.
+    const beside = rect("beside", 1, 13, { index: "a1" });
+    if (addedOn === "server") {
+      await op("saveSketch", {
+        path,
+        objectId,
+        requestId: "req-pictured-save",
+        elements: [beside],
+      });
+    } else {
+      const provider = await openEngineYdocProviderSession({
+        transport: owner.client,
+        workspace: owner.workspace,
+        versionId: owner.versionId,
+        path,
+        expectedObjectId: objectId,
+        contentKind: "scene",
+        seedAbsentLineage: true,
+        onRemoteUpdate: () => undefined,
+      });
+      const unsaved = Y.encodeStateVector(provider.doc);
+      insertElementRevision(provider.doc, beside);
+      await provider.applyLocalUpdate(Y.encodeStateAsUpdate(provider.doc, unsaved), {
+        idempotencyKey: "pictured-edit",
+        attribution: { actorKind: "human" },
+        armSettle: false,
+      });
+      await provider.settleNow({ summary: "Edit sketch" });
+      await provider.close({ settle: false });
+    }
     await owner.sync();
+    const pngs = async (root: string) =>
+      (await readdir(root, { recursive: true }))
+        .map((file) => file.replaceAll("\\", "/"))
+        .filter((file) => file.endsWith(".png"));
     const pictures = async () => ({
       server: (storage as StorageContext).db
         .prepare(
@@ -712,9 +746,8 @@ it.skipIf(engine.missing)(
         )
         .all(WORKSPACE)
         .map((row) => row.path),
-      computer: (await readdir(owner.root, { recursive: true }))
-        .map((file) => file.replaceAll("\\", "/"))
-        .filter((file) => file.endsWith(".png")),
+      serverDisk: await pngs(serverRoot),
+      computer: await pngs(owner.root),
     });
     const shown = { missingAssets: 0, files: { [fileId]: { dataURL: PNG_DATA_URL } } };
     expect(await op("readSketch", { path })).toMatchObject(shown);
@@ -722,20 +755,45 @@ it.skipIf(engine.missing)(
     const before = await pictures();
     expect(before.server).toEqual([expect.stringContaining(".png")]);
     expect(before.computer).toEqual(before.server);
+    expect(before.serverDisk).toEqual(before.server);
 
-    const removed = await op("deleteFile", {
-      path,
-      expectedObjectId: objectId,
-      requestId: "req-pictured-delete",
-    });
-    expect(removed).toMatchObject({ ok: true, deleteMomentId: expect.any(String) });
+    let deleteMomentId: unknown;
+    if (deletedOn === "phone") {
+      const removed = await op("deleteFile", {
+        path,
+        expectedObjectId: objectId,
+        requestId: "req-pictured-delete",
+      });
+      expect(removed).toMatchObject({ ok: true, deleteMomentId: expect.any(String) });
+      deleteMomentId = removed.deleteMomentId;
+    } else {
+      const current = await owner.files.readTextFile({
+        workspaceId: WORKSPACE,
+        versionId: owner.versionId,
+        path,
+      });
+      const removed = await owner.files.deleteTextFile({
+        workspaceId: WORKSPACE,
+        versionId: owner.versionId,
+        path,
+        expectedObjectId: objectId,
+        expectedSha256: createHash("sha256").update(current!.text!).digest("hex"),
+        requestId: "req-pictured-delete",
+        metadata: { origin: "api", summary: "Delete pictured sketch" },
+      });
+      deleteMomentId = removed.moment.momentId;
+    }
     await owner.sync();
-    expect(await pictures()).toEqual({ server: [], computer: [] });
+    // The server takes the computer's delete in before the restore reads it.
+    expect(await op("listFiles", {})).not.toMatchObject({
+      files: expect.arrayContaining([expect.objectContaining({ path })]),
+    });
+    expect(await pictures()).toEqual({ server: [], serverDisk: [], computer: [] });
 
     const restored = await op("restoreDeletedFile", {
       path,
       objectId,
-      deleteMomentId: removed.deleteMomentId,
+      deleteMomentId,
       requestId: "req-pictured-restore",
     });
     expect(restored).toMatchObject({ ok: true, objectId });
