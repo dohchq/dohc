@@ -2658,7 +2658,11 @@ function Desk({
                 <button
                   className="cv-row"
                   aria-label={`Restore ${layout.title}`}
-                  onClick={() => void changeDeletion(r, false)}
+                  onClick={() => {
+                    // Undo puts a deleted canvas back as it was. Restore asks for it back.
+                    reopen(layout.id);
+                    void changeDeletion(r, false);
+                  }}
                 >
                   <RotateCcw size={15} />
                   <span>{layout.title}</span>

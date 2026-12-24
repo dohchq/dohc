@@ -883,6 +883,19 @@ it("never brings back a closed notice, or puts one over a newer one, when a Room
   expect(screen.queryByTestId("workspace-shell-notice")).toBeNull();
 });
 
+it("files no new notice when a Room answers after its notice was removed from Notices", async () => {
+  const home = await openHome();
+  home.held.questions = { "room-0": { by: "agent", lane: "chat" } };
+  const answer = holdRooms(home);
+  await settleCanvas("Fair");
+  await screen.findByText("Canvas settled.");
+  fireEvent.click(screen.getByRole("button", { name: /^Notices/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "Dismiss notice" }));
+  await waitFor(() => expect(screen.queryByText("Canvas settled.")).toBeNull());
+  await act(async () => answer());
+  expect(screen.queryByText(/^Canvas settled/)).toBeNull();
+});
+
 it("hears the Room for the latest settle, not for one that was undone", async () => {
   const home = await openHome();
   const first = holdRooms(home);
