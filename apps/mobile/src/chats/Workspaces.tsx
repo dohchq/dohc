@@ -103,6 +103,7 @@ function phoneWorkspace(workspace: AccountWorkspace): PhoneWorkspace {
     canOpen: workspace.canOpen,
     fileWritesAvailable: workspace.fileWritesAvailable,
     deletedFilesAvailable: workspace.deletedFilesAvailable,
+    pageVersionsAvailable: workspace.pageVersionsAvailable,
     sections: [],
   };
 }

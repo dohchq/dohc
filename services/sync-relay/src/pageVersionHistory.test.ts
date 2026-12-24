@@ -90,6 +90,23 @@ describe("a page's earlier versions", () => {
     ]);
   });
 
+  it("is unchanged since a restore while only the page's own text was recorded after it", async () => {
+    const restore = { beforeBlobSha256: "b", afterBlobSha256: "c" };
+    const record = { beforeBlobSha256: "c", afterBlobSha256: "c", syncRecordOnly: true };
+    const since = async (...changes: Partial<Moment>[]) => [
+      ...((await history("c", changes))?.unchangedSince ?? []),
+    ];
+    expect(await since(record, record, restore, restore)).toEqual(["m0", "m1", "m2"]);
+    for (const newer of [
+      { ...record, afterBlobSha256: "offline" },
+      { ...record, beforeBlobSha256: "offline" },
+      { ...record, path: "notes/other.md" },
+      { ...record, operation: "delete" as const },
+      { ...record, syncRecordOnly: false },
+    ])
+      expect(await since(record, newer, restore)).toEqual(["m0", "m1"]);
+  });
+
   it.each<[string, Partial<Moment>]>([
     ["a rename", { operation: "rename", beforePath: "private/plan.md" }],
     ["a write that moved it", { beforePath: "private/plan.md" }],

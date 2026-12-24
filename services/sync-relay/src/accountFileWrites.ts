@@ -1034,7 +1034,7 @@ export async function runAccountFileWrite(
             await assertOutsideCollection(files, workspaceId, path, true);
             const history = await readPageHistory(files, { workspaceId, path, objectId, signal });
             if (!history) return refuse("not-found", "This page is no longer here.");
-            if (history.head.momentId !== parsed.expectedHeadMomentId) return changed();
+            if (!history.unchangedSince.has(parsed.expectedHeadMomentId)) return changed();
             const version = history.versions.find((one) => one.momentId === parsed.momentId);
             const text =
               version && (await files.readTextBlob({ workspaceId, sha256: version.blobSha256 }));

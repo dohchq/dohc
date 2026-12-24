@@ -75,6 +75,19 @@ export const documentWords = {
   refusedChanged: "This file changed before your change finished. Try again.",
   refusedLiveActive: "Someone is editing this page right now. Close it everywhere, then try again.",
   refusedLiveUnsettled: "Recent edits are still saving. Wait a moment, then try again.",
+  /** Phone: a page's list of earlier versions, and restoring one. `when` is a date and time. */
+  noEarlierVersions:
+    "No earlier versions yet. This list starts again when a page is renamed, or restored after a delete.",
+  versionCount: (count: number) => `${count} versions`,
+  latestVersionsOnly: (count: number) => `Only the latest ${count} versions are shown here.`,
+  versionUnavailable: "This version is no longer available.",
+  versionsChanged: "This page changed, so nothing was restored. Here are its latest versions.",
+  refusedLiveShared:
+    "Other people can edit this page live, so an earlier version can't be restored on your phone. Use dohc on your computer.",
+  restoredVersion: (when: string) => `Restored the version from ${when}`,
+  couldntUndoRestore: "dohc could not undo this restore.",
+  undoRestoreChanged:
+    "This page changed after the restore, so nothing was undone. The text from before the restore is in Earlier versions.",
   copied: "Copied",
   couldntCopy: "Could not copy",
   /** The save mark. Calm states (saved, saving) draw nothing. */

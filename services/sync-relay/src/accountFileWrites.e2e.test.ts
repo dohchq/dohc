@@ -1948,11 +1948,28 @@ describe.skipIf(engine.missing)(
         const after = await list();
         expect(after.versions[0]!.momentId).toBe(restored.restoredMomentId);
         expect(await text(restored.restoredMomentId!)).toBe(latest);
-        expect(
-          await restore(restored.restoredMomentId!, after.headMomentId, "versions-undo"),
-        ).toMatchObject({ ok: true });
+        // The phone's Undo knows only the restore's own moment, and the page has been open again since.
+        const undo = (moment: string, requestId: string) => restore(moment, moment, requestId);
+        expect(await undo(restored.restoredMomentId!, "versions-undo")).toMatchObject({ ok: true });
         expect(await current()).toBe(latest);
-        await type("Typed after the undo");
+
+        // An edit after a restore stops its Undo, and stays. The text from before the restore is still listed.
+        const again = await restore(
+          first.momentId,
+          (await list()).headMomentId,
+          "versions-restore-again",
+        );
+        expect(again).toMatchObject({ ok: true });
+        await type("Typed after the restore");
+        expect(await undo(again.restoredMomentId!, "versions-undo-late")).toMatchObject({
+          ok: false,
+          refusal: "stale-object",
+        });
+        expect(await current()).toContain("Typed after the restore");
+        expect((await list()).versions.map((one) => one.momentId)).toContain(
+          again.restoredMomentId,
+        );
+        expect(await text(again.restoredMomentId!)).toBe(latest);
 
         // Another page's history, and an unknown version, answer nothing.
         const other = await stack.phoneOp<{ objectId: string }>("createPage", {

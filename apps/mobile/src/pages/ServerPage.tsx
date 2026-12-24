@@ -1,4 +1,5 @@
 import type { ServerProblemKind } from "@dohc/interface-words/account";
+import { appWords } from "@dohc/interface-words/apps";
 import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
@@ -25,16 +26,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Check, EllipsisVertical, MessageSquare } from "../icons";
-import {
-  Alert,
-  PixelRatio,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from "react-native";
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
 import { PortalHost } from "react-native-teleport";
 import { PageScrollTop } from "../../modules/page-scroll-top";
@@ -66,7 +58,7 @@ import {
 import { offerFileShareLink } from "../server/phoneShareLinks";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
-import { pressOpacity, ripple, TOUCH } from "../touch";
+import { pressOpacity, ripple } from "../touch";
 import { NoWorkspace, ScreenFailure, useWorkspaceGap } from "../workspace/ListStates";
 import { withoutEarlierFile } from "../workspace/earlierFile";
 import { fileRoute } from "../workspace/fileRoute";
@@ -90,6 +82,8 @@ import {
 import { unwrittenText } from "./pageNotices";
 import { usePagePeople } from "./pagePeople";
 import { resolvePageLink } from "./pageLinks";
+import { addOpenPage } from "./openPages";
+import { pageScript } from "./pageScript";
 import { pageTimings, timingOwner } from "./pageTimings";
 import { propertySave } from "./propertySave";
 import {
@@ -115,31 +109,6 @@ const inferPropertyField = (key: string, value: RecordValue): FieldDefinition =>
   if (typeof value === "string" && /^https?:\/\//i.test(value)) return { name: key, type: "url" };
   return { name: key, type: "text" };
 };
-const pageScript = (
-  path: string,
-  markdown: string,
-  live: boolean,
-  propertyFields: readonly FieldDefinition[],
-  propertiesEditable: boolean,
-  relationLabels: Readonly<Record<string, string>>,
-  heading: string | undefined,
-) =>
-  `window.__dohcPage = ${JSON.stringify({
-    title: pageTitle(path),
-    properties: [],
-    propertyFields,
-    propertiesEditable,
-    relationLabels,
-    emptyPropertyLabel: collectionWords.emptyProperty,
-    markdown,
-    large: false,
-    editable: false,
-    live,
-    heading,
-    images: true,
-    textScale: PixelRatio.getFontScale(),
-    touchSize: TOUCH,
-  })}; true;`;
 
 // A link names the workspace it was made in. The page never shows from another, which may hold the same path. With none
 // open, it says why, unless the link also names a store instance, as a canvas card does.
@@ -579,6 +548,32 @@ function PageScreen(props: {
     );
     return true;
   };
+  // Restoring an earlier version, or undoing that, reaches this page from another screen or a toast.
+  const versionHold = useLatest({
+    guardUnsent,
+    close: closeSocketBeforeMutation,
+    reopen: cancelMutation,
+  });
+  useEffect(() => {
+    if (workspaceId === undefined) return;
+    return addOpenPage({
+      workspaceId,
+      path,
+      guardUnsent: () => versionHold.current.guardUnsent(),
+      close: () => versionHold.current.close(),
+      reopen: () => {
+        if (mountedRef.current) versionHold.current.reopen();
+      },
+    });
+  }, [workspaceId, path, versionHold]);
+  const canSeeVersions =
+    canEditFiles &&
+    path.toLowerCase().endsWith(".md") &&
+    currentWorkspace?.pageVersionsAvailable === true;
+  const openVersions = () => {
+    if (data && objectId && canSeeVersions)
+      router.push(fileRoute("page-versions", data.workspaceId, path, { objectId }));
+  };
   const startRename = () => {
     if (!canEditFiles || !objectId || guardUnsent()) return;
     lifecycle.openRename({
@@ -820,15 +815,15 @@ function PageScreen(props: {
     given.current = { mount, markdown, objectId: displayedReadObjectId };
     web.current?.injectJavaScript(
       sent === null
-        ? pageScript(
-            path,
+        ? pageScript({
+            title: pageTitle(path),
             markdown,
-            canOpenLive,
+            live: canOpenLive,
             propertyFields,
             propertiesEditable,
             relationLabels,
             heading,
-          )
+          })
         : `window.__dohcReplaceRead?.(${JSON.stringify(markdown)}); true;`,
     );
   }, [started, mount, markdown, painted, live, path, host]);
@@ -1161,9 +1156,11 @@ function PageScreen(props: {
     shareLink,
     copyMarkdown,
     exportMarkdown,
+    openVersions,
     startRename,
     startDelete,
     canShareLink,
+    canSeeVersions,
     canRenameFile,
     canEditFiles,
   });
@@ -1243,6 +1240,7 @@ function PageScreen(props: {
                         ...(actions.canShareLink ? { shareLink: actions.shareLink } : {}),
                         copyMarkdown: () => actions.copyMarkdown(),
                         exportMarkdown: () => actions.exportMarkdown(),
+                        ...(actions.canSeeVersions ? { versions: actions.openVersions } : {}),
                         ...(actions.canRenameFile ? { rename: actions.startRename } : {}),
                         ...(actions.canEditFiles ? { remove: actions.startDelete } : {}),
                       });
@@ -1296,6 +1294,14 @@ function PageScreen(props: {
             >
               {documentWords.exportMarkdown}
             </Stack.Toolbar.MenuAction>
+            {canSeeVersions ? (
+              <Stack.Toolbar.MenuAction
+                icon="clock.arrow.circlepath"
+                onPress={() => headerActions.current.openVersions()}
+              >
+                {appWords.earlierVersions}
+              </Stack.Toolbar.MenuAction>
+            ) : null}
             {canRenameFile ? (
               <Stack.Toolbar.MenuAction
                 icon="pencil"
@@ -1316,7 +1322,17 @@ function PageScreen(props: {
           </Stack.Toolbar.Menu>
         </Stack.Toolbar>
       ),
-    [showsText, typing, deleted, copied, canShareLink, canRenameFile, canEditFiles, headerActions],
+    [
+      showsText,
+      typing,
+      deleted,
+      copied,
+      canShareLink,
+      canSeeVersions,
+      canRenameFile,
+      canEditFiles,
+      headerActions,
+    ],
   );
 
   return (

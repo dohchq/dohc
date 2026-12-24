@@ -147,11 +147,14 @@ type RowProps = {
   trailing?: ReactNode;
   /** Opens the row's own page or sheet from its lead and words, apart from its trailing control. */
   onPress?(): void;
+  /** Its press shows or hides rows under it instead, and this says which. */
+  expanded?: boolean;
 };
 
 export function SettingsRow(props: RowProps) {
   const theme = useTheme();
   const roomy = useAccessibilityTextSize();
+  const chevron = props.expanded === true ? "chevron.down" : "chevron.right";
   const main = [styles.rowMain, roomy ? styles.stretch : styles.fill];
   const words = (
     <>
@@ -173,17 +176,18 @@ export function SettingsRow(props: RowProps) {
         <Pressable
           onPress={props.onPress}
           accessibilityRole="button"
+          accessibilityState={{ expanded: props.expanded }}
           android_ripple={ripple(theme)}
           style={({ pressed }) => [...main, styles.pressMain, pressFill(theme, pressed)]}
         >
           {words}
           <View {...decorative}>
             <SymbolView
-              name="chevron.right"
+              name={chevron}
               size={13}
               weight="semibold"
               tintColor={theme.subtle}
-              fallback={symbolFallback("chevron.right", 13, theme.subtle)}
+              fallback={symbolFallback(chevron, 13, theme.subtle)}
             />
           </View>
         </Pressable>

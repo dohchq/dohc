@@ -17,6 +17,8 @@ export interface PageHistory {
   readonly blobSha256: string;
   /** The newest thing recorded about the page, whatever it is. */
   readonly head: { readonly momentId: string; readonly momentOrder: number };
+  /** The changes the page is the same since: its head, and any with only a live session's own record of that text after. */
+  readonly unchangedSince: ReadonlySet<string>;
   readonly versions: readonly (PageVersion & { readonly blobSha256: string })[];
 }
 
@@ -54,7 +56,10 @@ export async function readPageHistory(
   let newer: string | null = file.blobSha256;
   let found: { momentId: string; blobSha256: string } | undefined;
   let beforeMomentOrder: number | undefined;
-  const history = () => (head ? { blobSha256: file.blobSha256, head, versions } : null);
+  const unchangedSince = new Set<string>();
+  let unchanged = true;
+  const history = () =>
+    head ? { blobSha256: file.blobSha256, head, unchangedSince, versions } : null;
   for (let read = 0; read < MAX_MOMENTS_READ; read += HISTORY_PAGE) {
     signal.throwIfAborted();
     const page = await files.listMoments({
@@ -67,6 +72,14 @@ export async function readPageHistory(
     });
     for (const moment of page.moments) {
       head ??= { momentId: moment.momentId, momentOrder: moment.momentOrder };
+      if (unchanged) unchangedSince.add(moment.momentId);
+      // Opening a page live records the text it already has. An edit that lost a conflict records other text.
+      unchanged &&=
+        moment.syncRecordOnly === true &&
+        moment.operation === "write" &&
+        moment.path === path &&
+        moment.beforeBlobSha256 === file.blobSha256 &&
+        moment.afterBlobSha256 === file.blobSha256;
       if (moment.syncRecordOnly || isCaptureRecoveryOrigin(moment.metadataOrigin)) continue;
       // The change before the one that replaced a text is the one that saved it.
       if (found) {
