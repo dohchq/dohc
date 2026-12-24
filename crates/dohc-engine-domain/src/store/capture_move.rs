@@ -87,7 +87,7 @@ pub fn capture_move_admit_in_tx(
         head.blob_sha256
     };
     let as_seen = head.content_kind == *kind && sha.as_deref() == Some(input.sha256.as_str());
-    if !as_seen && !(with_folder && head_on_disk_at(tx, ws, ver, from)?) {
+    if !(as_seen || (with_folder && head_on_disk_at(tx, ws, ver, from)?)) {
         return Ok(Err(Refusal::ContentChanged));
     }
     if alias_object_id(tx, ws, ver, to)?.is_some() {
