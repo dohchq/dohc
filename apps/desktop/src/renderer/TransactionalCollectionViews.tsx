@@ -76,6 +76,8 @@ interface Props {
     openedOn?: AppBackendJson,
   ): void;
   canMove(fieldId: string): boolean;
+  /** A card let go where the view can no longer move it. */
+  onRefused(recordId: string): void;
   cellStatuses: TableCellStatuses;
   /** Starts a new record with a value in one field: a board column's value, or a calendar day. */
   onNew(fieldId: string, value: AppBackendJson): void;
@@ -410,7 +412,7 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
     loaded?.calendar?.rows ?? loaded?.columns.flatMap((column) => column.page.rows) ?? [];
   const indexed = new Map(rows.map((row) => [JSON.stringify(row.id), row]));
   const move = (change: CollectionCellChange) => {
-    if (disabled || !props.canMove(change.field)) return;
+    if (disabled || !props.canMove(change.field)) return props.onRefused(change.recordId);
     const row = indexed.get(change.recordId);
     if (row)
       props.onMove(

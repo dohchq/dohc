@@ -79,7 +79,7 @@ import { z } from "zod";
 import { canvasNumberKey } from "../../shortcuts/canvasNumberKey";
 import { bridge } from "../bridge";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
-import { isWorkFileRefused, readError } from "../../ipc/errorWords";
+import { isUnanswered, isWorkFileRefused, readError } from "../../ipc/errorWords";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { deferCalendarDate } from "../collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "../fieldRemoval";
@@ -102,6 +102,7 @@ import { hasBlockingModal, NOT_COLOR_ROW } from "../modalFocus";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import { type HeadingTarget, type PageEditor, type ScrollTarget } from "../MarkdownView";
 import { basenameOf, isDatasetDescriptor, isHtmlPath } from "../path";
+import { refuse } from "../reducedMotion";
 import { playSound, setSoundOn, soundOn } from "../sound";
 import { isWorkspaceVisibilityPolicyPath } from "../../ipc/bridgeContract";
 import { foldCase } from "../workbench/quick-open-rank";
@@ -242,7 +243,7 @@ import { endTypeAhead, isTypingAhead, takeTypeAhead, type TypeAheadHold } from "
 import "./shell.css";
 
 type CanvasActions = Required<
-  Pick<CanvasContext, "open" | "openSettings" | "openChat" | "changeView">
+  Pick<CanvasContext, "open" | "openSettings" | "openChat" | "changeView" | "refuseAdd">
 >;
 
 type Props = {
@@ -952,6 +953,11 @@ function Desk({
               : "Could not move the thread.",
           cause,
         );
+      const refused = changes.flatMap(({ linkId }, i) => {
+        const save = saves[i]!;
+        return save.status === "rejected" && !isUnanswered(save.reason) ? ["thread:" + linkId] : [];
+      });
+      if (refused.length) refuseOn(canvasId, refused);
     }
     return {
       done: changes.filter((_, i) => {
@@ -961,6 +967,11 @@ function Desk({
       failed: changes.filter((_, i) => saves[i]!.status === "rejected"),
     };
   }
+  // Shakes what could not be changed on the canvas in front, or Add when none of it is in view.
+  function refuseOn(canvas: string, ids: readonly string[]) {
+    if (live.current && selected.current === canvas && !stage.current?.refuse(ids))
+      refuse(document.querySelector(".cv-add-button"));
+  }
   // Makes this person's change and keeps it for Undo. A change that came from elsewhere goes through `edit`.
   // Adding something that opens is not kept: Undo would close an app or web page in use without a word.
   function change(
@@ -969,9 +980,12 @@ function Desk({
     more: Partial<Omit<Step, "cards">> = {},
   ) {
     let cards: Step["cards"] = [];
+    let asked: string[] = [];
     const changed = edit(canvas, (layout) => {
       const next = update(layout);
-      cards = undo.changes(layout, next).filter(({ before, after }) => {
+      const all = undo.changes(layout, next);
+      asked = all.map(({ id }) => id);
+      cards = all.filter(({ before, after }) => {
         const card = after?.();
         if (!card || before?.().reference === card.reference || !isKnownCard(card)) return true;
         // A source placed just now is not resolved yet.
@@ -980,6 +994,7 @@ function Desk({
       });
       return next;
     });
+    if (!changed && asked.length) refuseOn(canvas, asked);
     const step: Step = { threads: [], ...more, cards: changed ? cards : [] };
     const saving = step.threads.length
       ? saveThreads(canvas, step.threads, "after", false)
@@ -1066,6 +1081,11 @@ function Desk({
     isOpen,
     saveThreads,
     show: showStep,
+    refuse: (canvas, step) =>
+      refuseOn(canvas, [
+        ...step.cards.map(({ id }) => id),
+        ...step.threads.map(({ linkId }) => "thread:" + linkId),
+      ]),
   };
   const [drawing, setDrawing] = useState<string>();
   const drawHere =
@@ -2360,8 +2380,10 @@ function Desk({
       const pending = (Array.isArray(input) ? input : [input]).flatMap((source): Source[] => {
         if (source.kind !== "browser") return [source];
         const url = cleanStartPageUrl(source.url);
-        if (!url) report(`dohc can’t place this web address. ${LIMIT}`);
-        else fullUrls.push(source.url);
+        if (!url) {
+          refuseOn(canvas, []);
+          report(`dohc can’t place this web address. ${LIMIT}`);
+        } else fullUrls.push(source.url);
         return url ? [{ ...source, url }] : [];
       });
       const { center, size } = viewOf(canvas);
@@ -2383,6 +2405,7 @@ function Desk({
           if (result.status === "rejected") {
             // Trying again repeats the refusal, so there is no Try again.
             const refused = isWorkFileRefused(result.reason);
+            if (!isUnanswered(result.reason)) refuseOn(canvas, []);
             report(
               refused
                 ? (readError(result.reason).words ?? "")
@@ -2510,6 +2533,7 @@ function Desk({
         }
       },
       openChat: (target) => openChatTarget(target),
+      refuseAdd: () => refuseOn(canvas, []),
       changeView: (key, view, defer) => {
         if (defer) return deferCalendarDate(defer, layout, key, edit);
         edit(canvas, (v) => changeView(v, key, view));
@@ -2555,6 +2579,7 @@ function Desk({
     try {
       reference = await referenceFor(workspaceId, chosen);
     } catch (cause) {
+      if (!isUnanswered(cause)) refuseOn(target.canvas, [target.card]);
       report("Couldn’t point the widget at " + sourceName(chosen) + ".", cause, () =>
         pointWidgetAt(target, chosen),
       );
@@ -2796,6 +2821,7 @@ function Desk({
       };
       const stable: CanvasActions = {
         open: (...args) => refreshLatest()?.open(...args) ?? Promise.resolve(),
+        refuseAdd: () => refreshLatest()?.refuseAdd(),
         openSettings: (action) => refreshLatest()?.openSettings(action),
         openChat: (target) => refreshLatest()?.openChat?.(target),
         changeView: (key, view, defer) => {
@@ -2879,6 +2905,7 @@ function Desk({
     viewOf,
     threadsToClear,
     change,
+    refuseOn,
     announce,
     removeWidgets,
     isOpen,
@@ -3387,6 +3414,7 @@ function Desk({
                   name="title"
                   autoFocus
                   required
+                  onInvalid={(e) => refuse(e.currentTarget)}
                   pattern=".*\S.*"
                   title="Enter a name."
                   maxLength={64}
@@ -3898,6 +3926,7 @@ interface LayerDeskBridge {
     update: (layout: Layout) => Layout,
     more?: Partial<Omit<Step, "cards">>,
   ) => { changed: boolean; step: Step; saving: Promise<unknown> | undefined };
+  refuseOn: (canvas: string, ids: readonly string[]) => void;
   announce: (message: string, canvas: string, step: Step) => void;
   isOpen: (canvas: string, card: string) => boolean;
   removeWidgets: (canvas: string, cards: readonly Card[], threads: ThreadChange[]) => void;
@@ -4250,11 +4279,15 @@ const CanvasLayer = memo(function CanvasLayer({
       const d = deskRef.current;
       const tab = d.tabs.find((t) => t.id === target);
       if (!visible || !tab || target === canvas) return;
+      const refused = (why?: string) => {
+        d.refuseOn(canvas, [key]);
+        if (why) d.notice(why);
+      };
       const card = cards.find((c) => c.id === key);
       const source = card && sourceFor(card);
       if (!card || !source)
-        return d.notice("Open this widget’s source before adding it to another canvas.");
-      if (source.kind === "room") return d.notice("Each canvas has its own Room.");
+        return refused("Open this widget’s source before adding it to another canvas.");
+      if (source.kind === "room") return refused("Each canvas has its own Room.");
       const copyId = crypto.randomUUID();
       const threads = await d.threadsToClear(target);
       const { center, size } = d.viewOf(target);
@@ -4270,8 +4303,8 @@ const CanvasLayer = memo(function CanvasLayer({
         present = next === layout;
         return next;
       });
-      if (present) return d.notice("This widget is already on " + tab.title + ".");
-      if (!changed) return;
+      if (present) return refused("This widget is already on " + tab.title + ".");
+      if (!changed) return refused();
       d.announce("Added to " + tab.title + ". The original stayed here.", target, step);
       return true;
     },
@@ -4286,6 +4319,8 @@ const CanvasLayer = memo(function CanvasLayer({
       const d = deskRef.current;
       // A key gives no warning, so an app or web page in use stays.
       const ids = input ? all.filter((id) => !d.isOpen(canvas, id)) : all;
+      const kept = all.filter((id) => !ids.includes(id));
+      if (kept.length) d.refuseOn(canvas, kept);
       if (!ids.length) return;
       d.removeWidgets(
         canvas,
@@ -4522,12 +4557,14 @@ const CanvasLayer = memo(function CanvasLayer({
               const saved =
                 !!url &&
                 !!deskRef.current.edit(canvas, (v) => ({ ...v, cards: v.cards.map(start) }));
-              if (!saved)
+              if (!saved) {
+                deskRef.current.refuseOn(canvas, [p.id]);
                 deskRef.current.report(
                   url
                     ? "Couldn’t update the start page."
                     : `dohc can’t save this start page. ${LIMIT}`,
                 );
+              }
               return saved;
             }}
             onTitle={d.namesFor.current.get(key)}

@@ -28,6 +28,7 @@ function context(
     open: vi.fn(),
     refresh: vi.fn(),
     report: vi.fn(),
+    refuseAdd: vi.fn(),
   } as unknown as CanvasContext & { open: ReturnType<typeof vi.fn> };
 }
 
@@ -204,6 +205,7 @@ it("lets go of typing when creation fails, after a press elsewhere, in a field, 
   });
   await createMarkdown(failing);
   expect(failing.report).toHaveBeenCalledOnce();
+  expect(failing.refuseAdd).toHaveBeenCalledOnce();
   expect(fireEvent.keyDown(document.body, { key: "a" })).toBe(true);
 
   const ctx = context(() => new Promise(() => undefined));

@@ -73,6 +73,7 @@ function room(id: string, shared: boolean | "canvas" = false) {
               folders: [],
               settings: nova,
               report: vi.fn(),
+              refuseAdd: vi.fn(),
               notice: vi.fn(),
               openSettings: vi.fn(),
               open: vi.fn(),

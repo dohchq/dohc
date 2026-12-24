@@ -52,7 +52,7 @@ import { sourceName } from "./canvasReport";
 import { readLayout, resolveCards } from "./canvasStore";
 import { SharedCanvasApp } from "./SharedCanvasApp";
 import { SharedRoomPanel } from "./SharedRoomPanel";
-import { readError } from "../../ipc/errorWords";
+import { isActionRefused, readError } from "../../ipc/errorWords";
 import { RetryRow } from "../ui/controls";
 import { bridge } from "../bridge";
 import { keepSeenCanvases, seenShare, useSeenCanvas, useStandIns } from "./seen";
@@ -178,6 +178,10 @@ export function SharedCanvas(props: Props) {
   // A granted list's changes report here, and go only while this person may make them.
   useCanvasListChanges(workspaceId, writable, changeReports);
 
+  const stage = useRef<CanvasStageHandle>(null);
+  // Widgets whose move was refused, which shake once they are back in their place.
+  const [sentBack, setSentBack] = useState<readonly string[]>([]);
+  useEffect(() => void stage.current?.refuse(sentBack), [sentBack]);
   const onScreen = useRef<readonly Placement[]>([]);
   const { held, move } = useSharedMoves({
     enabled: canArrange,
@@ -195,9 +199,17 @@ export function SharedCanvas(props: Props) {
       while (read !== reading.current);
       if (saved.current === before) throw new Error("The canvas could not be read again.");
     },
-    onChanged: () =>
-      report("This widget changed before your move was saved. Move it again if you still want to."),
-    onFailed: (error) => report("dohc could not move this widget.", error),
+    onChanged: (ids) => {
+      report("This widget changed before your move was saved. Move it again if you still want to.");
+      setSentBack(ids);
+    },
+    onFailed: (error, ids) => {
+      report("dohc could not move this widget.", error);
+      if (isActionRefused(error)) setSentBack(ids);
+    },
+    onDropped: (ids, error) => {
+      if (error === undefined || isActionRefused(error)) setSentBack(ids);
+    },
   });
 
   const value = canvas.value;
@@ -289,7 +301,6 @@ export function SharedCanvas(props: Props) {
     </RetryRow>
   ) : null;
   const [titles, setTitles] = useState<Record<string, string>>({});
-  const stage = useRef<CanvasStageHandle>(null);
   const zoomLabel = useRef<HTMLButtonElement>(null);
   const camera = useRef<Camera>({ x: 0, y: 0, zoom: 1 });
   const fitted = useRef(false);

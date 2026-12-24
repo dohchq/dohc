@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import type { Card } from "@dohc/workspace-contracts/canvas";
+import type { Card, Layout } from "@dohc/workspace-contracts/canvas";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
@@ -20,6 +20,7 @@ import { createWorkspaceAuthorityOwner } from "../../workspaces/workspaceAuthori
 import { WorkspaceFileListingCache } from "../../workspaces/workspaceFileListingCache";
 import { canvasFolder, newCanvas } from "./canvasStore";
 import { playSound } from "../sound";
+import { recordShakes } from "../shakes.testSupport";
 
 vi.mock("../sound", () => ({ playSound: vi.fn(), soundOn: () => true, setSoundOn: vi.fn() }));
 
@@ -628,6 +629,73 @@ it("takes back a widget's move and removal with the Undo key, but not while a te
   expect(at()).toBe(moved);
   // Its notice's Undo is used up.
   expect(screen.queryByText("Removed from canvas.")).toBeNull();
+});
+
+it("shakes a widget whose move Undo can no longer take back", async () => {
+  const home = await openHome([card]);
+  const canvas = document.querySelector<HTMLElement>("[data-current-canvas]")!;
+  const head = () => canvas.querySelector<HTMLElement>(`[data-cv-id="${card.id}"] .cv-head`);
+  act(() => canvas.querySelector<HTMLElement>(`[data-cv-id="${card.id}"] .cv-grip`)!.focus());
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight" });
+  await home.settle();
+  // An agent moves it on.
+  await home.after(() => {
+    const path = home.writes.at(-1)!.relativePath;
+    const layout = JSON.parse(home.texts.get(path)!) as Layout;
+    layout.cards[0]!.bounds.x += 400;
+    home.texts.set(path, JSON.stringify(layout));
+    home.notifyRenderer({ workspaceId: HOME.workspaceId });
+  });
+  const seen = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0, 1000, 800));
+  const shaken = recordShakes();
+  fireEvent.keyDown(document.activeElement!, { key: "z", code: "KeyZ", ctrlKey: true });
+  await home.settle();
+  expect(shaken).toEqual([head()]);
+  seen.mockRestore();
+});
+
+it("keeps an app in use when Delete is pressed on it, and shakes it", async () => {
+  const home = await openHome([card]);
+  home.apps.set(reference, "garden");
+  await home.after(() => home.sync({ files: false }));
+  await waitFor(() => expect(home.appOpens).toEqual(["main"]));
+  const seen = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0, 1000, 800));
+  const widget = () =>
+    document.querySelector<HTMLElement>(`[data-current-canvas] [data-cv-id="${card.id}"]`);
+  act(() => widget()!.querySelector<HTMLElement>(".cv-grip")!.focus());
+  const shaken = recordShakes();
+  fireEvent.keyDown(document.activeElement!, { key: "a", code: "KeyA", ctrlKey: true });
+  fireEvent.keyDown(document.activeElement!, { key: "Delete" });
+  await home.settle();
+  expect(shaken).toEqual([widget()!.querySelector(".cv-head")]);
+  seen.mockRestore();
+});
+
+it("shakes a widget dropped on the tab of a canvas that can't take it", async () => {
+  const room = { ...card, id: "00000000-0000-4000-8000-000000000003", reference: "room" };
+  const home = await openHome([card, room]);
+  const tab = document.querySelector("[data-cv-tab]:not([aria-current])")!;
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => tab });
+  const seen = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0, 1000, 800));
+  // One is there already, and each canvas has its own Room.
+  for (const { id } of [card, room]) {
+    const widget = document.querySelector(`[data-current-canvas] [data-cv-id="${id}"]`)!;
+    const shaken = recordShakes();
+    const at = { button: 0, buttons: 1, pointerId: 1, clientX: 10, clientY: 10 };
+    fireEvent.pointerDown(widget.querySelector(".cv-grip")!, at);
+    fireEvent.pointerMove(widget, { ...at, clientX: 400, clientY: 300 });
+    fireEvent.pointerUp(widget, { ...at, buttons: 0, clientX: 400, clientY: 300 });
+    await home.settle();
+    expect(shaken).toEqual([widget.querySelector(".cv-head")]);
+  }
+  seen.mockRestore();
+  Reflect.deleteProperty(document, "elementFromPoint");
 });
 
 it("keeps the Undo key to the version its steps were made in", async () => {

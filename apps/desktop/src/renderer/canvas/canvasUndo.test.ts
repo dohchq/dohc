@@ -29,6 +29,7 @@ function setup(ids = ["a", "b"]) {
         failed: [],
       }),
     ),
+    refuse: vi.fn(),
     show: vi.fn(),
   };
   undo.desk = desk;
@@ -84,7 +85,7 @@ it("undoes and redoes moves in order, and a new change ends Redo", async () => {
 });
 
 it("passes over a step someone else has changed since, and undoes the one before it", async () => {
-  const { move, back, elsewhere, xs, desk } = setup();
+  const { move, back, elsewhere, xs, desk, layout } = setup();
   move("a", 50);
   move("b", 900);
   elsewhere((l) => moveCards(l, new Map([["b", at(1200)]])));
@@ -93,6 +94,13 @@ it("passes over a step someone else has changed since, and undoes the one before
   expect(xs()).toEqual({ a: 0, b: 1200 });
   // Only the step that changed something is shown.
   expect(desk.show).toHaveBeenCalledTimes(1);
+  expect(desk.refuse).not.toHaveBeenCalled();
+  // One Undo that can change nothing at all says so on what it was for.
+  const gone = move("a", 70);
+  elsewhere((l) => moveCards(l, new Map([["a", at(1200)]])));
+  back();
+  await settled();
+  expect(desk.refuse).toHaveBeenCalledExactlyOnceWith(layout().id, gone);
 });
 
 it("keeps a size chosen elsewhere when it takes back a move", async () => {

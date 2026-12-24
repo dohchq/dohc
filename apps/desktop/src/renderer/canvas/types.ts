@@ -58,6 +58,8 @@ export interface CanvasContext {
     match?: { path: string; line: number; nonce: number },
   ) => void;
   report: Report;
+  // Shakes Add for something that could not go on this canvas, while it is in front.
+  refuseAdd: () => void;
   notice: (
     message: string,
     undo?: () => void,

@@ -21,6 +21,7 @@ import {
 import { bridge } from "../bridge";
 import { nextLinkNavigation } from "../MarkdownView";
 import { basenameOf } from "../path";
+import { refuseWidget } from "../reducedMotion";
 import { useChatDispatchPaused } from "../useChatDispatchPaused";
 import { AgentToolSymbol } from "../ui/KindGlyph";
 import { CopyButton } from "../ui/CopyButton";
@@ -338,6 +339,7 @@ const Room = memo(function Room({
   onFocusLanded,
 }: RoomProps & { scope: string }) {
   const { channel, workspaceId, folder, report, settings } = ctx;
+  const room = useRef<HTMLDivElement>(null);
   const links = useWorkReferenceLinks(
     workspaceId,
     {
@@ -345,6 +347,7 @@ const Room = memo(function Room({
         const source = widgetSource(target);
         if (source) ctx.open(source, undefined, "reference");
         else {
+          refuseWidget(room.current);
           report("This link can't open as a widget. Choose an app, file or list.");
           return false;
         }
@@ -447,7 +450,7 @@ const Room = memo(function Room({
   );
 
   return (
-    <div className="cv-room" data-canvas-room>
+    <div className="cv-room" data-canvas-room ref={room}>
       {shared && (
         <p className="cv-room-audience">Everyone invited to this canvas can read its history.</p>
       )}

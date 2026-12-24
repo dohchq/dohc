@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useState } from "react";
 import { MentionComposer, type AddMessageFiles } from "./MentionComposer";
+import { recordShakes } from "../shakes.testSupport";
 
 function Harness(props: {
   onAddFiles?: AddMessageFiles;
@@ -73,7 +74,7 @@ describe("MentionComposer files", () => {
 
     fireEvent.paste(composer, { clipboardData: transfer([picture]) });
 
-    expect(onAddFiles).toHaveBeenCalledWith(expect.any(Function), [picture]);
+    expect(onAddFiles).toHaveBeenCalledWith(expect.any(Function), [picture], expect.any(Function));
     expect(screen.getByTestId("chats-adding-files")).toBeTruthy();
     expect(screen.getByTestId<HTMLButtonElement>("chats-send").disabled).toBe(true);
     fireEvent.keyDown(composer, { key: "Enter" });
@@ -113,11 +114,13 @@ describe("MentionComposer files", () => {
 
   it("links at most 20 files in a message and says how many it left out", async () => {
     let unlinked = -1;
-    const onAddFiles = vi.fn<AddMessageFiles>(async (link) => {
+    const onAddFiles = vi.fn<AddMessageFiles>(async (link, _files, onRefused) => {
       unlinked = link(["c.png", "d.png", "e.png"]);
+      onRefused?.();
     });
     const initial = Array.from({ length: 18 }, (_, index) => `@[f${index}.md]`).join(" ");
     render(<Harness onAddFiles={onAddFiles} initial={`${initial} `} />);
+    const shaken = recordShakes();
     await act(async () => {
       fireEvent.paste(screen.getByTestId("chats-composer"), {
         clipboardData: transfer([picture]),
@@ -127,5 +130,6 @@ describe("MentionComposer files", () => {
     expect(added()).toEqual(["c.png", "d.png"]);
     expect(draft()).not.toContain("e.png");
     expect(unlinked).toBe(1);
+    expect(shaken).toEqual([screen.getByTestId("chats-composer").closest("form")]);
   });
 });

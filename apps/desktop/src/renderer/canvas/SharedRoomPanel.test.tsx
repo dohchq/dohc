@@ -1,5 +1,13 @@
 // @vitest-environment jsdom
-import { fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChatMessageRecord } from "../../ipc/bridgeContract";
 import { splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
@@ -7,6 +15,7 @@ import { bridgeMock } from "../workbench/chatBridgeMock.testHarness";
 import { inMemoryChat } from "../workbench/chatThreadView.testHarness";
 import { ReactionStoreProvider } from "../workbench/reactionStore";
 import { PendingSendsProvider } from "../workbench/pendingSends";
+import { recordShakes } from "../shakes.testSupport";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { SharedRoomPanel, useSharedRoomDraft, type SharedRoom } from "./SharedRoomPanel";
 
@@ -222,6 +231,26 @@ it.each([
     expect(screen.getByRole("button", { name: "Copy answer" })).toBeTruthy();
   }
   expect(chat.calls("sendChatMessage")).toEqual([]);
+});
+
+it("shakes this person's post when the Room turns it down, and not one shown again later", async () => {
+  const mine = (id: string, delivery: ChatMessageRecord["delivery"]) =>
+    Object.assign(chat.post("earlier", id, `Post ${id}`), { delivery, authorUserId: "ben" });
+  mine("mine", "waiting");
+  mine("old", "refused");
+  vi.stubGlobal("dohcDesktop", { ...bridgeMock, ...chat.port });
+  const shaken = recordShakes();
+  const shown = render(panel(atComment));
+  await screen.findByText("Post mine");
+  expect(shaken).toEqual([]);
+  chat.change("earlier", "mine", { delivery: "withheld" });
+  act(() => chat.emit({ workspaceId: VIEW, chatChanged: true }));
+  await waitFor(() => expect(shaken).toEqual([document.querySelector('[data-message-id="mine"]')]));
+  shown.unmount();
+  const again = recordShakes();
+  render(panel(atComment));
+  await screen.findByText("Post mine");
+  expect(again).toEqual([]);
 });
 
 it("keeps the unfinished reply when Add returns to the main draft with storage full", async () => {

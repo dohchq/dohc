@@ -21,6 +21,7 @@ import {
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { openLinkExternally } from "../linkActivation";
+import { refuse, refuseWidget } from "../reducedMotion";
 import { textHash } from "../textHash";
 import type { MenuItem } from "../ui/Menu";
 import { cleanStartPageUrl, normalizeBrowserUrl, safeBrowserTitle } from "./browserUrl";
@@ -59,7 +60,10 @@ const blank = (url: string | undefined) => !url || url === "about:blank";
 function handoff(props: Props, kind: "clip-to-note" | "add-to-room-draft", page: Page) {
   const { ctx, placement } = props;
   const url = cleanStartPageUrl(page.url);
-  if (!url) return ctx.report("dohc can’t hand on this address. It keeps up to 2048 characters.");
+  if (!url) {
+    refuseWidget(document.querySelector(`[data-cv-id="${CSS.escape(placement.id)}"]`));
+    return ctx.report("dohc can’t hand on this address. It keeps up to 2048 characters.");
+  }
   const { x, y, width } = placement.bounds;
   const title = safeBrowserTitle(page.title, page.url);
   const excerpt = { url, title, selectionText: page.selection };
@@ -172,7 +176,7 @@ export function CanvasBrowser(props: Props) {
         {...props}
         onSaveStart={(url, title) => {
           const saved = cleanStartPageUrl(url);
-          if (!saved || !props.onSaveStart(url, title)) return false;
+          if (!props.onSaveStart(url, title) || !saved) return false;
           const next = startOf(saved, source.profile);
           setShown(next);
           widget?.show("start", next, true);
@@ -279,6 +283,7 @@ function LiveBrowser(props: Props) {
           onTitle?.(safeBrowserTitle(event.title, at) || hostOf(at));
         } else if (event.kind === "download-blocked") {
           const page = here.current.url;
+          if (event.asked) refuseWidget(address.current);
           ctx.report(
             `dohc did not download ${event.filename}. Download it from your own browser.`,
             undefined,
@@ -290,7 +295,10 @@ function LiveBrowser(props: Props) {
         } else if (event.kind === "external-link") void openLinkExternally(event.url);
         else if (event.kind === "open-link-beside") {
           const next = normalizeBrowserUrl(event.url);
-          if (!next.ok) return ctx.report(next.error);
+          if (!next.ok) {
+            refuseWidget(address.current);
+            return ctx.report(next.error);
+          }
           const { x, y, width } = latest.current.placement.bounds;
           const at = { x: x + width + 20, y };
           const beside = { kind: "browser", url: next.url, profile: initial.profile } as const;
@@ -342,7 +350,10 @@ function LiveBrowser(props: Props) {
         onSubmit={(event) => {
           event.preventDefault();
           const next = normalizeBrowserUrl(draft ?? url);
-          if (!next.ok) return setError(next.error);
+          if (!next.ok) {
+            refuse(address.current);
+            return setError(next.error);
+          }
           setDraft(null);
           address.current?.blur();
           if (here.current.dead) relaunch(next.url);
