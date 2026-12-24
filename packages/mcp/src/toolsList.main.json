@@ -579,6 +579,63 @@
   },
   {
     "levels": [
+      "owner"
+    ],
+    "name": "dohc_call",
+    "description": "Read or change a Data Collection's records in the owning workspace, by running one of its approved operations by name. Address it with datasetPath, its dataset.json path relative to the MCP server folder, such as tasks/dataset.json. Use the names of its operations and fields, not their IDs. If you don't know them, call it with your best guess: where dohc made every operation, a wrong operation, field, or value changes nothing and answers with what the Collection takes. Where someone wrote the code for any of them, your input reaches it unchanged, so fields go by ID and a guess may save. Read that code first. Edits and deletes need the record's id, and its version as expectedVersion, from a read. Each change needs a new idempotencyKey. An answer with replayed: true means an earlier call with that key saved it, and this one changed nothing. For many records at once, use dohc_dataset action invokeMany.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "datasetPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Caller-relative dataset.json path, for example equipment/dataset.json. Old paths break after a move; update the reference."
+        },
+        "expectedDatasetId": {
+          "type": "string",
+          "format": "uuid",
+          "description": "The datasetId returned by describe. Refuse the request if the path now names another Collection."
+        },
+        "operation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "The operation's name. A wrong name answers with the ones there are."
+        },
+        "input": {
+          "description": "Create takes { values: { <field name>: value } }, edit { id, expectedVersion, values }, delete { id, expectedVersion }. Read takes { limit, after, search, filters: [{ field, value }], sort: { field, direction }, range: { field, start, end } }, all optional. limit is 1 to 100, and after is the nextCursor of the page before."
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+          "description": "Required to change records: a new key for each change, never used before, such as a short name and random characters. When no answer comes, send the same call with the same key and expectedDatasetId, and it saves once. If that is refused, read the records before you use a new key."
+        }
+      },
+      "required": [
+        "datasetPath",
+        "operation"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "levels": [
       "owner",
       "view",
       "comment",
@@ -1343,7 +1400,7 @@
       "owner"
     ],
     "name": "dohc_dataset",
-    "description": "Create, prepare, approve, inspect, and use Data Collections in the owning workspace. A Data Collection keeps its records in a dataset: dataset.json, SQLite tables, and approved operations. For a Document Collection (a folder with collection.yaml), use dohc_query_collection. Address one with datasetPath, its dataset.json path relative to the MCP server folder, such as tracker/dataset.json, never a folder or datasetId; list returns these paths, and a move changes them. expectedDatasetId refuses the request when the path now names another Collection. create takes definition, a dataset.json descriptor object (formatVersion 1 or 2), and approves revision 1. prepare takes descriptorPath; approve takes its preparationId and revisionSha256. invoke runs an approved operation with its described revision and revisionSha256 and a stable idempotencyKey. Generated create operations take input { values: { <fieldId>: value } }, and edit operations add id and expectedVersion; field ids come from describe. For many records, use invokeMany with rows of { input, idempotencyKey }, and send not_run rows again. Apps bind to these Collections and have no separate store. export writes a private recovery archive, with private records and retry credentials, to an absolute savePath outside the workspace. dohc://guides/collections lists every action's fields, migrations, history restore, permissions, and recovery.",
+    "description": "Create, prepare, approve, inspect, and use Data Collections in the owning workspace. A Data Collection keeps its records in a dataset: dataset.json, SQLite tables, and approved operations. For a Document Collection (a folder with collection.yaml), use dohc_query_collection. Address one with datasetPath, its dataset.json path relative to the MCP server folder, such as tracker/dataset.json, never a folder or datasetId; list returns these paths, and a move changes them. expectedDatasetId refuses the request when the path now names another Collection. create takes definition, a dataset.json descriptor object (formatVersion 1 or 2), and approves revision 1. prepare takes descriptorPath; approve takes its preparationId and revisionSha256. To read or change records by name, without describe, use dohc_call. invoke runs an approved operation with its described revision and revisionSha256 and a stable idempotencyKey. Generated create operations take input { values: { <fieldId>: value } }, and edit operations add id and expectedVersion; field ids come from describe. For many records, use invokeMany with rows of { input, idempotencyKey }, and send not_run rows again. Apps bind to these Collections and have no separate store. export writes a private recovery archive, with private records and retry credentials, to an absolute savePath outside the workspace. dohc://guides/collections lists every action's fields, migrations, history restore, permissions, and recovery.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -6649,7 +6706,7 @@
       "edit"
     ],
     "name": "dohc_query_collection",
-    "description": "Query a Document Collection's indexed records (a folder of Markdown records with collection.yaml): filter, sort, group, and page. For a Data Collection (dataset.json), use dohc_dataset (dohc_collection_access on a canvas shared with you). Requires the workspace engine and the dohc app.",
+    "description": "Query a Document Collection's indexed records (a folder of Markdown records with collection.yaml): filter, sort, group, and page. For a Data Collection (dataset.json), use dohc_call (dohc_collection_access on a canvas shared with you). Requires the workspace engine and the dohc app.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -6747,7 +6804,7 @@
       "edit"
     ],
     "name": "dohc_query_database",
-    "description": "Run a single read-only SELECT against a standalone .sqlite file in the workspace, such as one dohc_import_data made (bounded rows). Never a Collection: read a Data Collection with dohc_dataset describe or invoke (dohc_collection_access on a canvas shared with you).",
+    "description": "Run a single read-only SELECT against a standalone .sqlite file in the workspace, such as one dohc_import_data made (bounded rows). Never a Collection: read a Data Collection with dohc_call (dohc_collection_access on a canvas shared with you).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -8108,7 +8165,7 @@
       "edit"
     ],
     "name": "dohc_set_record_fields",
-    "description": "Set fields on a Document Collection record, or on any page, as the agent, e.g. fields: {\"status\": \"done\"}. A Data Collection changes only through its operations: dohc_dataset invoke, or dohc_collection_access invoke on a canvas shared with you. The change lands in the record's live frontmatter, open desktop views update, and record history attributes it to the agent.",
+    "description": "Set fields on a Document Collection record, or on any page, as the agent, e.g. fields: {\"status\": \"done\"}. A Data Collection changes only through its operations: dohc_call, or dohc_collection_access invoke on a canvas shared with you. The change lands in the record's live frontmatter, open desktop views update, and record history attributes it to the agent.",
     "inputSchema": {
       "type": "object",
       "properties": {

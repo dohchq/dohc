@@ -126,14 +126,18 @@ Read-only access cannot move records. A refused move leaves the saved record unc
 Generated read actions support these layouts. Custom actions must support the requested grouping or date range.
 If a custom action refuses a view, update its source and review the change before reopening that view.
 
-Use the Collection controls for permitted reads and edits, or invoke an approved operation:
+Use the Collection controls for permitted reads and edits, or call an approved operation by its name:
 
 ```sh
-dohc dataset invoke '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json","revision":1,"revisionSha256":"REVISION_SHA256","operationId":"OPERATION_ID","idempotencyKey":"REQUEST_ID","input":{}}'
+dohc dataset call '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json","operation":"OPERATION_NAME","idempotencyKey":"<new key>","input":{}}'
 dohc dataset history '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json","limit":50}'
 dohc dataset permissions '{"workspaceId":"WORKSPACE_ID","datasetPath":"fundraiser/dataset.json"}'
 ```
 
+A wrong operation name changes nothing and answers with the ones the Collection has. So does a wrong field or value where dohc made every operation.
+An action you wrote gets `input` unchanged, so it decides what a wrong value does. In a Collection with one, every operation takes field IDs.
+Add `expectedDatasetId` to refuse a call when another Collection now has that path. Add it to every retry.
+Use `dohc dataset invoke` with the operation's ID and approved revision when a script must stop if the rules change.
 Generate a fresh retry key for each intended change. Keep the same key and exact input after a lost response.
 Changed input under the same key refuses. Revoked access cannot be recovered through a saved result.
 History shows saved record operations and field or rule revisions to the owner.
@@ -450,7 +454,7 @@ Restore to clean local host storage with the same workspace identity and no exis
 Do not create an empty Collection first. Recovery refuses every existing dataset, including an inactive or transferred copy.
 The target must also have no permanent-deletion record for this dataset. Removing those records is not a supported recovery procedure.
 
-Choose **Restore a Collection**, or prepare a private archive through the CLI:
+Ask your agent to restore the archive, or prepare it through the CLI:
 
 ```sh
 dohc dataset prepareRecovery '{"workspaceId":"WORKSPACE_ID","sourcePath":"C:/Backups/fundraiser.dohc-recovery"}'

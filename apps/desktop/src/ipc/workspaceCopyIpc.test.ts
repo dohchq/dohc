@@ -130,7 +130,11 @@ describe("who can copy", () => {
     ["a workspace that never synced", () => (history = "never-synced"), /has never synced/],
     ["a folder with no sync record", () => (history = "absent"), /has never synced/],
     ["a working agent", () => (agentRun = true), /An agent is working/],
-    ["another version", () => (version = "draft"), /Switch to the Main version/],
+    [
+      "another version",
+      () => (version = "draft"),
+      /switch to Main, or run dohc version switch main/,
+    ],
     ["an engine that isn't running", () => (version = null), /Restart dohc/],
   ])("refuses %s before anything is made", async (_name, arrange, message) => {
     arrange();

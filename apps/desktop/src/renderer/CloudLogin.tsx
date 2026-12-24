@@ -89,10 +89,12 @@ function ChoiceButton(props: {
   );
 }
 
-export function DriveConnectionHelp() {
+// Your own server helps only where someone can still choose one.
+export function DriveConnectionHelp(props: { ownServer: boolean }) {
   return (
     <span className="block text-[12px] leading-relaxed text-muted">
-      You can keep working locally and try again later. <DriveInfoLink />
+      dohc Drive is paused or unavailable right now. Your work on this computer is fine
+      {props.ownServer ? ", and you can sync with your own server" : ""}. <DriveInfoLink />
     </span>
   );
 }
@@ -154,6 +156,8 @@ export function CloudLogin(
     // Open on the address field, for a host whose own button was "Use your own
     // server".
     ownServer?: boolean;
+    // The work this opens lives on initialServerUrl, so no other server can stand in for it.
+    onlyThere?: boolean;
     // What signing in here does, above the choice.
     note?: ReactNode;
     // Nested inside another elevated card (join/open-shared/handoff signed-out
@@ -435,7 +439,8 @@ export function CloudLogin(
   }
 
   const connecting = phase.kind === "connecting";
-  const driveFailed = phase.kind === "disconnected" && phase.driveFailed;
+  const driveFailed = phase.kind === "disconnected" && phase.driveFailed === true;
+  const ownInstead = driveFailed && !props.onlyThere && renewOrigin === null;
 
   // In its own dialog the first step takes focus when it appears. A host that
   // embeds the panel decides its own focus.
@@ -496,7 +501,7 @@ export function CloudLogin(
 
       {driveFailed ? (
         <div className="mt-2">
-          <DriveConnectionHelp />
+          <DriveConnectionHelp ownServer={ownInstead} />
         </div>
       ) : null}
 
@@ -630,24 +635,50 @@ export function CloudLogin(
             </>
           ) : (
             <div data-testid="cloud-drive" className="mt-3">
-              <div className="flex flex-wrap items-center gap-3">
-                <PrimaryButton
-                  ref={driveButton}
-                  data-testid="cloud-drive-connect"
-                  onClick={() => void connect(DRIVE_SERVER_ORIGIN)}
-                  disabled={connecting}
-                >
-                  {connecting ? "Opening your browser…" : "Sign in to dohc Drive"}
-                </PrimaryButton>
-                {driveFailed ? null : <DriveInfoLink />}
-              </div>
-              <ChoiceButton
-                testId="cloud-own-server"
-                disabled={connecting}
-                onClick={() => choose(true)}
-              >
-                Use your own server
-              </ChoiceButton>
+              {ownInstead ? (
+                <div className="flex flex-wrap items-center gap-3">
+                  <PrimaryButton
+                    ref={driveButton}
+                    data-testid="cloud-own-server"
+                    onClick={() => choose(true)}
+                  >
+                    Use your own server
+                  </PrimaryButton>
+                  <SecondaryButton
+                    data-testid="cloud-drive-connect"
+                    onClick={() => void connect(DRIVE_SERVER_ORIGIN)}
+                  >
+                    Try dohc Drive again
+                  </SecondaryButton>
+                </div>
+              ) : (
+                <>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <PrimaryButton
+                      ref={driveButton}
+                      data-testid="cloud-drive-connect"
+                      onClick={() => void connect(DRIVE_SERVER_ORIGIN)}
+                      disabled={connecting}
+                    >
+                      {connecting
+                        ? "Opening your browser…"
+                        : driveFailed
+                          ? "Try dohc Drive again"
+                          : "Sign in to dohc Drive"}
+                    </PrimaryButton>
+                    {driveFailed ? null : <DriveInfoLink />}
+                  </div>
+                  {driveFailed ? null : (
+                    <ChoiceButton
+                      testId="cloud-own-server"
+                      disabled={connecting}
+                      onClick={() => choose(true)}
+                    >
+                      Use your own server
+                    </ChoiceButton>
+                  )}
+                </>
+              )}
             </div>
           )}
         </>

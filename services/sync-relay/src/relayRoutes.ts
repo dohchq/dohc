@@ -175,6 +175,7 @@ export const RELAY_ROUTES = {
     tier: "handler",
     pattern: "/sync/account/sessions/:sessionId/revoke",
   },
+  "account-open-questions": { tier: "handler", pattern: "/sync/account/open-questions" },
   "account-workspaces": {
     tier: "handler",
     pattern: "/sync/account/workspaces",

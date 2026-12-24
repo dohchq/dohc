@@ -126,3 +126,13 @@ it.each(["member-open", "member-ready"])(
     expect(c.fetchRelay).not.toHaveBeenCalled();
   },
 );
+
+it.each([
+  ["is busy", () => new Response("busy", { status: 503 })],
+  ["limits the account", () => Response.json({ ok: false }, { status: 429 })],
+  ["fails behind a proxy", () => new Response("<html>", { status: 502 })],
+])("tells the owner to try again when the relay %s", async (_, answer) => {
+  const response = await client(answer).handle(open());
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ ok: false, error: "unavailable" });
+});

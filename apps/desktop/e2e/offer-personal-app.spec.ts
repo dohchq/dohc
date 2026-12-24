@@ -114,12 +114,19 @@ test("@canvas-cutover-shares a recipient offers the canvas's owner an app they b
               owner.app.evaluate(async ({ webContents }) => {
                 for (const guest of webContents.getAllWebContents()) {
                   if (guest.getType() !== "webview") continue;
-                  for (const frame of guest.mainFrame.framesInSubtree) {
-                    const text = await frame
+                  // Only the app's own frame. The webview's first, blank page never answers once the app's page replaces it.
+                  const frame = guest.mainFrame.framesInSubtree.find(
+                    (child) => child.url === "about:srcdoc",
+                  );
+                  if (!frame) continue;
+                  // A frame that goes away doesn't answer either, so the poll asks again.
+                  const text = await Promise.race([
+                    frame
                       .executeJavaScript("document.querySelector('#stock')?.textContent ?? ''")
-                      .catch(() => "");
-                    if (text) return text as string;
-                  }
+                      .catch(() => ""),
+                    new Promise((resolve) => setTimeout(resolve, 1_000, "")),
+                  ]);
+                  if (text) return text as string;
                 }
                 return "";
               }),

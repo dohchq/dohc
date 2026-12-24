@@ -629,6 +629,11 @@ export async function createCanvasList(
   await expect(picker).toBeHidden();
   const list = canvasWidget(page, name);
   await expect(list).toBeVisible();
+  if (view === "Table") {
+    // A new table opens on its first record. Leave it empty.
+    await expect(list.locator("[data-cell-editor] input")).toBeFocused();
+    await page.keyboard.press("Escape");
+  }
   return list;
 }
 

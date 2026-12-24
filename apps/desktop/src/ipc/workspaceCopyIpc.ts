@@ -104,7 +104,9 @@ export function registerWorkspaceCopyIpc<
     if (version === null)
       throw new WorkspaceCopyStoppedError("dohc could not read this workspace. Restart dohc.");
     if (version !== "main")
-      throw new WorkspaceCopyStoppedError("Switch to the Main version, then try again.");
+      throw new WorkspaceCopyStoppedError(
+        "Ask your agent to switch to Main, or run dohc version switch main. Then try again.",
+      );
   }
 
   // Beside the old folder, or in dohc's own place when that is inside another workspace.

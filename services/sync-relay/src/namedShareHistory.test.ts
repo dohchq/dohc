@@ -301,3 +301,247 @@ describe("named recipient History by access level", () => {
     expect((await blobStatus(h, "converted", shareId, "first draft")).status).toBe(404);
   });
 });
+
+describe("a file moved across the edge of a named share", () => {
+  const rename = (from: string, to: string, objectId: string, before: string, after = before) =>
+    moment(to, after, {
+      objectId,
+      operation: "rename",
+      beforePath: from,
+      beforeContent: before,
+    });
+
+  async function sharedDocs(access: "view" | "edit") {
+    const storage = await testStorage();
+    const h = testHandler(storage);
+    await claimWorkspace(h, GRANTER, WORKSPACE);
+    for (const body of ["arriving", "leaving", "staying"])
+      await putBlob(h, GRANTER, WORKSPACE, body);
+    await appendLog(h, GRANTER, WORKSPACE, [
+      moment("private/a.md", "arriving", { objectId: "object-a" }),
+      moment("docs/b.md", "leaving", { objectId: "object-b" }),
+      moment("docs/c.md", "staying", { objectId: "object-c" }),
+    ]);
+    const shareId = await createShare(h, GRANTER, WORKSPACE, {
+      recipientEmail: "reader@dohc.test",
+      paths: ["docs"],
+      access,
+    });
+    return { h, shareId };
+  }
+
+  it.each(["view", "edit"] as const)(
+    "gives a %s recipient the half of the move they can see",
+    async (access) => {
+      const { h, shareId } = await sharedDocs(access);
+      const first = await readLog(h, "reader", shareId);
+      const copy = replay(new Map(), first.ops);
+      expect([...copy.keys()].sort()).toEqual(["docs/b.md", "docs/c.md"]);
+
+      await appendLog(h, GRANTER, WORKSPACE, [
+        rename("private/a.md", "docs/a.md", "object-a", "arriving"),
+        rename("docs/b.md", "private/b.md", "object-b", "leaving"),
+      ]);
+      const moved = await readLog(h, "reader", shareId, first.nextCursor);
+      const expected = new Map([
+        ["docs/a.md", sha256("arriving")],
+        ["docs/c.md", sha256("staying")],
+      ]);
+      expect(moved.ops.map((op) => op.payload.operation)).toEqual(["write", "delete"]);
+      expect(replay(copy, moved.ops)).toEqual(expected);
+      expect(await blobStatus(h, "reader", shareId, "arriving")).toEqual({
+        status: 200,
+        text: "arriving",
+      });
+
+      // A copy opened after the move reaches the same files.
+      const whole = await readLog(h, "reader", shareId);
+      expect(replay(new Map(), whole.ops)).toEqual(expected);
+      for (const { body } of [moved, whole]) expect(JSON.stringify(body)).not.toContain("private");
+
+      // Later changes to the file that arrived follow it. The other's don't.
+      for (const body of ["arrived, edited", "left, edited"])
+        await putBlob(h, GRANTER, WORKSPACE, body);
+      await appendLog(h, GRANTER, WORKSPACE, [
+        moment("docs/a.md", "arrived, edited", {
+          objectId: "object-a",
+          beforePath: "docs/a.md",
+          beforeContent: "arriving",
+        }),
+        moment("private/b.md", "left, edited", {
+          objectId: "object-b",
+          beforePath: "private/b.md",
+          beforeContent: "leaving",
+        }),
+      ]);
+      const later = await readLog(h, "reader", shareId, moved.nextCursor);
+      expect(replay(copy, later.ops).get("docs/a.md")).toBe(sha256("arrived, edited"));
+      expect(JSON.stringify(later.body)).not.toContain(sha256("left, edited"));
+      expect((await blobStatus(h, "reader", shareId, "left, edited")).status).toBe(404);
+      expect((await blobStatus(h, "reader", shareId, "arriving")).status).toBe(404);
+    },
+  );
+
+  it.each(["view", "edit"] as const)(
+    "keeps what a file held before it arrived from a %s recipient",
+    async (access) => {
+      const { h, shareId } = await sharedDocs(access);
+      await putBlob(h, GRANTER, WORKSPACE, "changed as it moved");
+      await appendLog(h, GRANTER, WORKSPACE, [
+        rename("private/a.md", "docs/a.md", "object-a", "arriving", "changed as it moved"),
+      ]);
+      const { ops, body } = await readLog(h, "reader", shareId);
+      expect(replay(new Map(), ops).get("docs/a.md")).toBe(sha256("changed as it moved"));
+      expect(JSON.stringify(body)).not.toContain(sha256("arriving"));
+      expect((await blobStatus(h, "reader", shareId, "changed as it moved")).status).toBe(200);
+      expect((await blobStatus(h, "reader", shareId, "arriving")).status).toBe(404);
+    },
+  );
+
+  it.each(["view", "edit"] as const)(
+    "keeps what a file became as it left from a %s recipient",
+    async (access) => {
+      const { h, shareId } = await sharedDocs(access);
+      await putBlob(h, GRANTER, WORKSPACE, "changed as it left");
+      await appendLog(h, GRANTER, WORKSPACE, [
+        rename("docs/b.md", "private/b.md", "object-b", "leaving", "changed as it left"),
+      ]);
+      const { ops, body } = await readLog(h, "reader", shareId);
+      expect(replay(new Map(), ops).has("docs/b.md")).toBe(false);
+      expect(JSON.stringify(body)).not.toContain(sha256("changed as it left"));
+      expect((await blobStatus(h, "reader", shareId, "changed as it left")).status).toBe(404);
+    },
+  );
+
+  it.each(["view", "edit"] as const)(
+    "tells a %s recipient nothing of a move the server refused",
+    async (access) => {
+      const { h, shareId } = await sharedDocs(access);
+      const first = await readLog(h, "reader", shareId);
+      const copy = replay(new Map(), first.ops);
+      await putBlob(h, GRANTER, WORKSPACE, "leaving, edited");
+      await appendLog(h, GRANTER, WORKSPACE, [
+        moment("docs/b.md", "leaving, edited", {
+          objectId: "object-b",
+          beforePath: "docs/b.md",
+          beforeContent: "leaving",
+        }),
+        // Another device moved the text it still had.
+        rename("docs/b.md", "private/b.md", "object-b", "leaving"),
+        // A file is already at each of these names.
+        rename("docs/c.md", "private/a.md", "object-c", "staying"),
+        rename("private/a.md", "docs/c.md", "object-a", "arriving"),
+      ]);
+      const expected = new Map([
+        ["docs/b.md", sha256("leaving, edited")],
+        ["docs/c.md", sha256("staying")],
+      ]);
+      const next = await readLog(h, "reader", shareId, first.nextCursor);
+      expect(replay(copy, next.ops)).toEqual(expected);
+      const whole = await readLog(h, "reader", shareId);
+      expect(replay(new Map(), whole.ops)).toEqual(expected);
+      expect(JSON.stringify(whole.body)).not.toContain(sha256("arriving"));
+      expect((await blobStatus(h, "reader", shareId, "arriving")).status).toBe(404);
+      expect((await blobStatus(h, "reader", shareId, "leaving, edited")).status).toBe(200);
+    },
+  );
+
+  it.each(["view", "edit"] as const)(
+    "follows a %s recipient's file through several moves",
+    async (access) => {
+      const { h, shareId } = await sharedDocs(access);
+      await appendLog(h, GRANTER, WORKSPACE, [
+        rename("private/a.md", "docs/a.md", "object-a", "arriving"),
+        rename("docs/a.md", "docs/kept.md", "object-a", "arriving"),
+        rename("docs/b.md", "private/b.md", "object-b", "leaving"),
+        rename("private/b.md", "docs/back.md", "object-b", "leaving"),
+        // Another file takes the name that was left.
+        rename("docs/c.md", "docs/b.md", "object-c", "staying"),
+      ]);
+      const { ops, body } = await readLog(h, "reader", shareId);
+      expect(replay(new Map(), ops)).toEqual(
+        new Map([
+          ["docs/kept.md", sha256("arriving")],
+          ["docs/back.md", sha256("leaving")],
+          ["docs/b.md", sha256("staying")],
+        ]),
+      );
+      expect(JSON.stringify(body)).not.toContain("private");
+      for (const content of ["arriving", "leaving", "staying"])
+        expect((await blobStatus(h, "reader", shareId, content)).status, content).toBe(200);
+    },
+  );
+
+  // An Edit reader's copy downloads every version the log names, and stops at one it can't.
+  const back = () => rename("private/b.md", "docs/back.md", "object-b", "leaving");
+  it.each([
+    ["left again", () => [back(), rename("docs/back.md", "private/b.md", "object-b", "leaving")]],
+    [
+      "was edited and deleted",
+      () => [
+        back(),
+        moment("docs/back.md", "staying", {
+          objectId: "object-b",
+          beforePath: "docs/back.md",
+          beforeContent: "leaving",
+        }),
+        moment("docs/back.md", "staying", {
+          objectId: "object-b",
+          operation: "delete",
+          beforePath: "docs/back.md",
+          beforeContent: "staying",
+          afterPath: "docs/back.md",
+        }),
+      ],
+    ],
+    ["could not return", () => [rename("private/b.md", "docs/c.md", "object-b", "leaving")]],
+  ])("serves an edit recipient every version the log names after a file %s", async (_, then) => {
+    const { h, shareId } = await sharedDocs("edit");
+    // Sent one at a time, so each takes its place in order.
+    for (const op of [rename("docs/b.md", "private/b.md", "object-b", "leaving"), ...then()])
+      await appendLog(h, GRANTER, WORKSPACE, [op]);
+    const { ops } = await readLog(h, "reader", shareId);
+    const named = ops
+      .filter(({ payload }) => payload.operation !== "delete")
+      .map(({ payload }) => payload.payloadAfterBlobSha256 as string);
+    expect(named).toContain(sha256("leaving"));
+    for (const hash of named) {
+      const response = await h(request("reader", `/sync/shares/${shareId}/blobs/${hash}`));
+      expect(response.status).toBe(200);
+    }
+  });
+
+  it("keeps a refused arrival from an edit recipient once another file has its name", async () => {
+    const { h, shareId } = await sharedDocs("edit");
+    await putBlob(h, GRANTER, WORKSPACE, "arriving, edited");
+    await appendLog(h, GRANTER, WORKSPACE, [
+      moment("private/a.md", "arriving, edited", {
+        objectId: "object-a",
+        beforePath: "private/a.md",
+        beforeContent: "arriving",
+      }),
+      // Another device moved the text it still had.
+      rename("private/a.md", "docs/a.md", "object-a", "arriving"),
+      moment("docs/a.md", "staying", { objectId: "object-later" }),
+    ]);
+    const { ops, body } = await readLog(h, "reader", shareId);
+    expect(replay(new Map(), ops).get("docs/a.md")).toBe(sha256("staying"));
+    expect(JSON.stringify(body)).not.toContain(sha256("arriving"));
+    expect((await blobStatus(h, "reader", shareId, "arriving")).status).toBe(404);
+  });
+
+  it("serves only the shared form of a canvas layout that moved in as another file", async () => {
+    const { h, shareId } = await sharedDocs("edit");
+    const layout = "canvas-11111111-2222-4333-8444-555555555555/canvas.dohc.json";
+    const raw = JSON.stringify({ cards: [{ browser: { url: "https://example.org/receipt" } }] });
+    await putBlob(h, GRANTER, WORKSPACE, raw);
+    await appendLog(h, GRANTER, WORKSPACE, [
+      moment(layout, raw, { objectId: "object-layout" }),
+      rename(layout, "docs/backup.json", "object-layout", raw),
+    ]);
+    const { ops, body } = await readLog(h, "reader", shareId);
+    expect(replay(new Map(), ops).has("docs/backup.json")).toBe(true);
+    expect(JSON.stringify(body)).not.toContain(sha256(raw));
+    expect((await blobStatus(h, "reader", shareId, raw)).status).toBe(404);
+  });
+});

@@ -24,8 +24,8 @@ export function draftFilesForTests() {
     files.set(key, raw);
     emit({ key, raw });
   };
-  const remove = (key: string) => {
-    if (files.delete(key)) emit({ key, raw: null });
+  const remove = (key: string, workspaceRemoved = false) => {
+    if (files.delete(key)) emit({ key, raw: null, ...(workspaceRemoved && { workspaceRemoved }) });
   };
   const drain = () => {
     while (holds === 0 && queue.length > 0) queue.shift()!();

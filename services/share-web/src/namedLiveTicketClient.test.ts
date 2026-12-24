@@ -80,3 +80,14 @@ it("forwards the preference cookie with a session and refuses it alone or repeat
   }
   expect(f.fetchRelay).toHaveBeenCalledOnce();
 });
+it.each([
+  ["is busy", async () => new Response("busy", { status: 503 })],
+  ["limits the account", async () => Response.json({ ok: false }, { status: 429 })],
+  ["cannot be reached", () => Promise.reject(new Error("connection refused"))],
+])("asks the page to try again when the relay %s", async (_, answer) => {
+  const f = fixture();
+  f.fetchRelay.mockImplementationOnce(answer);
+  const response = await f.mint(request());
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ ok: false, error: "unavailable" });
+});

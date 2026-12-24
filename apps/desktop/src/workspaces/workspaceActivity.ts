@@ -5,7 +5,6 @@ import { deriveSyncStatus, type WatcherEvent } from "@dohc/workspace-core";
 import { engineStoreRefusalOf, type EngineStoreRefusal } from "@dohc/workspace-engine-client";
 import type { SyncStatusResult } from "../ipc/bridgeContract";
 import { HistoryStillPausedError } from "../ipc/errorWords";
-import { RelayLimitReachedError } from "./engineRelayClient";
 import type { CloudSyncEngine } from "./relaySyncEngine";
 import type { CreatedWorkspace } from "./createWorkspaceFolder";
 import type {
@@ -749,7 +748,8 @@ export function createWorkspaceActivity(
         if (readyTimer) clearTimeout(readyTimer);
       }
       if (state.entry !== entry) return statusFor(workspace, state);
-      const engine = options.engineFor?.(workspace, entry.capture) ?? null;
+      // A sign-in that finished meanwhile already gave this home its engine.
+      const engine = entry.engine ? null : (options.engineFor?.(workspace, entry.capture) ?? null);
       if (engine) {
         entry.engine = engine;
         sendWorkspaceName(workspace);
@@ -884,8 +884,17 @@ export function createWorkspaceActivity(
     notify({ workspaceId: workspace.workspaceId });
   }
 
+  // An engine that waits for the person: the sign-in ended, one side must
+  // update, or the server refused this workspace. Every other failure retries.
+  function waitsForPerson(engine: CloudSyncEngine): boolean {
+    const { authExpired, updateRequired, syncFailure } = engine.snapshot();
+    return authExpired || updateRequired !== undefined || syncFailure?.cause === "claim-refused";
+  }
+
   // Enable-sync path: build the engine now (registry remote was just set) and
-  // wait for first contact so the caller can surface immediate failures.
+  // wait for its first pass. The workspace is saved as synced by then, so a
+  // failure leaves the engine in place: it tries again, or its status says what
+  // the person must do. Turning sync on again replaces one that waits for them.
   // joinBootstrap builds a pull-first engine for a freshly joined workspace:
   // its start() is the first pull, and no push can happen before that pull
   // succeeds — so a start() failure here means "nothing
@@ -897,26 +906,32 @@ export function createWorkspaceActivity(
   ): Promise<void> {
     const entry = state.entry;
     if (!entry) throw new Error(`Workspace is not open: ${workspace.workspaceId}`);
-    if (entry.engine) return;
+    const waiting = entry.engine;
+    if (waiting) {
+      if (!waitsForPerson(waiting)) return;
+      await waiting.stop().catch(() => undefined);
+      // The workspace closed or signed out meanwhile, which settles its engine.
+      if (state.entry !== entry || entry.engine !== waiting) return;
+      entry.engine = null;
+    }
     const engine = options.engineFor?.(workspace, entry.capture, engineOptions) ?? null;
-    if (!engine) throw new Error("Cloud sync requires a signed-in server session");
+    if (!engine) {
+      // The home may be saved as synced by now, which its status has to show.
+      notify({ workspaceId: workspace.workspaceId });
+      throw new Error("Cloud sync requires a signed-in server session");
+    }
     entry.engine = engine;
     sendWorkspaceName(workspace);
     try {
-      // Propagate first-contact failure: a dead token must surface here, not be
-      // swallowed while the UI claims sync is enabled.
       await engine.start();
     } catch (error) {
-      // Sync is on and the server is at a limit. The engine keeps that failure
-      // and tries again, so the workspace's status can say so.
-      if (error instanceof RelayLimitReachedError && !engineOptions.joinBootstrap) {
-        notify({ workspaceId: workspace.workspaceId });
-        return;
+      if (engineOptions.joinBootstrap) {
+        // Roll back so a retry can re-attach a fresh engine.
+        await engine.stop().catch(() => undefined);
+        entry.engine = null;
+        throw error;
       }
-      // Roll back so a retry can re-attach a fresh engine.
-      await engine.stop().catch(() => undefined);
-      entry.engine = null;
-      throw error;
+      // The engine keeps the failure and has logged it.
     }
     notify({ workspaceId: workspace.workspaceId });
   }
@@ -1365,8 +1380,11 @@ export function createWorkspaceActivity(
     open,
     close,
     enableCloud,
-    isCloudActive: (state: WorkspaceActivityState) =>
-      state.entry?.engine !== null && state.entry?.engine !== undefined,
+    // An engine runs and needs nothing from the person to go on.
+    isCloudActive: (state: WorkspaceActivityState) => {
+      const engine = state.entry?.engine;
+      return engine ? !waitsForPerson(engine) : false;
+    },
     holdNotesForCopy,
     prepareSyncPause,
     recordSyncPauseReopenFailed,
