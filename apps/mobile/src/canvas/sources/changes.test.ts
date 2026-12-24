@@ -49,7 +49,9 @@ it("shows a change until it has been on screen, and lands it once", () => {
   expect(s.change("a")).toMatchObject({ landed: true });
   // Another change to a widget already marked changes its words, not its motion.
   s.take({ a: { id: "3" } });
-  expect(s.change("a")).toEqual({ id: "3", landed: true });
+  expect(s.change("a")).toMatchObject({ id: "3", landed: true });
+  expect(s.change("a")).not.toHaveProperty("by");
+  expect(s.unseen("a")).toBe(true);
   expect(s.seen()).toMatchObject({ a: "2" });
   expect(s.saw(["a"])).toBe(false);
   expect(s.seen()).toMatchObject({ a: "3" });
@@ -68,13 +70,35 @@ it("starts afresh after the app leaves, but for what was never on screen", () =>
   expect(s.change("a")).toMatchObject({ landed: false });
 });
 
+it("lands a newer change again once something has covered the canvas, and keeps the old one still", () => {
+  const s = setup({ a: "1", b: "1" });
+  s.take({ a: { id: "2" }, b: { id: "2" } });
+  s.saw(["a", "b"]);
+  s.covered();
+  expect(s.saw(["a", "b"])).toBe(false);
+  s.take({ a: { id: "3" }, b: { id: "2" } });
+  expect(s.change("a")).toMatchObject({ landed: false });
+  expect(s.saw(["a", "b"])).toBe(true);
+  expect(s.change("b")).toMatchObject({ landed: false });
+  // One that arrives off screen before the app leaves still lands on the next look.
+  s.take({ a: { id: "4" } });
+  s.covered();
+  s.left();
+  expect(s.change("b")).toBeNull();
+  expect(s.saw(["a"])).toBe(true);
+});
+
 it("never marks this person's own change, and drops one that is gone or was opened", () => {
-  const s = setup({ a: "1", b: "1", c: "1" });
-  s.take({ a: { id: "2" }, b: { id: "2" }, c: { id: "2" } });
+  const s = setup({ a: "1", b: "1", c: "1", d: "1" });
+  s.take({ a: { id: "2" }, b: { id: "2" }, c: { id: "2" }, d: { id: "2" } });
   s.take({ a: { id: "3", by: { kind: "you" } }, b: undefined });
+  s.saw(["c"]);
   s.opened("c");
   expect([s.change("a"), s.change("b"), s.change("c")]).toEqual([null, null, null]);
-  expect(s.seen()).toEqual({ a: "3", b: "1", c: "2" });
+  // Opening work whose change never showed doesn't use the change up.
+  s.opened("d");
+  expect(s.change("d")).not.toBeNull();
+  expect(s.seen()).toEqual({ a: "3", b: "1", c: "2", d: "1" });
 });
 
 it("keeps the 2,000 marks set last", () => {

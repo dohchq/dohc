@@ -33,7 +33,7 @@ export type ToPage = Stamp &
         readonly workspaceId: string;
         readonly objectId: string;
         /** The signed-in account, which the page's edits name as their author. The server checks it. */
-        readonly accountId?: string;
+        readonly accountId: string;
       }
     | { readonly type: "frame"; readonly data: string }
     | { readonly type: "sent" | "lost" }
@@ -81,10 +81,7 @@ export function readToPage(value: unknown): ToPage | null {
   switch (value.type) {
     case "connect": {
       const limits = readLimits(value.limits);
-      return limits &&
-        id(value.workspaceId) &&
-        id(value.objectId) &&
-        (value.accountId === undefined || id(value.accountId))
+      return limits && id(value.workspaceId) && id(value.objectId) && id(value.accountId)
         ? ({ ...value, limits } as unknown as ToPage)
         : null;
     }

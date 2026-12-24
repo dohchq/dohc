@@ -526,7 +526,7 @@ export function createAccountOperationRoute(options: {
     if (workReferences)
       return jsonResponse({
         ok: true,
-        result: await runPhoneWorkReferences(storage, {
+        ...(await runPhoneWorkReferences(storage, {
           workspaceId: route.workspaceId,
           userId: caller.userId,
           ownerPhone: caller.clientKind === "phone",
@@ -534,7 +534,7 @@ export function createAccountOperationRoute(options: {
           collections: options.phoneCollections,
           args,
           authorize,
-        }),
+        })),
       });
     if (shareFileLink) {
       const result = runPhoneShareFileLink(storage, options.phoneShareLinks!, {

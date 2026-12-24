@@ -1,3 +1,4 @@
+import { currentAccountFeedCursor } from "./accountFeed";
 import { canvasReferences } from "./phoneWorkReferences";
 import { afterEach, describe, expect, it } from "vitest";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
@@ -269,8 +270,8 @@ describe("a phone's work links", () => {
         { kind: "person", name: "Ben" },
       ],
       [[{ kind: "named", userId: "gone", grantId: "g", grantGeneration: 1 }], undefined],
-      // Someone else's agent chose its own name, so the person it works for is named.
-      [[{ ...mine, onBehalfOf: "ben", agentName: "Ana" }], { kind: "person", name: "Ben" }],
+      // Only the relay's own record says whose agent someone else's is.
+      [[{ ...mine, onBehalfOf: "ben", agentName: "Ana" }], undefined],
       [[{ kind: "automation", automationId: "x", depth: 0 }], { kind: "automation" }],
       [[{ kind: "link", grantId: "g", grantGeneration: 1, principalId: "p" }], { kind: "link" }],
     ] as const)
@@ -292,6 +293,30 @@ describe("a phone's work links", () => {
         { kind: "person", name: "Ben" },
       ],
       [[{ kind: "human", humanId: "ben", humanName: "Ben" }, mine], undefined],
+      // Someone else's agent chose its own name, so whoever it works for is named.
+      [[{ ...mine, onBehalfOf: "ben", agentName: "Ana" }], { kind: "person", name: "Ben" }],
+      [
+        [
+          { kind: "human", humanId: "cy", humanName: "Cy" },
+          { kind: "agent", agentId: "b", onBehalfOf: "cy" },
+        ],
+        { kind: "person", name: "Cy" },
+      ],
+      [
+        [
+          { kind: "link", publicPrincipalId: "p", label: "Ana" },
+          { kind: "agent", agentId: "b", agentName: "Ana", onBehalfOf: "p" },
+        ],
+        { kind: "link" },
+      ],
+      // Two people who share a name are still two.
+      [
+        [
+          { kind: "human", humanId: "cy", humanName: "Sam" },
+          { kind: "human", humanId: "di", humanName: "Sam" },
+        ],
+        undefined,
+      ],
       [[{ kind: "unattributed" }, mine], undefined],
     ] as const) {
       // The relay's record wins over what the row's writer claimed.
@@ -307,6 +332,9 @@ describe("a phone's work links", () => {
     expect(await change(refs.env)).toBeNull();
     for (const user of ["ben", "cara"])
       expect((await h(ask(ws, user, { references: [refs.plan], canvas: true }))).status).toBe(404);
+    // A canvas answer says which feed changes it holds.
+    const canvas = await json(await h(ask(ws, "ana", { references: [refs.plan], canvas: true })));
+    expect(canvas).toMatchObject({ cursor: currentAccountFeedCursor(storage, ws) });
     // A chat's link to the same file carries no change.
     const chat = (await json(await h(ask(ws, "ana", { references: [refs.plan] })))) as {
       result: { references: Record<string, unknown> };

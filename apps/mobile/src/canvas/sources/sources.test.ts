@@ -15,9 +15,9 @@ import { canvasSources, type Canvas } from "./sources";
 
 const path = "/sync/ws-1/ops/workReferences";
 const ref = (n: number) => String(n).padStart(43, "r");
-const reply = (references: Record<string, unknown>): Answer => ({
+const reply = (references: Record<string, unknown>, cursor?: string): Answer => ({
   status: 200,
-  body: { ok: true, result: { ok: true, references } },
+  body: { ok: true, result: { ok: true, references }, cursor },
 });
 const note = { kind: "file", path: "shop/Price.md", objectId: "original" };
 const list = { kind: "collection", name: "Stock", datasetId: "inventory", tableId: "items" };
@@ -651,17 +651,22 @@ it("shows a placed Document Collection as a Collection and opens it in its works
   stop();
 });
 
-it("marks a file changed since the last look, asks nothing extra, and clears it when its work opens", async () => {
+const at = (file: typeof note, id: string) => ({ ...file, change: { id } });
+const edited = (...files: string[]) => ({ files, fileListUnchanged: true }) as const;
+
+it("marks a file changed since the last look, asks once though the feed then names it, and clears it when its work opens", async () => {
   const s = setup([
     { id: "one", reference: ref(1) },
     { id: "two", reference: ref(2) },
   ]);
   s.held.set("widgetsSeen", { [ref(1)]: "m1" });
-  const by = { kind: "agent", name: "Scout" };
-  const changed = { ...note, change: { id: "m2", by } };
-  s.server.on("POST", path, reply({ [ref(1)]: changed, [ref(2)]: list }));
+  s.server.on("POST", path, reply({ [ref(1)]: at(note, "m2"), [ref(2)]: list }, "0.9.0"));
   const close = s.start();
-  await vi.waitFor(() => expect(s.change("one")).toMatchObject({ by, landed: false }));
+  // The feed goes on from where it stopped, so it names a change this lookup already holds: before its answer, or after.
+  s.follow(edited("original"), "0.8.0");
+  await vi.waitFor(() => expect(s.change("one")).toMatchObject({ landed: false }));
+  s.follow(edited("original"), "0.9.0");
+  await Promise.resolve();
   expect(s.server.calls).toHaveLength(1);
   expect(s.change("two")).toBeNull();
   s.saw(["one", "two"]);
@@ -673,37 +678,71 @@ it("marks a file changed since the last look, asks nothing extra, and clears it 
   close();
 });
 
-it("asks again about only the placed files the feed names, and keeps one named while it asks", async () => {
+it("asks again when a file changes while its lookup is on its way", async () => {
+  const s = setup();
+  s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+  const slow = deferred<Answer>();
+  s.server.on("POST", path, () => slow.promise, reply({ [ref(1)]: at(note, "m2") }, "0.6.0"));
+  const close = s.start();
+  s.follow(edited("original"), "0.6.0");
+  slow.resolve(reply({ [ref(1)]: at(note, "m1") }, "0.5.0"));
+  await vi.waitFor(() => expect(s.change("one")).not.toBeNull());
+  expect(s.server.calls).toHaveLength(2);
+  close();
+});
+
+it("asks about only the placed files the feed names, and again about one it couldn't ask", async () => {
   const other = { ...note, path: "shop/Hours.md", objectId: "hours" };
   const s = setup([
     { id: "one", reference: ref(1) },
     { id: "two", reference: ref(2) },
     { id: "three", reference: ref(3) },
   ]);
-  const at = (file: typeof note, id: string) => ({ ...file, change: { id } });
   const slow = deferred<Answer>();
   s.server.on(
     "POST",
     path,
-    reply({ [ref(1)]: at(note, "a1"), [ref(2)]: at(other, "b1"), [ref(3)]: list }),
+    reply({ [ref(1)]: at(note, "a1"), [ref(2)]: at(other, "b1"), [ref(3)]: list }, "0.1.0"),
     () => slow.promise,
-    reply({ [ref(2)]: at(other, "b2") }),
+    { status: 503 },
+    reply({ [ref(2)]: at(other, "b2") }, "0.4.0"),
   );
   const close = s.start();
   await vi.waitFor(() => expect(s.source("two").kind).toBe("page"));
-  void s.follow({ chats: ["chat"] });
-  void s.follow({ files: ["unplaced"], fileListUnchanged: true });
+  s.follow({ chats: ["chat"] }, "0.2.0");
+  s.follow(edited("unplaced"), "0.2.0");
   expect(s.server.calls).toHaveLength(1);
-  void s.follow({ files: ["original"], fileListUnchanged: true });
-  void s.follow({ files: ["hours"], fileListUnchanged: true });
-  slow.resolve(reply({ [ref(1)]: at(note, "a2") }));
-  await vi.waitFor(() => expect(s.change("two")).not.toBeNull());
+  s.follow(edited("original"), "0.2.0");
+  s.follow(edited("hours"), "0.3.0");
+  slow.resolve(reply({ [ref(1)]: at(note, "a2") }, "0.2.0"));
+  await vi.waitFor(() => expect(s.server.calls).toHaveLength(3));
   expect(s.change("one")).not.toBeNull();
-  expect(s.server.calls.slice(1).map((c) => c.body)).toEqual([
-    { canvas: true, references: [ref(1)] },
-    { canvas: true, references: [ref(2)] },
-  ]);
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(s.change("two")).toBeNull();
+  s.follow(edited("unplaced"), "0.4.0");
+  await vi.waitFor(() => expect(s.change("two")).not.toBeNull());
+  const asked = (n: number) => ({ canvas: true, references: [ref(n)] });
+  expect(s.server.calls.slice(1).map((c) => c.body)).toEqual([asked(1), asked(2), asked(2)]);
   close();
-  await s.follow({ files: ["original"], fileListUnchanged: true });
-  expect(s.server.calls).toHaveLength(3);
+  s.follow(edited("original"), "0.5.0");
+  expect(s.server.calls).toHaveLength(4);
+});
+
+it("doesn't count a change as seen behind its spinner, nor use up one that a tap found", async () => {
+  const s = setup();
+  s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+  const slow = deferred<Answer>();
+  s.server.on("POST", path, reply({ [ref(1)]: at(note, "m1") }, "0.1.0"), () => slow.promise);
+  const close = s.start();
+  await vi.waitFor(() => expect(s.source("one").kind).toBe("page"));
+  const tap = s.open("one");
+  expect(s.source("one")).toEqual({ kind: "loading" });
+  s.changes.take(new Map([[ref(1), { id: "m2" }]]));
+  s.saw(["one"]);
+  expect(s.held.get("widgetsSeen")).toEqual({ [ref(1)]: "m1" });
+  slow.resolve(reply({ [ref(1)]: at(note, "m2") }, "0.2.0"));
+  await tap;
+  expect(s.push).toHaveBeenCalledOnce();
+  expect(s.change("one")).toMatchObject({ landed: false });
+  close();
 });

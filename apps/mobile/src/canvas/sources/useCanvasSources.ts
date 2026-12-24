@@ -71,10 +71,7 @@ export function useCanvasSources(
     if (visible) void actions?.refresh();
   }, [actions, visible, files, reach]);
   useEffect(
-    () =>
-      visible && actions && data
-        ? data.subscribeChanges((changed) => void actions.follow(changed))
-        : undefined,
+    () => (visible && actions && data ? data.subscribeChanges(actions.follow) : undefined),
     [actions, data, visible],
   );
   useEffect(() => {

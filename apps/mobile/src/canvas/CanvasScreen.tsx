@@ -6,7 +6,16 @@ import { canvasWords as words, workspaceWords } from "@dohc/interface-words/work
 import { canvasFolder, inkPath } from "@dohc/workspace-contracts/canvas";
 import { useIsFocused, useRouter } from "expo-router";
 import { SymbolView } from "expo-symbols";
-import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -62,6 +71,9 @@ import { SpringPressable } from "../SpringPressable";
 
 const Arrange = lazy(() => import("./Arrange"));
 
+/** How long after the canvas last moved to check which changed widgets it shows. */
+const LOOK_MS = 100;
+
 function Paper() {
   const theme = useTheme();
   return (
@@ -83,7 +95,7 @@ function Paper() {
   );
 }
 
-function Menu({ onOpen }: { onOpen(): void }) {
+function Menu({ onOpen, onClose }: { onOpen(): void; onClose(): void }) {
   const theme = useTheme();
   const router = useRouter();
   const { data } = useAccountStores();
@@ -108,6 +120,7 @@ function Menu({ onOpen }: { onOpen(): void }) {
           ]),
     ] as const;
     const index = await choose({ options: items });
+    onClose();
     const route = index === null ? null : items[index];
     if (route && stillHere() && signIn.isCurrent()) router.push(route.href);
   };
@@ -283,25 +296,6 @@ function Overview() {
     setSheet,
     loadingId,
   );
-  // Where this canvas's rows are, so a changed widget counts as seen only once it has been on screen. Another canvas,
-  // and a return from Arrange, each mount a new list at its top.
-  const drawnId = drawn?.id;
-  const arranging = editing !== null;
-  const place = useMemo(
-    () => ({ of: [drawnId, arranging], rows: new Map<string, Extent>(), y: 0, height: 0 }),
-    [drawnId, arranging],
-  );
-  const uncovered = visible && sheet === null && captureFrom === null && !arranging;
-  const look = () => {
-    if (!uncovered || busy || !shownLayout) return;
-    const ids = rows.flatMap((row) => {
-      const at = place.rows.get(row[0]!.id);
-      return at && onScreen(at, place) ? row.map((card) => card.id) : [];
-    });
-    if (ids.some((id) => sources.change(id))) sources.saw(ids);
-  };
-  // Every commit: an answer, a closed sheet or a new layout can each put a change on screen.
-  useEffect(look);
   const [reveal, setReveal] = useState<{ id: string; y: number } | null>(null);
   useEffect(() => {
     if (!reveal || reveal.id !== widget.added || !widget.toastHeight) return;
@@ -315,6 +309,41 @@ function Overview() {
   const busy =
     create.saving || widget.saving || choosingWorkspace || workspaces.status === "loading";
   const loading = busy || confirming;
+  // Where the rows of the list on screen are, so a changed widget counts as seen only once it has been there. It starts
+  // over with the list: for another canvas, and on a return from Arrange.
+  const stageKey = drawn?.id ?? selection ?? "empty";
+  const arranging = editing !== null;
+  const place = useMemo(
+    () => ({ rows: new Map<string, Extent>(), y: 0, height: 0 }),
+    [stageKey, arranging],
+  );
+  const [menuOpen, setMenuOpen] = useState(false);
+  const uncovered =
+    visible && sheet === null && captureFrom === null && !arranging && !menuOpen && !busy;
+  const look = useLatest(() => {
+    if (!uncovered || !shownLayout) return;
+    const ids = rows.flatMap((row) => {
+      const at = place.rows.get(row[0]!.id);
+      return at && onScreen(at, place) ? row.map((card) => card.id) : [];
+    });
+    if (ids.length > 0) sources.saw(ids);
+  });
+  // A moment after each commit, scroll or layout, when the rows have said where they are now.
+  const looking = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lookSoon = useCallback(() => {
+    looking.current ??= setTimeout(() => {
+      looking.current = null;
+      look.current();
+    }, LOOK_MS);
+  }, [look]);
+  useEffect(lookSoon);
+  useEffect(
+    () => () => {
+      if (looking.current) clearTimeout(looking.current);
+      looking.current = null;
+    },
+    [],
+  );
   const failure = home.status === "error" || selected?.status === "error";
   // A new canvas is named after every other one, so it waits for them all.
   const naming =
@@ -496,20 +525,27 @@ function Overview() {
           </Text>
           {sampleBuild ? null : <ChevronDown size={16} color={theme.muted} />}
         </SpringPressable>
-        <Menu onOpen={taps.cancel} />
+        <Menu
+          onOpen={() => {
+            taps.cancel();
+            setMenuOpen(true);
+          }}
+          onClose={() => setMenuOpen(false)}
+        />
       </View>
       {shownLayout ? strip : null}
       <ScrollView
         ref={stage}
-        key={drawn?.id ?? selection ?? "empty"}
-        scrollEventThrottle={100}
+        key={stageKey}
+        scrollEventThrottle={LOOK_MS}
         onLayout={({ nativeEvent }) => {
           place.height = nativeEvent.layout.height;
-          look();
+          lookSoon();
         }}
         onScroll={({ nativeEvent }) => {
           place.y = nativeEvent.contentOffset.y;
-          look();
+          place.height = nativeEvent.layoutMeasurement.height;
+          lookSoon();
         }}
         contentContainerStyle={[styles.stage, side, { paddingBottom: 24 + widget.toastHeight }]}
       >
@@ -561,7 +597,7 @@ function Overview() {
               style={styles.row}
               onLayout={({ nativeEvent }) => {
                 place.rows.set(row[0]!.id, nativeEvent.layout);
-                look();
+                lookSoon();
                 const id = widget.added;
                 if (id && row.some((card) => card.id === id))
                   setReveal({ id, y: nativeEvent.layout.y });

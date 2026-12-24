@@ -3,6 +3,11 @@ import { views, type WorkspaceData } from "../../server/workspaceData";
 
 /** What a widget says about its latest change. `landed` turns true once, when the widget first shows it on screen. */
 export type WidgetChange = Pick<FileChange, "by"> & { readonly landed: boolean };
+type Shown = FileChange & {
+  readonly landed: boolean;
+  /** It has been on screen, so it counts as looked at. */
+  readonly seen: boolean;
+};
 
 /** How many widgets a workspace remembers, dropping the oldest. Losing one only starts it again from its next look. */
 const MAX_SEEN = 2000;
@@ -12,11 +17,11 @@ const MAX_SEEN = 2000;
  * what shows now is kept here, so it outlasts a visit to another screen and goes when the app does.
  */
 export function widgetChanges(data: Pick<WorkspaceData, "state" | "save">) {
-  const shown = new Map<string, FileChange & { landed: boolean }>();
-  const seen = () => data.state(views.widgetsSeen).value ?? {};
+  const shown = new Map<string, Shown>();
+  const marks = () => data.state(views.widgetsSeen).value ?? {};
 
   function remember(ids: ReadonlyMap<string, string>) {
-    const saved = seen();
+    const saved = marks();
     const news = [...ids].filter(([reference, id]) => saved[reference] !== id);
     if (news.length === 0) return;
     const next = { ...saved };
@@ -30,7 +35,7 @@ export function widgetChanges(data: Pick<WorkspaceData, "state" | "save">) {
   return {
     /** Takes the server's answer: the latest change of each reference, or undefined for one that has none to show. */
     take(answer: ReadonlyMap<string, FileChange | undefined>) {
-      const saved = seen();
+      const saved = marks();
       const quiet = new Map<string, string>();
       for (const [reference, change] of answer) {
         const now = shown.get(reference);
@@ -39,39 +44,40 @@ export function widgetChanges(data: Pick<WorkspaceData, "state" | "save">) {
           // Nothing to compare it with yet, or this person's own work.
           quiet.set(reference, change.id);
           shown.delete(reference);
-        } else if (change.id !== saved[reference])
-          shown.set(reference, { ...change, landed: now?.landed ?? false });
-        else if (now?.id !== change.id) shown.delete(reference);
+        } else if (change.id === now?.id) continue;
+        else if (change.id === saved[reference]) shown.delete(reference);
+        else shown.set(reference, { ...change, landed: now?.landed ?? false, seen: false });
       }
       remember(quiet);
     },
     change: (reference: string): WidgetChange | null => shown.get(reference) ?? null,
-    /** These widgets are on screen: what they show counts as seen. Says whether any lands now. */
+    /** Whether it has a change that hasn't been on screen yet. */
+    unseen: (reference: string) => shown.get(reference)?.seen === false,
+    /** These widgets show their changes on screen, so those count as looked at. Says whether any lands now. */
     saw(references: Iterable<string>): boolean {
       const ids = new Map<string, string>();
       let landing = false;
       for (const reference of references) {
         const now = shown.get(reference);
-        if (!now) continue;
+        if (!now || now.seen) continue;
         ids.set(reference, now.id);
-        if (now.landed) continue;
-        shown.set(reference, { ...now, landed: true });
-        landing = true;
+        shown.set(reference, { ...now, landed: true, seen: true });
+        landing ||= !now.landed;
       }
-      if (ids.size > 0) remember(ids);
+      remember(ids);
       return landing;
     },
-    /** The person opened this widget's work, so its change has been looked at. */
+    /** The person opened this widget's work. A change it hadn't shown yet stays to be shown. */
     opened(reference: string) {
-      const now = shown.get(reference);
-      if (!now) return;
-      remember(new Map([[reference, now.id]]));
-      shown.delete(reference);
+      if (shown.get(reference)?.seen) shown.delete(reference);
+    },
+    /** Something covers the canvas. What it marks stays marked, and a newer change lands again. */
+    covered() {
+      for (const [reference, now] of shown) shown.set(reference, { ...now, landed: false });
     },
     /** The app went to the background: the next look starts afresh, but for what was never on screen. */
     left() {
-      const saved = seen();
-      for (const [reference, { id }] of shown) if (saved[reference] === id) shown.delete(reference);
+      for (const [reference, { seen }] of shown) if (seen) shown.delete(reference);
     },
   };
 }

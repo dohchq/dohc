@@ -234,7 +234,7 @@ describe("sample canvas launch", () => {
     const absent = weekend!.layout.cards[1]!.reference;
     expect(plans!.layout.cards.some((c) => c.reference === shared)).toBe(true);
     const client = createSampleClient(sampleScope.origin, sampleCanvasOps);
-    const work = await readWorkReferences(
+    const { references: work } = await readWorkReferences(
       client,
       sampleScope.workspaceId,
       [shared, absent],

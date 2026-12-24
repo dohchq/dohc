@@ -21,6 +21,7 @@ import { appName } from "../../server/phoneApps";
 import type { SketchReadResult } from "../../server/phoneSketches";
 import { views, type WorkspaceData } from "../../server/workspaceData";
 import {
+  cursorCovers,
   readWorkReferences,
   type FeedChanges,
   type PageRead,
@@ -141,8 +142,10 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   const reads = requestGenerations();
   const taps = requestGenerations();
   const follows = requestGenerations();
-  /** References whose file the feed says changed, still to be asked about. */
-  const due = new Set<string>();
+  /** Files the feed says changed: the cursor that said so, and the last lookup started before it did. */
+  const pending = new Map<string, { readonly cursor: string; readonly after: number }>();
+  /** The feed cursor each reference's answer is sure to hold, or null from a server that doesn't say. */
+  const holds = new Map<string, string | null>();
   let following = false;
   let closed = true;
   let opening: string | null = null;
@@ -162,6 +165,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     found: Readonly<Record<string, WorkDestination>>,
     refs: readonly string[],
     lookup: number,
+    cursor: string | null,
   ) {
     const saved = names();
     const next = { ...saved };
@@ -169,6 +173,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     for (const ref of refs) {
       if ((latest.get(ref) ?? 0) > lookup) continue;
       latest.set(ref, lookup);
+      holds.set(ref, cursor);
       const to = found[ref] ?? null;
       const source = sourceOf(to, host);
       targets.set(ref, to);
@@ -197,43 +202,63 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       const lookup = ++lookups;
       const found = await read(batch, signal);
       if (!live() || !reads.isLatest(id)) return;
-      if (found) answered(found, batch, lookup);
+      if (found) answered(found.references, batch, lookup, found.cursor);
       // The server didn't answer. A widget it named before keeps its name.
       else
         for (const ref of batch)
           if (!shown.has(ref) && !names()?.[ref]) shown.set(ref, { kind: "unavailable" });
       changed();
     }
+    void catchUp();
   }
 
-  /**
-   * Asks again about the placed files a feed answer names. New content leaves the file list as it was, so nothing else
-   * would. A file no lookup has found yet is left to the lookup on its way.
-   */
-  async function follow(changes: FeedChanges | null) {
-    if (!live()) return;
-    if (changes === null) return refresh();
-    if (!changes.files) return;
-    const ids = new Set(changes.files);
-    for (const [ref, to] of targets)
-      if (to?.kind === "file" && to.objectId && (ids.size === 0 || ids.has(to.objectId)))
-        due.add(ref);
-    if (following) return;
+  /** Placed files whose last answer may predate what the feed said of them. */
+  function behind() {
+    const refs = references.filter((ref) => {
+      const to = targets.get(ref);
+      const change = to?.kind === "file" && to.objectId ? pending.get(to.objectId) : undefined;
+      const held = holds.get(ref);
+      return (
+        change !== undefined &&
+        (latest.get(ref) ?? 0) <= change.after &&
+        typeof held === "string" &&
+        !cursorCovers(held, change.cursor)
+      );
+    });
+    // Until every reference has an answer, a file the feed named may yet turn out to be placed here.
+    if (refs.length === 0 && references.every((ref) => targets.has(ref))) pending.clear();
+    return refs.slice(0, PHONE_WORK_REFERENCE_BATCH);
+  }
+
+  async function catchUp() {
+    if (following || pending.size === 0) return;
     following = true;
     const { id, signal } = follows.nextAbortable();
-    while (due.size > 0) {
-      const batch = [...due].slice(0, PHONE_WORK_REFERENCE_BATCH);
-      for (const ref of batch) due.delete(ref);
+    for (let batch = behind(); batch.length > 0; batch = behind()) {
       const lookup = ++lookups;
       const found = await read(batch, signal);
       if (!follows.isLatest(id)) return;
-      if (!live()) break;
-      if (found) {
-        answered(found, batch, lookup);
-        changed();
-      }
+      // What it couldn't ask stays pending for the next lookup.
+      if (!live() || !found) break;
+      answered(found.references, batch, lookup, found.cursor);
+      changed();
     }
     following = false;
+  }
+
+  /**
+   * Takes a feed answer, and asks again about the placed files it names unless a lookup already holds the change. New
+   * content leaves the file list as it was, so nothing else would.
+   */
+  function follow(changes: FeedChanges | null, cursor: string) {
+    if (!live()) return;
+    if (changes === null) {
+      pending.clear();
+      void refresh();
+      return;
+    }
+    for (const id of changes.files ?? []) pending.set(id, { cursor, after: lookups });
+    void catchUp();
   }
 
   async function open(cardId: string) {
@@ -284,7 +309,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       host.closeLibrary();
       return host.openFailed(named.name, () => void open(cardId));
     }
-    if (found) answered(found, [reference], lookup);
+    if (found) answered(found.references, [reference], lookup, found.cursor);
     const to = (found && targets.get(reference)) ?? null;
     const source = sourceOf(to, host);
     if (to?.kind === "app" && source.kind === "app" && apps) {
@@ -320,6 +345,21 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       return host.push(fileRoute(source.kind, workspaceId, path, { objectId, instance }));
     }
   }
+  function source(cardId: string): Source {
+    const card = cards.get(cardId);
+    if (!card || !current()) return { kind: "unavailable" };
+    if (opening === cardId) return { kind: "loading" };
+    const to = targets.get(card.reference);
+    // Named as it shows, not as it was found: the list can arrive, or a Collection be renamed, after the lookup.
+    const found =
+      pages.get(cardId)?.source ??
+      (to?.kind === "file" && documentCollectionFolder(to.path)
+        ? sourceOf(to, host)
+        : (shown.get(card.reference) ?? names()?.[card.reference]));
+    const label = labels.get(cardId);
+    if (found?.kind === "list" && label) return { ...found, ...label };
+    return found ?? { kind: "loading" };
+  }
   return {
     refresh,
     follow,
@@ -328,10 +368,15 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       const card = cards.get(cardId);
       return card && !isWeb(card) && current() ? host.changes.change(card.reference) : null;
     },
-    /** These widgets are on screen now. */
+    /** These widgets are on screen. One that shows no name shows no change either, so its change waits. */
     saw(cardIds: readonly string[]) {
       if (!live()) return;
-      const refs = cardIds.flatMap((id) => cards.get(id)?.reference ?? []);
+      const refs = cardIds.flatMap((id) => {
+        const reference = cards.get(id)?.reference;
+        return reference && host.changes.unseen(reference) && "name" in source(id)
+          ? [reference]
+          : [];
+      });
       if (host.changes.saw(refs)) changed();
     },
     target(reference: string) {
@@ -346,21 +391,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     placesSketch() {
       return references.some((ref) => (shown.get(ref) ?? names()?.[ref])?.kind === "sketch");
     },
-    source(cardId: string): Source {
-      const card = cards.get(cardId);
-      if (!card || !current()) return { kind: "unavailable" };
-      if (opening === cardId) return { kind: "loading" };
-      const to = targets.get(card.reference);
-      // Named as it shows, not as it was found: the list can arrive, or a Collection be renamed, after the lookup.
-      const source =
-        pages.get(cardId)?.source ??
-        (to?.kind === "file" && documentCollectionFolder(to.path)
-          ? sourceOf(to, host)
-          : (shown.get(card.reference) ?? names()?.[card.reference]));
-      const label = labels.get(cardId);
-      if (source?.kind === "list" && label) return { ...source, ...label };
-      return source ?? { kind: "loading" };
-    },
+    source,
     start() {
       closed = false;
       changed();
@@ -370,7 +401,8 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
         taps.abort();
         follows.abort();
         following = false;
-        due.clear();
+        pending.clear();
+        host.changes.covered();
         opening = null;
         shown.clear();
         targets.clear();

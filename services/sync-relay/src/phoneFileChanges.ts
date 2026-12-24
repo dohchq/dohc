@@ -1,55 +1,84 @@
+import { accountDisplayNameOf } from "@dohc/security-contract/share-discussion";
 import type { FileChange } from "@dohc/workspace-contracts/phone-reads";
 import { accountName } from "./storage/accountNames";
 import type { StorageContext } from "./storage/context";
 import { latestMainMoment } from "./storage/objectIndex";
 
 type By = NonNullable<FileChange["by"]>;
+type Entry = Record<string, unknown>;
 
-const text = (value: unknown) =>
-  typeof value === "string" && value.trim() !== "" ? value : undefined;
+/** Who one recorded author is, as an identity to tell authors apart by, and as the workspace's owner reads it. */
+interface Author {
+  readonly who: string;
+  readonly by: By | null;
+}
+const UNKNOWN: Author = { who: "", by: null };
 
 /**
- * One recorded author as the workspace's owner reads it, or null when the record names no one. Another person's agent
- * reads as that person, since the relay checked the person and the agent only claims its name. A link visitor's chosen
- * name is a claim too, so it is left out.
+ * Each recorded author as the owner reads it. Another person's agent reads as that person, whose account the relay
+ * checked, because an agent only claims its own name; one the relay didn't record itself reads as no one. A link
+ * visitor's chosen name is a claim too, so it is left out.
  */
-function authorFor(storage: StorageContext, ownerId: string, author: unknown): By | null {
-  if (author === null || typeof author !== "object") return null;
-  const entry = author as Record<string, unknown>;
-  const person = (userId: unknown, recorded?: unknown): By | null => {
-    if (userId === ownerId) return { kind: "you" };
-    const name = typeof userId === "string" ? accountName(storage, userId) : null;
+function authorsOf(
+  storage: StorageContext,
+  ownerId: string,
+  recorded: readonly unknown[],
+  admitted: boolean,
+): Author[] {
+  const entries = recorded.map((author) =>
+    author !== null && typeof author === "object" ? (author as Entry) : {},
+  );
+  const person = (userId: unknown): Author => {
+    if (typeof userId !== "string") return UNKNOWN;
+    if (userId === ownerId) return { who: userId, by: { kind: "you" } };
+    const beside = entries.find((entry) => entry.kind === "human" && entry.humanId === userId);
     // The relay records "Unnamed" for an account that has no name.
-    const shown = name ?? (recorded === "Unnamed" ? undefined : text(recorded));
-    return shown === undefined ? null : { kind: "person", name: shown };
+    const kept = beside?.humanName === "Unnamed" ? null : accountDisplayNameOf(beside?.humanName);
+    const name = accountName(storage, userId) ?? kept;
+    return { who: userId, by: name === null ? null : { kind: "person", name } };
   };
-  switch (entry.kind) {
-    case "human":
-      // Only the relay's own snapshot of a live edit carries the name.
-      return person(entry.humanId, entry.humanName);
-    case "named":
-      return person(entry.userId);
-    case "agent": {
-      if (entry.onBehalfOf !== undefined && entry.onBehalfOf !== ownerId)
-        return person(entry.onBehalfOf);
-      const name = text(entry.agentName);
-      return {
-        kind: "agent",
-        ...(name === undefined ? {} : { name }),
-        ...(entry.onBehalfOf === ownerId ? { yours: true } : {}),
-      };
+  return entries.map((entry): Author => {
+    switch (entry.kind) {
+      case "human":
+        return person(entry.humanId);
+      case "named":
+        return person(entry.userId);
+      case "agent": {
+        const { onBehalfOf } = entry;
+        if (onBehalfOf !== undefined && onBehalfOf !== ownerId) {
+          if (!admitted) return UNKNOWN;
+          return entries.some((one) => one.kind === "link" && one.publicPrincipalId === onBehalfOf)
+            ? { who: `link:${String(onBehalfOf)}`, by: { kind: "link" } }
+            : person(onBehalfOf);
+        }
+        const name = accountDisplayNameOf(entry.agentName);
+        return {
+          who: `agent:${String(entry.agentId)}`,
+          by: {
+            kind: "agent",
+            ...(name === null ? {} : { name }),
+            ...(onBehalfOf === ownerId ? { yours: true } : {}),
+          },
+        };
+      }
+      case "automation": {
+        const { run } = (entry.attribution ?? {}) as { run?: { automationName?: unknown } };
+        const name = accountDisplayNameOf(run?.automationName);
+        return {
+          who: `automation:${String(entry.automationId)}`,
+          by: { kind: "automation", ...(name === null ? {} : { name }) },
+        };
+      }
+      case "link":
+      case "public":
+        return {
+          who: `link:${String(entry.publicPrincipalId ?? entry.principalId)}`,
+          by: { kind: "link" },
+        };
+      default:
+        return UNKNOWN;
     }
-    case "automation": {
-      const { run } = (entry.attribution ?? {}) as { run?: { automationName?: unknown } };
-      const name = text(run?.automationName);
-      return { kind: "automation", ...(name === undefined ? {} : { name }) };
-    }
-    case "link":
-    case "public":
-      return { kind: "link" };
-    default:
-      return null;
-  }
+  });
 }
 
 /**
@@ -65,12 +94,9 @@ export function phoneFileChange(
   if (moment === null || moment.path !== input.path) return {};
   const recorded = Array.isArray(moment.authors) ? moment.authors : [];
   const authors = new Map(
-    recorded.map((author) => {
-      const by = authorFor(storage, input.userId, author);
-      return [JSON.stringify(by), by] as const;
-    }),
+    authorsOf(storage, input.userId, recorded, moment.admitted).map(({ who, by }) => [who, by]),
   );
-  if (authors.size > 1) authors.delete(JSON.stringify({ kind: "you" }));
+  if (authors.size > 1) authors.delete(input.userId);
   const [by] = authors.values();
   return { change: { id: moment.momentId, ...(authors.size === 1 && by ? { by } : {}) } };
 }

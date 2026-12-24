@@ -1159,9 +1159,9 @@ export interface WorkspaceData {
   subscribeFeed(listener: () => void): () => void;
   /**
    * Tells the listener what each feed answer says changed, once the store has applied it, for a screen whose reads are
-   * not a view. Null when the server can't say, and every open view reads again.
+   * not a view, and the cursor it brings the feed to. Null when the server can't say, and every open view reads again.
    */
-  subscribeChanges(listener: (changed: FeedChanges | null) => void): () => void;
+  subscribeChanges(listener: (changed: FeedChanges | null, cursor: string) => void): () => void;
   /** Starts the feed again at once, with its backoff from the start. */
   retryFeed(): void;
   /** Reads again each open view whose read failed, and starts the feed again if it is failing. */
@@ -1255,7 +1255,7 @@ export function createWorkspaceData(options: {
     requestGenerations(view.mustConfirm ? everything.signal : undefined);
   let stopped = false;
   let running = false;
-  const changeListeners = new Set<(changed: FeedChanges | null) => void>();
+  const changeListeners = new Set<(changed: FeedChanges | null, cursor: string) => void>();
   let feed: AbortController | null = null;
   // Where the feed reads from next: the persisted watermark (when valid) or the oldest cursor among what the store shows.
   let cursor: string | null = null;
@@ -2057,7 +2057,8 @@ export function createWorkspaceData(options: {
       apply(answer);
       if (!answer.replace && cursor !== null && cursor !== prevCursor)
         cache.setWatermark?.(scope, cursor);
-      for (const listener of changeListeners) listener(answer.replace ? null : answer.changed);
+      for (const listener of changeListeners)
+        listener(answer.replace ? null : answer.changed, answer.cursor);
       if (recovered) options.onMessages?.([]);
     }
   }
