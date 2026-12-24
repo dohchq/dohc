@@ -376,8 +376,14 @@ fn a_file_deleted_from_the_active_version_goes_by_its_last_paths() {
     moment(&mut store, 2, "main", "last-hidden", ".env");
     // A draft still shows this one, and changed the next after it was deleted.
     moment(&mut store, 3, "main", "drafted", ".env");
-    moment(&mut store, 4, "main", "draft-changed", ".env");
-    moment(&mut store, 5, "draft", "draft-changed", "notes/d.md");
+    // It was moved onto a hidden path last, by a computer whose clock is behind.
+    moment(&mut store, 4, "main", "draft-changed", "notes/a.md");
+    sql(
+        &mut store,
+        "UPDATE moments SET recorded_at_ms=1000 WHERE moment_id='moment-4'",
+    );
+    moment(&mut store, 5, "main", "draft-changed", ".env");
+    moment(&mut store, 6, "draft", "draft-changed", "notes/d.md");
     let found = read(&mut store, None);
     assert_eq!(ids(&found), ["last-shown"]);
     assert!(!found.truncated);
@@ -387,10 +393,10 @@ fn a_file_deleted_from_the_active_version_goes_by_its_last_paths() {
 fn a_question_the_answer_cannot_hold_is_left_out_and_counted() {
     for change in [
         "UPDATE chat_messages SET created_at_ms=-1 WHERE message_id='odd'",
-        // 256 characters, and one more in the UTF-16 units the desktop counts.
-        "UPDATE chat_messages SET message_id=printf('%.255c', 'x') || '\u{1F600}' \
+        // 200 characters, and one more in the UTF-16 units the desktop counts.
+        "UPDATE chat_messages SET message_id=printf('%.199c', 'x') || '\u{1F600}' \
            WHERE message_id='odd'; \
-         UPDATE chat_decisions SET message_id=printf('%.255c', 'x') || '\u{1F600}' \
+         UPDATE chat_decisions SET message_id=printf('%.199c', 'x') || '\u{1F600}' \
            WHERE message_id='odd'",
     ] {
         let (_scratch, mut store) = store();
@@ -412,7 +418,8 @@ fn a_read_stopped_at_the_path_limit_says_so() {
             "WITH RECURSIVE n(i) AS (SELECT {from} UNION ALL SELECT i+1 FROM n WHERE i<{to}) \
              INSERT INTO chat_threads (workspace_id, thread_id, title, created_at_ms, \
                updated_at_ms, linked_object_id, linked_path_hint) \
-             SELECT 'home', printf('t-%07d', i), '', i, i, 'object', 'notes/a.md' FROM n;"
+             SELECT 'home', printf('t-%07d', i), '', i, i, 'object', \
+               CASE WHEN i%2 THEN 'notes/a.md' END FROM n;"
         )
     };
     sql(&mut store, &threads(1, 49_999));
@@ -500,19 +507,46 @@ fn a_read_stopped_at_the_decision_limit_says_so() {
     assert!(read(&mut store, None).truncated);
 }
 
+/// Puts each seeded question on its own file, in a home of `files` files.
+fn seed_files(store: &mut EngineStore, files: i64, folder: &str) {
+    sql(
+        store,
+        &format!(
+            "INSERT INTO versioned_workspaces (workspace_id, main_version_id) \
+               VALUES ('home', 'main'); \
+             INSERT INTO versions (workspace_id, version_id, kind, name, created_at_ms) \
+               VALUES ('home', 'main', 'main', 'Main', 1); \
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<{files}) \
+             INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
+             SELECT 'home', printf('file-%07d', i), 1 FROM n; \
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<{files}) \
+             INSERT INTO path_aliases (workspace_id, version_id, path, object_id) \
+             SELECT 'home', 'main', printf('{folder}/%07d.md', i), printf('file-%07d', i) FROM n; \
+             UPDATE chat_threads SET channel_id=NULL, \
+               linked_object_id=replace(thread_id, 'seed-thread-', 'file-');"
+        ),
+    );
+}
+
 /// Run with `--ignored --nocapture` to measure the read on a large history.
 #[test]
 #[ignore = "manual measurement of the open question read"]
 fn measure_open_questions_on_a_large_history() {
-    for (decisions, open) in [
-        (1_000, 100),
-        (10_000, 1_000),
-        (100_000, 200),
-        (100_000, 10_000),
-        (100_001, 200),
+    for (decisions, open, files) in [
+        (1_000, 100, None),
+        (10_000, 1_000, None),
+        (100_000, 200, None),
+        (100_000, 10_000, None),
+        (100_001, 200, None),
+        (1_000, 200, Some((50_000, "notes"))),
+        // None is listed, so every file is looked up.
+        (10_000, 10_000, Some((50_000, ".dohc"))),
     ] {
         let (_scratch, mut store) = store();
         seed(&mut store, decisions, open, "agent");
+        if let Some((files, folder)) = files {
+            seed_files(&mut store, files, folder);
+        }
         let mut taken: Vec<Duration> = Vec::new();
         let mut found = None;
         for _ in 0..21 {
@@ -524,7 +558,8 @@ fn measure_open_questions_on_a_large_history() {
         taken.sort();
         let found = found.expect("read");
         println!(
-            "decisions={decisions} open={open} listed={} truncated={} first={first:?} p50={:?} max={:?}",
+            "decisions={decisions} open={open} files={files:?} listed={} truncated={} \
+             first={first:?} p50={:?} max={:?}",
             found.questions.len(),
             found.truncated,
             taken[10],

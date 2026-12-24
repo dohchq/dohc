@@ -2,8 +2,8 @@
 //! None of their words: a reader shows a question after it reads the thread.
 //!
 //! The owner's agent asked a question when its message has the owner's account,
-//! or has none. A message with no account was written on this computer: it is
-//! never journaled, and the relay refuses a message without its sender's
+//! or has none. An agent's message with no account was written on this computer: it is
+//! never journaled, and the relay refuses one without its sender's
 //! account. The home trusts its own relay for that: applying a pulled message
 //! doesn't check it again. A name never counts.
 //!
@@ -11,8 +11,7 @@
 //! or a question whose IDs or time the answer can't hold, sets `truncated`.
 
 use super::{
-    ChatThreadLane, LinkedChatStore, MAX_REPLICATED_CHAT_ID_UTF16_UNITS, normalize_author_user_id,
-    persisted_nonnegative_safe,
+    ChatThreadLane, LinkedChatStore, normalize_author_user_id, persisted_nonnegative_safe,
 };
 use crate::error::DomainError;
 use dohc_engine_files::policy::{PathClassification, classify_engine_file_path_for_read};
@@ -22,12 +21,16 @@ use std::collections::HashMap;
 /// The most open questions one read lists.
 pub const OPEN_QUESTIONS_MAX: usize = 200;
 
+/// The longest ID the desktop opens a thread or message by (`OPAQUE_ID` in its
+/// bridge contract).
+const DESKTOP_ID_UTF16_UNITS: usize = 200;
+
 struct Limits {
     /// Decisions walked, open or not.
     decisions: usize,
     /// Open decisions whose message is looked up, whoever asked.
     open: usize,
-    /// File paths read to tell whether the questions' files are hidden.
+    /// Rows read to tell whether the questions' files are hidden.
     paths: usize,
     listed: usize,
 }
@@ -173,6 +176,15 @@ fn read(
     let mut files = Files {
         conn,
         workspace_id,
+        active_version: conn
+            .query_row(
+                "SELECT COALESCE( \
+                   (SELECT version_id FROM active_versions WHERE workspace_id = ?1), \
+                   (SELECT main_version_id FROM versioned_workspaces WHERE workspace_id = ?1))",
+                [workspace_id],
+                |row| row.get(0),
+            )
+            .map_err(DomainError::sql_corrupt)?,
         shown: HashMap::new(),
         paths_left: limits.paths,
     };
@@ -191,7 +203,8 @@ fn read(
                 break;
             }
         }
-        // One the desktop couldn't parse would lose it the whole list.
+        // One the desktop couldn't parse would lose it the whole list, and it
+        // couldn't open one with a longer ID.
         if !question.fits_the_answer() {
             truncated = true;
             continue;
@@ -210,9 +223,7 @@ fn read(
 
 impl OpenQuestion {
     fn fits_the_answer(&self) -> bool {
-        let fits = |id: &str| {
-            !id.is_empty() && id.encode_utf16().count() <= MAX_REPLICATED_CHAT_ID_UTF16_UNITS
-        };
+        let fits = |id: &str| !id.is_empty() && id.encode_utf16().count() <= DESKTOP_ID_UTF16_UNITS;
         persisted_nonnegative_safe(self.asked_at_ms)
             && fits(&self.thread_id)
             && fits(&self.message_id)
@@ -228,6 +239,8 @@ fn is_hidden(path: &str) -> bool {
 struct Files<'a> {
     conn: &'a Connection,
     workspace_id: &'a str,
+    /// `None` before the home has files.
+    active_version: Option<String>,
     shown: HashMap<String, bool>,
     paths_left: usize,
 }
@@ -260,52 +273,75 @@ impl Files<'_> {
     /// By the file's paths in every version. One deleted from the active
     /// version also goes by its last paths and those every chat on it recorded.
     fn read(&mut self, object_id: &str) -> Result<Option<bool>, DomainError> {
-        const ACTIVE: &str = "COALESCE( \
-            (SELECT version_id FROM active_versions WHERE workspace_id = ?1), \
-            (SELECT main_version_id FROM versioned_workspaces WHERE workspace_id = ?1))";
         let mut known = false;
-        let mut in_active = false;
-        for sql in [
-            format!(
-                "SELECT path, version_id IS {ACTIVE} FROM path_aliases \
-                 WHERE workspace_id = ?1 AND object_id = ?2"
-            ),
-            // A draft's later change doesn't hide where the active version had it.
-            format!(
-                "SELECT path, 0 FROM (SELECT path FROM moments \
-                   WHERE workspace_id = ?1 AND object_id = ?2 \
-                   ORDER BY moment_order DESC LIMIT 1) \
-                 UNION ALL SELECT path, 0 FROM (SELECT path FROM moments \
-                   WHERE workspace_id = ?1 AND version_id = {ACTIVE} AND object_id = ?2 \
-                   ORDER BY recorded_at_ms DESC, moment_order DESC LIMIT 1)"
-            ),
-            "SELECT linked_path_hint, 0 FROM chat_threads \
-             WHERE workspace_id = ?1 AND linked_object_id = ?2 AND linked_path_hint IS NOT NULL"
-                .to_owned(),
-        ] {
+        for source in [Source::Paths, Source::Moments, Source::Chats] {
             let mut stmt = self
                 .conn
-                .prepare_cached(&sql)
+                .prepare_cached(source.sql())
                 .map_err(DomainError::sql_corrupt)?;
             let mut rows = stmt
-                .query(params![self.workspace_id, object_id])
+                .query(params![self.workspace_id, object_id, self.active_version])
                 .map_err(DomainError::sql_corrupt)?;
+            let mut in_active = false;
+            let mut newest = true;
             while let Some(row) = rows.next().map_err(DomainError::sql_corrupt)? {
                 if self.paths_left == 0 {
                     return Ok(None);
                 }
                 self.paths_left -= 1;
-                let path: String = row.get(0).map_err(DomainError::sql_corrupt)?;
-                if is_hidden(&path) {
-                    return Ok(Some(false));
+                let path: Option<String> = row.get(0).map_err(DomainError::sql_corrupt)?;
+                let active: bool = row.get(1).map_err(DomainError::sql_corrupt)?;
+                in_active |= active;
+                let counts = source != Source::Moments || newest || active;
+                newest = false;
+                if let Some(path) = path.filter(|_| counts) {
+                    if is_hidden(&path) {
+                        return Ok(Some(false));
+                    }
+                    known = true;
                 }
-                known = true;
-                in_active |= row.get::<_, bool>(1).map_err(DomainError::sql_corrupt)?;
+                if source == Source::Moments && active {
+                    break;
+                }
             }
-            if in_active {
+            if source == Source::Paths && in_active {
                 break;
             }
         }
         Ok(Some(known))
+    }
+}
+
+/// Where a file's paths are read from, in order.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Paths,
+    /// The last change in any version and the last in the active one, by the
+    /// engine's order: the times come from the clocks of several computers.
+    Moments,
+    Chats,
+}
+
+impl Source {
+    /// Each names its index: left to choose, SQLite reads every path in the
+    /// workspace for one file. Each row read counts, with a path or without.
+    fn sql(self) -> &'static str {
+        match self {
+            Self::Paths => {
+                "SELECT path, version_id IS ?3 \
+                 FROM path_aliases INDEXED BY idx_path_aliases_workspace_object \
+                 WHERE workspace_id = ?1 AND object_id = ?2"
+            }
+            Self::Moments => {
+                "SELECT path, version_id IS ?3 \
+                 FROM moments INDEXED BY idx_moments_object_order \
+                 WHERE workspace_id = ?1 AND object_id = ?2 ORDER BY moment_order DESC"
+            }
+            Self::Chats => {
+                "SELECT linked_path_hint, ?3 IS NULL \
+                 FROM chat_threads INDEXED BY idx_chat_threads_linked_file \
+                 WHERE workspace_id = ?1 AND linked_object_id = ?2"
+            }
+        }
     }
 }

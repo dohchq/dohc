@@ -878,9 +878,9 @@ The main process reads the account that owns it from its own records, and
 refuses a received share or a joined workspace.
 
 A question counts only when an agent wrote it, and its message has the owner's
-account or none. The relay admits a message's author account from the signed-in
-sender and refuses a message without one. The engine never sends a message with
-no account, so one was written on this computer. The home trusts its own relay
+account or none. The relay admits an agent message's author account from the
+signed-in sender and refuses one without it. The engine never sends a message
+with no account, so an agent's was written on this computer. The home trusts its own relay
 for this: the engine doesn't check a pulled message again, so an unattributed
 one from a relay that skipped the rule would count as the owner's agent's. A
 display name never counts.
@@ -899,7 +899,7 @@ can write to a Room can send a valid decision that marks a question open or
 resolved.
 
 Each read walks at most 100,000 of the workspace's decisions, looks up at most
-10,000 open ones, reads 50,000 file paths and lists 200. Past any of these it
+10,000 open ones, reads 50,000 rows of file paths and lists 200. Past any of these it
 says its list is cut short, as it does when it leaves out a question whose IDs
 or time the answer can't hold.
 
