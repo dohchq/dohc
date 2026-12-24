@@ -89,6 +89,53 @@ describe("AgentIntegration", () => {
   });
 
   it.each([
+    ["zeroed", "\0".repeat(64)],
+    ["cut off", '[{ "id": "run-1", "star'],
+    ["not run records", '{ "runs": [] }'],
+  ])("starts a run when the history is %s, and keeps that file aside", async (_name, damaged) => {
+    await withWorkspace(async ({ root, setSlot }) => {
+      await mkdir(runsFolder(root), { recursive: true });
+      await writeFile(runsPath(root), damaged);
+      const integration = createAgentIntegration({
+        rootFor: () => root,
+        setAgentRun: (_id, run) => setSlot(run),
+      });
+
+      const run = await integration.startAgentRun("ws", "terminal");
+
+      const aside = `${agentRunsFileName("install-local")}.damaged`;
+      expect(run.damagedHistory).toBe(`.dohc/agent-runs/${aside}`);
+      expect(await readFile(join(runsFolder(root), aside), "utf8")).toBe(damaged);
+      expect(JSON.parse(await readFile(runsPath(root), "utf8"))).toEqual([
+        expect.objectContaining({ id: run.id, status: "running" }),
+      ]);
+      // Only the run that set the file aside reports it.
+      const next = await integration.startAgentRun("ws", "terminal");
+      expect(next.damagedHistory).toBeUndefined();
+    });
+  });
+
+  it("refuses to start a run while the history cannot be read, and leaves it in place", async () => {
+    await withWorkspace(async ({ root, setSlot }) => {
+      await mkdir(runsFolder(root), { recursive: true });
+      await writeFile(runsPath(root), "[]");
+      const integration = createAgentIntegration({
+        rootFor: () => root,
+        setAgentRun: (_id, run) => setSlot(run),
+      });
+      historyRead.failure = Object.assign(new Error("busy"), { code: "EBUSY" });
+      try {
+        await expect(integration.startAgentRun("ws", "terminal")).rejects.toThrow(
+          "dohc could not read this workspace's agent run history.",
+        );
+      } finally {
+        historyRead.failure = null;
+      }
+      expect(await readdir(runsFolder(root))).toEqual([agentRunsFileName("install-local")]);
+    });
+  });
+
+  it.each([
     [
       ".dohc",
       "dohc could not open this workspace's .dohc folder. A link is at .dohc, which must be a real folder. Remove or rename that link. Then retry.",

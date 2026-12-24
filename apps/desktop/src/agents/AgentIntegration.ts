@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { atomicReplaceFile } from "../atomicReplaceFile";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -24,6 +24,11 @@ export interface AgentRunRecord {
   // The app process that started the run. A process that quits mid-run leaves
   // "running" behind; the next one marks it interrupted.
   incarnation: string;
+}
+
+export interface StartedAgentRun extends AgentRunRecord {
+  // Where a damaged run history was set aside so this run could start.
+  damagedHistory?: string;
 }
 
 interface AgentRunStatus {
@@ -132,6 +137,17 @@ async function runsFile(rootPath: string, installId: string, create: boolean): P
   return { path: join(folder, name), shown: `${DOHC_AGENT_RUNS_GUARD.path}/${name}` };
 }
 
+// The file was read, but it does not hold run records.
+class DamagedRunHistoryError extends Error {
+  constructor(
+    message: string,
+    readonly file: RunsFile,
+    options?: ErrorOptions,
+  ) {
+    super(message, options);
+  }
+}
+
 async function readRuns(rootPath: string, installId: string): Promise<AgentRunRecord[]> {
   const file = await runsFile(rootPath, installId, false);
   let source: string;
@@ -150,14 +166,16 @@ async function readRuns(rootPath: string, installId: string): Promise<AgentRunRe
   try {
     parsed = JSON.parse(source);
   } catch (cause) {
-    throw new Error(
+    throw new DamagedRunHistoryError(
       `This workspace's agent run history contains invalid JSON. Repair ${file.shown}, then try again.`,
+      file,
       { cause },
     );
   }
   if (!Array.isArray(parsed) || !parsed.every(isAgentRunRecord)) {
-    throw new Error(
+    throw new DamagedRunHistoryError(
       `This workspace's agent run history contains invalid run records. Repair ${file.shown}, then try again.`,
+      file,
     );
   }
   return parsed;
@@ -217,7 +235,7 @@ export function createAgentIntegration(options: AgentIntegrationOptions) {
 
   // Records the run for one agent. The active-run slot is set so the watcher
   // attributes the run's writes to that agent until endAgentRun clears it.
-  async function startAgentRun(workspaceId: string, agentId: string): Promise<AgentRunRecord> {
+  async function startAgentRun(workspaceId: string, agentId: string): Promise<StartedAgentRun> {
     const authority = options.acquire(workspaceId);
     const root = authority.rootPath;
     const state = authority.state;
@@ -231,10 +249,18 @@ export function createAgentIntegration(options: AgentIntegrationOptions) {
         status: "running",
         incarnation,
       };
-      await serialize(state, async () => {
-        const runs = await ownRuns(root);
+      const damagedHistory = await serialize(state, async () => {
+        let aside: string | undefined;
+        const runs = await ownRuns(root).catch(async (cause: unknown) => {
+          if (!(cause instanceof DamagedRunHistoryError)) throw cause;
+          // One damaged file must not stop every later run.
+          await rename(cause.file.path, `${cause.file.path}.damaged`);
+          aside = `${cause.file.shown}.damaged`;
+          return [];
+        });
         runs.push(record);
         await saveOwnRuns(root, runs);
+        return aside;
       });
       try {
         authority.assertCurrent();
@@ -265,7 +291,7 @@ export function createAgentIntegration(options: AgentIntegrationOptions) {
         }
         throw error;
       }
-      return record;
+      return damagedHistory === undefined ? record : { ...record, damagedHistory };
     } finally {
       authority.release();
     }

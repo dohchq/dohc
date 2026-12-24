@@ -1007,7 +1007,7 @@ import {
 import {
   AgentIntegrationState,
   createAgentIntegration,
-  type AgentRunRecord,
+  type StartedAgentRun,
 } from "./agents/AgentIntegration";
 import {
   createChatDispatchService,
@@ -5583,8 +5583,8 @@ async function openWorkspaceActivityUnderEngineStoreLock(
 async function startAgentRunWithWorkspaceActivity(
   workspace: CreatedWorkspace,
   agentId: string,
-): Promise<AgentRunRecord> {
-  let run: AgentRunRecord | undefined;
+): Promise<StartedAgentRun> {
+  let run: StartedAgentRun | undefined;
   await openWorkspaceActivity(workspace, {
     whileEngineStoreLockHeld: async () => {
       run = await agentIntegration.startAgentRun(workspace.workspaceId, agentId);
