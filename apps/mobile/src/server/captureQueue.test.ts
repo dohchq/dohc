@@ -128,7 +128,13 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
       kind: "note",
     });
     expect(savedWorkspaces).toEqual(["ws-1"]);
-    expect(q2.state().lastEvent).toMatchObject({ kind: "saved", workspaceId: "ws-1" });
+    expect(q2.state().lastEvent).toMatchObject({
+      kind: "saved",
+      workspaceId: "ws-1",
+      title: "Offline thought",
+      path: "Incoming/2026-11-28-quick-note-aaaaaa.md",
+      objectId: "obj-1",
+    });
     expect(disk.sql("SELECT request_id FROM captures")).toEqual([]);
   });
 
@@ -366,6 +372,201 @@ describe("captureQueue durability, offline retry, 401 hold, and Sign-out wipe", 
       body: "Right text",
     });
     expect(disk.sql("SELECT request_id FROM captures")).toEqual([]);
+  });
+
+  it("replaces a draft whose uncertain commit left it queued on disk but withheld here", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", CAPTURE_PATH, () => okCapture());
+    const real = disk.launch();
+    let commits = 0;
+    const store: typeof real = {
+      read: (source, params) =>
+        source.startsWith("SELECT stage")
+          ? Promise.reject(new StoreError("failed", "unreadable"))
+          : real.read(source, params),
+      checkpoint: () => real.checkpoint(),
+      destroy: () => real.destroy(),
+      async transaction(body) {
+        const result = await real.transaction(body);
+        if (++commits === 2) throw new StoreError("uncertain", "Injected uncertain commit");
+        return result;
+      },
+    };
+    const queue = createCaptureQueue({ store });
+    const stop = queue.follow(await signedInAccount(server));
+    const draft = { workspaceId: "ws-1", kind: "note", requestId: "r-1" } as const;
+    await expect(queue.enqueue({ ...draft, body: "Wrong" })).rejects.toThrow("uncertain");
+    expect(disk.sql("SELECT stage FROM captures")).toEqual([{ stage: "queued" }]);
+    await queue.enqueue({ ...draft, body: "Right" });
+    await waitFor(() => queue.state().lastEvent?.kind === "saved");
+    stop();
+    const sent = server.calls.filter((c) => c.path === CAPTURE_PATH).map((c) => c.body);
+    expect(sent).toMatchObject([{ body: "Right" }]);
+  });
+
+  it("moves a draft to another workspace without ever leaving two that can send", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", "/sync/ws-2/ops/captureInboxItem", () => okCapture());
+    server.on("POST", CAPTURE_PATH, () => okCapture());
+    const account = await signedInAccount(server);
+    const real = disk.launch();
+    // The first try's second commit stands but can't be confirmed, and the move's second commit fails.
+    let commits = 0;
+    const queue = createCaptureQueue({
+      store: {
+        read: (source, params) =>
+          source.startsWith("SELECT stage")
+            ? Promise.reject(new StoreError("failed", "unreadable"))
+            : real.read(source, params),
+        checkpoint: () => real.checkpoint(),
+        destroy: () => real.destroy(),
+        async transaction(body) {
+          commits += 1;
+          if (commits === 4) throw new StoreError("failed", "Injected failed commit");
+          const result = await real.transaction(body);
+          if (commits === 2) throw new StoreError("uncertain", "Injected uncertain commit");
+          return result;
+        },
+      },
+    });
+    const stop = queue.follow(account);
+    const note = { body: "Paper bags", kind: "note" } as const;
+    const move = { ...note, workspaceId: "ws-2", requestId: "r-2", replaces: ["r-1"] };
+    await expect(queue.enqueue({ ...note, workspaceId: "ws-1", requestId: "r-1" })).rejects.toThrow(
+      "uncertain",
+    );
+    await expect(queue.enqueue(move)).rejects.toThrow("failed commit");
+    // A relaunch here finds only the moved draft, which doesn't send on its own.
+    expect(disk.sql("SELECT request_id, stage FROM captures")).toEqual([
+      { request_id: "r-2", stage: "withheld" },
+    ]);
+    // As the form does when that draft is opened again: it no longer knows what it replaced.
+    await queue.enqueue({ ...note, workspaceId: "ws-2", requestId: "r-2" });
+    await waitFor(() => queue.state().lastEvent?.kind === "saved");
+    stop();
+    expect(disk.sql("SELECT request_id FROM captures")).toEqual([]);
+    expect(queue.state().items).toEqual([]);
+    const sent = server.calls.filter((c) => c.path.endsWith("captureInboxItem"));
+    expect(sent.map((c) => c.path)).toEqual(["/sync/ws-2/ops/captureInboxItem"]);
+  });
+
+  it.each([
+    ["the first commit stands", 1, true],
+    ["the first commit is lost", 1, false],
+    ["the second commit stands", 2, true],
+    ["the second commit is lost", 2, false],
+  ])(
+    "never brings back a refused capture once edited, when %s unconfirmed",
+    async (_, at, stands) => {
+      const disk = keptDisk();
+      const server = testServer();
+      const refusal = { status: 400, body: { ok: false, code: "bad_request" } };
+      server.on("POST", CAPTURE_PATH, refusal, okCapture());
+      const account = await signedInAccount(server);
+      const real = disk.launch();
+      let failing = false;
+      let commits = 0;
+      const queue = createCaptureQueue({
+        store: {
+          read: (source, params) =>
+            failing && source.startsWith("SELECT stage")
+              ? Promise.reject(new StoreError("failed", "unreadable"))
+              : real.read(source, params),
+          checkpoint: () => real.checkpoint(),
+          destroy: () => real.destroy(),
+          async transaction(body) {
+            const lost = failing && ++commits === at;
+            if (lost && !stands) throw new StoreError("uncertain", "Injected uncertain");
+            const result = await real.transaction(body);
+            if (lost) throw new StoreError("uncertain", "Injected uncertain");
+            return result;
+          },
+        },
+      });
+      const stop = queue.follow(account);
+      const note = { workspaceId: "ws-1", kind: "note" } as const;
+      await queue.enqueue({ ...note, body: "Bags", requestId: "r-1" });
+      await waitFor(() => queue.state().items[0]?.stage === "refused");
+      failing = true;
+      const edited = { ...note, body: "Paper bags", requestId: "r-2" };
+      await expect(queue.enqueue({ ...edited, replaces: ["r-1"] })).rejects.toThrow("uncertain");
+      expect(queue.state().items.map((item) => item.requestId)).toEqual(["r-2"]);
+      // Opened again from All work, the draft no longer says what it replaced.
+      await queue.enqueue(edited);
+      await waitFor(() => queue.state().lastEvent?.kind === "saved");
+      stop();
+      expect(disk.sql("SELECT request_id FROM captures")).toEqual([]);
+      expect(server.calls.filter((c) => c.path === CAPTURE_PATH)).toHaveLength(2);
+    },
+  );
+
+  it("never replaces or discards another account's capture", async () => {
+    const disk = keptDisk();
+    const real = disk.launch();
+    await real.read("SELECT 1", []);
+    disk.sql(
+      "INSERT INTO captures (origin, account_id, workspace_id, request_id, payload, stage, reason) VALUES (?, 'u-2', 'ws-1', 'theirs', '{}', 'refused', NULL)",
+      ORIGIN,
+    );
+    let commits = 0;
+    const queue = createCaptureQueue({
+      store: {
+        ...real,
+        async transaction(body) {
+          if (++commits === 1) throw new StoreError("uncertain", "Injected uncertain");
+          return real.transaction(body);
+        },
+      },
+    });
+    const stop = queue.follow(await signedInAccount(testServer()));
+    await expect(
+      queue.enqueue({
+        workspaceId: "ws-1",
+        body: "Mine",
+        kind: "note",
+        requestId: "mine",
+        replaces: ["theirs"],
+      }),
+    ).rejects.toThrow("uncertain");
+    expect(
+      queue
+        .state()
+        .items.map((item) => item.requestId)
+        .sort(),
+    ).toEqual(["mine", "theirs"]);
+    await queue.discard("theirs");
+    expect(queue.state().items).toHaveLength(2);
+    await queue.discard("mine");
+    expect(disk.sql("SELECT request_id FROM captures")).toEqual([{ request_id: "theirs" }]);
+    stop();
+  });
+
+  it("never lets a reused request ID replace or move another capture", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", CAPTURE_PATH, () => ({
+      status: 503,
+      body: { ok: false, code: "server_busy" },
+    }));
+    const queue = createCaptureQueue({ store: disk.launch(), retryMs: () => 60_000 });
+    const stop = queue.follow(await signedInAccount(server));
+    await queue.enqueue({ workspaceId: "ws-1", body: "First", kind: "note", requestId: "r-1" });
+    disk.sql(
+      "INSERT INTO captures (origin, account_id, workspace_id, request_id, payload, stage, reason) VALUES (?, 'u-2', 'ws-1', 'r-2', '{}', 'withheld', NULL), (?, 'u-1', 'ws-2', 'r-3', '{}', 'withheld', NULL)",
+      ORIGIN,
+      ORIGIN,
+    );
+    const rows = "SELECT account_id, workspace_id, request_id, payload, stage FROM captures";
+    const before = disk.sql(rows);
+    for (const requestId of ["r-1", "r-2", "r-3"])
+      await expect(
+        queue.enqueue({ workspaceId: "ws-1", body: "Second", kind: "note", requestId }),
+      ).rejects.toThrow();
+    expect(disk.sql(rows)).toEqual(before);
+    expect(queue.state().items).toMatchObject([{ requestId: "r-1", body: "First" }]);
+    stop();
   });
 
   it("B4: measures serialized JSON request bytes so quote-heavy notes cannot exceed relay body limit", () => {

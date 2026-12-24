@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorBoundary, installGlobalErrorReporters } from "./ErrorBoundary";
 
@@ -38,6 +38,26 @@ describe("ErrorBoundary (scoped)", () => {
         .mocked(console.error)
         .mock.calls.some((call) => String(call[0]).includes('contained by the "editor" boundary')),
     ).toBe(true);
+  });
+
+  it("offers a reload for a view whose file didn't load, as trying it again can't work", () => {
+    const reloadRenderer = vi.fn(async () => undefined);
+    vi.stubGlobal("dohcDesktop", { reloadRenderer });
+    const Unloaded = () => {
+      throw new TypeError("Failed to fetch dynamically imported module: file:///app/View.js");
+    };
+    render(
+      <ErrorBoundary scope="widget">
+        <Unloaded />
+      </ErrorBoundary>,
+    );
+    expect(screen.getByRole("alert").textContent).toContain(
+      "It didn’t load. Reload dohc to try again.",
+    );
+    expect(screen.queryByText(/file:/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Reload dohc" }));
+    expect(reloadRenderer).toHaveBeenCalledOnce();
   });
 });
 

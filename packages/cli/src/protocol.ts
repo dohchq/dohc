@@ -1282,7 +1282,7 @@ export const CLI_CAPABILITIES = distinct(
     automationRetry: ["automation.run.retry"],
     automationPress: ["automation.button.press"],
     automationButtons: ["automation.buttons.inspect"],
-    dataset: Object.values(DATASET_CAPABILITIES),
+    dataset: [...new Set(Object.values(DATASET_CAPABILITIES))],
     appPublication: Object.values(APP_PUBLICATION_CAPABILITIES),
     ownerAppResponses: Object.values(APP_RESPONSE_CAPABILITIES),
   } as const,

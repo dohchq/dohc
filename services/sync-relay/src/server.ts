@@ -1038,6 +1038,7 @@ export function createSyncRelayHandler({
           storage,
           resolveAccountSession: resolvePhoneCapableAccountSession,
           sessions: accountSessions,
+          limiter: accountOperationRateLimiter,
           feedWaits: { wakeAccount: wakeAccountWaits },
           nowMs,
           sockets: ownerSockets,
@@ -2163,6 +2164,7 @@ export function createSyncRelayHandler({
         ...(recheckDesktopHttpApproval ? { recheckDesktopHttpApproval } : {}),
       });
     },
+    "account-open-questions": respondToAccountWorkspaces,
     "account-workspaces": respondToAccountWorkspaces,
     "phone-canvases": respondToPhoneCanvas,
     "phone-canvas": respondToPhoneCanvas,

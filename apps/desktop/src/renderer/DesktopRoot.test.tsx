@@ -121,6 +121,7 @@ function windowBridge() {
     onNoticesChanged: vi.fn(() => () => undefined),
     onWorkspacePathOpenFailed: vi.fn(() => () => undefined),
     takeWorkspacePathOpenFailures: vi.fn(async () => []),
+    onSignInNotEnded: vi.fn(() => () => undefined),
     readOldWindowState: vi.fn(async () => null),
     onOldWindowStateChanged: vi.fn(() => () => undefined),
     onMenuCommand: vi.fn(() => () => undefined),

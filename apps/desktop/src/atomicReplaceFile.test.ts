@@ -124,7 +124,8 @@ describe("durable asynchronous replacement", () => {
       const events: string[] = [];
       await atomicReplaceFile(
         destination,
-        async () => {
+        async (temporary) => {
+          writeFileSync(temporary, "next");
           events.push("write");
         },
         {

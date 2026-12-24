@@ -86,6 +86,7 @@ export function createOwnerLiveClient(options: {
       );
       const kind = response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase();
       if (response.redirected || response.headers.has("location")) return refusal();
+      if (response.status >= 500 || response.status === 429) return unavailable();
       if (response.status !== 200 || kind !== "application/json") return refusal();
       const parsed = await readBoundedJson(response, limits.maxResponseBytes, signal);
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return refusal();

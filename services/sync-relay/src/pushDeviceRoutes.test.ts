@@ -89,7 +89,12 @@ async function relay(environments: string | null = "sandbox,production") {
     list: async (userId) =>
       [...sessions.values()]
         .filter((session) => session.userId === userId)
-        .map(({ sessionId }) => ({ sessionId, createdAtMs: 0, userAgent: null })),
+        .map(({ sessionId }) => ({
+          sessionId,
+          createdAtMs: 0,
+          userAgent: null,
+          clientKind: "phone" as const,
+        })),
     revoke: async ({ userId, callerSessionId, sessionId }) => {
       // The account server's answer is lost; whether it deleted the session is unknown to the relay.
       if (revokeThrows) throw new Error("The account server didn't answer.");

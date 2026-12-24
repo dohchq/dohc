@@ -1153,10 +1153,11 @@ function View(props: SharedWorkspaceViewProps) {
               ) : null}
               {!ended && !damaged ? (
                 <SecondaryButton
+                  className="inline-flex items-center gap-1.5"
                   disabled={!ready || refreshing}
                   onClick={() => void refreshShareView()}
                 >
-                  <RefreshCw size={12} aria-hidden className={refreshing ? "animate-spin" : ""} />{" "}
+                  <RefreshCw size={12} aria-hidden className={refreshing ? "animate-spin" : ""} />
                   Refresh
                 </SecondaryButton>
               ) : null}

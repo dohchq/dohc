@@ -847,7 +847,7 @@ const LISTED_CAPABILITIES = {
     mcp: { owner: ["dohc_dataset"] },
   }),
   "dataset.operation.invoke": capability("Run an approved operation.", {
-    mcp: { owner: ["dohc_dataset"], ...SHARED_COLLECTION_ACCESS },
+    mcp: { owner: ["dohc_dataset", "dohc_call"], ...SHARED_COLLECTION_ACCESS },
   }),
   "dataset.operation.batch": capability("Run an approved operation on many records.", {
     mcp: { owner: ["dohc_dataset"] },
@@ -1049,6 +1049,10 @@ const LISTED_CAPABILITIES = {
   "account.delete": capability("Delete the connected server account with its password."),
   "account.usage.read": capability(
     "Read what the connected server account stores against its plan's limits.",
+  ),
+  "account.devices.list": capability("List where the connected server account is signed in."),
+  "account.devices.remove": capability(
+    "End one of the connected server account's sign-ins, such as a lost phone's.",
   ),
   "account.homes.list": capability(
     "List the homes the connected server account owns that this computer hasn't opened.",

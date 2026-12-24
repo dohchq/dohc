@@ -4,6 +4,8 @@ Use React, form controls, charts, and Collection queries without installing pack
 
 Start with the [smallest working example](#minimal-example) or find an import below.
 
+The `dohc/*` modules are [MIT licensed](https://github.com/dohchq/dohc/blob/main/packages/app-kit/LICENSE), so you can use them in closed-source apps if you include the license notice. The icons in `dohc/icons` keep [Lucide's license](https://lucide.dev/license).
+
 ## Available imports
 
 | Specifier | Purpose |

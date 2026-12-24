@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
+import { signInUserAgent } from "@dohc/interface-words/devices";
 import {
   isCloudCredentialEmail,
   type CloudCredentials,
   type DeletedAccount,
+  type RemovedSignIn,
 } from "./cloudCredentialStore";
 import {
   canonicalCloudOrigin,
@@ -19,6 +21,13 @@ import { discoverServer } from "./serverDiscovery";
 // the renderer only ever sees status + email.
 
 const CLIENT_ID = "dohc-desktop";
+const SYSTEMS: Partial<Record<NodeJS.Platform, "Windows" | "Mac" | "Linux">> = {
+  win32: "Windows",
+  darwin: "Mac",
+  linux: "Linux",
+};
+// The server lists this computer by what the request that makes the session sends.
+const USER_AGENT = signInUserAgent(CLIENT_ID, SYSTEMS[process.platform] ?? null);
 
 // The invalid-session marker: a session the relay proved dead whose
 // credential record could not be deleted. It persists across restarts so the
@@ -32,6 +41,8 @@ export interface InvalidSessionMarker {
 
 export interface CloudLoginStore {
   load(): Promise<CloudCredentials | null>;
+  // Whose sign-in is saved, even when its token can't be read.
+  loadAccount(): Promise<RemovedSignIn | null>;
   save(credentials: CloudCredentials): Promise<void>;
   clear(): Promise<void>;
   loadInvalidMarker(): Promise<InvalidSessionMarker | null>;
@@ -64,7 +75,10 @@ export interface CloudLogin {
     relayUrl?: string;
     networkAccess?: "private" | "public";
   }>;
-  logout(): Promise<void>;
+  // Answers the exact sign-in it removed from this computer, for its server to
+  // end, or null when none was saved or it was already dead. One this computer
+  // couldn't read has no token.
+  logout(): Promise<RemovedSignIn | null>;
   // Atomically clear the saved session only while it still matches the given
   // identity. Runs inside the store's mutation queue, so a login save cannot
   // land between the compare and the clear — a 401 from an outgoing session
@@ -173,11 +187,9 @@ export interface CloudLogoutTransitionOptions {
 // or stall indefinitely behind an in-flight sync pass. Mounted views re-scope
 // on the signal, never on cleanup finishing.
 //
-// It never revokes the session on the server. Signing out's withdrawal of this
-// computer's chat runners goes out afterwards with the forgotten token
-// (chatWakeLifetime, chatRunnerRoster), so a revocation added here, or in
-// logout(), must wait for that withdrawal first. The relay's runner lease
-// bounds what a missed withdrawal leaves behind to 3 days.
+// It never waits for the server. cloudSessionEnd ends the session there, after
+// the withdrawal of this computer's chat runners, which goes out with the same
+// token (chatWakeLifetime, chatRunnerRoster).
 export async function runCloudLogoutTransition(
   options: CloudLogoutTransitionOptions,
 ): Promise<void> {
@@ -427,7 +439,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
       redirect: "error",
       credentials: "omit",
       signal: AbortSignal.timeout(10_000),
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "user-agent": USER_AGENT },
       body: JSON.stringify(body),
     });
   }
@@ -615,17 +627,25 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
       };
     },
 
-    // Forgets the session here only; the server session stays valid. Signing out's withdrawal of this computer's
-    // chat runners relies on that: it goes out afterwards with the forgotten token. See the logout test.
+    // Forgets the session here only. Read inside the queue, so the answer is the one session this removes, never a
+    // newer sign-in's. A session known to be dead has nothing left to end.
     async logout() {
-      await mutateStore(async () => {
+      return mutateStore(async () => {
         attemptEpoch += 1;
         lastCompletedAttempt = null;
         pending = null;
+        const saved = await loadSession();
+        const removed =
+          saved === null
+            ? await options.store.loadAccount()
+            : (await sessionIsDead(saved))
+              ? null
+              : saved;
         await options.store.clear();
         // The record is gone; a marker for it has nothing left to name.
         invalidatedSession = null;
         await options.store.clearInvalidMarker().catch(() => undefined);
+        return removed;
       });
     },
 

@@ -1,4 +1,5 @@
 import { accountWords } from "@dohc/interface-words/account";
+import { signInUserAgent } from "@dohc/interface-words/devices";
 import { fetch } from "expo/fetch";
 import { StatusBar } from "expo-status-bar";
 import {
@@ -26,8 +27,10 @@ import {
 } from "../collections/collectionStore";
 import { createChatWakes, type ChatWakes } from "../conversation/chatWakeState";
 import { createDraftStore, type DraftStore } from "../conversation/drafts";
+import { createUnsentCaptures, type UnsentCaptures } from "../home/unsentCapture";
 import { DamagedKept } from "../conversation/DamagedKept";
 import { useOutboxState } from "../conversation/useOutbox";
+import { createPageDrafts, type PageDrafts } from "../pages/pageDrafts";
 import { createScopedEnds, type ScopedEnds } from "../pages/pageLive";
 import { createAccount, type Account, type AccountState, type SignIn } from "../server/account";
 import { clearBinaryCacheOnSignInChange, clearBinaryFileCache } from "../server/binaryFiles";
@@ -93,8 +96,12 @@ export interface AccountStores {
   readonly cacheRows: CacheRows;
   /** The composers' unsent text, in kept.db; Sign out deletes it. */
   readonly drafts: DraftStore;
+  /** Capture forms a session's end took down, in memory; Sign out clears them. */
+  readonly unsentCaptures: UnsentCaptures;
   /** Each sketch's unsaved changes, in kept.db; Sign out deletes them. */
   readonly sketchDrafts: SketchDrafts;
+  /** Each page's edits the server hasn't confirmed, in kept.db; Sign out deletes them. */
+  readonly pageDrafts: PageDrafts;
   readonly chooseWorkspace: (workspaceId: string) => void;
   readonly preloadWorkspace: (workspaceId: string) => void;
   readonly reloadWorkspaces: () => void;
@@ -160,7 +167,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [cache] = useState(() => createReadCache(cacheRows, pictureFiles));
   const [outbox] = useState(() => createOutbox({ store: kept }));
   const [drafts] = useState(() => createDraftStore({ store: kept, held: outbox.holding }));
+  const [unsentCaptures] = useState(createUnsentCaptures);
   const [sketchDrafts] = useState(() => createSketchDrafts({ store: kept, held: outbox.holding }));
+  const [pageDrafts] = useState(() => createPageDrafts({ store: kept, held: outbox.holding }));
   const openRef = useRef<ReturnType<typeof createOpenWorkspace> | null>(null);
   const [captureQueue] = useState(() =>
     createCaptureQueue({
@@ -179,12 +188,21 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     createAccount({
       store: secureSignInStore,
       fetch,
+      userAgent: signInUserAgent(
+        "dohc-phone",
+        Platform.OS === "android"
+          ? "Android"
+          : Platform.OS === "ios" && Platform.isPad
+            ? "iPad"
+            : "iPhone",
+      ),
       onSignOut: teardown.signOut(async (leave, ending) => {
         clearBinaryFileCache();
         await captureQueue.holdForSignOut();
         try {
           await outbox.signOut(async () => {
             drafts.clear();
+            unsentCaptures.clear();
             await leave();
           }, ending);
         } finally {
@@ -424,7 +442,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     workspaceList: list,
     cacheRows,
     drafts,
+    unsentCaptures,
     sketchDrafts,
+    pageDrafts,
     chooseWorkspace,
     preloadWorkspace,
     reloadWorkspaces,

@@ -13,7 +13,7 @@ import {
   resetSharedLocalDocumentsForTests,
 } from "./sharedLocalDocument";
 import { useAutosavedTextDraft } from "./useAutosavedTextDraft";
-import { saveShareDrafts } from "./pendingEditorDrafts";
+import { editorHoldsDraft, saveShareDrafts } from "./pendingEditorDrafts";
 import { RecoveryCloseGuard, resetGuardedExits } from "./RecoveryCloseGuard";
 
 type WriteResult = Awaited<ReturnType<DohcDesktopBridge["writeWorkspaceText"]>>;
@@ -128,6 +128,66 @@ describe("useAutosavedTextDraft", () => {
       }
     },
   );
+  it("saves a file's text at once when main is about to move it, and says when it can't", async () => {
+    const writeWorkspaceText = vi.fn(async (): Promise<WriteResult> => {
+      return { status: "written", contentHash: "saved" };
+    });
+    vi.stubGlobal("dohcDesktop", { ...disk.calls, platform: "linux", writeWorkspaceText });
+    const editor = renderHook(useAutosavedTextDraft, {
+      initialProps: documentProps("workspace", "Trips/Prices.csv", "before"),
+    });
+    const holds = (path: string, save: boolean) =>
+      editorHoldsDraft({ workspaceId: "workspace", path, save });
+    act(() => editor.result.current.setDraft("typed"));
+    expect(await holds("Trips/Prices.csv", false)).toBe(true);
+    expect(await holds("trips/prices.CSV", false)).toBe(true);
+    expect(await holds("Trips/Other.csv", true)).toBe(false);
+    expect(writeWorkspaceText).not.toHaveBeenCalled();
+    await act(async () => expect(await holds("Trips/Prices.csv", true)).toBe(false));
+    expect(writeWorkspaceText).toHaveBeenCalledWith(
+      expect.objectContaining({ relativePath: "Trips/Prices.csv", text: "typed" }),
+    );
+
+    writeWorkspaceText.mockRejectedValue(new Error("The disk is full."));
+    act(() => editor.result.current.setDraft("typed more"));
+    await act(async () => expect(await holds("Trips/Prices.csv", true)).toBe(true));
+
+    // Saves again, so the editor closes with nothing left to keep.
+    writeWorkspaceText.mockResolvedValue({ status: "written", contentHash: "saved-again" });
+    act(() => editor.result.current.setDraft("typed last"));
+    await act(async () => expect(await holds("Trips/Prices.csv", true)).toBe(false));
+  });
+
+  it("says a closing editor still holds the text when its last save fails into Recovery", async () => {
+    const write = deferred<WriteResult>();
+    const writeWorkspaceText = vi.fn(() => write.promise);
+    vi.stubGlobal("dohcDesktop", { ...disk.calls, platform: "linux", writeWorkspaceText });
+    const document = documentProps("workspace", "Trips/Prices.csv", "before");
+    const editor = renderHook(useAutosavedTextDraft, { initialProps: document });
+    act(() => editor.result.current.setDraft("last words"));
+    editor.unmount();
+    const holds = editorHoldsDraft({
+      workspaceId: "workspace",
+      path: "Trips/Prices.csv",
+      save: true,
+    });
+    await act(async () => {
+      write.reject(new Error("The disk is full."));
+      await document.localBuffer.settled();
+    });
+    expect(await holds).toBe(true);
+    await waitFor(() =>
+      expect(loadStoredDrafts(Date.now())).toEqual([
+        expect.objectContaining({ text: "last words" }),
+      ]),
+    );
+    // The editor is gone by now, and the text is only in Recovery.
+    for (const save of [true, false])
+      expect(
+        await editorHoldsDraft({ workspaceId: "workspace", path: "trips/prices.CSV", save }),
+      ).toBe(true);
+  });
+
   it("holds native unload until a pending text draft is saved", async () => {
     const held = deferred<WriteResult>();
     const writeWorkspaceText = vi.fn(() => held.promise);

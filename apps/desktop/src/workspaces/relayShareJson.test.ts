@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { RelaySessionError } from "../mainChatIpcHandlers";
+import { isDatasetServerNotFound } from "../ipc/errorWords";
 import { createRelayShareJson, relayShareErrorCopy } from "./relayShareJson";
+import { retryAfterMs } from "./retryAfter";
 import { SERVER_SESSION_ENDED } from "./relayShareResponses";
 
 const credentials = {
@@ -184,5 +186,42 @@ describe("a Resume the relay refuses for a document that moved", () => {
     expect(relayShareErrorCopy(409, { error: "refused", movedTo: "Notes/plan.md" })).toBe(
       "Live editing could not resume for Notes/plan.md. Check where it stands now, then try again.",
     );
+  });
+});
+
+describe("a Collection move's refusal", () => {
+  const move =
+    "/sync/w/datasets/00000000-0000-4000-8000-000000000001/imports/00000000-0000-4000-8000-000000000002";
+  const refusal = async (response: Response, path = move) => {
+    const json = createRelayShareJson({
+      fetch: async () => response,
+      unauthorized: async () => false,
+      sessionEnded: () => false,
+    });
+    return await json(credentials, path, { method: "POST" }).then(
+      () => null,
+      (error: unknown) => error,
+    );
+  };
+
+  it("keeps a proxy's status when its page isn't the server's answer", async () => {
+    const page = (status: number) => new Response("<html>Too large</html>", { status });
+    expect(await refusal(page(413))).toMatchObject({ status: 413 });
+    expect(await refusal(new Response(null, { status: 408 }))).toMatchObject({ status: 408 });
+    expect(await refusal(new Response(null, { status: 408 }), "/sync/w/datasets")).toMatchObject({
+      status: 408,
+    });
+  });
+
+  it("keeps how long the server asked to wait", async () => {
+    const busy = (after: string) =>
+      Response.json({ ok: false }, { status: 429, headers: { "retry-after": after } });
+    expect(retryAfterMs(await refusal(busy("7200")))).toBe(7_200_000);
+    expect(retryAfterMs(await refusal(busy("soon")))).toBeUndefined();
+  });
+
+  it("isn't taken for a Collection the server lost", async () => {
+    const missing = Response.json({ ok: false, code: "not_found" }, { status: 404 });
+    expect(isDatasetServerNotFound(await refusal(missing))).toBe(false);
   });
 });
