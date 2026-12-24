@@ -1865,9 +1865,9 @@ describe.skipIf(engine.missing)(
       4 * REAL_DAEMON_DEADLINE_MS,
     );
 
-    it(
-      "still lists and restores a page deleted on the phone when a computer's offline edit arrives later",
-      async () => {
+    it.each(["edit", "rename"] as const)(
+      "still lists and restores a page deleted on the phone when a computer's offline %s arrives later",
+      async (late) => {
         const stack = await startRealStack();
         const { desktop, relay, desktopCapture } = await openDesktop(stack);
         const push = async () => {
@@ -1900,7 +1900,17 @@ describe.skipIf(engine.missing)(
         );
         expect(removed).toMatchObject({ ok: true });
         // The computer has not heard of the delete.
-        await write("Edited offline\n");
+        if (late === "edit") await write("Edited offline\n");
+        else
+          await onDesktop((files) =>
+            files.renameTextFile({
+              workspaceId: WORKSPACE,
+              versionId: "main",
+              fromPath: path,
+              toPath: "notes/late.txt",
+              metadata: { origin: "api" },
+            }),
+          );
         await push();
 
         const rows = await deleted();
@@ -1920,16 +1930,19 @@ describe.skipIf(engine.missing)(
           "Before the delete",
         );
         expect(await deleted()).toEqual([]);
-        // The computer keeps the offline edit, in a conflict for the person to settle.
+        // The computer keeps its own change, in a conflict for the person to settle.
         await relay.pull((apply) => desktopCapture.runRelaySync(apply));
-        expect(await onDesktop((files) => files.readTextFile(file))).toMatchObject({
-          objectId,
-          text: "Edited offline\n",
-        });
+        const kept =
+          late === "edit"
+            ? { path, text: "Edited offline\n" }
+            : { path: "notes/late.txt", text: "Before the delete\n" };
+        expect(
+          await onDesktop((files) => files.readTextFile({ ...file, path: kept.path })),
+        ).toMatchObject({ objectId, text: kept.text });
         const { conflicts } = await onDesktop((files) =>
           files.listTextConflicts({ workspaceId: WORKSPACE, status: "open" }),
         );
-        expect(conflicts.map((conflict) => conflict.path)).toContain(path);
+        expect(conflicts.map((conflict) => conflict.path)).toContain(kept.path);
       },
       4 * REAL_DAEMON_DEADLINE_MS,
     );

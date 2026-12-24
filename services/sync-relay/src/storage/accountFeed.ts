@@ -149,10 +149,10 @@ export function accountFeedFilePaths(
 }
 
 /**
- * Pages deleted on main since the last stream reset, newest delete first. A
- * row says only that a device deleted the page. It may be back since, and an
- * edit that arrived later may not have brought it back, so the server's copy
- * decides.
+ * Files a device deleted from main since the last stream reset that were ever a
+ * page, newest delete first. The file may be back since, and an edit or rename
+ * that arrived later may have changed nothing, so the server's copy decides
+ * whether it is deleted, and as what.
  */
 export function accountDeletedPageRows(
   storage: StorageContext,
@@ -167,9 +167,8 @@ export function accountDeletedPageRows(
          AND d.relay_seq > (SELECT COALESCE(epoch_log_floor, 0) FROM sync_relay_workspaces WHERE workspace_id = d.workspace_id)
          AND NOT EXISTS (SELECT 1 FROM sync_relay_object_moments later WHERE later.workspace_id = d.workspace_id
            AND later.version_id = 'main' AND later.object_id = d.object_id AND later.path IS NULL AND later.relay_seq > d.relay_seq)
-         AND (SELECT lower(p.path) LIKE '%.md' FROM sync_relay_object_moments p WHERE p.workspace_id = d.workspace_id
-           AND p.version_id = 'main' AND p.object_id = d.object_id AND p.path IS NOT NULL
-           ORDER BY p.relay_seq DESC LIMIT 1)
+         AND EXISTS (SELECT 1 FROM sync_relay_object_moments p WHERE p.workspace_id = d.workspace_id
+           AND p.version_id = 'main' AND p.object_id = d.object_id AND lower(p.path) LIKE '%.md')
        ORDER BY d.relay_seq DESC LIMIT ?`,
       )
       .all(input.workspaceId, input.before, input.limit)
