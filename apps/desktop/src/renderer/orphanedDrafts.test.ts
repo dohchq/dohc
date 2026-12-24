@@ -207,16 +207,54 @@ describe("orphanedDrafts persistence", () => {
     expect(draftsFor(next.useOrphanedDrafts, "ws-1", "a.md").map((d) => d.text)).toEqual(["kept"]);
   });
 
-  it("forgets a recovery nothing claimed within the retention window", async () => {
+  it("keeps a recovery for the retention window after its workspace is first opened", async () => {
+    stubBridge({ listLiveDraftRecovery: vi.fn(async () => []) });
     const capturedAt = Date.now();
-    vi.spyOn(Date, "now").mockReturnValue(capturedAt);
+    const now = vi.spyOn(Date, "now").mockReturnValue(capturedAt);
     captureOrphanedDraft("ws-1", "a.md", "abandoned");
-    const next = await relaunch(capturedAt + ORPHANED_DRAFT_RETENTION_MS);
+    await draftFileWritesSettled();
+    // Away for longer than the window, then back in another workspace.
+    const returned = capturedAt + 2 * ORPHANED_DRAFT_RETENTION_MS;
+    now.mockReturnValue(returned);
+    let next = await relaunch(returned);
+    await next.loadLiveDraftRecovery("ws-2", () => true);
+    next = await relaunch(returned + ORPHANED_DRAFT_RETENTION_MS);
+    expect(draftsFor(next.useOrphanedDrafts, "ws-1", "a.md")).toHaveLength(1);
+
+    const opened = returned + ORPHANED_DRAFT_RETENTION_MS;
+    now.mockReturnValue(opened);
+    await next.loadLiveDraftRecovery("ws-1", () => true);
+    // Opening it again does not start the time over.
+    now.mockReturnValue(opened + ORPHANED_DRAFT_RETENTION_MS - 1);
+    next = await relaunch(opened + ORPHANED_DRAFT_RETENTION_MS - 1);
+    expect(draftsFor(next.useOrphanedDrafts, "ws-1", "a.md")).toHaveLength(1);
+    await next.loadLiveDraftRecovery("ws-1", () => true);
+    next = await relaunch(opened + ORPHANED_DRAFT_RETENTION_MS);
     expect(
       draftsFor(next.useOrphanedDrafts, "ws-1", "a.md"),
       "expiry: drop the retention filter. Abandoned recoveries accumulate for the life of the install.",
     ).toHaveLength(0);
     expect(storedText()).not.toContain("abandoned");
+  });
+
+  it("keeps a recovery whose workspace was opened while the clock ran behind", async () => {
+    stubBridge({ listLiveDraftRecovery: vi.fn(async () => []) });
+    const capturedAt = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(capturedAt);
+    captureOrphanedDraft("ws-1", "a.md", "kept");
+    await draftFileWritesSettled();
+    now.mockReturnValue(capturedAt - ORPHANED_DRAFT_RETENTION_MS);
+    let next = await relaunch(capturedAt - ORPHANED_DRAFT_RETENTION_MS);
+    await next.loadLiveDraftRecovery("ws-1", () => true);
+
+    // The clock is right again, and this open is the one that counts.
+    const opened = capturedAt + 2 * ORPHANED_DRAFT_RETENTION_MS;
+    now.mockReturnValue(opened);
+    next = await relaunch(opened);
+    expect(draftsFor(next.useOrphanedDrafts, "ws-1", "a.md")).toHaveLength(1);
+    await next.loadLiveDraftRecovery("ws-1", () => true);
+    next = await relaunch(opened + ORPHANED_DRAFT_RETENTION_MS);
+    expect(draftsFor(next.useOrphanedDrafts, "ws-1", "a.md")).toHaveLength(0);
   });
 
   it("reports a draft storage refused as at risk, and keeps the text", async () => {

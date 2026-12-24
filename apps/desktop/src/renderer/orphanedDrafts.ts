@@ -14,6 +14,7 @@ import {
   persistable,
   remapStoredDraftPaths,
   replaceStoredDraft,
+  startDraftRetention,
   storeDraft,
   type DraftRecoveryIdentity,
 } from "./orphanedDraftStorage";
@@ -152,6 +153,7 @@ export function loadLiveDraftRecovery(
       }
     }
     captureLiveDraftRecovery(workspaceId, records);
+    startDraftRetention(workspaceId);
   });
 }
 
