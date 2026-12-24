@@ -4,6 +4,7 @@ import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { isPathTaken, shouldRecheckShareAccess, withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import type { NewRecordOptions } from "../CollectionPage";
+import { holdUnsentWrite } from "../pendingEditorDrafts";
 import { nextPagePath, pageFileStem, pathsInFolder } from "../workbench/new-file-name";
 
 export function documentCollectionFolder(path: string): string | null {
@@ -73,6 +74,7 @@ export function useCreateCollectionRecord(params: {
       const moved = () => !mountedRef.current;
       // Closing the list while its folder is read must not lose the record.
       const alreadyMoved = moved();
+      const release = holdUnsentWrite();
       // A received share lists its own files, not the ones on this disk.
       const inFolder = isShareView ? [] : await pathsInFolder(workspaceId, collectionPath);
       const reserve = () => {
@@ -155,6 +157,7 @@ export function useCreateCollectionRecord(params: {
           }
           return;
         }
+        release();
         if ("kind" in result) {
           const partial = result;
           for (const createdPath of partial.created) pendingRecordPaths.current.add(createdPath);
@@ -214,6 +217,7 @@ export function useCreateCollectionRecord(params: {
       try {
         await execute();
       } finally {
+        release();
         if (!made) pendingRecordPaths.current.delete(reservedPath);
       }
     },

@@ -8,6 +8,7 @@ import { dialogPanel, Overlay } from "../Overlay";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { foldCase } from "../workbench/quick-open-rank";
+import { holdUnsentWrite } from "../pendingEditorDrafts";
 import { nextPagePath, pathsInFolder } from "../workbench/new-file-name";
 import { CanvasFileIcon } from "./CanvasArtwork";
 
@@ -96,6 +97,15 @@ export function CanvasHomeFilesModal(props: {
 
   async function createNote() {
     if (busy) return;
+    const release = holdUnsentWrite();
+    try {
+      await makeNote();
+    } finally {
+      release();
+    }
+  }
+
+  async function makeNote() {
     // An untitled page at the home's top level, opened at once, as Library's Markdown makes.
     setBusy(true);
     setError(null);

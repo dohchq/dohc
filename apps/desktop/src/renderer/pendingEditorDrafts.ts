@@ -51,6 +51,43 @@ export function registerPendingEditorDraft(
   };
 }
 
+const unsentWrites = new Set<Promise<void>>();
+
+/**
+ * Makes changing the version, opening another home and closing the window wait
+ * until the returned release, as they do for an open edit. For a write someone
+ * asked for that has to read first, so it still lands where it was asked for.
+ */
+export function holdUnsentWrite(): () => void {
+  let held = true;
+  const sent = Promise.withResolvers<void>();
+  unsentWrites.add(sent.promise);
+  const unregister = registerPendingEditorDraft(
+    () => held,
+    () => sent.promise,
+    () => {},
+  );
+  return () => {
+    if (!held) return;
+    held = false;
+    unsentWrites.delete(sent.promise);
+    sent.resolve();
+    unregister();
+    notifyPendingEditorDraftSettled();
+  };
+}
+
+/** Waits until nothing holds an unsent write, or `stallMs` pass. */
+export async function settleUnsentWrites(stallMs: number): Promise<void> {
+  if (!unsentWrites.size) return;
+  let stall: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    Promise.all(unsentWrites),
+    new Promise((resolve) => (stall = setTimeout(resolve, stallMs))),
+  ]);
+  clearTimeout(stall);
+}
+
 export function pendingEditorDraftPaths(workspaceId: string): string[] {
   const paths = new Set<string>();
   for (const editor of editors) {

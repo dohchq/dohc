@@ -116,6 +116,8 @@ async function openHome(
   held: {
     lookup?: Promise<void>;
     walk?: Promise<void>;
+    // The names in one folder, read before a note is created there.
+    folder?: Promise<void>;
     drawings?: boolean;
     // A walk passes a folder at its end, not at its start.
     late?: boolean;
@@ -148,6 +150,9 @@ async function openHome(
   const open = { version: held.version ? "v1" : "main", lookups: true, home: true };
   const appOpens: string[] = [];
   const writes: { relativePath: string; text: string; expectedVersionId?: string }[] = [];
+  // Each file made, and the version open when main was asked for it.
+  const made: { relativePath: string; version: string }[] = [];
+  const answers: unknown[] = [];
   let round: ((message: VersionRoundMessage) => void) | undefined;
   const cache = new WorkspaceFileListingCache();
   const attachment = Symbol("home");
@@ -173,7 +178,17 @@ async function openHome(
         })),
       };
     },
-    listWorkspaceFiles: async ({ filePath }: { filePath?: string }) => {
+    listWorkspaceFiles: async ({
+      filePath,
+      folderPath,
+    }: {
+      filePath?: string;
+      folderPath?: string;
+    }) => {
+      if (folderPath !== undefined) {
+        await held.folder;
+        return { files: [], folders: [] };
+      }
       if (filePath !== undefined) {
         return { files: texts.has(filePath) ? [{ path: filePath, kind: "file" }] : [] };
       }
@@ -198,6 +213,10 @@ async function openHome(
       if (text === undefined) throw new Error(`No ${relativePath}`);
       reads.layouts += 1;
       return { text, contentHash: text, truncated: false };
+    },
+    createWorkspaceFile: async ({ relativePath }: { relativePath: string }) => {
+      made.push({ relativePath, version: open.version });
+      return { path: relativePath };
     },
     writeWorkspaceText: async (write: { relativePath: string; text: string }) => {
       writes.push(write);
@@ -236,7 +255,7 @@ async function openHome(
       round = listener;
       return () => undefined;
     },
-    answerVersionRound: async () => undefined,
+    answerVersionRound: async (answer: unknown) => void answers.push(answer),
     listCanvasThreads: async () => held.threads ?? [],
     listSites: async () => ({
       sites: [
@@ -342,10 +361,14 @@ async function openHome(
       links: reads.links - before.links,
     };
   };
-  // An agent's version change, as main tells the window about it.
-  const changeVersion = async (activeVersionId: string) => {
+  // An agent's version change, as main tells the window about it. Main makes
+  // the change once the window has answered.
+  const askToChange = async () => {
     act(() => round!({ kind: "begin", roundId: 1, workspaceId: HOME.workspaceId }));
     await settle();
+  };
+  const changeVersion = async (activeVersionId: string) => {
+    await askToChange();
     open.version = activeVersionId;
     act(() => round!({ kind: "end", roundId: 1, changed: true, activeVersionId }));
     await settle();
@@ -366,7 +389,10 @@ async function openHome(
     apps,
     open,
     appOpens,
+    askToChange,
     changeVersion,
+    made,
+    answers,
     settle,
     known,
     failing,
@@ -654,6 +680,27 @@ it("calls no canvas unavailable when only another version, opened during the fir
   expect(await home.after(home.end)).toMatchObject({ walks: 1 });
   fireEvent.click(screen.getByRole("button", { name: "All canvases" }));
   expect(screen.queryByText(/^Can’t open 1 canvas\b/)).toBeNull();
+});
+
+it("lets the version change only once a note pasted during the first read is made in its version", async () => {
+  const folder = Promise.withResolvers<void>();
+  const home = await openHome([], undefined, {
+    version: "Cheaper trip",
+    walk: new Promise(() => {}),
+    folder: folder.promise,
+  });
+  const clipboardData = { files: [], getData: () => "Pick up prints" };
+  await home.after(() => fireEvent.paste(document.body, { clipboardData }));
+  await home.after(() => fireEvent.click(screen.getByRole("button", { name: "Paste" })));
+  await home.askToChange();
+  expect(home.made).toEqual([]);
+  expect(home.answers).toEqual([]);
+  await home.after(folder.resolve);
+  expect(home.made).toEqual([
+    { relativePath: expect.stringMatching(/\/Untitled\.md$/), version: "v1" },
+  ]);
+  expect(home.answers).toEqual([{ roundId: 1, ready: true }]);
+  expect(shownCanvas().querySelectorAll("[data-cv-id]").length).toBe(1);
 });
 
 const view = () => shownCanvas().querySelector<HTMLElement>(".cv-plane")!.style.transform;

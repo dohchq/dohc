@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
+import { saveDraftsBeforeVersionChange } from "../pendingEditorDrafts";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasHomeFilesModal } from "./CanvasHomeFilesModal";
 
@@ -256,6 +257,25 @@ it("still creates a new note when the window closes while the names are read", a
   answer({ files: [], folders: [] });
   await waitFor(() => expect(api.createWorkspaceFile).toHaveBeenCalledOnce());
   expect(onOpenFile).not.toHaveBeenCalled();
+});
+
+it("lets the version change only once a new note is created", async () => {
+  let answer!: (listed: unknown) => void;
+  let made!: (created: unknown) => void;
+  api.listWorkspaceFiles.mockImplementation(({ folderPath }: { folderPath?: string }) =>
+    folderPath === "." ? new Promise((resolve) => (answer = resolve)) : new Promise(() => {}),
+  );
+  api.createWorkspaceFile.mockImplementation(() => new Promise((resolve) => (made = resolve)));
+  render(modal(notes(1)));
+  const changing = vi.fn();
+  fireEvent.click(screen.getByTestId("home-new-note"));
+  void saveDraftsBeforeVersionChange("home").then(changing);
+
+  answer({ files: [], folders: [] });
+  await waitFor(() => expect(api.createWorkspaceFile).toHaveBeenCalledOnce());
+  expect(changing).not.toHaveBeenCalled();
+  made({ path: "Untitled.md" });
+  await waitFor(() => expect(changing).toHaveBeenCalledWith(null));
 });
 
 it.each([

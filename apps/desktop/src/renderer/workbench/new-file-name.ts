@@ -1,6 +1,7 @@
 import { FILE_KIND_RECORDS, fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { validateUserMaterializePath } from "@dohc/workspace-contracts/workspace-paths";
 import { bridge } from "../bridge";
+import { collectionWritesPaused } from "../collections/recordFieldWrites";
 
 const PAGE_NAME_LIMIT = 120;
 
@@ -24,8 +25,11 @@ export function pageFileStem(title: string, platform: string, fallback = "Untitl
 
 // The paths directly in `folder` ("" is the home's top level) now, to choose a
 // free name: the home's listing can miss a file another program just added.
-// When they can't be read, creating refuses each taken name instead.
+// When they can't be read, creating refuses each taken name instead. Callers
+// hold the version with holdUnsentWrite. A change already under way no longer
+// waits for that, so creating asks at once.
 export async function pathsInFolder(workspaceId: string, folder: string): Promise<string[]> {
+  if (collectionWritesPaused(workspaceId)) return [];
   try {
     const listed = await bridge().listWorkspaceFiles({ workspaceId, folderPath: folder || "." });
     return [...listed.files.map((file) => file.path), ...(listed.folders ?? [])];

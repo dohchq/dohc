@@ -18,6 +18,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "re
 import { isPathTaken } from "../../ipc/errorWords";
 import { nextPagePath, pageFileStem, pathsInFolder } from "../workbench/new-file-name";
 import { bridge } from "../bridge";
+import { holdUnsentWrite } from "../pendingEditorDrafts";
 import { isContextMenuKey } from "../ui/keys";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { registerMenuCloser } from "../ui/useDismiss";
@@ -97,11 +98,20 @@ function scrollTabsWithWheel(nav: HTMLElement | null) {
 }
 
 // The note opens ready to type. What is typed while it is created and loads
-// lands in it (focusCreatedFile in CanvasShell).
-export async function createMarkdown(
-  ctx: CanvasContext,
-  options: { title?: string; initialText?: string; at?: Point } = {},
-) {
+// lands in it (focusCreatedFile in CanvasShell). The version can't change until
+// the note is on the canvas.
+export async function createMarkdown(ctx: CanvasContext, options: NewNote = {}) {
+  const release = holdUnsentWrite();
+  try {
+    await makeNote(ctx, options);
+  } finally {
+    release();
+  }
+}
+
+type NewNote = { title?: string; initialText?: string; at?: Point };
+
+async function makeNote(ctx: CanvasContext, options: NewNote): Promise<void> {
   const hold = holdTypeAhead();
   const inFolder = await pathsInFolder(ctx.workspaceId, ctx.folder);
   const used = new Set(
@@ -119,8 +129,7 @@ export async function createMarkdown(
         exclusive: true,
       });
       ctx.refresh();
-      ctx.open({ kind: "file", path: file.path }, options.at, "edit", hold);
-      return;
+      return ctx.open({ kind: "file", path: file.path }, options.at, "edit", hold);
     } catch (cause) {
       if (isPathTaken(cause)) {
         used.add(path.toLowerCase());

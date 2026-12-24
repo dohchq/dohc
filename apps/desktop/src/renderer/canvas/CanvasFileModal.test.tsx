@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { NewRecordOptions } from "../CollectionPage";
+import { saveDraftsBeforeVersionChange } from "../pendingEditorDrafts";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CanvasFileModal } from "./CanvasFileModal";
 
@@ -321,6 +322,46 @@ describe("CanvasFileModal", () => {
     );
     expect(onFailure).not.toHaveBeenCalled();
     expect(onOpenPath).not.toHaveBeenCalled();
+  });
+
+  it("lets the version change once a new record is created, before the files are read again", async () => {
+    const listed = Promise.withResolvers<unknown>();
+    const made = Promise.withResolvers<unknown>();
+    const createCollectionRecord = vi.fn(() => made.promise);
+    vi.stubGlobal("dohcDesktop", {
+      ...NO_COMMENTS,
+      platform: "win32",
+      createCollectionRecord,
+      listWorkspaceFiles: vi.fn(() => listed.promise),
+    });
+    const onRefreshFiles = vi.fn(() => new Promise<void>(() => {}));
+    render(
+      <CanvasFileModal
+        workspaceId="ws-col-version"
+        path="tasks/collection.yaml"
+        files={[]}
+        revision={0}
+        versionEpoch={0}
+        mountContentEpoch={0}
+        report={vi.fn()}
+        notice={vi.fn()}
+        onOpenPath={vi.fn()}
+        onRefreshFiles={onRefreshFiles}
+        onClose={vi.fn()}
+      />,
+      { wrapper: session("ws-col-version") },
+    );
+    await screen.findByTestId("mock-collection-page");
+    const changing = vi.fn();
+    mocks.onNewRecord?.("tasks", undefined, { title: "Buy milk" });
+    void saveDraftsBeforeVersionChange("ws-col-version").then(changing);
+
+    listed.resolve({ files: [], folders: [] });
+    await waitFor(() => expect(createCollectionRecord).toHaveBeenCalledOnce());
+    expect(changing).not.toHaveBeenCalled();
+    made.resolve({ path: "tasks/Buy milk.md", recordId: "rec_1", delivery: "local" });
+    await waitFor(() => expect(changing).toHaveBeenCalledWith(null));
+    expect(onRefreshFiles).toHaveBeenCalledOnce();
   });
 
   it("avoids folder collisions and prunes pending record paths once listed", async () => {

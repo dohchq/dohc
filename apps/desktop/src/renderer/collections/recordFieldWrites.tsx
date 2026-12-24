@@ -11,6 +11,7 @@ import type { TableCellStatus } from "@dohc/collection-views/table";
 import type { CollectionRecord, CollectionValue } from "@dohc/workspace-contracts";
 import { useEngineDoc } from "../collab/useEngineDoc";
 import { useReopenKey } from "../documentVersionKey";
+import { settleUnsentWrites } from "../pendingEditorDrafts";
 import { useBoundNoteCheck } from "../editor/lossyNote";
 import { useRecordSourceCheck } from "./recordSourceCheck";
 import { SecondaryButton } from "../ui/controls";
@@ -987,10 +988,13 @@ function unsavedValueText(value: unknown): string {
       );
 }
 
-// Opening another workspace revokes the session its queued document edits and moved
-// widgets still need.
+// Opening another workspace revokes the session its queued document edits, moved
+// widgets and files still being created need.
 export async function settlePreviousWorkspace(workspaceId: string, cancelled: () => boolean) {
-  await settleSharedMoves(COLLECTION_WRITE_STALL_MS);
+  await Promise.all([
+    settleSharedMoves(COLLECTION_WRITE_STALL_MS),
+    settleUnsentWrites(COLLECTION_WRITE_STALL_MS),
+  ]);
   const settled = await settleCollectionFieldWrites(workspaceId, {
     stallMs: COLLECTION_WRITE_STALL_MS,
   });

@@ -5,6 +5,11 @@ import { afterEach, expect, it, vi } from "vitest";
 import { CanvasFooter, clipBrowserToNote, createMarkdown, pasteOnCanvas } from "./CanvasFooter";
 import { holdTypeAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import type { CanvasContext } from "./types";
+import {
+  beginCollectionWriteOperation,
+  settlePreviousWorkspace,
+} from "../collections/recordFieldWrites";
+import { saveDraftsBeforeVersionChange } from "../pendingEditorDrafts";
 import type { MenuEntry } from "../ui/Menu";
 
 afterEach(() => {
@@ -105,6 +110,57 @@ it("names a new note from what its folder holds now, not only from the files lis
     "canvas-1/Untitled 3.md",
   ]);
   expect(listWorkspaceFiles).toHaveBeenCalledWith({ workspaceId: "ws", folderPath: "canvas-1" });
+});
+
+it.each([
+  { next: "the version change", leave: () => saveDraftsBeforeVersionChange("ws") },
+  { next: "another home open", leave: () => settlePreviousWorkspace("other", () => false) },
+])("lets $next only once a pasted note is on the canvas", async ({ leave }) => {
+  const listed = Promise.withResolvers<unknown>();
+  const made = Promise.withResolvers<{ path: string }>();
+  const placed = Promise.withResolvers<void>();
+  const create = vi.fn(() => made.promise);
+  const ctx = context(create);
+  ctx.open.mockReturnValue(placed.promise);
+  vi.stubGlobal("dohcDesktop", {
+    platform: "linux",
+    createWorkspaceFile: create,
+    listWorkspaceFiles: () => listed.promise,
+  });
+  const left = vi.fn();
+  void pasteOnCanvas(ctx, "Pick up prints", []);
+  void leave().then(left);
+
+  listed.resolve({ files: [], folders: [] });
+  await vi.waitFor(() => expect(create).toHaveBeenCalledOnce());
+  made.resolve({ path: "canvas-1/Untitled.md" });
+  await vi.waitFor(() => expect(ctx.open).toHaveBeenCalledOnce());
+  expect(left).not.toHaveBeenCalled();
+  placed.resolve();
+  await vi.waitFor(() => expect(left).toHaveBeenCalledOnce());
+  // Null from a version change means nothing was left unsaved.
+  expect(left.mock.lastCall![0] ?? null).toBeNull();
+});
+
+it("creates a note at once while the version is changing, without reading its folder", async () => {
+  const create = vi.fn(async ({ relativePath }: { relativePath: string }) => ({
+    path: relativePath,
+  }));
+  const ctx = context(create);
+  const listWorkspaceFiles = vi.fn(() => new Promise(() => {}));
+  vi.stubGlobal("dohcDesktop", {
+    platform: "linux",
+    createWorkspaceFile: create,
+    listWorkspaceFiles,
+  });
+  const change = beginCollectionWriteOperation("ws", { stallMs: 1_000 });
+  try {
+    await createMarkdown(ctx);
+  } finally {
+    change.release();
+  }
+  expect(create).toHaveBeenCalledOnce();
+  expect(listWorkspaceFiles).not.toHaveBeenCalled();
 });
 
 function type(text: string) {
