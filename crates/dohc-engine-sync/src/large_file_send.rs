@@ -598,9 +598,7 @@ pub(crate) fn is_built_to_send(
     conn.prepare_cached(concat!(
         "SELECT ",
         was_large_here_sql!("m"),
-        " AND (EXISTS(SELECT 1 FROM binary_blobs large WHERE large.sha256=m.after_binary_sha256 \
-               AND large.byte_length>10485760) \
-             OR NOT EXISTS(SELECT 1 FROM replication_log r WHERE r.workspace_id=m.workspace_id \
+        " AND (NOT EXISTS(SELECT 1 FROM replication_log r WHERE r.workspace_id=m.workspace_id \
                AND r.op_kind='moment.append' AND r.apply_disposition='applied' \
                AND json_extract(r.payload_json,'$.momentId')=+m.before_latest_moment_id \
                AND json_extract(r.payload_json,'$.versionId') IS +m.version_id) \
