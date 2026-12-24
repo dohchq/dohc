@@ -567,6 +567,8 @@ function CanvasApp({
       {review &&
         createPortal(
           <LazyOwnerAppReviewDialog
+            // A review belongs to one version's app. Another version starts over, and this one's is cancelled.
+            key={versionId ?? "main"}
             workspaceId={workspaceId}
             appRoot={appRoot}
             versionId={versionId}

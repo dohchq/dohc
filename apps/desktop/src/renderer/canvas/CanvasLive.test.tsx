@@ -168,6 +168,46 @@ it("opens another version's app as that version's preview, never through Main's 
   );
 });
 
+it("starts an open app review over when the version changes, so nobody approves the one before", async () => {
+  const ctx = { workspaceId: "home", files: [], report: vi.fn() } as unknown as CanvasContext;
+  const asked: { action: string; versionId?: string; approvalId?: string }[] = [];
+  vi.stubGlobal("dohcDesktop", {
+    appView: async ({ viewId }: { viewId: string }) => ({ kind: "unapproved", viewId }),
+    publishOwnerApp: async (input: (typeof asked)[number]) => {
+      asked.push(input);
+      if (input.action === "checkLocal")
+        return { kind: "localChecked", review: "first", approval: null, staged: null, ended: [] };
+      return new Promise(() => undefined);
+    },
+    onAppViewEvent: () => () => {},
+    getSitePackage: async () => ({ root: "garden", title: "Garden" }),
+    onLocalAppsChanged: () => () => {},
+  });
+  const show = (versionId: string) => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasLive
+        expanded={false}
+        ctx={ctx}
+        placement={{
+          id: "slot",
+          source: { kind: "app", path: "garden", versionId },
+          bounds: { x: 0, y: 0, width: 500, height: 400 },
+          z: 1,
+        }}
+        focused
+        visible
+      />
+    </WorkspaceSessionProvider>
+  );
+  const prepared = (versionId: string) =>
+    asked.some((input) => input.action === "prepareLocal" && input.versionId === versionId);
+  const { rerender } = render(show("draft"));
+  fireEvent.click(await screen.findByRole("button", { name: "App access" }));
+  await vi.waitFor(() => expect(prepared("draft")).toBe(true));
+  rerender(show("later"));
+  await vi.waitFor(() => expect(prepared("later")).toBe(true));
+});
+
 it("keeps list storage recovery on the placed app that needs it, out of Apps discovery", async () => {
   const ctx = { workspaceId: "home", files: [], report: vi.fn() } as unknown as CanvasContext;
   const refusal = { kind: "unclaimed", words: "Choose a computer." } as const;
