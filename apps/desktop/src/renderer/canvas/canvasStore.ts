@@ -367,7 +367,7 @@ export async function resolveCards<S = Source>(
   workspaceId: string,
   references: string[],
   kept: ReadonlyMap<string, S> = new Map(),
-  toSource = widgetSource as (open: WorkReferenceOpen | null) => S | undefined,
+  toSource = widgetSource as (open: WorkReferenceOpen | null, versionId?: string) => S | undefined,
 ) {
   return (await resolveCardsReporting(workspaceId, references, kept, toSource)).sources;
 }
@@ -377,7 +377,7 @@ export async function resolveCardsReporting<S = Source>(
   workspaceId: string,
   references: string[],
   kept: ReadonlyMap<string, S> = new Map(),
-  toSource = widgetSource as (open: WorkReferenceOpen | null) => S | undefined,
+  toSource = widgetSource as (open: WorkReferenceOpen | null, versionId?: string) => S | undefined,
 ) {
   const sources = new Map<string, S>();
   const unread = new Set<string>();
@@ -402,7 +402,7 @@ export async function resolveCardsReporting<S = Source>(
     // A mixed IPC result hides individual read errors as unavailable links.
     // On its own, a failed reference rejects while a missing one still answers.
     await Promise.all(
-      links.map(async ({ reference, open, kind }) => {
+      links.map(async ({ reference, open, kind, versionId }) => {
         if (batch.length > 1 && open === null && kind === null) {
           try {
             const answer = await bridge().describeWorkReferences({
@@ -410,12 +410,13 @@ export async function resolveCardsReporting<S = Source>(
               references: [reference],
             });
             open = answer.links[0]?.open ?? null;
+            versionId = answer.links[0]?.versionId;
           } catch {
             keep(reference);
             return;
           }
         }
-        const source = toSource(open);
+        const source = toSource(open, versionId);
         if (source) sources.set(reference, source);
       }),
     );

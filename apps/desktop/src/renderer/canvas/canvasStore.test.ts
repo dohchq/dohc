@@ -329,6 +329,24 @@ it("keeps the cached source for a failed reference beside a missing and a valid 
   }
 });
 
+it("names the version an app comes from only when it is not Main", async () => {
+  const reference = "v".repeat(43);
+  const spy = vi.spyOn(desk, "describeWorkReferences");
+  const app = { kind: "app", path: "garden" };
+  try {
+    for (const [versionId, source] of [
+      ["main", app],
+      ["draft", { ...app, versionId: "draft" }],
+    ] as const) {
+      const link = { reference, kind: "app", label: "garden", versionId };
+      spy.mockResolvedValue({ links: [{ ...link, open: { to: "app", path: "garden" } }] } as never);
+      expect((await resolveCards(home, [reference])).get(reference)).toEqual(source);
+    }
+  } finally {
+    spy.mockRestore();
+  }
+});
+
 it("reads canvases while the file walk runs and reports a marker without a Room as unavailable", async () => {
   const roomed = await createCanvas(home, newCanvas("Shop"));
   const lone = newCanvas("No room");

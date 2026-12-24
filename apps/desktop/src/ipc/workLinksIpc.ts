@@ -12,12 +12,48 @@ import {
 export type DescribeWorkRefAdapter = Pick<
   VersionedLiveAdapter,
   | "getActiveVersion"
+  | "resolveFiles"
   | "resolveWorkReference"
   | "captureSourceMetadata"
   | "hydrateCapturedSources"
   | "listTextFileMetadata"
   | "workspace"
 >;
+
+type Resolution = Awaited<ReturnType<DescribeWorkRefAdapter["resolveWorkReference"]>>;
+
+/**
+ * The same file or app in the open version, for a reference made in another.
+ * A version starts with the ids of the version it was made from. A merge gives
+ * a file that is new to Main a new id at the same path, so the path comes second.
+ */
+async function inOpenVersion(
+  adapter: DescribeWorkRefAdapter,
+  workspaceId: string,
+  versionId: string | null,
+  resolution: Resolution,
+  signal: AbortSignal,
+): Promise<Resolution> {
+  if (versionId === null || resolution.status !== "found") return resolution;
+  const { target, path } = resolution;
+  if ((target.kind !== "file" && target.kind !== "app") || target.versionId === versionId)
+    return resolution;
+  const { results } = await adapter.resolveFiles({
+    workspaceId,
+    versionId,
+    targets: [{ objectId: target.objectId }, ...(path === undefined ? [] : [{ path }])],
+    signal,
+  });
+  const here = results.find((result) => result.status === "found");
+  return here
+    ? {
+        ...resolution,
+        state: "live",
+        path: here.path,
+        target: { ...target, versionId, objectId: here.objectId },
+      }
+    : resolution;
+}
 
 export function createDescribeWorkReferencesHandler<
   Workspace,
@@ -51,11 +87,15 @@ export function createDescribeWorkReferencesHandler<
         result.status === "fulfilled" ? result.value : workReferenceView(references[i]!, null),
       );
       async function describe(reference: string) {
-        const resolution = await adapter.resolveWorkReference({
+        const made = await adapter.resolveWorkReference({
           workspaceId,
           reference,
           signal: operation.signal,
         });
+        // Agent lookups keep to references made in the open version.
+        const resolution = agent
+          ? made
+          : await inOpenVersion(adapter, workspaceId, activeVersionId, made, operation.signal);
         // A received share opens a list by its id, so it never looks for a dataset.json.
         const isData =
           resolution?.status === "found" &&

@@ -73,6 +73,7 @@ import {
   type NoticeAutomationPlace,
 } from "../shell/findNoticeAutomation";
 import type { StatusReads } from "../shell/useLiveEditingSteps";
+import { useOpenVersion, type OpenVersion } from "../shell/useOpenVersion";
 import { useVersionRounds } from "../shell/useVersionRounds";
 import { useWorkLinkOpener } from "../shell/useWorkLinkOpener";
 import { reportInstallationFailure } from "../shell/installationNotices";
@@ -174,6 +175,7 @@ export interface CanvasRuntimeHandle {
   syncStatus: SyncStatusResult | null;
   mountContentEpoch: number;
   versionEpoch: number;
+  openVersion: OpenVersion | null;
   workspaceStopped: boolean;
   statusBar: ReactNode;
   update: DesktopUpdate;
@@ -964,6 +966,14 @@ export function CanvasRuntimeHost(props: {
   }, [workspaceId, setFileRevision, deskRef, props.onWorkspaceStateChanged, refreshSyncStatus]);
 
   useVersionRounds(workspaceId, beginLineageOperation, onWorkspaceStateChanged);
+  const openVersion = useOpenVersion({
+    workspaceId,
+    ready: statusReady,
+    versionEpoch,
+    beginLineageOperation,
+    onWorkspaceStateChanged,
+    reportError: notices.reportError,
+  });
 
   const shareAfterSetup = useShareAfterSetup({
     workspaceId,
@@ -1371,6 +1381,7 @@ export function CanvasRuntimeHost(props: {
       syncStatus,
       mountContentEpoch: notices.shareMounts.mountContentEpoch,
       versionEpoch,
+      openVersion,
       workspaceStopped,
       statusBar,
       update: notices.desktopUpdate,
@@ -1418,6 +1429,7 @@ export function CanvasRuntimeHost(props: {
       accessContext,
       syncStatus,
       versionEpoch,
+      openVersion,
       workspaceStopped,
       statusBar,
       setSyncSheetTab,

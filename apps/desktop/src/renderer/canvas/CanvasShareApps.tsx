@@ -61,7 +61,8 @@ export function CanvasShareApps({
         ...new Set([...placed, ...included.keys()]),
       ]);
       for (const [reference, source] of sources)
-        if (source.kind === "app" && !isSharedWithMePath(source.path))
+        // A share gives Main's apps, so one resolved in another version stays out.
+        if (source.kind === "app" && !source.versionId && !isSharedWithMePath(source.path))
           roots.set(reference, source.path);
       return {
         generation: current.generation,

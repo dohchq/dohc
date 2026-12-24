@@ -47,8 +47,15 @@ type LiveProps = {
   claimFirstRow?: () => boolean;
 };
 
-async function inspectApp(workspaceId: string, appRoot: string, current: () => boolean) {
-  const source = { workspaceId, appRoot, versionId: "main" };
+async function inspectApp(
+  workspaceId: string,
+  appRoot: string,
+  current: () => boolean,
+  versionId = "main",
+) {
+  // Only Main's app opens from its widget. Another version's preview goes through App access.
+  if (versionId !== "main") return null;
+  const source = { workspaceId, appRoot, versionId };
   const status = await bridge()
     .publishOwnerApp({ action: "checkLocal", ...source, sourceIfApproved: true })
     .catch(() => {
@@ -99,8 +106,9 @@ export async function openStandaloneApp(
   workspaceId: string,
   appRoot: string,
   current: () => boolean,
+  versionId?: string,
 ) {
-  const checked = await inspectApp(workspaceId, appRoot, current).catch(() => null);
+  const checked = await inspectApp(workspaceId, appRoot, current, versionId).catch(() => null);
   if (current() && checked?.kind === "openingAccess" && !checked.capabilities.length)
     await openCandidate(workspaceId, appRoot, checked.candidateDigest, current, true);
 }
@@ -137,12 +145,14 @@ function appUses(lists: readonly AppDatasetCapability[]) {
 function OpenApp({
   ctx,
   appRoot,
+  versionId,
   title,
   details,
   opened,
 }: {
   ctx: CanvasContext;
   appRoot: string;
+  versionId?: string;
   title: string;
   details: () => void;
   opened: () => void;
@@ -159,9 +169,9 @@ function OpenApp({
     error,
     retry,
   } = useWorkspaceQuery(useWorkspaceSession(), {
-    key: appRoot,
+    key: JSON.stringify([appRoot, versionId]),
     load: async (signal) => {
-      const result = await inspectApp(workspaceId, appRoot, () => !signal.aborted);
+      const result = await inspectApp(workspaceId, appRoot, () => !signal.aborted, versionId);
       if (!result) return null;
       if (result.kind === "missingDoctype" && !signal.aborted) {
         const read = await bridge()
@@ -330,13 +340,14 @@ function CanvasApp({
   ctx,
   placement,
   appRoot,
+  versionId,
   openingApp,
   openRequest,
   cancelAppOpen,
   focused,
   visible,
   onTitle,
-}: LiveProps & { appRoot: string }) {
+}: LiveProps & { appRoot: string; versionId?: string }) {
   const { workspaceId, report } = ctx;
   const [review, setReview] = useState(false);
   function showReview() {
@@ -363,7 +374,7 @@ function CanvasApp({
   const view = useAppView({
     workspaceId,
     appRoot,
-    versionId: "main",
+    versionId: versionId ?? "main",
     canvasPlacementId: placement.id,
     agentId: roomAgentId,
     enabled: true,
@@ -399,11 +410,12 @@ function CanvasApp({
     }
     if (view.state.status === "temporary") openingApp.consume(view.openSession);
     else if (view.state.status === "unapproved" && !view.state.ended)
-      openingApp.consume((current) => openStandaloneApp(workspaceId, appRoot, current));
+      openingApp.consume((current) => openStandaloneApp(workspaceId, appRoot, current, versionId));
     else openingApp.consume();
   }, [
     openingApp,
     appRoot,
+    versionId,
     visible,
     review,
     workspaceId,
@@ -425,6 +437,7 @@ function CanvasApp({
     workspaceId,
     appRoot,
     visible && !review && !liveReload && !temporary && view.state.status === "open",
+    versionId,
   );
   const canLiveReload = view.state.status === "open" && view.state.liveReload;
   const canVisitors = view.state.status === "open" && view.state.visitors;
@@ -537,6 +550,7 @@ function CanvasApp({
           <OpenApp
             ctx={ctx}
             appRoot={appRoot}
+            versionId={versionId}
             title={title}
             details={showReview}
             opened={() => changed((count) => count + 1)}
@@ -555,6 +569,7 @@ function CanvasApp({
           <LazyOwnerAppReviewDialog
             workspaceId={workspaceId}
             appRoot={appRoot}
+            versionId={versionId}
             title={title}
             reportError={report}
             onLocalChange={() => changed((count) => count + 1)}
@@ -577,6 +592,7 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
   if (x?.kind === "app" && y?.kind === "app")
     return (
       x.path === y.path &&
+      x.versionId === y.versionId &&
       a.openingApp === b.openingApp &&
       a.openRequest === b.openRequest &&
       a.cancelAppOpen === b.cancelAppOpen &&
@@ -636,7 +652,9 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
   const openSettings = ctx.openSettings;
   const onOpenScheduleSettings = useCallback(() => openSettings("automations"), [openSettings]);
   if (source?.kind === "app")
-    return <CanvasApp key={placement.id} {...props} appRoot={source.path} />;
+    return (
+      <CanvasApp key={placement.id} {...props} appRoot={source.path} versionId={source.versionId} />
+    );
   if (source?.kind !== "table") return null;
   return (
     <div className="cv-live cv-live-table">

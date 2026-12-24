@@ -47,7 +47,9 @@ function workspace() {
     (await describe({ workspaceId, references }, { operation, agent: true })).links;
   const placement = async (...references: string[]) =>
     (await describe({ workspaceId, references }, { operation, agent: "placement" })).links;
-  return { files, active, link, resolve, placement };
+  const shown = async (...references: string[]) =>
+    (await describe({ workspaceId, references }, { operation })).links;
+  return { adapter, files, active, link, resolve, placement, shown };
 }
 afterEach(() => invalidateDatasetAddresses({ workspaceId }));
 
@@ -81,6 +83,57 @@ it("resolves Markdown pages only for placement without disclosing file paths to 
   ]);
   active.mockResolvedValue(null);
   expect(await placement(...refs)).toEqual(refs.map(hidden));
+});
+
+it("shows the window the open version's copy of work made in another version, and agents nothing new", async () => {
+  const { adapter, link, resolve, placement, shown, active } = workspace();
+  const file = { ...app, kind: "file" as const };
+  const inDraft = new Map([
+    ["kept", "Kept.md"],
+    ["renamed", "New name.md"],
+    ["app", "Garden/index.html"],
+  ]);
+  const lookups = vi
+    .spyOn(adapter, "resolveFiles")
+    .mockImplementation(async ({ versionId, targets }) => ({
+      versionId: versionId!,
+      results: targets.map((target) => {
+        const [objectId, path] =
+          [...inDraft].find(([id, at]) =>
+            "objectId" in target ? id === target.objectId : at === target.path,
+          ) ?? [];
+        return objectId && path ? { status: "found", objectId, path } : { status: "absent" };
+      }),
+    }));
+  const refs = [
+    link({ ...file, objectId: "kept" }, { path: "Kept.md" }),
+    link({ ...file, objectId: "renamed" }, { path: "Old name.md" }),
+    link({ ...app, objectId: "app" }, { path: "Garden/index.html" }),
+    // A merge or an edit outside dohc can leave the same path under another id.
+    link({ ...file, objectId: "other-id" }, { path: "Kept.md" }),
+    link({ ...file, objectId: "main-only" }, { path: "Main only.md" }),
+  ];
+  const paths = async () => (await shown(...refs)).map(({ label }) => label);
+  expect(await paths()).toEqual(["Kept.md", "Old name.md", "Garden", "Kept.md", "Main only.md"]);
+  expect(lookups).not.toHaveBeenCalled();
+
+  active.mockResolvedValue({ ...version, id: "draft", kind: "named", name: "Draft" });
+  expect(await resolve(...refs)).toEqual(refs.map(hidden));
+  expect(await placement(...refs)).toEqual(refs.map(hidden));
+  expect(lookups).not.toHaveBeenCalled();
+  const views = await shown(...refs);
+  expect(views.map(({ label }) => label)).toEqual([
+    "Kept.md",
+    "New name.md",
+    "Garden",
+    "Kept.md",
+    "",
+  ]);
+  expect(views.slice(0, 4).every(({ versionId }) => versionId === "draft")).toBe(true);
+  expect(views[4]).toEqual(hidden(refs[4]!));
+
+  active.mockResolvedValue(version);
+  expect(await paths()).toEqual(["Kept.md", "Old name.md", "Garden", "Kept.md", "Main only.md"]);
 });
 
 it("gives an owner helper the active app and typed address without revealing other work", async () => {

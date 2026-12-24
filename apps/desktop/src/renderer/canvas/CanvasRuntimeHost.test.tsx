@@ -1781,6 +1781,9 @@ describe("CanvasRuntimeHost", () => {
     let runtime: CanvasRuntimeHandle | null = null;
     renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
     await screen.findAllByTestId("sharing-declined-toast");
+    // The canvas reads which version is open once, before anything is asked for.
+    await waitFor(() => expect(answers).toHaveLength(1));
+    await act(async () => answers.pop()!());
 
     for (const objectId of ["object-a", "object-b"])
       act(() => runtime!.openNoticeTarget({ to: "sharing-declined", versionId: "main", objectId }));

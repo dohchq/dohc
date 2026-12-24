@@ -130,6 +130,44 @@ it("stops an Open request on earlier decisions, list access, repairs or a retire
   expect(publishOwnerApp).not.toHaveBeenCalledWith(expect.objectContaining({ action: "approve" }));
 });
 
+it("opens another version's app as that version's preview, never through Main's approval", async () => {
+  const ctx = { workspaceId: "home", files: [], report: vi.fn() } as unknown as CanvasContext;
+  const appView = vi.fn(async ({ viewId }: { viewId: string }) => ({ kind: "unapproved", viewId }));
+  const publishOwnerApp = vi.fn(() => new Promise(() => undefined));
+  vi.stubGlobal("dohcDesktop", {
+    appView,
+    publishOwnerApp,
+    onAppViewEvent: () => () => {},
+    getSitePackage: async () => ({ root: "garden", title: "Garden" }),
+    onLocalAppsChanged: () => () => {},
+  });
+  const app = (versionId?: string): Placement => ({
+    id: "slot",
+    source: { kind: "app", path: "garden", ...(versionId && { versionId }) },
+    bounds: { x: 0, y: 0, width: 500, height: 400 },
+    z: 1,
+  });
+  const show = (placement: Placement) => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasLive expanded={false} ctx={ctx} placement={placement} focused visible />
+    </WorkspaceSessionProvider>
+  );
+  const opened = (versionId: string) =>
+    expect(appView).toHaveBeenLastCalledWith(
+      expect.objectContaining({ action: "open", versionId }),
+    );
+  const { rerender } = render(show(app("draft")));
+  await screen.findByRole("button", { name: "App access" });
+  opened("draft");
+  await openStandaloneApp("home", "garden", () => true, "draft");
+  expect(publishOwnerApp).not.toHaveBeenCalled();
+  rerender(show(app()));
+  await vi.waitFor(() => opened("main"));
+  await vi.waitFor(() =>
+    expect(publishOwnerApp).toHaveBeenCalledWith(expect.objectContaining({ versionId: "main" })),
+  );
+});
+
 it("keeps list storage recovery on the placed app that needs it, out of Apps discovery", async () => {
   const ctx = { workspaceId: "home", files: [], report: vi.fn() } as unknown as CanvasContext;
   const refusal = { kind: "unclaimed", words: "Choose a computer." } as const;

@@ -30,6 +30,7 @@ import {
   FolderOpen,
   Globe,
   History,
+  Layers,
   KeyRound,
   LockKeyhole,
   Link2,
@@ -1001,7 +1002,7 @@ function Desk({
   const [deliveryProblem, setDeliveryProblem] = useState(false);
   const deliveryRetryRef = useRef<(() => Promise<void>) | null>(null);
   const [syncedPublishRoot, setSyncedPublishRoot] = useState<string | null>(null);
-  const [appAccessRoot, setAppAccessRoot] = useState<string | null>(null);
+  const [appAccess, setAppAccess] = useState<{ root: string; versionId?: string } | null>(null);
   const [file, setFile] = useState("");
   // The unavailable widget the Library is choosing a new source for.
   const [relink, setRelink] = useState<{ canvas: string; card: string } | null>(null);
@@ -1315,10 +1316,10 @@ function Desk({
     setOpeningApp(undefined);
   }, []);
   useLayoutEffect(cancelAppOpen, [id, cancelAppOpen]);
-  function showAppAccess(root: string) {
+  function showAppAccess(root: string, versionId?: string) {
     cancelAppOpen();
     close();
-    setAppAccessRoot(root);
+    setAppAccess({ root, versionId });
   }
   useLayoutEffect(() => {
     if (!openingApp) return;
@@ -1585,7 +1586,7 @@ function Desk({
     setQuick(undefined);
     setPublishRoot(undefined);
     setSyncedPublishRoot(null);
-    setAppAccessRoot(null);
+    setAppAccess(null);
     backToSettings();
     setRecordsFor(undefined);
     setSheet(null);
@@ -2835,6 +2836,7 @@ function Desk({
             undoAgentRun={runtime.undoAgentRun}
             mountContentEpoch={runtime.mountContentEpoch}
             versionEpoch={runtime.versionEpoch}
+            openVersionName={runtime.openVersion?.name}
             openingAppHere={openingAppHere}
             stageRef={visible ? stage : null}
             zoomLabel={visible ? zoomLabel : undefined}
@@ -2915,6 +2917,24 @@ function Desk({
           )}
         </div>
         {!current && canvasList}
+        {runtime.openVersion && (
+          <div
+            className="cv-version"
+            role="status"
+            aria-label="Open version"
+            title={runtime.openVersion.name}
+          >
+            <Layers size={15} aria-hidden />
+            <span>Version: {runtime.openVersion.name}</span>
+            <button
+              className="cv-btn"
+              disabled={runtime.openVersion.switching}
+              onClick={runtime.openVersion.backToMain}
+            >
+              Back to Main
+            </button>
+          </div>
+        )}
         <span className="cv-saving" role="status">
           {creating ? "Creating…" : saving ? "Saving…" : ""}
           {recovery && later === review && (
@@ -3532,16 +3552,17 @@ function Desk({
               </footer>
             </Panel>
           )}
-          {appAccessRoot && (
+          {appAccess && (
             <LazyOwnerAppReviewDialog
               workspaceId={workspaceId}
-              appRoot={appAccessRoot}
-              title={basenameOf(appAccessRoot)}
+              appRoot={appAccess.root}
+              versionId={appAccess.versionId}
+              title={basenameOf(appAccess.root)}
               reportError={report}
               onCollectionsChange={refresh}
               visible
-              onClose={() => setAppAccessRoot(null)}
-              onReopen={() => showAppAccess(appAccessRoot)}
+              onClose={() => setAppAccess(null)}
+              onReopen={() => showAppAccess(appAccess.root, appAccess.versionId)}
             />
           )}
           {syncedPublishRoot && (
@@ -3600,7 +3621,7 @@ interface LayerDeskBridge {
   removeWidgets: (canvas: string, cards: readonly Card[], threads: ThreadChange[]) => void;
   startRunning: (target: View) => void;
   openApp: (canvas: string, card: string, root: string, direct: boolean) => void;
-  showAppAccess: (root: string) => void;
+  showAppAccess: (root: string, versionId?: string) => void;
   showPublish: (path: string) => void;
   retryThreads: () => Promise<void>;
   retryLookup: () => Promise<void>;
@@ -3672,6 +3693,7 @@ type CanvasLayerProps = {
   undoAgentRun: CanvasContext["undoAgentRun"];
   mountContentEpoch: CanvasContext["mountContentEpoch"];
   versionEpoch: CanvasContext["versionEpoch"];
+  openVersionName: string | undefined;
   openingAppHere: OpenAppRequest | undefined;
   stageRef: RefObject<CanvasStageHandle | null> | null;
   zoomLabel: RefObject<HTMLButtonElement | null> | undefined;
@@ -3732,6 +3754,7 @@ const CanvasLayer = memo(function CanvasLayer({
   undoAgentRun,
   mountContentEpoch,
   versionEpoch,
+  openVersionName,
   openingAppHere,
   stageRef,
   zoomLabel,
@@ -3951,7 +3974,10 @@ const CanvasLayer = memo(function CanvasLayer({
     },
     [canvas, cards, threadsByKey, deskRef],
   );
-  const onAppAccess = useCallback((root: string) => deskRef.current.showAppAccess(root), [deskRef]);
+  const onAppAccess = useCallback(
+    (root: string, versionId?: string) => deskRef.current.showAppAccess(root, versionId),
+    [deskRef],
+  );
   const onPublish = useCallback((path: string) => deskRef.current.showPublish(path), [deskRef]);
   const onShowRecords = useCallback(
     (key: string) => {
@@ -4054,7 +4080,9 @@ const CanvasLayer = memo(function CanvasLayer({
                 <p>
                   {unread
                     ? "Couldn’t check this widget’s source. Try again to reload it."
-                    : "This item is unavailable. A file over 10 MB stays on the computer that added it. If you moved or renamed this item, choose it again in the Library."}
+                    : openVersionName
+                      ? `Not in the version “${openVersionName}”.`
+                      : "This item is unavailable. A file over 10 MB stays on the computer that added it. If you moved or renamed this item, choose it again in the Library."}
                 </p>
                 <button className="cv-btn" onClick={() => void deskRef.current.retryLookup()}>
                   Try again
@@ -4077,6 +4105,7 @@ const CanvasLayer = memo(function CanvasLayer({
       if (source.kind === "app" && !runningKeys.has(key)) {
         const direct =
           canAsk &&
+          !source.versionId &&
           !filePaths.has(source.path + "/app.publish.json") &&
           filePaths.has(source.path + "/index.html");
         return (
@@ -4208,6 +4237,7 @@ const CanvasLayer = memo(function CanvasLayer({
       cards,
       lookupError,
       lookupUnread,
+      openVersionName,
       opening,
       runningKeys,
       canAsk,

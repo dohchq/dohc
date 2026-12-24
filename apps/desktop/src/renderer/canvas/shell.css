@@ -68,13 +68,13 @@
 .cv-desk:not([data-cv-paper=Lakeside]) :is(.cv-bar,.cv-saving:not(:empty)) {
   background:var(--cv-paper);box-shadow:0 0 0 5px var(--cv-paper);border-radius:10px;
 }
-.cv-tools,.cv-strip,.cv-dock,[data-cv-paper=Lakeside] .cv-bar {
+.cv-tools,.cv-strip,.cv-dock,.cv-version,[data-cv-paper=Lakeside] .cv-bar {
   background:var(--cv-glass);
   box-shadow:0 1px 2px #5039110b,0 7px 18px -8px light-dark(#50391125,#0007),0 0 0 1px var(--cv-line);
   border-radius:18px;
   backdrop-filter:blur(16px) saturate(125%);
 }
-.cv-desk[data-cv-moving] :is(.cv-tools,.cv-strip,.cv-dock),
+.cv-desk[data-cv-moving] :is(.cv-tools,.cv-strip,.cv-dock,.cv-version),
 .cv-desk[data-cv-moving][data-cv-paper=Lakeside] .cv-bar {
   backdrop-filter:none;
 }
@@ -109,6 +109,13 @@
   .cv-tools .cv-icon {width:27px}
   .cv-top {padding-left:9px;gap:2px}
   .cv-brand {font-size:17px;gap:3px}
+}
+.cv-version {
+  display:flex;align-items:center;gap:8px;min-width:0;max-width:420px;padding:3px 4px 3px 12px;font-size:13px;
+  -webkit-app-region:no-drag;
+  & svg {flex:none}
+  & > span {min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+  & .cv-btn {flex:none;padding:0 10px;border-radius:14px}
 }
 .cv-saving {font-size:12px;color:var(--cv-muted);white-space:nowrap}
 .cv-footer {

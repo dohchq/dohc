@@ -168,6 +168,8 @@ const More = ({ children }: { children: ReactNode }) => (
 type PublicationProps = {
   workspaceId: string;
   appRoot: string;
+  /** The version whose copy of the app this reviews. Main when left out. */
+  versionId?: string;
   title?: string;
   publishOnly?: boolean;
   reportError?: ReportPermissionError;
@@ -519,6 +521,7 @@ function PublicationDialog(
     setLocalReload((value) => value + 1);
     props.onLocalChange?.();
   };
+  const versionId = props.versionId ?? "main";
   const folder = props.appRoot.split("/").pop() || props.appRoot;
   const title = props.title || folder;
   const closePreview = () => {
@@ -781,7 +784,7 @@ function PublicationDialog(
         action: "checkLocal",
         workspaceId: props.workspaceId,
         appRoot: props.appRoot,
-        versionId: "main",
+        versionId,
       });
       if (!current) return;
       if (checked.kind !== "localChecked") throw new Error(checkFailed);
@@ -798,7 +801,7 @@ function PublicationDialog(
     return () => {
       current = false;
     };
-  }, [api, props.workspaceId, props.appRoot, props.publishOnly, localReload]);
+  }, [api, props.workspaceId, props.appRoot, versionId, props.publishOnly, localReload]);
 
   const review = localReview.status === "ready" ? localReview : null;
   const approval = review?.approval ?? null;
@@ -810,7 +813,7 @@ function PublicationDialog(
   const changed = review?.review === "changed";
   // Only a first review stages the island, which creates its Collections. A changed source prepares like any app, so an
   // island that now calls outside services can still be approved here.
-  const stageIsland = props.appRoot === ISLAND_APP_ROOT && !approval;
+  const stageIsland = props.appRoot === ISLAND_APP_ROOT && versionId === "main" && !approval;
   const needsCandidate = !!review && !staged && (!approval || changed);
 
   // A first review or changed source shows the exact candidate, so approval binds what the person read.
@@ -827,7 +830,7 @@ function PublicationDialog(
               action: "prepareLocal",
               workspaceId: props.workspaceId,
               appRoot: props.appRoot,
-              versionId: "main",
+              versionId,
             },
       );
       if (result.kind === "staged" && result.stage.appRoot === props.appRoot) {

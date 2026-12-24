@@ -160,6 +160,10 @@ async function createRealHostHarness() {
               }
               return { status: "unknown" };
             },
+            resolveFiles: async ({ versionId, targets }) => ({
+              versionId: versionId!,
+              results: targets.map(() => ({ status: "absent" as const })),
+            }),
             captureSourceMetadata: async () => ({ sources: [] }) as never,
             hydrateCapturedSources: async () => ({ sources: [] }) as never,
             listTextFileMetadata: async () => ({ files: [], nextAfterPath: null }) as never,
