@@ -110,8 +110,8 @@ export function setAsideDraftFiles(
     },
     remove(key: string, ifCurrent: string, workspaceRemoved = false): Promise<boolean> {
       return onFile(key, async () => {
-        if ((await read(key)) !== ifCurrent) return false;
-        await rm(file(key), { force: true });
+        if ((await retryWhileWindowsBusy(() => read(key))) !== ifCurrent) return false;
+        await retryWhileWindowsBusy(() => rm(file(key), { force: true }));
         changed({ key, raw: null, ...(workspaceRemoved && { workspaceRemoved }) });
         return true;
       });

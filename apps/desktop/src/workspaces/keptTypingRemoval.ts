@@ -28,7 +28,7 @@ export function createKeptTypingRemoval(dependencies: {
   hasSecrets(workspaceId: string): Promise<boolean>;
   ask(kept: { typing: boolean; secrets: boolean }): Promise<boolean>;
 }) {
-  // The drafts the person agreed to lose. One set aside or changed since then stays.
+  // The set-aside drafts the person agreed to lose. One set aside or changed since then stays.
   const agreed = new Map<string, readonly SetAsideDraftFile[]>();
   return {
     async confirmRemoval(workspaceId: string): Promise<boolean> {

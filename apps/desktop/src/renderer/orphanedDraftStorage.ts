@@ -90,7 +90,11 @@ function apply(change: SetAsideDraftChange): void {
     : [];
   if (change.raw === null) files.delete(change.key);
   else files.set(change.key, change.raw);
-  for (const [id] of agreed) for (const listener of [...removalListeners]) listener(id);
+  for (const [id] of agreed) {
+    // Main deleted the file. Dismissing the draft here must not delete another window's copy.
+    dropHandles(id);
+    for (const listener of [...removalListeners]) listener(id);
+  }
   notifyFiles();
 }
 
@@ -291,6 +295,10 @@ export function forgetStoredDraft(id: number): void {
     }
   }
   removeIfCurrent(key, raw);
+  dropHandles(id);
+}
+function dropHandles(id: number): void {
+  const key = keys.get(id);
   if (key) ownedKeys.delete(key);
   keys.delete(id);
   expected.delete(id);

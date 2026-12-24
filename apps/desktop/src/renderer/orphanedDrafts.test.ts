@@ -107,6 +107,27 @@ it("lets go of a removed home's edits, but not of text it has not saved yet", as
   disk.clear();
 });
 
+it("leaves another window's copy alone when main deletes this one's with its home", async () => {
+  resetOrphanedDrafts();
+  disk.clear();
+  await loadDraftFiles();
+  captureOrphanedDraft("removed", "a.md", "same text", {
+    objectId: "object",
+    updateBase64: "AAA=",
+    recordId: "record",
+  });
+  await draftFileWritesSettled();
+  const [mine] = [...disk.files.keys()] as [string];
+  const theirs = draftFileKey(7);
+  disk.set(theirs, disk.files.get(mine)!);
+  disk.delete(mine, true);
+  await draftFileWritesSettled();
+  expect(draftsFor(useOrphanedDrafts, "removed", "a.md")).toEqual([]);
+  expect([...disk.files.keys()]).toEqual([theirs]);
+  resetOrphanedDrafts();
+  disk.clear();
+});
+
 it("retains the visible and stored draft when main cannot discard its matching copy", async () => {
   resetOrphanedDrafts();
   disk.clear();
