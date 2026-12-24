@@ -3,7 +3,7 @@
 // node tools/perf-profiling/canvas-scale-benchmark.mjs --binary <dohc.exe> --package-commit <sha>
 //   --output <new dir> [--label baseline] [--tier tiny|medium|mature] [--seed 20261218] [--runs 3]
 //   [--soak-minutes 10] [--idle-seconds 60] [--fixture-cache <dir>] [--admission true|false]
-//   [--skip-fresh true|false] [--profile-trace true|false] [--cold-launches 5]
+//   [--skip-fresh true|false] [--profile-trace true|false] [--cold-launches 6]
 //
 // It measures a Fresh home (one starter page) and a Mature home (canvas-scale-fixture.mjs, seeded
 // through the running package) with trusted Playwright input over CDP: cold start to usable, New
@@ -70,7 +70,7 @@ const STARTUP_MARK_NAMES = [
 ];
 const MB = 1024 * 1024;
 
-export const usage = `node tools/perf-profiling/canvas-scale-benchmark.mjs --binary <dohc.exe> --package-commit <sha> --output <new directory> [--label baseline] [--tier ${TIER_NAMES.join("|")}] [--seed 20261218] [--runs 3] [--soak-minutes 10] [--idle-seconds 60] [--fixture-cache <dir>] [--admission true|false] [--skip-fresh true|false] [--profile-trace true|false] [--cold-launches 5]`;
+export const usage = `node tools/perf-profiling/canvas-scale-benchmark.mjs --binary <dohc.exe> --package-commit <sha> --output <new directory> [--label baseline] [--tier ${TIER_NAMES.join("|")}] [--seed 20261218] [--runs 3] [--soak-minutes 10] [--idle-seconds 60] [--fixture-cache <dir>] [--admission true|false] [--skip-fresh true|false] [--profile-trace true|false] [--cold-launches 6]`;
 
 // ---------------------------------------------------------------------------------------------
 // Options
@@ -124,6 +124,8 @@ export function parseCanvasScaleOptions(argv) {
   const packageCommit = args.get("package-commit");
   if (!/^[a-f\d]{7,40}$/i.test(packageCommit))
     throw Error("--package-commit must be a Git commit SHA");
+  // 0 measures only cold switches, unless the idle or soak time is given too.
+  const runs = integer("runs", 3, 0, 50);
   return {
     binary: resolve(args.get("binary")),
     packageCommit,
@@ -131,11 +133,11 @@ export function parseCanvasScaleOptions(argv) {
     label,
     tier,
     seed: integer("seed", 20261218, 0, 0xffffffff),
-    // 0 skips the journeys and the settle release, to measure only cold switches.
-    runs: integer("runs", 3, 0, 50),
-    coldLaunches: integer("cold-launches", 5, 0, 50),
-    soakMinutes: integer("soak-minutes", 10, 0, 24 * 60),
-    idleSeconds: integer("idle-seconds", 60, 0, 3600),
+    runs,
+    // An even count opens every canvas as often by click as by number.
+    coldLaunches: integer("cold-launches", 6, 0, 50),
+    soakMinutes: integer("soak-minutes", runs ? 10 : 0, 0, 24 * 60),
+    idleSeconds: integer("idle-seconds", runs ? 60 : 0, 0, 3600),
     fixtureCache: args.has("fixture-cache") ? resolve(args.get("fixture-cache")) : null,
     admission: flag("admission", true),
     skipFresh: flag("skip-fresh", false),
@@ -211,23 +213,40 @@ export function isolatedEnvironment(inherited, { homeRoot, updateUrl }) {
   return { env: { ...env, ...dirs }, dirs, stripped };
 }
 
+// CanvasShell pauses the apps past this many on a PC with more than 8 GB of memory.
+const MAX_RUNNING_APPS = 8;
+
 // The canvases Ctrl+2 to Ctrl+9 open, in a seeded order. Each launch swaps which half is clicked and
 // which half is opened by number, so an even count of launches gives both the same canvases.
 export function coldSwitchPlan(plan, { seed, launch }) {
   const random = mulberry32((seed + launch) >>> 0);
-  return plan.canvases
-    .filter((canvas) => canvas.state === "active")
-    .slice(1, 9)
+  const [first, ...rest] = plan.canvases.filter((canvas) => canvas.state === "active");
+  const count = (canvas, kind) => canvas.widgets.filter((widget) => widget.kind === kind).length;
+  // Apps start in the order their canvases open and keep running, up to MAX_RUNNING_APPS.
+  let free = MAX_RUNNING_APPS - count(first, "app");
+  return rest
+    .slice(0, 8)
     .map((canvas, index) => ({
       id: canvas.id,
       title: canvas.title,
       cards: canvas.widgets.length,
+      notes: count(canvas, "file"),
+      pdf: count(canvas, "pdf") > 0,
+      ink: canvas.hasInk,
       number: index + 2,
       input: (index + launch) % 2 ? "key" : "click",
       at: random(),
     }))
     .sort((a, b) => a.at - b.at)
-    .map(({ at: _at, ...canvas }) => canvas);
+    .map(({ at: _at, ...canvas }) => {
+      const placed = count(
+        rest.find(({ id }) => id === canvas.id),
+        "app",
+      );
+      const apps = Math.min(placed, free);
+      free -= apps;
+      return { ...canvas, apps };
+    });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -520,10 +539,6 @@ function observeMilestones({ trigger = null, milestones, timeoutMs = 60000, pres
         if (c.withoutClass) found = found.filter((el) => !el.classList.contains(c.withoutClass));
         return found.length >= (c.min ?? 1);
       }
-      if (c.each)
-        return all(c.each)
-          .filter(visible)
-          .every((el) => el.querySelector(c.has));
       if (c.absent) return !all(c.absent).some(visible);
       if (c.noText) return !all(c.noText).some((el) => containsText(el, c.text));
       if (c.textEmpty) return all(c.textEmpty).every((el) => !(el.textContent ?? "").trim());
@@ -727,7 +742,7 @@ function inkSurfacePoint({ scope }) {
   return null;
 }
 
-// What a heavy canvas shows right now: painted PDF pages, ink marks, painted and loading apps,
+// What a heavy canvas shows right now: painted PDF pages, ink pictures, painted and loading apps,
 // browser pages, note editors and placeholders still opening.
 function heavyLiveness({ scope }) {
   const q = (selector) => [...document.querySelectorAll(`${scope} ${selector}`)];
@@ -735,7 +750,7 @@ function heavyLiveness({ scope }) {
     cards: q(".cv-card").length,
     pdfPainted: q('.cv-pdf[aria-busy="false"]').length,
     pdfBusy: q('.cv-pdf[aria-busy="true"]').length,
-    inkMarks: q("svg.cv-ink-surface [data-mark]").length,
+    inkPictures: q(".cv-ink-world > div > svg").length,
     appsPainted: q('[data-testid="app-view-webview"]').filter(
       (el) => !el.classList.contains("opacity-0"),
     ).length,
@@ -1180,7 +1195,7 @@ async function main() {
     errors: [],
     headline: {},
     limits: [
-      "coldSwitch times run from the trusted mousedown or digit keydown to the end of the frame that showed the milestone. first is a canvas's first visit in that launch; again is its next visit, seven canvases later, after its widgets unmounted. Each switch waits 1.5 s after the last one was usable, and the pointer reaches a tab in the same instant as the click.",
+      "coldSwitch times run from the trusted mousedown or digit keydown to the end of the main-thread work of the frame that showed the milestone. ready adds drawn PDFs, ink and running apps to editors; lists, rooms and web pages count once their source is known. first is a canvas's first visit in that launch; again is its next visit, after the others, when its notes, files and room have unmounted but its running apps have not. Each switch waits 1.5 s after the last one was ready, and the pointer reaches a tab in the same instant as the click.",
       "Latencies end at the first animation frame after the DOM showed the milestone, within one frame of its paint.",
       "Typing latency runs from the trusted keydown timestamp to the first animation frame after the editor's DOM changed for that key. EventLatency traces are recorded only with --profile-trace.",
       "Windows has no per-process hardware energy counter. Idle energy is reported through proxies: CPU time, CPU cycle time, context switches and IO.",
@@ -1899,29 +1914,32 @@ async function main() {
           ],
         },
       ];
-      if (heavy) {
-        const all = [];
-        // The page canvas mounts blank; DocumentPreview's .cv-pdf scroll area turns aria-busy false
-        // only once the worker's bitmap for that page is drawn into it.
-        if (hero.pdf)
-          all.push(
-            { exists: `${scope} canvas[aria-label="PDF page 1"]` },
-            { exists: `${scope} .cv-pdf[aria-busy="false"]`, visible: false },
-          );
-        if (hero.ink)
-          all.push({ exists: `${scope} svg.cv-ink-surface [data-mark]`, visible: false });
-        if (hero.apps)
-          all.push(
-            {
-              exists: `${scope} [data-testid="app-view-webview"]`,
-              min: hero.apps,
-              withoutClass: "opacity-0",
-            },
-            { absent: `${scope} [data-testid="app-view-loading"]` },
-          );
-        milestones.push({ name: "heavySettled", all });
-      }
+      if (heavy) milestones.push({ name: "heavySettled", all: bodiesReady(scope, hero) });
       return milestones;
+    }
+
+    // Slow widget bodies: the PDF drawn, the ink there (an agent's drawing shows as suggestions) and the
+    // running apps painted.
+    function bodiesReady(scope, hero) {
+      const all = [];
+      // The page canvas mounts blank; DocumentPreview's .cv-pdf scroll area turns aria-busy false
+      // only once the worker's bitmap for that page is drawn into it.
+      if (hero.pdf)
+        all.push(
+          { exists: `${scope} canvas[aria-label="PDF page 1"]` },
+          { exists: `${scope} .cv-pdf[aria-busy="false"]`, visible: false },
+        );
+      if (hero.ink) all.push({ exists: `${scope} .cv-ink-world > div > svg`, visible: false });
+      if (hero.apps)
+        all.push(
+          {
+            exists: `${scope} [data-testid="app-view-webview"]`,
+            min: hero.apps,
+            withoutClass: "opacity-0",
+          },
+          { absent: `${scope} [data-testid="app-view-loading"]` },
+        );
+      return all;
     }
 
     async function switchTo(instance, hero, options = {}) {
@@ -1949,15 +1967,22 @@ async function main() {
       if (current !== hero.id) await switchTo(instance, hero);
     }
 
-    // One switch, timed to the frame that changed first, the arrangement, every widget resolved, and
-    // an editor in every note on screen.
+    // One switch, timed to the frame that changed first, the arrangement, every widget's source found, an
+    // editor in every note, and every PDF, ink layer and running app drawn too.
     async function coldSwitch(instance, canvas) {
       const scope = `[data-current-canvas="${canvas.id}"]`;
       const arrangement = [{ exists: `${scope} .cv-card`, min: canvas.cards, visible: false }];
       const widgets = [
         ...arrangement,
-        { absent: `${scope} .cv-card[data-cv-kind="unavailable"]` },
-        { noText: scope, text: "Opening…" },
+        { countAtMost: `${scope} .cv-card[data-cv-kind="unavailable"]`, max: 0, visible: false },
+      ];
+      const editors = [
+        ...widgets,
+        {
+          exists: `${scope} [data-cv-markdown] .tiptap[contenteditable="true"]`,
+          min: canvas.notes,
+          visible: false,
+        },
       ];
       const result = await measure(
         instance,
@@ -1967,17 +1992,12 @@ async function main() {
           milestones: [
             {
               name: "response",
-              all: [{ exists: '.cv-tabs [aria-current="page"]', text: canvas.title }],
+              all: [{ exists: `.cv-tabs [data-cv-tab="${canvas.id}"][aria-current="page"]` }],
             },
             { name: "arrangement", all: arrangement },
             { name: "widgets", all: widgets },
-            {
-              name: "editors",
-              all: [
-                ...widgets,
-                { each: `${scope} [data-cv-markdown]`, has: '.tiptap[contenteditable="true"]' },
-              ],
-            },
+            { name: "editors", all: editors },
+            { name: "ready", all: [...editors, ...bodiesReady(scope, canvas)] },
           ],
         },
         () =>
@@ -1986,7 +2006,9 @@ async function main() {
             : tabButton(instance.page, canvas.title).click(),
       );
       if (result.timedOut)
-        throw Error(`${canvas.title} never showed: ${result.missing.join(", ")}`);
+        throw Error(
+          `${canvas.title} never showed: ${result.missing.join(", ")}. On screen: ${JSON.stringify(await instance.page.evaluate(heavyLiveness, { scope }))}`,
+        );
       return { title: canvas.title, input: canvas.input, ...result };
     }
 
@@ -2987,7 +3009,7 @@ async function main() {
                   const q = (s) => [...document.querySelectorAll(`${scope} ${s}`)];
                   return (
                     q('canvas[aria-label="PDF page 1"]').length > 0 &&
-                    q("svg.cv-ink-surface [data-mark]").length > 0 &&
+                    q(".cv-ink-world > div > svg").length > 0 &&
                     q('[data-testid="app-view-webview"]').filter(
                       (el) => !el.classList.contains("opacity-0"),
                     ).length >= apps &&
@@ -3360,7 +3382,9 @@ export const METRIC_DEFINITIONS = {
   "mature.switch.heavyReturn.heavySettledMs": 2,
 };
 
-const COLD_SWITCH_STAGES = ["response", "arrangement", "widgets", "editors"];
+const COLD_SWITCH_STAGES = ["response", "arrangement", "widgets", "editors", "ready"];
+// With fewer samples a p95 is only the slowest one or two.
+const P95_MIN_SAMPLES = 40;
 
 /** A flat map of the numbers the comparator diffs: medians across runs unless named otherwise. */
 export function headlineMetrics(report) {
@@ -3427,8 +3451,7 @@ export function headlineMetrics(report) {
     for (const stage of COLD_SWITCH_STAGES) {
       const summary = report.mature?.coldSwitch?.[visit]?.all[`${stage}Ms`];
       put(`mature.coldSwitch.${visit}.${stage}P50Ms`, metric(p50(summary), "ms"));
-      // With fewer samples the p95 is only the slowest one or two.
-      if (summary?.n >= 40)
+      if (summary?.n >= P95_MIN_SAMPLES)
         put(`mature.coldSwitch.${visit}.${stage}P95Ms`, metric(summary.p95, "ms"));
     }
   const i = report.mature?.interaction ?? {};
@@ -3506,7 +3529,7 @@ export function summaryMarkdown(report) {
     `Status: **${report.status}**${report.diagnostic ? " (diagnostic: traced, not for comparison)" : ""}`,
     "",
     `- Package commit: \`${report.package?.packageCommit}\``,
-    `- Tier ${report.settings?.tier}, seed ${report.settings?.seed}, ${report.settings?.runs} runs, idle ${report.settings?.idleSeconds} s, soak ${report.settings?.soakMinutes} min`,
+    `- Tier ${report.settings?.tier}, seed ${report.settings?.seed}, ${report.settings?.runs} runs, ${report.settings?.coldLaunches} cold launches, idle ${report.settings?.idleSeconds} s, soak ${report.settings?.soakMinutes} min`,
     `- Fixture digest: \`${report.fixture?.fixtureDigest ?? "n/a"}\`${report.fixture?.cache?.hit ? " (from cache)" : ""}`,
     `- Sampler: ${report.sampler?.mode ?? "n/a"}${report.sampler?.fallbackReason ? ` (${report.sampler.fallbackReason})` : ""}`,
     `- Host: ${report.environment?.host?.cpuModel ?? "?"}, ${report.environment?.host?.logicalProcessors ?? "?"} logical processors`,
@@ -3524,10 +3547,10 @@ export function summaryMarkdown(report) {
       const cold = report.mature?.coldSwitch?.[visit][input];
       if (cold?.responseMs.n)
         journeys.push(
-          `- coldSwitch.${visit} by ${input}, ${cold.responseMs.n} switches, p50 / p95 / max ms: ${COLD_SWITCH_STAGES.map(
+          `- coldSwitch.${visit} by ${input}, ${cold.responseMs.n} switches, p50 / ${cold.responseMs.n >= P95_MIN_SAMPLES ? "p95 / " : ""}max ms: ${COLD_SWITCH_STAGES.map(
             (stage) => {
-              const { p50, p95, max } = cold[`${stage}Ms`];
-              return `${stage} ${[p50, p95, max].map((value) => value.toFixed(0)).join(" / ")}`;
+              const { n, p50, p95, max } = cold[`${stage}Ms`];
+              return `${stage} ${(n >= P95_MIN_SAMPLES ? [p50, p95, max] : [p50, max]).map((value) => value.toFixed(0)).join(" / ")}`;
             },
           ).join(", ")}.`,
         );
@@ -3538,7 +3561,7 @@ export function summaryMarkdown(report) {
     const live = lastLive(key);
     if (live)
       journeys.push(
-        `- switch.${key}, last run, after heavySettled: ${live.cards} widgets, ${live.pdfPainted} PDF painted (${live.pdfBusy} busy), ${live.inkMarks} ink marks, ${live.appsPainted} apps painted (${live.appsLoading} loading), ${live.browserViews} browser pages, ${live.noteEditors} note editors, ${live.opening} still opening.`,
+        `- switch.${key}, last run, after heavySettled: ${live.cards} widgets, ${live.pdfPainted} PDF painted (${live.pdfBusy} busy), ${live.inkPictures} ink pictures, ${live.appsPainted} apps painted (${live.appsLoading} loading), ${live.browserViews} browser pages, ${live.noteEditors} note editors, ${live.opening} still opening.`,
       );
   }
   const ink = report.mature?.interaction?.inkEdit;

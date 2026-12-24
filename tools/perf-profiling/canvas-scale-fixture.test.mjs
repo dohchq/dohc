@@ -375,6 +375,11 @@ test("cold switches open the same canvases by click and by number across two lau
     inputs[0].map(([id]) => id),
     shown.map(({ id }) => id),
   );
+  const heavy = coldSwitchPlan(plan, { seed: 7, launch: 1 }).find((c) => c.title === "Heavy");
+  assert.deepEqual(
+    { cards: heavy.cards, notes: heavy.notes, apps: heavy.apps, pdf: heavy.pdf, ink: heavy.ink },
+    { cards: 8, notes: 1, apps: 2, pdf: true, ink: true },
+  );
   const swap = { click: "key", key: "click" };
   assert.deepEqual(
     inputs[1],
