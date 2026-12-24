@@ -706,6 +706,8 @@ it("shows a settled canvas without bringing it back, until the person reopens it
   expect(shownCanvas()).toBe("Fair");
   expect(settledSign()).toBeNull();
   expect(tabs()).toContain("Fair");
+  // The keyboard goes on from the tab, not from a button that is gone.
+  expect(document.activeElement?.textContent).toBe("Fair");
 });
 
 it("leaves a canvas settled when a Notice about its Room opens it", async () => {
@@ -729,6 +731,21 @@ it("brings a canvas back with Undo right after settling it", async () => {
   expect(tabs()).toContain("Fair");
 });
 
+it("keeps a settled canvas settled when its deletion is undone", async () => {
+  const home = await openHome();
+  await settleCanvas("Fair");
+  fireEvent.click(screen.getByRole("button", { name: "All canvases" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Settled \d/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Delete Fair" }));
+  const said = await screen.findByText("Moved “Fair” to Deleted.");
+  const notice = said.closest<HTMLElement>('[data-testid="workspace-shell-notice"]')!;
+  fireEvent.click(within(notice).getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(shownCanvas()).toBe("Fair"));
+  await home.settle();
+  expect(settledSign()).not.toBeNull();
+  expect(tabs()).not.toContain("Fair");
+});
+
 it("says when agents go on, or wait for the person, on the canvas being settled", async () => {
   const home = await openHome();
   const [fair, shop, notes] = home.ids as [string, string, string];
@@ -746,7 +763,7 @@ it("says when agents go on, or wait for the person, on the canvas being settled"
     document.dispatchEvent(new Event("visibilitychange"));
   });
   for (const [title, words] of [
-    ["Fair", "Canvas settled. Agents are still working there, and one is waiting for you."],
+    ["Fair", "Canvas settled. Work is still going on there, and an agent is waiting for you."],
     ["Shop", "Canvas settled. An agent there is waiting for you."],
     ["Notes", "Canvas settled. An agent is still working there."],
   ] as const) {

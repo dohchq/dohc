@@ -365,6 +365,13 @@ it("says what agents do on one canvas, until it can no longer read them", async 
   expect(watch.doing("c", "r")).toEqual({ working: true, waiting: true });
   expect(watch.doing("other", "s")).toEqual({ working: true, waiting: false });
 
+  // Nothing is read while the window is hidden, so what was read is no longer known.
+  show(false);
+  expect(watch.doing("c", "r")).toEqual({ working: false, waiting: false });
+  show(true);
+  await wait(0);
+  expect(watch.doing("c", "r")).toEqual({ working: true, waiting: true });
+
   readCanvasThreadWork.mockRejectedValue(new Error("no T3 Code"));
   await wait(60_000);
   expect(watch.doing("c", "r")).toEqual({ working: false, waiting: false });

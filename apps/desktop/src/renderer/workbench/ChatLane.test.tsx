@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../../testing/deferred";
 import { bridgeMock, channel, message, thread } from "./chatBridgeMock.testHarness";
 import { RoomLane } from "./ChatLane.testHarness";
-import { emptyChatThreadReads } from "./chatThreadView";
+import { agentAsks, emptyChatThreadReads } from "./chatThreadView";
 import { ipcErrorMessage } from "../ipcError";
 import { ReactionStoreProvider } from "./reactionStore";
 import { PendingSendsProvider } from "./pendingSends";
@@ -511,6 +511,42 @@ describe("ChatLane reads that fail", () => {
     fireEvent.click(within(retry).getByRole("button", { name: "Try again" }));
     expect(await screen.findByText("Old message")).toBeTruthy();
     expect(screen.queryByTestId("chats-lane-retry")).toBeNull();
+  });
+
+  it("says an agent asks in a Room while its question is on screen without an answer", async () => {
+    const reads = emptyChatThreadReads();
+    const question = { threadId: "thread-1", messageId: "asks", atMs: 1 };
+    // A conversation with an automation's message is never kept, and still counts.
+    bridgeMock.listChatMessages.mockResolvedValue({
+      messages: [
+        message({ id: "ran", automation: { automationId: "restock", collectionPath: "Stock" } }),
+        message({ id: "asks", body: "Which day?", authorKind: "agent" }),
+      ],
+    });
+    bridgeMock.listChatThreadDecisions.mockResolvedValue({
+      decisions: [{ ...question, state: "open" }],
+    });
+    const view = render(lane("channel-1", "workspace-a", reads));
+    await screen.findByText("Which day?");
+    await waitFor(() => expect(agentAsks(reads, "channel-1")).toBe(true));
+    expect(reads.lanes.size).toBe(0);
+    expect(agentAsks(reads, "channel-2")).toBe(false);
+
+    bridgeMock.listChatThreadDecisions.mockResolvedValue({
+      decisions: [{ ...question, state: "resolved" }],
+    });
+    bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 2 });
+    await act(async () => activity({ workspaceId: "workspace-a" }));
+    await waitFor(() => expect(agentAsks(reads, "channel-1")).toBe(false));
+
+    bridgeMock.listChatThreadDecisions.mockResolvedValue({
+      decisions: [{ ...question, state: "open" }],
+    });
+    bridgeMock.getChatThreadRevision.mockResolvedValue({ revision: 3 });
+    await act(async () => activity({ workspaceId: "workspace-a" }));
+    await waitFor(() => expect(agentAsks(reads, "channel-1")).toBe(true));
+    view.unmount();
+    expect(agentAsks(reads, "channel-1")).toBe(false);
   });
 
   it("never shows one home's kept read in another home", async () => {

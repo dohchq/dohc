@@ -135,10 +135,10 @@ export function createThreadWork(
       if (before !== undefined && !unsure.has(id))
         unsure.set(id, { projectId, sinceMs: before, fromMs: startedAtMs });
     };
-    const page = async (atWork: boolean, until: number) => {
+    const page = async (open: boolean, until: number) => {
       let cursor: number | undefined;
       do {
-        const { threads, nextCursor } = await t3.activity({ projectId, atWork, cursor }, signal);
+        const { threads, nextCursor } = await t3.activity({ projectId, open, cursor }, signal);
         for (const row of threads) {
           rows.set(row.threadId, { ...row, endedAtMs: null });
           parents.set(row.threadId, row.subagentOf);
@@ -182,6 +182,7 @@ export function createThreadWork(
       }
       if (!above.length) {
         unsure.delete(threadId);
+        known.delete(threadId);
         continue;
       }
       const was = known.get(threadId);
@@ -224,7 +225,7 @@ export function createThreadWork(
       for (const id of above)
         working.set(id, [...(working.get(id) ?? []), ...(row.runId === null ? [] : [row.runId])]);
     });
-    // One that waits is not in every read, so this goes by what is known of it.
+    // A read can fail to say how one stands, so this goes by what is known of it.
     const waiting = new Set<string>();
     for (const [id, is] of known)
       if (is.projectId === projectId && is.waits)
@@ -244,14 +245,9 @@ export function createThreadWork(
           if (sinceMs === undefined) homeless.set(id, nowMs());
           return;
         }
-        const { projectId, runId, status } = is;
+        const { projectId } = is;
         projects.set(id, projectId);
         homeless.delete(id);
-        // It waited before dohc began to look, and the first read lists only threads at work.
-        if (status === "waiting" && !known.has(id)) {
-          const askedAtMs = nowMs();
-          known.set(id, { projectId, runId, open: true, atWork: false, waits: true, askedAtMs });
-        }
         // Reads of the project went on without it, so its own cutoff is older than theirs.
         if (sinceMs !== undefined && !known.has(id) && !unsure.has(id))
           unsure.set(id, {

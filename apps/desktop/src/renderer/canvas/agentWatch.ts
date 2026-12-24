@@ -249,6 +249,7 @@ export function createAgentWatch(deps: {
           clearTimeout(threadTimer);
           reading = undefined;
           threadRuns.lose();
+          inThreads = [];
         } else {
           shownAtMs = Date.now();
           deps.readRooms();

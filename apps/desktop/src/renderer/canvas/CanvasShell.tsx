@@ -290,10 +290,11 @@ const widgetCount = ({ cards }: Layout) =>
   cards.length === 1 ? "1 widget" : cards.length + " widgets";
 const toggle = (ids: string[], id: string) =>
   ids.includes(id) ? ids.filter((i) => i !== id) : [id, ...ids];
-// Settling stops no agent, so it says what goes on out of sight.
+// Settling stops no agent, so it says what goes on out of sight. One agent can
+// work and wait at once, so nothing here counts them.
 function settledWords({ working, waiting }: { working: boolean; waiting: boolean }) {
   if (working && waiting)
-    return "Canvas settled. Agents are still working there, and one is waiting for you.";
+    return "Canvas settled. Work is still going on there, and an agent is waiting for you.";
   if (working) return "Canvas settled. An agent is still working there.";
   if (waiting) return "Canvas settled. An agent there is waiting for you.";
   return "Canvas settled.";
@@ -815,7 +816,7 @@ function Desk({
   );
   const settledSet = new Set(prefs.settled);
   const pinnedSet = new Set(prefs.pinned);
-  // A settled canvas opens only when the person asks for it.
+  // A settled canvas is shown only when something opens it.
   const current =
     records.find((r) => r.layout.id === prefs.current) ??
     records.find((r) => !settledSet.has(r.layout.id));
@@ -2004,7 +2005,7 @@ function Desk({
   function settle(record: CanvasRecord) {
     const canvas = record.layout.id;
     const { working, waiting } = agentWatch.doing(canvas, record.channel.id);
-    // Only the Room in front is read as it changes. An older read can hold a question answered since.
+    // Only the Room in front is read as it changes.
     const asks = id === canvas && agentAsks(roomReads, record.channel.id);
     setRunning((all) => all.filter((v) => v.canvas !== canvas));
     const next = deskCallbackRef.current.replacementFor(canvas);
@@ -2034,7 +2035,6 @@ function Desk({
         setPrefs((p) => ({
           ...p,
           current: p.current === canvas ? next : p.current,
-          settled: p.settled.filter((v) => v !== canvas),
         }));
         notice(`Moved “${title}” to Deleted.`, () =>
           deskCallbackRef.current.retryDeletion(canvas, false),
@@ -3162,7 +3162,14 @@ function Desk({
           >
             <Archive size={15} aria-hidden />
             <span>Settled: {current.layout.title}</span>
-            <button className="cv-btn" onClick={() => reopen(current.layout.id)}>
+            <button
+              className="cv-btn"
+              onClick={() => {
+                flushSync(() => reopen(current.layout.id));
+                // This button is gone, so focus goes to the tab that came back.
+                document.querySelector<HTMLElement>("[data-cv-tab][aria-current]")?.focus();
+              }}
+            >
               Reopen
             </button>
           </div>

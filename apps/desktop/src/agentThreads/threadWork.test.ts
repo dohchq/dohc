@@ -28,11 +28,12 @@ const put = (threadId: string, more: Partial<Row> = {}) =>
 const ends = (threadId: string, status = "completed") =>
   put(threadId, { status, ended: now, updatedAtMs: now });
 function reader(pageSize = 100) {
-  const activity = vi.fn(async (input: { projectId: string; atWork: boolean; cursor?: number }) => {
+  const activity = vi.fn(async (input: { projectId: string; open: boolean; cursor?: number }) => {
     const all = [...rows.values()]
       .filter(({ projectId = "p", hidden }) => projectId === input.projectId && !hidden)
       .filter(
-        ({ status }) => !input.atWork || ["preparing", "starting", "running"].includes(status),
+        ({ status }) =>
+          !input.open || ["preparing", "starting", "running", "waiting"].includes(status),
       )
       .sort((a, b) => b.updatedAtMs - a.updatedAtMs);
     const from = input.cursor ?? 0;
@@ -129,10 +130,13 @@ test("a thread that waited before dohc began to look, or whose subagent does, wa
   put("a", { status: "waiting", runId: "r1", updatedAtMs: 1 });
   put("b", { status: "running", runId: "r2" });
   put("sub", { subagentOf: "b", status: "running", runId: "r3", prompt: true });
+  put("c", { updatedAtMs: 1 });
+  put("old", { subagentOf: "c", status: "waiting", runId: "r4", updatedAtMs: 1 });
   const { read } = reader();
-  const work = await read("a", "b");
+  const work = await read("a", "b", "c");
   expect(work.get("a")).toEqual({ working: false, runIds: [], waiting: true });
   expect(work.get("b")).toEqual({ working: true, runIds: ["r2"], waiting: true });
+  expect(work.get("c")).toEqual({ working: false, runIds: [], waiting: true });
 });
 
 test("a busy project is read until the pages reach the last read, and no further", async () => {
