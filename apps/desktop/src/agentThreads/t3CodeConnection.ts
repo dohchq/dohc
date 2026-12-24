@@ -145,7 +145,11 @@ export function createT3CodeConnection(dependencies: {
     try {
       return await call(await current);
     } catch (error) {
-      if (opening === current) drop();
+      // A thread that is gone or out of reach says nothing of the session the other calls share.
+      const ofThread =
+        error instanceof T3CodeError &&
+        (error.problem === "thread-gone" || error.problem === "needs-more-access");
+      if (opening === current && !ofThread) drop();
       // T3 Code no longer takes this sign-in, so dohc keeps it no longer.
       if (error instanceof T3CodeError && error.problem === "not-allowed" && made === changes)
         await change(() => store.clear());

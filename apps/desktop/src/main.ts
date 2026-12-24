@@ -5405,6 +5405,8 @@ const chatDispatchService = createChatDispatchService({
     windowEmit.chatDispatchPaused({ paused });
   },
   onRunUpdated: notifyStatusChanged,
+  onRunFinished: ({ workspaceId }, channelId) =>
+    windowEmit.agentRunFinished({ workspaceId, channelId }),
   setRunAttribution: (workspace, run) =>
     withWorkspaceAttachmentAsync(workspace, async (lease) => {
       const workspaceId = workspace.workspaceId;

@@ -18,6 +18,9 @@ import type { RegistryEntry } from "../../workspaces/registryStore";
 import { createWorkspaceAuthorityOwner } from "../../workspaces/workspaceAuthorityOwner";
 import { WorkspaceFileListingCache } from "../../workspaces/workspaceFileListingCache";
 import { canvasFolder, newCanvas } from "./canvasStore";
+import { playSound } from "../sound";
+
+vi.mock("../sound", () => ({ playSound: vi.fn(), soundOn: () => true, setSoundOn: vi.fn() }));
 
 vi.hoisted(() => {
   class ObserverStub {
@@ -84,6 +87,7 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
   const writes: { relativePath: string; text: string; expectedVersionId?: string }[] = [];
   let round: ((message: VersionRoundMessage) => void) | undefined;
   const held: { lookup?: Promise<void> } = {};
+  let finished = (_event: { workspaceId: string; channelId: string }) => {};
   const cache = new WorkspaceFileListingCache();
   const attachment = Symbol("home");
   const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
@@ -106,6 +110,10 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
           createdAtMs: index,
         })),
       };
+    },
+    onAgentRunFinished: (listener: typeof finished) => {
+      finished = listener;
+      return () => undefined;
     },
     listWorkspaceFiles: async () => {
       reads.listings += 1;
@@ -298,8 +306,24 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
     statusChanged: callbacks.notifyStatusChanged,
     sync: callbacks.createRelayOnChange(entry),
     entry,
+    finished: (channelId: string, workspaceId = HOME.workspaceId) =>
+      act(() => finished({ workspaceId, channelId })),
   };
 }
+
+it("sounds an agent's finish on the open canvas though its Room isn't drawn, and none elsewhere", async () => {
+  const home = await openHome();
+  const played = vi.mocked(playSound);
+  played.mockClear();
+  const title = document.querySelector("[data-cv-tab][aria-current]")!.textContent;
+  const at = ["Fair", "Shop", "Notes"].indexOf(title);
+  expect(at).toBeGreaterThanOrEqual(0);
+  home.finished(`room-${at}`, "other-home");
+  home.finished(`room-${(at + 1) % 3}`);
+  expect(played).not.toHaveBeenCalled();
+  home.finished(`room-${at}`);
+  expect(played.mock.calls).toEqual([["done"]]);
+});
 
 it("rereads run status, and no layout or file listing, when only a message, a run or the sync status changed", async () => {
   const home = await openHome();

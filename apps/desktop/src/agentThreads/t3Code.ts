@@ -1166,6 +1166,7 @@ const CanvasMessages = z.object({
     pendingRequestCount: z.number(),
     waitingForInput: z.boolean().nullish(),
   }),
+  recentRuns: z.array(z.object({ status: z.string(), completedAt: time.nullable() })),
   items: z.array(
     z.object({
       itemId: z.string(),
@@ -1181,7 +1182,7 @@ export async function canvasConversation(
   threadId: string,
   signal?: AbortSignal,
 ) {
-  const { thread, items } = shaped(
+  const { thread, recentRuns, items } = shaped(
     CanvasMessages,
     await session.call(
       "t3_thread_read",
@@ -1190,7 +1191,8 @@ export async function canvasConversation(
         view: "messages",
         limit: 10,
         maxCharsPerItem: 3000,
-        runLimit: 1,
+        // A finished run can already have others waiting behind it.
+        runLimit: 10,
       },
       signal,
     ),
@@ -1211,7 +1213,10 @@ export async function canvasConversation(
         },
       ];
     });
-  return { thread, messages };
+  const finishedAtMs = recentRuns.flatMap((run) =>
+    run.status === "completed" && run.completedAt !== null ? [run.completedAt] : [],
+  );
+  return { thread, messages, finishedAtMs };
 }
 const ChildPage = z.object({
   threads: z.array(

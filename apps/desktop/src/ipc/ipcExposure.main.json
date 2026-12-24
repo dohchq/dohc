@@ -4,6 +4,7 @@
     "desktop:acknowledge-reports-notice",
     "desktop:add-relay-share-link",
     "desktop:agent-color-changed",
+    "desktop:agent-run-finished",
     "desktop:agent-thread-lines",
     "desktop:agents-listening",
     "desktop:allow-dohc-in-t3-code",

@@ -96,6 +96,21 @@ describe("dohc's connection to T3 Code", () => {
     expect(t3.calls.filter((call) => call.tool === "t3_thread_send")).toHaveLength(1);
   });
 
+  it("keeps the shared session when one thread is gone, and ends it when T3 Code refuses otherwise", async () => {
+    const { t3, connection, forward } = await setup();
+    await connection.signIn({ open: browser });
+    t3.refusals.t3_thread_send = "thread_not_found";
+    expect(await problemOf(forward("f1"))).toBe("thread-gone");
+    t3.refusals.t3_thread_send = "runtime_mode_escalation_denied";
+    expect(await problemOf(forward("f2"))).toBe("needs-more-access");
+    delete t3.refusals.t3_thread_send;
+    await forward("f3");
+    expect(t3.ended).toBe(0);
+    t3.refusals.t3_thread_send = "Busy.";
+    expect(await problemOf(forward("f4"))).toBe("refused");
+    await vi.waitFor(() => expect(t3.ended).toBe(1));
+  });
+
   it("drops a sign-in T3 Code no longer takes", async () => {
     const { t3, store, connection, forward } = await setup();
     await store.save({
@@ -251,6 +266,31 @@ it("keeps canvas links local, rechecks membership and answers only the selected 
     waiting: true,
     questionId: null,
   });
+  // Only a run that did its work counts as finished, even with others after it.
+  const quiet = t3.tools.t3_thread_read;
+  const at = (minute: number) => `2026-11-14T01:0${minute}:00.000Z`;
+  t3.tools.t3_thread_read = ({ threadId }) => ({
+    thread: threadId === "worker" ? { ...child, status: "idle", pendingRequestCount: 0 } : parent,
+    recentRuns:
+      threadId === "worker"
+        ? [{ status: "completed", completedAt: at(5) }]
+        : [
+            { status: "running", completedAt: null },
+            { status: "interrupted", completedAt: at(4) },
+            { status: "failed", completedAt: at(3) },
+            { status: "completed", completedAt: at(2) },
+            { status: "completed", completedAt: at(1) },
+          ],
+    items: [],
+  });
+  const main = [Date.parse(at(2)), Date.parse(at(1))];
+  expect(await handlers.readCanvasThread(target, ctx)).toMatchObject({
+    finishedAtMs: { main, child: [] },
+  });
+  expect(await handlers.readCanvasThread({ ...target, childId: "worker" }, ctx)).toMatchObject({
+    finishedAtMs: { main, child: [Date.parse(at(5))] },
+  });
+  t3.tools.t3_thread_read = quiet;
   // Undo moves a thread only while it is still where that move left it.
   const moved = { ...bounds, x: 90 };
   expect(await handlers.moveCanvasThread({ ...target, bounds: moved }, ctx)).toBe(true);

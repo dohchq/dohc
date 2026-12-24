@@ -1,4 +1,4 @@
-import { expect, test, type Locator } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { once } from "node:events";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -11,10 +11,15 @@ import {
   cleanupDesktopWorkspace,
   createCanvas,
   createCanvasList,
+  createSiblingWorkspaceDir,
   createTempWorkspace,
+  openCanvasSettings,
   openWorkspaceFromFirstRun,
   placeCanvasApp,
   placeCanvasFile,
+  seedWorkspaceManifest,
+  seedWorkspaceRegistry,
+  waitForWorkspaceReady,
   widgetMenu,
   writeWorkspaceFiles,
 } from "./helpers/workspace";
@@ -768,6 +773,103 @@ test("@canvas-feel a running app dropped on a tab is added there once, and stays
     expect(await placed(demo)).toEqual(home);
     await other.click();
     await expect(page.locator("[data-current-canvas] .cv-card[data-cv-kind=app]")).toHaveCount(1);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+// Counts what the page asks Web Audio for, from its first context on.
+const listen = (page: Page) =>
+  page.evaluateHandle(() => {
+    const heard = { contexts: [] as AudioContext[], tones: 0 };
+    const start = OscillatorNode.prototype.start;
+    OscillatorNode.prototype.start = function (when) {
+      heard.tones += 1;
+      start.call(this, when);
+    };
+    window.AudioContext = class extends AudioContext {
+      constructor() {
+        super();
+        heard.contexts.push(this);
+      }
+    };
+    return heard;
+  });
+
+test("@canvas-feel sound is off until chosen, rests when idle, and the choice holds in another home", async () => {
+  test.setTimeout(120_000);
+  const workspace = await createTempWorkspace();
+  const other = await createSiblingWorkspaceDir(workspace, "Other");
+  const switches = ["--mute-audio"];
+  const modifier = process.platform === "darwin" ? "Meta" : "Control";
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [{ path: "Garden.md", contents: "# Garden plan\n" }]);
+    desktop = await launchDesktopApp({ workspace, switches });
+    const { page } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    await createCanvas(page);
+    const garden = await placeCanvasFile(page, "Garden.md");
+    await cameraStill(page);
+    const heard = await listen(page);
+    const now = () =>
+      heard.evaluate(({ contexts, tones }) => ({ tones, states: contexts.map((c) => c.state) }));
+    // Says whether the window has focus, whatever else is open on this computer.
+    const focus = async (event: "focus" | "blur") => {
+      await desktop!.app.evaluate(
+        ({ BrowserWindow }, name) => BrowserWindow.getAllWindows()[0]!.emit(name),
+        event,
+      );
+      await expect(page.locator("html[data-window-inactive]")).toHaveCount(
+        event === "blur" ? 1 : 0,
+      );
+    };
+    const drag = async () => {
+      const grip = (await garden.locator(".cv-grip").boundingBox())!;
+      const x = grip.x + grip.width / 2;
+      const y = grip.y + grip.height / 2;
+      const from = await placed(garden);
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      // Held, this keeps the drag from snapping, so only the drop can sound.
+      await page.keyboard.down(modifier);
+      await page.mouse.move(x + 60, y + 40, { steps: 6 });
+      await page.mouse.up();
+      await page.keyboard.up(modifier);
+      await expect.poll(() => placed(garden)).not.toEqual(from);
+    };
+    await drag();
+    expect(await now()).toEqual({ tones: 0, states: [] });
+
+    const settings = await openCanvasSettings(page);
+    const sound = settings.getByRole("checkbox", { name: "Sound", exact: true });
+    await expect(sound).not.toBeChecked();
+    await focus("focus");
+    await sound.check();
+    await expect.poll(now).toEqual({ tones: 1, states: ["suspended"] });
+    await page.keyboard.press("Escape");
+    await expect(settings).toBeHidden();
+    await focus("blur");
+    await drag();
+    await focus("focus");
+    await drag();
+    await expect.poll(now).toEqual({ tones: 2, states: ["suspended"] });
+
+    await desktop.close();
+    desktop = null;
+    const id = "7f0f0f3e-6d0a-4c55-9d3b-2f1f5a0c9b11";
+    await seedWorkspaceManifest(other, id);
+    await seedWorkspaceRegistry(workspace, [{ workspaceId: id, rootPath: other.rootPath }]);
+    desktop = await launchDesktopApp({
+      workspace: { ...workspace, rootPath: other.rootPath },
+      switches,
+    });
+    await waitForWorkspaceReady(desktop.page);
+    const again = (await openCanvasSettings(desktop.page)).getByRole("checkbox", {
+      name: "Sound",
+      exact: true,
+    });
+    await expect(again).toBeChecked();
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }
