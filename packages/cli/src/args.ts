@@ -45,6 +45,7 @@ import {
 import { RetrievalKind, WorkspaceSearchInput } from "@dohc/workspace-contracts/retrieval";
 import type { CapabilityId } from "@dohc/workspace-contracts/capabilities";
 import { z } from "zod";
+import { en } from "zod/locales";
 import {
   CHAT_WATCH_TIMEOUT_MS,
   CHAT_WATCH_MAX_TIMEOUT_MS,
@@ -88,6 +89,10 @@ import {
 } from "./dataset";
 import { HistoryOperationId } from "@dohc/workspace-contracts/history-operation";
 import { AccessObjectRef } from "@dohc/workspace-contracts/access";
+
+// Zod sets its English messages as it loads, but the packaged command loses that line, because
+// zod's package says loading it changes nothing. Without them, a refusal is only "Invalid input".
+z.config(en());
 
 interface ParsedCliBase {
   actor: CliActor;
