@@ -120,10 +120,14 @@ let engineDown = false;
 let lostSessions = new Set<string>();
 const clientChanged = new Set<() => void>();
 let evictRefusal: unknown = null;
+let clientGeneration = 0;
+// What each committed save put in History.
+let saved: string[] = [];
 let createRefusal: unknown = null;
 let recordRefusal: unknown = null;
 function killDaemon(): void {
   lostSessions = new Set(ydoc.activeSessionIds());
+  clientGeneration += 1;
   for (const handler of [...clientChanged]) handler();
 }
 function transportLost(): Error {
@@ -323,6 +327,8 @@ function daemonSessions(): EngineWorkspaceSessions {
             },
           };
         }
+        if (request.method === YDOC_METHOD.settle)
+          saved.push(String((answered.result as Record<string, JsonValue>).content));
         if (request.method === YDOC_METHOD.settle && blockedMaterialization) {
           return {
             ...answered,
@@ -336,8 +342,10 @@ function daemonSessions(): EngineWorkspaceSessions {
       return await versioned.sendRequest(request);
     },
   };
+  const clients = [client];
   return new EngineWorkspaceSessions({
-    currentClient: () => client,
+    // A relaunched daemon answers through a client of its own.
+    currentClient: () => (clients[clientGeneration] ??= { ...client }),
     onClientChanged: (handler) => {
       clientChanged.add(handler);
       return () => clientChanged.delete(handler);
@@ -417,6 +425,8 @@ beforeEach(async () => {
   lostResyncs = new Set();
   engineDown = false;
   lostSessions = new Set();
+  clientGeneration = 0;
+  saved = [];
   clientChanged.clear();
   evictRefusal = null;
   createRefusal = null;
@@ -1387,3 +1397,145 @@ it("names the pages it kept when a later step refuses the change", async () => {
   await expect(capture.createVersion("Ideas")).rejects.toMatchObject({ keptPages: [PATH] });
   expect(await page.drafts()).toEqual([expect.stringContaining("Kept before the refusal.")]);
 });
+
+// A save of the first edit is still reading the file back when the second one
+// goes into the draft. The draft holds more than that save recorded.
+it("keeps a draft that holds more than the save finishing after it", async () => {
+  const page = await openPage(1);
+  const reading = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  lstatGate.held = { path: join(root, PATH), entered: reading.resolve, release: answer.promise };
+  typeIntoBody(page.editor, "Saved first.");
+  await reading.promise;
+  typeIntoBody(page.editor, "Typed while the save finished.");
+  await page.session.applyDecidedLocalUpdate(() => null);
+  killDaemon();
+  const change = capture.createVersion("Ideas");
+  await vi.waitFor(async () => expect(await page.drafts()).toHaveLength(1));
+  answer.resolve();
+  await expect(change).resolves.toMatchObject({ keptPages: [PATH] });
+  expect(await page.drafts()).toEqual([expect.stringContaining("Typed while the save finished.")]);
+});
+
+it("names a synced page whose tab closes over its deleted file as the change looks at it", async () => {
+  const page = await openPage();
+  typeIntoBody(page.editor, "Only here.");
+  await page.session.applyDecidedLocalUpdate(() => null);
+  ydoc.markSessionReplicated(ydoc.activeSessionIds()[0]!);
+  const looking = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  lstatGate.held = { path: join(root, PATH), entered: looking.resolve, release: answer.promise };
+  const change = capture.createVersion("Ideas");
+  await looking.promise;
+  await page.gone();
+  // Its save is refused, and a synced engine lets the page go all the same.
+  await expect(page.session.close()).rejects.toThrow("released, but its pre-close settle failed");
+  answer.resolve();
+  await expect(change).resolves.toMatchObject({ keptPages: [PATH] });
+  expect(await page.drafts()).toEqual([expect.stringContaining("Only here.")]);
+});
+
+it("changes version over a page whose engine died as the page was opened on it", async () => {
+  const page = await openPage();
+  typeIntoBody(page.editor, "Before the first kill.");
+  await page.session.applyDecidedLocalUpdate(() => null);
+  killDaemon();
+  // The next daemon dies while it takes the edit it is handed.
+  beforeRecordUpdate = async () => {
+    killDaemon();
+    // The one after that cannot open the page either.
+    nextOpenRefusal = wireRefusal("ydoc-open-storage-failed", "INTERNAL");
+    throw transportLost();
+  };
+  typeIntoBody(page.editor, "Typed between the two.");
+  await vi.waitFor(() => expect(captureErrors).not.toEqual([]), { timeout: 20_000 });
+  await expect(capture.createVersion("Ideas")).resolves.toMatchObject({ keptPages: [PATH] });
+  expect((await page.drafts()).join()).toContain("Typed between the two.");
+});
+
+it("names a page a live daemon then refused to let go", async () => {
+  const page = await openPage();
+  await page.gone();
+  typeIntoBody(page.editor, "Kept before the refusal.");
+  evictRefusal = wireRefusal("the lease is held", "INTERNAL");
+  await expect(capture.createVersion("Ideas")).rejects.toMatchObject({ keptPages: [PATH] });
+  expect(page.told).toEqual([PATH]);
+});
+
+// Seeded, so a failure names the ordering that caused it.
+function random(seed: number): (below: number) => number {
+  let state = seed + 1;
+  return (below) => {
+    state = Math.imul(state ^ (state >>> 15), 0x2c1b3c6d) + 0x9e3779b9;
+    return (state >>> 8) % below;
+  };
+}
+
+it.each(Array.from({ length: 300 }, (_, seed) => seed))(
+  "loses no accepted edit in random ordering %i",
+  async (seed) => {
+    const next = random(seed);
+    const page = await openPage(1 + next(8));
+    const accepted: string[] = [];
+    let deleted = false;
+    let refused = false;
+    let changes = 0;
+    const pause = () => new Promise<void>((resolve) => setTimeout(resolve, next(6)));
+    const change = () =>
+      capture.createVersion(`Ideas ${(changes += 1)}`).then(
+        () => true,
+        () => false,
+      );
+    const pending: Promise<unknown>[] = [];
+    // Short, because the change that ends a run is what meets work still going on.
+    for (let steps = 3 + next(6); steps > 0; steps -= 1) {
+      const pick = next(10);
+      if (pick < 4 && !refused) {
+        const text = `Edit ${accepted.length} of ${seed}.`;
+        try {
+          typeIntoBody(page.editor, text);
+          accepted.push(text);
+        } catch (error) {
+          // The window keeps a refused edit, and sends no more to this session.
+          expect(error).toBeInstanceOf(YDocSessionClosedError);
+          refused = true;
+        }
+      } else if (pick === 4) beforeSettle = pause;
+      // The save ends only once it has read the file back.
+      else if (pick < 7)
+        lstatGate.held = {
+          path: join(root, PATH),
+          entered: () => undefined,
+          release: new Promise((resolve) => setTimeout(resolve, 10 + next(30))),
+        };
+      else if (pick === 7) {
+        killDaemon();
+        // Half the time the next one can't open the page, and typing stays in memory.
+        if (next(2) === 0) nextOpenRefusal = wireRefusal("ydoc-open-storage-failed", "INTERNAL");
+      } else if (pick === 8 && !deleted && next(2) === 0) {
+        deleted = true;
+        await page.gone();
+      } else if (next(3) === 0) pending.push(change());
+      if (next(3) > 0) await pause();
+    }
+    await Promise.all(pending);
+    await vi.waitFor(async () => expect(await change()).toBe(true), { timeout: 10_000 });
+
+    const file = await readFile(join(root, PATH), "utf8").catch(() => "");
+    const drafts = (await page.drafts()).join("\n");
+    const log = new Y.Doc();
+    for (const update of ydoc.recordedUpdates) Y.applyUpdate(log, update);
+    // The engine forgets a page's log once History has its deletion, not its saves.
+    const recorded = deleted ? "" : documentMarkdown(Y.encodeStateAsUpdate(log));
+    for (const text of accepted) {
+      const safe = [file, recorded, ...saved].some((held) => held.includes(text));
+      expect(safe || drafts.includes(text), `${text} is in no file, History, log or draft`).toBe(
+        true,
+      );
+      if (!safe) expect(page.told, `${text} is only in a draft`).toContain(PATH);
+      // A page that was named has all it could not save in Notices.
+      if (page.told.length > 0 && ![file, ...saved].some((held) => held.includes(text)))
+        expect(drafts, `the page was named without ${text}`).toContain(text);
+    }
+  },
+);

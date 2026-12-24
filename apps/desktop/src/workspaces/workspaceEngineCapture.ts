@@ -11,6 +11,7 @@ import {
 import type { HistoryCursor, WatcherStatusResult } from "@dohc/workspace-engine-client";
 import { hasRefusalInCauseChain, isTransientEngineCause } from "./engineCauses";
 import {
+  YDocSessionClosedError,
   openRestartSafeRustYDocSession,
   type RestartSafeYDocSession,
   type RestartSafeYDocSessionDeps,
@@ -2361,12 +2362,11 @@ export function createWorkspaceEngineCapture(
     changedOutside: () => void;
     // Takes that change into the note, or holds it when the note cannot take it.
     takeOutsideWrite: () => void;
-    // Whether a save can reach the file: the engine that opened the document
-    // still runs, and nothing outside dohc has changed or removed the file.
+    // Whether nothing outside dohc has changed or removed the file.
     holdsItsFile: () => Promise<boolean>;
     // Releases the document without a save, its unrecorded text in Notices
-    // first. Answers whether there was any.
-    releaseKeeping: () => Promise<boolean>;
+    // first.
+    releaseKeeping: () => Promise<void>;
     // Whether the session is healthy with no unsaved edits, pending record writers, or outside changes.
     isClean: () => boolean;
   }
@@ -3243,19 +3243,18 @@ export function createWorkspaceEngineCapture(
   async function closePagesForVersionChange(summary: string): Promise<void> {
     let released = false;
     for (const entry of [...liveYDocSessions.values()]) {
-      if (await entry.holdsItsFile()) {
+      if (!entry.session.died() && (await entry.holdsItsFile())) {
         try {
           await liveDocuments.closeSessions([entry.path], summary, { failure: blockedByNoteFile });
           continue;
         } catch (error) {
-          // The file can go after that look.
-          if (!isConflictStaleTargetCause(error)) throw error;
+          // The file can go after that look, or its tab can close it first.
+          if (!isConflictStaleTargetCause(error) && !(error instanceof YDocSessionClosedError))
+            throw error;
         }
       }
       released = true;
-      if (!(await entry.releaseKeeping())) continue;
-      keptPages.push(entry.path);
-      options.onTextKept?.(entry.path);
+      await entry.releaseKeeping();
     }
     // History takes in what happened to those files before the version moves on.
     if (released) await (await engineStore()).reconcileCapture?.();
@@ -4112,14 +4111,7 @@ export function createWorkspaceEngineCapture(
       // save refused over the missing file until a save writes the file,
       // Notices keeps a draft of the newest text, through a crash or any
       // close. The steps run in order, and each one retries the removal of
-      // drafts a newer one replaced.
-      let currentDraft: string | null = null;
-      const writeDraft = async (reason?: "deleted"): Promise<void> => {
-        const draft = await session.setTextAside(reason);
-        if (draft === null) throw new Error("no draft store");
-        if (currentDraft !== null) obsoleteDrafts.add(currentDraft);
-        currentDraft = draft;
-      };
+      // drafts the session no longer needs.
       let draftSteps: Promise<void> = Promise.resolve();
       const draftStep = (step: () => Promise<void>): void => {
         draftSteps = draftSteps.then(step).then(discardObsoleteDrafts);
@@ -4129,12 +4121,7 @@ export function createWorkspaceEngineCapture(
           if (entry === null || (await absentHeadDiskState(rootPath, input.path)) !== "missing")
             return;
           // A draft the store refused has told the person.
-          await writeDraft("deleted").catch(() => undefined);
-        });
-      const retireTextSetAside = (): void =>
-        draftStep(async () => {
-          if (currentDraft !== null) obsoleteDrafts.add(currentDraft);
-          currentDraft = null;
+          await entry.session.setTextAside("deleted").catch(() => undefined);
         });
       const onSettled = async (
         result: {
@@ -4273,8 +4260,6 @@ export function createWorkspaceEngineCapture(
           undefined,
           digest.secret,
         );
-        // The file holds the text, so its draft goes.
-        retireTextSetAside();
         return true;
       };
       // Claim exactly what this settle can carry. The daemon serves one
@@ -4364,6 +4349,7 @@ export function createWorkspaceEngineCapture(
           versionId,
           path: input.path,
           ...(input.contentKind ? { contentKind: input.contentKind } : {}),
+          onDraftObsolete: (draft) => draftStep(async () => void obsoleteDrafts.add(draft)),
           onTypingUnresolved: () => reportSaveState("settling", 0, "status"),
           onDead: () => {
             if (
@@ -5267,7 +5253,6 @@ export function createWorkspaceEngineCapture(
         orphaned: false,
         close: closeEntry,
         holdsItsFile: async () => {
-          if (session.died()) return false;
           const disk = await digestSettledFile(rootPath, input.path);
           if (disk.kind !== "sha256") return disk.kind === "unverifiable";
           if ([lastKnownDiskSha, takenOutside?.sha].includes(disk.sha256)) return true;
@@ -5278,23 +5263,21 @@ export function createWorkspaceEngineCapture(
         releaseKeeping: async () => {
           await observationResync;
           await Promise.all(liveEntry.recordWriters);
-          // In line with the draft a failed save writes, so the newest one stays.
-          const kept = await session.evict(() => {
-            const written = draftSteps.then(() => writeDraft());
-            draftSteps = written.catch(() => undefined).then(discardObsoleteDrafts);
-            return written.catch((error: NodeJS.ErrnoException) => {
-              throw new Error(
-                `“${input.path}” has edits that weren't saved to it, and dohc couldn't keep them (${error.code ?? error.message}). Nothing changed. Check this computer's free space and folder access, then try again.`,
-                { cause: error },
-              );
-            });
+          // An engine that opens again saves the notes its log is ahead of, but no
+          // drawing, and refuses a new version while one is.
+          const owed = !keepsTextInHistory && session.died() && (await liveEntry.holdsItsFile());
+          await session.evict(() => {
+            keptPages.push(input.path);
+            options.onTextKept?.(input.path);
           });
           if (liveYDocSessions.get(input.path) === liveEntry) liveYDocSessions.delete(input.path);
-          if (!kept) retireTextSetAside();
           await draftSteps;
+          if (owed) {
+            scheduleDetachedLockedSettle();
+            await payDetachedLockedDebt();
+          }
           reportSaveState("changed-on-disk", saveStateTokens, "status");
           input.onReleased?.();
-          return kept;
         },
         armRemovalSuppression,
         changedOutside: () => {

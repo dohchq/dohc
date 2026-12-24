@@ -343,3 +343,27 @@ it.skipIf(engine.missing).each(["clean", "unsaved"] as const)(
   },
   60_000,
 );
+
+// Making a version refuses while the engine still holds what the page's file
+// lacks, and a killed engine holds the edits it had recorded.
+it.skipIf(engine.missing).each(["note.md", "Drawing.excalidraw"])(
+  "makes a version straight after the engine under an unsaved %s was killed",
+  async (path) => {
+    const opened = await openDraftVersion([path]);
+    const { capture, file } = opened;
+    try {
+      const page = await opened.openPage(path);
+      page.type(" unsaved");
+      // Its turn comes once the engine has the edit.
+      await page.session.applyDecidedLocalUpdate(() => null);
+      opened.killEngine();
+      expect((await capture.createVersion("Ideas")).keptPages).toEqual([path]);
+      expect((await opened.drafts()).join()).toContain("unsaved");
+      await vi.waitFor(async () => expect(await readFile(file(path), "utf8")).toContain("unsaved"));
+      await expect(capture.createVersion("More")).resolves.not.toHaveProperty("keptPages");
+    } finally {
+      await opened.stop();
+    }
+  },
+  60_000,
+);

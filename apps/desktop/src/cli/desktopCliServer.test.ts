@@ -1787,6 +1787,12 @@ it("tells the CLI and an agent which file stopped a version change", async () =>
   expect(JSON.parse((await cli("create", "Ideas", "--json")).stdout).reason).toBe(
     `Another version is called Ideas. Choose another name.${line}`,
   );
+  f.capture.createVersion.mockRejectedValue(
+    Object.assign(new VersionedTextStoreError("invalid-version-name", "invalid"), { keptPages }),
+  );
+  expect(JSON.parse((await cli("create", "Ideas", "--json")).stdout).reason).toBe(
+    `dohc can't use that name. Choose another name.${line}`,
+  );
   delete (open as { keptPages?: string[] }).keptPages;
 
   // Neither does it matter that the conflicts can't be shown afterwards.
@@ -1811,6 +1817,13 @@ it("tells the CLI and an agent which file stopped a version change", async () =>
   expect(resolved.stderr).toContain("Conflicts are hidden");
   expect(resolved.stderr).toContain(line);
   await rm(join(cwd, ".dohc", "files.toml"));
+  f.capture.resolveConflict.mockImplementation((async () => {
+    f.capture.listOpenConflictsPage.mockRejectedValueOnce(new Error("The list broke."));
+    return { keptPages };
+  }) as never);
+  expect((await cli("resolve", "c1", "--keep", "current")).stderr).toContain(
+    `The list broke.${line}`,
+  );
 
   // The active version is asked for too: its last switch may owe files.
   f.capture.finishVersionSwitch.mockRejectedValue(left);

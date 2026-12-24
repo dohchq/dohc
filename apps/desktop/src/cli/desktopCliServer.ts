@@ -65,6 +65,7 @@ import type { DesktopLinkedChatStore } from "../workspaces/liveLinkedChatStore";
 import type { LiveAgentDispatchStoreHandle } from "../agents/liveAgentDispatchStore";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import {
+  type KeptPages,
   createOverDeletedFileWords,
   requirePublishedWrite,
   type WorkspaceEngineCapture,
@@ -643,13 +644,23 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
     };
     const versions = dependencies.workspaceVersions;
     // A version change as an agent asks for it, on this workspace while it stays attached.
+    const keptPages: string[] = [];
     const asAgent = <Input, Result>(
       change: (
         operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
         input: Input,
         door: VersionDoor,
       ) => Promise<Result>,
-    ) => attached((operation, input: Input) => change(operation, input, "agent"));
+    ) =>
+      attached((operation, input: Input) => {
+        const noted = <From>(from: From): From => {
+          keptPages.push(...((from as KeptPages | undefined)?.keptPages ?? []));
+          return from;
+        };
+        return change(operation, input, "agent").then(noted, (error: unknown) => {
+          throw noted(error);
+        });
+      });
     const writeNewFile = (
       path: string,
       text: string,
@@ -1176,6 +1187,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       ...(capture === null
         ? {}
         : {
+            keptPages,
             versions: {
               list: async (includeArchived) => {
                 const snapshot = await capture.listVersions(
@@ -1242,13 +1254,14 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                 const created = snapshot.versions.find(
                   (version) => version.id === snapshot.activeVersionId,
                 )!;
-                return { id: created.id, name: created.name, keptPages: snapshot.keptPages };
+                return { id: created.id, name: created.name };
               },
               switch: (versionId) => asAgent(versions.switch)({ versionId }),
               merge: async (versionId) => {
-                const { mergedFileCount, unchangedFileCount, conflictCount, keptPages } =
-                  await asAgent(versions.merge)({ versionId });
-                return { mergedFileCount, unchangedFileCount, conflictCount, keptPages };
+                const { mergedFileCount, unchangedFileCount, conflictCount } = await asAgent(
+                  versions.merge,
+                )({ versionId });
+                return { mergedFileCount, unchangedFileCount, conflictCount };
               },
               update: async (versionId) => {
                 const {
@@ -1256,19 +1269,17 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                   unchangedFileCount,
                   conflictCount,
                   skippedProtectedPaths,
-                  keptPages,
                 } = await asAgent(versions.update)({ versionId });
                 return {
                   mergedFileCount,
                   unchangedFileCount,
                   conflictCount,
                   skippedProtectedFileCount: skippedProtectedPaths.length,
-                  keptPages,
                 };
               },
               archive: (versionId, archived) => asAgent(versions.archive)({ versionId, archived }),
-              resolve: (conflictId, resolution) =>
-                asAgent(versions.resolve)({
+              resolve: async (conflictId, resolution) => {
+                await asAgent(versions.resolve)({
                   conflictId,
                   resolution:
                     resolution.keep === "combined"
@@ -1276,7 +1287,8 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                       : resolution.keep === "current"
                         ? { kind: "keep-current" }
                         : { kind: "apply-incoming" },
-                }),
+                });
+              },
             },
             keptCopies: {
               list: () => capture.listKeptCopies(),
