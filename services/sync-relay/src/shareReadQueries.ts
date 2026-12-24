@@ -346,14 +346,7 @@ export function createShareReadQueries(
           maxRawRows,
         },
         (logged) => {
-          const { largeFiles } = storage;
-          const row =
-            largeFiles.present && logged.opKind === "moment.append"
-              ? {
-                  ...logged,
-                  payloadJson: largeFiles.asApplied(logged.relaySeq, logged.payloadJson),
-                }
-              : logged;
+          const row = storage.largeFiles.asApplied(logged);
           // A departed publication names a path its document no longer holds.
           if (row.settlementAdmission?.status === "refused" || row.relayAdmission !== undefined)
             return null;
@@ -546,10 +539,14 @@ export function createShareReadQueries(
           limit: linkFreshnessPageSize,
         });
         if (pagesRead === 0 && rows.length > 0) checkedTo = rows[0]!.relaySeq;
-        for (const row of rows) {
-          if (row.settlementAdmission?.status === "refused" || row.relayAdmission !== undefined)
+        for (const logged of rows) {
+          if (
+            logged.settlementAdmission?.status === "refused" ||
+            logged.relayAdmission !== undefined
+          )
             continue;
-          if (!FILE_FRESHNESS_OP_KINDS.has(row.opKind)) continue;
+          if (!FILE_FRESHNESS_OP_KINDS.has(logged.opKind)) continue;
+          const row = storage.largeFiles.asApplied(logged);
           if (
             filterOpForShare(selector, row.opKind, row.payloadJson, chatResolver).allowed ||
             matchRefusedBoundaryMove(selector, accountlessProjection, row, chatResolver) !== null
@@ -622,9 +619,10 @@ export function createShareReadQueries(
     const level = levelEverywhere(selector);
     if (level !== "edit") {
       // Page past rows the share filter refuses, so they cannot hide an admitted file.
-      const produced = ({ path, row }: { path: string; row: SyncRelayLogRow }) => {
-        if (!matchesSource(storage, workspaceId, versionId, sha256, path, source, row.relaySeq))
+      const produced = ({ path, row: logged }: { path: string; row: SyncRelayLogRow }) => {
+        if (!matchesSource(storage, workspaceId, versionId, sha256, path, source, logged.relaySeq))
           return false;
+        const row = storage.largeFiles.asApplied(logged);
         const decision = filterOpForShare(selector, row.opKind, row.payloadJson, chatResolver);
         if (!decision.allowed || !decision.blobSha256s.includes(sha256)) return false;
         const served = decision.payload as Record<string, unknown>;
@@ -649,7 +647,8 @@ export function createShareReadQueries(
       }
       if (level !== null) return null;
     }
-    const reaches = (row: SyncRelayLogRow) => {
+    const reaches = (logged: SyncRelayLogRow) => {
+      const row = storage.largeFiles.asApplied(logged);
       const decision = filterOpForShare(selector, row.opKind, row.payloadJson, chatResolver);
       if (!decision.allowed || !decision.blobSha256s.includes(sha256)) return false;
       const served = decision.payload as Record<string, unknown>;
@@ -761,7 +760,8 @@ export function createShareReadQueries(
       }),
     ];
     const chatResolver = chatResolverFor(workspaceId);
-    for (const row of candidates) {
+    for (const logged of candidates) {
+      const row = storage.largeFiles.asApplied(logged);
       const decision = filterOpForShare(selector, row.opKind, row.payloadJson, chatResolver);
       if (!decision.allowed || !decision.blobSha256s.includes(sha256)) continue;
       for (const objectId of revisionObjectIds(

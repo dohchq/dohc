@@ -18,7 +18,7 @@ import {
   renewFileParts,
   snapshotFileParts,
 } from "./fileParts";
-import type { SqliteDb } from "./types";
+import type { SqliteDb, SyncRelayLogRow } from "./types";
 
 /** Room an upload leaves for the operation that will name it. */
 const OPERATION_ROOM_BYTES = 1024 * 1024;
@@ -62,15 +62,23 @@ export interface LargeFiles {
   /** Whether this file is stored here in parts. Then only the home's owner may read it. */
   holds(workspaceId: string, sha256: string): boolean;
   /**
-   * Whether the operation at `relaySeq` was outdated when it came, and it or the
-   * file that stayed in its place is kept in parts. It changed no current file.
+   * Whether the operation at `relaySeq` was outdated when it came, and it is
+   * about a large file. It changed no current file.
    */
   outdated(relaySeq: number): boolean;
   /**
-   * The operation at `relaySeq` as a change to the file that was current here.
-   * The answer to a question can start from the other file it is about.
+   * The file that the operation at `relaySeq` replaced here, when that is not
+   * the one it says it starts from.
    */
-  asApplied(relaySeq: number, payloadJson: string): string;
+  replaced(relaySeq: number): { path: string; sha256: string } | null;
+  /**
+   * What the operation at `relaySeq` did here. Its log row can start from a
+   * file that was never current here, such as the other one a question was
+   * about, and name files that a version keeps only for merging.
+   */
+  asApplied<Row extends Pick<SyncRelayLogRow, "relaySeq" | "opKind" | "payloadJson">>(
+    row: Row,
+  ): Row;
   /**
    * Sorts the digests an operation names as file content. `large` ones are stored
    * in parts. `refused` ones the writer can't name: it can't read parts, or the file
@@ -211,19 +219,31 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
           .get(relaySeq) !== undefined
       );
     },
-    asApplied(relaySeq, payloadJson) {
-      const replaced =
+    replaced(relaySeq) {
+      const row =
         present &&
         db
           .prepare(
-            "SELECT replaced_path, replaced_sha256 FROM sync_relay_large_file_answers WHERE relay_seq=?",
+            "SELECT replaced_path, replaced_sha256 FROM sync_relay_large_file_replacements WHERE relay_seq=?",
           )
           .get(relaySeq);
-      if (!replaced) return payloadJson;
-      const op = JSON.parse(payloadJson) as Record<string, unknown>;
-      const { replaced_path: path, replaced_sha256: sha256 } = replaced;
+      return row ? { path: String(row.replaced_path), sha256: String(row.replaced_sha256) } : null;
+    },
+    asApplied(row) {
+      if (!present) return row;
+      if (row.opKind === "version.create") {
+        if (!row.payloadJson.includes('"forkBaseOnly"')) return row;
+        const op = JSON.parse(row.payloadJson) as Record<string, unknown>;
+        if (!Array.isArray(op.forkSnapshots)) return row;
+        const forkSnapshots = op.forkSnapshots.filter((file) => file?.forkBaseOnly !== true);
+        return { ...row, payloadJson: JSON.stringify({ ...op, forkSnapshots }) };
+      }
+      const replaced = row.opKind === "moment.append" && this.replaced(row.relaySeq);
+      if (!replaced) return row;
+      const op = JSON.parse(row.payloadJson) as Record<string, unknown>;
+      const { path, sha256 } = replaced;
       const isDelete = op.operation === "delete";
-      return JSON.stringify({
+      const payloadJson = JSON.stringify({
         ...op,
         operation: isDelete ? "delete" : op.payloadAfterPath === path ? "write" : "rename",
         payloadBeforePath: path,
@@ -232,6 +252,7 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
         beforeBlobSha256: sha256,
         ...(isDelete && { path, payloadAfterPath: path, payloadAfterBlobSha256: sha256 }),
       });
+      return { ...row, payloadJson };
     },
     named(workspaceId, sha256s, readsParts) {
       const large: string[] = [];
@@ -289,17 +310,19 @@ export function recordNamedLargeFilesInTransaction(
   }
 }
 
-/** Keeps what `asApplied` answers, for an answer that replaced this file. */
-export function recordLargeFileAnswerInTransaction(
-  { db, largeFiles }: Pick<StorageContext, "db" | "largeFiles">,
+/** Keeps what `asApplied` or `outdated` answers about a file that was ever large. */
+export function recordLargeFileChangeInTransaction(
+  db: SqliteDb,
   relaySeq: number,
-  replaced: { path: string; sha256: string },
+  did: { path: string; sha256: string } | "outdated",
 ): void {
-  if (largeFiles.present)
-    db.prepare("INSERT INTO sync_relay_large_file_answers VALUES(?,?,?)").run(
+  if (did === "outdated")
+    db.prepare("INSERT INTO sync_relay_large_file_outdated_ops(relay_seq) VALUES(?)").run(relaySeq);
+  else
+    db.prepare("INSERT INTO sync_relay_large_file_replacements VALUES(?,?,?)").run(
       relaySeq,
-      replaced.path,
-      replaced.sha256,
+      did.path,
+      did.sha256,
     );
 }
 

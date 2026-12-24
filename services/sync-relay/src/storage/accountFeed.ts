@@ -83,7 +83,6 @@ export function accountFeedLogRows(
          AND json_extract(l.payload_json, '$.beforePresent') = 'present'
          AND json_extract(l.payload_json, '$.beforeObjectId') = m.object_id
          AND json_extract(l.payload_json, '$.conflictId') IS NULL
-         AND json_extract(l.payload_json, '$.answersMomentId') IS NULL
          AND json_extract(l.payload_json, '$.path') = m.path
          AND json_extract(l.payload_json, '$.beforePath') = m.path
          AND json_extract(l.payload_json, '$.payloadBeforePath') = m.path
@@ -117,7 +116,8 @@ export function accountFeedLogRows(
                   storage.largeFiles.stored(input.workspaceId, [
                     String(row.before_sha256),
                     String(row.blob_sha256),
-                  ]).size === 0,
+                  ]).size === 0 &&
+                  !storage.largeFiles.replaced(Number(row.relay_seq)),
               }
             : null,
       })),

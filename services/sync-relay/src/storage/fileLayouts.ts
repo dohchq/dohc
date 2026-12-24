@@ -23,7 +23,7 @@ export function createLargeFileTables(db: SqliteDb): void {
   db.exec(`CREATE TABLE IF NOT EXISTS sync_relay_large_file_outdated_ops (
       relay_seq INTEGER PRIMARY KEY REFERENCES sync_relay_log(relay_seq) ON DELETE CASCADE
     ) STRICT;
-    CREATE TABLE IF NOT EXISTS sync_relay_large_file_answers (
+    CREATE TABLE IF NOT EXISTS sync_relay_large_file_replacements (
       relay_seq INTEGER PRIMARY KEY REFERENCES sync_relay_log(relay_seq) ON DELETE CASCADE,
       replaced_path TEXT NOT NULL,
       replaced_sha256 TEXT NOT NULL

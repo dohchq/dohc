@@ -81,7 +81,18 @@ function names(sha256: string, options: Record<string, unknown> = {}) {
 
 async function home(options: OpenSyncRelayStorageOptions = {}) {
   const storage = await testStorage({ largeFiles: true, ...options });
-  const h = handler(storage);
+  const h = handler(storage, {
+    relayExchangeKey: RELAY_EXCHANGE_KEY,
+    publicEditRelease: { version: 1 },
+    namedBrowserSessionLimits: {
+      maxSessions: 8,
+      retentionMs: 60_000,
+      maxPendingRequests: 4,
+      maxRequestBytes: 8192,
+      maxResponseBytes: 16384,
+      timeoutMs: 1000,
+    },
+  });
   await claimWorkspace(h, OWNER, HOME);
   return { storage, h, now: engine(h), old: engine(h, false) };
 }
@@ -260,6 +271,7 @@ describe("receiving", () => {
       const { storage } = await synced();
       const { db } = storage as unknown as { db: SqliteDb };
       db.exec("DROP TABLE sync_relay_large_file_outdated_ops");
+      db.exec("DROP TABLE sync_relay_large_file_replacements");
       const path = storagePath(storage);
       closeTestStorage(storage);
       const again = engine(handler(reopenTestStorage(path, { largeFiles: on })));
@@ -386,7 +398,7 @@ describe("access", () => {
     const share = (access: string) =>
       createShare(f.h, OWNER, HOME, { recipientUserId: access, paths: ["docs"], access });
     const shares = { view: await share("view"), edit: await share("edit") };
-    const log = async (reader: "view" | "edit") => {
+    const log = async (reader: "view" | "edit", shown = smallFiles(f.storage)) => {
       const response = await f.h(request(reader, `/sync/shares/${shares[reader]}/log?since=0`));
       const text = await response.text();
       expect(response.status, text).toBe(200);
@@ -394,9 +406,13 @@ describe("access", () => {
       const { ops } = JSON.parse(text) as { ops: RelayOp[] };
       // An open Edit page makes of these exactly the small files that are there now.
       if (reader === "edit")
-        expect(filesFromLog(ops).map(({ path, blobSha256 }) => [path, blobSha256])).toEqual(
-          smallFiles(f.storage),
-        );
+        expect(filesFromLog(ops).map(({ path, blobSha256 }) => [path, blobSha256])).toEqual(shown);
+      // Neither reader is told of a file and then refused it.
+      for (const [path, sha256] of smallFiles(f.storage)) {
+        if (!shown.some((file) => file[0] === path)) continue;
+        const blob = `/sync/shares/${shares[reader]}/blobs/${String(sha256)}`;
+        expect((await f.h(request(reader, blob))).status, String(path)).toBe(200);
+      }
       return (ops as { payload: Record<string, unknown> }[]).map(({ payload }) => [
         payload.operation,
         payload.payloadAfterPath ?? payload.payloadBeforePath,
@@ -559,11 +575,13 @@ describe("access", () => {
       ["docs/note.mov", null],
     ] as const) {
       const { write, remove, log } = await shared();
-      // Two computers change the first file. The second change is outdated, but
-      // the answer starts from it.
+      await write(clip, first, file.sha256);
+      await write(clip, file.sha256, first);
+      // Two computers change that file. The second change is outdated, but the
+      // answer starts from it.
       await write(clip, first, last);
       await write(path, first, chosen ?? note, "clip", clip);
-      const answer = { beforeLatestMomentId: "moment-2", answersMomentId: "moment-1" };
+      const answer = { beforeLatestMomentId: "moment-4", answersMomentId: "moment-3" };
       if (chosen) await write(path, chosen, chosen, "clip", path, answer);
       else await remove(path, note, "clip", answer);
       const isShared = chosen === note;
@@ -584,6 +602,112 @@ describe("access", () => {
       await log("edit");
       await closeTestStorages();
     }
+  });
+
+  it("keeps one name for a file that two computers renamed, whichever is chosen", async () => {
+    const [first, last, note] = ["first", "last", "note"].map(sha256Hex) as [
+      string,
+      string,
+      string,
+    ];
+    const clip = "docs/clip.mov";
+    for (const [one, two] of [
+      ["docs/cut.mov", "docs/end.mov"],
+      ["private/cut.mov", "docs/end.mov"],
+      ["docs/cut.mov", "private/end.mov"],
+      [null, "docs/end.mov"],
+    ] as const)
+      for (const kept of ["one", "two"] as const)
+        for (const startsFrom of ["one", "two"] as const) {
+          if (!one && startsFrom === "one") continue;
+          const { write, remove, log, storage } = await shared();
+          await write(clip, first, file.sha256);
+          await write(clip, file.sha256, first);
+          if (one) await write(one, first, last, "clip", clip);
+          else await remove(clip, first, "clip");
+          await write(two, first, note, "clip", clip, { beforeLatestMomentId: "moment-2" });
+          // As with any file, a folder keeps what it had of one that is moved out
+          // of it, and doesn't show a move back in.
+          const moved = one?.startsWith("private/") ? [[clip, first]] : undefined;
+          await log("edit", moved);
+          await log("view", moved);
+          const [from, content] = startsFrom === "one" ? [one!, last] : [two, note];
+          const answer =
+            startsFrom === "one"
+              ? { beforeLatestMomentId: "moment-3", answersMomentId: "moment-4" }
+              : { beforeLatestMomentId: "moment-4", answersMomentId: "moment-3" };
+          if (kept === "two") await write(two, content, note, "clip", from, answer);
+          else if (one) await write(one, content, last, "clip", from, answer);
+          else await remove(two, content, "clip", answer);
+          const chosen = kept === "two" ? [two, note] : one && [one, last];
+          const { db } = storage as unknown as { db: SqliteDb };
+          expect(
+            db
+              .prepare("SELECT path, blob_sha256 FROM sync_relay_current_files")
+              .all()
+              .map((row) => [row.path, row.blob_sha256]),
+          ).toEqual(chosen ? [chosen] : []);
+          const leaves = kept === "two" && two.startsWith("private/");
+          await log("edit", leaves ? [[one!, last]] : moved);
+          await log("view", leaves ? [] : moved);
+          await closeTestStorages();
+        }
+  });
+
+  it("shows no file that a version keeps only for merging", async () => {
+    const { h, now } = await shared();
+    const row = (path: string, text: string) => ({
+      path,
+      objectId: path,
+      blobSha256: sha256Hex(text),
+      contentKind: "binary",
+      updatedAtMs: 1,
+      latestMomentId: path,
+      metadata: {},
+    });
+    const forkSnapshots = [
+      row("docs/clip.mov", "last"),
+      { ...row("docs/old.mov", "note"), forkBaseOnly: true },
+    ];
+    const version = { versionId: "copy", name: "Copy", kind: "named", createdAtMs: 1 };
+    const op = { ...logOp("version.create", { ...version, forkSnapshots }), originSeq: 0 };
+    expect((await now.append([op], "origin-b")).status).toBe(200);
+    for (const access of ["view", "edit"]) {
+      const share = await createShare(h, OWNER, HOME, {
+        recipientUserId: `copy-${access}`,
+        paths: ["docs"],
+        access,
+        versionId: "copy",
+      });
+      const get = (path: string) => h(request(`copy-${access}`, `/sync/shares/${share}${path}`));
+      const { ops } = (await json(await get("/log?since=0"))) as { ops: RelayOp[] };
+      expect(JSON.stringify(ops)).not.toContain("old.mov");
+      expect(JSON.stringify(ops)).toContain("clip.mov");
+      expect((await get(`/blobs/${sha256Hex("last")}`)).status).toBe(200);
+      expect((await get(`/blobs/${sha256Hex("note")}`)).status).toBe(404);
+    }
+  });
+
+  it("keeps the earlier content of an answer that started outside the folder", async () => {
+    const { write, linked, h, shares } = await shared();
+    const [first, last, note] = ["first", "last", "note"].map(sha256Hex) as [
+      string,
+      string,
+      string,
+    ];
+    const [clip, cut] = ["docs/clip.mov", "docs/cut.mov"];
+    await write(clip, first, file.sha256);
+    await write(clip, file.sha256, first);
+    await write(cut, first, last, "clip", clip);
+    await write("private/end.mov", first, note, "clip", clip);
+    const answer = { beforeLatestMomentId: "moment-4", answersMomentId: "moment-3" };
+    await write(cut, note, note, "clip", "private/end.mov", answer);
+    await write(cut, note, first);
+    const earlier = `/sync/shares/${shares.edit}/blobs/${note}`;
+    expect((await h(request("edit", earlier))).status).toBe(200);
+    const link = await linked("edit");
+    expect((await link(`/blobs/${note}`)).status).toBe(200);
+    expect((await link(`/blobs/${first}`)).status).toBe(200);
   });
 
   it("shows an answer although another file has the name it starts from", async () => {
@@ -619,13 +743,24 @@ describe("access", () => {
     await write(clip, last, file.sha256);
     await write(clip, file.sha256, first);
     await write(clip, first, last);
-    // An answer can replace a file that has another name.
-    await write(clip, last, last, "clip", clip, { answersMomentId: "moment-3" });
+    // Another computer renamed it. The second answer starts from content that
+    // this one no longer has.
+    await write("docs/cut.mov", first, last, "clip", clip);
+    await write(clip, last, first, "clip", clip, {
+      beforeLatestMomentId: "moment-4",
+      answersMomentId: "moment-5",
+    });
+    await write(clip, last, last, "clip", clip, {
+      beforeLatestMomentId: "moment-4",
+      answersMomentId: "moment-6",
+    });
     const input = { workspaceId: HOME, after: 0, through: 1_000, limit: 1_000 };
     expect(storage.accountFeedLogRows(input).map((row) => row.moment?.contentOnly)).toEqual([
       false,
       true,
       false,
+      false,
+      true,
       false,
       true,
       false,

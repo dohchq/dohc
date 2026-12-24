@@ -186,7 +186,15 @@ function largeFileHome() {
         made.byteLength,
         made.recordedAtMs,
       );
-    applyCurrentFileOp(statements, "ws", opKind, json, relaySeq);
+    return applyCurrentFileOp(
+      statements,
+      "ws",
+      opKind,
+      json,
+      relaySeq,
+      () => false,
+      (objectId) => objectId === "film",
+    );
   };
   type State = { id: string; path: string; sha: string } | null;
   const change = (
@@ -211,7 +219,7 @@ function largeFileHome() {
       byteLength: 1,
       ...more,
     });
-    return after && { id, ...after };
+    return after && { ...after, id };
   };
   const files = (versionId = "main") =>
     db
@@ -244,6 +252,139 @@ it("replaces whichever side is current with the answer to a question about a lar
         home.db.close();
       }
     }
+  }
+});
+
+it("never lists a large file under two names, whichever computer renamed it first", () => {
+  for (const kept of ["cut", "end", "deleted"] as const) {
+    const home = largeFileHome();
+    try {
+      const start = home.change("m0", null, { path: "film.mov", sha: sha("a") });
+      const cut = home.change("m1", start, { path: "cut.mov", sha: sha("b") });
+      const end = home.change("m2", start, { path: "end.mov", sha: sha("c") });
+      home.change("m3", start, { path: "film.mov", sha: sha("d") });
+      home.change("m4", null, { path: "new.mov", sha: sha("e") });
+      expect(home.files()).toEqual(["cut.mov=b"]);
+      home.change("m5", end, { cut, end, deleted: null }[kept], { answersMomentId: "m1" });
+      expect(home.files()).toEqual({ cut: ["cut.mov=b"], end: ["end.mov=c"], deleted: [] }[kept]);
+    } finally {
+      home.db.close();
+    }
+  }
+});
+
+it("takes two answers when three computers changed a large file at once", () => {
+  const home = largeFileHome();
+  try {
+    const start = home.change("m0", null, { path: "film.mov", sha: sha("a") });
+    home.change("m1", start, { path: "film.mov", sha: sha("b") });
+    const second = home.change("m2", start, { path: "cut.mov", sha: sha("c") });
+    home.change("m3", start, { path: "end.mov", sha: sha("d") });
+    // Nobody chose between these two and the one that is current.
+    const chosen = home.change("m4", second, second, { answersMomentId: "m3" });
+    expect(home.files()).toEqual(["film.mov=b"]);
+    home.change("m5", chosen, chosen, { answersMomentId: "m1" });
+    expect(home.files()).toEqual(["cut.mov=c"]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("goes on from a change to a large file whose name was taken when it came", () => {
+  const home = largeFileHome();
+  try {
+    const start = home.change("m0", null, { path: "film.mov", sha: sha("a") });
+    const other = home.change(
+      "n0",
+      null,
+      { path: "cut.mov", sha: sha("b") },
+      { objectId: "other" },
+    );
+    const moved = home.change("m1", start, { path: "cut.mov", sha: sha("b") });
+    expect(home.files()).toEqual(["cut.mov=b", "film.mov=a"]);
+    // The same content under the same name is still another file.
+    home.change("m2", moved, null);
+    expect(home.files()).toEqual(["cut.mov=b"]);
+    home.change("m3", moved, null);
+    expect(home.files()).toEqual(["cut.mov=b"]);
+    home.change("n1", other, null, { objectId: "other" });
+    expect(home.files()).toEqual([]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("leaves a large file as it is when an answer can't take its name, then goes on from it", () => {
+  const home = largeFileHome();
+  try {
+    const start = home.change("m0", null, { path: "film.mov", sha: sha("a") });
+    home.change("m1", start, { path: "film.mov", sha: sha("b") });
+    const second = home.change("m2", start, { path: "cut.mov", sha: sha("c") });
+    const other = { objectId: "other" };
+    const note = home.change("n0", null, { path: "cut.mov", sha: sha("e") }, other);
+    const chosen = home.change("m3", second, second, { answersMomentId: "m1" });
+    expect(home.files()).toEqual(["cut.mov=e", "film.mov=b"]);
+    home.change("m4", chosen, chosen, { path: "../cut.mov", payloadAfterPath: "../cut.mov" });
+    expect(home.files()).toEqual(["cut.mov=e", "film.mov=b"]);
+
+    home.change("n1", note, null, other);
+    home.change("m5", chosen, { path: "cut.mov", sha: sha("d") });
+    expect(home.files()).toEqual(["cut.mov=d"]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("takes the first change to a large file that a version began with", () => {
+  const home = largeFileHome();
+  try {
+    const row = { path: "film.mov", objectId: "film", blobSha256: sha("a"), contentKind: "binary" };
+    home.append("version.create", { versionId: "copy", forkSnapshots: [row] });
+    const start = { id: "m0", path: "film.mov", sha: sha("a") };
+    home.change("c1", start, { path: "cut.mov", sha: sha("b") }, { versionId: "copy" });
+    expect(home.files("copy")).toEqual(["cut.mov=b"]);
+    expect(home.files()).toEqual([]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("gives an answer no meaning for a file that was never large", () => {
+  const home = largeFileHome();
+  try {
+    const more = { objectId: "note" };
+    const start = home.change("m0", null, { path: "note.bin", sha: sha("a") }, more);
+    home.change("m1", null, null, { ...more, answersMomentId: "m0", path: "elsewhere.bin" });
+    home.change("m2", { ...start!, sha: sha("b") }, null, { ...more, answersMomentId: "m0" });
+    expect(home.files()).toEqual(["note.bin=a"]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("finds a large file here without reading every other file", () => {
+  const { db } = largeFileHome();
+  try {
+    const plans: string[] = [];
+    const spy = {
+      prepare: (sql: string) => {
+        if (sql.includes("moment_id") && sql.includes("sync_relay_current_files f"))
+          plans.push(
+            ...db
+              .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+              .all("ws", "film", "main")
+              .map((row) => String(row.detail)),
+          );
+        return db.prepare(sql);
+      },
+    };
+    currentFileStatements(spy as unknown as SqliteDb);
+    expect(plans).toEqual([
+      expect.stringMatching(/^SEARCH m USING .*workspace_id=\?.* AND object_id=\?\)$/u),
+      expect.stringMatching(/^SEARCH f USING .*path=\?/u),
+    ]);
+  } finally {
+    db.close();
   }
 });
 

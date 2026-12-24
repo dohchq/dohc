@@ -233,7 +233,9 @@ interface CurrentFileStatements {
   put: ReturnType<SqliteDb["prepare"]>;
   key: ReturnType<SqliteDb["prepare"]>;
   remove: ReturnType<SqliteDb["prepare"]>;
-  leftBy: ReturnType<SqliteDb["prepare"]>;
+  ofObject: ReturnType<SqliteDb["prepare"]>;
+  isAnotherFile: ReturnType<SqliteDb["prepare"]>;
+  follows: ReturnType<SqliteDb["prepare"]>;
 }
 
 // A current file and its collision key. Removing the file removes the key.
@@ -330,13 +332,29 @@ export function currentFileStatements(db: SqliteDb): CurrentFileStatements {
       `DELETE FROM sync_relay_current_files
        WHERE workspace_id = ? AND version_id = ? AND path = ?`,
     ),
-    leftBy: db.prepare(
-      `SELECT f.path, f.blob_sha256
-       FROM sync_relay_object_moments m INDEXED BY idx_sync_relay_object_moments_identity
-       JOIN sync_relay_current_files f
+    // Newest first, so a file that is here is found at once.
+    ofObject: db.prepare(
+      `SELECT f.path, f.blob_sha256, m.moment_id, m.relay_seq
+       FROM sync_relay_object_moments m
+       JOIN sync_relay_current_files f INDEXED BY idx_sync_relay_current_files_path
          ON f.workspace_id = m.workspace_id AND f.version_id = m.version_id
         AND f.path = m.path AND f.state_relay_seq = m.relay_seq
-       WHERE m.workspace_id = ? AND m.object_id = ? AND m.version_id = ? AND m.moment_id IN (?, ?)`,
+       WHERE m.workspace_id = ? AND m.object_id = ? AND m.version_id = ?
+       ORDER BY m.relay_seq DESC LIMIT 1`,
+    ),
+    // A file a version began with is not known by its object here.
+    isAnotherFile: db.prepare(
+      `SELECT 1 FROM sync_relay_current_files f INDEXED BY idx_sync_relay_current_files_path
+       JOIN sync_relay_log l ON l.relay_seq = f.state_relay_seq
+       WHERE f.workspace_id = ? AND f.version_id = ? AND f.path = ? AND l.op_kind = 'moment.append'`,
+    ),
+    follows: db.prepare(
+      `SELECT json_extract(l.payload_json, '$.beforeLatestMomentId') AS before,
+              json_extract(l.payload_json, '$.answersMomentId') AS answers
+       FROM sync_relay_object_moments m INDEXED BY idx_sync_relay_object_moments_identity
+       JOIN sync_relay_log l ON l.relay_seq = m.relay_seq
+       WHERE m.workspace_id = ? AND m.object_id = ? AND m.moment_id = ? AND m.version_id = ?
+         AND m.relay_seq > ?`,
     ),
   };
 }
@@ -360,7 +378,49 @@ function digest(value: unknown): string | null {
   return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value) ? value : null;
 }
 
-/** Returns the file that the answer to a question about a large file replaced, if any. */
+/** How far back a change to a large file may start from the file that is here. */
+const MAX_CHANGES_BEHIND = 64;
+
+/**
+ * Whether a change to a large file comes after the one that made the file what
+ * it is here. It can follow changes that were outdated here, and the answer to
+ * a question follows both files that it is about.
+ */
+function comesAfter(
+  statements: CurrentFileStatements,
+  change: {
+    workspaceId: string;
+    objectId: string;
+    versionId: string;
+    payload: Record<string, unknown>;
+    here: Record<string, unknown>;
+  },
+): boolean {
+  const { workspaceId, objectId, versionId, payload, here } = change;
+  const next = [payload.beforeLatestMomentId, payload.answersMomentId];
+  const seen = new Set<string>();
+  while (next.length > 0 && seen.size < MAX_CHANGES_BEHIND) {
+    const momentId = readableString(next.pop());
+    if (!momentId || seen.has(momentId)) continue;
+    if (momentId === here.moment_id) return true;
+    seen.add(momentId);
+    const row = statements.follows.get(
+      workspaceId,
+      objectId,
+      momentId,
+      versionId,
+      Number(here.relay_seq),
+    );
+    if (row) next.push(row.before, row.answers);
+  }
+  return false;
+}
+
+/**
+ * For a file that was ever large, a change takes effect only when it follows
+ * the one that is current here, so the file never has two names. Returns the
+ * file it replaced when that is not the one it starts from.
+ */
 export function applyCurrentFileOp(
   statements: CurrentFileStatements,
   workspaceId: string,
@@ -368,7 +428,8 @@ export function applyCurrentFileOp(
   payloadJson: string,
   relaySeq: number,
   replacesStoredFile: () => boolean = () => false,
-): { path: string; sha256: string } | undefined {
+  wasLarge: (objectId: string) => boolean = () => false,
+): { path: string; sha256: string } | "outdated" | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(payloadJson);
@@ -416,39 +477,35 @@ export function applyCurrentFileOp(
   if (!hasNoBefore && !before) return;
   if (!optionalPathAliasMatches(payload.beforePath, before?.path ?? null)) return;
 
-  // The answer to a question about a large file starts from one of the two
-  // files and names the other. Either can be the one that is current here.
-  const answered = readableString(payload.answersMomentId);
-  const left = answered
-    ? statements.leftBy
-        .all(
+  const objectId = readableString(payload.objectId);
+  if (objectId !== null && wasLarge(objectId)) {
+    const here = statements.ofObject.get(workspaceId, objectId, versionId);
+    // Another file at the name it starts from is not the file it is about.
+    if (!here && before && statements.isAnotherFile.get(workspaceId, versionId, before.path))
+      return "outdated";
+    if (here && (before?.path !== here.path || before?.blobSha256 !== here.blob_sha256)) {
+      if (!comesAfter(statements, { workspaceId, objectId, versionId, payload, here }))
+        return "outdated";
+      const replaced = { path: String(here.path), sha256: String(here.blob_sha256) };
+      const to = operation === "delete" ? null : trackedPath(payload.payloadAfterPath);
+      const blobSha256 = digest(payload.payloadAfterBlobSha256);
+      if (operation !== "delete") {
+        if (!to || !blobSha256 || !optionalPathAliasMatches(payload.path, to)) return "outdated";
+        if (to !== replaced.path && statements.get.get(workspaceId, versionId, to))
+          return "outdated";
+      }
+      removeCurrentFile(statements, workspaceId, versionId, replaced.path);
+      if (to && blobSha256)
+        putCurrentFile(statements, {
           workspaceId,
-          readableString(payload.objectId),
           versionId,
-          readableString(payload.beforeLatestMomentId),
-          answered,
-        )
-        .map((row) => ({ path: String(row.path), sha256: String(row.blob_sha256) }))
-    : [];
-  if (left.length > 0) {
-    const path = operation === "delete" ? null : trackedPath(payload.payloadAfterPath);
-    const blobSha256 = digest(payload.payloadAfterBlobSha256);
-    if (operation !== "delete") {
-      if (!path || !blobSha256 || !optionalPathAliasMatches(payload.path, path)) return;
-      const isFree = left.some((old) => old.path === path);
-      if (!isFree && statements.get.get(workspaceId, versionId, path) !== undefined) return;
+          path: to,
+          blobSha256,
+          contentKind: payload.payloadAfterContentKind === "binary" ? "binary" : "text",
+          relaySeq,
+        });
+      return replaced;
     }
-    for (const old of left) removeCurrentFile(statements, workspaceId, versionId, old.path);
-    if (path && blobSha256)
-      putCurrentFile(statements, {
-        workspaceId,
-        versionId,
-        path,
-        blobSha256,
-        contentKind: payload.payloadAfterContentKind === "binary" ? "binary" : "text",
-        relaySeq,
-      });
-    return left[0];
   }
 
   if (operation === "delete") {
