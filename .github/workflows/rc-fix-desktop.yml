@@ -9,7 +9,7 @@ on:
 permissions:
   contents: read
 env:
-  RC: 4039ad4067d6a4cbf03adc0c15239b61f909ee11
+  RC: 6340507a56ed7b21782bce6fc34f86fc289c4307
   VERSION: 0.4.1-nightly.20261223.209.1
 jobs:
   build:
