@@ -5,8 +5,11 @@ import {
   APP_PUBLICATION_MAX_BLOB_BYTES,
   APP_PUBLICATION_MAX_BUNDLE_BYTES,
 } from "@dohc/security-contract/app-publication";
+import { APP_OPERATION_HEADER } from "@dohc/security-contract/app-backend";
 import { markDatasetServerNotFound } from "../ipc/errorWords";
 import { readDatasetResponse } from "../ipc/readDatasetResponse";
+import type { AppData } from "../ipc/bridgeContract";
+import { readData, writeData } from "./appData";
 import { createLocalAppLaunchHost, LocalAppUnavailableError } from "./localAppLaunch";
 import { classifyServerError } from "./serverDatasetApps";
 import type { ShareViewIdentity } from "./registryStore";
@@ -88,7 +91,13 @@ export async function receivedCanvasApp(input: {
     )
       throw unavailable();
   };
-  const request = async (action: string, body: unknown, active = signal) => {
+  const request = async (
+    action: string,
+    body: unknown,
+    active = signal,
+    // What the server says the approved operation does. An older server doesn't say.
+    answered?: (operation: string | null) => void,
+  ) => {
     current();
     let init: RequestInit;
     if (action === "upload") {
@@ -122,6 +131,7 @@ export async function receivedCanvasApp(input: {
       if (response.ok || response.status === 409) {
         const value = await readDatasetResponse(response, action, active);
         current();
+        answered?.(response.headers.get(APP_OPERATION_HEADER));
         if (response.ok) return value;
       } else await response.body?.cancel();
     } catch (error) {
@@ -145,10 +155,37 @@ export async function receivedCanvasApp(input: {
       active,
     );
   };
+  /** Runs what the app asked for, and tells its widget what it read or wrote. */
+  const watched = async (
+    action: string,
+    body: unknown,
+    active: AbortSignal | undefined,
+    onData: (data: AppData) => void,
+  ) => {
+    if (action !== "invoke" && action !== "query") return request(action, body, active);
+    const asked = body as { operation?: unknown; input?: unknown; dataset?: unknown };
+    // The share names no Collection, only the app's own name for it.
+    const dataset = typeof asked.dataset === "string" ? asked.dataset : "";
+    let kind: string | null = null;
+    const run = () => request(action, body, active, (operation) => (kind = operation));
+    // Only the answer says whether this was a write, so it counts as one until then.
+    const answer =
+      action === "query"
+        ? await run()
+        : await writeData(onData, run, (value) =>
+            kind === "write"
+              ? { dataset, revision: (value as { revision?: unknown } | null)?.revision }
+              : null,
+          );
+    // Without the server's word every answer is compared, so a change made elsewhere is never missed.
+    const data = kind === "write" ? null : readData(dataset, asked, answer);
+    if (data) onData(data);
+    return answer;
+  };
   return {
     publicationId,
     /** `onCrash` hears only that the app stopped. Its error can name the owner's private data. */
-    async launch(onCrash: () => void) {
+    async launch(onCrash: () => void, onData: (data: AppData) => void) {
       if (
         selected.files.reduce((total, file) => total + file.byteLength, 0) >
         APP_PUBLICATION_MAX_BUNDLE_BYTES
@@ -180,7 +217,7 @@ export async function receivedCanvasApp(input: {
           browserPublication: () => ({ files, authorityRevision }),
           assertBrowserPublication: current,
           checkBrowserPublication: check,
-          request: (_id, action, body, active) => request(action, body, active),
+          request: (_id, action, body, active) => watched(action, body, active, onData),
           readBrowserFile: (_id, body, active) => request("file", body, active),
         },
       });
@@ -188,6 +225,7 @@ export async function receivedCanvasApp(input: {
         const launch = await host.launchSession(publicationId, signal, {
           keepAlive: true,
           onCrash: () => onCrash(),
+          onData,
         });
         launch.ended.addEventListener("abort", () => lifetime.abort(), { once: true });
         return launch;

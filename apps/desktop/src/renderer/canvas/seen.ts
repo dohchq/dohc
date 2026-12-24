@@ -1,5 +1,6 @@
 import { createContext, use } from "react";
 import { z } from "zod";
+import type { AppData } from "../../ipc/bridgeContract";
 import { answered, AppReads, ownWrite, readsDue, readsShown, type AppRead } from "./appReads";
 
 // What each widget last showed this person, kept on this device. It holds short fingerprints and
@@ -26,12 +27,6 @@ type Widget = Entry & {
   reports: boolean;
   elsewhere?: { at: number; later?: ReturnType<typeof setTimeout> };
 };
-
-/** What main saw a widget's app do. A write ends with where it was saved, if it was. */
-export type AppEvent =
-  | ({ kind: "read" } & AppRead)
-  | { kind: "write"; id: string }
-  | { kind: "wrote"; id: string; saved?: { dataset: string; revision: number } };
 
 const APP_SAVE_MS = 250;
 // Edits closer together than this are one change, such as a person typing on another computer.
@@ -125,8 +120,15 @@ export class SeenCanvas {
    * An app in this widget read or wrote. An answer that came while a write of its own was out says
    * nothing until that write has ended, since the write may be what changed it.
    */
-  app(id: string, event: AppEvent): void {
+  app(id: string, event: AppData): void {
+    if (event.kind === "files") return this.appFiles(id, event.digest);
     const widget = this.widget(id);
+    if (event.kind === "work") {
+      // Ids only go up, and an app can ask for older arrivals again.
+      const known = Number(widget.next.get("work") ?? widget.shown.work ?? -1);
+      if (event.id > known) this.show(id, "work", String(event.id));
+      return;
+    }
     const reads = (widget.app ??= {});
     if (event.kind === "write") {
       widget.writes.add(event.id);
@@ -137,6 +139,18 @@ export class SeenCanvas {
       if (event.saved) ownWrite(reads, event.saved.dataset, event.saved.revision);
       for (const { waits } of widget.held) waits.delete(event.id);
     } else widget.held.push({ read: event, waits: new Set(widget.writes) });
+    this.compare(id, widget, reads);
+  }
+
+  /** The app started again, so nobody says how the writes it had out ended. */
+  private restarted(id: string, widget: Widget) {
+    if (widget.writes.size === 0) return;
+    widget.writes.clear();
+    for (const { waits } of widget.held) waits.clear();
+    this.compare(id, widget, (widget.app ??= {}));
+  }
+
+  private compare(id: string, widget: Widget, reads: AppReads) {
     let due = false;
     // In the order they came.
     while (widget.held[0]?.waits.size === 0)
@@ -146,8 +160,9 @@ export class SeenCanvas {
   }
 
   /** The files of the app this widget runs. Other files ask other questions, so its answers start over. */
-  appFiles(id: string, digest: string): void {
+  private appFiles(id: string, digest: string): void {
     const widget = this.widget(id);
+    this.restarted(id, widget);
     const known = widget.next.get("files") ?? widget.shown.files;
     if (known !== undefined && known !== digest) {
       delete widget.app;
@@ -282,8 +297,7 @@ export function seenCanvas(home: string, canvas: string): SeenCanvas {
 export interface SeenWidget {
   show(part: string, value: string, own?: boolean): void;
   markUnseen(): void;
-  app(event: AppEvent): void;
-  appFiles(digest: string): void;
+  app(event: AppData): void;
   editing(): () => void;
   edited(here: boolean): void;
   /** Whether an edit made in this window was made in this widget: the person is in no other one. */

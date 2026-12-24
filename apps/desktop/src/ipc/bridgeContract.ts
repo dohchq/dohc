@@ -4259,6 +4259,30 @@ const ViewShortcutEvent = z
     metaKey: z.boolean(),
   })
   .strict();
+const AppDataRead = {
+  kind: z.literal("read"),
+  // The Collection it read, the read itself and its answer, the last two as hashes.
+  dataset: z.string(),
+  read: z.string(),
+  answer: z.string(),
+};
+/** What a canvas app read and wrote. A write ends with where it was saved, if it was. */
+export const AppData = z.union([
+  z.strictObject({ ...AppDataRead, revision: z.number() }),
+  // Files have no revision: a token for what they held, and when they were read.
+  z.strictObject({ ...AppDataRead, token: z.string(), at: z.number() }),
+  z.strictObject({ kind: z.literal("write"), id: z.string() }),
+  z.strictObject({
+    kind: z.literal("wrote"),
+    id: z.string(),
+    saved: z.strictObject({ dataset: z.string(), revision: z.number() }).optional(),
+  }),
+  // The newest arrival in a work summary it read.
+  z.strictObject({ kind: z.literal("work"), id: z.number() }),
+  // The files it runs.
+  z.strictObject({ kind: z.literal("files"), digest: z.string() }),
+]);
+export type AppData = z.infer<typeof AppData>;
 export const AppViewEvent = z.discriminatedUnion("kind", [
   CanvasInputEvent,
   z.object({ viewId: AppViewId, kind: z.literal("approval-ended") }).strict(),
@@ -4279,6 +4303,7 @@ export const AppViewEvent = z.discriminatedUnion("kind", [
     kind: z.literal("app-crashed"),
     message: appNoticeLine(500),
   }),
+  z.strictObject({ viewId: AppViewId, kind: z.literal("app-data"), data: AppData }),
   z.strictObject({ viewId: AppViewId, kind: z.literal("app-open-access") }),
   // A preview visitor signed in or out in the app, so the tab opens again as that visitor.
   z.strictObject({

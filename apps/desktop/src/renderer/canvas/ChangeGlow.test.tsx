@@ -304,6 +304,56 @@ it("lights an app whose answer an outside change made different, and not again a
   expect(seen.beat("a")).toBe(0);
 });
 
+it("stays quiet as a list turns overdue at midnight, and lights for the next outside edit", async () => {
+  const seen = canvas();
+  seen.app("a", read(4, "nothing overdue"));
+  seen.app("a", read(4, "one overdue"));
+  expect(seen.beat("a")).toBe(0);
+  seen.app("a", read(5, "two overdue"));
+  expect(seen.beat("a")).toBeGreaterThan(0);
+  seen.seen("a");
+  seen.app("a", read(5, "two overdue"));
+  expect(seen.beat("a")).toBe(0);
+});
+
+it("lights for an outside edit made during a reload that also crosses midnight", async () => {
+  vi.useFakeTimers();
+  canvas().app("a", read(4, "monday"));
+  vi.runAllTimers();
+  vi.useRealTimers();
+  const seen = canvas();
+  seen.app("a", { kind: "files", digest: "1" });
+  seen.app("a", read(5, "tuesday, edited"));
+  expect(seen.beat("a")).toBeGreaterThan(0);
+});
+
+it("never lights an app with a clock in its answer while nothing else changes", async () => {
+  const seen = canvas();
+  for (let tick = 0; tick < 50; tick += 1) seen.app("a", read(4, `at ${tick}`));
+  expect(seen.beat("a")).toBe(0);
+});
+
+it("lights once for new work in a summary, whichever arrivals the app asks for", async () => {
+  const seen = canvas();
+  seen.app("a", { kind: "work", id: 0 });
+  seen.app("a", { kind: "work", id: 3 });
+  expect(seen.beat("a")).toBeGreaterThan(0);
+  seen.seen("a");
+  for (const id of [2, 0, 3]) seen.app("a", { kind: "work", id });
+  expect(seen.beat("a")).toBe(0);
+});
+
+it("judges what an app read once it restarts with a write still out", async () => {
+  const seen = canvas();
+  seen.app("a", { kind: "files", digest: "1" });
+  seen.app("a", read(4, "x"));
+  seen.app("a", { kind: "write", id: "lost" });
+  seen.app("a", read(5, "y"));
+  expect(seen.beat("a")).toBe(0);
+  seen.app("a", { kind: "files", digest: "1" });
+  expect(seen.beat("a")).toBeGreaterThan(0);
+});
+
 it("waits for an app's own write before it judges what the app read meanwhile", async () => {
   const seen = canvas();
   seen.app("a", read(4, "x"));
@@ -338,9 +388,9 @@ it("keeps an app's answers and a waiting light over a restart", async () => {
 
 it("lights an app once for new files, and starts its answers over", async () => {
   const seen = canvas();
-  seen.appFiles("a", "1");
+  seen.app("a", { kind: "files", digest: "1" });
   seen.app("a", read(4, "x"));
-  seen.appFiles("a", "2");
+  seen.app("a", { kind: "files", digest: "2" });
   seen.seen("a");
   seen.app("a", read(9, "other"));
   expect(seen.beat("a")).toBe(0);

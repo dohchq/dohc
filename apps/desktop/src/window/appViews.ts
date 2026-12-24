@@ -17,6 +17,7 @@ import {
   APP_PREVIEW_VISITORS,
   APP_VIEW_LIMIT,
   appViewLimitError,
+  type AppData,
   type AppViewEvent,
   type AppViewRequest,
   type AppViewResult,
@@ -386,7 +387,9 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     appRoot: string,
   ): Promise<{
     digest: string;
-    launch(actions: Pick<AppLaunchActions, "onCrash" | "onNotice">): Promise<LocalAppLaunchSession>;
+    launch(
+      actions: Pick<AppLaunchActions, "onCrash" | "onNotice" | "onData">,
+    ): Promise<LocalAppLaunchSession>;
   } | null>;
   activePublication(
     operation: AppViewOperation<Workspace>,
@@ -1178,6 +1181,8 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       };
       operation.signal.addEventListener("abort", retire, { once: true });
       entry.removeLifetime = () => operation.signal.removeEventListener("abort", retire);
+      const onData = (data: AppData) =>
+        emit(entry, { kind: "app-data", viewId: entry.viewId, data });
       const opened = async (
         launch: LocalAppLaunchSession,
         publicationId: string,
@@ -1229,12 +1234,14 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           await guardPartition(entry.partition);
           operation.assertCurrent();
           if (entry.closed) throw Error("This app closed.");
-          const launched = await received.launch(() =>
-            emit(entry, {
-              kind: "app-crashed",
-              viewId: entry.viewId,
-              message: RECEIVED_APP_CRASHED,
-            }),
+          const launched = await received.launch(
+            () =>
+              emit(entry, {
+                kind: "app-crashed",
+                viewId: entry.viewId,
+                message: RECEIVED_APP_CRASHED,
+              }),
+            onData,
           );
           return await opened(launched, received.publicationId, false, false);
         }
@@ -1275,6 +1282,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           const launched = await page.launch({
             onNotice: (notice) => emit(entry, { kind: "app-notice", viewId, ...notice }),
             onCrash: (message) => emit(entry, { kind: "app-crashed", viewId, message }),
+            onData,
           });
           if (pendingByView.get(key) !== pending) {
             await launched.stop();
@@ -1326,6 +1334,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           onNotice: (notice) =>
             emit(entry, { kind: "app-notice", viewId: entry.viewId, ...notice }),
           onCrash: (message) => emit(entry, { kind: "app-crashed", viewId: entry.viewId, message }),
+          onData,
           ...(visitor && {
             visitor: {
               user: visitor === "signedOut" ? null : APP_PREVIEW_VISITORS[visitor],

@@ -6,7 +6,7 @@ import type { LocalAppExternal } from "./localAppExternal";
 import type { LocalAppLaunchBackend } from "./localAppLaunch";
 import type { LocalAppKind, LocalAppPrepared, LocalAppRow, LocalAppStore } from "./localAppStore";
 import type { createLocalCollectionApps } from "./localCollectionApps";
-import type { DatasetAppKind } from "./localDatasetApps";
+import { approvedOperation, type DatasetAppKind } from "./localDatasetApps";
 import type { createServerDatasetApps } from "./serverDatasetApps";
 import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
 import type { WorkSummaryStore } from "./workSummaryStore";
@@ -124,6 +124,9 @@ export function createLocalApps({
     checkBrowserPublication: async (id, ...rest) => of(id).checkBrowserPublication(id, ...rest),
     // Each kind's request checks the approval first, in this same turn.
     request: async (id, ...rest) => of(id).request(id, ...rest),
+    operation: (id, revision, name, alias) =>
+      approvedOperation(store.row(id, revision).candidate, name, alias),
+    collectionFiles: (id, revision, signal) => collection.files(id, revision, signal),
     external: async (publicationId, input, signal, visitor) => {
       kind(publicationId, input.authorityRevision);
       const operation = store
@@ -293,6 +296,8 @@ export function routeLocalApps(main: LocalApps, preview: LocalApps): LocalApps {
     checkBrowserPublication: async (id, revision, signal) =>
       of(id).checkBrowserPublication?.(id, revision, signal),
     request: (id, ...rest) => of(id).request(id, ...rest),
+    operation: (id, ...rest) => of(id).operation!(id, ...rest),
+    collectionFiles: (id, ...rest) => of(id).collectionFiles!(id, ...rest),
     openCollection: (id, ...rest) => of(id).openCollection(id, ...rest),
     external: (id, ...rest) => of(id).external!(id, ...rest),
     readBrowserFile: (id, ...rest) => of(id).readBrowserFile(id, ...rest),

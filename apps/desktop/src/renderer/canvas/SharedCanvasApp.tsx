@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import type { AppViewResult } from "../../ipc/bridgeContract";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
@@ -6,6 +6,7 @@ import { SecondaryButton } from "../ui/controls";
 import { readColorScheme } from "../useColorScheme";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
+import { useSeenWidget } from "./seen";
 import { WidgetActions } from "./WidgetSettings";
 
 type Target = { workspaceId: string; placementId: string; reference: string };
@@ -84,6 +85,9 @@ function AppSession({
   const [viewId, setViewId] = useState<string | null>(null);
   const [opened, setOpened] = useState<Opened | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const seen = useSeenWidget();
+  const seenRef = useRef(seen);
+  seenRef.current = seen;
   useLayoutEffect(() => {
     if (!viewId) return;
     let active = true;
@@ -100,6 +104,7 @@ function AppSession({
       if (event.kind === "approval-ended" || event.kind === "session-ended")
         end("This app session ended.");
       else if (event.kind === "app-crashed") end(event.message);
+      else if (event.kind === "app-data") seenRef.current?.app(event.data);
     });
     void bridge()
       .appView({

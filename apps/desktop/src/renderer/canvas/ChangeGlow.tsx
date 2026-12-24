@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { glow } from "../reducedMotion";
-import { SeenWidgetContext, type AppEvent, type SeenCanvas } from "./seen";
+import type { AppData } from "../../ipc/bridgeContract";
+import { SeenWidgetContext, type SeenCanvas } from "./seen";
 
 // How much of the light has to have been on screen for the change to count as shown.
 const SHOWN_MS = 300;
@@ -23,8 +24,7 @@ export function SeenWidgetProvider(props: { seen: SeenCanvas; id: string; childr
     () => ({
       show: (part: string, value: string, own?: boolean) => seen.show(id, part, value, own),
       markUnseen: () => seen.markUnseen(id),
-      app: (event: AppEvent) => seen.app(id, event),
-      appFiles: (digest: string) => seen.appFiles(id, digest),
+      app: (event: AppData) => seen.app(id, event),
       editing: () => seen.editing(id),
       edited: (here: boolean) => seen.edited(id, here),
       here: () => {

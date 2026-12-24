@@ -28,6 +28,7 @@ import {
   type AppPreviewVisitor,
   type LocalAppAction,
 } from "./localAppLaunch";
+import type { CollectionFile } from "./appData";
 import { noCollectionRows } from "./localApps";
 import type {
   LocalAppPrepared,
@@ -52,7 +53,13 @@ export interface LocalCollectionEngine {
     afterPath?: string;
     limit: number;
   }): Promise<{
-    files: Array<{ path: string; contentKind: string; byteLength: number | null }>;
+    files: Array<{
+      path: string;
+      contentKind: string;
+      byteLength: number | null;
+      sha256: string;
+      latestMomentId: string;
+    }>;
     more: boolean;
   }>;
   /** The file's published text, or null when the version has no text file there. */
@@ -592,9 +599,35 @@ export function createLocalCollectionApps(options: {
     current(publicationId, raw.authorityRevision);
     return page;
   }
+  /** Every file that can be a record here, whether or not the app can show it. */
+  async function files(
+    publicationId: string,
+    authorityRevision: number,
+    signal: AbortSignal | undefined,
+  ): Promise<CollectionFile[]> {
+    const { row, capability } = current(publicationId, authorityRevision);
+    const found: CollectionFile[] = [];
+    let afterPath: string | undefined;
+    for (;;) {
+      const page = await call(signal, (engine) =>
+        engine.listFiles({
+          versionId: row.candidate.versionId,
+          folder: capability.collectionPath,
+          ...(afterPath === undefined ? {} : { afterPath }),
+          limit: 500,
+        }),
+      );
+      for (const { path, sha256, latestMomentId } of page.files)
+        if (isAppCollectionRecordPath(capability.collectionPath, path))
+          found.push({ path, sha256, latestMomentId });
+      afterPath = page.files.at(-1)?.path;
+      if (!page.more || afterPath === undefined) return found;
+    }
+  }
   const pendingCount = (publicationId: string) => pendingKeys(publicationId).length;
   return {
     current,
+    files,
     ...noCollectionRows(current),
     async checkBrowserPublication(
       publicationId: string,
