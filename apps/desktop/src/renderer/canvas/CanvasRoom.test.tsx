@@ -211,6 +211,23 @@ it("names a mentioned agent before sending only where agents can reply", async (
   view.rerender(room("Shop", nova, undefined, "canvas"));
   expect(screen.queryByText("Asking Nova in Room")).toBeNull();
 });
+it("offers an agent that connects by itself in the @ menu, but never to start for one post", async () => {
+  render(
+    room("Shop", {
+      settings: settingsWithAgent({ name: "Scout", launch: undefined }),
+      source: "stored",
+    }),
+  );
+  await emptyRoom();
+  write("@Sc");
+  await screen.findByTestId("chats-lane-mention-option");
+  fireEvent.keyDown(input(), { key: "Enter" });
+  expect(input().value).toMatch(/^@Scout /i);
+  expect(started()).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: "Add to message" }));
+  const menu = within(await screen.findByTestId("canvas-attachment-menu"));
+  expect(menu.queryByText("Ask Scout in Room")).toBeNull();
+});
 it("lets people post without setup before and after settings arrive", async () => {
   localStorage.setItem('dohc:room:["home","Shop"]:agent', ":setup");
   const view = render(room("Shop", null));

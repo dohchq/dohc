@@ -6,10 +6,13 @@ import { collectionsRefusalError } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { dirnameOf } from "../path";
 import {
+  display,
   isGeneratedRecordIdField,
+  parsePage,
   tableRead,
   type TransactionalField,
 } from "../transactionalCollectionModel";
+import { foldCase } from "../workbench/quick-open-rank";
 import type { CanvasView, Source } from "./types";
 import { isWorkCard, type Layout } from "../../canvasLayout";
 
@@ -23,6 +26,10 @@ export type LibraryItem = {
   excerpt?: string;
   // The line of the file's text that Search matched.
   line?: number;
+  // How to read a table's records.
+  read?: { operationId: string; revision: number; revisionSha256: string; fieldIds: string[] };
+  // The table record that Search matched.
+  recordId?: string;
 };
 
 export async function readApps(workspaceId: string): Promise<LibraryItem[]> {
@@ -85,6 +92,12 @@ export async function readTables(workspaceId: string, signal: AbortSignal): Prom
             ),
           ],
           source: { kind: "table", path, datasetId, tableId: table.tableId, name: table.name },
+          read: {
+            operationId: read.operationId,
+            revision: dataset.revision,
+            revisionSha256: dataset.revisionSha256,
+            fieldIds: read.fieldIds,
+          },
           fields: datasetColumnFields(table).filter(
             (field) =>
               read.fieldIds.includes(field.fieldId) &&
@@ -97,6 +110,132 @@ export async function readTables(workspaceId: string, signal: AbortSignal): Prom
     after = result.nextCursor;
   } while (after);
   return items;
+}
+
+const RECORDS_PER_TABLE = 5;
+// A table also matches text it doesn't show, such as a record's generated id, so a search reads on past those.
+const READ_AT_ONCE = 50;
+const MOST_READS = 10;
+// A table on a slow or unreachable server must not hold back the others.
+const TABLE_TIME_MS = 3_000;
+const TABLES_AT_ONCE = 4;
+// A table that takes longer than this goes on searching beside the next ones.
+const STEP_ASIDE_MS = 300;
+
+async function readRecords(
+  workspaceId: string,
+  source: Extract<LibraryItem["source"], { kind: "table" }>,
+  read: NonNullable<LibraryItem["read"]>,
+  search: string,
+  after: unknown,
+  signal: AbortSignal,
+) {
+  signal.throwIfAborted();
+  const invocationId = crypto.randomUUID();
+  const stopped = Promise.withResolvers<never>();
+  const cancel = () => {
+    stopped.reject(signal.reason);
+    void bridge()
+      .dataset({ action: "cancelInvoke", workspaceId, invocationId })
+      .catch(() => {});
+  };
+  signal.addEventListener("abort", cancel, { once: true });
+  try {
+    const reply = await Promise.race([
+      bridge().dataset({
+        action: "invoke",
+        workspaceId,
+        datasetPath: source.path,
+        expectedDatasetId: source.datasetId,
+        revision: read.revision,
+        revisionSha256: read.revisionSha256,
+        operationId: read.operationId,
+        input: { limit: READ_AT_ONCE, search, ...(after ? { after } : {}) },
+        idempotencyKey: crypto.randomUUID(),
+        invocationId,
+      }),
+      stopped.promise,
+    ]);
+    if (reply.kind !== "invoked") throw Error("Could not search this table.");
+    return reply.result;
+  } finally {
+    signal.removeEventListener("abort", cancel);
+  }
+}
+
+/** The longest search a table's own read takes. */
+export const MOST_RECORD_SEARCH = 200;
+
+/**
+ * Asks each table for the records holding `query`, as the table's own Search
+ * does. It lists the tables each time, since a table refuses a read that
+ * names rules it has since changed.
+ */
+export async function findRecords(
+  workspaceId: string,
+  query: string,
+  hidden: (path: string) => boolean,
+  signal: AbortSignal,
+  // Hears all the records found so far, each time a table answers.
+  onFound: (items: LibraryItem[]) => void,
+) {
+  const tables = (await readTables(workspaceId, signal)).filter(
+    ({ source }) => source.kind === "table" && !hidden(source.path),
+  );
+  const needle = foldCase(query);
+  const items: LibraryItem[] = [];
+  let missed = false;
+  const search = async (table: LibraryItem) => {
+    const { source, read } = table;
+    if (source.kind !== "table" || !read) return;
+    const stop = AbortSignal.any([signal, AbortSignal.timeout(TABLE_TIME_MS)]);
+    let after: unknown = null;
+    let found = 0;
+    for (let reads = 0; reads < MOST_READS; reads++) {
+      const page = parsePage(
+        await readRecords(workspaceId, source, read, query, after, stop),
+        read.fieldIds,
+        READ_AT_ONCE,
+      );
+      for (const row of page.rows) {
+        const shown = (table.fields ?? [])
+          .map((field) => ({ name: field.name, value: display(row.values[field.fieldId]) }))
+          .filter((field) => field.value);
+        const match = shown.find((field) => foldCase(field.value).includes(needle));
+        if (!match) continue;
+        const first = shown[0]!;
+        items.push({
+          title: first.value,
+          detail: table.title,
+          ...(match === first ? {} : { excerpt: match.name + " · " + match.value }),
+          source,
+          recordId: String(row.id),
+        });
+        if (++found === RECORDS_PER_TABLE) return;
+      }
+      if (page.nextCursor === null) return;
+      after = page.nextCursor;
+    }
+    throw Error("This table has more records than one search reads.");
+  };
+  const waiting = tables.values();
+  const searches: Promise<void>[] = [];
+  const next = async () => {
+    for (const table of waiting) {
+      if (signal.aborted) return;
+      const done = search(table).then(
+        () => onFound([...items]),
+        () => {
+          missed = true;
+        },
+      );
+      searches.push(done);
+      await Promise.race([done, new Promise((free) => setTimeout(free, STEP_ASIDE_MS))]);
+    }
+  };
+  await Promise.all(Array.from({ length: TABLES_AT_ONCE }, next));
+  await Promise.all(searches);
+  return { items, missed };
 }
 
 export { isCanvasFolder } from "../../canvasFolder";
