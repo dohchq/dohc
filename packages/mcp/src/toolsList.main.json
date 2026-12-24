@@ -579,6 +579,63 @@
   },
   {
     "levels": [
+      "owner"
+    ],
+    "name": "dohc_call",
+    "description": "Read or change a Data Collection's records in the owning workspace, by running one of its approved operations by name. Address it with datasetPath, its dataset.json path relative to the MCP server folder, such as tasks/dataset.json. Use the names of its operations and fields, not their IDs. If you don't know them, call it with your best guess: where dohc made every operation, a wrong operation, field, or value changes nothing and answers with what the Collection takes. Where someone wrote the code for any of them, your input reaches it unchanged, so fields go by ID and a guess may save. Read that code first. Edits and deletes need the record's id, and its version as expectedVersion, from a read. Each change needs a new idempotencyKey. An answer with replayed: true means an earlier call with that key saved it, and this one changed nothing. For many records at once, use dohc_dataset action invokeMany.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "datasetPath": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1024,
+          "description": "Caller-relative dataset.json path, for example equipment/dataset.json. Old paths break after a move; update the reference."
+        },
+        "expectedDatasetId": {
+          "type": "string",
+          "format": "uuid",
+          "description": "The datasetId returned by describe. Refuse the request if the path now names another Collection."
+        },
+        "operation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "The operation's name. A wrong name answers with the ones there are."
+        },
+        "input": {
+          "description": "Create takes { values: { <field name>: value } }, edit { id, expectedVersion, values }, delete { id, expectedVersion }. Read takes { limit, after, search, filters: [{ field, value }], sort: { field, direction }, range: { field, start, end } }, all optional. limit is 1 to 100, and after is the nextCursor of the page before."
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+          "description": "Required to change records: a new key for each change, never used before, such as a short name and random characters. When no answer comes, send the same call with the same key and expectedDatasetId, and it saves once. If that is refused, read the records before you use a new key."
+        }
+      },
+      "required": [
+        "datasetPath",
+        "operation"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "levels": [
       "owner",
       "view",
       "comment",
@@ -729,8 +786,7 @@
                 },
                 "datasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 }
               },
               "required": [
@@ -753,8 +809,7 @@
                 },
                 "operationId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "revision": {
                   "type": "integer",
@@ -775,13 +830,11 @@
                 "invocationId": {
                   "type": "string",
                   "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
                   "description": "A fresh id for this running request. cancelInvoke requests cancellation; retry with the same input and idempotencyKey."
                 },
                 "datasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 }
               },
               "required": [
@@ -1347,7 +1400,7 @@
       "owner"
     ],
     "name": "dohc_dataset",
-    "description": "Create, prepare, approve, inspect, and use Data Collections in the owning workspace. A Data Collection keeps its records in a dataset: dataset.json, SQLite tables, and approved operations. For a Document Collection (a folder with collection.yaml), use dohc_query_collection. Address one with datasetPath, its dataset.json path relative to the MCP server folder, such as tracker/dataset.json, never a folder or datasetId; list returns these paths, and a move changes them. expectedDatasetId refuses the request when the path now names another Collection. create takes definition, a dataset.json descriptor object (formatVersion 1 or 2), and approves revision 1. prepare takes descriptorPath; approve takes its preparationId and revisionSha256. invoke runs an approved operation with its described revision and revisionSha256 and a stable idempotencyKey. Generated create operations take input { values: { <fieldId>: value } }, and edit operations add id and expectedVersion; field ids come from describe. For many records, use invokeMany with rows of { input, idempotencyKey }, and send not_run rows again. Apps bind to these Collections and have no separate store. export writes a private recovery archive, with private records and retry credentials, to an absolute savePath outside the workspace. dohc://guides/collections lists every action's fields, migrations, history restore, permissions, and recovery.",
+    "description": "Create, prepare, approve, inspect, and use Data Collections in the owning workspace. A Data Collection keeps its records in a dataset: dataset.json, SQLite tables, and approved operations. For a Document Collection (a folder with collection.yaml), use dohc_query_collection. Address one with datasetPath, its dataset.json path relative to the MCP server folder, such as tracker/dataset.json, never a folder or datasetId; list returns these paths, and a move changes them. expectedDatasetId refuses the request when the path now names another Collection. create takes definition, a dataset.json descriptor object (formatVersion 1 or 2), and approves revision 1. prepare takes descriptorPath; approve takes its preparationId and revisionSha256. To read or change records by name, without describe, use dohc_call. invoke runs an approved operation with its described revision and revisionSha256 and a stable idempotencyKey. Generated create operations take input { values: { <fieldId>: value } }, and edit operations add id and expectedVersion; field ids come from describe. For many records, use invokeMany with rows of { input, idempotencyKey }, and send not_run rows again. Apps bind to these Collections and have no separate store. export writes a private recovery archive, with private records and retry credentials, to an absolute savePath outside the workspace. dohc://guides/collections lists every action's fields, migrations, history restore, permissions, and recovery.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -1390,8 +1443,7 @@
                 },
                 "transferId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "manifestSha256": {
                   "type": "string",
@@ -1407,8 +1459,7 @@
                     },
                     "datasetId": {
                       "type": "string",
-                      "format": "uuid",
-                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      "format": "uuid"
                     },
                     "hostEpoch": {
                       "type": "string",
@@ -1467,8 +1518,7 @@
                 },
                 "transferId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 }
               },
               "required": [
@@ -1492,8 +1542,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -1530,8 +1579,7 @@
                 },
                 "after": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "limit": {
                   "type": "integer",
@@ -1562,8 +1610,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -1594,8 +1641,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -1623,8 +1669,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -1683,8 +1728,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -1717,8 +1761,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -1756,8 +1799,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -1795,8 +1837,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -1812,8 +1853,7 @@
                     },
                     "datasetId": {
                       "type": "string",
-                      "format": "uuid",
-                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      "format": "uuid"
                     },
                     "hostEpoch": {
                       "type": "string",
@@ -1877,8 +1917,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -1906,8 +1945,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -1935,8 +1973,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -1974,8 +2011,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -2013,8 +2049,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -2052,8 +2087,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -2091,8 +2125,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -2121,8 +2154,7 @@
                       "type": "array",
                       "items": {
                         "type": "string",
-                        "format": "uuid",
-                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        "format": "uuid"
                       }
                     },
                     "discover": {
@@ -2161,8 +2193,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -2196,8 +2227,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -2225,8 +2255,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -2262,8 +2291,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "revision": {
                   "type": "integer",
@@ -2280,8 +2308,7 @@
                 },
                 "fieldId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "idempotencyKey": {
                   "type": "string",
@@ -2330,8 +2357,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "revision": {
                   "type": "integer",
@@ -2355,13 +2381,11 @@
                   "properties": {
                     "operationId": {
                       "type": "string",
-                      "format": "uuid",
-                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      "format": "uuid"
                     },
                     "fieldId": {
                       "type": "string",
-                      "format": "uuid",
-                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      "format": "uuid"
                     },
                     "input": {}
                   },
@@ -2397,8 +2421,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -2415,13 +2438,11 @@
                 },
                 "tableId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "createOperationId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "appRoot": {
                   "type": "string",
@@ -2439,8 +2460,7 @@
                   "type": "array",
                   "items": {
                     "type": "string",
-                    "format": "uuid",
-                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    "format": "uuid"
                   }
                 },
                 "relationChoices": {
@@ -2451,18 +2471,15 @@
                     "properties": {
                       "fieldId": {
                         "type": "string",
-                        "format": "uuid",
-                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        "format": "uuid"
                       },
                       "operationId": {
                         "type": "string",
-                        "format": "uuid",
-                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        "format": "uuid"
                       },
                       "labelFieldId": {
                         "type": "string",
-                        "format": "uuid",
-                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        "format": "uuid"
                       }
                     },
                     "required": [
@@ -2501,8 +2518,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "revision": {
                   "type": "integer",
@@ -2519,18 +2535,15 @@
                 },
                 "tableId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "fieldId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "labelFieldId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 }
               },
               "required": [
@@ -2607,8 +2620,7 @@
                 },
                 "preparationId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "revisionSha256": {
                   "type": "string",
@@ -2636,8 +2648,7 @@
                 },
                 "preparationId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 }
               },
               "required": [
@@ -2661,8 +2672,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -2695,8 +2705,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -2729,8 +2738,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "revision": {
                   "type": "integer",
@@ -2779,8 +2787,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -2820,8 +2827,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -2865,8 +2871,7 @@
                 },
                 "preparationId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "after": {
                   "type": "string",
@@ -2900,8 +2905,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "revision": {
                   "type": "integer",
@@ -2946,8 +2950,7 @@
                         },
                         "tableId": {
                           "type": "string",
-                          "format": "uuid",
-                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          "format": "uuid"
                         },
                         "name": {
                           "type": "string",
@@ -2971,13 +2974,11 @@
                         },
                         "tableId": {
                           "type": "string",
-                          "format": "uuid",
-                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          "format": "uuid"
                         },
                         "fieldId": {
                           "type": "string",
-                          "format": "uuid",
-                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          "format": "uuid"
                         },
                         "name": {
                           "type": "string",
@@ -3002,13 +3003,11 @@
                         },
                         "tableId": {
                           "type": "string",
-                          "format": "uuid",
-                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          "format": "uuid"
                         },
                         "fieldId": {
                           "type": "string",
-                          "format": "uuid",
-                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          "format": "uuid"
                         },
                         "type": {
                           "type": "string",
@@ -3056,13 +3055,11 @@
                         },
                         "tableId": {
                           "type": "string",
-                          "format": "uuid",
-                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          "format": "uuid"
                         },
                         "fieldId": {
                           "type": "string",
-                          "format": "uuid",
-                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          "format": "uuid"
                         }
                       },
                       "required": [
@@ -3081,8 +3078,7 @@
                         },
                         "tableId": {
                           "type": "string",
-                          "format": "uuid",
-                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          "format": "uuid"
                         },
                         "name": {
                           "type": "string",
@@ -3106,8 +3102,7 @@
                         },
                         "tableId": {
                           "type": "string",
-                          "format": "uuid",
-                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          "format": "uuid"
                         },
                         "field": {
                           "type": "object",
@@ -3195,8 +3190,7 @@
                 },
                 "preparationId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "revisionSha256": {
                   "type": "string",
@@ -3234,8 +3228,7 @@
                 },
                 "preparationId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 }
               },
               "required": [
@@ -3259,8 +3252,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -3268,8 +3260,7 @@
                 },
                 "operationId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "revision": {
                   "type": "integer",
@@ -3290,7 +3281,6 @@
                 "invocationId": {
                   "type": "string",
                   "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$",
                   "description": "A fresh id for this running request. cancelInvoke requests cancellation; retry with the same input and idempotencyKey."
                 }
               },
@@ -3320,8 +3310,7 @@
                 },
                 "expectedDatasetId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "action": {
                   "type": "string",
@@ -3329,8 +3318,7 @@
                 },
                 "operationId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "revision": {
                   "type": "integer",
@@ -3387,8 +3375,7 @@
                 },
                 "invocationId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 }
               },
               "required": [
@@ -4812,7 +4799,7 @@
       "edit"
     ],
     "name": "dohc_list_changes",
-    "description": "List workspace history, newest first: workspace-engine moments (the recorder for this workspace). Each entry carries path/operation/versionId. Pass path, relative to the MCP server folder, to list only that file's changes across its renames, or pass pathPrefix, relative to the workspace root, to list changes inside a folder or App.",
+    "description": "List workspace history, newest first: workspace-engine moments (the recorder for this workspace). Each entry carries path/operation/versionId. Pass path, relative to the MCP server folder, to list only that file's changes across its renames, or pass pathPrefix, relative to the workspace root, to list changes inside a folder or App. When hasMore is true, older changes were left out: call again with the same arguments and before set to the last entry's id, until hasMore is false. To ask later what is new, pass the first answer's cursorMs as sinceMs.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -4838,6 +4825,11 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 4096
+        },
+        "before": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
         }
       },
       "additionalProperties": false,
@@ -5346,8 +5338,7 @@
                 "properties": {
                   "fieldId": {
                     "type": "string",
-                    "format": "uuid",
-                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    "format": "uuid"
                   },
                   "value": {
                     "anyOf": [
@@ -5406,8 +5397,7 @@
                   "properties": {
                     "fieldId": {
                       "type": "string",
-                      "format": "uuid",
-                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      "format": "uuid"
                     },
                     "direction": {
                       "type": "string",
@@ -5430,8 +5420,7 @@
             },
             "field": {
               "type": "string",
-              "format": "uuid",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              "format": "uuid"
             }
           },
           "required": [
@@ -5908,8 +5897,7 @@
                 },
                 "operationId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "agentLabel": {
                   "type": "string",
@@ -5964,8 +5952,7 @@
                 },
                 "operationId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 }
               },
               "required": [
@@ -6144,8 +6131,7 @@
                 },
                 "stageId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "reviewDigest": {
                   "type": "string",
@@ -6178,8 +6164,7 @@
                 },
                 "stageId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 }
               },
               "required": [
@@ -6345,8 +6330,7 @@
                 },
                 "approvalId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "candidateDigest": {
                   "type": "string",
@@ -6365,16 +6349,14 @@
                     "properties": {
                       "operationId": {
                         "type": "string",
-                        "format": "uuid",
-                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        "format": "uuid"
                       },
                       "fieldIds": {
                         "maxItems": 128,
                         "type": "array",
                         "items": {
                           "type": "string",
-                          "format": "uuid",
-                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          "format": "uuid"
                         }
                       }
                     },
@@ -6412,8 +6394,7 @@
                 },
                 "operationId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "shareId": {
                   "type": "string",
@@ -6427,8 +6408,7 @@
                 },
                 "approvalId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "candidateDigest": {
                   "type": "string",
@@ -6451,16 +6431,14 @@
                     "properties": {
                       "operationId": {
                         "type": "string",
-                        "format": "uuid",
-                        "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                        "format": "uuid"
                       },
                       "fieldIds": {
                         "maxItems": 128,
                         "type": "array",
                         "items": {
                           "type": "string",
-                          "format": "uuid",
-                          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                          "format": "uuid"
                         }
                       }
                     },
@@ -6512,8 +6490,7 @@
                 },
                 "approvalId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "candidateDigest": {
                   "type": "string",
@@ -6549,8 +6526,7 @@
                 },
                 "approvalId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 }
               },
               "required": [
@@ -6659,8 +6635,7 @@
                 },
                 "afterAppUserId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 },
                 "limit": {
                   "default": 100,
@@ -6694,8 +6669,7 @@
                 },
                 "appUserId": {
                   "type": "string",
-                  "format": "uuid",
-                  "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                  "format": "uuid"
                 }
               },
               "required": [
@@ -6732,7 +6706,7 @@
       "edit"
     ],
     "name": "dohc_query_collection",
-    "description": "Query a Document Collection's indexed records (a folder of Markdown records with collection.yaml): filter, sort, group, and page. For a Data Collection (dataset.json), use dohc_dataset (dohc_collection_access on a canvas shared with you). Requires the workspace engine and the dohc app.",
+    "description": "Query a Document Collection's indexed records (a folder of Markdown records with collection.yaml): filter, sort, group, and page. For a Data Collection (dataset.json), use dohc_call (dohc_collection_access on a canvas shared with you). Requires the workspace engine and the dohc app.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -6830,7 +6804,7 @@
       "edit"
     ],
     "name": "dohc_query_database",
-    "description": "Run a single read-only SELECT against a standalone .sqlite file in the workspace, such as one dohc_import_data made (bounded rows). Never a Collection: read a Data Collection with dohc_dataset describe or invoke (dohc_collection_access on a canvas shared with you).",
+    "description": "Run a single read-only SELECT against a standalone .sqlite file in the workspace, such as one dohc_import_data made (bounded rows). Never a Collection: read a Data Collection with dohc_call (dohc_collection_access on a canvas shared with you).",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -7393,8 +7367,7 @@
         },
         "widgetId": {
           "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          "format": "uuid"
         },
         "revision": {
           "type": "string",
@@ -8192,7 +8165,7 @@
       "edit"
     ],
     "name": "dohc_set_record_fields",
-    "description": "Set fields on a Document Collection record, or on any page, as the agent, e.g. fields: {\"status\": \"done\"}. A Data Collection changes only through its operations: dohc_dataset invoke, or dohc_collection_access invoke on a canvas shared with you. The change lands in the record's live frontmatter, open desktop views update, and record history attributes it to the agent.",
+    "description": "Set fields on a Document Collection record, or on any page, as the agent, e.g. fields: {\"status\": \"done\"}. A Data Collection changes only through its operations: dohc_call, or dohc_collection_access invoke on a canvas shared with you. The change lands in the record's live frontmatter, open desktop views update, and record history attributes it to the agent.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -8916,8 +8889,7 @@
         },
         "widgetId": {
           "type": "string",
-          "format": "uuid",
-          "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+          "format": "uuid"
         },
         "revision": {
           "type": "string",
@@ -8946,8 +8918,7 @@
                 "properties": {
                   "fieldId": {
                     "type": "string",
-                    "format": "uuid",
-                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                    "format": "uuid"
                   },
                   "value": {
                     "anyOf": [
@@ -9006,8 +8977,7 @@
                   "properties": {
                     "fieldId": {
                       "type": "string",
-                      "format": "uuid",
-                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+                      "format": "uuid"
                     },
                     "direction": {
                       "type": "string",
@@ -9030,8 +9000,7 @@
             },
             "field": {
               "type": "string",
-              "format": "uuid",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
+              "format": "uuid"
             }
           },
           "required": [

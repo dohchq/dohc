@@ -445,6 +445,7 @@ function momentFromWire(
       ...suppliedMetadata,
     }),
     ...(authors !== undefined ? { authors } : {}),
+    momentOrder: moment.momentOrder,
     ...(moment.syncRecordOnly ? { syncRecordOnly: true } : {}),
   };
 }

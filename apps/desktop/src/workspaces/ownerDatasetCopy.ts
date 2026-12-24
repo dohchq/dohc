@@ -19,7 +19,7 @@ import {
 } from "@dohc/security-contract/dataset";
 import { createHash } from "node:crypto";
 import { atomicReplaceFile } from "../atomicReplaceFile";
-import { mkdtemp, open, rename, rm } from "node:fs/promises";
+import { mkdtemp, open, rename, rm, writeFile } from "node:fs/promises";
 import { readOwnedFile } from "@dohc/workspace-core/owned-file";
 import { join, resolve } from "node:path";
 import { z } from "zod";
@@ -362,13 +362,7 @@ export async function createOwnerDatasetCopy(
             markerPath,
             async (path) => {
               temporary = path;
-              const file = await open(path, "wx", 0o600);
-              try {
-                await file.writeFile(JSON.stringify(value));
-                await file.sync();
-              } finally {
-                await file.close();
-              }
+              await writeFile(path, JSON.stringify(value), { flag: "wx", mode: 0o600 });
             },
             {
               rename: async (source, target) => {
@@ -575,6 +569,16 @@ export async function createOwnerDatasetCopy(
         updating = null;
       }));
   };
+  /** Waits for `work`, up to `limitMs`, and says whether it finished. */
+  const within = (limitMs: number, work: Promise<void>) => {
+    let limit: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([
+      work.then(() => true),
+      new Promise<false>((resolve) => {
+        limit = setTimeout(() => resolve(false), limitMs);
+      }),
+    ]).finally(() => clearTimeout(limit));
+  };
   // What a read shows: the copy at once, while an update runs. Only a computer
   // with no copy yet waits for the server, once, up to `firstOpenMs`.
   const current = async (signal: AbortSignal) => {
@@ -585,13 +589,7 @@ export async function createOwnerDatasetCopy(
       return shown;
     }
     if (signedOut) throw signInFirst();
-    let limit: ReturnType<typeof setTimeout> | undefined;
-    const answered = await Promise.race([
-      update().then(() => true),
-      new Promise<false>((resolve) => {
-        limit = setTimeout(() => resolve(false), firstOpenMs);
-      }),
-    ]).finally(() => clearTimeout(limit));
+    const answered = await within(firstOpenMs, update());
     authorize(signal);
     const now = kept();
     if (now) return now;
@@ -925,7 +923,7 @@ export async function createOwnerDatasetCopy(
       const admit = async (input: { datasetId: string; operationId: string }) => {
         selected(input.datasetId);
         // A change takes its rules from the saved copy, so it needs no request first.
-        // The server refuses a change made under rules it no longer has.
+        // The server checks it against the rules it has now.
         const saved = archived ? null : replica.state();
         const savedWrite = saved
           ? describe(saved.checkpoint.definitionJson).operations.find(
@@ -1010,6 +1008,28 @@ export async function createOwnerDatasetCopy(
             if (error instanceof TypeError) throw unreachable();
             throw error;
           }
+        },
+        async approvedRevision(datasetId, options) {
+          selected(datasetId);
+          await current(signal);
+          if (archived)
+            throw Error(
+              "This Collection is archived. Reconnect and restore it before using its records.",
+            );
+          const saved = replica.state();
+          const known = saved && parseDatasetRevision(JSON.parse(saved.checkpoint.definitionJson));
+          // Signed out, a change is refused before it goes anywhere, so the copy's rules do.
+          if (known && (!options?.current || signedOut)) return known;
+          const approved = await remote.approvedRevision(datasetId).catch((error: unknown) => {
+            authorize(signal);
+            throw error instanceof TypeError ? unreachable() : error;
+          });
+          authorize(signal);
+          // The copy reads only under rules it has. An update already running may predate these.
+          if (approved.revisionSha256 !== replica.state()?.cursor.approvedRevisionHash)
+            await within(firstOpenMs, (updating ?? Promise.resolve()).then(update));
+          authorize(signal);
+          return approved;
         },
         async invoke(input) {
           const admitted = await admit(input);

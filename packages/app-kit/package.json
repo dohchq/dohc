@@ -1,5 +1,6 @@
 {
   "name": "@dohc/app-kit",
+  "license": "MIT",
   "private": true,
   "type": "module",
   "exports": {

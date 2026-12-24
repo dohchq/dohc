@@ -9,6 +9,7 @@ import {
   SERVER_SESSION_ENDED,
   type RelayShareCredentials,
 } from "./relayShareResponses";
+import { keepRetryAfter } from "./retryAfter";
 import { createBoundedTaskQueue } from "./workspaceFiles";
 
 export function relayShareErrorCopy(
@@ -116,7 +117,7 @@ const COLLECTION_READ_TURN_MS = 5_000;
 function takesTurns(path: string, method = "GET"): boolean {
   if (method !== "GET" || !/^\/sync\/[^/]+\/datasets/.test(path)) return false;
   const action = datasetResponseAction(path);
-  return action !== null && action !== "export";
+  return action !== null && action !== "export" && action !== "import";
 }
 
 // A relay-share call that answers JSON: the signed-in session's bearer goes
@@ -188,7 +189,15 @@ export function createRelayShareJson(dependencies: {
             init?.signal ?? new AbortController().signal,
           ).catch((error: unknown) => {
             init?.signal?.throwIfAborted();
-            if (!response.ok && (response.status === 429 || response.status >= 500)) return null;
+            // A proxy's own page isn't the server's answer, so only its status counts.
+            if (
+              !response.ok &&
+              (datasetRoute === "import" ||
+                response.status === 408 ||
+                response.status === 429 ||
+                response.status >= 500)
+            )
+              return null;
             throw error;
           })
         : await response.json().catch(() => null)
@@ -232,7 +241,9 @@ export function createRelayShareJson(dependencies: {
         Object.assign(new Error(words), {
           status: response.status,
         });
-      throw datasetRoute
+      keepRetryAfter(failure, response);
+      // A move's 404 is about the move, not a Collection the server lost.
+      throw datasetRoute && datasetRoute !== "import"
         ? markDatasetServerNotFound(
             failure,
             response.status,

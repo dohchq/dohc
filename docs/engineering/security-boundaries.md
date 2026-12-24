@@ -745,6 +745,36 @@ opened the connection, and refuses an edit from either that names an agent.
 
 See the [work reference tests](../../services/sync-relay/src/phoneWorkReferences.test.ts).
 
+## A phone lists the questions its account's own agents asked
+
+`GET /sync/account/open-questions` requires a phone Bearer session. A cookie, a
+desktop session and a fenced account answer 404. It covers only the workspaces
+the account owns now that show on its phone, read in one transaction with
+nothing awaited between the sign-in's check and the answer.
+
+A question counts only when an agent wrote it as this account. The relay admits
+a message's author account from the signed-in sender, never from the message's
+words, so a question asked by a recipient of a share, or by that person's agent,
+is left out of the list and its count. So are a thread the log puts on a hidden
+file, a deleted question, and anything from before the last restore, and the
+answer doesn't say so.
+
+The answer holds IDs and the time asked, and none of the question's words. It
+authorizes nothing. Before a phone shows a question it reads the thread as any
+phone read does, and an answer is written as any reply is: when another answer
+already won, the reply still posts and the question keeps the first.
+
+A decision counts only when every copy would take it, so a malformed one neither
+hides a question nor breaks the list. A share recipient who can write to a Room
+can still send a valid decision that marks a question open or resolved. The relay
+checks the thread it names and not the question's own, so that reaches any
+question whose ID they know, here and in every copy alike.
+
+Each read takes a fixed number of decisions and messages, shared across the
+account's workspaces, and says its list is cut short when there are more.
+
+See the [open question tests](../../services/sync-relay/src/openQuestions.test.ts).
+
 ## A phone shares a single file by link
 
 An owner's phone session may create or reuse a single-file `view` or `comment`
@@ -1131,6 +1161,10 @@ A View or Comment grant reads current files only, by link or by name.
 The relay serves such a grant a file's content only while it is that file's
 current state. No log op, content hash, blob, or live document
 session gives it a version replaced earlier. It keeps following later changes.
+A file moved into the share arrives as a new file, and one moved out is removed,
+at every level. Neither names the path outside the share. A person
+shared with by name gets an arrived version only while it is the current file,
+even at Edit.
 The relay reads the level from the current grant on every request, so a
 narrowed grant loses history on its next read. Bytes a device already holds stay there.
 

@@ -9,8 +9,8 @@ import { SecondaryButton } from "./ui/controls";
 // render/lifecycle error reaches the root with no boundary — the user sees a
 // permanently blank window ("the app broke"). Two layers stop that:
 //
-//   1. Scoped <ErrorBoundary> around each risky island (editor area, side
-//      panel, chats/history rail): one island crashing renders a small inline
+//   1. Scoped <ErrorBoundary> around each risky island (each Widget, the
+//      canvas drawing, each dialog): one island crashing renders a small inline
 //      "this view hit an error" card with a Try again affordance while the
 //      rest of the app keeps working. `resetKeys` clear the error when the
 //      user navigates away (switch tab/view) — the crashed render is gone, so
@@ -37,12 +37,20 @@ function errorMessage(error: unknown): string {
   return String(error);
 }
 
+// Chromium keeps a view's failed load and gives it to every later try until
+// the window reloads, so only a reload can try it again.
+const failedToLoad = (error: unknown) =>
+  error instanceof TypeError &&
+  error.message.startsWith("Failed to fetch dynamically imported module");
+
 function arraysDiffer(a: ReadonlyArray<unknown>, b: ReadonlyArray<unknown>): boolean {
   return a.length !== b.length || a.some((value, index) => !Object.is(value, b[index]));
 }
 
+export type Retry = { label: string; run: () => void };
+
 type ErrorBoundaryProps = {
-  // Names the island in logs and testids ("editor", "side-panel", "rail").
+  // Names the island in logs and testids ("widget", "drawing", "dialog").
   scope: string;
   // When any of these change (e.g. the active tab or view), a shown error is
   // cleared and the children re-render fresh — navigating away recovers.
@@ -55,6 +63,8 @@ type ErrorBoundaryProps = {
   recoveryMessage?: ReactNode;
   // A dialog island's way out, where the loaded dialog puts its own.
   closeControl?: ReactNode;
+  // Puts the card somewhere else, or shows something in its place.
+  fallback?: (card: ReactNode, retry: Retry) => ReactNode;
   children: ReactNode;
 };
 
@@ -85,17 +95,21 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   override render(): ReactNode {
     if (!this.state.hasError) return this.props.children;
-    return (
+    const unloaded = failedToLoad(this.state.error);
+    const retry: Retry = unloaded
+      ? { label: "Reload dohc", run: requestGuardedReload }
+      : { label: "Try again", run: this.reset };
+    const card = (
       <div
         data-testid={`error-boundary-${this.props.scope}`}
         role="alert"
-        className={`flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-2 bg-bg px-6 py-8 text-center${
+        className={`flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center-safe gap-2 overflow-auto bg-bg px-6 py-4 text-center${
           this.props.fallbackClassName ? ` ${this.props.fallbackClassName}` : ""
         }`}
       >
         <span className="text-sm font-semibold text-ink">This view ran into a problem</span>
         <span className="max-w-md break-words text-xs leading-relaxed text-muted">
-          {errorMessage(this.state.error)}
+          {unloaded ? "It didn’t load. Reload dohc to try again." : errorMessage(this.state.error)}
         </span>
         <span className="max-w-md text-[12px] text-subtle">
           {this.props.recoveryMessage ?? (
@@ -105,14 +119,15 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         <SecondaryButton
           size="compact"
           data-testid={`error-boundary-${this.props.scope}-retry`}
-          onClick={this.reset}
+          onClick={retry.run}
           className="mt-1"
         >
-          Try again
+          {retry.label}
         </SecondaryButton>
         {this.props.closeControl}
       </div>
     );
+    return this.props.fallback ? this.props.fallback(card, retry) : card;
   }
 }
 

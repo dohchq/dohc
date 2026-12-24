@@ -49,12 +49,13 @@ const patch = (workspaceId: string, init: RequestInit, body: unknown = { showOnP
     body: typeof body === "string" ? body : JSON.stringify(body),
   });
 
-async function relay(options: { resolve?: ResolveAccountSession } = {}) {
+async function relay(options: { resolve?: ResolveAccountSession; copies?: boolean } = {}) {
   const storage = (await testStorage()) as StorageContext;
   const sockets = { stopSession: vi.fn(), stopPhoneWorkspace: vi.fn() };
   const h = testHandler(storage, {
     resolvePhoneCapableAccountSession: options.resolve ?? resolveAccountSession,
     ownerLiveSockets: () => sockets,
+    ...(options.copies && { serverCopies: () => ({ hold() {}, endHold() {} }) as never }),
   });
   await claimWorkspace(h, "ana", "trip");
   await claimWorkspace(h, "ana", "notes");
@@ -93,6 +94,15 @@ describe("the account's workspace list", () => {
         },
       ],
     });
+  });
+
+  it("says where a phone can send a photo, and nothing of it where it can't", async () => {
+    const { h } = await relay({ copies: true });
+    const { workspaces } = await json(await h(list(account("ana"))));
+    expect(workspaces).toEqual([
+      expect.not.objectContaining({ photoCaptureAvailable: expect.anything() }),
+      expect.objectContaining({ workspaceId: "trip", photoCaptureAvailable: true }),
+    ]);
   });
 
   it("refuses a request without a Bearer session, one with a cookie, and a fenced account", async () => {

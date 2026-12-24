@@ -116,6 +116,35 @@ describe("resolveOpenPathTarget on a Linux folder that ignores capitals", () => 
 });
 
 describe("confirmOpenPathWorkspace", () => {
+  it("names what the person opened and says dohc opens its whole folder", async () => {
+    const showMessageBox = vi.fn(async () => ({ response: 0 }));
+    const rootPath = "/Users/sam/Recipes";
+    await confirmOpenPathWorkspace(
+      { showMessageBox },
+      { rootPath, hasManifest: false, file: "ramen.md" },
+    );
+    await confirmOpenPathWorkspace({ showMessageBox }, { rootPath, hasManifest: true, file: null });
+    expect(showMessageBox).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        message: 'Open "ramen.md" in dohc?',
+        detail:
+          "dohc will open this whole folder, not just the file:\n/Users/sam/Recipes\n\n" +
+          "dohc adds a .dohc folder there to keep history. Your files stay where they are.",
+        buttons: ["Open", "Cancel"],
+      }),
+    );
+    expect(showMessageBox).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        message: 'Open the folder "Recipes" in dohc?',
+        detail:
+          "/Users/sam/Recipes\n\n" +
+          "dohc already keeps history in its .dohc folder. Your files stay where they are.",
+      }),
+    );
+  });
+
   it("warns with Cancel as the default when the folder is inside a cloud-synced folder", async () => {
     const showMessageBox = vi.fn(async () => ({ response: 1 }));
     await expect(
@@ -131,10 +160,11 @@ describe("confirmOpenPathWorkspace", () => {
     ).resolves.toBe(false);
     expect(showMessageBox).toHaveBeenCalledWith({
       type: "warning",
-      message: 'Open "Notes" as a workspace?',
+      message: 'Open "plan.md" in dohc?',
       detail:
+        "dohc will open this whole folder, not just the file:\n/Users/sam/OneDrive/Notes\n\n" +
         "OneDrive can corrupt your workspace data when syncing across computers. " +
-        "Move this folder outside OneDrive first, or open it here. Then dohc opens plan.md.",
+        "Move this folder outside OneDrive first, or open it here.",
       buttons: ["Open anyway", "Cancel"],
       defaultId: 1,
       cancelId: 1,

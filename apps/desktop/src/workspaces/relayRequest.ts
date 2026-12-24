@@ -1,4 +1,5 @@
 import { RelayUnauthorizedError, type SyncRelayConnection } from "@dohc/workspace-contracts/relay";
+import { keepRetryAfter } from "./retryAfter";
 import { relayApiFetch } from "./sharedChannels";
 
 // One authenticated call to the relay, for the surfaces that make them
@@ -44,5 +45,5 @@ export async function relayRequest(input: {
   // Nobody reads a refused response, so its connection is released here. The
   // refusal is still what the caller hears if releasing fails.
   await response.body?.cancel().catch(() => undefined);
-  throw error;
+  throw keepRetryAfter(error, response);
 }

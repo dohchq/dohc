@@ -11,6 +11,7 @@ import * as Y from "yjs";
 import { post } from "./bridge";
 import { isHiddenPropertyKey } from "./document";
 import { opensFormat, refuseFormat } from "./format";
+import { createKeptEdits } from "./keptEdits";
 import { createLiveAdapter, type LiveProvider } from "./liveAdapter";
 import type { EditorToolbar } from "./toolbar";
 
@@ -93,6 +94,7 @@ export function followLive(input: {
 
   function refuse() {
     refused = true;
+    kept.tell(true);
     failPending("refused");
     unobserveProps?.();
     unobserveProps = null;
@@ -219,9 +221,16 @@ export function followLive(input: {
       );
   }
 
+  const kept = createKeptEdits(
+    (message) => post(message.kind, { ...message }),
+    (made) => !refused && shown === made,
+  );
+  // The system may end a hidden app at any time.
+  document.addEventListener("visibilitychange", () => document.hidden && kept.tell(true));
   const adapter = createLiveAdapter({
     post: (message) => post(message.kind, message),
     changed(made) {
+      kept.changed(made);
       if (refused) return;
       const live = made.state().status === "live";
       if (live && shown !== made) show(made);
@@ -231,4 +240,5 @@ export function followLive(input: {
     },
   });
   (window as Window & { __dohcLive?: (message: unknown) => void }).__dohcLive = adapter.receive;
+  (window as Window & { __dohcRestore?: typeof kept.offer }).__dohcRestore = kept.offer;
 }

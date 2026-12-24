@@ -27,11 +27,17 @@ export function createNamedRecipientDocumentsClient(options: {
       { ok: false, error: "not found" },
       { status: 404, headers: { "cache-control": "private, no-store" } },
     );
+  const unavailable = () =>
+    Response.json(
+      { ok: false, error: "unavailable" },
+      { status: 503, headers: { "cache-control": "private, no-store" } },
+    );
   const calls = createNamedRelayCalls({
     maxPending: limits.maxPendingRequests,
     timeoutMs: limits.timeoutMs,
     unrefDeadline: false,
     refuse,
+    unavailable,
     fetchRelay: (input) => options.fetchRelay(input),
   });
   return async (request: Request): Promise<Response> => {
@@ -78,10 +84,10 @@ export function createNamedRecipientDocumentsClient(options: {
         }
         return refuse();
       }
+      if (response.redirected || response.headers.has("location")) return refuse();
+      if (response.status >= 500 || response.status === 429) return unavailable();
       if (
         response.status !== 200 ||
-        response.redirected ||
-        response.headers.has("location") ||
         response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
           "application/json"
       )

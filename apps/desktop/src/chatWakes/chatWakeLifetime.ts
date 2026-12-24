@@ -107,6 +107,8 @@ export interface ChatWakeLifetime {
    * Presses before that restart begins share it.
    */
   retry(): void;
+  /** Settles once every session that has left so far has had its declarations withdrawn, or that has failed. */
+  withdrawn(): Promise<void>;
   /** Quit: starts nothing more, and settles once the running consumer has drained. Declarations stay. */
   stop(): Promise<void>;
 }
@@ -121,6 +123,7 @@ export function createChatWakeLifetime(deps: ChatWakeLifetimeDeps): ChatWakeLife
   let transitions: Promise<void> = Promise.resolve();
   // The last session that published and stopped, until a settled snapshot says whether its account stays.
   let leaving: ChatWakeSession | null = null;
+  let withdrawal: Promise<void> = Promise.resolve();
   let retryQueued = false;
 
   // Shown rows, one per workspace and problem, with the wakes each stands for.
@@ -247,7 +250,8 @@ export function createChatWakeLifetime(deps: ChatWakeLifetimeDeps): ChatWakeLife
           !stopped &&
           (next === null ? latestSettled : next.account.scope !== leaving.account.scope)
         ) {
-          void deps.roster.withdraw(leaving);
+          // Kept for withdrawn(). Nothing here waits for it, so a hanging server never holds up the next account.
+          withdrawal = deps.roster.withdraw(leaving);
           leaving = null;
         } else if (leaving && next !== null && next.account.scope === leaving.account.scope) {
           leaving = null;
@@ -305,6 +309,10 @@ export function createChatWakeLifetime(deps: ChatWakeLifetimeDeps): ChatWakeLife
       if (retryQueued) return;
       retryQueued = true;
       cycle(true);
+    },
+    async withdrawn() {
+      await transitions;
+      await withdrawal;
     },
     async stop() {
       stopped = true;

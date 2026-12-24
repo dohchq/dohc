@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { renameSync, unlinkSync } from "node:fs";
+import { closeSync, fsyncSync, openSync, renameSync, unlinkSync } from "node:fs";
 import { link, open, rename, rm } from "node:fs/promises";
 import { dirname } from "node:path";
 
@@ -33,7 +33,15 @@ interface ReplaceDependencies<Operation, Wait> {
   rename?: Operation;
   wait?: Wait;
   platform?: NodeJS.Platform;
+  /**
+   * False when the writer flushes its file itself, or when losing the file in
+   * a power cut costs nothing.
+   */
+  flush?: boolean;
 }
+
+// Windows flushes a file only through a handle that can write to it.
+const FLUSH_FLAGS = process.platform === "win32" ? "r+" : "r";
 
 type AsyncReplaceDependencies = ReplaceDependencies<
   (source: string, destination: string) => Promise<void>,
@@ -85,11 +93,43 @@ export async function atomicWriteFile(
       }
       await syncAndClose(handle);
     },
-    { ...dependencies, open: openFile, syncDirectory: true },
+    { ...dependencies, open: openFile, syncDirectory: true, flush: false },
   );
 }
 
-/** The writer must close its temp file, including any required fsync, before returning. */
+function flushFileSync(
+  path: string,
+  wait: (milliseconds: number) => void,
+  platform: NodeJS.Platform,
+): void {
+  let descriptor: number;
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      descriptor = openSync(path, FLUSH_FLAGS);
+      break;
+    } catch (error) {
+      const delay = retryDelay(error, attempt, platform);
+      if (delay === undefined) throw error;
+      wait(delay);
+    }
+  }
+  try {
+    fsyncSync(descriptor);
+  } catch (error) {
+    try {
+      closeSync(descriptor);
+    } catch {
+      // Keep the flush error.
+    }
+    throw error;
+  }
+  closeSync(descriptor);
+}
+
+/**
+ * The writer must close its temp file before returning. The file is flushed
+ * before its rename, so a power cut leaves the old file or the whole new one.
+ */
 export function atomicReplaceFileSync(
   destination: string,
   writeTemporary: (temporary: string) => void,
@@ -97,6 +137,7 @@ export function atomicReplaceFileSync(
     rename: replace = renameSync,
     wait = waitSync,
     platform = process.platform,
+    flush = true,
   }: ReplaceDependencies<
     (source: string, destination: string) => void,
     (milliseconds: number) => void
@@ -105,6 +146,7 @@ export function atomicReplaceFileSync(
   const temporary = `${destination}.tmp-${process.pid}-${randomUUID()}`;
   try {
     writeTemporary(temporary);
+    if (flush) flushFileSync(temporary, wait, platform);
     for (let attempt = 0; ; attempt += 1) {
       try {
         replace(temporary, destination);
@@ -159,6 +201,7 @@ export function renameWithRetry(
   return retryWhileWindowsBusy(() => replace(source, destination), retry, beforeRetry);
 }
 
+/** As {@link atomicReplaceFileSync}, with the folder flushed too when `syncDirectory` asks. */
 export async function atomicReplaceFile(
   destination: string,
   writeTemporary: (temporary: string) => Promise<void>,
@@ -173,10 +216,16 @@ export async function atomicReplaceFile(
     syncDirectory = false,
     open: openDirectory = open,
     platform = process.platform,
+    flush = true,
     temporary = `${destination}.tmp-${process.pid}-${randomUUID()}`,
   } = dependencies;
   try {
     await writeTemporary(temporary);
+    if (flush) {
+      await syncAndClose(
+        await retryWhileWindowsBusy(() => open(temporary, FLUSH_FLAGS), dependencies),
+      );
+    }
     await renameWithRetry(temporary, destination, dependencies);
     if (syncDirectory && platform !== "win32") {
       await syncAndClose(await openDirectory(dirname(destination), "r"));

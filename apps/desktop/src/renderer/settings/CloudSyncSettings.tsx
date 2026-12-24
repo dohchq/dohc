@@ -20,6 +20,7 @@ import { listAgents, type DesktopUserSettings } from "../../settings/userSetting
 import {
   canonicalCloudOrigin,
   DRIVE_CONNECTION_FAILED,
+  SIGN_IN_UNFINISHED,
   DRIVE_SERVER_ORIGIN,
 } from "../../workspaces/cloudConfiguration";
 import { buildSyncCode } from "../../workspaces/syncCode";
@@ -42,7 +43,11 @@ import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { CopyButton, type CopySecret } from "../ui/CopyButton";
 import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
-import { changesUploading, filesSyncedAtMs } from "../workbench/WorkspaceSyncStatus";
+import {
+  changesUploading,
+  filesSyncedAtMs,
+  UPDATE_REQUIRED_LABEL,
+} from "../workbench/WorkspaceSyncStatus";
 import { CloudAccountRow } from "./CloudAccountRow";
 import { CloudUsageRow } from "./CloudUsageRow";
 import { PhoneConnectRow } from "./PhoneConnectRow";
@@ -147,6 +152,9 @@ export function CloudSyncSettings(props: {
   } | null>(null);
   // Turning sync on was refused because the server doesn't have this workspace.
   const [refusedNotOnServer, setRefusedNotOnServer] = useState(false);
+  // Why turning sync on failed. Other failures can take the place of its toast,
+  // so the row keeps the reason until the next try.
+  const [stopped, setStopped] = useState<string | null>(null);
   const passphrasePurpose = prompt?.purpose ?? null;
   const [passphrase, setPassphrase] = useState("");
   const [drive, setDrive] = useState<DriveSignIn>({ kind: "idle" });
@@ -171,6 +179,7 @@ export function CloudSyncSettings(props: {
     setPassphrase("");
     setDrive({ kind: "idle" });
     setRefusedNotOnServer(false);
+    setStopped(null);
   }, [props.workspaceId]);
   useEffect(() => setChanged(null), [status, props.workspaceId]);
   useLayoutEffect(() => {
@@ -184,6 +193,7 @@ export function CloudSyncSettings(props: {
     setPrompt(null);
     setPassphrase("");
     setRefusedNotOnServer(false);
+    setStopped(null);
   }, [status?.settled, status?.connected, status?.sessionKey]);
 
   const sync: WorkspaceSync = changed ?? {
@@ -192,6 +202,9 @@ export function CloudSyncSettings(props: {
     workspaceSecretState: status?.workspaceSecretState ?? "none",
     ...(status?.syncPause ? { syncPause: status.syncPause } : {}),
   };
+  useEffect(() => {
+    if (sync.workspaceSynced) setStopped(null);
+  }, [sync.workspaceSynced]);
   // Sync is on, but nothing syncs. A switch can only read on or off, so the
   // row offers Try again, or Sign in again, and Pause sync in its place.
   const unconfirmed = sync.workspaceSynced && !sync.workspaceSyncConnected;
@@ -247,6 +260,7 @@ export function CloudSyncSettings(props: {
     setSyncBusy("enable");
     setSyncError(null);
     setRefusedNotOnServer(false);
+    setStopped(null);
     const keepAgain = stopKeepingEngineDocs(props.workspaceId);
     try {
       await bridge().cloudEnableSync({
@@ -277,7 +291,8 @@ export function CloudSyncSettings(props: {
         setSyncError(reason);
         return;
       }
-      if (here() && /passphrase/i.test(message)) {
+      // Without the quoted names, which can say "passphrase" too.
+      if (here() && /passphrase/i.test(message.replace(/[“"].*[”"]/gsu, ""))) {
         const nextPurpose = /unlock/i.test(message) ? "unlock" : "protect";
         setPrompt({ purpose: nextPurpose, ...options });
         // When enabling sync triggered the prompt before the user saw a field,
@@ -300,8 +315,10 @@ export function CloudSyncSettings(props: {
       // it leaves with the toast and Notices row every operational failure
       // uses. So does any failure that arrives after the page closed. Its
       // retry then opens the page again.
+      const words = ipcErrorMessage(cause, "dohc could not enable sync for this workspace.");
+      if (here() && !sync.workspaceSynced) setStopped(words);
       cloud.onError({
-        message: ipcErrorMessage(cause, "dohc could not enable sync for this workspace."),
+        message: words,
         cause,
         serverUrl: null,
         retry: () => {
@@ -329,9 +346,26 @@ export function CloudSyncSettings(props: {
     };
     // Main resumes a home that already syncs, unless it was paused meanwhile.
     const syncsNext = !props.sharedView && !sync.workspaceSynced;
+    // The sign-in finished, but this page couldn't go on to sync. Closing the
+    // page leaves setup, so sync never starts by itself afterwards.
+    const signedInOnly = (loginAttempt: number, cause?: unknown) => {
+      cloud.onChanged();
+      cloud.onError({
+        message: `You're signed in to dohc Drive, but ${home} isn't syncing yet.`,
+        cause,
+        serverUrl: null,
+        retry: () => {
+          if (!here()) return false;
+          void enableSync({ loginAttempt });
+          return true;
+        },
+      });
+    };
+    let attempt: number | null = null;
     setDrive({ kind: "starting" });
     try {
       const started = await bridge().cloudLoginStart({ serverUrl: DRIVE_SERVER_ORIGIN });
+      attempt = started.attempt;
       if (!here()) return;
       if (connected.current) return stop();
       setDrive({
@@ -345,7 +379,10 @@ export function CloudSyncSettings(props: {
         if (!here()) return;
         if (connected.current) return stop();
         const result = await bridge().cloudLoginPoll({ attempt: started.attempt });
-        if (!here()) return;
+        if (!here()) {
+          if (result.status === "complete" && syncsNext) signedInOnly(started.attempt);
+          return;
+        }
         if (result.status === "pending") continue;
         if (result.status !== "complete") {
           setDrive({
@@ -363,10 +400,15 @@ export function CloudSyncSettings(props: {
       cloud.onChanged();
       if (syncsNext) await enableSync({ loginAttempt: started.attempt });
     } catch (cause) {
+      const message = ipcErrorMessage(cause, "dohc could not reach dohc Drive.");
+      if (attempt !== null && syncsNext && message === SIGN_IN_UNFINISHED) {
+        if (here()) setDrive({ kind: "idle" });
+        signedInOnly(attempt, cause);
+        return;
+      }
       if (!here()) return;
       // Another sign-in took over this one; there is nothing to report.
       if (connected.current) return stop();
-      const message = ipcErrorMessage(cause, "dohc could not reach dohc Drive.");
       setDrive({ kind: message === DRIVE_CONNECTION_FAILED ? "failed" : "idle" });
       cloud.onError({
         message,
@@ -464,6 +506,9 @@ export function CloudSyncSettings(props: {
       );
   const otherServer =
     workspaceServer !== null && workspaceServer !== DRIVE_SERVER_ORIGIN ? workspaceServer : null;
+  // A home that belongs to Drive syncs nowhere else.
+  const ownServer = workspaceServer !== DRIVE_SERVER_ORIGIN;
+  const ownInstead = ownServer && drive.kind === "failed";
   const connectRow = otherServer ? (
     <SettingRow
       title="Server"
@@ -497,7 +542,7 @@ export function CloudSyncSettings(props: {
             {drive.reason}
           </span>
         ) : drive.kind === "failed" ? (
-          <DriveConnectionHelp />
+          <DriveConnectionHelp ownServer={ownServer} />
         ) : !props.sharedView && !status.workspaceSynced ? (
           <>
             Signing in uploads all of {home} and keeps it in sync. You choose what to share
@@ -526,8 +571,15 @@ export function CloudSyncSettings(props: {
         </>
       ) : (
         <>
-          {/* A home that belongs to Drive syncs nowhere else. */}
-          {workspaceServer === DRIVE_SERVER_ORIGIN ? null : (
+          {ownInstead ? (
+            <PrimaryButton
+              ref={connectButton}
+              data-testid="settings-cloud-connect"
+              onClick={() => props.cloud.onConnect()}
+            >
+              Use your own server
+            </PrimaryButton>
+          ) : ownServer ? (
             <SecondaryButton
               data-testid="settings-cloud-connect"
               disabled={drive.kind === "starting"}
@@ -535,15 +587,25 @@ export function CloudSyncSettings(props: {
             >
               Use your own server
             </SecondaryButton>
+          ) : null}
+          {ownInstead ? (
+            <SecondaryButton data-testid="settings-cloud-drive" onClick={() => void turnOnDrive()}>
+              Try dohc Drive again
+            </SecondaryButton>
+          ) : (
+            <PrimaryButton
+              ref={connectButton}
+              data-testid="settings-cloud-drive"
+              disabled={drive.kind === "starting"}
+              onClick={() => void turnOnDrive()}
+            >
+              {drive.kind === "starting"
+                ? "Starting…"
+                : drive.kind === "failed"
+                  ? "Try dohc Drive again"
+                  : "Turn on dohc Drive"}
+            </PrimaryButton>
           )}
-          <PrimaryButton
-            ref={connectButton}
-            data-testid="settings-cloud-drive"
-            disabled={drive.kind === "starting"}
-            onClick={() => void turnOnDrive()}
-          >
-            {drive.kind === "starting" ? "Starting…" : "Turn on dohc Drive"}
-          </PrimaryButton>
         </>
       )}
     </SettingRow>
@@ -618,6 +680,11 @@ export function CloudSyncSettings(props: {
                 >
                   <TriangleAlert size={12} aria-hidden className="mt-0.5 shrink-0" />
                   <span>{expired ? SYNC_SIGN_IN_EXPIRED : SYNC_UNCONFIRMED_ACCOUNT}</span>
+                </span>
+              ) : stopped !== null && syncBusy === null && !sync.workspaceSynced ? (
+                <span data-testid="cloud-sync-stopped" className="flex gap-1 text-danger">
+                  <TriangleAlert size={12} aria-hidden className="mt-0.5 shrink-0" />
+                  <span>{stopped}</span>
                 </span>
               ) : syncPause || needsServer ? (
                 <>
@@ -763,6 +830,7 @@ export function CloudSyncSettings(props: {
 function SyncProgressLine(props: { status: SyncStatusResult | null; starting: boolean }) {
   const { status } = props;
   const words = () => {
+    if (status?.updateRequired) return UPDATE_REQUIRED_LABEL[status.updateRequired];
     if (status?.state === "sync-failed")
       return status.syncFailure?.cause === "server-unreachable" ? SERVER_UNREACHABLE_KEEPS : null;
     const uploaded = status ? changesUploading(status) : undefined;

@@ -48,6 +48,32 @@ export type FromPage = Stamp &
 /** A message as its sender writes it, before `outgoing` stamps it. */
 export type Body<M> = M extends Stamp ? Omit<M, keyof Stamp> : never;
 
+/** Edits the app kept from an earlier web view, for the page to put back. */
+export interface OfferedEdits {
+  readonly id: string;
+  readonly lineage: string;
+  readonly updates: readonly string[];
+  readonly seen: string;
+}
+/**
+ * What the page tells the app about its unconfirmed edits, numbered by itself: it outlives an open, whose messages stop
+ * once the page is lost. `draft` is all of them now, or null. `restored` and `setAside` are the offered ones that went
+ * in, and those that can't.
+ */
+export interface KeepMessage {
+  readonly kind: "keep";
+  readonly n: number;
+  readonly draft: {
+    readonly lineage: string;
+    readonly updates: readonly string[];
+    readonly seen: string;
+    readonly markdown: string;
+    readonly refused: boolean;
+  } | null;
+  readonly restored: readonly string[];
+  readonly setAside: readonly string[];
+}
+
 const STATUSES: readonly string[] = [
   "disconnected",
   "connecting",
@@ -117,6 +143,26 @@ export function readFromPage(value: unknown): FromPage | null {
     default:
       return null;
   }
+}
+
+const strings = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) && value.every((each) => typeof each === "string");
+
+export function readKeep(value: unknown): KeepMessage | null {
+  if (!record(value) || value.kind !== "keep") return null;
+  const { n, draft, restored, setAside } = value;
+  return count(n, 1) &&
+    strings(restored) &&
+    strings(setAside) &&
+    (draft === null ||
+      (record(draft) &&
+        id(draft.lineage) &&
+        strings(draft.updates) &&
+        typeof draft.seen === "string" &&
+        typeof draft.markdown === "string" &&
+        typeof draft.refused === "boolean"))
+    ? (value as unknown as KeepMessage)
+    : null;
 }
 
 /** Numbers one open's messages in one direction. */

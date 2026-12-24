@@ -521,6 +521,8 @@ export interface VersionedTextMoment {
   // state. Visible on the timeline, inert everywhere else — record-only
   // moments are never a head, never a fork point, and cannot be rolled back.
   syncRecordOnly?: boolean;
+  // The engine's recording order, as on VersionedTextMomentSummary.
+  momentOrder?: number;
 }
 
 // Timeline row: everything the history list needs without hauling snapshot
