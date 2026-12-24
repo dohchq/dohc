@@ -119,6 +119,36 @@ describe("CollectionActionDialog", () => {
     expect(invoke.mock.calls[0]![1].aborted).toBe(false);
     expect(invoke).toHaveBeenCalledOnce();
   });
+  it.each(["unconfirmed", "running"])(
+    "shows how an action that is %s ended after someone removes it, and offers no other",
+    async (state) => {
+      const first = deferred<{ result: AppBackendJson }>();
+      const invoke = vi
+        .fn<CollectionActionDialogProps["invoke"]>()
+        .mockImplementationOnce(() => first.promise)
+        .mockRejectedValue(refusal({}));
+      const { props, rerender, onClose } = setup({ invoke });
+      fireEvent.click(screen.getByRole("button", { name: "Run action" }));
+      if (state === "unconfirmed") {
+        first.reject(new Error("lost"));
+        await screen.findByText("Action not confirmed");
+      }
+      rerender(<CollectionActionDialog {...props} dataset={{ ...changed, operations: [] }} />);
+      if (state === "running") {
+        expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
+        first.resolve({ result: { winner: "Alice" } });
+        await screen.findByText("Action completed");
+      } else {
+        expect(screen.getByText("Action not confirmed")).toBeTruthy();
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        await screen.findByText(/This action is unavailable/);
+        expect(invoke.mock.calls[1]![0]).toEqual(invoke.mock.calls[0]![0]);
+      }
+      expect(screen.queryByRole("button", { name: "Run action" })).toBe(null);
+      fireEvent.click(screen.getByRole("button", { name: "Close" }));
+      expect(onClose).toHaveBeenCalledOnce();
+    },
+  );
   it.each([
     ["the first try, which dohc never sent", [refusal({ nothingSent: true })]],
     ["a retry the Collection refused", [new Error("lost"), refusal({})]],

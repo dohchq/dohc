@@ -775,6 +775,15 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     if (mayTransfer && pasteChanged)
       onNotice?.("The Collection changed. Check which records were added before pasting again.");
   }, [mayTransfer, pasteChanged, onNotice]);
+  // The action's window goes with the page, and forgets a run that may have happened. So it doesn't come back by itself.
+  const actionLost = customAction !== null && (!dataset || !!dataset.archived);
+  useEffect(() => {
+    if (!actionLost) return;
+    setCustomAction(null);
+    onNotice?.(
+      "This Collection closed while an action was open. If you ran the action, check the records before running it again.",
+    );
+  }, [actionLost, onNotice]);
   useEffect(() => {
     if (!showsCopy || !shown) return;
     const timer = setInterval(() => readQuietly(false), COPY_READ_MS);

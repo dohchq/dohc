@@ -34,15 +34,18 @@ export function CollectionActionDialog(props: CollectionActionDialogProps) {
   );
 }
 function ScopedAction(props: CollectionActionDialogProps) {
-  const operation = props.dataset.operations.find(
-    (candidate) => candidate.operationId === props.operationId && candidate.kind === "action",
-  );
-  const profile = operation?.profile;
+  const offered = props.dataset.operations.find(
+      (candidate) => candidate.operationId === props.operationId && candidate.kind === "action",
+    ),
+    [opened] = useState(offered);
   const [input, setInput] = useState("{}"),
     [invalid, setInvalid] = useState<string | null>(null);
   const [busy, setBusy] = useState(false),
     [pending, setPending] = useState<TransactionalInvoke | null>(null),
     [result, setResult] = useState<{ result: AppBackendJson } | null>(null);
+  // Someone can remove the action while it runs. The window still shows how that run ended.
+  const operation = offered ?? (pending || result ? opened : undefined),
+    profile = operation?.profile;
   const [cancelled, setCancelled] = useState(false),
     [cancelling, setCancelling] = useState(false),
     [completedAfterCancel, setCompletedAfterCancel] = useState(false);
