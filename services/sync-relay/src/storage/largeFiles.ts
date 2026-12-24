@@ -141,6 +141,9 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
   const tracked = present
     ? db.prepare("SELECT 1 FROM sync_relay_large_file_objects WHERE workspace_id=? AND object_id=?")
     : null;
+  const anyLayout = present
+    ? db.prepare("SELECT 1 FROM sync_relay_file_layouts WHERE workspace_id=? LIMIT 1")
+    : null;
   const leftOut = present
     ? db.prepare("SELECT ordinal FROM sync_relay_large_file_left_out_snapshots WHERE relay_seq=?")
     : null;
@@ -255,12 +258,7 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
       return this.stored(workspaceId, [sha256]).size > 0;
     },
     holdsAny(workspaceId) {
-      return (
-        present &&
-        db
-          .prepare("SELECT 1 FROM sync_relay_file_layouts WHERE workspace_id=? LIMIT 1")
-          .get(workspaceId) !== undefined
-      );
+      return anyLayout?.get(workspaceId) !== undefined;
     },
     outdated(relaySeq) {
       return (

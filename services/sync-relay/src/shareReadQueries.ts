@@ -653,36 +653,34 @@ export function createShareReadQueries(
     const versionId = targetVersionId(selector);
     const chatResolver = chatResolverFor(workspaceId);
     const level = levelEverywhere(selector);
-    if (level !== "edit") {
-      // Page past rows the share filter refuses, so they cannot hide an admitted file.
-      const produced = ({ path, row: logged }: { path: string; row: SyncRelayLogRow }) => {
-        if (!matchesSource(storage, workspaceId, versionId, sha256, path, source, logged.relaySeq))
-          return false;
-        const row = storage.largeFiles.asApplied(logged);
-        const decision = readDecision(selector, row, chatResolver, "authenticated");
-        if (!decision.allowed || !decision.blobSha256s.includes(sha256)) return false;
-        const served = decision.payload as Record<string, unknown>;
-        if (row.opKind === "version.create")
-          return (Array.isArray(served.forkSnapshots) ? served.forkSnapshots : []).some(
-            (snapshot: Record<string, unknown>) =>
-              snapshot.path === path && snapshot.blobSha256 === sha256,
-          );
-        return (served.payloadAfterPath ?? served.path) === path;
-      };
-      for (let afterPath: string | undefined; ;) {
-        const page = storage.listCurrentFileLogRowsByBlob({
-          workspaceId,
-          versionId,
-          selectorPaths: selector.paths,
-          sha256,
-          ...(afterPath === undefined ? {} : { afterPath }),
-        });
-        if (page.some(produced)) return storage.getBlob(workspaceId, sha256);
-        if (page.length < SHARED_BLOB_CANDIDATE_LIMIT) break;
-        afterPath = page.at(-1)!.path;
-      }
-      if (level !== null) return null;
+    // Page past rows the share filter refuses, so they cannot hide an admitted file.
+    const produced = ({ path, row: logged }: { path: string; row: SyncRelayLogRow }) => {
+      if (!matchesSource(storage, workspaceId, versionId, sha256, path, source, logged.relaySeq))
+        return false;
+      const row = storage.largeFiles.asApplied(logged);
+      const decision = readDecision(selector, row, chatResolver, "authenticated");
+      if (!decision.allowed || !decision.blobSha256s.includes(sha256)) return false;
+      const served = decision.payload as Record<string, unknown>;
+      if (row.opKind === "version.create")
+        return (Array.isArray(served.forkSnapshots) ? served.forkSnapshots : []).some(
+          (snapshot: Record<string, unknown>) =>
+            snapshot.path === path && snapshot.blobSha256 === sha256,
+        );
+      return (served.payloadAfterPath ?? served.path) === path;
+    };
+    for (let afterPath: string | undefined; ;) {
+      const page = storage.listCurrentFileLogRowsByBlob({
+        workspaceId,
+        versionId,
+        selectorPaths: selector.paths,
+        sha256,
+        ...(afterPath === undefined ? {} : { afterPath }),
+      });
+      if (page.some(produced)) return storage.getBlob(workspaceId, sha256);
+      if (page.length < SHARED_BLOB_CANDIDATE_LIMIT) break;
+      afterPath = page.at(-1)!.path;
     }
+    if (level !== null && level !== "edit") return null;
     const reaches = (logged: SyncRelayLogRow) => {
       const row = storage.largeFiles.asApplied(logged);
       const decision = readDecision(selector, row, chatResolver, "authenticated");
