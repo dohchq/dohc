@@ -251,6 +251,7 @@ type CliCommandBody =
       verb: "versionResolve";
       conflictId: string;
       keep: "current" | "incoming" | "combined";
+      review?: string;
       text: string;
       stdin: boolean;
     }
@@ -3599,7 +3600,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             text: "Continue after this conflict ID from the previous page.",
           },
         ],
-        notes: ["With --json, print each conflict's sides."],
+        notes: ["With --json, print each conflict's sides, and the review id of a sync conflict."],
         parse: (input) => {
           noExtraArgs(input.operands, "version conflicts");
           const afterConflictId = lastValue(input, "--after");
@@ -3681,6 +3682,11 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             text: "Keep current or incoming, as version conflicts names the sides.",
           },
           { name: "--text", value: "text", text: "Replace both sides with this combined text." },
+          {
+            name: "--review",
+            value: "review",
+            text: "Answer the sides as version conflicts printed them with this review id. Needed when the file changed after a sync conflict opened. Refuses if it changed again since.",
+          },
         ],
         notes: [
           "Use - to read the combined text from stdin. Give exactly one of --keep, --text or -.",
@@ -3694,6 +3700,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             fail("version resolve takes - to read combined text from stdin");
           const keep = lastValue(input, "--keep");
           const text = lastValue(input, "--text");
+          const review = lastValue(input, "--review");
           if ([keep, text, body].filter((value) => value !== undefined).length !== 1)
             fail("use exactly one of --keep <side>, --text <text> or -");
           if (keep !== undefined && keep !== "current" && keep !== "incoming")
@@ -3702,6 +3709,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             verb: "versionResolve",
             conflictId,
             keep: keep ?? "combined",
+            ...(review === undefined ? {} : { review }),
             text: text ?? "",
             stdin: body === "-",
           };

@@ -169,7 +169,7 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
             : ({ kind: "apply-merged", text: input.resolution.text } as const);
       const outcome = await versions.resolve(
         operation,
-        { conflictId: input.conflictId, resolution, pair: input.pair },
+        { conflictId: input.conflictId, resolution, pair: input.pair, reviewId: input.reviewId },
         { window: dependencies.windowOf(event) },
       );
       return {

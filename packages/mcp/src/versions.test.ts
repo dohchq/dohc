@@ -53,7 +53,10 @@ it("offers the version tools to the owner only and sends them as the agent", asy
     });
     await client.callTool({
       name: "dohc_resolve_version_conflict",
-      arguments: { conflictId: "c1", resolution: { keep: "combined", text: "both" } },
+      arguments: {
+        conflictId: "c1",
+        resolution: { keep: "combined", text: "both", review: "r1" },
+      },
     });
   } finally {
     await client.close();
@@ -101,7 +104,7 @@ it("offers the version tools to the owner only and sends them as the agent", asy
       args: expect.objectContaining({
         actor: "agent",
         conflictId: "c1",
-        resolution: { keep: "combined", text: "both" },
+        resolution: { keep: "combined", text: "both", review: "r1" },
       }),
     }),
   ]);
@@ -129,7 +132,10 @@ it("lists a newer version waiting behind a conflict, and refuses a malformed one
   };
   let answer: unknown = {
     ok: true,
-    conflicts: [{ ...listed, waiting }, listed],
+    conflicts: [
+      { ...listed, waiting, review: { id: "r1" } },
+      { ...listed, incomingPath: "old.md" },
+    ],
     nextAfterConflictId: null,
   };
   const request = vi.fn<NonNullable<ToolContext["request"]>>(async () => answer as never);

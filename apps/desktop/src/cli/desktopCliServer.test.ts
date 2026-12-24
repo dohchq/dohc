@@ -1694,6 +1694,53 @@ it("runs workspace search for CLI and MCP in the original workspace and refuses 
   expect(searchRead).not.toHaveBeenCalled();
 });
 
+it("gives an agent a conflict's review id and both names of its file", async () => {
+  const f = fixture(await createTestScratch("dohc-cli-conflict-names-"));
+  await f.create().startDesktopCliServer();
+  const conflict = { id: "c1", path: "left.md", sourceVersionId: "main", targetVersionId: "main" };
+  const side = (path: string) => ({ path, exists: true, contentKind: "text", text: path });
+  f.capture.listOpenConflictsPage.mockResolvedValueOnce({
+    conflicts: [
+      {
+        ...conflict,
+        base: side("order.md"),
+        current: side("left.md"),
+        incoming: side("right.md"),
+        metadata: { origin: "sync" },
+        review: { id: "r1" },
+      },
+    ],
+    nextAfterConflictId: null,
+  } as never);
+  const token = "a".repeat(64);
+  const request = async (sent: CliRequestWithoutToken) => {
+    const line = JSON.stringify({ ...sent, token });
+    const response = cliTransportResponseSchema.parse(
+      JSON.parse(await handleCliRequestLine(line, token, f.options())),
+    );
+    if (!response.ok) throw new Error(response.error);
+    return response.result;
+  };
+  const cwd = f.workspace.rootPath;
+  const argv = ["version", "conflicts", "--json"];
+  const { stdout } = await executeCli({ argv, cwd, env: {}, request });
+  expect(JSON.parse(stdout).conflicts).toEqual([
+    {
+      conflictId: "c1",
+      path: "left.md",
+      incomingPath: "right.md",
+      sourceVersionId: "main",
+      targetVersionId: "main",
+      origin: "sync",
+      contentKind: "text",
+      currentText: "left.md",
+      incomingText: "right.md",
+      baseText: "order.md",
+      review: { id: "r1" },
+    },
+  ]);
+});
+
 it("tells the CLI and an agent which file stopped a version change", async () => {
   const f = fixture(await createTestScratch("dohc-cli-version-files-"));
   await f.create().startDesktopCliServer();

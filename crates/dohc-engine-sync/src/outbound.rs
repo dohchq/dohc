@@ -304,11 +304,15 @@ pub fn journal_moment_append_in_tx(
             |row| row.get(0),
         )
         .map_err(SyncError::corrupt)?;
-    if recovery
-        || moment_is_of_large_file_in_tx(tx, workspace_id, moment_id)?
-        || checked_delete_is_pending_in_tx(tx, workspace_id, moment_id)?
-    {
+    if recovery || checked_delete_is_pending_in_tx(tx, workspace_id, moment_id)? {
         return Ok(());
+    }
+    if moment_is_of_large_file_in_tx(tx, workspace_id, moment_id)? {
+        return crate::conflict_review::settle_after_local_change_in_tx(
+            tx,
+            workspace_id,
+            moment_id,
+        );
     }
     let (payload, recorded_at_ms) =
         published_moment_append_payload_in_tx(tx, workspace_id, moment_id)?;
@@ -319,7 +323,8 @@ pub fn journal_moment_append_in_tx(
         &payload,
         recorded_at_ms,
     )?;
-    mark_export_in_tx(tx, workspace_id, coordinate, payload, recorded_at_ms)
+    mark_export_in_tx(tx, workspace_id, coordinate, payload, recorded_at_ms)?;
+    crate::conflict_review::settle_after_local_change_in_tx(tx, workspace_id, moment_id)
 }
 
 fn moment_is_of_large_file_in_tx(

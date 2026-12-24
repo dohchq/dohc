@@ -1238,7 +1238,13 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                     conflict.incoming.path,
                   ].every((path) => admitted(path));
                 const forAgents = (conflict: (typeof page.conflicts)[number]) => {
-                  const { waitingVersion, ...listed } = versionConflictForIpc(conflict);
+                  const { waitingVersion, review, incomingPath, ...sides } =
+                    versionConflictForIpc(conflict);
+                  const listed = {
+                    ...sides,
+                    ...(incomingPath === null ? {} : { incomingPath }),
+                    ...(review === null ? {} : { review }),
+                  };
                   if (waitingVersion === null) return listed;
                   // The conflict's own path, which a waiting move does not change.
                   const message = `A newer version of ${conflict.path} from another computer is waiting. It comes in after this conflict is resolved.`;
@@ -1275,6 +1281,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
               resolve: async (conflictId, resolution) => {
                 await asAgent(versions.resolve)({
                   conflictId,
+                  reviewId: resolution.review,
                   resolution:
                     resolution.keep === "combined"
                       ? { kind: "apply-merged", text: resolution.text }

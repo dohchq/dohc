@@ -3762,6 +3762,11 @@ export const WorkspaceVersionConflict = z.object({
     .strict()
     .nullable()
     .default(null),
+  // Where the incoming side has the file, when that is not `path`. Null when
+  // either side has no file.
+  incomingPath: PATH_STRING.nullable().default(null),
+  // Names what a sync conflict shows, for the answer to it.
+  review: z.object({ id: OPAQUE_ID }).nullable().default(null),
 });
 export type WorkspaceVersionConflict = z.infer<typeof WorkspaceVersionConflict>;
 
@@ -3795,6 +3800,7 @@ export const ResolveWorkspaceVersionConflictPayload = z.object({
     z.object({ kind: z.literal("keep-incoming") }),
     z.object({ kind: z.literal("keep-combined"), text: VERSION_TEXT }),
   ]),
+  reviewId: OPAQUE_ID.optional(),
   pair: VersionConflictPair.optional(),
 });
 export type ResolveWorkspaceVersionConflictPayload = z.infer<

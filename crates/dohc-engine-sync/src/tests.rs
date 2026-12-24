@@ -1287,6 +1287,7 @@ mod file_export_lane;
 mod hosted_replica;
 mod late_messages;
 mod markdown_write_hold;
+mod moved_question;
 mod note_format_two;
 mod ordinary_pull_progress;
 mod outbound_authors;
