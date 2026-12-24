@@ -365,6 +365,52 @@ describe("keptShares", () => {
     expect(shared.share("full")).toBe(false);
   });
 
+  it("keeps the place of a form that opened as a refresh began", async () => {
+    const disk = keptDisk();
+    const shared = shareFolder();
+    const phone = launch(disk, shared, signedIn("ana"));
+    await settle(phone.shares);
+    for (let i = 0; i < MAX_KEPT_SHARES; i += 1) shared.share(`s-${i}`);
+    await phone.refresh();
+    const queue = createCaptureQueue({ store: phone.store });
+    queue.follow(phone.account);
+    const full = shared.rooms.length;
+    const release = disk.holdCommits();
+    phone.shares.refresh();
+    await vi.waitFor(() => expect(disk.waiting()).toBe(1));
+    // The form's Add takes its row before the refresh reads the rows, and fails after.
+    phone.shares.hold("s-0");
+    disk.failCommits = { match: /UPDATE captures SET stage = 'queued'/, lands: false };
+    const capture = { workspaceId: "ws-1", body: "s-0", kind: "note" } as const;
+    const adding = queue.enqueue({ ...capture, share: "s-0", requestId: "r-1" });
+    adding.catch(() => undefined);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    const files = shared.folder.files;
+    shared.folder.files = async () => {
+      shared.folder.files = files;
+      await expect(adding).rejects.toThrow();
+      disk.failCommits = null;
+      await queue.discard("r-1", { id: "s-0", payload: encodeShare({ text: "s-0", title: "" }) });
+      phone.shares.settled("s-0");
+      return await files();
+    };
+    release();
+    await settle(phone.shares);
+    await settle(phone.shares);
+    expect(rows(disk)).toHaveLength(MAX_KEPT_SHARES);
+    expect(shared.rooms.slice(full).every((room) => room === 0)).toBe(true);
+  });
+
+  it("stops keeping shares when the first tidying of kept.db finds it damaged", async () => {
+    const disk = keptDisk();
+    const shared = shareFolder();
+    disk.checkpointDamage = true;
+    const phone = launch(disk, shared, signedIn("ana"));
+    await settle(phone.shares);
+    await phone.refresh();
+    expect(shared.marker()).toBeNull();
+  });
+
   it("doesn't offer a share again beside the capture a failed Add still holds", async () => {
     const disk = keptDisk();
     const shared = shareFolder();
