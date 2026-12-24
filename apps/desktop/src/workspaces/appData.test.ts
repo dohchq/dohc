@@ -43,8 +43,11 @@ it("names a read by what it asked, and never by its words", async () => {
   result = [];
   await invoke("trips.list", { q: "private" });
   await invoke("trips.list", { q: "other" });
+  await Promise.all([invoke("trips.list"), invoke("trips.list")]);
   const reads = events as Extract<AppData, { kind: "read" }>[];
-  expect(reads.map(({ kind }) => kind)).toEqual(["read", "read", "read", "read"]);
+  expect(reads.map(({ kind }) => kind)).toEqual(Array(6).fill("read"));
+  // Only the first of two asked for together was asked for after every answer before it.
+  expect(reads.map(({ newest }) => !!newest)).toEqual([true, true, true, true, true, false]);
   expect(reads[0]).toEqual(reads[1]);
   expect(reads[2]).toEqual({ ...reads[0], answer: reads[2]!.answer });
   expect(reads[2]!.answer).not.toBe(reads[0]!.answer);
@@ -79,21 +82,27 @@ it("ends a refused write with nothing saved", async () => {
 
 it("tells an outside change to a document Collection from a record the app made", async () => {
   const at = { path: "notes/mine.md", momentId: "mine" };
-  const { state, list, create } = app({ list: () => ({ records: [] }), create: () => at });
+  const { events, state, list, create } = app({
+    list: () => ({ records: [] }),
+    create: () => at,
+  });
+  const from = () => (events.at(-1) as { from?: string }).from;
   state.files = [file("notes/a.md", "a1")];
   const start = await list();
   expect(await list()).toBe(start);
   await create();
   state.files = [file("notes/a.md", "a1"), file(at.path, "text", "mine")];
-  expect(await list()).toBe(start);
+  const made = await list();
+  expect(made).not.toBe(start);
+  expect(from()).toBe(start);
+  expect(await list()).toBe(made);
   state.files = [file("notes/a.md", "a1"), file(at.path, "edited")];
   const edited = await list();
-  expect(edited).not.toBe(start);
+  expect([start, made]).not.toContain(edited);
+  expect([start, made]).not.toContain(from());
   state.files = [file("notes/a.md", "a1")];
-  const removed = await list();
-  expect([start, edited]).not.toContain(removed);
-  state.files = [];
-  expect([start, edited, removed]).not.toContain(await list());
+  expect(await list()).toBe(start);
+  expect([made, edited]).not.toContain(from());
 });
 
 it("gives a list that changed as it was read a token of its own, and one that did not the files' token", async () => {
@@ -209,4 +218,16 @@ it("looks at the files once for the lists that end while it looks", async () => 
   scans[1]!([]);
   await expect.poll(() => events.length).toBe(4);
   expect(scans).toHaveLength(2);
+});
+
+it("knows a read about this minute at midnight, and today's in the first minute of the day", async () => {
+  const minute = (now: Date) => ({ at: Math.floor(now.getTime() / 60_000) * 60_000 });
+  const day = (now: Date) => ({ from: local(now, 0, 0).toISOString() });
+  const times = ["2026-03-04T23:59:30", "2026-03-05T00:00:30", "2026-03-05T00:01:30"];
+  const [before, midnight, after] = await asks(minute, ...times);
+  expect(midnight!.read).toBe(before!.read);
+  expect(after).toEqual(before);
+  const [yesterday, first, later] = (await asks(day, ...times)) as { like?: string; or?: string }[];
+  expect(first!.or).toBe(yesterday!.like);
+  expect(later!.like).toBe(yesterday!.like);
 });

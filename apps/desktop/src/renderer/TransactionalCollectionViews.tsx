@@ -49,10 +49,7 @@ interface Props {
   /** The records a read in place found, so an open record shows its new values. */
   onReadInPlace(rows: readonly TransactionalRow[]): void;
   disabled: boolean;
-  read(
-    input: AppBackendJson,
-    signal: AbortSignal,
-  ): Promise<{ result: AppBackendJson; revision?: number }>;
+  read(input: AppBackendJson, signal: AbortSignal): Promise<Answer>;
   /** What the view shows now came from these answers, each cut to the part of it that shows. */
   onShows(answers: readonly ViewAnswer[]): void;
   onBusy(busy: boolean): void;
@@ -77,7 +74,8 @@ interface Props {
   canNew(fieldId: string): boolean;
   cardEntry?: { value: AppBackendJson; control: ReactNode };
 }
-type ViewAnswer = { input: AppBackendJson; result: AppBackendJson; revision?: number };
+type Answer = { result: AppBackendJson; revision?: number; asked?: number };
+type ViewAnswer = Answer & { input: AppBackendJson };
 type Position = { after: TransactionalCursor | null; history: Array<TransactionalCursor | null> };
 type Loaded = {
   columns: Column[];
@@ -170,12 +168,13 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
       into = answers,
     ) => {
       signal.throwIfAborted();
-      const { result, revision } = await read(input, signal);
+      const { result, revision, asked } = await read(input, signal);
       signal.throwIfAborted();
       into.push({
         input,
         result: shows(result),
         ...(revision === undefined ? {} : { revision }),
+        ...(asked === undefined ? {} : { asked }),
       });
       return result;
     };

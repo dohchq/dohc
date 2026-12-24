@@ -146,3 +146,50 @@ it("marks one edit once, though two views of the list show it", () => {
   expect(read(list, 5, [row(1, "aa", 2), row(2, "b")])).toBe(false);
   expect(read(list, 6, [row(1, "aa", 2), row(2, "b"), row(3, "c")])).toBe(true);
 });
+
+it("marks a record moved in or out of a filter once, though both views show it", () => {
+  const start = () => {
+    const list = noReads();
+    read(list, 4, [row(1, "a"), row(2, "b")]);
+    read(list, 4, [row(1, "a")], { search: "a" });
+    return list;
+  };
+  // Record 2 now fits the search, and record 1 no longer does.
+  const rows = [row(1, "z", 2), row(2, "ab", 2)];
+  let list = start();
+  expect(read(list, 6, rows)).toBe(true);
+  expect(read(restart(list), 6, [row(2, "ab", 2)], { search: "a" })).toBe(false);
+  list = start();
+  expect(read(list, 6, [row(2, "ab", 2)], { search: "a" })).toBe(true);
+  expect(read(list, 6, rows)).toBe(true);
+  // Something else changed since, so why it left is not known.
+  list = start();
+  read(list, 6, rows);
+  expect(read(list, 7, [row(2, "ab", 2)], { search: "a" })).toBe(true);
+});
+
+it("marks a deleted record once, though two views showed it", () => {
+  const list = noReads();
+  read(list, 4, [row(1, "a"), row(2, "b")]);
+  read(list, 4, [row(1, "a")], { search: "a" });
+  expect(read(list, 5, [row(2, "b")])).toBe(true);
+  expect(read(list, 5, [], { search: "a" })).toBe(false);
+  expect(read(list, 5, [row(2, "b")])).toBe(false);
+});
+
+it("marks what a restored Collection changed, and what changes after it", () => {
+  const back = (list: ListReads, revision: number, rows: AppBackendJson[], newest: boolean) =>
+    listRead(
+      list,
+      { operationId: "read", input: {} },
+      { result: { rows, nextCursor: null }, revision },
+      newest,
+    );
+  const list = noReads();
+  back(list, 9, [row(1, "b", 2)], true);
+  // Asked for before the answer above came.
+  expect(back(list, 4, [row(1, "a")], false)).toBe(false);
+  expect(back(list, 4, [row(1, "a")], true)).toBe(true);
+  expect(back(list, 4, [row(1, "a")], true)).toBe(false);
+  expect(back(list, 5, [row(1, "c", 2)], true)).toBe(true);
+});

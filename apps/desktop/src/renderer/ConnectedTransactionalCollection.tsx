@@ -352,6 +352,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     };
     if (invocationId) signal.addEventListener("abort", cancel, { once: true });
     let result;
+    const asked = performance.now();
     const writes = dataset?.operations.some(
       (item) => item.operationId === input.operationId && !item.readOnly,
     );
@@ -374,7 +375,7 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     if (result.kind !== "invoked") throw Error("dohc could not confirm the Collection action.");
     if (sequence === request.current && !signal.aborted) setCopy(result.copy);
     if (writes) setWrites((value) => value + 1);
-    return result;
+    return { ...result, asked };
   };
   const invokeMany: CsvInvokeMany = async (input, signal) => {
     const sequence = request.current;

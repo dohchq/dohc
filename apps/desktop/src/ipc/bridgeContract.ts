@@ -4266,13 +4266,23 @@ const AppDataRead = {
   read: z.string(),
   // The same read with each time in it given from now, for an app that asks about now or today.
   like: z.string().optional(),
+  // The same read again, for one whose time is both now and the start of a day.
+  or: z.string().optional(),
   answer: z.string(),
+  // It was asked for after every earlier answer had come.
+  newest: z.boolean().optional(),
 };
 /** What a canvas app read and wrote. A write ends with where it was saved, if it was. */
 export const AppData = z.union([
   z.strictObject({ ...AppDataRead, revision: z.number() }),
-  // Files have no revision: a token for what they held, and when they were read.
-  z.strictObject({ ...AppDataRead, token: z.string(), at: z.number() }),
+  // Files have no revision: a token for what they held, and when they were read. `from`: the token
+  // before it, when this app itself made all that is new since.
+  z.strictObject({
+    ...AppDataRead,
+    token: z.string(),
+    from: z.string().optional(),
+    at: z.number(),
+  }),
   z.strictObject({ kind: z.literal("write"), id: z.string() }),
   z.strictObject({
     kind: z.literal("wrote"),

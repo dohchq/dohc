@@ -21,9 +21,11 @@ const utcMidnight = (at: number) => Math.floor(at / DAY) * DAY;
 
 /**
  * A moment as its distance from now. The start or last second of a day is given in days, and this
- * moment, rounded to a minute or not, always the same way.
+ * moment, rounded to a minute or not, always the same way. In the minute after midnight it can be
+ * both, and `days` picks.
  */
-function fromNow(at: number, now: number): string {
+function fromNow(at: number, now: number, days: boolean): string {
+  if (!days && Math.abs(at - now) < NOW) return "now";
   for (const start of [midnight, utcMidnight]) {
     // A second later, so the end of a day is the start of the next.
     const day = start(at + 1_000);
@@ -36,11 +38,11 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/;
 
 /** The input with each time in it given from now. `clock`: it holds this very moment. */
-function timeless(input: unknown, now: number): { input: unknown; clock: boolean } {
+function timeless(input: unknown, now: number, days: boolean): { input: unknown; clock: boolean } {
   let clock = false;
   const take = (at: number) => {
     clock ||= Math.abs(at - now) < NOW;
-    return fromNow(at, now);
+    return fromNow(at, now, days);
   };
   const walk = (value: unknown): unknown => {
     if (typeof value === "string") {
@@ -68,17 +70,38 @@ function timeless(input: unknown, now: number): { input: unknown; clock: boolean
 
 /** What names a read. One that asks about this very moment is never asked the same way again. */
 function named(operation: unknown, input: unknown, now = Date.now()) {
-  const from = timeless(input, now);
+  const from = timeless(input, now, true);
   const read = hash([operation, input]);
   const like = hash([operation, from.input]);
-  if (from.clock) return { read: like };
+  if (from.clock) {
+    const clock = hash([operation, timeless(input, now, false).input]);
+    return clock === like ? { read: clock } : { read: clock, or: like };
+  }
   return like === read ? { read } : { read, like };
 }
 
 type Invoke = { operation?: unknown; input?: unknown; dataset?: unknown };
 
+/** Call it as a read is asked for, and what it returns as its answer comes: whether none came between. */
+export function askOrder() {
+  const came = new Map<string, number>();
+  return (dataset: string) => {
+    const before = came.get(dataset) ?? 0;
+    return () => {
+      const now = came.get(dataset) ?? 0;
+      came.set(dataset, now + 1);
+      return now === before;
+    };
+  };
+}
+
 /** The read an answer came from. Null for an answer with no revision to compare. */
-export function readData(dataset: string, input: Invoke, answer: unknown): AppData | null {
+export function readData(
+  dataset: string,
+  input: Invoke,
+  answer: unknown,
+  newest = false,
+): AppData | null {
   const { result, revision } = (answer ?? {}) as { result?: unknown; revision?: unknown };
   if (typeof revision !== "number" || !Number.isSafeInteger(revision)) return null;
   return {
@@ -86,6 +109,7 @@ export function readData(dataset: string, input: Invoke, answer: unknown): AppDa
     dataset,
     ...named(input.operation, input.input),
     answer: hash(result),
+    ...(newest ? { newest } : {}),
     revision,
   };
 }
@@ -135,20 +159,24 @@ export function watchedRequest(
       looking = files.catch(() => {});
       return files;
     }));
+  const asking = askOrder();
   // What the files held at the last list, and when that was.
-  let held: string | undefined;
+  let held: { token: string; rest: string } | undefined;
   let lastAt = 0;
+  // `token` is for all of them. `rest` leaves out what this app made here and nobody changed since.
   const filesToken = (files: readonly CollectionFile[]) => {
+    const all: string[][] = [];
     const rest: string[][] = [];
     const paths = new Set<string>();
     for (const file of files) {
       paths.add(file.path);
       const own = made.get(file.path);
       if (own) own.listed = true;
+      all.push([file.path, file.sha256]);
       if (own?.momentId !== file.latestMomentId) rest.push([file.path, file.sha256]);
     }
     for (const [path, own] of made) if (own.listed && !paths.has(path)) rest.push([path, "gone"]);
-    return hash(rest);
+    return { token: hash(all), rest: hash(rest) };
   };
   return async (publicationId, action, input, signal, activated, visitor) => {
     const run = () => backend.request(publicationId, action, input, signal, activated, visitor);
@@ -172,16 +200,18 @@ export function watchedRequest(
         if (!collectionFiles) return;
         const files = await look(publicationId, authorityRevision);
         await Promise.all(creating);
-        const token = filesToken(files);
-        held = token;
+        const { token, rest } = (held = filesToken(files));
+        const same = rest === before?.rest;
         // The files may have changed since the answer. One that is still the same holds for them now.
-        const now = token === before || hash(await run()) === hash(answer);
+        const now = same || hash(await run()) === hash(answer);
+        const from = same ? before.token : rest;
         onData({
           kind: "read",
           dataset: "files",
           ...named("list", asked),
           answer: hash(answer),
-          token: now ? token : hash([before, token]),
+          token: now ? token : hash([before?.token, token]),
+          ...(now && from !== token ? { from } : {}),
           at,
         });
       };
@@ -206,8 +236,9 @@ export function watchedRequest(
         dataset,
         revision: (answer as { revision?: unknown } | null)?.revision,
       }));
+    const newest = asking(dataset);
     const answer = await run();
-    const data = readData(dataset, asked, answer);
+    const data = readData(dataset, asked, answer, newest());
     if (data) onData(data);
     return answer;
   };

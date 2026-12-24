@@ -75,7 +75,8 @@ export function SeenFolder(props: {
           // A file that can't be read is asked for once more. Then the rest is compared without it.
           if (again && tokens.includes(null)) throw new Error("A file could not be read.");
           some.forEach((path, index) => {
-            if (tokens[index] !== "gone") items[seenRecord(path)] = tokens[index]!;
+            const token = tokens[index]!;
+            if (token !== "gone") items[seenRecord(path)] = token && hash(token);
           });
         }
       } catch {

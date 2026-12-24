@@ -175,3 +175,51 @@ it("compares today's answer with yesterday's, though the date it asks for is ano
 it.each([1.5, -1, Number.MAX_VALUE, "4"])("drops a record with a damaged revision: %s", (bad) => {
   expect(AppReads.safeParse({ d: { reads: [["r", "a", bad]], own: [] } }).success).toBe(false);
 });
+
+it("counts a Collection as one from when it is read without a name", () => {
+  const reads: AppReads = {};
+  answered(reads, at(4, "a", "list", "trips"));
+  expect(answered(reads, at(5, "b", "list", ""))).toBe(true);
+  readsShown(reads);
+  ownWrite(reads, "trips", 6);
+  expect(answered(restart(reads), at(6, "c", "list", "trips"))).toBe(false);
+  expect(answered(restart(reads), at(7, "d", "list", "trips"))).toBe(true);
+});
+
+it("marks what a restored Collection changed, and what changes after it", () => {
+  const reads: AppReads = {};
+  answered(reads, at(9, "b"));
+  answered(reads, at(9, "x", "other"));
+  expect(answered(reads, at(4, "a"))).toBe(false);
+  expect(answered(reads, { ...at(4, "a"), newest: true })).toBe(true);
+  readsShown(reads);
+  expect(answered(reads, { ...at(4, "a"), newest: true })).toBe(false);
+  expect(answered(reads, at(4, "x", "other"))).toBe(false);
+  expect(answered(reads, { ...at(5, "c"), newest: true })).toBe(true);
+});
+
+it("takes a record the app made quietly, and marks its deletion by someone else after a restart", () => {
+  const reads: AppReads = {};
+  answered(reads, token("t1", 1, "none"));
+  expect(answered(reads, { ...token("t2", 2, "one"), from: "t1" } as AppRead)).toBe(false);
+  expect(answered(restart(reads), token("t2", 3, "one"))).toBe(false);
+  expect(answered(restart(reads), token("t1", 3, "none"))).toBe(true);
+  // Something else changed as well.
+  expect(answered(reads, { ...token("t4", 4, "three"), from: "t3" } as AppRead)).toBe(true);
+});
+
+it("compares a time that is both now and today with the one of them answered last", () => {
+  const both = (revision: number, answer: string) => ({
+    ...at(revision, answer, "now"),
+    or: "day",
+  });
+  const daily: AppReads = {};
+  answered(daily, both(4, "old"));
+  answered(daily, at(6, "today", "day"));
+  expect(answered(daily, both(7, "today"))).toBe(false);
+  const clock: AppReads = {};
+  answered(clock, both(4, "old"));
+  answered(clock, at(6, "latest", "now"));
+  expect(answered(clock, both(7, "latest"))).toBe(false);
+  expect(answered(clock, both(8, "newer"))).toBe(true);
+});

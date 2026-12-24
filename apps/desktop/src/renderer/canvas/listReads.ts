@@ -30,7 +30,12 @@ const DELETED = 0;
 
 /** Without `input`, only the records count, not which there are. */
 export type ListAsk = { operationId: string; input?: AppBackendJson };
-export type ListAnswer = { result: AppBackendJson; revision: number };
+/** `asked`: when it was asked for. */
+export type ListAnswer = {
+  result: AppBackendJson;
+  revision: number;
+  asked?: number | undefined;
+};
 /** What one write of this widget's left behind. `rules`: it approved these. */
 export type ListWrite = { result?: AppBackendJson; revision: number; rules?: string };
 
@@ -58,11 +63,28 @@ export function listWrote(list: ListReads, writes: readonly ListWrite[]): void {
   list.mine = [...mine].slice(-MAX_OWN);
 }
 
-/** Takes an answer this widget now shows, and says whether something else changed it since. */
-export function listRead(list: ListReads, ask: ListAsk, { result, revision }: ListAnswer): boolean {
+/**
+ * Takes an answer this widget now shows, and says whether something else changed it since. `newest`:
+ * it was asked for after every answer before it, so an earlier revision is that of a restored Collection.
+ */
+export function listRead(
+  list: ListReads,
+  ask: ListAsk,
+  { result, revision }: ListAnswer,
+  newest = false,
+): boolean {
+  const revisions = [...list.rows.map((row) => row[2]), ...list.views.map((view) => view[3])];
+  if (newest && revisions.some((each) => each > revision)) {
+    // Its revisions and versions are used again, so whatever differs now is news.
+    for (const row of list.rows) row[2] = 0;
+    for (const view of list.views) view[3] = 0;
+    list.own = [];
+    list.mine = [];
+  }
   const { rows: all, nextCursor, ...rest } = record(result) ?? { rest: result };
   const mine = new Map(list.mine);
   const known = new Map(list.rows.map((row) => [row[0], row]));
+  const keyOf = (id: string, gone = false) => hash([ask.operationId, id, gone]);
   const ids = new Map<string, string>();
   // Records here that this widget made, or left as they are.
   const left = new Set<string>();
@@ -79,7 +101,7 @@ export function listRead(list: ListReads, ask: ListAsk, { result, revision }: Li
     ids.set(id, now);
     if (mine.has(id) && mine.get(id) === row.version) left.add(id);
     // Each operation gives its own fields.
-    const key = hash([ask.operationId, row.id]);
+    const key = keyOf(id);
     const last = known.get(key);
     // An answer from before the one shown is not news.
     if (last && revision < last[2]) continue;
@@ -88,7 +110,8 @@ export function listRead(list: ListReads, ask: ListAsk, { result, revision }: Li
     known.delete(key);
     known.set(key, [key, now, revision]);
   }
-  list.rows = [...known.values()].slice(-MAX_ROWS);
+  const keep = () => void (list.rows = [...known.values()].slice(-MAX_ROWS));
+  keep();
 
   if (ask.input === undefined) return due;
   const view = hash([ask.operationId, ask.input]);
@@ -99,11 +122,20 @@ export function listRead(list: ListReads, ask: ListAsk, { result, revision }: Li
   if (last) {
     list.views.splice(at, 1);
     const shown = new Map(last[2]);
-    const moved =
-      [...ids].some(
-        ([id, now]) => shown.get(id) !== now && !left.has(id) && !(shown.has(id) && met.has(id)),
-      ) || [...shown.keys()].some((id) => !ids.has(id) && mine.get(id) !== DELETED);
-    if ((moved || last[1] !== around) && news(last[3])) due = true;
+    const came = [...ids].some(
+      ([id, now]) => shown.get(id) !== now && !left.has(id) && !met.has(id),
+    );
+    const gone = [...shown.keys()].filter((id) => !ids.has(id) && mine.get(id) !== DELETED);
+    // Nothing else changed since this widget showed the record as it is now, or showed it gone.
+    const told = (id: string) =>
+      [keyOf(id), keyOf(id, true)].some((key) => known.has(key) && !news(known.get(key)![2]));
+    if ((came || gone.some((id) => !told(id)) || last[1] !== around) && news(last[3])) due = true;
+    for (const id of gone) {
+      const key = keyOf(id, true);
+      known.delete(key);
+      known.set(key, [key, "", revision]);
+    }
+    keep();
   }
   list.views = [
     ...list.views,

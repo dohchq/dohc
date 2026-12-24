@@ -558,6 +558,13 @@ it("starts a widget over when the person points it at another source", async () 
   expect(seen.beat("a")).toBe(0);
   await change(seen, "8");
   expect(seen.beat("a")).toBeGreaterThan(0);
+  // Undo points it back. A step that only moves it starts nothing over.
+  const at = (reference: string) => [{ id: "a", reference }, { id: "b" }];
+  seen.repointed(at("new"), at("new"));
+  expect(seen.beat("a")).toBeGreaterThan(0);
+  seen.repointed(at("new"), at("old"));
+  await change(seen, "1");
+  expect(seen.beat("a")).toBe(0);
 });
 
 it("waits while the canvas is moved by hand or peeked, and does not repeat a light that ends then", async () => {
@@ -615,4 +622,84 @@ it("saves nothing more for a home that is gone", async () => {
   keepSeenHomes([]);
   await change(seen, "2");
   expect(Object.keys(localStorage).filter((key) => key.includes("left"))).toEqual([]);
+});
+
+it("lights a note changed back to an earlier version by someone else", () => {
+  vi.useFakeTimers();
+  const seen = canvas();
+  const [a, b, c] = ["a", "b", "c"].map((text) => text.repeat(32)) as [string, string, string];
+  seen.file("a", a, true);
+  const close = seen.editing("a");
+  seen.edited("a", false, b.repeat(2));
+  seen.file("a", b);
+  seen.seen("a");
+  close();
+  seen.file("a", c, true);
+  seen.seen("a");
+  expect(seen.beat("a")).toBe(0);
+  seen.file("a", b, true);
+  expect(seen.beat("a")).toBeGreaterThan(0);
+  vi.useRealTimers();
+});
+
+it("hears a read and a write that began before it was known who looks", () => {
+  const list = (seen: SeenCanvas, revision: number, name: string, version: number) =>
+    seen.list(
+      "a",
+      { operationId: "read", input: {} },
+      { result: { rows: [{ id: 1, version, name }], nextCursor: null }, revision },
+    );
+  const known = seenCanvas("began", "c");
+  list(known, 4, "x", 1);
+  const early = new SeenCanvas(null, "c");
+  const ended = early.writing("a");
+  known.takeOver(early);
+  list(known, 5, "y", 2);
+  expect(known.beat("a")).toBe(0);
+  ended([{ result: { id: 1, version: 2 }, revision: 5 }]);
+  expect(known.beat("a")).toBe(0);
+  list(early, 6, "z", 3);
+  expect(known.beat("a")).toBeGreaterThan(0);
+});
+
+it("starts a new stand-in each time the account changes", async () => {
+  const stands: SeenCanvas[] = [];
+  function Page({ home }: { home: string | null }) {
+    const seen = useSeenCanvas(home, "c", true);
+    if (stands.at(-1) !== seen) stands.push(seen);
+    return null;
+  }
+  const view = render(<Page home={null} />);
+  view.rerender(<Page home="one" />);
+  view.rerender(<Page home={null} />);
+  stands.at(-1)!.markUnseen("a");
+  view.rerender(<Page home="two" />);
+  expect(new Set(stands).size).toBe(4);
+  expect(seenCanvas("one", "c").beat("a")).toBe(0);
+  expect(seenCanvas("two", "c").beat("a")).toBeGreaterThan(0);
+  expect(seenCanvas("two", "c").local).toBe(true);
+});
+
+it("takes an earlier revision for a restored Collection only in a home on this computer", () => {
+  const lit = (local: boolean) => {
+    const seen = seenCanvas(`restored-${local}`, "c");
+    seen.local = local;
+    const read = (revision: number, answer: string) =>
+      seen.app("a", { kind: "read", dataset: "d", read: "r", answer, revision, newest: true });
+    read(9, "x");
+    read(4, "y");
+    return seen.beat("a") > 0;
+  };
+  expect([lit(true), lit(false)]).toEqual([true, false]);
+});
+
+it("keeps what an unreadable record was over a restart", async () => {
+  const seen = canvas();
+  seen.items("a", "records", { one: "1", two: "2" });
+  await saved();
+  const again = canvas();
+  again.items("a", "records", { one: "1", two: null });
+  expect(again.beat("a")).toBe(0);
+  again.items("a", "records", { one: "3", two: null });
+  expect(again.beat("a")).toBeGreaterThan(0);
 });

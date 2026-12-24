@@ -792,7 +792,11 @@ function Desk({
   const signedIn = useWorkspaceQuery(session, {
     key: `canvas-account:${workspace.sync}:${account.revision}`,
     manual: !workspace.sync || account.changing,
-    load: async () => (await bridge().cloudStatus({ workspaceId })).sessionKey ?? null,
+    load: async () => {
+      const { settled, sessionKey } = await bridge().cloudStatus({ workspaceId });
+      // Another account is on its way, and this is asked again once it is here.
+      return settled ? (sessionKey ?? null) : undefined;
+    },
   });
   const { value: viewer, error: accountError, retry: askAccount } = signedIn;
   useEffect(() => {
@@ -985,7 +989,14 @@ function Desk({
     });
   }
   undo.desk = {
-    edit: (canvas, change) => flushSync(() => edit(canvas, change)),
+    edit: (canvas, change) =>
+      flushSync(() =>
+        edit(canvas, (now) => {
+          const next = change(now);
+          if (seenIn !== null) seenCanvas(seenIn, canvas).repointed(now.cards, next.cards);
+          return next;
+        }),
+      ),
     isOpen,
     saveThreads,
     show: showStep,
@@ -2810,6 +2821,7 @@ function Desk({
             key={canvas}
             record={record}
             seenIn={seenIn}
+            local={!workspace.sync}
             visible={visible}
             warmHere={warmHere}
             onUnsavedInk={onUnsavedInk}
@@ -3651,6 +3663,8 @@ type CanvasLayerProps = {
   warmHere: boolean;
   // What this person has seen here is kept under this. Null until it is known who they are.
   seenIn: string | null;
+  // Its Collections are this computer's own.
+  local: boolean;
   onUnsavedInk: (canvas: string, unsaved: boolean) => void;
   style: string;
   camera: Camera;
@@ -3712,6 +3726,7 @@ const CanvasLayer = memo(function CanvasLayer({
   visible,
   warmHere,
   seenIn,
+  local,
   onUnsavedInk,
   style,
   camera,
@@ -3825,7 +3840,7 @@ const CanvasLayer = memo(function CanvasLayer({
     [resolved, sourcesRef],
   );
   const cards = useMemo(() => record.layout.cards.filter(isKnownCard), [record.layout.cards]);
-  const seen = useSeenCanvas(seenIn, canvas);
+  const seen = useSeenCanvas(seenIn, canvas, local);
   useEffect(() => {
     // Threads load on their own, and only for the canvas on screen.
     if (visible && !loading && !threadsError)

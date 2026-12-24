@@ -258,7 +258,7 @@ it.each([
   expect(JSON.stringify(events)).not.toContain("private answer");
 });
 
-it("counts a Collection named and not named as one, once the server took a request without a name", async () => {
+it("names a Collection as the app did, or not at all", async () => {
   const f = fixture();
   const { enter, post } = await f.launch();
   const { proof } = (await (await enter()).json()) as { proof: string };
@@ -277,7 +277,7 @@ it("counts a Collection named and not named as one, once the server took a reque
   await ask("write", { ...unnamed, dataset: "trips" });
   const events = f.onData.mock.calls.map(([event]) => event);
   expect(events.find(({ kind }) => kind === "read").dataset).toBe("");
-  expect(events.at(-1).saved).toEqual({ dataset: "", revision: 1 });
+  expect(events.at(-1).saved).toEqual({ dataset: "trips", revision: 1 });
 });
 
 it("keeps a list's correction message distinct from a retryable failure", async () => {

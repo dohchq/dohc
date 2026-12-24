@@ -238,11 +238,11 @@ export interface TransactionalCollectionPageProps extends CollectionResources {
   tableId: string;
   datasetPath?: string;
   onOpenRelatedTable?(target: { datasetPath: string; tableId: string; datasetId: string }): boolean;
-  /** `revision`: how many changes the Collection had saved when it answered. */
+  /** `revision`: how many changes the Collection had saved when it answered. `asked`: when it was asked. */
   invoke(
     request: TransactionalInvoke,
     signal: AbortSignal,
-  ): Promise<{ result: AppBackendJson; revision?: number }>;
+  ): Promise<{ result: AppBackendJson; revision?: number; asked?: number }>;
   /** `identity` names one row in Notices, which a newer report with it replaces. */
   onError(fallback: string, error: unknown, retry: (() => void) | null, identity?: string): void;
   /** The records loaded, so the row their last failed load left in Notices goes. */
@@ -680,11 +680,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const { workspaceId, dataset, tableId, invoke, onError, confirmDelete, onCustomAction } = props;
   // On a canvas, the widget compares the records it now shows with those it last showed.
   const seen = useSeenWidget();
+  // An answer can come after it is known who looks, so it goes to the record in use then.
+  const seenNow = useRef(seen);
+  seenNow.current = seen;
   const nowShows = (
     { operationId, input }: { operationId: string; input: AppBackendJson },
-    { result, revision }: { result: AppBackendJson; revision?: number },
+    { result, revision, asked }: { result: AppBackendJson; revision?: number; asked?: number },
   ) => {
-    if (revision !== undefined) seen?.list({ operationId, input }, { result, revision });
+    if (revision !== undefined)
+      seenNow.current?.list({ operationId, input }, { result, revision, asked });
   };
   const offline = props.copy?.offline ?? false;
   const savedPages =
@@ -2356,7 +2360,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         }),
       );
       if (abort.signal.aborted) return;
-      for (const read of names) seen?.list(...read);
+      for (const read of names) seenNow.current?.list(...read);
       if (next.size > 0 || failed) {
         setRelationLabelsState((previous) => ({
           scope: relationScope,

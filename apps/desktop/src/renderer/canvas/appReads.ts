@@ -16,8 +16,16 @@ export type AppRead = {
   read: string;
   // The same read with each time in it given from now, for an app that asks about now or today.
   like?: string | undefined;
+  // The same read again, for one whose time is both now and the start of a day.
+  or?: string | undefined;
   answer: string;
-} & ({ revision: number } | { token: string; at: number });
+  // It was asked for after every earlier answer had come.
+  newest?: boolean | undefined;
+} & (
+  | { revision: number }
+  // `from`: the token before it, when this app itself made all that is new since.
+  | { token: string; from?: string | undefined; at: number }
+);
 
 const Collection = z.object({
   // The answer last shown for each read, least recently used first: read, answer, revision.
@@ -40,8 +48,26 @@ export type AppReads = z.infer<typeof AppReads>;
 export const MAX_READS = 512;
 const MAX_OWN = 64;
 
-const collection = (reads: AppReads, dataset: string): Collection =>
-  (reads[dataset] ??= { reads: [], own: [] });
+// A received app's Collection goes by the app's own name for it, or by none, which only the one
+// Collection of an app can. From then on every name is that one.
+function collection(reads: AppReads, dataset: string): Collection {
+  if (reads[""]) return reads[""];
+  const named = dataset === "" ? Object.keys(reads).at(-1) : undefined;
+  if (named !== undefined) {
+    reads[dataset] = reads[named]!;
+    delete reads[named];
+  }
+  return (reads[dataset] ??= { reads: [], own: [] });
+}
+
+/** Its Collection was restored to an earlier revision, so whatever differs now is news. */
+function wentBack(kept: Collection): void {
+  for (const read of kept.reads) read[2] = 0;
+  if (kept.low !== undefined) kept.low = 0;
+  if (kept.due !== undefined) kept.due = 0;
+  delete kept.covered;
+  kept.own = [];
+}
 
 /** Moves `revision` up through the writes this widget made right after it. */
 export function past(own: readonly number[], revision: number): number {
@@ -67,16 +93,26 @@ export function answered(reads: AppReads, read: AppRead, limit = MAX_READS): boo
   if ("token" in read) {
     const { token: value, at } = read;
     const newest = kept.token;
-    if (!newest || (value !== newest.value && at > newest.at))
+    if (newest && read.from === newest.value && at > newest.at)
+      kept.token = { ...newest, value, at };
+    else if (!newest || (value !== newest.value && at > newest.at))
       kept.token = { value, at, number: (newest?.number ?? 0) + 1 };
     else if (value === newest.value) newest.at = Math.max(newest.at, at);
     // A late answer from before the newest token counts as the one before it.
     revision = kept.token!.number - (value === kept.token!.value ? 0 : 1);
-  } else revision = past(kept.own, read.revision);
-  const names = read.like === undefined || read.like === read.read ? [] : [read.like];
-  names.push(read.read);
+  } else {
+    const { revision: now } = read;
+    if (read.newest && [kept.low ?? 0, ...kept.reads.map((each) => each[2])].some((r) => r > now))
+      wentBack(kept);
+    revision = past(kept.own, now);
+  }
+  const names = [read.or ?? read.like, read.read].filter(
+    (name, at, all) => name !== undefined && all.lastIndexOf(name) === at,
+  ) as string[];
   const found = names.map((name) => kept.reads.find((each) => each[0] === name));
-  const last = found.at(-1) ?? found[0];
+  const [other, same = other] = found.length > 1 ? found : [undefined, found[0]];
+  // Of two meanings of one time, the app goes by the one it was answered for last.
+  const last = read.or && other && same && other[2] > same[2] ? other : same;
   // An answer from before the one shown is not news, and later ones are not compared with it.
   if (last && revision < last[2]) return false;
   kept.reads = kept.reads.filter((each) => !found.includes(each));
