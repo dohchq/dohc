@@ -1320,7 +1320,7 @@ async function markShownThreadRead(
   context: CliWorkspaceContext,
   actor: CliActor,
   reader: ChatAgentReader,
-  { threadId, messageCount, latest }: ShownThreadRead,
+  { threadId, messageCount, latest, lastArrivedMessageId }: ShownThreadRead,
 ): Promise<void> {
   if (latest === null) return;
   if (actor === "agent") {
@@ -1329,6 +1329,7 @@ async function markShownThreadRead(
       reader,
       threadId,
       upTo: latest,
+      ...(lastArrivedMessageId !== null && { lastArrivedMessageId }),
     });
     return;
   }

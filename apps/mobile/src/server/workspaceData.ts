@@ -1184,7 +1184,12 @@ export interface WorkspaceData {
    * the thread's unread count gone at once, once per mark. Once the server takes the mark, a chats read corrects it;
    * that read's answer or failure ends it. A failed mark shows the count again.
    */
-  markRead(threadId: string, messageId: string, clears: boolean): Promise<void>;
+  markRead(
+    threadId: string,
+    messageId: string,
+    clears: boolean,
+    shown?: readonly string[],
+  ): Promise<void>;
 }
 
 export const FEED_RETRY_MS = 1000;
@@ -1578,9 +1583,11 @@ export function createWorkspaceData(options: {
   }
 
   const live = () => !stopped && signIn.isCurrent();
-  // The message each thread's mark is on its way at, and the one the server last took, each with whether it cleared.
-  const sending = new Map<string, { messageId: string; cleared: boolean }>();
-  const marked = new Map<string, { messageId: string; cleared: boolean }>();
+  // The message each thread's mark is on its way at, and the one the server last took, each with the messages shown up
+  // to it and whether it cleared.
+  type SentMark = { messageId: string; shown: Set<string>; cleared: boolean };
+  const sending = new Map<string, SentMark>();
+  const marked = new Map<string, SentMark>();
   const isGone = (error: unknown) => error instanceof ServerError && error.problem === "not-found";
   let hasGone = false;
 
@@ -2371,10 +2378,10 @@ export function createWorkspaceData(options: {
       stopFeed();
       everything.abort();
     },
-    markRead(threadId, messageId, clears) {
+    markRead(threadId, messageId, clears, shown = []) {
       if (!live()) return Promise.resolve();
       const known = [marked.get(threadId), sending.get(threadId)].find(
-        (mark) => mark?.messageId === messageId,
+        (mark) => mark?.messageId === messageId && shown.every((id) => mark.shown.has(id)),
       );
       if (known) {
         if (clears && !known.cleared) {
@@ -2384,7 +2391,7 @@ export function createWorkspaceData(options: {
         }
         return Promise.resolve();
       }
-      const own = { messageId, cleared: clears };
+      const own = { messageId, shown: new Set(shown), cleared: clears };
       sending.set(threadId, own);
       if (clears) clear(threadId, messageId);
       return markThreadRead(signIn.client, workspaceId, threadId, messageId, everything.signal)

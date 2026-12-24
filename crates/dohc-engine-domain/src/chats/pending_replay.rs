@@ -1,15 +1,16 @@
+use super::late::read_named_messages;
 use super::{
-    AccountThreadReadCell, DeletedMessageLine, FeedCoordinateResolution, FollowTargetKind,
-    FollowTargetResolution, PENDING_CHAT_WORKSPACE_EXISTS_SQL, PendingChatRefusal,
-    PendingChatReplay, ReplicatedMessageAuthor, ThreadMessageResolution, ThreadReadResolution,
+    AccountThreadReadCell, ArrivedMessage, DeletedMessageLine, FeedCoordinateResolution,
+    FollowTargetKind, FollowTargetResolution, LateMessageIds, PENDING_CHAT_WORKSPACE_EXISTS_SQL,
+    PageReads, PendingChatRefusal, PendingChatReplay, ReplicatedMessageAuthor,
+    ThreadMessageResolution, ThreadReadResolution, apply_account_thread_read,
     bump_chat_conversation_revision, deleted_message, erase_deleted_message,
     index_replicated_chat_message_search_rows, insert_deleted_message, is_agent_id,
-    mark_live_bookmarks_pending, merge_account_thread_read, normalize_agent_owner_name,
-    normalize_author_user_id, normalize_body, normalize_display_name, normalize_reported_agent,
-    normalize_work_report, parse_mention_handles, personal_agent_may_post_in,
-    record_message_delete, reported_agent_json, resolve_feed_coordinate, resolve_follow_target,
-    resolve_thread_message, resolve_thread_read_coordinate, validate_replicated_link_author,
-    work_report_json,
+    mark_live_bookmarks_pending, normalize_agent_owner_name, normalize_author_user_id,
+    normalize_body, normalize_display_name, normalize_reported_agent, normalize_work_report,
+    parse_mention_handles, personal_agent_may_post_in, record_late_message, record_message_delete,
+    reported_agent_json, resolve_feed_coordinate, resolve_follow_target, resolve_thread_message,
+    resolve_thread_read_coordinate, validate_replicated_link_author, work_report_json,
 };
 use crate::AutomationClaim;
 use crate::automations::{AutomationGroupMessage, claim_group_message_in_tx};
@@ -43,6 +44,8 @@ struct PendingThreadReadSet {
     last_read_created_at_ms: i64,
     last_read_message_id: String,
     at_ms: i64,
+    #[serde(default, deserialize_with = "LateMessageIds::deserialize_present")]
+    late_message_ids: Option<LateMessageIds>,
 }
 
 #[derive(serde::Deserialize)]
@@ -113,6 +116,9 @@ struct PendingChatOperation {
     origin_seq: i64,
     op_kind: String,
     payload: serde_json::Value,
+    /// What it waits for, and where the relay took it.
+    dependency_id: String,
+    relay_seq: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -151,6 +157,7 @@ pub fn replay_pending_chat_coordinates_for_change(
                 tx,
                 workspace_id,
                 &operation,
+                &PageReads::default(),
                 &mut automation_claims,
             )? {
                 PendingReplayOutcome::Applied => {
@@ -178,9 +185,11 @@ pub fn replay_pending_chat_coordinates_for_change(
 /// Re-evaluate every parked coordinate in one workspace against the committed
 /// row state visible in the caller's transaction. Domain write boundaries use
 /// this after their mutation, so non-journal writers cannot omit a wake-up.
+/// `page` is the pulled page the caller applies, whose records may be parked.
 pub fn replay_ready_pending_chat_coordinates(
     tx: &Transaction<'_>,
     workspace_id: &str,
+    page: &PageReads,
 ) -> Result<PendingChatReplay, DomainError> {
     let has_pending: bool = tx
         .query_row(PENDING_CHAT_WORKSPACE_EXISTS_SQL, [workspace_id], |row| {
@@ -200,6 +209,7 @@ pub fn replay_ready_pending_chat_coordinates(
                 tx,
                 workspace_id,
                 &operation,
+                page,
                 &mut replay.automation_claims,
             )? {
                 PendingReplayOutcome::Deferred => {}
@@ -256,13 +266,29 @@ fn persist_pending_chat_refusal(
     Ok(())
 }
 
+/// A parked record, and its payload still to parse.
+fn parked_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(PendingChatOperation, String)> {
+    Ok((
+        PendingChatOperation {
+            origin_id: row.get(0)?,
+            origin_seq: row.get(1)?,
+            op_kind: row.get(2)?,
+            payload: serde_json::Value::Null,
+            dependency_id: row.get(4)?,
+            relay_seq: row.get(5)?,
+        },
+        row.get(3)?,
+    ))
+}
+
 fn pending_chat_operations_for_workspace(
     tx: &Transaction<'_>,
     workspace_id: &str,
 ) -> Result<Vec<PendingChatOperation>, DomainError> {
     let mut stmt = tx
         .prepare(
-            "SELECT log.origin_id,log.origin_seq,log.op_kind,log.payload_json \
+            "SELECT log.origin_id,log.origin_seq,log.op_kind,log.payload_json, \
+               pending.dependency_id,pending.relay_seq \
              FROM chat_pending_replication pending \
              JOIN replication_log log \
                ON log.workspace_id=pending.workspace_id \
@@ -273,29 +299,16 @@ fn pending_chat_operations_for_workspace(
         )
         .map_err(DomainError::sql_corrupt)?;
     let rows = stmt
-        .query_map([workspace_id], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        })
+        .query_map([workspace_id], parked_row)
         .map_err(DomainError::sql_corrupt)?;
     let mut operations = Vec::new();
     for row in rows {
-        let (origin_id, origin_seq, op_kind, payload_json) =
-            row.map_err(DomainError::sql_corrupt)?;
-        let payload =
+        let (mut operation, payload_json) = row.map_err(DomainError::sql_corrupt)?;
+        operation.payload =
             serde_json::from_str(&payload_json).map_err(|_| DomainError::StateCorrupt {
                 reason: "pending chat replication payload is corrupt",
             })?;
-        operations.push(PendingChatOperation {
-            origin_id,
-            origin_seq,
-            op_kind,
-            payload,
-        });
+        operations.push(operation);
     }
     Ok(operations)
 }
@@ -321,7 +334,8 @@ fn pending_chat_operations(
 ) -> Result<Vec<PendingChatOperation>, DomainError> {
     let mut stmt = tx
         .prepare(
-            "SELECT log.origin_id,log.origin_seq,log.op_kind,log.payload_json \
+            "SELECT log.origin_id,log.origin_seq,log.op_kind,log.payload_json, \
+               pending.dependency_id,pending.relay_seq \
              FROM chat_pending_replication pending \
              JOIN replication_log log \
                ON log.workspace_id=pending.workspace_id \
@@ -335,30 +349,17 @@ fn pending_chat_operations(
     let rows = stmt
         .query_map(
             params![workspace_id, dependency.kind, dependency.id],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                ))
-            },
+            parked_row,
         )
         .map_err(DomainError::sql_corrupt)?;
     let mut operations = Vec::new();
     for row in rows {
-        let (origin_id, origin_seq, op_kind, payload_json) =
-            row.map_err(DomainError::sql_corrupt)?;
-        let payload =
+        let (mut operation, payload_json) = row.map_err(DomainError::sql_corrupt)?;
+        operation.payload =
             serde_json::from_str(&payload_json).map_err(|_| DomainError::StateCorrupt {
                 reason: "pending chat replication payload is corrupt",
             })?;
-        operations.push(PendingChatOperation {
-            origin_id,
-            origin_seq,
-            op_kind,
-            payload,
-        });
+        operations.push(operation);
     }
     Ok(operations)
 }
@@ -369,6 +370,7 @@ fn replay_pending_chat_operation(
     tx: &Transaction<'_>,
     workspace_id: &str,
     operation: &PendingChatOperation,
+    page: &PageReads,
     automation_claims: &mut Vec<AutomationClaim>,
 ) -> Result<PendingReplayOutcome, DomainError> {
     match operation.op_kind.as_str() {
@@ -483,10 +485,14 @@ fn replay_pending_chat_operation(
             }
         }
         "chat.thread.read.set" => {
-            let payload: PendingThreadReadSet = serde_json::from_value(operation.payload.clone())
-                .map_err(|_| DomainError::StateCorrupt {
-                reason: "pending chat thread-read payload is corrupt",
-            })?;
+            // An older dohc parked a record whatever its late messages were.
+            let Ok(payload) =
+                serde_json::from_value::<PendingThreadReadSet>(operation.payload.clone())
+            else {
+                return Ok(PendingReplayOutcome::Refused(
+                    "chat thread read payload is invalid",
+                ));
+            };
             match resolve_thread_read_coordinate(
                 tx,
                 workspace_id,
@@ -508,20 +514,35 @@ fn replay_pending_chat_operation(
                     "chat thread read coordinate is not in its thread",
                 )),
                 ThreadReadResolution::Visible => {
-                    merge_account_thread_read(
+                    let cell = AccountThreadReadCell {
+                        workspace_id,
+                        account_user_id: &payload.account_user_id,
+                        thread_id: &payload.thread_id,
+                        created_at_ms: payload.last_read_created_at_ms,
+                        message_id: &payload.last_read_message_id,
+                        updated_at_ms: payload.at_ms,
+                        origin_id: &operation.origin_id,
+                        origin_seq: operation.origin_seq,
+                    };
+                    let late = payload.late_message_ids.as_deref();
+                    // Every chat change tries it again. Once it waits only for
+                    // a late message it names, its mark is set.
+                    let missing = if operation.dependency_id == payload.last_read_message_id {
+                        apply_account_thread_read(tx, &cell, late, page)?
+                    } else {
+                        read_named_messages(tx, &cell, late.unwrap_or_default())?
+                    };
+                    let Some(missing) = missing else {
+                        return Ok(PendingReplayOutcome::Applied);
+                    };
+                    park_pending_chat_operation(
                         tx,
-                        &AccountThreadReadCell {
-                            workspace_id,
-                            account_user_id: &payload.account_user_id,
-                            thread_id: &payload.thread_id,
-                            created_at_ms: payload.last_read_created_at_ms,
-                            message_id: &payload.last_read_message_id,
-                            updated_at_ms: payload.at_ms,
-                            origin_id: &operation.origin_id,
-                            origin_seq: operation.origin_seq,
-                        },
+                        workspace_id,
+                        operation,
+                        "thread-read-message",
+                        &missing,
                     )?;
-                    Ok(PendingReplayOutcome::Applied)
+                    Ok(PendingReplayOutcome::Deferred)
                 }
             }
         }
@@ -646,6 +667,7 @@ fn replay_pending_chat_operation(
                 payload,
                 author_reported,
                 work,
+                page,
                 automation_claims,
             )
         }
@@ -773,6 +795,7 @@ fn pending_work_report(payload: &PendingMessageAppend) -> Option<Option<super::C
 
 /// Stores a parked message whose thread exists. A stored message adds its
 /// Group automation claims to `automation_claims`.
+#[allow(clippy::too_many_arguments)]
 fn apply_pending_message(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -780,6 +803,7 @@ fn apply_pending_message(
     payload: PendingMessageAppend,
     author_reported: Option<super::ChatReportedAgent>,
     work: Option<super::ChatWorkReport>,
+    page: &PageReads,
     automation_claims: &mut Vec<AutomationClaim>,
 ) -> Result<PendingReplayOutcome, DomainError> {
     // An older build parked names that this build refuses.
@@ -906,8 +930,8 @@ fn apply_pending_message(
              (workspace_id,thread_id,message_order,message_id,author_kind,author_display_name, \
               author_user_id,parent_message_id,origin,body,created_at_ms,author_owner_display_name, \
               link_grant_id,link_principal_id,author_agent_id,author_reported,agent_connection_id, \
-              personal_agent_connection_id,work) \
-             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19)",
+              personal_agent_connection_id,work,relay_seq) \
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20)",
             params![
                 workspace_id,
                 payload.thread_id,
@@ -928,6 +952,7 @@ fn apply_pending_message(
                 link_connection,
                 personal_connection,
                 work_report_json(work.as_ref()),
+                operation.relay_seq,
             ],
         )
         .map_err(DomainError::sql_persist)?;
@@ -995,6 +1020,19 @@ fn apply_pending_message(
         &body,
     )?;
     bump_chat_conversation_revision(tx, workspace_id, &payload.thread_id)?;
+    record_late_message(
+        tx,
+        &ArrivedMessage {
+            workspace_id,
+            thread_id: &payload.thread_id,
+            message_id: &payload.message_id,
+            created_at_ms: payload.created_at_ms,
+            author_kind: &payload.author_kind,
+            author_user_id: author_user_id.as_deref(),
+            written_here: false,
+        },
+        page,
+    )?;
     super::read_own_replicated_message(
         tx,
         workspace_id,
@@ -1032,15 +1070,18 @@ fn park_pending_chat_operation(
     dependency_id: &str,
 ) -> Result<(), DomainError> {
     tx.execute(
-        "INSERT OR IGNORE INTO chat_pending_replication \
-         (workspace_id,origin_id,origin_seq,dependency_kind,dependency_id) \
-         VALUES (?1,?2,?3,?4,?5)",
+        "INSERT INTO chat_pending_replication \
+         (workspace_id,origin_id,origin_seq,dependency_kind,dependency_id,relay_seq) \
+         VALUES (?1,?2,?3,?4,?5,?6) \
+         ON CONFLICT(workspace_id,origin_id,origin_seq) DO UPDATE SET \
+           dependency_kind=excluded.dependency_kind,dependency_id=excluded.dependency_id",
         params![
             workspace_id,
             operation.origin_id,
             operation.origin_seq,
             dependency_kind,
-            dependency_id
+            dependency_id,
+            operation.relay_seq
         ],
     )
     .map_err(DomainError::sql_persist)?;
