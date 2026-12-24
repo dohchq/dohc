@@ -70,6 +70,9 @@ export function useCreateCollectionRecord(params: {
     ) => {
       const platform = bridge().platform;
       const stem = options.title === undefined ? "Untitled" : pageFileStem(options.title, platform);
+      const moved = () => !mountedRef.current;
+      // Closing the list while its folder is read must not lose the record.
+      const alreadyMoved = moved();
       // A received share lists its own files, not the ones on this disk.
       const inFolder = isShareView ? [] : await pathsInFolder(workspaceId, collectionPath);
       const reserve = () => {
@@ -87,7 +90,6 @@ export function useCreateCollectionRecord(params: {
       };
       let reservedPath = reserve();
       let made = false;
-      const moved = () => !mountedRef.current;
 
       const execute = async (recordId?: string): Promise<void> => {
         const resume = recordId === undefined ? null : () => void execute(recordId);
@@ -106,7 +108,7 @@ export function useCreateCollectionRecord(params: {
           recordId === undefined
             ? "dohc could not create this record."
             : "dohc created the record file but could not finish the record.";
-        if (moved()) {
+        if (recordId === undefined ? alreadyMoved : moved()) {
           shownInPage(
             recordId === undefined
               ? "This window changed workspaces before dohc created the record."

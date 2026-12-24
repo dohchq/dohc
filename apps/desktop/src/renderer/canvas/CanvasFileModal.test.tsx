@@ -281,6 +281,48 @@ describe("CanvasFileModal", () => {
     expect(report).not.toHaveBeenCalled();
   });
 
+  it("still creates a record when its list closes while the folder is read", async () => {
+    let answer!: (listed: unknown) => void;
+    const createCollectionRecord = vi.fn(async ({ name }: { name: string }) => ({
+      path: `tasks/${name}.md`,
+      recordId: name,
+      delivery: "local" as const,
+    }));
+    vi.stubGlobal("dohcDesktop", {
+      ...NO_COMMENTS,
+      platform: "win32",
+      createCollectionRecord,
+      listWorkspaceFiles: vi.fn(() => new Promise((resolve) => (answer = resolve))),
+    });
+    const onOpenPath = vi.fn();
+    const onFailure = vi.fn(() => true);
+    const view = render(
+      <CanvasFileModal
+        workspaceId="ws-col-closed"
+        path="tasks/collection.yaml"
+        files={[]}
+        revision={0}
+        versionEpoch={0}
+        mountContentEpoch={0}
+        report={vi.fn()}
+        notice={vi.fn()}
+        onOpenPath={onOpenPath}
+        onClose={vi.fn()}
+      />,
+      { wrapper: session("ws-col-closed") },
+    );
+    await screen.findByTestId("mock-collection-page");
+    const adding = mocks.onNewRecord?.("tasks", undefined, { title: "Buy milk", onFailure });
+    view.unmount();
+    answer({ files: [], folders: [] });
+    await adding;
+    expect(createCollectionRecord).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ collectionPath: "tasks", name: "Buy milk" }),
+    );
+    expect(onFailure).not.toHaveBeenCalled();
+    expect(onOpenPath).not.toHaveBeenCalled();
+  });
+
   it("avoids folder collisions and prunes pending record paths once listed", async () => {
     const createCollectionRecord = vi
       .fn()

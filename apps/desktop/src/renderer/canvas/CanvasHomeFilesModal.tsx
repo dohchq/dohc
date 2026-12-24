@@ -101,7 +101,6 @@ export function CanvasHomeFilesModal(props: {
     setError(null);
     const createdFor = props.workspaceId;
     const inFolder = await pathsInFolder(createdFor, "");
-    if (!mountedRef.current) return;
     const used = new Set(
       [...liveFiles.map((entry) => entry.path), ...inFolder].map((path) => path.toLowerCase()),
     );

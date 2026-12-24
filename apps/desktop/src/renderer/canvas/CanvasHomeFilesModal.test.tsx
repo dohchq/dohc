@@ -242,6 +242,22 @@ it("creates an untitled note at the top of the home in one click and opens it", 
   expect(screen.queryByRole("textbox", { name: "New note name" })).toBeNull();
 });
 
+it("still creates a new note when the window closes while the names are read", async () => {
+  let answer!: (listed: unknown) => void;
+  api.listWorkspaceFiles.mockImplementation(({ folderPath }: { folderPath?: string }) =>
+    folderPath === "." ? new Promise((resolve) => (answer = resolve)) : new Promise(() => {}),
+  );
+  api.createWorkspaceFile.mockImplementation(async ({ relativePath }) => ({ path: relativePath }));
+  const onOpenFile = vi.fn();
+  const view = render(modal(notes(1), 0, undefined, onOpenFile));
+
+  fireEvent.click(screen.getByTestId("home-new-note"));
+  view.unmount();
+  answer({ files: [], folders: [] });
+  await waitFor(() => expect(api.createWorkspaceFile).toHaveBeenCalledOnce());
+  expect(onOpenFile).not.toHaveBeenCalled();
+});
+
 it.each([
   { listing: "is being read", files: undefined },
   { listing: "missed them", files: notes(1) },
