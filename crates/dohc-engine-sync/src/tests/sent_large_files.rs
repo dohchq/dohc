@@ -344,6 +344,20 @@ impl Computer {
             .unwrap();
     }
 
+    /// Go through every change made here, as a home that starts to sync does.
+    fn journal_all(&mut self) {
+        let order = "group_concat(moment_id,',' ORDER BY moment_order)";
+        let moments = self.text(&format!("SELECT {order} FROM moments"));
+        self.engine
+            .write_with(&NoFaults, |tx| {
+                for moment in moments.split(',') {
+                    journal_moment_append_in_tx(tx, "ws", moment).unwrap();
+                }
+                Ok::<_, DomainError>(())
+            })
+            .unwrap();
+    }
+
     fn has_parts(&self) -> bool {
         self.text("SELECT CAST(count(*) AS TEXT) FROM file_part_order") != "0"
     }
@@ -1167,6 +1181,23 @@ fn a_film_that_is_ordinary_again_sends_none_of_its_large_changes() {
     }
 }
 
+/// Nobody needs a large edit that was undone while the home did not sync.
+#[test]
+fn a_film_that_was_large_for_a_while_sends_nothing() {
+    let relay = Relay::default();
+    let mut desk = Computer::new("desk", &relay);
+    let mut laptop = Computer::new("laptop", &relay);
+    desk.save("film.mov", 0);
+    settle(&relay, &mut [&mut desk, &mut laptop]);
+    desk.syncs = false;
+    desk.save("film.mov", 1);
+    desk.save("film.mov", 0);
+    desk.journal_all();
+    settle(&relay, &mut [&mut desk, &mut laptop]);
+    assert_everywhere(&[&mut desk, &mut laptop], "film.mov 0");
+    assert_eq!(relay.file_changes(), 1);
+}
+
 /// The draft deleted the film before the home synced. The film itself was sent
 /// from the main version, but nobody was told that the draft had it.
 #[test]
@@ -1188,16 +1219,7 @@ fn a_draft_does_not_delete_a_film_nobody_was_told_it_had() {
         desk.save("film.mov", 0);
         desk.fork();
         then(&mut desk);
-        let moments =
-            desk.text("SELECT group_concat(moment_id,',' ORDER BY moment_order) FROM moments");
-        desk.engine
-            .write_with(&NoFaults, |tx| {
-                for moment in moments.split(',') {
-                    journal_moment_append_in_tx(tx, "ws", moment).unwrap();
-                }
-                Ok::<_, DomainError>(())
-            })
-            .unwrap();
+        desk.journal_all();
         settle(&relay, &mut [&mut desk, &mut laptop]);
         assert_everywhere(&[&mut desk, &mut laptop], "film.mov 0");
         let draft = if index == 2 { "film.mov 0" } else { "" };
