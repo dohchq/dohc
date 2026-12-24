@@ -125,7 +125,12 @@ function harness(input: {
     /** What each app's source asks for. */
     asks: {} as Record<string, object>,
     keptRules: false,
+    rulesUnread: false,
+    /** The lists each app's saved source names now. */
+    names: {} as Record<string, string[]>,
     onPublish: undefined as (() => void) | undefined,
+    /** Runs while a request waits to be admitted. */
+    onAdmit: undefined as (() => void) | undefined,
   };
   const relayJson = vi.fn(async (_credentials: unknown, path: string, init?: RequestInit) => {
     if (state.hang)
@@ -204,7 +209,13 @@ function harness(input: {
       "source",
     );
     if (state.readFails[source.appRoot]) throw new Error(state.readFails[source.appRoot]);
-    return { sourceRevision: state.revisions[source.appRoot]!, sourcePaths: [], datasets: [] };
+    return {
+      sourceRevision: state.revisions[source.appRoot]!,
+      sourcePaths: [],
+      datasets: (state.names[source.appRoot] ?? ["list-1"]).map(
+        (datasetId) => ({ datasetId }) as never,
+      ),
+    };
   });
   prepare.mockImplementation(async (selection) =>
     prepared(selection.appRoot, state.revisions[selection.appRoot]!, state.asks[selection.appRoot]),
@@ -235,14 +246,18 @@ function harness(input: {
       sender.close(workspaceId);
       throw new Error("The workspace closed.");
     },
-    admitted: async () => state.enabled && state.onMain,
+    admitted: async () => {
+      state.onAdmit?.();
+      return state.enabled && state.onMain;
+    },
     approval: async (_workspace, appRoot) =>
       appRoot in state.approvals
         ? state.approvals[appRoot]!
         : approvalOf(appRoot, state.revisions[appRoot]!),
     soleAuthor: async () => !state.othersWrite,
-    keptRules: async (_workspace, held, next) =>
-      new Set(
+    keptRules: async (_workspace, held, next) => ({
+      unread: state.rulesUnread ? ["List 1"] : [],
+      kept: new Set(
         state.keptRules
           ? next.capabilities.flatMap((cap, index) =>
               cap.kind === "dataset"
@@ -253,6 +268,7 @@ function harness(input: {
             )
           : [],
       ),
+    }),
     sync,
     synced: () => state.synced,
     withAdapter: async <Result>(
@@ -483,6 +499,95 @@ describe("createPhoneAppSender", () => {
     await test.sender.run("ws");
     expect(test.posts.map(({ path }) => path)).toEqual(["/sync/ws/app-publications"]);
     expect(test.owner.size).toBe(0);
+  });
+
+  it.each(["the app", "the step that finishes it"])(
+    "sends nothing more when its approval ends as the request for %s is admitted",
+    async (step) => {
+      const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
+      const allowed = { capabilities: [list(1)] };
+      test.state.asks["apps/trip"] = allowed;
+      test.state.approvals["apps/trip"] = approvalOf("apps/trip", "r1", allowed);
+      const end = () => {
+        test.state.approvals["apps/trip"] = null;
+      };
+      // The last check before a request comes after its admission, however that one went.
+      const endOnNextAdmission = () => {
+        test.state.onAdmit = () => {
+          test.state.onAdmit = undefined;
+          end();
+        };
+      };
+      if (step === "the app") test.upload.mockImplementationOnce(async () => endOnNextAdmission());
+      else test.state.onPublish = endOnNextAdmission;
+      await test.sender.run("ws");
+      expect(test.posts.map(({ path }) => path)).toEqual(
+        step === "the app" ? [] : ["/sync/ws/app-publications"],
+      );
+      expect(test.owner.size).toBe(0);
+    },
+  );
+
+  it("doesn't say the phone keeps a version when it never got one", async () => {
+    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
+    const allowed = { capabilities: [list(1)] };
+    test.state.asks["apps/trip"] = allowed;
+    test.state.approvals["apps/trip"] = approvalOf("apps/trip", "r1", allowed);
+    test.state.onPublish = () => {
+      test.state.approvals["apps/trip"] = null;
+    };
+    await test.sender.run("ws");
+    expect(test.pending.size).toBe(1);
+    await test.sender.run("ws");
+    expect(test.sender.notSent("ws")).toEqual([
+      {
+        appRoot: "apps/trip",
+        reason: "Allow it here first, and dohc sends it to your phone.",
+        unapproved: true,
+      },
+    ]);
+  });
+
+  it("has nothing to report when the phone has the app on the list that replaced this computer's", async () => {
+    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
+    test.owner.set("apps/trip", {
+      ...row("sent", "r1"),
+      datasetCapabilities: [list(2)] as never,
+    });
+    test.state.approvals["apps/trip"] = approvalOf("apps/trip", "r1", { capabilities: [list(1)] });
+    test.state.asks["apps/trip"] = { capabilities: [list(2)] };
+    test.state.names["apps/trip"] = ["list-2"];
+    await test.sender.run("ws");
+    expect(test.sender.notSent("ws")).toEqual([]);
+    expect(test.posts).toEqual([]);
+    // Once approved here too, there is still nothing to send. A list the phone lacks is sent.
+    test.state.approvals["apps/trip"] = approvalOf("apps/trip", "r1", { capabilities: [list(2)] });
+    await test.sender.run("ws");
+    expect(test.posts).toEqual([]);
+    test.state.approvals["apps/trip"] = approvalOf("apps/trip", "r1", { capabilities: [list(3)] });
+    test.state.asks["apps/trip"] = { capabilities: [list(3)] };
+    test.state.names["apps/trip"] = ["list-3"];
+    await test.sender.run("ws");
+    expect(test.owner.get("apps/trip")).toMatchObject({
+      datasetCapabilities: [{ datasetId: "list-3" }],
+    });
+  });
+
+  it("says the rules couldn't be read, and tries again on the next pass", async () => {
+    const test = harness({ files: html("apps/trip"), revisions: { "apps/trip": "r1" } });
+    test.owner.set("apps/trip", row("sent", "r1", 1, true));
+    test.state.approvals["apps/trip"] = approvalOf("apps/trip", "r1", { capabilities: [list(1)] });
+    test.state.asks["apps/trip"] = { capabilities: [list(1, "b")] };
+    test.state.rulesUnread = true;
+    await test.sender.run("ws");
+    const [failure] = test.sender.notSent("ws");
+    expect(failure!.reason).toContain("couldn't read the rules of List 1");
+    expect(failure!.reason).not.toContain("approved");
+    test.state.rulesUnread = false;
+    test.state.keptRules = true;
+    await test.sender.run("ws");
+    expect(test.owner.get("apps/trip")).toMatchObject({ publicationId: "p1" });
+    expect(test.sender.notSent("ws")).toEqual([]);
   });
 
   it("says when an app the phone already has stops updating because it isn't approved here", async () => {

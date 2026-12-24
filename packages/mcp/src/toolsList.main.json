@@ -6080,6 +6080,11 @@
                   "type": "string",
                   "pattern": "^[a-f0-9]{64}$"
                 },
+                "approvalRevision": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                },
                 "agentLabel": {
                   "type": "string",
                   "minLength": 1,

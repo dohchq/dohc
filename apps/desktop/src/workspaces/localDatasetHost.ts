@@ -2374,7 +2374,9 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         charge(kind === "dataset" && resourceId ? resourceId : null, bytes),
       maxHistoryBytes: Math.min(64 * 1024 * 1024, Math.floor(maxStoredBytes / 8)),
       markWork: (...args) => workSummary.markApp(...args),
+      onApprovalChanged: () => previewStore.followMain(),
     });
+    const previewStore = createLocalPreviewStore(assertCurrent, appStore.approval);
     const appsOver = (store: LocalAppStore, preview: boolean) => {
       const collections = createLocalCollectionApps({
         db,
@@ -2541,7 +2543,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       };
     };
     const main = appsOver(appStore, false);
-    const preview = appsOver(createLocalPreviewStore(assertCurrent, appStore.approval), true);
+    const preview = appsOver(previewStore, true);
     previews = preview;
     apps = main.datasets;
     onServer = main.onServer;

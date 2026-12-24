@@ -600,8 +600,11 @@ export function AppAccessSummary({
       >
         {capabilities ? (
           <>
-            {change ? (
-              <ul className="m-0 list-none space-y-1 border-b border-line px-3 py-2 text-[13px] text-ink">
+            {change?.adds.length || change?.drops.length ? (
+              <ul
+                data-testid="app-access-change"
+                className="m-0 list-none space-y-1 border-b border-line px-3 py-2 text-[13px] text-ink"
+              >
                 {change.adds.map((words) => (
                   <li key={`+${words}`} className="flex items-start gap-2">
                     <Plus size={14} aria-hidden className="mt-0.5 shrink-0 text-warning" />

@@ -182,6 +182,21 @@ export async function resolveDatasetAddress(
   return id;
 }
 
+/** The Collections an app's references lead to now. */
+export const resolveDatasetReferences = (
+  adapter: Adapter,
+  workspaceId: string,
+  references: readonly { datasetPath?: string | undefined; datasetId?: string | undefined }[],
+  signal: AbortSignal,
+) =>
+  Promise.all(
+    references.map(async ({ datasetPath, datasetId }) =>
+      datasetPath === undefined
+        ? datasetId
+        : resolveDatasetAddress(adapter, workspaceId, datasetPath, signal),
+    ),
+  );
+
 /** The one dataset.json that names this Collection, or null when none or several do. */
 export async function datasetPathOf(
   adapter: Adapter,

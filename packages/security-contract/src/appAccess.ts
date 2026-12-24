@@ -83,9 +83,9 @@ function addedDatasetAccess(
   rulesKept: (held: AppDatasetCapability, next: AppDatasetCapability) => boolean,
 ): string[] {
   const list = next.name;
-  if (held.revisionSha256 !== next.revisionSha256 && !rulesKept(held, next))
-    return [`use the changed rules of ${list}`];
   const added = unknownFields(held, next, DATASET_FIELDS).map((key) => `use "${key}" in ${list}`);
+  if (held.revisionSha256 !== next.revisionSha256 && !rulesKept(held, next))
+    added.unshift(`use the changed rules of ${list}`);
   for (const operation of next.operations) {
     const { operationId, name } = operation;
     const prior = held.operations.find((entry) => entry.operationId === operationId);

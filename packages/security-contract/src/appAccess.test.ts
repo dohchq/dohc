@@ -204,6 +204,10 @@ describe("addedAppAccess", () => {
       held.revisionSha256 === costs.revisionSha256 && now.revisionSha256 === next.revisionSha256;
     expect(addedAppAccess(app(costs), app(next), kept)).toEqual([]);
     expect(addedAppAccess(app(next), app(costs), kept)).toHaveLength(1);
+    // Changed rules never hide what else the app asks of that list.
+    expect(
+      addedAppAccess(app(costs), app({ ...more, revision: 2, revisionSha256: "d".repeat(64) })),
+    ).toEqual(["use the changed rules of Trip costs", 'run "listAll" in Trip costs']);
     // Kept rules never excuse an action the approval lacks.
     expect(
       addedAppAccess(

@@ -138,6 +138,68 @@ test("@app-backend-local an agent can't widen an app, and App access shows what 
       await openAccess();
       await expect(active).toContainText("Delete expense", { timeout: 30_000 });
       await shot("4-person-widened");
+      await closeAccess();
+    });
+
+    // The version an agent goes back to, which only lists expenses.
+    const restoreAsAgent = async () => {
+      const { history } = await app("checkLocal", { appRoot: APP });
+      const { approvalId, candidateDigest } = await app("reviewReactivation", {
+        publicationId: history[0].publicationId,
+      });
+      await app("approve", { approvalId, candidateDigest });
+      await waitForVersion("Control Tower 2");
+    };
+    const retitle = async (title: string) => {
+      const source = await readFile(file("index.tsx"), "utf8");
+      await writeFile(file("index.tsx"), source.replace(/Control Tower \d/, title));
+      // The widget shows an edit within the access on its own, and the approval stays as it was.
+      await waitForVersion(title);
+    };
+
+    await test.step("An open review follows the approval when an agent moves it", async () => {
+      await retitle("Control Tower 4");
+      await openAccess();
+      const state = dialog.getByTestId("app-review-state");
+      await expect(state).toContainText("It asks for nothing new.", { timeout: 30_000 });
+      await shot("5-nothing-new");
+      await restoreAsAgent();
+      await expect(pending.getByTestId("app-access-change")).toContainText("deleteExpense", {
+        timeout: 30_000,
+      });
+      await expect(state).not.toContainText("nothing new");
+      await expect(active).not.toContainText("Delete expense");
+      await shot("6-moved-while-open");
+      await dialog.getByTestId("app-publication-approve").click();
+      await expect(dialog).toBeHidden({ timeout: 30_000 });
+      await waitForVersion("Control Tower 4");
+    });
+
+    await test.step("Main refuses a review compared with an approval that moved", async () => {
+      await retitle("Control Tower 5");
+      const inWindow = <Answer>(input: object): Promise<Answer> =>
+        page.evaluate(
+          (request) =>
+            window
+              .dohcDesktop!.publishOwnerApp(request as never)
+              .catch((error: unknown) => String(error)) as Promise<never>,
+          { workspaceId, ...input },
+        );
+      const review = await inWindow<{
+        change: object;
+        approvalId: string;
+        candidateDigest: string;
+      }>({ action: "prepareLocal", appRoot: APP });
+      expect(review.change).toEqual({ adds: [], drops: [] });
+      await restoreAsAgent();
+      const { approvalId, candidateDigest } = review;
+      expect(await inWindow<string>({ action: "approve", approvalId, candidateDigest })).toContain(
+        "approval changed since you opened this review",
+      );
+      await openAccess();
+      await expect(active).toContainText("Expenses");
+      await expect(active).not.toContainText("Delete expense");
+      await closeAccess();
     });
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
   } finally {

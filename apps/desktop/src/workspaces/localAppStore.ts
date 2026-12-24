@@ -92,6 +92,8 @@ export function createLocalAppStore(options: {
   charge(kind: LocalAppKind, resourceId: string, bytes: number): void;
   maxHistoryBytes?: number;
   markWork?: WorkSummaryStore["markApp"];
+  /** Runs as soon as any app's approval may have changed, even inside a commit that may still fail. */
+  onApprovalChanged?: () => void;
   /** Personal apps, whose access the canvas's owner limits, are approved without the check for now. */
   personal?: true;
 }) {
@@ -529,19 +531,24 @@ export function createLocalAppStore(options: {
           throw new Error("App bundle files changed. Prepare the app again.");
         return { path: file.path, bytes: Uint8Array.from(file.bytes) };
       });
+      const outgoing =
+        previous && held(previous) ? previous : displaced && held(displaced) ? displaced : null;
+      // An update within the access keeps who gave it. A person who approves gives it anew.
+      const access =
+        outgoing && !input.by.window ? storedAccess(outgoing.publicationId) : grantedNow(input.by);
       const json = JSON.stringify(candidate),
         provenance = JSON.stringify({
           agent: parseApprovalAgent(input.by.agent),
           committedCandidateDigest: createHash("sha256").update(json).digest("hex"),
           sourceRevision: candidate.sourceRevision,
           capabilities: candidate.capabilities,
-          access: grantedNow(input.by),
+          access,
         });
       if (previous?.publicationId === input.publicationId && held(previous))
         return options.transaction(() => {
           const { authorityRevision } = row(input.publicationId, previous.authorityRevision);
           // The person approves here what an agent opened before, so the access becomes theirs.
-          if (input.by.window) writeAccess(input.publicationId, grantedNow(input.by), provenance);
+          if (input.by.window) writeAccess(input.publicationId, access, provenance);
           return { publicationId: input.publicationId, authorityRevision };
         });
       const storageBytes =
@@ -572,9 +579,6 @@ export function createLocalAppStore(options: {
           authorityRevision = nextRevision(candidate.appRoot);
           for (const retired of [previous, displaced])
             if (retired) source(retired.kind).assertRetirable?.(retired.publicationId);
-          const outgoing =
-            previous && held(previous) ? previous : displaced && held(displaced) ? displaced : null;
-          const kept = outgoing && !input.by.window ? storedAccess(outgoing.publicationId) : null;
           const outgoingFiles =
             outgoing &&
             outgoing.publicationId !== input.publicationId &&
@@ -629,7 +633,6 @@ export function createLocalAppStore(options: {
             input.publicationId,
             provenance,
           );
-          if (kept) writeAccess(input.publicationId, kept, provenance);
           for (const file of files)
             sql("INSERT INTO " + storage.artifactTable + " VALUES(?,?,?)").run(
               input.publicationId,
@@ -651,6 +654,7 @@ export function createLocalAppStore(options: {
           }
         }),
       );
+      options.onApprovalChanged?.();
       row(input.publicationId, authorityRevision);
       // The approval has committed. A lost mark only costs an app arrival.
       try {
@@ -689,6 +693,7 @@ export function createLocalAppStore(options: {
           if (checkedFiles) archiveToHistory(checked, checkedFiles);
         }),
       );
+      options.onApprovalChanged?.();
       return { kind: checked.kind, publicationId, authorityRevision };
     },
     browserPublication(publicationId: string) {
@@ -729,6 +734,7 @@ export function createLocalAppStore(options: {
           resourceId,
           resourceId,
         );
+      options.onApprovalChanged?.();
     },
     deletePublications(kind: LocalAppKind, publicationIds: readonly string[]) {
       options.assertCurrent();
@@ -748,6 +754,7 @@ export function createLocalAppStore(options: {
           publicationId,
         );
       }
+      options.onApprovalChanged?.();
     },
   };
 }

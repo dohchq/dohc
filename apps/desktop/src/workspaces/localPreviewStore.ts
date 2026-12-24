@@ -24,12 +24,18 @@ const hash = (value: Uint8Array) => createHash("sha256").update(value).digest("h
 export function createLocalPreviewStore(
   assertCurrent: () => void,
   approval: (appRoot: string) => AppApproval,
-): LocalAppStore {
+): LocalAppStore & {
+  /** Compares every open preview with Main's approval, which the caller runs whenever that may have changed. */
+  followMain(): void;
+} {
   const rows = new Map<string, Held>();
   const roots = new Map<string, { revision: number; active: string | null }>();
   const rootOf = (value: Pick<LocalAppRow, "appRoot" | "candidate">) =>
     JSON.stringify([value.appRoot, value.candidate.versionId]);
-  /** A preview reads the records Main's app reads, so it ends when Main's approval ends or narrows. */
+  /**
+   * A preview reads the records Main's app reads, so it ends when Main's approval ends or narrows. It runs at each
+   * change, as one that ended and came back looks the same later.
+   */
   function followMain(value: Held) {
     const now = approval(value.appRoot),
       { main } = value;
@@ -97,12 +103,19 @@ export function createLocalPreviewStore(
         rows.delete(value.publicationId);
       }
   };
+  /** A preview is compared with Main's approval, so its review names that one's revision. */
+  function assertRootRevision(appRoot: string, expected: number) {
+    assertCurrent();
+    if (approval(appRoot).revision !== expected)
+      throw new Error("This app approval changed. Prepare the app again.");
+  }
   return {
     row,
     held,
-    assertRootRevision() {
-      assertCurrent();
+    followMain() {
+      for (const value of rows.values()) if (value.active) followMain(value);
     },
+    assertRootRevision,
     evictOldestHistory: () => false,
     has: (publicationId: string) => rows.has(publicationId),
     list(appRoot: string) {
@@ -153,6 +166,8 @@ export function createLocalPreviewStore(
         })
       )
         throw new Error("App bundle files changed. Prepare the app again.");
+      if (input.expectedAuthorityRevision !== undefined)
+        assertRootRevision(candidate.appRoot, input.expectedAuthorityRevision);
       const key = rootOf({ appRoot: candidate.appRoot, candidate });
       const atRoot = [...rows.values()].filter((value) => rootOf(value) === key);
       const previous = atRoot.find((value) => value.kind === input.kind);
@@ -166,6 +181,8 @@ export function createLocalPreviewStore(
       bind(previous, displaced, () => {
         signal.throwIfAborted();
         checkApproval(candidate, input.by);
+        if (input.expectedAuthorityRevision !== undefined)
+          assertRootRevision(candidate.appRoot, input.expectedAuthorityRevision);
         authorityRevision = advance(key, input.publicationId);
         if (displaced) end(rows.get(displaced.publicationId)!, authorityRevision);
         if (previous) rows.delete(previous.publicationId);

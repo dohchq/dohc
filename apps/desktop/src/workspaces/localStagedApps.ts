@@ -94,6 +94,12 @@ export interface StagedDatasetApproved {
   checkpointSha256?: string;
 }
 
+/** The rules a staged review would apply, verified against its digest, by Collection. */
+export type StagedRules = ReadonlyMap<
+  string,
+  { revision: DatasetRevision; schemaSql: string; operationSource: string }
+>;
+
 export interface LocalStagedAppsDependencies {
   workspaceId: string;
   workspaceRoot: string;
@@ -141,9 +147,12 @@ export interface LocalStagedAppsDependencies {
    * Who approves, or a refusal when they may not give the app what it asks for. It runs before any Collection
    * changes, which the app's own check comes too late for.
    */
-  admitApp(candidate: AppPublicationCandidate): Promise<AppApprover>;
-  /** What the app adds to its approval's access and drops from it, when it has one. */
-  compareApp?(candidate: AppPublicationCandidate): Promise<AppAccessChange | undefined>;
+  admitApp(candidate: AppPublicationCandidate, staged: StagedRules): Promise<AppApprover>;
+  /** What the app adds to its approval's access and drops from it, when it has one, and which approval that is. */
+  compareApp?(
+    candidate: AppPublicationCandidate,
+    staged: StagedRules,
+  ): Promise<{ approvalRevision: number; change?: AppAccessChange }>;
   activateApp(
     prepared: LocalAppPrepared,
     signal: AbortSignal,
@@ -404,6 +413,14 @@ async function readProposalIn(
   }
 }
 
+const readStagedFile = async (path: string, message: string): Promise<Buffer> => {
+  try {
+    return await readFile(path);
+  } catch {
+    throw new Error(message);
+  }
+};
+
 async function readVerifiedStage(
   workspaceId: string,
   root: string,
@@ -417,15 +434,6 @@ async function readVerifiedStage(
 
   const dir = stageDirIn(root, stageId);
   const bundleDir = join(dir, "bundle");
-  const collectionsDir = join(dir, "collections");
-
-  const readStagedFile = async (path: string, message: string): Promise<Buffer> => {
-    try {
-      return await readFile(path);
-    } catch {
-      throw new Error(message);
-    }
-  };
 
   const verifiedBundleFiles: ClosedAppBuild["files"] = [];
   for (const fileMeta of proposal.app.candidate.files) {
@@ -439,7 +447,15 @@ async function readVerifiedStage(
       throw new Error("Staged app bundle failed integrity check. Stage the app again.");
     verifiedBundleFiles.push({ ...fileMeta, bytes: Uint8Array.from(bytes) });
   }
+  return {
+    proposal,
+    verifiedBundleFiles,
+    verifiedCollections: await readStagedRules(dir, proposal),
+  };
+}
 
+async function readStagedRules(dir: string, proposal: StoredStageProposal) {
+  const collectionsDir = join(dir, "collections");
   const verifiedCollections = new Map<
     string,
     {
@@ -514,7 +530,7 @@ async function readVerifiedStage(
     });
   }
 
-  return { proposal, verifiedBundleFiles, verifiedCollections };
+  return verifiedCollections;
 }
 
 /** What approve would apply, read without opening local state, for a Preview that runs it on
@@ -598,10 +614,20 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
     }
   };
 
-  const summarize = async (proposal: StoredStageProposal): Promise<StagedAppSummary> => {
-    const change = await deps.compareApp?.(proposal.app.candidate);
-    return { ...summarizeStage(proposal), ...(change ? { change } : {}) };
-  };
+  // Files that fail their check compare as rules dohc couldn't read, and approving says what is wrong with them.
+  const withRules = async (root: string, proposal: StoredStageProposal) => ({
+    proposal,
+    staged: await readStagedRules(stageDirIn(root, proposal.stageId), proposal).catch(
+      (): StagedRules => new Map(),
+    ),
+  });
+  const summarize = async ({
+    proposal,
+    staged,
+  }: Awaited<ReturnType<typeof withRules>>): Promise<StagedAppSummary> => ({
+    ...summarizeStage(proposal),
+    ...(await deps.compareApp?.(proposal.app.candidate, staged)),
+  });
 
   async function listProposalsIn(root: string): Promise<StoredStageProposal[]> {
     deps.assertCurrent();
@@ -624,16 +650,20 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
   return {
     async list(appRoot?: string): Promise<StagedAppSummary[]> {
       deps.assertCurrent();
-      const proposals = await readOwnedLocalStateFolder(
+      const found = await readOwnedLocalStateFolder(
         deps.workspaceRoot,
         "staged-apps",
-        async (dir) => (dir === null || dir === "unusable" ? [] : listProposalsIn(dir)),
+        async (dir) => {
+          if (dir === null || dir === "unusable") return [];
+          const proposals = await listProposalsIn(dir);
+          return Promise.all(
+            proposals
+              .filter((proposal) => appRoot === undefined || proposal.appRoot === appRoot)
+              .map((proposal) => withRules(dir, proposal)),
+          );
+        },
       );
-      const filtered =
-        appRoot === undefined
-          ? proposals
-          : proposals.filter((proposal) => proposal.appRoot === appRoot);
-      return Promise.all(filtered.map(summarize));
+      return Promise.all(found.map(summarize));
     },
 
     async discard(rawStageId: string): Promise<void> {
@@ -1098,7 +1128,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
             continue;
           await removeStageDir(root, overflow.stageId, false);
         }
-        return await summarize(proposal);
+        return await summarize(await withRules(root, proposal));
       } finally {
         releasePublish();
         if (activeStagePublishes.get(publishKey) === publishTail)
@@ -1154,7 +1184,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
           input.fromWindow === true,
         );
         if (refused) throw new Error(refused.reason);
-        const by = await deps.admitApp(proposal.app.candidate);
+        const by = await deps.admitApp(proposal.app.candidate, verifiedCollections);
         deps.assertCurrent();
         input.signal.throwIfAborted();
         activeStageApprovals.set(lockKey, { stageId, appRoot: proposal.appRoot });

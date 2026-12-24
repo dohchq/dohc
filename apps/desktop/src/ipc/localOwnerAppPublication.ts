@@ -30,14 +30,20 @@ import {
   type AppPublicationPreparationDependencies,
 } from "../workspaces/ownerAppPublication";
 import {
+  boundedListRules,
   checkKeptRules,
   compareAccess,
   readApprovedLists,
+  unreadRules,
   type AppApprover,
   type ListRules,
 } from "../workspaces/appApproval";
-import { resolveDatasetAddress } from "../workspaces/datasetAddress";
-import { createLocalStagedApps, type StagedDatasetApproved } from "../workspaces/localStagedApps";
+import { resolveDatasetReferences } from "../workspaces/datasetAddress";
+import {
+  createLocalStagedApps,
+  type StagedDatasetApproved,
+  type StagedRules,
+} from "../workspaces/localStagedApps";
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "../workspaces/closedAppCompiler";
 import type { LocalDatasetHost } from "../workspaces/localDatasetHost";
 import { hasGeneratedDatasetSources } from "../workspaces/datasetFieldMigration";
@@ -230,6 +236,8 @@ export function createLocalOwnerAppPublicationHandler<
       signal: AbortSignal;
       digest: string;
       expectedAuthorityRevision?: number;
+      /** Main's approval its review was compared with, by revision. A person approves only against that one. */
+      approvalRevision?: number;
       restoring: boolean;
       direct: boolean;
       clear(): void;
@@ -269,6 +277,8 @@ export function createLocalOwnerAppPublicationHandler<
     /** True only from the window's own registration. */
     fromWindow = false,
     room?: import("../cli/canvas").RoomBuild,
+    /** The rules one check of the app reads, shared by all it compares. */
+    rules?: ListRules,
   ): Promise<OwnerAppPublicationResult | null> => {
     const agent = parseApprovalAgent(attribution);
     if (room) {
@@ -304,38 +314,63 @@ export function createLocalOwnerAppPublicationHandler<
     const workspaceId = operation.workspace.workspaceId;
     type Apps = Awaited<ReturnType<typeof deps.datasetForWorkspace>>["apps"];
     type Candidate = Parameters<Apps["checkApproval"]>[0];
-    // The lists whose rules changed since Main's approval without giving the app more reach.
-    const keptRulesFor = async (apps: Apps, candidate: Candidate) => {
-      const { listRules } = deps;
-      const kept = await checkKeptRules(
-        apps.approval(candidate.appRoot).active,
-        candidate,
-        async () => {
-          if (!listRules) throw new Error("Collection rules are unavailable here.");
-          return listRules(operation.workspace, operation.signal);
-        },
-      );
-      current();
-      return kept;
+    const openRules = async (signal: AbortSignal) => {
+      if (!deps.listRules) throw new Error("Collection rules are unavailable here.");
+      return deps.listRules(operation.workspace, signal);
     };
     // Who approves, with what it takes to compare the app with Main's approval. The store decides as it commits.
     const approver = async (
       apps: Apps,
       candidate: Candidate,
-      restoring = false,
-    ): Promise<AppApprover> =>
-      fromWindow
-        ? { agent, window: true }
-        : room
-          ? { agent, roomLists: room.created }
-          : {
-              agent,
-              ...(restoring ? { restoring: true } : {}),
-              keptRules: await keptRulesFor(apps, candidate),
-            };
-    const compareApp = async (apps: Apps, candidate: Candidate) => {
-      const held = apps.approval(candidate.appRoot).active;
-      return held ? compareAccess(held, candidate, await keptRulesFor(apps, candidate)) : undefined;
+      { restoring = false, staged }: { restoring?: boolean; staged?: StagedRules } = {},
+    ): Promise<AppApprover> => {
+      if (fromWindow) return { agent, window: true };
+      if (room) return { agent, roomLists: room.created };
+      const { kept, unread } = await checkKeptRules(
+        apps.approval(candidate.appRoot).active,
+        candidate,
+        () => openRules(operation.signal),
+        staged,
+      );
+      current();
+      if (unread.length)
+        throw new Error(`${unreadRules(unread)} Try again, or ask a person to approve it in dohc.`);
+      return { agent, ...(restoring ? { restoring: true } : {}), keptRules: kept };
+    };
+    // What a review shows and the approval it was compared with, read at one moment.
+    const compareApp = async (
+      apps: Apps,
+      candidate: Candidate,
+      rules: ListRules,
+      staged?: StagedRules,
+    ) => {
+      const { active, revision: approvalRevision } = apps.approval(candidate.appRoot);
+      if (!active) return { approvalRevision };
+      const { kept } = await checkKeptRules(active, candidate, async () => rules, staged);
+      current();
+      return { approvalRevision, change: compareAccess(active, candidate, kept) };
+    };
+    // A person approves what their review showed. The store checks the same revision again as it commits.
+    const assertCompared = (apps: Apps, appRoot: string, approvalRevision: number | undefined) => {
+      if (apps.approval(appRoot).revision !== approvalRevision)
+        throw new Error(
+          "This app's approval changed since you opened this review. Check what the app asks for now, then approve it.",
+        );
+    };
+    const assertRulesCurrent = async (candidate: Candidate) => {
+      for (const cap of candidate.capabilities) {
+        if (cap.kind !== "dataset" || !deps.approvedArtifacts) continue;
+        const { revision } = await deps.approvedArtifacts(
+          operation.workspace,
+          cap.datasetId,
+          operation.signal,
+        );
+        current();
+        if (revision.revisionSha256 !== cap.revisionSha256)
+          throw new Error(
+            `The rules of ${cap.name} changed since you opened this review. Check what the app asks for now, then approve it.`,
+          );
+      }
     };
     // Whether the app's paths lead to other lists than its approval names, as after one list replaced another.
     const usesOtherLists = async (held: Candidate, references: readonly AppDatasetReference[]) => {
@@ -344,18 +379,7 @@ export function createLocalOwnerAppPublicationHandler<
       );
       const found = await deps
         .withAdapter(operation.workspace, (adapter) =>
-          Promise.all(
-            references.map(async (reference) =>
-              reference.datasetPath === undefined
-                ? reference.datasetId
-                : resolveDatasetAddress(
-                    adapter,
-                    workspaceId,
-                    reference.datasetPath,
-                    operation.signal,
-                  ),
-            ),
-          ),
+          resolveDatasetReferences(adapter, workspaceId, references, operation.signal),
         )
         // Preparing the app says what is wrong with a path that leads nowhere.
         .catch(() => null);
@@ -413,6 +437,7 @@ export function createLocalOwnerAppPublicationHandler<
     ) {
       const rootPath = operation.workspace.rootPath;
       if (!rootPath) throw new Error("Staged app reviews are unavailable for this workspace.");
+      const reviewed = input.action === "approveStaged" ? input.approvalRevision : undefined;
       const openStaged = async (needsAuthority: boolean) => {
         const local = await deps.datasetForWorkspace(operation.workspace, operation.signal);
         current();
@@ -484,13 +509,23 @@ export function createLocalOwnerAppPublicationHandler<
             if (local.discardMigrationCandidate)
               return local.discardMigrationCandidate(migrationInput);
           },
-          admitApp: async (candidate) => {
-            const by = await approver(local.apps, candidate);
+          admitApp: async (candidate, staged) => {
+            // Anyone may name the approval they reviewed. A person's window must.
+            if (fromWindow || reviewed !== undefined)
+              assertCompared(local.apps, candidate.appRoot, reviewed);
+            const by = await approver(local.apps, candidate, { staged });
             local.apps.checkApproval(candidate, by);
             return by;
           },
-          compareApp: (candidate) => compareApp(local.apps, candidate),
-          activateApp: (prepared, signal, by) => local.apps.activate(prepared, signal, by),
+          compareApp: (candidate, staged) =>
+            compareApp(
+              local.apps,
+              candidate,
+              (rules ??= boundedListRules(openRules, operation.signal)),
+              staged,
+            ),
+          activateApp: (prepared, signal, by) =>
+            local.apps.activate(prepared, signal, by, reviewed),
           withExclusiveDatasets: local.withExclusiveDatasets
             ? (datasetIds, signal, work) =>
                 local.withExclusiveDatasets!(datasetIds, signal, (exclusive) =>
@@ -653,17 +688,18 @@ export function createLocalOwnerAppPublicationHandler<
         )
           throw new Error("Check App access before opening this app.");
       }
-      const by = await approver(local.apps, entry.prepared.candidate, entry.restoring);
+      const { candidate } = entry.prepared;
+      const expected =
+        entry.expectedAuthorityRevision ?? (fromWindow ? entry.approvalRevision : undefined);
+      if (fromWindow) {
+        await assertRulesCurrent(candidate);
+        assertCompared(local.apps, candidate.appRoot, expected);
+      }
+      const by = await approver(local.apps, candidate, { restoring: entry.restoring });
       const result =
-        entry.expectedAuthorityRevision === undefined
+        expected === undefined
           ? await local.apps.activate(entry.prepared, operation.signal, by)
-          : await local.apps.activate(
-              entry.prepared,
-              operation.signal,
-              by,
-              entry.expectedAuthorityRevision,
-              room?.check,
-            );
+          : await local.apps.activate(entry.prepared, operation.signal, by, expected, room?.check);
       if (entry.direct) {
         const pins = direct.get(operation.signal) ?? new Map<string, number>();
         pins.set(result.publicationId, result.authorityRevision);
@@ -705,10 +741,26 @@ export function createLocalOwnerAppPublicationHandler<
       if (input.action === "listLocal")
         return OwnerAppPublicationResult.parse({ kind: "localListed", publications, ...histories });
       const approval = publications.find((row) => row.approved) ?? null;
+      const held = local.apps.approval(appRoot).active;
+      // The card names what the active approval gives, and offers it again when its Collections changed under the same
+      // source. A widget's own check skips this, so a synced home asks its server only while the card is open.
+      const shared = boundedListRules(openRules, operation.signal);
+      const reading =
+        approval && held && deps.listRules && versionId === "main" && !input.sourceIfApproved
+          ? readApprovedLists(held, shared)
+          : null;
       // Staged reviews live under the workspace's root, on Main, and never for Personal apps.
       const listed =
         versionId === "main" && !deps.appSource && operation.workspace.rootPath
-          ? await handle({ action: "listStaged", workspaceId, appRoot }, callerKey, operation)
+          ? await handle(
+              { action: "listStaged", workspaceId, appRoot },
+              callerKey,
+              operation,
+              undefined,
+              false,
+              undefined,
+              shared,
+            )
           : null;
       const staged = listed?.kind === "stagedListed" ? listed.stages[0] : undefined;
       // A source that can't be read is part of the answer; an ended or stale operation still throws.
@@ -737,18 +789,11 @@ export function createLocalOwnerAppPublicationHandler<
         }
         current();
       }
-      // The card names what the active approval gives, and offers it again when its Collections changed under the same
-      // source. A widget's own check skips this, so a synced home asks its server only while the card is open.
-      const { listRules } = deps;
-      const held = local.apps.approval(appRoot).active;
       let shownApproval = approval;
       let collectionsChanged = false;
-      if (approval && held && listRules && versionId === "main" && !input.sourceIfApproved) {
-        const lists = await readApprovedLists(
-          held,
-          (signal) => listRules(operation.workspace, signal),
-          operation.signal,
-        );
+      let collectionsUnchecked = false;
+      if (approval && held && reading) {
+        const lists = await reading;
         current();
         const shown = held.capabilities.map((cap) =>
           cap.kind === "dataset" ? (lists.shown.get(cap.datasetId) ?? null) : null,
@@ -762,6 +807,7 @@ export function createLocalOwnerAppPublicationHandler<
               : { datasetCapabilities: shown }
             : {}),
         };
+        collectionsUnchecked = lists.unchecked;
         collectionsChanged = lists.changed || (await usesOtherLists(held, datasets));
         current();
       }
@@ -774,6 +820,7 @@ export function createLocalOwnerAppPublicationHandler<
         ...histories,
         ...(source ? { source } : sourceError ? { sourceError } : {}),
         ...(collectionsChanged ? { collectionsChanged } : {}),
+        ...(collectionsUnchecked ? { collectionsUnchecked } : {}),
         ...(staged ? { staged } : {}),
       });
     }
@@ -1004,7 +1051,9 @@ export function createLocalOwnerAppPublicationHandler<
         ? null
         : await deps.datasetForWorkspace(operation.workspace, operation.signal).catch(() => null);
       current();
-      const change = approved && (await compareApp(approved.apps, candidate));
+      const compared =
+        approved &&
+        (await compareApp(approved.apps, candidate, boundedListRules(openRules, operation.signal)));
       current();
       const clear = () => {
         pending.delete(approvalId);
@@ -1021,6 +1070,7 @@ export function createLocalOwnerAppPublicationHandler<
         signal: operation.signal,
         digest,
         expectedAuthorityRevision,
+        ...(compared ? { approvalRevision: compared.approvalRevision } : {}),
         restoring: !!storedHistory,
         direct: typeof opening === "object",
         clear,
@@ -1040,7 +1090,7 @@ export function createLocalOwnerAppPublicationHandler<
         ...(candidate.workSummary ? { workSummary: true } : {}),
         ...(candidate.agent ? { agent: true } : {}),
         ...(candidate.signIn ? { signIn: true } : {}),
-        ...(change ? { change } : {}),
+        ...(compared?.change ? { change: compared.change } : {}),
         externalNetwork: true,
         local: true,
       });

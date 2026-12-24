@@ -121,7 +121,9 @@ function checkedAnswer(
   appRoot: string,
   rows: Checked["ended"],
   source: NonNullable<Checked["source"]> | string,
-  more: Partial<Pick<Checked, "staged" | "history" | "collectionsChanged">> = {},
+  more: Partial<
+    Pick<Checked, "staged" | "history" | "collectionsChanged" | "collectionsUnchecked">
+  > = {},
 ): Checked {
   const approval = rows.find((row) => row.approved) ?? null;
   const read = typeof source === "string" ? null : source;
@@ -238,8 +240,10 @@ describe("owner app publication", () => {
   beforeEach(() => {
     vi.stubGlobal("dohcDesktop", api);
   });
-  afterEach(() => {
+  afterEach(async () => {
     cleanup();
+    // A build that was still being prepared cancels itself once the dialog is gone, which belongs to this test.
+    await new Promise((resolve) => setTimeout(resolve));
     vi.unstubAllGlobals();
     vi.resetAllMocks();
     api.listRelayShareLinks.mockResolvedValue(page);
@@ -941,6 +945,193 @@ describe("owner app publication", () => {
         expect(access().textContent).toContain("Reads records");
         await waitFor(() => expect(access().textContent).not.toContain("Adds records"));
       });
+
+      describe("when the approval moves while the card is open", () => {
+        const wider = { adds: ['run "submit" in Orders'], drops: [] };
+        const listen = () => {
+          const listeners = new Set<(event: { workspaceId: string }) => void>();
+          api.onLocalAppsChanged.mockImplementation((listener) => {
+            listeners.add(listener);
+            return () => listeners.delete(listener);
+          });
+          return () =>
+            act(() => listeners.forEach((listener) => listener({ workspaceId: "ws-trip" })));
+        };
+        const later = <Value,>() => {
+          let resolve!: (value: Value) => void;
+          const promise = new Promise<Value>((done) => (resolve = done));
+          return { promise, resolve };
+        };
+        const before = approvedFor(wide[0]!);
+        const after = { ...approvedFor(narrow[0]!), authorityRevision: 2 } as LocalRow;
+        const secondId = "00000000-0000-4000-8000-0000000000bb";
+
+        it("compares again before it lets anyone approve", async () => {
+          const moved = listen();
+          let now = before;
+          const hold = later<void>();
+          api.publishOwnerApp.mockImplementation(async (request) => {
+            if (request.action === "checkLocal" && now === after) await hold.promise;
+            const result = await local([now], {
+              revision: "e".repeat(64),
+              change: now === before ? same : wider,
+            })(request);
+            return result.kind === "prepared" && now === after
+              ? { ...result, approvalId: secondId }
+              : result;
+          });
+          renderLocal();
+          await openLocal();
+          await ready();
+          expect(await stateText()).toContain("It asks for nothing new.");
+          now = after;
+          moved();
+          expect(approveButton().disabled).toBe(true);
+          await act(async () => hold.resolve());
+          expect((await screen.findByTestId("app-access-pending")).textContent).toContain(
+            'Can also run "submit" in Orders',
+          );
+          expect(await stateText()).not.toContain("nothing new");
+          await ready();
+          await userEvent.setup().click(approveButton());
+          expect(actions("approve")).toMatchObject([{ approvalId: secondId }]);
+          expect(actions("cancel")).toMatchObject([{ approvalId: prepared.approvalId }]);
+        });
+
+        it("drops a slow comparison that lands after a newer check", async () => {
+          const moved = listen();
+          let now = before;
+          const slow = later<void>();
+          let builds = 0;
+          api.publishOwnerApp.mockImplementation(async (request) => {
+            const change = now === before ? same : wider;
+            if (request.action === "prepareLocal" && ++builds === 1) await slow.promise;
+            const result = await local([now], { revision: "e".repeat(64), change })(request);
+            return result.kind === "prepared" && now === after && change === wider
+              ? { ...result, approvalId: secondId }
+              : result;
+          });
+          renderLocal();
+          await openLocal();
+          await waitFor(() => expect(actions("prepareLocal")).toHaveLength(1));
+          now = after;
+          moved();
+          await waitFor(() => expect(actions("checkLocal")).toHaveLength(2));
+          await act(async () => slow.resolve());
+          expect((await screen.findByTestId("app-access-pending")).textContent).toContain(
+            'Can also run "submit" in Orders',
+          );
+          await ready();
+          await userEvent.setup().click(approveButton());
+          expect(actions("approve")).toMatchObject([{ approvalId: secondId }]);
+        });
+
+        it("tells Main which approval a staged review was compared with", async () => {
+          const moved = listen();
+          const hold = later<void>();
+          let checks = 0;
+          const staged = {
+            stageId: "00000000-0000-4000-8000-000000000009",
+            appRoot: "trip",
+            reviewDigest: "d".repeat(64),
+            createdAtMs: 1,
+            sourceRevision: checkedSource.sourceRevision,
+            sourcePaths: checkedSource.sourcePaths,
+            likelySecrets: [],
+            collections: [],
+            capabilities: [],
+            change: wider,
+            approvalRevision: 7,
+            externalNetwork: true as const,
+          } satisfies StagedSummary;
+          const answers = local([before]);
+          api.publishOwnerApp.mockImplementation(async (request) => {
+            if (request.action === "checkLocal") {
+              if (++checks === 2) await hold.promise;
+              return checkedAnswer("trip", [before], checkedSource, { staged });
+            }
+            return answers(request);
+          });
+          renderLocal();
+          await openLocal();
+          const approve = (await screen.findByTestId("staged-app-approve")) as HTMLButtonElement;
+          await waitFor(() => expect(approve.disabled).toBe(false));
+          moved();
+          expect(approve.disabled).toBe(true);
+          await act(async () => hold.resolve());
+          await waitFor(() => expect(approve.disabled).toBe(false));
+          await userEvent.setup().click(approve);
+          expect(actions("approveStaged")).toMatchObject([{ approvalRevision: 7 }]);
+        });
+
+        it("names what an earlier version changes, and leaves that review once the approval moves", async () => {
+          const moved = listen();
+          let now = before;
+          let change: typeof wider | typeof same = wider;
+          const answers = local([before]);
+          api.publishOwnerApp.mockImplementation(async (request) => {
+            if (request.action === "checkLocal")
+              return checkedAnswer("trip", [now], checkedSource, {
+                history: [
+                  { publicationId: "9".repeat(64), sourceRevision: "9".repeat(64), savedAtMs: 1 },
+                ] as never,
+              });
+            if (request.action === "reviewReactivation")
+              return { ...prepared, local: true, capabilities: [approvedAccess], change };
+            return answers(request);
+          });
+          const user = userEvent.setup();
+          renderLocal();
+          await openLocal();
+          await user.click(await screen.findByRole("button", { name: "Review" }));
+          await screen.findByRole("heading", { name: "Restore earlier version" });
+          expect(access().textContent).toContain('Can also run "submit" in Orders');
+          await user.click(screen.getByRole("button", { name: "Back" }));
+          change = same;
+          await user.click(await screen.findByRole("button", { name: "Review" }));
+          await screen.findByRole("heading", { name: "Restore earlier version" });
+          expect(within(access()).queryByTestId("app-access-change")).toBeNull();
+          now = after;
+          moved();
+          expect(approveButton().disabled).toBe(true);
+          await waitFor(() =>
+            expect(screen.queryByRole("heading", { name: "Restore earlier version" })).toBeNull(),
+          );
+          expect(screen.getByRole("alert").textContent).toContain("approval changed");
+        });
+      });
+
+      it.each([undefined, true] as const)(
+        "says it couldn't check the app's Collections instead of that it runs, rules changed %s",
+        async (collectionsChanged) => {
+          let unchecked = true;
+          const row = approvedFor(wide[0]!);
+          const answers = local([row], { change: same });
+          api.publishOwnerApp.mockImplementation(async (request) =>
+            request.action === "checkLocal"
+              ? checkedAnswer("trip", [row], checkedSource, {
+                  ...(collectionsChanged ? { collectionsChanged } : {}),
+                  ...(unchecked ? { collectionsUnchecked: true } : {}),
+                })
+              : answers(request),
+          );
+          renderLocal();
+          await openLocal();
+          expect(await stateText()).toContain("couldn’t check");
+          expect(await stateText()).not.toMatch(
+            /Approved on this device|keeps running|nothing new/,
+          );
+          expect(access().textContent).toContain("Adds records");
+          unchecked = false;
+          await userEvent.setup().click(
+            within(screen.getByTestId("app-review-state")).getByRole("button", {
+              name: "Try again",
+            }),
+          );
+          await waitFor(async () => expect(await stateText()).not.toContain("couldn’t check"));
+          expect(actions("checkLocal")).toHaveLength(2);
+        },
+      );
     });
 
     it.each([
