@@ -108,8 +108,7 @@ export function createNamedLiveBrowserClient(options: {
     const work = (async (): Promise<
       NamedLiveBrowserBootstrap | NamedLiveBrowserSessionContext | "unavailable" | null
     > => {
-      let response: Response | undefined,
-        asking = false;
+      let response: Response | undefined;
       try {
         const cookie = namedAccountCookie(request.headers.get("cookie"), options.publicOrigin);
         if (!cookie) return null;
@@ -135,8 +134,7 @@ export function createNamedLiveBrowserClient(options: {
         }
         const body = JSON.stringify(input);
         if (Buffer.byteLength(body) > limits.maxRequestBytes) return null;
-        asking = true;
-        response = await options.fetchRelay(
+        const asked = options.fetchRelay(
           new Request(
             new URL(
               discriminator === undefined
@@ -161,13 +159,13 @@ export function createNamedLiveBrowserClient(options: {
             },
           ),
         );
-        asking = false;
+        response = await asked.catch(() => undefined);
         controller.signal.throwIfAborted();
+        if (!response) return "unavailable";
+        if (response.redirected || response.headers.has("location")) return null;
         if (response.status >= 500 || response.status === 429) return "unavailable";
         if (
           response.status !== 200 ||
-          response.redirected ||
-          response.headers.has("location") ||
           response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
             "application/json"
         )
@@ -199,7 +197,7 @@ export function createNamedLiveBrowserClient(options: {
           };
         }
       } catch {
-        return asking ? "unavailable" : null;
+        return null;
       } finally {
         await response?.body?.cancel().catch(() => undefined);
         pending--;

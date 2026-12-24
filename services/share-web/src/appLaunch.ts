@@ -1334,7 +1334,10 @@ export function createAppLaunchHandler(options: {
           return navigation
             ? stoppedPage(410, LINK_REFUSALS.app_collection_missing.error)
             : Response.json(linkRefusalBody("app_collection_missing"), { status: 410, headers });
+        // Deleting the app's owner cancels its requests. That app is gone, so nobody should try it again.
+        const removed = abort.signal.aborted && abort.signal.reason?.name !== "TimeoutError";
         return (namedIssue || signInRequest || (launch && namedMaterial(launch.material))) &&
+          !removed &&
           error instanceof RelayUnavailable
           ? unavailable()
           : refusal();

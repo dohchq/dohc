@@ -84,11 +84,10 @@ export function createNamedRecipientDocumentsClient(options: {
         }
         return refuse();
       }
+      if (response.redirected || response.headers.has("location")) return refuse();
       if (response.status >= 500 || response.status === 429) return unavailable();
       if (
         response.status !== 200 ||
-        response.redirected ||
-        response.headers.has("location") ||
         response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
           "application/json"
       )

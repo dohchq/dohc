@@ -622,6 +622,23 @@ it("asks a visitor to try signing in again when the relay is down, never for a n
   expect((await f.issue()).status).toBe(404);
 });
 
+it("refuses a sign-in whose app is deleted while the relay checks it", async () => {
+  const f = signInFixture();
+  let asked!: () => void;
+  const asking = new Promise<void>((resolve) => (asked = resolve));
+  f.onSignIn(
+    (_step, request) =>
+      new Promise((_resolve, reject) => {
+        request.signal.addEventListener("abort", () => reject(request.signal.reason));
+        asked();
+      }),
+  );
+  const answer = f.signIn({ step: "code", email: ada.email });
+  await asking;
+  f.handler.deleteAccount("deleted-owner", [], [publicationId]);
+  expect((await answer).status).toBe(404);
+});
+
 it("refuses a sign-in step from anywhere but the viewer, with any other shape, or without the visitor's address", async () => {
   const f = signInFixture();
   for (const [body, custom] of [

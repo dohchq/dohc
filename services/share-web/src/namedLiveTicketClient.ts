@@ -71,14 +71,13 @@ export function createNamedLiveTicketClient(options: {
       const response = await relay(
         door.relayRequest("/sync/live/named-tickets", { method: "POST", signal, cookie, body }),
       );
+      if (response.redirected || response.headers.has("location")) return refusal();
       const refused = () =>
         response.status >= 500 || response.status === 429 ? unavailable() : refusal();
       if (
         ![200, NAMED_LIVE_STOPPED_STATUS, LINK_REFUSALS.link_live_starting.status].includes(
           response.status,
         ) ||
-        response.redirected ||
-        response.headers.has("location") ||
         response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
           "application/json"
       )
