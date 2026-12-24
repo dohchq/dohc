@@ -18,6 +18,7 @@ import {
 import { hiddenFile, pathShown, threadShownByLog } from "./accountFeed";
 import { badRequest, RelayError } from "./errors";
 import type { PhoneApps } from "./phoneApps";
+import { phoneFileChange } from "./phoneFileChanges";
 import type { PhoneCollections } from "./phoneCollections";
 import { hasDatasetAncestor } from "./phoneDocumentCollections";
 import type { SyncRelayStorage } from "./storage";
@@ -83,7 +84,12 @@ function destination(
       return {
         kind: "file",
         path,
-        ...(canvas && target.kind === "file" ? { objectId: target.objectId } : {}),
+        ...(canvas && target.kind === "file"
+          ? {
+              objectId: target.objectId,
+              ...phoneFileChange(storage, { workspaceId, userId, path, objectId: target.objectId }),
+            }
+          : {}),
       };
     case "documentCollection": {
       if (target.versionId !== "main" || !fileShown(path)) return null;

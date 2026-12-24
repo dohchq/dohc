@@ -1,13 +1,14 @@
 import { useCanvasSession } from "../CanvasSession";
 import { canvasWords } from "@dohc/interface-words/workspace";
 import { useRouter } from "expo-router";
-import { useLayoutEffect, useMemo, useReducer } from "react";
-import { Platform } from "react-native";
+import { useEffect, useLayoutEffect, useMemo, useReducer } from "react";
+import { AppState, Platform } from "react-native";
 import { useAccountStores } from "../../account/AccountProvider";
 import { useVisible } from "../../conversation/useVisible";
 import { views } from "../../server/workspaceData";
 import { useExpectSketch } from "../../sketches/useExpectSketch";
 import { useFailureReport, useFeed, useView } from "../../workspace/useView";
+import { widgetChanges, type WidgetChange } from "./changes";
 import { canvasSources, type Canvas, type Source } from "./sources";
 
 const inactive = {
@@ -15,6 +16,8 @@ const inactive = {
   source: (_id: string): Source => ({ kind: "unavailable" }),
   open: (_id: string) => {},
   refresh: () => {},
+  change: (_id: string): WidgetChange | null => null,
+  saw: (_ids: readonly string[]) => {},
 };
 /**
  * Pass null unless an owner canvas is drawn. Keep the input stable while the same layout is drawn. Behind an alert or
@@ -32,8 +35,10 @@ export function useCanvasSources(
   const reach = useFeed().state.reach;
   const files = useView(visible && canvas ? views.files : null).state.value;
   const [, changed] = useReducer((n) => n + 1, 0);
+  // Outlasts one drawing of a canvas, which starts again whenever its layout changes.
+  const changes = useMemo(() => (data ? widgetChanges(data) : null), [data]);
   const actions = useMemo(() => {
-    if (!data || !signIn || !canvas) return null;
+    if (!data || !signIn || !canvas || !changes) return null;
     const lists = collections?.workspaceId === canvas.workspaceId;
     return canvasSources(
       canvas,
@@ -45,6 +50,7 @@ export function useCanvasSources(
         openList,
         documentCollections: () => data.state(views.documentCollections).value,
         push,
+        changes,
         android: Platform.OS === "android",
         closeLibrary: () => setSheet(null),
         loadBrowser: () => {
@@ -58,12 +64,26 @@ export function useCanvasSources(
       },
       changed,
     );
-  }, [data, signIn, canvas, apps, collections, openList, push, clear, report, setSheet]);
+  }, [data, signIn, canvas, changes, apps, collections, openList, push, clear, report, setSheet]);
   useLayoutEffect(() => () => clear("canvas-browser"), [actions, clear]);
   useLayoutEffect(() => (visible ? actions?.start() : undefined), [actions, visible]);
   useLayoutEffect(() => {
     if (visible) void actions?.refresh();
   }, [actions, visible, files, reach]);
+  useEffect(
+    () =>
+      visible && actions && data
+        ? data.subscribeChanges((changed) => void actions.follow(changed))
+        : undefined,
+    [actions, data, visible],
+  );
+  useEffect(() => {
+    if (!changes) return;
+    const { remove } = AppState.addEventListener("change", (state) => {
+      if (state === "background") changes.left();
+    });
+    return remove;
+  }, [changes]);
   // Read only for a canvas that shows one: its cards draw again with the names.
   useView(actions?.placesDocumentCollection() ? views.documentCollections : null);
   useExpectSketch(actions?.placesSketch() ?? false);

@@ -717,6 +717,31 @@ workspace that does not exist, even when the account holds a share in it.
 See the [phone workspace list tests](../../services/sync-relay/src/accountWorkspaceRoutes.test.ts)
 and the [phone app tests](../../services/sync-relay/src/phoneApps.test.ts).
 
+## A phone sees what changed on its owner's canvas
+
+The phone's canvas read (`POST /sync/:workspaceId/ops/workReferences` with
+`canvas: true`) gives each placed file its latest change on `main`: an opaque ID
+and, when the log records exactly one, its author. It is the same request as
+before, with the same checks on the sign-in, the owner and Show on phone, before
+and after the lookup. Only the owner's phone gets a change. A chat's work links,
+other accounts and received canvases don't.
+
+- A file the read hides, or one that has left the path the read judged, has no
+  change.
+- The relay's own record of a live edit's authors wins over what the row's writer
+  claimed. An author nothing recorded, or several, reads as no author.
+- Another person's agent reads as that person, whose account the relay checked,
+  because an agent chooses its own name. A share link's visitor reads as a link,
+  never by the name they typed.
+- The phone keeps the last change ID it showed for each reference in its cache,
+  which sign-out deletes. It decides only what is marked, never what opens.
+
+The phone's page edits name its signed-in account as their author, as the
+owner's browser's do. The relay records it only when it matches the account that
+opened the connection.
+
+See the [work reference tests](../../services/sync-relay/src/phoneWorkReferences.test.ts).
+
 ## A phone shares a single file by link
 
 An owner's phone session may create or reuse a single-file `view` or `comment`

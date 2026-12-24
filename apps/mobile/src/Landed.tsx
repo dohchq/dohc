@@ -1,6 +1,7 @@
-import type { ReactNode } from "react";
-import Animated, { Keyframe, ReduceMotion } from "react-native-reanimated";
-import { EASE_SETTLE, MOVE_MS } from "./motion";
+import { useState, type ReactNode } from "react";
+import type { ViewStyle } from "react-native";
+import Animated, { Keyframe, ReduceMotion, useReducedMotion } from "react-native-reanimated";
+import { EASE_SETTLE, EASE_SETTLE_CSS, MOVE_MS } from "./motion";
 
 // The desktop's landed cue: what just appeared settles into place from a little smaller and fainter.
 const LANDED = new Keyframe({
@@ -13,4 +14,34 @@ const LANDED = new Keyframe({
 /** Plays the landed cue once, when it mounts. */
 export function Landed({ children }: { children: ReactNode }) {
   return <Animated.View entering={LANDED}>{children}</Animated.View>;
+}
+
+// The same cue for something as large as a card and already on screen, so it starts nearer to where it ends.
+const SETTLES = {
+  animationName: {
+    from: { opacity: 0.6, transform: [{ scale: 0.96 }] },
+    to: { opacity: 1, transform: [{ scale: 1 }] },
+  },
+  animationDuration: MOVE_MS,
+  animationTimingFunction: EASE_SETTLE_CSS,
+} as const;
+
+/** Settles in place once, each time `landed` turns true. One that mounts already landed stays still. */
+export function Settles({
+  landed,
+  style,
+  children,
+}: {
+  landed: boolean;
+  style?: ViewStyle;
+  children: ReactNode;
+}) {
+  const reduced = useReducedMotion();
+  const [still, setStill] = useState(landed);
+  if (still && !landed) setStill(false);
+  return (
+    <Animated.View style={[style, landed && !still && !reduced ? SETTLES : null]}>
+      {children}
+    </Animated.View>
+  );
 }

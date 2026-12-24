@@ -389,6 +389,17 @@ export const views = {
     affectedBy: () => false,
   } satisfies View<WidgetNames>,
 
+  /**
+   * The latest change this person has seen on each placed file, by its opaque reference. Losing it only starts the
+   * comparison again. The canvas saves it.
+   */
+  widgetsSeen: {
+    id: "widgetsSeen",
+    codec: z.record(z.string(), z.string()),
+    read: () => Promise.reject(new ServerError("cancelled")),
+    affectedBy: () => false,
+  } satisfies View<Readonly<Record<string, string>>>,
+
   /** A chat's stream: a change to one of its threads, or to a thread the store can't place in a chat yet. */
   stream(groupId: string): View<GroupStream | MissingChat> {
     return {
@@ -607,6 +618,7 @@ export function viewOf(id: string): View<unknown> | null {
   if (id === views.collections.id) return views.collections;
   if (id === views.documentCollections.id) return views.documentCollections;
   if (id === views.widgetNames.id) return views.widgetNames;
+  if (id === views.widgetsSeen.id) return views.widgetsSeen;
   const [kind, ...rest] = id.split(":");
   const key = rest.join(":");
   if (key === "") return null;

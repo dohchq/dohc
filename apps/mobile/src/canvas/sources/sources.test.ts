@@ -10,6 +10,7 @@ import { createScopedEnds } from "../../pages/pageLive";
 import { A, answerLaunch, signedIn, version } from "../../server/testApps";
 import { deferred, testServer, type Answer } from "../../server/testServer";
 import { createReadCache, type View, type ViewState } from "../../server/workspaceData";
+import { widgetChanges } from "./changes";
 import { canvasSources, type Canvas } from "./sources";
 
 const path = "/sync/ws-1/ops/workReferences";
@@ -63,6 +64,7 @@ function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], andr
   const host = {
     signIn,
     data,
+    changes: widgetChanges(data),
     apps,
     lists: true,
     android,
@@ -647,4 +649,61 @@ it("shows a placed Document Collection as a Collection and opens it in its works
   expect(received).toEqual([{ ...scope, path: folder }]);
   expect(s.openList).not.toHaveBeenCalled();
   stop();
+});
+
+it("marks a file changed since the last look, asks nothing extra, and clears it when its work opens", async () => {
+  const s = setup([
+    { id: "one", reference: ref(1) },
+    { id: "two", reference: ref(2) },
+  ]);
+  s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+  const by = { kind: "agent", name: "Scout" };
+  const changed = { ...note, change: { id: "m2", by } };
+  s.server.on("POST", path, reply({ [ref(1)]: changed, [ref(2)]: list }));
+  const close = s.start();
+  await vi.waitFor(() => expect(s.change("one")).toMatchObject({ by, landed: false }));
+  expect(s.server.calls).toHaveLength(1);
+  expect(s.change("two")).toBeNull();
+  s.saw(["one", "two"]);
+  expect(s.change("one")).toMatchObject({ landed: true });
+  expect(s.held.get("widgetsSeen")).toEqual({ [ref(1)]: "m2" });
+  await s.open("one");
+  expect(s.push).toHaveBeenCalledOnce();
+  expect(s.change("one")).toBeNull();
+  close();
+});
+
+it("asks again about only the placed files the feed names, and keeps one named while it asks", async () => {
+  const other = { ...note, path: "shop/Hours.md", objectId: "hours" };
+  const s = setup([
+    { id: "one", reference: ref(1) },
+    { id: "two", reference: ref(2) },
+    { id: "three", reference: ref(3) },
+  ]);
+  const at = (file: typeof note, id: string) => ({ ...file, change: { id } });
+  const slow = deferred<Answer>();
+  s.server.on(
+    "POST",
+    path,
+    reply({ [ref(1)]: at(note, "a1"), [ref(2)]: at(other, "b1"), [ref(3)]: list }),
+    () => slow.promise,
+    reply({ [ref(2)]: at(other, "b2") }),
+  );
+  const close = s.start();
+  await vi.waitFor(() => expect(s.source("two").kind).toBe("page"));
+  void s.follow({ chats: ["chat"] });
+  void s.follow({ files: ["unplaced"], fileListUnchanged: true });
+  expect(s.server.calls).toHaveLength(1);
+  void s.follow({ files: ["original"], fileListUnchanged: true });
+  void s.follow({ files: ["hours"], fileListUnchanged: true });
+  slow.resolve(reply({ [ref(1)]: at(note, "a2") }));
+  await vi.waitFor(() => expect(s.change("two")).not.toBeNull());
+  expect(s.change("one")).not.toBeNull();
+  expect(s.server.calls.slice(1).map((c) => c.body)).toEqual([
+    { canvas: true, references: [ref(1)] },
+    { canvas: true, references: [ref(2)] },
+  ]);
+  close();
+  await s.follow({ files: ["original"], fileListUnchanged: true });
+  expect(s.server.calls).toHaveLength(3);
 });

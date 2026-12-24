@@ -162,6 +162,31 @@ export const sampleCanvasOps: SampleOps = (name, args) => {
   };
 };
 
+/**
+ * Design review and UI tests only: `sampleCanvasOps` where Nova edits the budget, and something unrecorded the journal,
+ * three seconds after the canvas first asks. The next look at the canvas shows both.
+ */
+export function changingCanvasOps(nowMs: () => number): SampleOps {
+  let first: number | null = null;
+  const by = { kind: "agent", name: "Nova", yours: true };
+  return (name, args) => {
+    const answer = sampleCanvasOps(name, args) as
+      | { ok: true; references: Record<string, object | null> }
+      | undefined;
+    if (!answer) return undefined;
+    first ??= nowMs();
+    const later = nowMs() - first >= 3000;
+    const references = Object.fromEntries(
+      Object.entries(answer.references).map(([ref, file]) => {
+        const edited = later && (ref === budget || ref === journal);
+        const change = edited ? { id: "2", ...(ref === budget ? { by } : {}) } : { id: "1" };
+        return [ref, file && { ...file, change }];
+      }),
+    );
+    return { ...answer, references };
+  };
+}
+
 export function drawSampleCanvas(args: unknown, reads: Map<string, unknown>) {
   const { id, strokes } = DrawCanvas.parse(args);
   const folder = canvasFolder(id);

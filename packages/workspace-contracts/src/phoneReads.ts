@@ -133,15 +133,42 @@ const ChatMessage = z
 export const PHONE_WORK_REFERENCE_BATCH = 64;
 
 /**
+ * Who made a file's latest change, as the server recorded it. `yours` is an agent working for the reader. An agent or
+ * automation whose name wasn't recorded has none.
+ */
+const FileChangeBy = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("you") }),
+  z.object({ kind: z.literal("person"), name: text(1024) }),
+  z.object({
+    kind: z.literal("agent"),
+    name: text(1024).optional(),
+    yours: z.literal(true).optional(),
+  }),
+  z.object({ kind: z.literal("automation"), name: text(1024).optional() }),
+  z.object({ kind: z.literal("link") }),
+]);
+/**
+ * A placed file's latest change. `id` is only for telling whether it is the one seen before. `by` is absent when the
+ * author wasn't recorded, or was several, and reads as absent when a newer server names a kind this phone doesn't know.
+ */
+const FileChange = z.object({ id, by: z.optional(FileChangeBy).catch(undefined) });
+export type FileChange = z.output<typeof FileChange>;
+
+/**
  * Where a work reference, `@[work:REF]`, opens on the phone: a file by its path, a document Collection by its folder,
  * a transactional Collection's table, a thread at a message, or a chat it names but the phone can't open by reference.
- * Canvas reads can also return a runnable owner app and include file identity or the table name.
+ * Canvas reads can also return a runnable owner app and include file identity and latest change, or the table name.
  * A malformed one reads as one the reader can't reach.
  */
 const WorkDestination = z
   .nullable(
     z.discriminatedUnion("kind", [
-      z.object({ kind: z.literal("file"), path: text(), objectId: id.optional() }),
+      z.object({
+        kind: z.literal("file"),
+        path: text(),
+        objectId: id.optional(),
+        change: z.optional(FileChange).catch(undefined),
+      }),
       AppVersion.extend({
         kind: z.literal("app"),
         approved: z.literal(true),

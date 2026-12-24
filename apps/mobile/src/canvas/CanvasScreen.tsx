@@ -47,6 +47,7 @@ import { useFailureReport, useKeptContentProblem } from "../workspace/useView";
 import { useCanvasSession } from "./CanvasSession";
 import { shownCards, type DrawnCanvas } from "./connected";
 import { canvasRows, gap, selectedCanvas } from "./overview";
+import { onScreen, type Extent } from "./sources/changes";
 import { useCanvasSources } from "./sources/useCanvasSources";
 import { useChatsUnread } from "./useChatsUnread";
 import { AddWidget } from "./AddWidget";
@@ -56,6 +57,7 @@ import { useAddWidget } from "./useAddWidget";
 import { useConfirmedTaps } from "./useConfirmedTaps";
 import { useNewCanvas } from "./useNewCanvas";
 import { Widget } from "./Widget";
+import { Settles } from "../Landed";
 import { SpringPressable } from "../SpringPressable";
 
 const Arrange = lazy(() => import("./Arrange"));
@@ -281,6 +283,25 @@ function Overview() {
     setSheet,
     loadingId,
   );
+  // Where this canvas's rows are, so a changed widget counts as seen only once it has been on screen. Another canvas,
+  // and a return from Arrange, each mount a new list at its top.
+  const drawnId = drawn?.id;
+  const arranging = editing !== null;
+  const place = useMemo(
+    () => ({ of: [drawnId, arranging], rows: new Map<string, Extent>(), y: 0, height: 0 }),
+    [drawnId, arranging],
+  );
+  const uncovered = visible && sheet === null && captureFrom === null && !arranging;
+  const look = () => {
+    if (!uncovered || busy || !shownLayout) return;
+    const ids = rows.flatMap((row) => {
+      const at = place.rows.get(row[0]!.id);
+      return at && onScreen(at, place) ? row.map((card) => card.id) : [];
+    });
+    if (ids.some((id) => sources.change(id))) sources.saw(ids);
+  };
+  // Every commit: an answer, a closed sheet or a new layout can each put a change on screen.
+  useEffect(look);
   const [reveal, setReveal] = useState<{ id: string; y: number } | null>(null);
   useEffect(() => {
     if (!reveal || reveal.id !== widget.added || !widget.toastHeight) return;
@@ -481,6 +502,15 @@ function Overview() {
       <ScrollView
         ref={stage}
         key={drawn?.id ?? selection ?? "empty"}
+        scrollEventThrottle={100}
+        onLayout={({ nativeEvent }) => {
+          place.height = nativeEvent.layout.height;
+          look();
+        }}
+        onScroll={({ nativeEvent }) => {
+          place.y = nativeEvent.contentOffset.y;
+          look();
+        }}
         contentContainerStyle={[styles.stage, side, { paddingBottom: 24 + widget.toastHeight }]}
       >
         {band}
@@ -530,6 +560,8 @@ function Overview() {
               key={row[0]!.id}
               style={styles.row}
               onLayout={({ nativeEvent }) => {
+                place.rows.set(row[0]!.id, nativeEvent.layout);
+                look();
                 const id = widget.added;
                 if (id && row.some((card) => card.id === id))
                   setReveal({ id, y: nativeEvent.layout.y });
@@ -538,9 +570,11 @@ function Overview() {
               {row.map((card) => {
                 const isRoom = card.reference === "room";
                 const delta = card.bounds.y - Math.min(...row.map((c) => c.bounds.y));
+                const change = isRoom ? null : sources.change(card.id);
                 return (
-                  <View
+                  <Settles
                     key={card.id}
+                    landed={change?.landed ?? false}
                     style={{
                       flex:
                         row.length > 1 ? Math.max(0.8, Math.min(1.2, card.bounds.width / 400)) : 1,
@@ -550,9 +584,10 @@ function Overview() {
                     <Widget
                       source={isRoom ? room : sources.source(card.id)}
                       sticky={card.sticky}
+                      change={change}
                       onPress={() => (isRoom ? taps.tap("room") : open(card.id))}
                     />
-                  </View>
+                  </Settles>
                 );
               })}
             </View>

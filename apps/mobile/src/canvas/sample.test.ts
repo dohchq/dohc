@@ -11,6 +11,7 @@ import { canvasCreation } from "./connected/create";
 import { connectedCanvases, shownCards } from "./connected/model";
 import { canvasSources } from "./sources/sources";
 import { sampleCanvases, sampleCanvasOps } from "./sample";
+import { widgetChanges } from "./sources/changes";
 
 describe("sample canvas launch", () => {
   it.each([null, "canvas-empty"])(
@@ -253,6 +254,7 @@ describe("sample canvas launch", () => {
           data,
           signIn: { client, isCurrent: () => true },
           push,
+          changes: widgetChanges(data),
           android: false,
           closeLibrary: vi.fn(),
           loadBrowser: vi.fn(),

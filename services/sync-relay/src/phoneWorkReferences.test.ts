@@ -6,6 +6,7 @@ import {
   type AccountSession,
   type ResolveAccountSession,
 } from "@dohc/workspace-auth/session";
+import { saveAccountName } from "./storage/accountNames";
 import type { StorageContext } from "./storage/context";
 import {
   appendLog,
@@ -186,8 +187,18 @@ describe("a phone's work links", () => {
     const unavailable = Object.fromEntries(references.map((ref) => [ref, null]));
     expect(await cards("ana")).toEqual({
       ...unavailable,
-      [refs.plan]: { kind: "file", path: "docs/plan.md", objectId: "plan" },
-      [refs.secret]: { kind: "file", path: "private/secret.md", objectId: "secret" },
+      [refs.plan]: {
+        kind: "file",
+        path: "docs/plan.md",
+        objectId: "plan",
+        change: { id: "moment-0" },
+      },
+      [refs.secret]: {
+        kind: "file",
+        path: "private/secret.md",
+        objectId: "secret",
+        change: { id: "moment-1" },
+      },
     });
     const bytes = (expected: string) =>
       h(
@@ -198,6 +209,109 @@ describe("a phone's work links", () => {
       );
     expect((await bytes("another-object")).status).toBe(404);
     expect(await (await bytes("plan")).text()).toBe("docs/plan.md");
+  });
+
+  it("gives a placed file's latest change, and its author only when the log records one", async () => {
+    const { h, storage } = await fixture();
+    saveAccountName(storage, "ben", "Ben", 1);
+    const change = async (reference = refs.plan, user = "ana") => {
+      const response = await h(ask(ws, user, { references: [reference], canvas: true }));
+      const { result } = (await json(response)) as { result: unknown };
+      const found = PHONE_READS.workReferences.parse(result).references[reference];
+      return found?.kind === "file" ? found.change : found;
+    };
+    let n = 0;
+    const write = async (options: {
+      authors?: unknown;
+      admitted?: unknown;
+      versionId?: string;
+    }) => {
+      const momentId = `change-${++n}`;
+      const text = `Plan ${n}`;
+      await putBlob(h, "ana", ws, text);
+      await appendLog(h, "ana", ws, [
+        moment("docs/plan.md", text, {
+          objectId: "plan",
+          momentId,
+          versionId: options.versionId ?? "main",
+        }),
+      ]);
+      // The relay alone writes most of these, so they are put on the row it already admitted.
+      storage.db
+        .prepare(
+          `UPDATE sync_relay_log SET admitted_author_snapshot_json = ?,
+             payload_json = CASE WHEN ? IS NULL THEN payload_json ELSE json_set(payload_json, '$.authors', json(?)) END
+           WHERE workspace_id = ? AND json_extract(payload_json, '$.momentId') = ?`,
+        )
+        .run(
+          options.admitted ? JSON.stringify(options.admitted) : null,
+          ...(options.authors
+            ? [JSON.stringify(options.authors), JSON.stringify(options.authors)]
+            : [null, null]),
+          ws,
+          momentId,
+        );
+      return momentId;
+    };
+    const owner = { kind: "human", humanId: "ana", humanName: "Ana" };
+    const mine = { kind: "agent", agentId: "a", onBehalfOf: "ana" };
+    for (const [authors, by] of [
+      [undefined, undefined],
+      [[{ kind: "unattributed" }], undefined],
+      ["Ben", undefined],
+      [[null], undefined],
+      [[owner], { kind: "you" }],
+      [[mine], { kind: "agent", yours: true }],
+      [[{ ...mine, agentName: "Scout" }], { kind: "agent", name: "Scout", yours: true }],
+      [[{ kind: "agent", agentId: "a" }], { kind: "agent" }],
+      [
+        [{ kind: "named", userId: "ben", grantId: "g", grantGeneration: 1 }],
+        { kind: "person", name: "Ben" },
+      ],
+      [[{ kind: "named", userId: "gone", grantId: "g", grantGeneration: 1 }], undefined],
+      // Someone else's agent chose its own name, so the person it works for is named.
+      [[{ ...mine, onBehalfOf: "ben", agentName: "Ana" }], { kind: "person", name: "Ben" }],
+      [[{ kind: "automation", automationId: "x", depth: 0 }], { kind: "automation" }],
+      [[{ kind: "link", grantId: "g", grantGeneration: 1, principalId: "p" }], { kind: "link" }],
+    ] as const)
+      expect([authors, await write({ authors }).then(() => change())]).toEqual([
+        authors,
+        { id: `change-${n}`, ...(by ? { by } : {}) },
+      ]);
+    for (const [admitted, by] of [
+      [[{ kind: "human", humanId: "cy", humanName: "Cy" }], { kind: "person", name: "Cy" }],
+      [[{ kind: "human", humanId: "cy", humanName: "Unnamed" }], undefined],
+      [[{ kind: "link", publicPrincipalId: "p", label: "Ana" }], { kind: "link" }],
+      // The owner's part gives way, and two other authors name neither.
+      [[owner, { ...mine, agentName: "Scout" }], { kind: "agent", name: "Scout", yours: true }],
+      [
+        [
+          { kind: "human", humanId: "ben", humanName: "Ben" },
+          { kind: "agent", agentId: "b", agentName: "Bot", onBehalfOf: "ben" },
+        ],
+        { kind: "person", name: "Ben" },
+      ],
+      [[{ kind: "human", humanId: "ben", humanName: "Ben" }, mine], undefined],
+      [[{ kind: "unattributed" }, mine], undefined],
+    ] as const) {
+      // The relay's record wins over what the row's writer claimed.
+      await write({ admitted, authors: [mine] });
+      expect([admitted, await change()]).toEqual([
+        admitted,
+        { id: `change-${n}`, ...(by ? { by } : {}) },
+      ]);
+    }
+    const latest = n;
+    await write({ versionId: "draft" });
+    expect(await change()).toMatchObject({ id: `change-${latest}` });
+    expect(await change(refs.env)).toBeNull();
+    for (const user of ["ben", "cara"])
+      expect((await h(ask(ws, user, { references: [refs.plan], canvas: true }))).status).toBe(404);
+    // A chat's link to the same file carries no change.
+    const chat = (await json(await h(ask(ws, "ana", { references: [refs.plan] })))) as {
+      result: { references: Record<string, unknown> };
+    };
+    expect(chat.result.references[refs.plan]).toEqual({ kind: "file", path: "docs/plan.md" });
   });
 
   it("answers anyone but the owner as a missing workspace", async () => {

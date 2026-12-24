@@ -9,7 +9,7 @@ import {
   type BrowserCard,
   type WorkCard,
 } from "@dohc/workspace-contracts/canvas";
-import { PHONE_WORK_REFERENCE_BATCH } from "@dohc/workspace-contracts/phone-reads";
+import { PHONE_WORK_REFERENCE_BATCH, type FileChange } from "@dohc/workspace-contracts/phone-reads";
 import { phonePageUrl } from "@dohc/workspace-contracts/browser-url";
 import type { WorkspaceApps } from "../../apps/appStore";
 import { pageTitle } from "../../home/homeModel";
@@ -22,10 +22,12 @@ import type { SketchReadResult } from "../../server/phoneSketches";
 import { views, type WorkspaceData } from "../../server/workspaceData";
 import {
   readWorkReferences,
+  type FeedChanges,
   type PageRead,
   type WorkDestination,
 } from "../../server/workspaceReads";
 import { sketchTitle } from "../../sketches/sketchList";
+import type { WidgetChanges } from "./changes";
 
 type Web = Pick<Model<typeof BrowserCard>, "id" | "reference" | "browser">;
 type Card = Pick<Model<typeof WorkCard>, "id" | "reference" | "view"> | Web;
@@ -61,6 +63,7 @@ type Host = {
   openFailed(name: string, retry: () => void): void;
   /** The workspace's Document Collections as last read, for their names. */
   documentCollections(): readonly NamedFolder[] | null;
+  changes: WidgetChanges;
 };
 
 function startPage({ browser }: Web, origin: string) {
@@ -137,6 +140,10 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   }
   const reads = requestGenerations();
   const taps = requestGenerations();
+  const follows = requestGenerations();
+  /** References whose file the feed says changed, still to be asked about. */
+  const due = new Set<string>();
+  let following = false;
   let closed = true;
   let opening: string | null = null;
   /** Counts lookups as they start, for refreshes and taps together, and which one last answered each reference. */
@@ -158,6 +165,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   ) {
     const saved = names();
     const next = { ...saved };
+    const latestChanges = new Map<string, FileChange | undefined>();
     for (const ref of refs) {
       if ((latest.get(ref) ?? 0) > lookup) continue;
       latest.set(ref, lookup);
@@ -165,6 +173,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       const source = sourceOf(to, host);
       targets.set(ref, to);
       shown.set(ref, source);
+      latestChanges.set(ref, to?.kind === "file" ? to.change : undefined);
       if (to === null) delete next[ref];
       else if ("name" in source && source.kind !== "browser") {
         const { kind, name } = source;
@@ -177,6 +186,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     }
     if (!sameFields(saved ?? {}, next))
       data.save(views.widgetNames, Object.fromEntries(Object.entries(next).slice(-MAX_NAMES)));
+    host.changes.take(latestChanges);
   }
 
   async function refresh() {
@@ -194,6 +204,36 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
           if (!shown.has(ref) && !names()?.[ref]) shown.set(ref, { kind: "unavailable" });
       changed();
     }
+  }
+
+  /**
+   * Asks again about the placed files a feed answer names. New content leaves the file list as it was, so nothing else
+   * would. A file no lookup has found yet is left to the lookup on its way.
+   */
+  async function follow(changes: FeedChanges | null) {
+    if (!live()) return;
+    if (changes === null) return refresh();
+    if (!changes.files) return;
+    const ids = new Set(changes.files);
+    for (const [ref, to] of targets)
+      if (to?.kind === "file" && to.objectId && (ids.size === 0 || ids.has(to.objectId)))
+        due.add(ref);
+    if (following) return;
+    following = true;
+    const { id, signal } = follows.nextAbortable();
+    while (due.size > 0) {
+      const batch = [...due].slice(0, PHONE_WORK_REFERENCE_BATCH);
+      for (const ref of batch) due.delete(ref);
+      const lookup = ++lookups;
+      const found = await read(batch, signal);
+      if (!follows.isLatest(id)) return;
+      if (!live()) break;
+      if (found) {
+        answered(found, batch, lookup);
+        changed();
+      }
+    }
+    following = false;
   }
 
   async function open(cardId: string) {
@@ -260,6 +300,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     }
     const folder = to?.kind === "file" && to.objectId ? documentCollectionFolder(to.path) : null;
     if (folder && source.kind === "list") {
+      host.changes.opened(reference);
       return host.push(fileRoute("document-collection", workspaceId, folder, { instance }));
     }
     if (
@@ -275,12 +316,24 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
         const same = held?.kind === source.kind && "objectId" in held && held.objectId === objectId;
         data.invalidate(view, held !== null && !same);
       }
+      host.changes.opened(reference);
       return host.push(fileRoute(source.kind, workspaceId, path, { objectId, instance }));
     }
   }
   return {
     refresh,
+    follow,
     open,
+    change(cardId: string) {
+      const card = cards.get(cardId);
+      return card && !isWeb(card) && current() ? host.changes.change(card.reference) : null;
+    },
+    /** These widgets are on screen now. */
+    saw(cardIds: readonly string[]) {
+      if (!live()) return;
+      const refs = cardIds.flatMap((id) => cards.get(id)?.reference ?? []);
+      if (host.changes.saw(refs)) changed();
+    },
     target(reference: string) {
       return live() ? (targets.get(reference) ?? null) : null;
     },
@@ -315,6 +368,9 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
         closed = true;
         reads.abort();
         taps.abort();
+        follows.abort();
+        following = false;
+        due.clear();
         opening = null;
         shown.clear();
         targets.clear();

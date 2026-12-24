@@ -1,0 +1,87 @@
+import type { FileChange } from "@dohc/workspace-contracts/phone-reads";
+import { views, type WorkspaceData } from "../../server/workspaceData";
+
+/** What a widget says about its latest change. `landed` turns true once, when the widget first shows it on screen. */
+export type WidgetChange = Pick<FileChange, "by"> & { readonly landed: boolean };
+
+/** How many widgets a workspace remembers, dropping the oldest. Losing one only starts it again from its next look. */
+const MAX_SEEN = 2000;
+
+/**
+ * Which placed files changed since this person last looked, by work reference. What they last saw is kept in the cache;
+ * what shows now is kept here, so it outlasts a visit to another screen and goes when the app does.
+ */
+export function widgetChanges(data: Pick<WorkspaceData, "state" | "save">) {
+  const shown = new Map<string, FileChange & { landed: boolean }>();
+  const seen = () => data.state(views.widgetsSeen).value ?? {};
+
+  function remember(ids: ReadonlyMap<string, string>) {
+    const saved = seen();
+    const news = [...ids].filter(([reference, id]) => saved[reference] !== id);
+    if (news.length === 0) return;
+    const next = { ...saved };
+    for (const [reference, id] of news) {
+      delete next[reference];
+      next[reference] = id;
+    }
+    data.save(views.widgetsSeen, Object.fromEntries(Object.entries(next).slice(-MAX_SEEN)));
+  }
+
+  return {
+    /** Takes the server's answer: the latest change of each reference, or undefined for one that has none to show. */
+    take(answer: ReadonlyMap<string, FileChange | undefined>) {
+      const saved = seen();
+      const quiet = new Map<string, string>();
+      for (const [reference, change] of answer) {
+        const now = shown.get(reference);
+        if (change === undefined) shown.delete(reference);
+        else if (saved[reference] === undefined || change.by?.kind === "you") {
+          // Nothing to compare it with yet, or this person's own work.
+          quiet.set(reference, change.id);
+          shown.delete(reference);
+        } else if (change.id !== saved[reference])
+          shown.set(reference, { ...change, landed: now?.landed ?? false });
+        else if (now?.id !== change.id) shown.delete(reference);
+      }
+      remember(quiet);
+    },
+    change: (reference: string): WidgetChange | null => shown.get(reference) ?? null,
+    /** These widgets are on screen: what they show counts as seen. Says whether any lands now. */
+    saw(references: Iterable<string>): boolean {
+      const ids = new Map<string, string>();
+      let landing = false;
+      for (const reference of references) {
+        const now = shown.get(reference);
+        if (!now) continue;
+        ids.set(reference, now.id);
+        if (now.landed) continue;
+        shown.set(reference, { ...now, landed: true });
+        landing = true;
+      }
+      if (ids.size > 0) remember(ids);
+      return landing;
+    },
+    /** The person opened this widget's work, so its change has been looked at. */
+    opened(reference: string) {
+      const now = shown.get(reference);
+      if (!now) return;
+      remember(new Map([[reference, now.id]]));
+      shown.delete(reference);
+    },
+    /** The app went to the background: the next look starts afresh, but for what was never on screen. */
+    left() {
+      const saved = seen();
+      for (const [reference, { id }] of shown) if (saved[reference] === id) shown.delete(reference);
+    },
+  };
+}
+export type WidgetChanges = ReturnType<typeof widgetChanges>;
+
+export type Extent = { readonly y: number; readonly height: number };
+
+/** Whether enough of a row shows to have been looked at: half of it, or half the screen for a taller one. */
+export const onScreen = (row: Extent, screen: Extent) =>
+  screen.height > 0 &&
+  row.height > 0 &&
+  Math.min(row.y + row.height, screen.y + screen.height) - Math.max(row.y, screen.y) >=
+    Math.min(row.height, screen.height) / 2;
