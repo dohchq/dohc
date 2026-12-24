@@ -408,9 +408,25 @@ export function removeAndroidPushDevice(
   );
 }
 
-/** Google has let this address go. A phone that registers again gets a new one, so none returns to it. */
-export function removeGoneAndroidPushDevice(storage: StorageContext, generation: number): void {
-  storage.tx(() => endAndroidBindings(storage, "generation = ?", generation));
+/** How long Google can say an address it has just made is gone, before it takes alerts there. */
+export const ANDROID_ADDRESS_SETTLES_MS = 10 * 60_000;
+
+/**
+ * Google says this address is gone. Ends the binding, unless the address is new enough that Google may only not know it
+ * yet, and says whether it did. A phone that registers again gets a new address, so none returns to this one.
+ */
+export function removeGoneAndroidPushDevice(
+  storage: StorageContext,
+  generation: number,
+  nowMs: number,
+): boolean {
+  return storage.tx(() => {
+    const settled = storage.db
+      .prepare(`SELECT 1 FROM ${PUSH_ANDROID_DEVICES} WHERE generation = ? AND created_at_ms <= ?`)
+      .get(generation, nowMs - ANDROID_ADDRESS_SETTLES_MS);
+    if (settled) endAndroidBindings(storage, "generation = ?", generation);
+    return settled !== undefined;
+  });
 }
 
 /** Ends the bindings made with another server key, which Google refuses. Each phone registers again when dohc opens. */

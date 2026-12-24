@@ -7,6 +7,8 @@ import { androidPushConfig, readPushConfig, type PushConfig } from "./pushConfig
 import { createPushSender, type PreparedPushRequest } from "./pushSender";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
+import { PUSH_DELIVERY_ATTEMPTS } from "./storage/pushDeliveries";
+import { ANDROID_ADDRESS_SETTLES_MS } from "./storage/pushDevices";
 import { initializePushDeviceSchema, PUSH_ANDROID_DEVICES } from "./storage/pushSchema";
 import {
   chatChannelCreate,
@@ -295,11 +297,34 @@ describe("an alert to an Android phone", () => {
   it.each([404, 410])("lets go of an address Google answers %i for", async (status) => {
     const f = await relay();
     f.bind(phone("one"));
+    f.storage.db
+      .prepare(`UPDATE ${PUSH_ANDROID_DEVICES} SET created_at_ms = created_at_ms - ?`)
+      .run(ANDROID_ADDRESS_SETTLES_MS);
     f.answers(status);
     f.say("m1");
     await f.sender().runOnce();
     expect(f.bindings()).toEqual([]);
     expect(f.rows()).toEqual([]);
+  });
+
+  // Seen on 2026-12-24: 410 for an address made two seconds before, after which nothing reached that phone.
+  it("tries again at an address Google made a moment ago and says is gone, and keeps the phone", async () => {
+    const f = await relay();
+    f.bind(phone("one"));
+    f.say("m1");
+    let at = Date.now();
+    const sender = f.sender(() => at);
+    f.answers(410);
+    for (let tries = 1; tries <= PUSH_DELIVERY_ATTEMPTS; tries++) {
+      await sender.runOnce();
+      expect(states(f)).toEqual([tries < PUSH_DELIVERY_ATTEMPTS ? "pending" : "dropped"]);
+      at += 60_000;
+    }
+    expect(f.bindings()).toHaveLength(1);
+    f.answers(201);
+    f.say("m2");
+    await sender.runOnce();
+    expect(states(f)).toEqual(["dropped", "sent"]);
   });
 
   it.each([

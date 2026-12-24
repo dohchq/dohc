@@ -446,8 +446,9 @@ export function createPushSender(options: {
         ),
         signal,
       );
-      if (status === 404 || status === 410)
-        removeGoneAndroidPushDevice(storage, binding.generation);
+      const gone = status === 404 || status === 410;
+      if (gone && !removeGoneAndroidPushDevice(storage, binding.generation, now()))
+        return finishPushDelivery(storage, delivery, "retry", now());
       // Google takes no alert signed with this server's key, which someone has to hear about.
       if (status === 401 || status === 403) options.onError?.();
       return finishPushDelivery(storage, delivery, webPushOutcome(status), now());
