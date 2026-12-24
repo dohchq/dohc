@@ -235,14 +235,14 @@ export function validateSettings(settings) {
     for (const name of androidAlertSettings)
       if (!settings[name])
         errors.push(
-          `Set ${name}, or clear every DOHC_RELAY_PUSH_ value to turn off Android alerts.`,
+          `Set ${name}, or clear every DOHC_RELAY_PUSH_VAPID_ value to turn off Android alerts.`,
         );
     if (!vapidPair(settings))
       errors.push(
         "Set DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY and DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY to one key pair, as docs/how-to/self-host.md makes it.",
       );
     const subject = settings.DOHC_RELAY_PUSH_VAPID_SUBJECT;
-    if (subject && !/^(mailto:[^\s@]+@[^\s@]+|https:\/\/[^\s@#]+)$/.test(subject))
+    if (subject && !vapidContact(subject))
       errors.push(
         "Set DOHC_RELAY_PUSH_VAPID_SUBJECT to a contact, such as mailto:admin@example.com or an https address.",
       );
@@ -363,6 +363,17 @@ export function caddyRouteFiles(settings) {
     .filter((name) => name.endsWith(".caddy"))
     .sort()
     .map((name) => posix.join(directory, name));
+}
+
+/** As the relay reads it at startup (readPushConfig). */
+function vapidContact(subject) {
+  if (subject.length > 512 || /[\p{Cc}\s]/u.test(subject) || !URL.canParse(subject)) return false;
+  const contact = new URL(subject);
+  if (contact.username || contact.password || contact.hash) return false;
+  return (
+    contact.protocol === "https:" ||
+    (contact.protocol === "mailto:" && contact.pathname.includes("@"))
+  );
 }
 
 const androidAlertSettings = [

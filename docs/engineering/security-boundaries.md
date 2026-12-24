@@ -815,7 +815,7 @@ An Android sign-in names the address its alerts go to, so the relay doesn't trus
 `PUT /sync/push/android-devices` takes only `https://fcm.googleapis.com/fcm/send/<token>`, and the relay checks it again before each send, with the public-address check and without following redirects.
 The operator's `DOHC_RELAY_PUSH_HOSTS` can leave Google out, never widen this.
 
-- Each alert is encrypted to the phone's own key (RFC 8291). Google sees the address, the server's key and contact, the time and the size.
+- Each alert is encrypted to the phone's own key (RFC 8291). Google sees the address, the server's key and contact, each alert's time, size, urgency and lifetime, and nothing that names the chat.
 - The checks of an iPhone's alert apply, before and after the account server confirms the sign-in: the binding, the sign-in, Show on phone, the person's access, and their alert preferences.
 - Revoking the sign-in or deleting the account ends the binding and its queued alerts in the same transaction, and a registration already on its way can't bind after it. An alert Google has already taken can still reach the phone for up to 15 minutes.
 - A sign-in holds one binding, an iPhone's or an Android phone's.

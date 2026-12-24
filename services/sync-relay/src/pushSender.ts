@@ -448,6 +448,8 @@ export function createPushSender(options: {
       );
       if (status === 404 || status === 410)
         removeGoneAndroidPushDevice(storage, binding.generation);
+      // Google takes no alert signed with this server's key, which someone has to hear about.
+      if (status === 401 || status === 403) options.onError?.();
       return finishPushDelivery(storage, delivery, webPushOutcome(status), now());
     }
     const client = apns!;
@@ -618,7 +620,7 @@ export function createPushSender(options: {
     start() {
       if (started || closed || !enabled) return;
       started = true;
-      if (android) removeAndroidPushDevicesOfOtherKeys(storage, android.keyId);
+      if (config) removeAndroidPushDevicesOfOtherKeys(storage, config.keyId);
       unobserve = observeRelayWrites(storage, () => {
         if (!closed) schedule(now());
       });

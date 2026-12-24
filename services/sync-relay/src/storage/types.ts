@@ -2384,7 +2384,7 @@ export interface OpenSyncRelayStorageOptions {
   opened?: (part: SyncRelayOpenPart) => void;
   pushConfigured?: boolean;
   apnsConfigured?: boolean;
-  /** The server key Android phones register with. Absent: the server sends them no alerts. */
+  /** With `pushConfigured`, the server key Android phones register with. Absent: the server sends them no alerts. */
   androidVapidKeyId?: string;
   liveTickets?: LiveTicketStoragePolicy;
   workspaceQuotaBytes?: number;

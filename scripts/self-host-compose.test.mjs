@@ -776,7 +776,8 @@ test("Android alerts need one key pair and a contact, and a recovery drill sends
   assert.ok(!composeArgs(".env.self-host", settings()).includes(overlay));
   assert.ok(composeArgs(".env.self-host", on).includes(overlay));
   assert.equal(problems({ ...on, DOHC_RELAY_PUSH_VAPID_SUBJECT: "" }).length, 1);
-  assert.equal(problems({ ...on, DOHC_RELAY_PUSH_VAPID_SUBJECT: "admin" }).length, 1);
+  for (const subject of ["admin", "https://alerts.example:bad", "https://a:b@team.invalid"])
+    assert.equal(problems({ ...on, DOHC_RELAY_PUSH_VAPID_SUBJECT: subject }).length, 1, subject);
   assert.equal(problems({ ...on, DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY: "" }).length, 1);
   assert.equal(
     problems({
@@ -791,6 +792,7 @@ test("Android alerts need one key pair and a contact, and a recovery drill sends
     "DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY",
     "DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY",
     "DOHC_RELAY_PUSH_VAPID_SUBJECT",
+    "DOHC_RELAY_PUSH_HOSTS",
   ]);
 
   const root = mkdtempSync(join(tmpdir(), "dohc-android-alerts-"));

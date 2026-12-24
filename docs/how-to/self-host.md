@@ -707,7 +707,7 @@ The server can send alerts to the dohc phone app on Android. Google's push servi
 You need no Google account or Firebase project: the server signs its alerts with a key pair that you make.
 Alerts stay off until you set all three settings.
 
-Each alert is encrypted for the phone it goes to. Google sees that phone's push address, your server's public key and contact, and each alert's time and size, but not its words.
+Each alert is encrypted for the phone it goes to. Google sees that phone's push address, your server's public key and contact, and each alert's time, size, urgency and lifetime, but not its words or chat.
 
 1. Make a key pair. This prints two settings and needs no network:
 
@@ -729,6 +729,8 @@ Keep the private key secret, and keep the same pair.
 After you change it, each phone gets no alerts until dohc is next opened on it, which registers it again.
 
 To turn alerts off, clear all three settings, then run `node tools/self-host/bootstrap.mjs start`.
+
+`DOHC_RELAY_PUSH_HOSTS` optionally lists the push services the server may contact. Leave it empty unless you need to: a list without `fcm.googleapis.com` turns Android alerts off.
 
 ## Replace the Markdown reader
 

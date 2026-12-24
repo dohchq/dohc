@@ -215,7 +215,7 @@ describe("an alert to an Android phone", () => {
     const f = await relay();
     const made = phone("one");
     const generation = f.bind(made);
-    f.say("m1", "the gate code is 4417");
+    f.say("message-one", "the gate code is 4417");
     await f.sender().runOnce();
     expect(states(f)).toEqual(["sent"]);
     const [request] = f.sent;
@@ -224,7 +224,7 @@ describe("an alert to an Android phone", () => {
     expect(Number(request!.headers.TTL)).toBeGreaterThan(890);
     expect(request!.headers).not.toHaveProperty("topic");
     const wire = JSON.stringify(request!.headers) + request!.body.toString("latin1");
-    for (const word of ["4417", "Claude", W, "agent-thread", "m1"])
+    for (const word of ["the gate code", "Claude", "agent-thread", "message-one"])
       expect(wire).not.toContain(word);
     expect(open(made, request!.body)).toEqual({
       title: "Claude (Kim's agent) replied in Claude",
@@ -235,7 +235,7 @@ describe("an alert to an Android phone", () => {
       generation,
       workspaceId: W,
       threadId: "agent-thread",
-      messageId: "m1",
+      messageId: "message-one",
       deliveryId: f.rows()[0]!.delivery_id,
     });
   });
@@ -536,6 +536,18 @@ describe("an Android sign-in's registration", () => {
     }).start();
     expect(f.bindings()).toEqual([]);
     expect(f.rows()).toEqual([]);
+  });
+
+  it("forgets an old key's addresses also where the operator leaves Google out", async () => {
+    const f = await relay();
+    f.bind(phone("one"));
+    createPushSender({
+      storage: f.storage,
+      config: serverKey("push.example.test"),
+      sessionIsValid: async () => true,
+      lookupAccountName: () => null,
+    }).start();
+    expect(f.bindings()).toEqual([]);
   });
 
   it("moves an address to the sign-in that brings it", async () => {
