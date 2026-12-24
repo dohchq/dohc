@@ -486,6 +486,17 @@ pub enum FolderRename {
     Gone,
 }
 
+/// Whether the disk still stores the folder `folder.history` reaches below
+/// `root` as `folder.disk_name`.
+pub fn stored_as(root: &Path, folder: &RespelledFolder) -> bool {
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    let stored = crate::reconcile::disk_spelling_in(&root, &root.join(&folder.history));
+    matches!(stored, Ok(Some(disk)) if last_name(&disk) == folder.disk_name
+        && only_respells(&root, &folder.history, &disk))
+}
+
 /// Give the folder that `history` reaches below `root` the name History has
 /// for it. Only the last name changes. The rename is one step on disk, so it
 /// moves everything inside or nothing.

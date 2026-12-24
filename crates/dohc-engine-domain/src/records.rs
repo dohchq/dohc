@@ -452,7 +452,9 @@ pub struct CaptureMove {
     pub version_id: String,
     pub from_path: String,
     pub to_path: String,
-    /// The bytes capture last saw at `from_path`.
+    /// The bytes capture last saw at `from_path`. For
+    /// [`CaptureMoveKind::WithFolder`], what the disk holds, asked only of a
+    /// file not counted as on disk, and otherwise empty.
     pub sha256: String,
     pub kind: CaptureMoveKind,
     /// The capture pass's group, so the rename joins its History entry.
@@ -471,6 +473,9 @@ pub enum CaptureMoveKind {
     /// The old path still opens the file, which the disk stores under the new
     /// one, another spelling of its name. It may hold new bytes by now.
     Respelled,
+    /// The disk stores a folder above the old path under another spelling, so
+    /// everything History has in that folder goes along, edited or not.
+    WithFolder,
 }
 
 /// Why a capture move is not recorded as a rename. Capture then records the
