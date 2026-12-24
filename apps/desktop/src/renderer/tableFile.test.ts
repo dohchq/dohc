@@ -1678,6 +1678,194 @@ describe("the warning says what is so, whoever can act on it", () => {
     expect(all.pc.entries()).toEqual([...all.a.queue.wanted().values()]);
   });
 
+  /** Lisbon is entered, and there is no room for it in the form about to go. */
+  const noRoom = async (a: Opened["a"], file: Disk) => {
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    const [save] = file.puts("Lisbon"),
+      { key } = save!.change.put[0]!;
+    return () => save!.answers({ notKept: [{ key, reason: "full" }], gone: [] });
+  };
+  /** The session runs out, and what is still out works in this order. Only the form from before it went gets there. */
+  const onlyEarlierWorks = async (
+    { a, pc, words }: Opened,
+    file: Disk,
+    state: string,
+    saves: { works(): Promise<void> }[],
+  ) => {
+    if (state === "not confirmed") a.sent.at(-1)!.answer.reject(new Error("lost"));
+    await turn(stay("A", { expired: true }));
+    const lisbon = () => pc.entries().find((entry) => valuesOf(entry) === "Lisbon");
+    for (const save of saves) {
+      await save.works();
+      expect(lisbon() ?? {}).not.toHaveProperty("sentRequest");
+      expect([words(), tableDelivery("w")]).toEqual([[notKept], "attention"]);
+    }
+    await turn(stay("A"));
+    await file.recovers();
+    expect(lisbon()).toHaveProperty("sentRequest");
+    expect(words()).toEqual([]);
+  };
+  it.each(["on its way", "not confirmed"])(
+    "when a discarded change makes room for only the earlier form, the change is %s and the session ran out",
+    async (state) => {
+      const all = await opened(["Paris"]),
+        { a, keys } = all,
+        file = all.slowly();
+      await (
+        await noRoom(a, file)
+      )();
+      discard(a.queue, "Paris");
+      await pass();
+      const [removal] = file.removals(keys.Paris!);
+      a.sent.at(-1)!.answer.reject(refused("offline"));
+      await pass();
+      a.page.sync({ ...a, offline: true });
+      await pass();
+      const [earlier] = file.puts("Lisbon");
+      a.page.sync({ ...a, offline: false });
+      await pass(SAVE_WAIT_MS + 100);
+      await onlyEarlierWorks(all, file, state, [removal!, earlier!]);
+    },
+  );
+  it.each(["on its way", "not confirmed"])(
+    "when the workspace was left and opened again, two saves of the earlier form are out, the change is %s and the session ran out",
+    async (state) => {
+      const all = await opened(),
+        { a } = all,
+        file = all.slowly(),
+        full = await noRoom(a, file);
+      admitCollectionChanges("w")();
+      await full();
+      a.page.sync({ ...a, offline: true });
+      await pass();
+      const saves = file.puts("Lisbon");
+      expect(saves).toHaveLength(2);
+      a.page.sync({ ...a, offline: false });
+      admitCollectionChanges("w");
+      await pass(SAVE_WAIT_MS + 100);
+      await onlyEarlierWorks(all, file, state, saves);
+    },
+  );
+
+  it("not for a moment as room comes back and the form about to go is saved again", async () => {
+    const all = await opened(),
+      { a, words } = all,
+      file = all.slowly();
+    await (
+      await noRoom(a, file)
+    )();
+    a.sent[0]!.answer.reject(refused("offline"));
+    await pass();
+    a.page.sync({ ...a, offline: true });
+    await pass();
+    const said: unknown[] = [];
+    const stop = subscribeToTableChanges(() => said.push([words(), tableDelivery("w")]));
+    a.page.sync({ ...a, offline: false });
+    await pass();
+    await file.puts("Lisbon")[0]!.works();
+    expect(said).not.toContainEqual([[notKept], "attention"]);
+    expect([words(), file.puts("Lisbon").length]).toEqual([[], 1]);
+    stop();
+  });
+
+  it("not once there is room, though an earlier form asked for after it had none", async () => {
+    const all = await opened(),
+      { a, pc, words } = all,
+      file = all.slowly();
+    await (
+      await noRoom(a, file)
+    )();
+    a.sent[0]!.answer.reject(refused("offline"));
+    await pass();
+    a.page.sync({ ...a, offline: true });
+    a.page.sync({ ...a, offline: false });
+    await pass();
+    for (const { change, answers } of file.puts("Lisbon"))
+      if (!change.put[0]!.sentRequest)
+        await answers({ notKept: [{ key: change.put[0]!.key, reason: "full" }], gone: [] });
+    await file.recovers();
+    expect(words()).toEqual([]);
+    expect(pc.entries()).toEqual([...a.queue.wanted().values()]);
+  });
+
+  // Main names a new address and a session that ran out in one answer, or in two before anything is asked for.
+  it.each(["at once", "before the save"])(
+    "when the server's address changes and the session runs out %s, there and at the first address again",
+    async (when) => {
+      const { a, pc, words } = await opened(["Paris"]);
+      const move = async (relay: string) => {
+        pc.disk.clear();
+        if (when === "before the save") void stay("A", { relay });
+        await turn(stay("A", { relay, expired: true }));
+        await pass(SAVE_WAIT_MS + 100);
+        expect([words(), tableDelivery("w")]).toEqual([[notKept], "attention"]);
+      };
+      await move("new.test");
+      await move("relay.test");
+      await turn(stay("A"));
+      expect(pc.entries()).toEqual([...a.queue.wanted().values()]);
+      expect(words()).toEqual([]);
+    },
+  );
+
+  it("when A signs in again, and the session ran out before what had no room is saved", async () => {
+    const all = await opened(),
+      { a, words } = all,
+      file = all.slowly();
+    await (
+      await noRoom(a, file)
+    )();
+    await turn(become(null));
+    expect(words()).toEqual([]);
+    await turn(become("A", { expired: true }));
+    await pass(SAVE_WAIT_MS + 100);
+    expect([words(), tableDelivery("w")]).toEqual([[notKept], "attention"]);
+    await turn(stay("A"));
+    await file.recovers();
+    expect(words()).toEqual([]);
+  });
+
+  it("when the file is read without the change, while the session is out", async () => {
+    const { a, pc, words } = await opened(["Paris"]);
+    pc.disk.clear();
+    await turn(stay("A", { expired: true }));
+    a.queue.hydrateOfflineWrites([]);
+    await pass();
+    expect([words(), tableDelivery("w")]).toEqual([[notKept], "attention"]);
+    await turn(stay("A"));
+    expect([words(), pc.entries().map(valuesOf)]).toEqual([[], ["Paris"]]);
+  });
+
+  it("not of a change entered while the session is out, which waits to be signed in for", async () => {
+    const { a, words } = await opened();
+    await turn(stay("A", { expired: true }));
+    a.queue.enqueue(create("Lisbon"));
+    await pass(SAVE_WAIT_MS + 100);
+    expect([words(), tableDelivery("w")]).toEqual([[], "waiting"]);
+    expect(tableChangesAtRisk()).toEqual([
+      expect.objectContaining({ reason: "Sign in again to save this" }),
+    ]);
+  });
+
+  it("of a failed removal no more once A signs in again and it's asked for, which the sync mark says too", async () => {
+    const { copy, slowly, words } = await opened(["Lisbon"]);
+    const file = slowly();
+    await turn(become(null));
+    const signedOut = copy();
+    signedOut.discard("Lisbon");
+    await pass();
+    signedOut.close();
+    let mark = tableDelivery("w");
+    const stop = subscribeToTableChanges(() => (mark = tableDelivery("w")));
+    await file.calls.at(-1)!.fails();
+    expect([words(), mark]).toEqual([[notRemoved], "attention"]);
+    await turn(become("A", { expired: true }));
+    expect(words()).toEqual([]);
+    expect(mark).not.toBe("attention");
+    stop();
+  });
+
   it("of a removal that failed while signed out, which the sync mark says as a copy opens", async () => {
     const { a, copy, slowly, words } = await opened(["Lisbon"]);
     const file = slowly();
