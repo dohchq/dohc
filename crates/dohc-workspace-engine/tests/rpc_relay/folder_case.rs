@@ -826,8 +826,9 @@ async fn a_stop_partway_through_the_apps_rename_loses_nothing() {
         assert!(deletions(&home, "main").is_empty(), "after {recorded}");
         assert_eq!(files(&home).len(), DOCS.len(), "after {recorded}");
         assert_eq!(text(&home, "docs/b.md"), "edited after the stop\n");
-        let edited = if recorded > 1 { RENAMED[1] } else { DOCS[1] };
-        assert_recorded(&home, "main", edited, "edited after the stop\n");
+        // Which name it has depends on whether dohc had saved the folder's old one.
+        let edited = kept.iter().find(|path| path.to_lowercase() == DOCS[1]);
+        assert_recorded(&home, "main", edited.unwrap(), "edited after the stop\n");
         home.close().await;
     }
 }

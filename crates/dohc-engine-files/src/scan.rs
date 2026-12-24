@@ -903,6 +903,8 @@ impl Lister {
     }
 }
 
+// A walk holds one at a time, and a box would cost every Unix file one.
+#[cfg_attr(windows, allow(clippy::large_enum_variant))]
 enum WalkEntry {
     Std(std::fs::DirEntry),
     /// With the serial number of the volume its ID is from.
