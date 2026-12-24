@@ -6,9 +6,12 @@ import { bridge } from "../bridge";
 import type { ReportShellFailure } from "./useShellError";
 
 /** The Notices row after a Disconnect that the server did not confirm. */
-function signInNotEndedMessage({ serverUrl, email }: SignInNotEndedEvent): string {
-  const server = serverDisplayName(serverUrl) ?? serverUrl;
-  return `This computer is disconnected, but dohc could not confirm that with ${server}. The sign-in for ${email} may still be active there. To end it, open Settings in dohc on your phone or another computer, find this computer under ${accountWords.signedInDevices} by when it signed in, and remove it. Or reset your password to sign out every device.`;
+function signInNotEndedMessage(session: SignInNotEndedEvent): string {
+  const toEnd = `To end it, open Settings in dohc on your phone or another computer, find this computer under ${accountWords.signedInDevices} by when it signed in, and remove it. Or reset your password to sign out every device.`;
+  if (session === null)
+    return `This computer is disconnected, but dohc could not read which sign-in it removed. That sign-in may still be active on its server. ${toEnd}`;
+  const server = serverDisplayName(session.serverUrl) ?? session.serverUrl;
+  return `This computer is disconnected, but dohc could not confirm that with ${server}. The sign-in for ${session.email} may still be active there. ${toEnd}`;
 }
 
 /** Tells the person when a sign-in Disconnect removed here may still be active on its server. */

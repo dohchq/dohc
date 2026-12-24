@@ -5,6 +5,7 @@ import {
   type CloudCredentials,
   type DeletedAccount,
   type RemovedSignIn,
+  type SavedAccount,
 } from "./cloudCredentialStore";
 import {
   canonicalCloudOrigin,
@@ -42,7 +43,7 @@ export interface InvalidSessionMarker {
 export interface CloudLoginStore {
   load(): Promise<CloudCredentials | null>;
   // Whose sign-in is saved, even when its token can't be read.
-  loadAccount(): Promise<RemovedSignIn | null>;
+  loadAccount(): Promise<SavedAccount>;
   save(credentials: CloudCredentials): Promise<void>;
   clear(): Promise<void>;
   loadInvalidMarker(): Promise<InvalidSessionMarker | null>;
@@ -283,6 +284,13 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
   }
   async function isDeletedAccount(account: DeletedAccount): Promise<boolean> {
     return (await knownDeletedAccounts()).some((deleted) => sameAccount(deleted, account));
+  }
+  /** What Disconnect removes when it can't read a token. An account deleted from here has nothing left to end. */
+  async function signInWithoutToken(): Promise<RemovedSignIn | null> {
+    const account = await options.store.loadAccount();
+    if (account === null || account === "unreadable") return account;
+    if (await isDeletedAccount(account)) return null;
+    return { serverUrl: account.serverUrl, email: account.email };
   }
   // Refuses the account in memory first, so this process refuses it even
   // when the record cannot be written. A later call writes it again.
@@ -636,11 +644,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
         pending = null;
         const saved = await loadSession();
         const removed =
-          saved === null
-            ? await options.store.loadAccount()
-            : (await sessionIsDead(saved))
-              ? null
-              : saved;
+          saved === null ? await signInWithoutToken() : (await sessionIsDead(saved)) ? null : saved;
         await options.store.clear();
         // The record is gone; a marker for it has nothing left to name.
         invalidatedSession = null;

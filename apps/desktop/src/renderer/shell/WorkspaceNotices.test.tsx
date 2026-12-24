@@ -495,6 +495,16 @@ describe("WorkspaceNotices", () => {
     expect(row.textContent).toContain("Signed-in devices");
   });
 
+  it("says a sign-in may still be active when Disconnect couldn't read which one it removed", async () => {
+    const user = userEvent.setup();
+    render(<Owner syncStatus={SYNCED} />);
+    act(() => signInNotEnded?.(null));
+    const row = await within(await openNotices(user)).findByText(/may still be active/);
+    expect(row.textContent).toContain("could not read which sign-in");
+    expect(row.textContent).toContain("Signed-in devices");
+    expect(row.textContent).not.toMatch(/undefined|null/);
+  });
+
   it("says so on a screen with no workspace shell, such as an unfinished download", async () => {
     const user = userEvent.setup();
     render(
