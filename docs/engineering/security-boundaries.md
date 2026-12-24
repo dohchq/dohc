@@ -750,8 +750,8 @@ phone makes, never one the alert gives.
 As the reply arrives, iOS is given an alert to show unless dohc withdraws it. It says "Not sent"
 until dohc asks the outbox to keep the reply, "May not have been sent" while it does, and that the
 reply is still sending after that, so it is true whenever the app ends. It never shows the words the
-person typed. A tap brings them back, only to the account that wrote them, and only from an alert the
-phone made itself, never from a field in one a server sent.
+person typed. A tap keeps them as a draft of that chat and shows them, only to the account that wrote
+them, and only from an alert the phone made itself, never from a field in one a server sent.
 
 The end of a sign-in takes down every alert at once, and no words of a reply show after it. A Sign out
 deletes a reply the outbox keeps, with the rest of the account's messages. When the server ended the

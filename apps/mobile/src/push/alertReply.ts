@@ -2,6 +2,7 @@ import { chatWords } from "@dohc/interface-words/notices";
 import { answerPlace } from "@dohc/workspace-contracts/conversation";
 import type { AlertReply, AlertReplyModule } from "../../modules/alert-reply";
 import { answerRecords, answerWrite } from "../conversation/decisionAnswers";
+import { draftPlace, type DraftStore } from "../conversation/drafts";
 import { isPost, takesAnswer, verifiedQuestion } from "../notices/noticeWrites";
 import type { SignIn } from "../server/account";
 import { isFields, listWorkspaces, text } from "../server/api";
@@ -16,6 +17,9 @@ export const REPLY_ACTION = "reply";
 
 /** Kept free before the reply's alert shows, so the outbox isn't asked to keep one as it shows. */
 const MARGIN_MS = 3000;
+
+/** The questions each outbox is being asked to answer. It shows a reply only once it surely keeps it. */
+const asked = new WeakMap<Outbox, Set<string>>();
 
 interface Sending {
   readonly signIn: SignIn;
@@ -40,6 +44,12 @@ export async function sendAlertReply(options: Sending): Promise<void> {
   const owner = ownerOf(signIn);
   const notSent = () => native.finish(id, { title: chatWords.replyNotSent, owner });
   if (left() <= 0) return notSent();
+  const { workspaceId, messageId } = options.reply.data;
+  const question = JSON.stringify([owner, workspaceId, messageId]);
+  const answering = asked.get(outbox) ?? new Set();
+  asked.set(outbox, answering);
+  if (answering.has(question)) return notSent();
+  answering.add(question);
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), left());
   const mayAsk = () => signIn.isCurrent() && left() > 0;
@@ -67,6 +77,7 @@ export async function sendAlertReply(options: Sending): Promise<void> {
     if (!(error instanceof OutboxError && error.kind === "indeterminate")) return await notSent();
     await native.finish(id, { title: chatWords.replyMaybeSent, owner });
   } finally {
+    answering.delete(question);
     clearTimeout(timer);
   }
 }
@@ -103,6 +114,33 @@ async function verifiedAnswer(
   const place = answerPlace(question, parentOf, { post, beside: false });
   const write = answerWrite(place, messageId, reply.text);
   return write && { workspaceId, write };
+}
+
+/**
+ * Keeps an unsent reply's words as a draft of its chat, and gives them to show. Null when the outbox keeps the reply,
+ * which its chat shows, or when another account wrote it. An alert shown before dohc ran names its registration.
+ */
+export function recoverReply(options: {
+  readonly signIn: Pick<SignIn, "origin" | "userId">;
+  readonly outbox: Pick<Outbox, "state">;
+  readonly drafts: Pick<DraftStore, "epoch" | "edit" | "leave">;
+  readonly data: unknown;
+  readonly reply: { readonly id: string; readonly text: string };
+  readonly generation: () => number | null;
+}): string | null {
+  const { signIn, outbox, drafts, data, reply, generation } = options;
+  if (!isFields(data)) return null;
+  if (outbox.state().records.some((record) => record.operationId === reply.id)) return null;
+  const { owner, workspaceId, threadId } = data;
+  if (owner === undefined ? data.generation !== generation() : owner !== ownerOf(signIn))
+    return null;
+  if (text(workspaceId, 256) && text(threadId, 256)) {
+    const place = draftPlace(signIn, workspaceId, threadId, "reply");
+    const holder = { place, epoch: drafts.epoch() };
+    drafts.edit(holder, reply.text);
+    drafts.leave(holder);
+  }
+  return reply.text;
 }
 
 /** How the write settles, or `waiting` when it hasn't by the time `signal` ends. A saved one a read showed is gone. */

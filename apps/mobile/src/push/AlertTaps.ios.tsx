@@ -4,12 +4,10 @@ import * as Notifications from "expo-notifications";
 import { useRouter } from "expo-router";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useAccountStores } from "../account/AccountProvider";
-import { draftPlace } from "../conversation/drafts";
 import { Toast } from "../notices/Toast";
 import type { SignIn } from "../server/account";
-import { isFields } from "../server/api";
 import { serverName } from "../server/origin";
-import { ownerOf, replyOf } from "./alertReply";
+import { recoverReply, replyOf } from "./alertReply";
 import { openTap, tapData, type AlertsState } from "./alerts";
 
 const UNAVAILABLE: AlertsState = { status: "unavailable" };
@@ -27,8 +25,12 @@ export function AlertTaps() {
   const handled = useRef<string | null>(null);
   const [failed, setFailed] = useState<ServerProblemKind | null>(null);
   const [attempt, setAttempt] = useState(0);
-  /** A reply that wasn't sent, whose question this phone can't open. */
-  const [lost, setLost] = useState<{ readonly signIn: SignIn; readonly text: string } | null>(null);
+  /** A reply that wasn't sent, whose question this phone can't open, or can't yet. */
+  const [lost, setLost] = useState<{
+    readonly signIn: SignIn;
+    readonly text: string;
+    readonly again: boolean;
+  } | null>(null);
 
   useEffect(() => {
     if (!response) return;
@@ -42,33 +44,21 @@ export function AlertTaps() {
     if (reply && !outboxReady) return;
     handled.current = tap;
     setFailed(null);
+    setLost(null);
     const generation = () => alerts?.generation() ?? null;
     const data = tapData(request);
+    // Saved before anything that can fail, so the words outlast the alert this tap took down.
+    const unsent = reply && recoverReply({ signIn, outbox, drafts, data, reply, generation });
     void openTap(signIn, data, generation, workspaceList).then((target) => {
       if (handled.current !== tap || !signIn.isCurrent()) return;
       if (target === null || target === "offline" || target === "server-busy") {
         handled.current = null;
-        return setFailed(target);
+        return unsent === null ? setFailed(target) : setLost({ signIn, text: unsent, again: true });
       }
       Notifications.clearLastNotificationResponse();
-      // The outbox shows a reply it keeps in its chat. Any other comes back to the composer, to send as the answer.
-      const kept = outbox.state().records.some((record) => record.operationId === reply?.id);
-      const unsent = reply && !kept ? reply.text : null;
       if (target === "home") {
-        // Only the account that wrote the words sees them again. An alert shown before dohc ran names its registration.
-        const own =
-          isFields(data) &&
-          (data.owner === undefined
-            ? data.generation === generation()
-            : data.owner === ownerOf(signIn));
-        setLost(unsent !== null && own ? { signIn, text: unsent } : null);
+        if (unsent !== null) setLost({ signIn, text: unsent, again: false });
         return router.navigate("/home");
-      }
-      if (unsent !== null) {
-        const place = draftPlace(signIn, target.workspaceId, target.threadId, "reply");
-        const holder = { place, epoch: drafts.epoch() };
-        drafts.edit(holder, unsent);
-        drafts.leave(holder);
       }
       chooseWorkspace(target.workspaceId);
       router.push({
@@ -99,7 +89,19 @@ export function AlertTaps() {
   if (lost && lost.signIn === signIn)
     return (
       <Toast
-        message={{ tone: "failure", title: chatWords.replyNotSent, body: lost.text }}
+        message={{
+          tone: "failure",
+          title: chatWords.replyNotSent,
+          body: lost.text,
+          ...(lost.again
+            ? {
+                action: {
+                  label: noticesWords.tryAgain,
+                  onPress: () => setAttempt((count) => count + 1),
+                },
+              }
+            : {}),
+        }}
         onClose={() => setLost(null)}
       />
     );

@@ -2,11 +2,12 @@ import { chatWords } from "@dohc/interface-words/notices";
 import { describe, expect, it, vi } from "vitest";
 import type { AccountState, SignIn } from "../server/account";
 import { createServerClient } from "../server/client";
+import { createDraftStore } from "../conversation/drafts";
 import { createOutbox } from "../server/outbox";
 import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
 import { deferred, testServer, type Answer } from "../server/testServer";
 import type { ReplyAlert } from "../../modules/alert-reply";
-import { ownerOf, replyOf, sendAlertReply } from "./alertReply";
+import { ownerOf, recoverReply, replyOf, sendAlertReply } from "./alertReply";
 
 const DATA = { generation: 4, workspaceId: "w1", threadId: "t1", messageId: "q1" };
 const REPLY = { id: "reply-1", text: "Tuesday", data: DATA };
@@ -77,6 +78,7 @@ async function phone(server: Server = serve(), disk: KeptDisk = keptDisk(), left
   await vi.waitFor(() => expect(outbox.state().status).toBe("ready"));
   const until = Date.now() + leftMs;
   const shown: ReplyAlert[] = [];
+  const finished = new Set<string>();
   const alert = { says: replyNotSent as string | null, ended: false, refuses: false };
   return {
     server,
@@ -91,7 +93,7 @@ async function phone(server: Server = serve(), disk: KeptDisk = keptDisk(), left
         signIn,
         outbox,
         native: {
-          remaining: () => (alert.ended ? 0 : Math.max(0, until - Date.now())),
+          remaining: (id) => (finished.has(id) ? 0 : Math.max(0, until - Date.now())),
           reword: async (_, instead) => {
             const { title } = instead;
             shown.push(instead);
@@ -99,7 +101,8 @@ async function phone(server: Server = serve(), disk: KeptDisk = keptDisk(), left
             alert.says = title;
             return true;
           },
-          finish: async (_, instead) => {
+          finish: async (id, instead) => {
+            finished.add(id);
             if (instead) shown.push(instead);
             alert.says = instead?.title ?? null;
             alert.ended = true;
@@ -243,6 +246,44 @@ describe("a reply typed in a question's alert", () => {
     refused.server.on("POST", WRITE, { status: 400 });
     await refused.send();
     expect(refused.alert.says).toBe(replyNotSent);
+  });
+
+  it("goes once when two replies to one question arrive together", async () => {
+    const f = await phone();
+    await Promise.all([f.send(), f.send({ ...REPLY, id: "reply-2", text: "Friday" })]);
+    expect(f.writes()).toMatchObject([{ operationId: "reply-1" }]);
+    expect(f.shown).toContainEqual(expect.objectContaining({ title: replyNotSent }));
+  });
+
+  it("is kept as its chat's draft by a tap, for the account that wrote it, unless the outbox keeps it", async () => {
+    const f = await phone();
+    const signIn = { origin: f.server.origin, userId: "u-1" } as SignIn;
+    const drafts = createDraftStore({ store: f.disk.launch(), held: () => false });
+    await drafts.load(signIn);
+    const kept = () => f.disk.sql("SELECT workspace_id, chat_id, lane, text FROM message_drafts");
+    const recover = (data: object, id = "reply-9") =>
+      recoverReply({
+        signIn,
+        outbox: f.outbox,
+        drafts,
+        data: { ...DATA, ...data },
+        reply: { id, text: "Tuesday" },
+        generation: () => 4,
+      });
+    await f.send();
+    expect(recover({ owner: ownerOf(signIn) }, "reply-1")).toBeNull();
+    expect(recover({ owner: ownerOf({ ...signIn, userId: "u-2" }) })).toBeNull();
+    expect(recover({ generation: 3 })).toBeNull();
+    await drafts.save();
+    expect(kept()).toEqual([]);
+
+    expect(recover({ owner: ownerOf(signIn), generation: 3 })).toBe("Tuesday");
+    expect(recover({})).toBe("Tuesday");
+    await vi.waitFor(() =>
+      expect(kept()).toEqual([
+        { workspace_id: "w1", chat_id: "t1", lane: "reply", text: "Tuesday" },
+      ]),
+    );
   });
 
   it("isn't shown by any of its alerts, which name the account a tap gives it back to", async () => {
