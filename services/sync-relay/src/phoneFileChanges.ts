@@ -12,14 +12,9 @@ import { pathShown } from "./accountFeed";
 import { badRequest } from "./errors";
 import type { SyncRelayStorage } from "./storage";
 import { accountName } from "./storage/accountNames";
+import { getBlobWithin } from "./storage/blobs";
 import type { StorageContext } from "./storage/context";
-import {
-  latestMainMoment,
-  mainMoment,
-  mainMomentsAfter,
-  objectMoment,
-} from "./storage/objectIndex";
-import type { ObjectMomentRow } from "./storage/types";
+import { currentMainMoment, mainFileChanges, type FileVersion } from "./storage/objectIndex";
 
 type By = NonNullable<FileChange["by"]>;
 type Entry = Record<string, unknown>;
@@ -100,6 +95,21 @@ function authorsOf(
   });
 }
 
+/** Everyone a moment records, once each. */
+const recordedBy = (
+  storage: StorageContext,
+  ownerId: string,
+  moment: { authors: unknown; admitted: boolean },
+): Map<string, By | null> =>
+  new Map(
+    authorsOf(
+      storage,
+      ownerId,
+      Array.isArray(moment.authors) ? moment.authors : [],
+      moment.admitted,
+    ).map(({ who, by }) => [who, by]),
+  );
+
 /**
  * The latest change to a file the owner's canvas places, and who made it when the record names one author. The owner's
  * own part gives way to anyone else's, so an agent's work on a page the owner also edited still names the agent.
@@ -108,13 +118,10 @@ export function phoneFileChange(
   storage: StorageContext,
   input: { workspaceId: string; userId: string; path: string; objectId: string },
 ): { change?: FileChange } {
-  const moment = latestMainMoment(storage, input.workspaceId, input.objectId);
+  const moment = currentMainMoment(storage, input.workspaceId, input.objectId);
   // The caller judged this path. A moment that put the file elsewhere isn't the one it judged.
   if (moment === null || moment.path !== input.path) return {};
-  const recorded = Array.isArray(moment.authors) ? moment.authors : [];
-  const authors = new Map(
-    authorsOf(storage, input.userId, recorded, moment.admitted).map(({ who, by }) => [who, by]),
-  );
+  const authors = recordedBy(storage, input.userId, moment);
   if (authors.size > 1) authors.delete(input.userId);
   const [by] = authors.values();
   return { change: { id: moment.momentId, ...(authors.size === 1 && by ? { by } : {}) } };
@@ -139,28 +146,26 @@ const shown = (path: string | null) =>
   path === null || (pathShown(path) && !isFolderMarkerPath(path));
 
 function compare(
-  storage: SyncRelayStorage,
+  storage: StorageContext,
   workspaceId: string,
-  before: ObjectMomentRow | null,
-  after: ObjectMomentRow & { path: string },
+  before: FileVersion | null,
+  after: FileVersion,
 ): FileComparison {
-  if (
-    fileKindForPath(after.path).displayKind === "drawing" ||
-    /(?:^|\/)collection\.yaml$/u.test(after.path)
-  )
+  const { displayKind } = fileKindForPath(after.path);
+  if (displayKind === "drawing" || /(?:^|\/)collection\.yaml$/u.test(after.path))
     return { kind: "unsupported" };
-  const sides = [before, after];
-  if (sides.some((side) => side?.contentKind != null && side.contentKind !== "text"))
-    return { kind: "binary" };
-  if (sides.some((side) => (side?.byteLength ?? 0) > PHONE_FILE_CHANGES_TEXT_MAX_BYTES))
-    return { kind: "too-large" };
+  if (before === null) return { kind: "not-kept" };
   const texts: string[] = [];
-  for (const side of sides) {
-    const bytes = side?.blobSha256 ? storage.getBlob(workspaceId, side.blobSha256) : null;
-    if (!bytes) return { kind: "not-kept" };
-    if (bytes.byteLength > PHONE_FILE_CHANGES_TEXT_MAX_BYTES) return { kind: "too-large" };
+  for (const { blobSha256: sha256 } of [before, after]) {
+    const maxBytes = PHONE_FILE_CHANGES_TEXT_MAX_BYTES;
+    const blob = getBlobWithin(storage, { workspaceId, sha256, maxBytes });
+    if (!blob) return { kind: "not-kept" };
+    if (!blob.bytes)
+      return { kind: "too-large", limitBytes: maxBytes, actualBytes: blob.byteLength };
     try {
-      texts.push(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
+      const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(blob.bytes);
+      if (text.includes("\0")) return { kind: "binary" };
+      texts.push(text);
     } catch {
       return { kind: "binary" };
     }
@@ -179,47 +184,30 @@ export function runPhoneFileChanges(
   input: { workspaceId: string; userId: string; args: unknown },
 ) {
   const { workspaceId, userId } = input;
-  const { objectId, since } = parseArgs(input.args);
   const context = storage as StorageContext;
-  const now = objectMoment(context, { workspaceId, objectId, versionId: "main" });
-  const path = now?.path ?? null;
-  // The file has to be the one at its path, with the text the latest moment gave it.
-  if (
-    now === null ||
-    path === null ||
-    !shown(path) ||
-    storage.currentFileObjectId({ workspaceId, versionId: "main", path }) !== objectId
-  )
+  const found = mainFileChanges(context, { workspaceId, ...parseArgs(input.args) });
+  if (found === null || !shown(found.now.path))
     return phoneWire("fileChanges", { ok: false, refusal: "missing" });
-  // What the file holds now, even when the log's latest moment lost to another one.
-  const blobSha256 =
-    storage.currentFileBlobSha256({ workspaceId, versionId: "main", path }) ?? null;
-  const found = mainMoment(context, { workspaceId, objectId, momentId: since });
-  const then = found && shown(found.path) ? found : null;
-  const limit = then ? PHONE_FILE_CHANGES_MAX : 1;
-  const later = mainMomentsAfter(context, {
-    workspaceId,
-    objectId,
-    relaySeq: then?.relaySeq ?? -1,
-    limit: limit + 1,
-  });
-  const listed = later.slice(0, limit).filter((moment) => shown(moment.path));
+  const { now, moments } = found;
+  const before = found.before && shown(found.before.path) ? found.before : null;
+  const listed = (before ? moments : moments.slice(0, 1))
+    .slice(0, PHONE_FILE_CHANGES_MAX)
+    .filter((moment) => shown(moment.path));
   return phoneWire("fileChanges", {
     ok: true,
-    since: then && { atMs: then.recordedAtMs },
+    path: now.path,
+    since: before && { atMs: before.recordedAtMs },
     changes: listed.map((moment) => {
-      const recorded = Array.isArray(moment.authors) ? moment.authors : [];
-      const authors = new Map(
-        authorsOf(context, userId, recorded, moment.admitted).map(({ who, by }) => [who, by]),
-      );
+      const by = [...recordedBy(context, userId, moment).values()];
       return {
         id: moment.momentId,
         atMs: moment.recordedAtMs,
-        by: [...authors.values()].slice(0, 64),
+        // With no one recorded there is nobody to list.
+        by: by.some((author) => author !== null) ? by : [],
       };
     }),
-    more: then === null || later.length > limit || listed.length < Math.min(later.length, limit),
-    ...(then?.path && then.path !== path ? { renamedFrom: then.path } : {}),
-    comparison: compare(storage, workspaceId, then, { ...now, path, blobSha256 }),
+    more: before === null || found.skipped || listed.length < moments.length,
+    ...(before && before.path !== now.path ? { renamedFrom: before.path } : {}),
+    comparison: compare(context, workspaceId, before, now),
   });
 }

@@ -58,6 +58,7 @@ import { useFailureReport, useKeptContentProblem } from "../workspace/useView";
 import { useCanvasSession } from "./CanvasSession";
 import { shownCards, type DrawnCanvas } from "./connected";
 import { canvasRows, gap, selectedCanvas } from "./overview";
+import { RoomWidget } from "./room/RoomWidget";
 import { onScreen, type Extent } from "./sources/changes";
 import { useCanvasSources } from "./sources/useCanvasSources";
 import { useChatsUnread } from "./useChatsUnread";
@@ -642,9 +643,19 @@ function Overview() {
                 const isRoom = card.reference === "room";
                 const delta = card.bounds.y - Math.min(...row.map((c) => c.bounds.y));
                 const change = isRoom ? null : sources.change(card.id);
-                const widget = (
+                const widget = isRoom ? (
+                  <RoomWidget
+                    canvas={canvas}
+                    workspaceId={workspaceId}
+                    instance={instance}
+                    visible={visible}
+                    source={room}
+                    sticky={card.sticky}
+                    onPress={() => taps.tap("room")}
+                  />
+                ) : (
                   <Widget
-                    source={isRoom ? room : sources.source(card.id)}
+                    source={sources.source(card.id)}
                     sticky={card.sticky}
                     change={change}
                     onShowChange={() => {
@@ -652,7 +663,7 @@ function Overview() {
                       taps.cancel();
                       sources.openChange(card.id);
                     }}
-                    onPress={() => (isRoom ? taps.tap("room") : open(card.id))}
+                    onPress={() => open(card.id)}
                   />
                 );
                 return (

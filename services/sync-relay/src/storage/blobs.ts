@@ -326,6 +326,25 @@ export function getBlob(
   return null;
 }
 
+/** A blob's size, and its bytes only when it's within the limit, so a larger one is never read. */
+export function getBlobWithin(
+  storage: StorageContext,
+  input: { workspaceId: string; sha256: string; maxBytes: number },
+): { byteLength: number; bytes: Uint8Array | null } | null {
+  const row = storage.db
+    .prepare(
+      `SELECT length(content) AS byte_length, CASE WHEN length(content) <= ? THEN content END AS content
+         FROM sync_relay_blobs WHERE workspace_id = ? AND sha256 = ?`,
+    )
+    .get(input.maxBytes, input.workspaceId, input.sha256);
+  if (!row || row.byte_length === null) return null;
+  const { content } = row;
+  return {
+    byteLength: Number(row.byte_length),
+    bytes: content instanceof Uint8Array ? content : null,
+  };
+}
+
 export function missingBlobs(
   storage: StorageContext,
   workspaceId: string,

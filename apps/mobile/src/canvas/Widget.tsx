@@ -12,6 +12,8 @@ import {
   PenTool,
   Table2,
 } from "../icons";
+import { AgentStateLabel } from "../agents/AgentStateLabel";
+import { spokenState, type AgentState } from "../agents/agentState";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import type { WidgetChange } from "./sources/changes";
@@ -69,6 +71,7 @@ export function Widget({
   source,
   sticky,
   compact,
+  agents,
   change,
   onPress,
   onShowChange,
@@ -76,6 +79,8 @@ export function Widget({
   source: Source;
   sticky?: boolean;
   compact?: boolean;
+  /** What the agents in a Room are doing, where other cards name their kind. */
+  agents?: AgentState | null;
   /** Its file changed since this person last looked. It takes the kind's place, so the widget keeps its height. */
   change?: WidgetChange | null;
   onPress(): void;
@@ -113,7 +118,9 @@ export function Widget({
     <SpringPressable
       give={compact ? 0 : WIDE_GIVE}
       accessibilityRole="button"
-      accessibilityLabel={[name, caption, changed].filter(Boolean).join(", ")}
+      accessibilityLabel={[name, caption, changed, agents && spokenState(agents)]
+        .filter(Boolean)
+        .join(", ")}
       accessibilityHint={kind === "unavailable" ? canvasWords.retryWidget : (type ?? undefined)}
       disabled={disabled}
       accessibilityState={{ busy: kind === "loading", disabled }}
@@ -140,6 +147,7 @@ export function Widget({
         ) : !compact && type ? (
           <Text style={[styles.kind, { color: theme.muted }]}>{type}</Text>
         ) : null}
+        {agents ? <AgentStateLabel {...agents} /> : null}
       </View>
       <View style={{ flexShrink: 1 }}>
         <Text style={[styles.name, { color: kind === "unavailable" ? theme.muted : theme.ink }]}>
@@ -153,15 +161,15 @@ export function Widget({
   return (
     <View style={styles.holder}>
       {card}
-      {label ? (
+      {label && onShowChange ? (
         <View pointerEvents="box-none" style={styles.over}>
-          <View style={styles.iconRoom} />
           <SpringPressable
             accessibilityRole="button"
-            accessibilityLabel={canvasWords.showChange(changed!, name)}
+            accessibilityLabel={canvasWords.showChange(changed ?? "", name)}
             onPress={onShowChange}
             // A full touch target that stays in the card's top half, so a tap on its middle still opens the work.
             hitSlop={{ top: PAD, bottom: 8, left: 6, right: PAD }}
+            android_ripple={ripple(theme)}
             style={({ pressed }) => [styles.change, pressOpacity(pressed, 0.7)]}
           >
             {label}
@@ -198,7 +206,7 @@ const styles = StyleSheet.create({
     borderBottomWidth: StyleSheet.hairlineWidth,
   },
   heading: { flexDirection: "row", alignItems: "center", gap: 9 },
-  // The heading again, over the card: the icon's place, then the label.
+  // The heading's label again, over the card. A tap beside it reaches the card.
   over: {
     position: "absolute",
     top: 0,
@@ -206,10 +214,9 @@ const styles = StyleSheet.create({
     right: 0,
     flexDirection: "row",
     alignItems: "center",
-    gap: 9,
     padding: PAD,
+    paddingLeft: PAD + ICON + 9,
   },
-  iconRoom: { width: ICON, height: ICON },
   change: {
     flexDirection: "row",
     alignItems: "center",

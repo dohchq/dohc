@@ -115,6 +115,10 @@ export interface NoticeFailure {
 export interface NoticeListState {
   /** The Notices this phone shows, newest first, with its waiting marks applied. */
   readonly notices: readonly NoticeRecord[];
+  /**
+   * Every agent-run Notice, newest first, those dismissed among them: a run is over whatever became of its Notice.
+   */
+  readonly agentRuns: readonly NoticeRecord[];
   /** The latest read from the server, this run, caught up with the list: an empty one means there are none. */
   readonly confirmed: boolean;
   readonly reads: NoticeFailure;
@@ -147,7 +151,13 @@ export interface NoticeStore {
 }
 
 const NONE: NoticeFailure = { problem: null, failures: 0 };
-const EMPTY: NoticeListState = { notices: [], confirmed: false, reads: NONE, marks: NONE };
+const EMPTY: NoticeListState = {
+  notices: [],
+  agentRuns: [],
+  confirmed: false,
+  reads: NONE,
+  marks: NONE,
+};
 
 /** The row as `mark` leaves it, at `atMs`. */
 export function applyMark(row: NoticeRecord, mark: NoticeMark, atMs: number): NoticeRecord {
@@ -384,16 +394,23 @@ export function createNoticeStore(options: {
       if (found) found.push(mark);
       else waiting.set(mark.noticeId, [mark]);
     }
-    const notices: NoticeRecord[] = [];
+    const all: NoticeRecord[] = [];
     for (const row of rows.values()) {
       const shown = (waiting.get(row.noticeId) ?? []).reduce(
         (held, mark) => applyMark(held, mark.mark, mark.atMs),
         row,
       );
-      if (shown.dismissedAtMs === null) notices.push(shown);
+      all.push(shown);
     }
-    notices.sort((a, b) => b.createdAtMs - a.createdAtMs || (a.noticeId < b.noticeId ? -1 : 1));
-    state = { notices, confirmed, reads, marks: markFailure };
+    all.sort((a, b) => b.createdAtMs - a.createdAtMs || (a.noticeId < b.noticeId ? -1 : 1));
+    const notices = all.filter((row) => row.dismissedAtMs === null);
+    state = {
+      notices,
+      agentRuns: all.filter((row) => row.kind === "agent-run"),
+      confirmed,
+      reads,
+      marks: markFailure,
+    };
     for (const listener of listeners) listener();
     armExpiry();
   }

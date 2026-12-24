@@ -575,23 +575,28 @@ const MOMENT_AUTHORS_SQL = `COALESCE(l.admitted_author_snapshot_json,
            l.admitted_author_snapshot_json IS NOT NULL AS admitted`;
 
 /**
- * The object's latest moment in main, with the authors its log row records. `admitted` says they are the relay's own
- * record of who wrote it, not what the row's writer sent.
+ * The moment that gave the object's file on main what it holds now, with the authors its log row records. A save that
+ * lost to another one is newer than it and changed nothing. `admitted` says the authors are the relay's own record of
+ * who wrote it, not what the row's writer sent.
  */
-export function latestMainMoment(
+export function currentMainMoment(
   storage: StorageContext,
   workspaceId: string,
   objectId: string,
-): { momentId: string; path: string | null; authors: unknown; admitted: boolean } | null {
+): { momentId: string; path: string; authors: unknown; admitted: boolean } | null {
+  const path = objectCurrentPath(storage, workspaceId, objectId);
+  if (!path) return null;
   const row = storage.db
     .prepare(
       `SELECT m.moment_id, m.path, ${MOMENT_AUTHORS_SQL}
-         FROM sync_relay_object_moments m LEFT JOIN sync_relay_log l ON l.relay_seq = m.relay_seq
-         WHERE m.workspace_id = ? AND m.object_id = ? AND m.version_id = 'main'
-         ORDER BY m.relay_seq DESC LIMIT 1`,
+         FROM sync_relay_current_files f
+         JOIN sync_relay_object_moments m
+           ON m.workspace_id = f.workspace_id AND m.object_id = ? AND m.relay_seq = f.state_relay_seq
+         LEFT JOIN sync_relay_log l ON l.relay_seq = m.relay_seq
+         WHERE f.workspace_id = ? AND f.version_id = 'main' AND f.path = ? AND m.version_id = 'main'`,
     )
-    .get(workspaceId, objectId);
-  return row ? authoredMoment(row) : null;
+    .get(objectId, workspaceId, path);
+  return row ? { ...authoredMoment(row), path } : null;
 }
 
 function authoredMoment(row: Record<string, unknown>) {
@@ -599,44 +604,103 @@ function authoredMoment(row: Record<string, unknown>) {
   try {
     authors = typeof row.authors === "string" ? JSON.parse(row.authors) : null;
   } catch {}
-  return {
-    momentId: String(row.moment_id),
-    path: typeof row.path === "string" ? row.path : null,
-    authors,
-    admitted: row.admitted === 1,
-  };
+  return { momentId: String(row.moment_id), authors, admitted: row.admitted === 1 };
 }
 
-/** One of the object's moments in main, with where it stands in the log, or null when the relay has no such moment. */
-export function mainMoment(
+/** What a file held: where it was, and its content. */
+export interface FileVersion {
+  readonly path: string;
+  readonly blobSha256: string;
+}
+const versionOf = (path: unknown, blobSha256: unknown): FileVersion | null =>
+  typeof path === "string" && path && typeof blobSha256 === "string" && blobSha256
+    ? { path, blobSha256 }
+    : null;
+
+/** The most saves one read of a file's changes looks through. */
+const FILE_CHANGES_SCAN = 2000;
+
+/**
+ * What the object's file on main has been through since one of its moments, which the file held then, as
+ * `currentMainMoment` answers one. Null when the object has no file on main.
+ *
+ * The log also keeps saves the file never took, because another one got there first, so this lists the ones that led to
+ * what it holds now: back from the latest, each to the one that left what it started from. `skipped` says others were
+ * left out. `before` is null when the moment isn't one of this object's since the last restore, or left no file.
+ */
+export function mainFileChanges(
   storage: StorageContext,
-  input: { workspaceId: string; objectId: string; momentId: string },
-): (ObjectMomentRow & { relaySeq: number }) | null {
-  const row = storage.db
+  input: { workspaceId: string; objectId: string; since: string },
+) {
+  const { workspaceId, objectId } = input;
+  const path = objectCurrentPath(storage, workspaceId, objectId);
+  if (!path) return null;
+  const current = storage.db
     .prepare(
-      `SELECT moment_id, version_id, path, blob_sha256, content_kind, byte_length, recorded_at_ms, relay_seq
-         FROM sync_relay_object_moments
-         WHERE workspace_id = ? AND object_id = ? AND version_id = 'main' AND moment_id = ?
+      `SELECT f.blob_sha256, f.state_relay_seq, COALESCE(w.epoch_log_floor, 0) AS floor
+         FROM sync_relay_current_files f JOIN sync_relay_workspaces w ON w.workspace_id = f.workspace_id
+         WHERE f.workspace_id = ? AND f.version_id = 'main' AND f.path = ?`,
+    )
+    .get(workspaceId, path);
+  const now = versionOf(path, current?.blob_sha256);
+  if (!current || !now) return null;
+  const currentSeq = Number(current.state_relay_seq);
+  const floor = Number(current.floor);
+  const since = storage.db
+    .prepare(
+      `SELECT relay_seq, path, blob_sha256, recorded_at_ms FROM sync_relay_object_moments
+         WHERE workspace_id = ? AND object_id = ? AND version_id = 'main' AND moment_id = ? AND relay_seq > ?
          ORDER BY relay_seq DESC LIMIT 1`,
     )
-    .get(input.workspaceId, input.objectId, input.momentId);
-  return row ? { ...rowToObjectMomentRow(row), relaySeq: Number(row.relay_seq) } : null;
-}
-
-/** The object's moments in main after a place in the log, newest first, each with the authors its log row records. */
-export function mainMomentsAfter(
-  storage: StorageContext,
-  input: { workspaceId: string; objectId: string; relaySeq: number; limit: number },
-) {
-  return storage.db
+    .get(workspaceId, objectId, input.since, floor);
+  const held = versionOf(since?.path, since?.blob_sha256);
+  const rows = storage.db
     .prepare(
-      `SELECT m.moment_id, m.path, m.recorded_at_ms, ${MOMENT_AUTHORS_SQL}
+      `SELECT m.relay_seq, m.moment_id, m.path, m.blob_sha256, m.recorded_at_ms, ${MOMENT_AUTHORS_SQL},
+           CASE WHEN json_valid(l.payload_json) THEN json_extract(l.payload_json, '$.payloadBeforePath') END AS before_path,
+           CASE WHEN json_valid(l.payload_json) THEN json_extract(l.payload_json, '$.payloadBeforeBlobSha256') END AS before_blob
          FROM sync_relay_object_moments m LEFT JOIN sync_relay_log l ON l.relay_seq = m.relay_seq
          WHERE m.workspace_id = ? AND m.object_id = ? AND m.version_id = 'main' AND m.relay_seq > ?
          ORDER BY m.relay_seq DESC LIMIT ?`,
     )
-    .all(input.workspaceId, input.objectId, input.relaySeq, input.limit)
-    .map((row) => ({ ...authoredMoment(row), recordedAtMs: Number(row.recorded_at_ms) }));
+    .iterate(
+      workspaceId,
+      objectId,
+      since ? Number(since.relay_seq) : currentSeq - 1,
+      FILE_CHANGES_SCAN,
+    );
+  const moments = [];
+  let from: FileVersion | null = now;
+  let skipped = false;
+  let scanned = 0;
+  for (const row of rows) {
+    scanned += 1;
+    const seq = Number(row.relay_seq);
+    const left = versionOf(row.path, row.blob_sha256);
+    const took: boolean =
+      seq === currentSeq ||
+      (seq < currentSeq &&
+        // A file made again after a deletion starts from nothing, as the deletion left it.
+        (from === null
+          ? left === null
+          : left?.path === from.path && left.blobSha256 === from.blobSha256));
+    if (!took) {
+      skipped = true;
+      continue;
+    }
+    moments.push({
+      ...authoredMoment(row),
+      path: left?.path ?? null,
+      recordedAtMs: Number(row.recorded_at_ms),
+    });
+    from = versionOf(row.before_path, row.before_blob);
+  }
+  return {
+    now,
+    moments,
+    skipped: skipped || scanned === FILE_CHANGES_SCAN,
+    before: since && held ? { ...held, recordedAtMs: Number(since.recorded_at_ms) } : null,
+  };
 }
 
 export function hostedSeedSource(

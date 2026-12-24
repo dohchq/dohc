@@ -48,7 +48,7 @@ final class CanvasChangesTests: XCTestCase {
     app.buttons["Changed. See what changed in journal"].tap()
     let author = changes.matching(NSPredicate(format: "label BEGINSWITH 'Author not recorded'")).firstMatch
     XCTAssertTrue(author.waitForExistence(timeout: 10), "It should say that no author was recorded")
-    XCTAssertTrue(app.staticTexts["This file is too large to compare here."].exists,
+    XCTAssertTrue(app.staticTexts["dohc compares versions of up to 512 KiB here. This file has one of 2.3 MiB."].exists,
                   "It should say why there is no comparison")
     keep(app, "not-compared")
   }

@@ -169,6 +169,7 @@ function sampleFileChanges(objectId: unknown, nova: object) {
   if (objectId === "sample-budget")
     return {
       ok: true,
+      path: "trip/budget.md",
       since: { atMs: at(0) },
       changes: [
         { id: "2", atMs: at(42), by: [nova] },
@@ -186,10 +187,11 @@ function sampleFileChanges(objectId: unknown, nova: object) {
   return objectId === "sample-journal"
     ? {
         ok: true,
+        path: "trip/journal.md",
         since: { atMs: at(0) },
         changes: [{ id: "2", atMs: at(42), by: [] }],
         more: false,
-        comparison: { kind: "too-large" },
+        comparison: { kind: "too-large", limitBytes: 512 * 1024, actualBytes: 2_400_000 },
       }
     : { ok: false, refusal: "missing" };
 }

@@ -304,6 +304,11 @@ enum Replicas {
 }
 
 const RELAY_IO_PENDING: &str = "relay-io-pending";
+
+/// How long one fetch downloads large files before it answers, so that its
+/// caller's deadline, 30 seconds in the app, never cuts it off, and local work
+/// is sent between fetches.
+const MAX_FILES_FETCH: std::time::Duration = std::time::Duration::from_secs(15);
 // A relay worker task ended without an answer: it panicked, or its runtime
 // dropped it. That is a failure on this machine, not a network one, so it must
 // not read as an unreachable server.
@@ -395,6 +400,8 @@ struct DeferredRelayState {
 #[derive(Clone, Default)]
 pub(super) struct PullPermit {
     held: Arc<tokio::sync::Mutex<()>>,
+    /// What the fetches of one page have read so far.
+    whole_files: dohc_engine_sync::WholeFiles,
     /// Woken each time a pull finds the permit held.
     #[cfg(feature = "test-support")]
     pub(super) waited: Arc<tokio::sync::Notify>,
@@ -889,6 +896,10 @@ mod relay_blob_batch_tests;
 mod relay_hosted_origin_tests;
 
 #[cfg(test)]
+#[path = "relay_large_file_tests.rs"]
+mod relay_large_file_tests;
+
+#[cfg(test)]
 #[path = "relay_share_comment_tests.rs"]
 mod relay_share_comment_tests;
 
@@ -991,6 +1002,8 @@ mod deferred_relay_tests {
 pub enum RelayOperationOutcome {
     Sync(SyncPassOutcome),
     PullFetched(Arc<dohc_engine_sync::PreparedOrdinaryPull>),
+    /// The fetch stopped partway through its large files. The next goes on.
+    FilesArriving,
     PullRetry,
     CursorCommitted {
         sharing_declined: Vec<dohc_engine_sync::SharingDeclined>,
@@ -1480,6 +1493,7 @@ impl ActorHandle {
     {
         let transport = DeferredRelayTransport {
             native_settlements,
+            continuation: dohc_engine_sync::PullContinuation::after(&self.pulls.whole_files),
             ..DeferredRelayTransport::default()
         };
         let _pull = match &operation {
@@ -1492,6 +1506,7 @@ impl ActorHandle {
             RelayOperation::FetchPull { workspace_id, .. } => Some(workspace_id.clone()),
             _ => None,
         };
+        let started = tokio::time::Instant::now();
         let answer = async {
             // Each step and each effect-free read stops on cancellation until a
             // request that may change the relay goes out. From then on the operation
@@ -1572,6 +1587,11 @@ impl ActorHandle {
                         let request = transport
                             .take_pending()
                             .ok_or(RuntimeError::Relay(RelayError::InvalidResponse))?;
+                        if started.elapsed() >= MAX_FILES_FETCH
+                            && transport.continuation.stored_file_parts()
+                        {
+                            return Ok(RelayOperationOutcome::FilesArriving);
+                        }
                         let io_token = if request.changes_relay() {
                             let uncancellable = CancellationToken::new();
                             if fetching_workspace.is_none() {
@@ -1627,7 +1647,7 @@ impl ActorHandle {
             }
         }
         .await;
-        if answer.is_err()
+        if matches!(answer, Err(_) | Ok(RelayOperationOutcome::FilesArriving))
             && let Some(workspace_id) = fetching_workspace
         {
             self.run(move |store, _cache| {

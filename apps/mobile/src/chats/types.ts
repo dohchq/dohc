@@ -1,3 +1,4 @@
+import type { AgentState } from "../agents/agentState";
 import type { IdentityHue } from "../theme";
 
 // The chat list as Chats draws it, from the server's reads or the sample.
@@ -20,6 +21,10 @@ export interface ChatRowData {
   readonly initials?: string;
   readonly hue?: string;
   readonly unsent?: boolean;
+  /** What the agents in it are doing. */
+  readonly agentKind?: AgentState["kind"];
+  readonly agentName?: string;
+  readonly agentText?: string;
   /** Other-workspace cached chat row: tapping switches workspace and opens this chat. */
   readonly workspaceId?: string;
 }

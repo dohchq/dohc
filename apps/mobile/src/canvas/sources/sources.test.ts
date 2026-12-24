@@ -831,25 +831,45 @@ it("hears the sheet under a web page close while the canvas is locked, and count
 it("opens what changed in a marked file from the change last seen, and keeps the mark", async () => {
   const s = setup();
   s.held.set("widgetsSeen", { [ref(1)]: "m1" });
-  const changed = { ...note, change: { id: "m2" } };
-  s.server.on("POST", path, reply({ [ref(1)]: changed }));
+  s.server.on("POST", path, reply({ [ref(1)]: { ...note, change: { id: "m2" } } }));
   // Nothing is marked yet, so there is nothing to open.
-  void s.openChange("one");
-  const close = s.start();
-  await vi.waitFor(() => expect(s.change("one")).toMatchObject({ since: "m1" }));
-  expect(s.push).not.toHaveBeenCalled();
-  void s.openChange("one");
-  const route = {
-    pathname: "/file-changes",
-    params: { ...scope, path: note.path, objectId: "original", heading: "Price", since: "m1" },
-  };
-  expect(s.push).toHaveBeenLastCalledWith(route);
-  expect(s.change("one")).not.toBeNull();
-  close();
-  // Back on the canvas, before it has asked again where the file is.
-  s.server.on("POST", path, reply({ [ref(1)]: changed }), reply({ [ref(1)]: null }));
-  const stop = s.actionsStart();
   await s.openChange("one");
-  expect(s.push).toHaveBeenCalledTimes(2);
+  let stop = s.start();
+  await vi.waitFor(() => expect(s.change("one")).toMatchObject({ since: "m1" }));
+  await s.openChange("one");
+  // A second tap while the screen slides in opens nothing more.
+  await s.openChange("one");
+  const params = { ...scope, path: note.path, objectId: "original", since: "m1" };
+  expect(s.push.mock.calls).toEqual([[{ pathname: "/file-changes", params }]]);
+  expect(s.change("one")).not.toBeNull();
+  stop();
+  // Back on the canvas, before it has asked again where the file is, which has moved.
+  s.server.on("POST", path, reply({ [ref(1)]: { ...note, path: "b.md", change: { id: "m2" } } }));
+  stop = s.actionsStart();
+  await s.openChange("one");
+  expect(s.push).toHaveBeenLastCalledWith({
+    pathname: "/file-changes",
+    params: { ...params, path: "b.md" },
+  });
+  expect(s.source("one")).toEqual({ kind: "page", name: "b" });
+  stop();
+});
+
+it("tells a marked file that is gone from a server it can't ask", async () => {
+  const s = setup();
+  s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+  s.server.on("POST", path, reply({ [ref(1)]: { ...note, change: { id: "m2" } } }));
+  s.start()();
+  s.changes.take(new Map([[ref(1), { id: "m2" }]]));
+  const stop = s.actionsStart();
+  s.server.on("POST", path, { status: 503, body: {} });
+  await s.openChange("one");
+  expect(s.openFailed).toHaveBeenCalledOnce();
+  s.server.on("POST", path, reply({ [ref(1)]: null }));
+  await s.openChange("one");
+  expect(s.openFailed).toHaveBeenCalledOnce();
+  expect(s.push).not.toHaveBeenCalled();
+  expect(s.change("one")).toBeNull();
+  expect(s.source("one")).toEqual({ kind: "unavailable" });
   stop();
 });

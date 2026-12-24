@@ -222,6 +222,8 @@ describe("a phone's work links", () => {
       return found?.kind === "file" ? found.change : found;
     };
     let n = 0;
+    // The fixture wrote the page's path as its first text. Each save starts from the one before, as a computer's does.
+    let held = "docs/plan.md";
     const write = async (options: {
       authors?: unknown;
       admitted?: unknown;
@@ -235,8 +237,11 @@ describe("a phone's work links", () => {
           objectId: "plan",
           momentId,
           versionId: options.versionId ?? "main",
+          beforeContent: held,
+          beforePath: "docs/plan.md",
         }),
       ]);
+      if (!options.versionId) held = text;
       // The relay alone writes most of these, so they are put on the row it already admitted.
       storage.db
         .prepare(

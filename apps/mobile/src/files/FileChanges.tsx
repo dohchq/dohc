@@ -1,20 +1,19 @@
 import { noticesWords } from "@dohc/interface-words/notices";
 import { changeWords as words } from "@dohc/interface-words/workspace";
 import { fileKindForPath } from "@dohc/workspace-contracts/kinds";
-import {
-  buildUnifiedDiffLines,
-  computeTextDiff,
-  type UnifiedDiffLine,
-} from "@dohc/workspace-contracts/text-diff";
+import type { UnifiedDiffLine } from "@dohc/workspace-contracts/text-diff";
 import { useLocalSearchParams } from "expo-router";
 import { memo, useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
 import { FlatList, StyleSheet, Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
+import { fileSource } from "../canvas/sources/sources";
 import { useVisible } from "../conversation/useVisible";
+import { formatByteSize } from "../server/binaryFiles";
 import type { ServerClient } from "../server/client";
 import {
   clipLine,
+  compareTexts,
   groupChanges,
   readFileChanges,
   type FileChangesAnswer,
@@ -25,8 +24,6 @@ import { useTheme, type Theme } from "../theme";
 import { HoldScreen, ScreenFailure } from "../workspace/ListStates";
 import { useFeed, useProblemText } from "../workspace/useView";
 
-/** How many lines of the comparison are drawn. The rest are counted in a note under them. */
-const MAX_LINES = 400;
 const when = (ms: number) =>
   new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
 
@@ -38,22 +35,18 @@ export function FileChangesScreen() {
   const params = useLocalSearchParams<{
     workspace?: string | string[];
     instance?: string;
-    path?: string | string[];
     objectId?: string | string[];
     since?: string | string[];
-    heading?: string | string[];
   }>();
   const { data } = useAccountStores();
   // A workspace that stops reaching this phone takes what it showed with it.
   useFeed();
-  const path = param(params.path);
   const objectId = param(params.objectId);
   const since = param(params.since);
   if (
     !data?.isOpen() ||
     data.workspaceId !== params.workspace ||
     (params.instance !== undefined && params.instance !== String(data.instance)) ||
-    path === null ||
     objectId === null ||
     since === null
   )
@@ -66,8 +59,6 @@ export function FileChangesScreen() {
     <FileChanges
       key={JSON.stringify([data.instance, objectId, since])}
       workspaceId={data.workspaceId}
-      path={path}
-      name={param(params.heading) ?? path.slice(path.lastIndexOf("/") + 1)}
       objectId={objectId}
       since={since}
     />
@@ -79,24 +70,36 @@ function Shown({ children }: { children: ReactNode }) {
   return <View style={[styles.screen, { backgroundColor: theme.bg }]}>{children}</View>;
 }
 
-function FileChanges(props: {
-  workspaceId: string;
-  path: string;
-  name: string;
-  objectId: string;
-  since: string;
-}) {
+function FileChanges(props: { workspaceId: string; objectId: string; since: string }) {
   const { workspaceId, objectId, since } = props;
   const theme = useTheme();
   const signIn = useSignIn();
   const { data } = useAccountStores();
   const problemText = useProblemText();
   const visible = useVisible();
+  // One read at a time. A file saved every moment would otherwise restart it before any answer showed.
+  const asking = useRef({ busy: false, again: false });
   const read = useCallback(
-    (client: ServerClient) => readFileChanges(client, workspaceId, objectId, since),
+    async (client: ServerClient) => {
+      asking.current.busy = true;
+      try {
+        return await readFileChanges(client, workspaceId, objectId, since);
+      } finally {
+        asking.current.busy = false;
+      }
+    },
     [workspaceId, objectId, since],
   );
   const { load, reload } = useServerList(signIn, read);
+  const ask = useCallback(() => {
+    if (asking.current.busy) asking.current.again = true;
+    else reload();
+  }, [reload]);
+  useEffect(() => {
+    if (load.status === "loading" || !asking.current.again) return;
+    asking.current.again = false;
+    ask();
+  }, [load, ask]);
   // It stays right while it shows: a change saved meanwhile is read too, and so is one missed while it was covered.
   const covered = useRef(false);
   useEffect(() => {
@@ -104,13 +107,13 @@ function FileChanges(props: {
       covered.current = true;
       return;
     }
-    if (covered.current) reload();
+    if (covered.current) ask();
     covered.current = false;
     return data?.subscribeChanges((changed) => {
       if (changed === null || changed.files?.length === 0 || changed.files?.includes(objectId))
-        reload();
+        ask();
     });
-  }, [visible, data, objectId, reload]);
+  }, [visible, data, objectId, ask]);
   if (load.status === "loading")
     return (
       <Shown>
@@ -142,47 +145,53 @@ function FileChanges(props: {
           onAction={reload}
         />
       ) : null}
-      <Changes name={props.name} path={props.path} answer={load.value.answer} />
+      <Changes answer={load.value.answer} />
     </Shown>
   );
 }
 
+type NotCompared = Exclude<FileChangesAnswer["comparison"], { kind: "text" }>;
+
 /** Why nothing is compared, in the words for the kind of work it is. */
-function notCompared(kind: Exclude<FileChangesAnswer["comparison"]["kind"], "text">, path: string) {
-  if (kind !== "unsupported") return words.notCompared[kind];
+function notCompared(comparison: NotCompared, path: string): string {
+  if (comparison.kind === "too-large") {
+    const [limit, actual] = [comparison.limitBytes, comparison.actualBytes];
+    const size = formatByteSize(actual);
+    // One just over the limit rounds to the limit itself.
+    const exact = size === formatByteSize(limit) ? `${actual.toLocaleString()} bytes` : size;
+    return words.tooLarge(exact, formatByteSize(limit));
+  }
+  if (comparison.kind !== "unsupported") return words.notCompared[comparison.kind];
   if (fileKindForPath(path).displayKind === "drawing") return words.notCompared.sketch;
   return path.endsWith("/collection.yaml") ? words.notCompared.list : words.notCompared.unsupported;
 }
 
-function Changes({
-  name,
-  path,
-  answer,
-}: {
-  name: string;
-  path: string;
-  answer: FileChangesAnswer;
-}) {
+function Changes({ answer }: { answer: FileChangesAnswer }) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
-  const { comparison, since } = answer;
+  const { comparison, path, since } = answer;
+  // By its path now: it can be renamed while this shows.
+  const source = fileSource(path, null);
   const nothing = answer.changes.length === 0 && !answer.more;
-  const lines = useMemo(
+  const compared = useMemo(
     () =>
       comparison.kind === "text" && !nothing
-        ? buildUnifiedDiffLines(computeTextDiff(comparison.before, comparison.after, MAX_LINES))
-        : [],
+        ? compareTexts(comparison.before, comparison.after)
+        : { lines: [] },
     [comparison, nothing],
   );
+  const lines = "lines" in compared ? compared.lines : [];
   const muted = [styles.note, { color: theme.muted }];
   // With the earlier version unknown, the line above already says why nothing is compared.
-  const compared = nothing
+  const about = nothing
     ? null
     : comparison.kind === "text"
-      ? since && words.comparedWith(when(since.atMs))
+      ? "tooLong" in compared
+        ? words.tooLong(compared.tooLong.toLocaleString())
+        : since && words.comparedWith(when(since.atMs))
       : since === null && comparison.kind === "not-kept"
         ? null
-        : notCompared(comparison.kind, path);
+        : notCompared(comparison, path);
   return (
     <FlatList
       data={lines}
@@ -194,7 +203,7 @@ function Changes({
       ListHeaderComponent={
         <View style={styles.head}>
           <Text accessibilityRole="header" style={[styles.name, { color: theme.ink }]}>
-            {name}
+            {"name" in source ? source.name : path}
           </Text>
           {groupChanges(answer.changes).map((group, index) => (
             <View key={index} accessible style={styles.group}>
@@ -213,12 +222,12 @@ function Changes({
           {answer.renamedFrom ? (
             <Text style={muted}>{words.renamedFrom(answer.renamedFrom)}</Text>
           ) : null}
-          {compared ? (
+          {about ? (
             <Text
-              accessibilityRole={comparison.kind === "text" ? "header" : undefined}
+              accessibilityRole={lines.length > 0 ? "header" : undefined}
               style={[styles.compared, { color: theme.ink, borderColor: theme.line }]}
             >
-              {compared}
+              {about}
             </Text>
           ) : null}
         </View>

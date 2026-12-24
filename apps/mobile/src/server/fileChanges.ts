@@ -1,4 +1,10 @@
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
+import {
+  buildUnifiedDiffLines,
+  computeTextDiff,
+  splitDiffLines,
+  type UnifiedDiffLine,
+} from "@dohc/workspace-contracts/text-diff";
 import type { Model } from "./api";
 import { okAnswer, parse, segment } from "./api";
 import { ServerError, type ServerClient } from "./client";
@@ -63,6 +69,59 @@ export function groupChanges(changes: readonly RecordedChange[]): readonly Chang
 
 const LINE_CHARS = 2000;
 const LEAD_CHARS = 200;
+/** How many lines of a comparison are drawn. The rest are counted in a note under them. */
+const MAX_LINES = 400;
+/** Unchanged lines kept around the part that changed, as many as the comparison shows. */
+const AROUND = 3;
+
+/** Two versions line by line, or, when too much lies between their first and last change to match up, how many lines. */
+export function compareTexts(
+  before: string,
+  after: string,
+): { readonly lines: readonly UnifiedDiffLine[] } | { readonly tooLong: number } {
+  const then = splitDiffLines(before);
+  const now = splitDiffLines(after);
+  const shorter = Math.min(then.length, now.length);
+  let start = 0;
+  while (start < shorter && then[start] === now[start]) start += 1;
+  let end = 0;
+  while (end < shorter - start && then[then.length - 1 - end] === now[now.length - 1 - end])
+    end += 1;
+  // Only the ending or nothing differs, which the comparison words itself.
+  if (start + end === then.length && then.length === now.length)
+    return { lines: buildUnifiedDiffLines(computeTextDiff(before, after, MAX_LINES)) };
+  const part = (lines: readonly string[]) =>
+    lines
+      .slice(Math.max(0, start - AROUND), lines.length - Math.max(0, end - AROUND))
+      .map((line) => `${line}\n`)
+      .join("");
+  const diff = computeTextDiff(part(then), part(now), MAX_LINES);
+  if (diff.degraded)
+    return { tooLong: Math.max(then.length - start - end, now.length - start - end) };
+  return { lines: markLongLines(buildUnifiedDiffLines(diff)) };
+}
+
+/** Marks where a long line and the one that took its place part, when they were too long to compare word by word. */
+function markLongLines(lines: readonly UnifiedDiffLine[]): UnifiedDiffLine[] {
+  const marked = [...lines];
+  for (let from = 0; from < lines.length;) {
+    let removed = from;
+    while (lines[removed]?.kind === "removed") removed += 1;
+    let added = removed;
+    while (lines[added]?.kind === "added") added += 1;
+    for (let i = 0; i < Math.min(removed - from, added - removed); i += 1) {
+      const a = lines[from + i]!;
+      const b = lines[removed + i]!;
+      if (a.words || b.words || Math.max(a.text.length, b.text.length) <= LINE_CHARS) continue;
+      let at = 0;
+      while (at < a.text.length && a.text[at] === b.text[at]) at += 1;
+      marked[from + i] = { ...a, words: [[at, a.text.length]] };
+      marked[removed + i] = { ...b, words: [[at, b.text.length]] };
+    }
+    from = Math.max(added, from + 1);
+  }
+  return marked;
+}
 
 /** A line short enough to draw, from just before its first changed word, with the marks that fall in it. */
 export function clipLine(

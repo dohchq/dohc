@@ -165,7 +165,7 @@ export const PHONE_FILE_CHANGES_TEXT_MAX_BYTES = 512 * 1024;
 const RecordedChange = z.object({
   id,
   atMs: count,
-  by: z.array(z.nullable(FileChangeBy).catch(null)).max(64),
+  by: z.array(z.nullable(FileChangeBy).catch(null)),
 });
 /**
  * The file's text then and now, or why it can't be compared: dohc draws no comparison for its kind, one of the two is
@@ -175,7 +175,7 @@ const FileComparison = z
   .discriminatedUnion("kind", [
     z.object({ kind: z.literal("text"), before: z.string(), after: z.string() }),
     z.object({ kind: z.literal("unsupported") }),
-    z.object({ kind: z.literal("too-large") }),
+    z.object({ kind: z.literal("too-large"), limitBytes: count, actualBytes: count }),
     z.object({ kind: z.literal("binary") }),
     z.object({ kind: z.literal("not-kept") }),
   ])
@@ -345,12 +345,14 @@ export const PHONE_READS = {
     references: z.record(z.string().regex(/^[A-Za-z0-9_-]{43}$/), WorkDestination),
   }),
   /**
-   * What changed in one file since the change the phone last showed, newest first. `more` says the list leaves some
-   * out. `since` is that change, or null when the server no longer has it, and then only the latest one is listed.
+   * What changed in one file, at `path` now, since the change the phone last showed, newest first. `more` says the
+   * list leaves some out. `since` is when the version it had then was saved, or null when the server can't tell which
+   * that was, and then only the latest change is listed.
    */
   fileChanges: z.discriminatedUnion("ok", [
     z.object({
       ok: z.literal(true),
+      path: text(),
       since: z.nullable(z.object({ atMs: count })),
       changes: z.array(RecordedChange).max(PHONE_FILE_CHANGES_MAX),
       more: z.boolean(),

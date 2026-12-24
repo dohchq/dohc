@@ -31,6 +31,12 @@ export const collectionWords = {
   deleteRecordBody: "This can't be undone.",
 
   // The phone's.
+  /**
+   * Why a Collection can't open when a storage limit, a full disk or a failed disk check stops it. The phone isn't told
+   * which, so this names no fix that only helps with one. Follows `collectionFailed` or `recordsFailed`.
+   */
+  storageFull:
+    "The server could not set aside enough storage to open it. Ask whoever runs the server for help.",
   /** A table whose Collection has no operation that reads it. */
   noRead: (table: string) => `Nothing in this Collection reads ${table}'s records.`,
   recordMissing: "dohc could not find this record. Go back and open it again.",

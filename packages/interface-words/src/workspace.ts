@@ -262,7 +262,7 @@ export const changeWords = {
     return first?.name ? all : all.charAt(0).toUpperCase() + all.slice(1);
   },
   times: (count: number, first: string, last: string) =>
-    count === 1 ? last : `${count} changes, ${first} to ${last}`,
+    count === 1 ? last : `${count} changes, ${first === last ? last : `${first} to ${last}`}`,
   comparedWith: (when: string) => `Compared with the version saved ${when}`,
   /** The view starts at one saved version, and never says that nothing changed before it. */
   olderInHistory:
@@ -278,9 +278,14 @@ export const changeWords = {
     list: "dohc can’t show what changed in a list yet. Open it to see how it looks now.",
     unsupported: "dohc can’t show what changed in this kind of file yet.",
     binary: "This file isn’t text, so dohc can’t show what changed in it.",
-    "too-large": "This file is too large to compare here.",
     "not-kept": "Your server doesn’t have the earlier version, so there’s nothing to compare.",
   },
+  /** Sizes as the phone writes them, such as "2 MB". */
+  tooLarge: (actual: string, limit: string) =>
+    `dohc compares versions of up to ${limit} here. This file has one of ${actual}.`,
+  /** Too many lines to match up, so nothing says which of them changed. */
+  tooLong: (lines: string) =>
+    `This file is too long to compare line by line here. Its changes fall within ${lines} lines. History on your computer has them.`,
   missing: "This file is no longer here, or it’s hidden from this phone.",
   /** The server is older than this view, or stopped showing this workspace to the phone. */
   unsupportedServer:

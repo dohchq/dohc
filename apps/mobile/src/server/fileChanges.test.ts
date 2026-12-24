@@ -1,11 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { clipLine, groupChanges, readFileChanges } from "./fileChanges";
+import { clipLine, compareTexts, groupChanges, readFileChanges } from "./fileChanges";
 import { signedIn } from "./testApps";
 import { testServer } from "./testServer";
 
 const path = "/sync/ws-1/ops/fileChanges";
 const found = {
   ok: true,
+  path: "a.md",
   since: { atMs: 1 },
   changes: [{ id: "2", atMs: 2, by: [{ kind: "you" }] }],
   more: false,
@@ -67,4 +68,47 @@ it("cuts a very long line around its first changed word, and keeps the marks on 
   expect(text.startsWith("…") && text.endsWith("…")).toBe(true);
   expect(words.map(([start, end]) => text.slice(start, end))).toEqual(["NEW"]);
   expect(clipLine(long).text.startsWith("aaa")).toBe(true);
+});
+
+describe("the comparison", () => {
+  const shown = (before: string, after: string) => {
+    const result = compareTexts(before, after);
+    return "lines" in result
+      ? result.lines.filter(({ kind }) => kind !== "context").map((l) => `${l.kind} ${l.text}`)
+      : result;
+  };
+  const body = (count: number, edits: Record<number, string> = {}) =>
+    Array.from({ length: count }, (_, i) => `${edits[i] ?? `Line ${i}`}\n`).join("");
+
+  it("shows one edit in a long file as that edit", () => {
+    expect(shown(body(5000), body(5000, { 4000: "Edited" }))).toEqual([
+      "removed Line 4000",
+      "added Edited",
+    ]);
+    expect(shown(body(5000), body(5001))).toEqual(["added Line 5000"]);
+  });
+
+  it("never calls the lines between two distant edits removed", () => {
+    const edits = { 6: "First", 596: "Last" };
+    expect(shown(body(600), body(600, edits))).toEqual({ tooLong: 591 });
+    expect(shown(body(300), body(300, { 6: "First", 290: "Last" }))).toEqual([
+      "removed Line 6",
+      "added First",
+      expect.stringMatching(/^note \d+ unchanged lines hidden$/u),
+      "removed Line 290",
+      "added Last",
+    ]);
+  });
+
+  it("says when only the ending differs, or nothing does", () => {
+    expect(shown("a\n", "a")).toEqual(["note Only line endings or the final newline changed"]);
+    expect(shown("a\n", "a\n")).toEqual(["note No text changes"]);
+  });
+
+  it("shows where two very long lines part", () => {
+    const long = "x".repeat(120_000);
+    const result = compareTexts(`${long}old\n`, `${long}new\n`);
+    const drawn = "lines" in result ? result.lines.map((l) => clipLine(l.text, l.words).text) : [];
+    expect(drawn.map((text) => text.slice(-3))).toEqual(["old", "new"]);
+  });
 });

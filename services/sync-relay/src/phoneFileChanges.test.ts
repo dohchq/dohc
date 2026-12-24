@@ -9,6 +9,7 @@ import {
   PHONE_READS,
 } from "@dohc/workspace-contracts/phone-reads";
 import { afterEach, describe, expect, it } from "vitest";
+import { phoneFileChange } from "./phoneFileChanges";
 import { saveAccountName } from "./storage/accountNames";
 import type { StorageContext } from "./storage/context";
 import {
@@ -65,9 +66,18 @@ async function fixture() {
     objectId: string,
     momentId: string,
     text: string,
-    options: { path?: string; authors?: unknown[]; versionId?: string } = {},
+    options: {
+      path?: string;
+      authors?: unknown[];
+      versionId?: string;
+      /** The text it started from, when that isn't the last one written here. */
+      from?: string;
+      payload?: Record<string, unknown>;
+    } = {},
   ) => {
-    const before = last.get(objectId);
+    const newest = last.get(objectId);
+    const before =
+      newest && options.from !== undefined ? { ...newest, text: options.from } : newest;
     const path = options.path ?? before?.path ?? `docs/${objectId}.md`;
     await putBlob(h, "ana", ws, text);
     await appendLog(h, "ana", ws, [
@@ -77,9 +87,10 @@ async function fixture() {
         versionId: options.versionId ?? "main",
         ...(before && { beforeContent: before.text, beforePath: before.path }),
         ...(before && before.path !== path ? { operation: "rename" } : {}),
+        ...(options.payload && { payload: options.payload }),
       }),
     ]);
-    if (!options.versionId) last.set(objectId, { path, text });
+    if (!options.versionId && options.from === undefined) last.set(objectId, { path, text });
     if (options.authors)
       storage.db
         .prepare(
@@ -108,6 +119,7 @@ describe("what changed in a file since the phone last showed it", () => {
     // The owner's own latest edit doesn't hide the agent's before it.
     expect(answer).toEqual({
       ok: true,
+      path: "docs/plan.md",
       since: { atMs: 1000 },
       changes: [
         { id: "four", atMs: 1003, by: [{ kind: "you" }] },
@@ -129,6 +141,7 @@ describe("what changed in a file since the phone last showed it", () => {
     for (const since of ["gone", "elsewhere"])
       expect(await read("plan", since)).toEqual({
         ok: true,
+        path: "docs/plan.md",
         since: null,
         changes: [{ id: "two", atMs: 1001, by: [] }],
         more: true,
@@ -142,7 +155,16 @@ describe("what changed in a file since the phone last showed it", () => {
     expect(await read("list", "l1")).toMatchObject({ comparison: { kind: "unsupported" } });
     await write("big", "b1", "small\n");
     await write("big", "b2", "x".repeat(PHONE_FILE_CHANGES_TEXT_MAX_BYTES + 1));
-    expect(await read("big", "b1")).toMatchObject({ comparison: { kind: "too-large" } });
+    expect(await read("big", "b1")).toMatchObject({
+      comparison: {
+        kind: "too-large",
+        limitBytes: PHONE_FILE_CHANGES_TEXT_MAX_BYTES,
+        actualBytes: PHONE_FILE_CHANGES_TEXT_MAX_BYTES + 1,
+      },
+    });
+    await write("blob", "z1", "text\n");
+    await write("blob", "z2", "a\0b");
+    expect(await read("blob", "z1")).toMatchObject({ comparison: { kind: "binary" } });
     await write("busy", "busy-0", "0");
     for (let n = 1; n <= PHONE_FILE_CHANGES_MAX + 1; n++) await write("busy", `busy-${n}`, `${n}`);
     const busy = await read("busy", "busy-0");
@@ -157,6 +179,105 @@ describe("what changed in a file since the phone last showed it", () => {
     expect(await read("plan", "one")).toMatchObject({
       since: { atMs: 1000 },
       comparison: { kind: "not-kept" },
+    });
+  });
+
+  it("follows the saves the file took, not one that lost to another", async () => {
+    const { storage, read, write } = await fixture();
+    const marked = (path: string, objectId: string) =>
+      phoneFileChange(storage, { workspaceId: ws, userId: "ana", path, objectId }).change?.id;
+    await write("tasks", "a", "A\n", { path: "docs/tasks.txt" });
+    await write("tasks", "b", "B\n");
+    // Saved from A on another computer, and refused: the file still holds B. It claims a size and kind of its own.
+    await write("tasks", "c", "C\n", {
+      from: "A\n",
+      payload: { payloadAfterContentKind: "binary", payloadAfterByteLength: 9_000_000 },
+    });
+    expect(marked("docs/tasks.txt", "tasks")).toBe("b");
+    expect(await read("tasks", "a")).toMatchObject({
+      changes: [{ id: "b" }],
+      more: true,
+      comparison: { kind: "text", before: "A\n", after: "B\n" },
+    });
+    await write("tasks", "d", "D\n");
+    expect(await read("tasks", "b")).toMatchObject({
+      since: { atMs: 1001 },
+      changes: [{ id: "d" }],
+      more: true,
+      comparison: { kind: "text", before: "B\n", after: "D\n" },
+    });
+    // A refused rename doesn't take the file away, or give it another name.
+    await write("tasks", "stale-move", "C\n", { from: "C\n", path: "docs/other.txt" });
+    expect(marked("docs/tasks.txt", "tasks")).toBe("d");
+    expect(await read("tasks", "d")).toMatchObject({
+      ok: true,
+      path: "docs/tasks.txt",
+      changes: [],
+    });
+    // The owner's page takes a save made from an older text, which replaces the one before it.
+    await write("plan", "one", "A\n");
+    await write("plan", "two", "B\n");
+    await write("plan", "three", "C\n", { from: "A\n" });
+    expect(marked("docs/plan.md", "plan")).toBe("three");
+    expect(await read("plan", "two")).toMatchObject({
+      changes: [{ id: "three" }],
+      more: false,
+      comparison: { kind: "text", before: "B\n", after: "C\n" },
+    });
+    expect(await read("plan", "one")).toMatchObject({
+      changes: [{ id: "three" }],
+      more: true,
+      comparison: { kind: "text", before: "A\n", after: "C\n" },
+    });
+  });
+
+  it("starts over after a restore, and lists everyone however many there are", async () => {
+    const { read, write, storage } = await fixture();
+    await write("plan", "one", "Pack\n");
+    await write("plan", "two", "Book\n");
+    storage.db
+      .prepare(
+        `UPDATE sync_relay_workspaces SET epoch_log_floor =
+           (SELECT relay_seq FROM sync_relay_object_moments WHERE moment_id = 'one') WHERE workspace_id = ?`,
+      )
+      .run(ws);
+    expect(await read("plan", "one")).toMatchObject({
+      since: null,
+      changes: [{ id: "two" }],
+      more: true,
+      comparison: { kind: "not-kept" },
+    });
+    const many = Array.from({ length: 65 }, (_, n) => ({
+      kind: "human",
+      humanId: `person-${n}`,
+      humanName: `Person ${n}`,
+    }));
+    await write("plan", "three", "Pay\n", { authors: many });
+    const answer = await read("plan", "two");
+    expect(answer.ok && answer.changes[0]!.by).toHaveLength(65);
+  });
+
+  it("follows a file through a deletion and back", async () => {
+    const { h, read, write } = await fixture();
+    await write("plan", "one", "Pack\n");
+    const at = { objectId: "plan", beforePath: "docs/plan.md" };
+    await appendLog(h, "ana", ws, [
+      moment("docs/plan.md", "", {
+        ...at,
+        momentId: "gone",
+        operation: "delete",
+        beforeContent: "Pack\n",
+        afterContent: null,
+        afterPath: null,
+      }),
+      moment("docs/plan.md", "Pack\n", { objectId: "plan", momentId: "restored" }),
+    ]);
+    await write("plan", "two", "Book\n");
+    expect(await read("plan", "one")).toMatchObject({
+      since: { atMs: 1000 },
+      changes: [{ id: "two" }, { id: "restored" }, { id: "gone" }],
+      more: false,
+      comparison: { kind: "text", before: "Pack\n", after: "Book\n" },
     });
   });
 
@@ -176,8 +297,12 @@ describe("what changed in a file since the phone last showed it", () => {
     // Between two versions that show, the one that didn't is left out, and the answer says so.
     await write("key", "hidden", "token=3\n", { path: "docs/.env" });
     await write("key", "back", "nothing more\n", { path: "docs/key.md" });
+    await write("key", "again", "nothing at all\n");
     const across = await read("key", "shown");
-    expect(across).toMatchObject({ more: true, changes: [{ id: "back" }, { id: "later" }] });
+    expect(across).toMatchObject({
+      more: true,
+      changes: [{ id: "again" }, { id: "back" }, { id: "later" }],
+    });
     expect(JSON.stringify(across)).not.toMatch(/token|\.env/u);
   });
 
