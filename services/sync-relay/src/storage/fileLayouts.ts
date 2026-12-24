@@ -27,7 +27,12 @@ export function createLargeFileTables(db: SqliteDb): void {
       relay_seq INTEGER PRIMARY KEY REFERENCES sync_relay_log(relay_seq) ON DELETE CASCADE,
       replaced_path TEXT NOT NULL,
       replaced_sha256 TEXT NOT NULL
-    ) STRICT`);
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS sync_relay_large_file_left_out_snapshots (
+      relay_seq INTEGER NOT NULL REFERENCES sync_relay_log(relay_seq) ON DELETE CASCADE,
+      ordinal INTEGER NOT NULL,
+      PRIMARY KEY(relay_seq,ordinal)
+    ) STRICT, WITHOUT ROWID`);
 }
 
 function createLayoutTables(db: SqliteDb): void {

@@ -575,11 +575,49 @@ it("begins a version with a large file once, whatever its name was the second ti
     // Read again after a change, the version still began with the file.
     home.change("m1", start, { path: "end.mov", sha: sha("b") }, copy);
     const taken = (relaySeq: number) =>
-      largeFilesOf(home.db as unknown as SqliteDb).takenSnapshots("ws", relaySeq, {
-        ...copy,
-        forkSnapshots: [forkRow("film", "film.mov")],
-      }).length;
+      largeFilesOf(home.db as unknown as SqliteDb).takenSnapshots(relaySeq, [
+        forkRow("film", "film.mov"),
+      ]).length;
     expect([taken(1), taken(2)]).toEqual([1, 0]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("keeps another file where a version sent again names a large one", () => {
+  const home = largeFileHome();
+  try {
+    const start = versionOf(home, { film: "film.mov" })("film");
+    home.change("m1", start, null, copy);
+    versionOf(home, { other: "film.mov", film: "film.mov" });
+    expect(home.files("copy")).toEqual(["film.mov=a"]);
+    home.change("m2", start, null, { ...copy, answersMomentId: "m1" });
+    expect(home.files("copy")).toEqual(["film.mov=a"]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("takes the large file a version began with after a change that says no path", () => {
+  const home = largeFileHome();
+  try {
+    const nowhere = { ...copy, path: null, payloadAfterPath: null };
+    home.change("m1", null, { path: "cut.mov", sha: sha("b") }, nowhere);
+    versionOf(home, { film: "film.mov" });
+    expect(home.files("copy")).toEqual(["film.mov=a"]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("shares only the file a version took of two at one name", () => {
+  const home = largeFileHome();
+  try {
+    home.db.exec("INSERT INTO sync_relay_large_file_objects VALUES ('ws','clip')");
+    const rows = [forkRow("film", "film.mov"), forkRow("clip", "film.mov")];
+    home.append("version.create", { ...copy, forkSnapshots: rows });
+    const largeFiles = largeFilesOf(home.db as unknown as SqliteDb);
+    expect(largeFiles.takenSnapshots(1, rows)).toEqual([rows[0]]);
   } finally {
     home.db.close();
   }

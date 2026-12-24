@@ -11,7 +11,7 @@ import { rowToLogRow } from "./rows";
 import { outsideCanvasListFoldersSql } from "./canvasListFolders";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import type { StorageContext } from "./context";
-import type { LargeFiles } from "./largeFiles";
+import type { LargeFileChange, LargeFiles } from "./largeFiles";
 import { pathCollisionKey } from "../pathCollisionKey";
 import { parseCollectionRecordIdentity } from "@dohc/workspace-contracts/collection-values";
 
@@ -346,7 +346,7 @@ export function currentFileStatements(db: SqliteDb): CurrentFileStatements {
     // What is where the version began with this file, and what put it there. The
     // file can come after changes to it, and every change follows it.
     begunWith: db.prepare(
-      `SELECT f.path, f.blob_sha256, 0 AS relay_seq, l.payload_json
+      `SELECT f.path, f.blob_sha256, 0 AS relay_seq, l.relay_seq AS begun_seq, l.payload_json
        FROM sync_relay_work_reference_snapshot_objects s
        JOIN sync_relay_current_files f INDEXED BY idx_sync_relay_current_files_path
          ON f.workspace_id = s.workspace_id AND f.version_id = s.version_id AND f.path = s.path
@@ -390,20 +390,21 @@ function currentFileOf(
   workspaceId: string,
   objectId: string,
   versionId: string,
+  largeFiles: Pick<LargeFiles, "takenSnapshots">,
 ): Record<string, unknown> | undefined {
   const changed = statements.ofObject.get(workspaceId, objectId, versionId);
   if (changed) return changed;
   const row = statements.begunWith.get(workspaceId, objectId, versionId);
   const payload = row && asRecord(JSON.parse(String(row.payload_json)));
   const files = Array.isArray(payload?.forkSnapshots) ? payload.forkSnapshots : [];
-  const begunWith = files
+  const begunWith = largeFiles
+    .takenSnapshots(Number(row?.begun_seq), files)
     .map(asRecord)
     .find(
       (file) =>
         file?.objectId === objectId &&
         file.path === row?.path &&
-        file.blobSha256 === row?.blob_sha256 &&
-        file.forkBaseOnly !== true,
+        file.blobSha256 === row?.blob_sha256,
     );
   return begunWith ? { ...row, moment_id: begunWith.latestMomentId } : undefined;
 }
@@ -448,8 +449,8 @@ function comesAfter(
 
 /**
  * For a file that was ever large, a change takes effect only when it follows
- * the one that is current here, so the file never has two names. Returns the
- * file it replaced when that is not the one it starts from.
+ * the one that is current here, so the file never has two names. A version takes
+ * such a file it began with once. Returns what differs from what the change says.
  */
 export function applyCurrentFileOp(
   statements: CurrentFileStatements,
@@ -457,9 +458,9 @@ export function applyCurrentFileOp(
   opKind: string,
   payloadJson: string,
   relaySeq: number,
-  largeFiles: Pick<LargeFiles, "wasLarge" | "takenSnapshots">,
+  largeFiles: Pick<LargeFiles, "wasLarge" | "hadBefore" | "takenSnapshots">,
   replacesStoredFile: () => boolean = () => false,
-): { path: string; sha256: string } | "outdated" | undefined {
+): LargeFileChange | undefined {
   let parsed: unknown;
   try {
     parsed = JSON.parse(payloadJson);
@@ -472,13 +473,28 @@ export function applyCurrentFileOp(
   if (opKind === "version.create") {
     const versionId = readableString(payload.versionId);
     if (!versionId) return;
-    for (const rawSnapshot of largeFiles.takenSnapshots(workspaceId, relaySeq, payload)) {
+    const forkSnapshots = Array.isArray(payload.forkSnapshots) ? payload.forkSnapshots : [];
+    const leftOut: number[] = [];
+    const taken = new Set<string>();
+    for (const [ordinal, rawSnapshot] of forkSnapshots.entries()) {
       const snapshot = asRecord(rawSnapshot);
-      if (!snapshot) continue;
+      if (!snapshot || snapshot.forkBaseOnly === true) continue;
       const path = trackedPath(snapshot.path);
       const blobSha256 = digest(snapshot.blobSha256);
-      if (!path || !blobSha256) continue;
-      if (statements.get.get(workspaceId, versionId, path) !== undefined) continue;
+      const isFree =
+        path !== null &&
+        blobSha256 !== null &&
+        statements.get.get(workspaceId, versionId, path) === undefined;
+      const objectId = readableString(snapshot.objectId);
+      if (objectId !== null && largeFiles.wasLarge(workspaceId, objectId)) {
+        const file = { workspaceId, versionId, objectId, path: path ?? "", relaySeq };
+        if (!isFree || taken.has(objectId) || largeFiles.hadBefore(file)) {
+          leftOut.push(ordinal);
+          continue;
+        }
+        taken.add(objectId);
+      }
+      if (!isFree) continue;
       putCurrentFile(statements, {
         workspaceId,
         versionId,
@@ -488,7 +504,7 @@ export function applyCurrentFileOp(
         relaySeq,
       });
     }
-    return;
+    return leftOut.length > 0 ? { leftOut } : undefined;
   }
 
   if (opKind !== "moment.append") return;
@@ -512,7 +528,7 @@ export function applyCurrentFileOp(
   if (isTracked) {
     // No computer can take a change without these, and none could be found again.
     if (!objectMomentFromMomentValue(payload)) return noEffect;
-    const here = currentFileOf(statements, workspaceId, objectId, versionId);
+    const here = currentFileOf(statements, workspaceId, objectId, versionId, largeFiles);
     // Another file at the name it starts from is not the file it is about.
     if (!here && before && statements.get.get(workspaceId, versionId, before.path)) return noEffect;
     if (here && (before?.path !== here.path || before?.blobSha256 !== here.blob_sha256)) {

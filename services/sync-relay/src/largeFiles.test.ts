@@ -272,6 +272,7 @@ describe("receiving", () => {
       const { db } = storage as unknown as { db: SqliteDb };
       db.exec("DROP TABLE sync_relay_large_file_outdated_ops");
       db.exec("DROP TABLE sync_relay_large_file_replacements");
+      db.exec("DROP TABLE sync_relay_large_file_left_out_snapshots");
       const path = storagePath(storage);
       closeTestStorage(storage);
       const again = engine(handler(reopenTestStorage(path, { largeFiles: on })));
@@ -757,6 +758,45 @@ describe("access", () => {
       ).toEqual(files);
     },
   );
+
+  it("goes on sharing a version's small file after the file became large elsewhere", async () => {
+    const { h, storage, write } = await shared();
+    const small = sha256Hex("first");
+    const inCopy = { versionId: "copy" };
+    const row = {
+      path: "docs/clip.mov",
+      objectId: "clip",
+      blobSha256: small,
+      contentKind: "binary",
+      updatedAtMs: 1,
+      latestMomentId: "moment-0",
+      metadata: {},
+    };
+    // A rename to a name in use has no effect, and the version is sent after it.
+    await write("docs/cut.mov", null, sha256Hex("note"), "other", undefined, inCopy);
+    await write("docs/cut.mov", small, small, "clip", "docs/clip.mov", inCopy);
+    const version = { versionId: "copy", name: "Copy", kind: "named", createdAtMs: 1 };
+    const begin = logOp("version.create", { ...version, forkSnapshots: [row] });
+    const response = await engine(h).append([{ ...begin, originSeq: 0 }], "origin-b");
+    expect(response.status, await response.clone().text()).toBe(200);
+    const read = async (access: "view" | "edit", share: string) => {
+      const reader = `copy-${access}`;
+      const log = await h(request(reader, `/sync/shares/${share}/log?since=0`));
+      const blob = await h(request(reader, `/sync/shares/${share}/blobs/${small}`));
+      return [JSON.stringify((await json(log)).ops).includes("docs/clip.mov"), blob.status];
+    };
+    const shares = await Promise.all(
+      (["view", "edit"] as const).map(async (access) => {
+        const recipient = { recipientUserId: `copy-${access}`, versionId: "copy" };
+        const id = await createShare(h, OWNER, HOME, { ...recipient, paths: ["docs"], access });
+        return [access, id] as const;
+      }),
+    );
+    for (const share of shares) expect(await read(...share)).toEqual([true, 200]);
+    await write("docs/clip.mov", small, file.sha256);
+    expect(storage.largeFiles.wasLarge(HOME, "clip")).toBe(true);
+    for (const share of shares) expect(await read(...share)).toEqual([true, 200]);
+  });
 
   it("keeps the earlier content of an answer that started outside the folder", async () => {
     const { write, linked, h, shares } = await shared();
