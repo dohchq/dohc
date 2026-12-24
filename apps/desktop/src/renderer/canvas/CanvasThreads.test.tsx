@@ -346,6 +346,62 @@ it("shows a child that needs an answer, and says whose thread a message goes to"
   expect(await screen.findByLabelText("Message Check shipping")).toBeTruthy();
 });
 
+const asks: CanvasThreadView = { ...main, status: "waiting", waiting: true, questionId: "q" };
+const box = () => screen.queryByRole<HTMLTextAreaElement>("textbox");
+
+it("keeps the message someone is writing when the thread asks something, and sends it after", async () => {
+  thread();
+  const composer = await screen.findByRole<HTMLTextAreaElement>("textbox");
+  act(() => composer.focus());
+  fireEvent.change(composer, { target: { value: "Use the blue" } });
+  await reads(asks);
+  expect(screen.getByRole("button", { name: "Answer question" })).toBeTruthy();
+  expect(box()).toBe(composer);
+  expect(document.activeElement).toBe(composer);
+  fireEvent.change(composer, { target: { value: "Use the blue one" } });
+
+  // It can't go while the thread waits.
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send to thread" });
+  expect(send.disabled).toBe(true);
+  fireEvent.keyDown(composer, { key: "Enter" });
+  await act(async () => undefined);
+  expect(bridgeMock.sendCanvasThread).not.toHaveBeenCalled();
+
+  // Unsent text keeps the box without focus too.
+  act(() => composer.blur());
+  expect(box()?.value).toBe("Use the blue one");
+
+  await reads(main);
+  expect(screen.queryByRole("button", { name: "Answer question" })).toBeNull();
+  expect(box()).toBe(composer);
+  fireEvent.keyDown(composer, { key: "Enter" });
+  await waitFor(() =>
+    expect(bridgeMock.sendCanvasThread).toHaveBeenCalledWith(
+      expect.objectContaining({ message: "Use the blue one" }),
+    ),
+  );
+});
+
+it("keeps an empty message box only while it has focus when the thread asks something", async () => {
+  thread();
+  const composer = await screen.findByRole("textbox");
+  await reads(asks);
+  expect(box()).toBeNull();
+  await reads(main);
+
+  act(() => screen.getByRole("textbox").focus());
+  await reads(asks);
+  expect(box()).toBe(document.activeElement);
+  // A press on a button would otherwise move it before the click lands.
+  expect(fireEvent.mouseDown(screen.getByRole("button", { name: "Answer question" }))).toBe(false);
+  act(() => box()!.blur());
+  expect(box()).toBeNull();
+  expect(composer.isConnected).toBe(false);
+
+  await reads({ ...asks, readOnly: true, questionId: null });
+  expect(box()).toBeNull();
+});
+
 it("keeps the way back when a child can't be read", async () => {
   const child = { id: "research", title: "Check shipping", status: "idle", waiting: false };
   views.main = { ...main, children: [child] };
