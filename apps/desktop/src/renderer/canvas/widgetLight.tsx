@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ACK_MS, EASE, MOTION, animate, prefersReducedMotion } from "../reducedMotion";
+import { ACK_MS, MOTION, animate, prefersReducedMotion } from "../reducedMotion";
 import "./widgetLight.css";
 
 const PULSE_MS = MOTION.move * 4;
@@ -32,9 +32,8 @@ export function WidgetLight(props: { lit: boolean; succeeded: boolean; zoom: num
     const ending = still
       ? null
       : succeeded
-        ? el!.animate([{}, { opacity: 1, offset: 0.35 }, { opacity: 0 }], {
+        ? animate(el!, [{}, { opacity: 1, offset: 0.35 }, { opacity: 0 }], "move", {
             duration: PULSE_MS,
-            easing: EASE.settle,
             fill: "forwards",
           })
         : animate(el!, [{}, { opacity: 0 }], "exit");
