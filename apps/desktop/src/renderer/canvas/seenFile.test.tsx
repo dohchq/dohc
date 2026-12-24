@@ -102,6 +102,7 @@ it("lights a file that changed while its canvas was closed, or that is gone", as
       <SeenGone />
     </SeenWidgetProvider>,
   );
+  await pass(2_000);
   expect(lit()).toBe(true);
 });
 
@@ -408,20 +409,27 @@ it("compares the other records when one can't be read, and any spelling of .md",
 });
 
 it("lights an app or list whose source is gone, once, and again when it is back", async () => {
-  const gone = () =>
-    render(
+  const gone = async (ms = 2_000) => {
+    const view = render(
       <SeenWidgetProvider seen={seen} id="a">
         <SeenGone />
       </SeenWidgetProvider>,
     );
-  gone().unmount();
+    await pass(ms);
+    view.unmount();
+  };
+  await gone();
   expect(lit()).toBe(false);
   seen = new SeenCanvas("home", "other");
   seen.app("a", { kind: "files", digest: "1" });
-  gone().unmount();
+  // Missing only for a moment, such as while it loads.
+  await gone(1_000);
+  await pass(5_000);
+  expect(lit()).toBe(false);
+  await gone();
   expect(lit()).toBe(true);
   seen.seen("a");
-  gone().unmount();
+  await gone();
   expect(lit()).toBe(false);
   seen.app("a", { kind: "files", digest: "1" });
   expect(lit()).toBe(true);

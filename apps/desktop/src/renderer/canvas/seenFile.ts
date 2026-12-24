@@ -94,10 +94,17 @@ export function SeenFolder(props: {
 }
 export const seenRecord = hash;
 
-/** A widget's source is missing, which it says in place of its content. */
+/**
+ * A widget's source is missing, which it says in place of its content. A source that is being moved
+ * or is still loading can be missing for a moment, so only one that stays missing is news.
+ */
 export function SeenGone(): null {
   const seen = useSeenWidget();
-  useEffect(() => seen?.gone(), [seen]);
+  useEffect(() => {
+    if (!seen) return;
+    const timer = setTimeout(() => seen.gone(), RUN_MS);
+    return () => clearTimeout(timer);
+  }, [seen]);
   return null;
 }
 
