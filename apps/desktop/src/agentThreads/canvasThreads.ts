@@ -129,11 +129,12 @@ export function createCanvasThreads(deps: {
       const rows = await load();
       const mine = rows.filter((row) => row.workspaceId === workspaceId);
       if (!mine.length) return [];
-      const work = await threadWork.read([...new Set(rows.map((row) => row.threadId))].sort());
+      const threads = (of: LocalLink[]) => [...new Set(of.map((row) => row.threadId))].sort();
+      const work = await threadWork.read(threads(mine), threads(rows));
       if (!(await owns())) return [];
       return mine.map(({ id, threadId }) => ({
         linkId: id,
-        ...(work.get(threadId) ?? { working: false }),
+        ...(work.get(threadId) ?? { working: false, runIds: [] }),
       }));
     },
     async linkCanvasThread({ source, bounds, ...scope }, { operation }) {

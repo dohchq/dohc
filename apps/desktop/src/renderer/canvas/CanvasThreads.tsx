@@ -177,14 +177,19 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
   const childId = child?.id;
   const target = { workspaceId, canvasId, linkId: link.id, childId };
   const session = useWorkspaceSession();
+  const key = JSON.stringify(target);
   const read = useWorkspaceQuery(session, {
-    key: JSON.stringify(target),
+    key,
     load: () => bridge().readCanvasThread(target),
   });
   const { retry, pending, value } = read;
   const view = value && "messages" in value ? value : undefined;
   const accessProblem = value && "accessProblem" in value ? value.accessProblem : undefined;
-  const failed = read.error !== null || !!accessProblem;
+  // A retry clears the error. Its words stay until the answer comes, so they don't blink.
+  const shown = useRef<{ key: string; error: unknown }>({ key, error: null });
+  if (!pending || shown.current.key !== key) shown.current = { key, error: read.error };
+  const readError = shown.current.error;
+  const failed = readError !== null || !!accessProblem;
   const [guest, share] = useState(false);
   const [question, answer] = useState<string>();
   const [error, setError] = useState("");
@@ -355,7 +360,7 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
       )}
       {failed && (
         <div className="cv-thread-notice" role="alert">
-          {accessProblem ?? withErrorWords("Could not refresh this thread.", read.error)}
+          {accessProblem ?? withErrorWords("Could not refresh this thread.", readError)}
           {accessProblem ? (
             <Reconnect retry={retry} />
           ) : (

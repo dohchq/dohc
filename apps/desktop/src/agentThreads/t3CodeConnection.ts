@@ -5,6 +5,7 @@ import {
   canvasConversation,
   canvasChildren,
   listT3CodeThreadActivity,
+  lookAtT3CodeThread,
   listT3CodeModels,
   listT3CodeProjects,
   listT3CodeThreads,
@@ -72,6 +73,7 @@ export interface T3CodeConnection extends AgentThreadTool {
     input: Parameters<typeof listT3CodeThreadActivity>[1],
     signal?: AbortSignal,
   ): ReturnType<typeof listT3CodeThreadActivity>;
+  look(threadId: string, signal?: AbortSignal): ReturnType<typeof lookAtT3CodeThread>;
   startThread(input: Parameters<typeof startT3CodeThread>[1]): Promise<{ id: string }>;
   thread(threadId: string, signal?: AbortSignal): Promise<T3CodeThreadState>;
   /** Where one run of a thread stands, asked by its id. */
@@ -150,7 +152,9 @@ export function createT3CodeConnection(dependencies: {
     try {
       return await call(await current);
     } catch (error) {
-      if (opening === current) drop();
+      // A thread that is gone says nothing about the session, which others may be using.
+      const gone = error instanceof T3CodeError && error.problem === "thread-gone";
+      if (opening === current && !gone) drop();
       // T3 Code no longer takes this sign-in, so dohc keeps it no longer.
       if (error instanceof T3CodeError && error.problem === "not-allowed" && made === changes)
         await change(() => store.clear());
@@ -205,6 +209,7 @@ export function createT3CodeConnection(dependencies: {
     children: (projectId, parent, signal) =>
       use((session) => canvasChildren(session, projectId, parent, signal)),
     activity: (input, signal) => use((session) => listT3CodeThreadActivity(session, input, signal)),
+    look: (threadId, signal) => use((session) => lookAtT3CodeThread(session, threadId, signal)),
     startThread: (input) => use((session) => startT3CodeThread(session, input)),
     thread: (threadId, signal) => use((session) => readT3CodeThread(session, threadId, signal)),
     run: (threadId, runId, signal) =>

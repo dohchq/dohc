@@ -324,6 +324,18 @@ test("a thread is lit while it or its subagent works, and goes dark when T3 Code
     });
     const set = (which: typeof thread, status: string, latestRunId: string) =>
       Object.assign(which, { status, latestRunId, updatedAt: new Date().toISOString() });
+    const runsOf = ({ status, latestRunId, updatedAt }: typeof thread) =>
+      latestRunId === null
+        ? []
+        : [
+            {
+              runId: latestRunId,
+              status,
+              requestedAt: updatedAt,
+              startedAt: updatedAt,
+              completedAt: status === "running" ? null : updatedAt,
+            },
+          ];
     t3.tools.t3_project_list = () => ({
       projects: [{ id: "shop", title: "Shop" }],
       nextCursor: null,
@@ -340,6 +352,7 @@ test("a thread is lit while it or its subagent works, and goes dark when T3 Code
     });
     t3.tools.t3_thread_list = ({ statuses }) => ({
       threads: [thread, child]
+        .filter(({ settled }) => !settled)
         .filter(({ status }) => !statuses || (statuses as string[]).includes(status))
         .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)),
       nextCursor: null,
@@ -347,7 +360,7 @@ test("a thread is lit while it or its subagent works, and goes dark when T3 Code
     t3.tools.t3_thread_launch = () => ({ threadId: "design" });
     t3.tools.t3_thread_read = ({ threadId }) => ({
       thread: threadId === "design" ? thread : child,
-      recentRuns: [],
+      recentRuns: runsOf(threadId === "design" ? thread : child),
       items: [],
     });
     desktop = await launchDesktopApp({ workspace: temp });
@@ -414,6 +427,13 @@ test("a thread is lit while it or its subagent works, and goes dark when T3 Code
       delete t3.refusals.t3_thread_list;
       await expect(light).toHaveCount(1, { timeout: 20_000 });
       set(child, "failed", "run-3");
+      await expect(light).toHaveCount(0, { timeout: 15_000 });
+    });
+    await test.step("a subagent that leaves T3 Code's lists as it ends", async () => {
+      set(child, "running", "run-4");
+      await expect(light).toHaveCount(1, { timeout: 12_000 });
+      set(child, "completed", "run-4");
+      child.settled = true;
       await expect(light).toHaveCount(0, { timeout: 15_000 });
     });
   } finally {

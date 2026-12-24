@@ -1,4 +1,4 @@
-import { T3CodeError, type T3CodeThreadActivity } from "./t3Code";
+import { T3CodeError, type T3CodeThreadActivity, type T3CodeThreadLook } from "./t3Code";
 import type { T3CodeConnection } from "./t3CodeConnection";
 
 // Whether an agent is at work in each thread linked to a canvas, or in a
@@ -8,6 +8,8 @@ import type { T3CodeConnection } from "./t3CodeConnection";
 
 export interface ThreadWork {
   working: boolean;
+  // The runs at work, so a run's end can be matched with the run that was seen.
+  runIds: string[];
   // The newest run seen to end since dohc began to look.
   lastRun?: { id: string; finished: boolean; endedAtMs: number };
 }
@@ -15,24 +17,46 @@ export interface ThreadWork {
 // T3 Code can list a thread this late in its newest-first order.
 const LATE_MS = 60_000;
 // After a longer gap, such as a hidden window, reading every thread that
-// moved would cost too much, so each linked thread is asked for its own runs.
+// moved would cost too much, so each linked thread is asked for its own run.
 const GAP_MS = 120_000;
 const PROMPT_CHECK_MS = 15_000;
-// Homes and windows that ask together share one read.
+const SILENT_MS = 15_000;
+const GONE_MS = 300_000;
+// Windows that ask together share one read.
 const SHARED_MS = 3_000;
 const READ_MS = 15_000;
+const TOGETHER = 5;
+const PARENTS_MAX = 5_000;
 const AT_WORK = ["preparing", "starting", "running"];
 const OPEN = [...AT_WORK, "queued", "waiting"];
-// These stop every read, so they aren't about one thread.
+// These stop every read, so they aren't about one thread or project.
 const UNREACHABLE = ["not-running", "not-this-computer", "not-allowed", "cannot-allow-here"];
 
 interface Known {
+  projectId: string;
   runId: string | null;
   open: boolean;
+  atWork: boolean;
+  askedAtMs: number;
+}
+type Row = Omit<T3CodeThreadActivity, "updatedAtMs"> & { endedAtMs: number | null };
+
+// The refusal itself when it is about one thread or project, which must not hide the others.
+async function unlessRefused<T>(answer: Promise<T>): Promise<T | T3CodeError> {
+  try {
+    return await answer;
+  } catch (error) {
+    if (!(error instanceof T3CodeError) || UNREACHABLE.includes(error.problem)) throw error;
+    return error;
+  }
+}
+async function each<T>(all: Iterable<T>, act: (one: T) => Promise<void>) {
+  const left = [...all];
+  while (left.length) await Promise.all(left.splice(0, TOGETHER).map(act));
 }
 
 export function createThreadWork(
-  t3: Pick<T3CodeConnection, "activity" | "conversation" | "thread">,
+  t3: Pick<T3CodeConnection, "activity" | "look" | "thread">,
   nowMs: () => number = Date.now,
 ) {
   const projects = new Map<string, string>();
@@ -40,24 +64,25 @@ export function createThreadWork(
   const known = new Map<string, Known>();
   const ends = new Map<string, NonNullable<ThreadWork["lastRun"]>>();
   const prompts = new Map<string, { runId: string | null; atMs: number; waiting: boolean }>();
+  const silentUntil = new Map<string, number>();
   const readAt = new Map<string, number>();
+  const answers = new Map<string, { working: Map<string, string[]>; failed: boolean }>();
   let last: { key: string; atMs: number; work: Promise<Map<string, ThreadWork>> } | null = null;
   let reads: Promise<unknown> = Promise.resolve();
 
-  async function describe(threadId: string, signal: AbortSignal) {
-    let thread;
-    try {
-      ({ thread } = await t3.conversation(threadId, signal));
-    } catch (error) {
-      if (!(error instanceof T3CodeError) || UNREACHABLE.includes(error.problem)) throw error;
-      // A thread that is gone from T3 Code does no work, and must not hide the others'.
-      return;
+  // One thread's own answer. A thread that gives none is left alone for a while.
+  async function look(threadId: string, signal: AbortSignal): Promise<T3CodeThreadLook | null> {
+    if ((silentUntil.get(threadId) ?? 0) > nowMs()) return null;
+    const is = await unlessRefused(t3.look(threadId, signal));
+    if (is instanceof T3CodeError) {
+      const gone = is.problem === "thread-gone";
+      if (gone) known.delete(threadId);
+      silentUntil.set(threadId, nowMs() + (gone ? GONE_MS : SILENT_MS));
+      return null;
     }
-    projects.set(threadId, thread.projectId);
-    parents.set(
-      threadId,
-      thread.relationshipToParent === "subagent" ? (thread.parentThreadId ?? null) : null,
-    );
+    silentUntil.delete(threadId);
+    parents.set(threadId, is.subagentOf);
+    return is;
   }
   // The linked threads this one works for: itself, and any it is a subagent under.
   async function linkedAbove(id: string, linked: Set<string>, signal: AbortSignal) {
@@ -66,31 +91,30 @@ export function createThreadWork(
     for (let at: string | null = id; at !== null && !seen.has(at); at = parents.get(at) ?? null) {
       seen.add(at);
       if (linked.has(at)) above.push(at);
-      if (!parents.has(at)) await describe(at, signal);
+      if (!parents.has(at)) await look(at, signal);
     }
     return above;
   }
-  async function waitsPrivately(row: T3CodeThreadActivity, signal: AbortSignal) {
+  async function waitsOnPerson(row: Row, signal: AbortSignal) {
+    if (row.waiting) return true;
     const was = prompts.get(row.threadId);
     if (was && was.runId === row.runId && nowMs() - was.atMs < PROMPT_CHECK_MS) return was.waiting;
-    const { waitingOnPerson } = await t3.thread(row.threadId, signal);
-    prompts.set(row.threadId, { runId: row.runId, atMs: nowMs(), waiting: waitingOnPerson });
-    return waitingOnPerson;
-  }
-  function end(linked: string, run: NonNullable<ThreadWork["lastRun"]>) {
-    if ((ends.get(linked)?.endedAtMs ?? 0) <= run.endedAtMs) ends.set(linked, run);
+    const is = await unlessRefused(t3.thread(row.threadId, signal));
+    if (is instanceof T3CodeError) return false;
+    prompts.set(row.threadId, { runId: row.runId, atMs: nowMs(), waiting: is.waitingOnPerson });
+    return is.waitingOnPerson;
   }
 
   async function readProject(projectId: string, linked: Set<string>, signal: AbortSignal) {
     const startedAtMs = nowMs();
     const before = readAt.get(projectId);
-    const rows = new Map<string, T3CodeThreadActivity>();
+    const rows = new Map<string, Row & { updatedAtMs?: number }>();
     const page = async (atWork: boolean, until: number) => {
       let cursor: number | undefined;
       do {
         const { threads, nextCursor } = await t3.activity({ projectId, atWork, cursor }, signal);
         for (const row of threads) {
-          rows.set(row.threadId, row);
+          rows.set(row.threadId, { ...row, endedAtMs: null });
           parents.set(row.threadId, row.subagentOf);
         }
         cursor = threads.some(({ updatedAtMs }) => updatedAtMs < until)
@@ -102,66 +126,104 @@ export function createThreadWork(
     const gap = before !== undefined && startedAtMs - before > GAP_MS;
     if (before !== undefined && !gap) await page(false, before - LATE_MS);
 
-    const working = new Set<string>();
+    // A thread that was at work and is in no list now, such as one settled as it
+    // ended, says itself how it went. One that waits is asked less often.
+    const missing = new Set(gap ? [...linked].filter((id) => !rows.has(id)) : []);
+    for (const [id, was] of known) {
+      if (was.projectId !== projectId || rows.has(id)) continue;
+      if (!was.open) known.delete(id);
+      else if (gap || was.atWork || startedAtMs - was.askedAtMs >= PROMPT_CHECK_MS) missing.add(id);
+    }
+    await each(missing, async (id) => {
+      const is = await look(id, signal);
+      if (is) rows.set(id, is);
+    });
+
+    const working = new Map<string, string[]>();
+    const asked: { row: Row; above: string[] }[] = [];
     for (const row of rows.values()) {
-      const above = await linkedAbove(row.threadId, linked, signal);
+      const { threadId, runId, status } = row;
+      const above = await linkedAbove(threadId, linked, signal);
       if (!above.length) continue;
-      const was = known.get(row.threadId);
-      const open = OPEN.includes(row.status);
-      known.set(row.threadId, { runId: row.runId, open });
+      const was = known.get(threadId);
+      const open = OPEN.includes(status);
+      const atWork = AT_WORK.includes(status);
+      const now = { projectId, runId, open, atWork, askedAtMs: startedAtMs };
       if (open) {
-        if (AT_WORK.includes(row.status) && !row.waiting && !(await waitsPrivately(row, signal)))
-          for (const id of above) working.add(id);
+        known.set(threadId, now);
+        if (atWork) asked.push({ row, above });
         continue;
       }
-      prompts.delete(row.threadId);
-      if (row.runId === null || (was?.runId === row.runId && !was.open)) continue;
-      let endedAtMs = row.updatedAtMs;
-      if (!was) {
-        // The first sight of this thread. Its run may be an old one.
-        const run = (await t3.thread(row.threadId, signal)).runs.find(({ id }) => id === row.runId);
-        if (!run?.endedAtMs || run.endedAtMs < before!) continue;
-        endedAtMs = run.endedAtMs;
+      prompts.delete(threadId);
+      if (runId !== null && (was?.runId !== runId || was.open)) {
+        let endedAtMs = row.endedAtMs ?? row.updatedAtMs;
+        if (!was) {
+          // The first sight of this thread. Its run may be an old one. Without
+          // an answer the thread stays unknown, so the next read asks again.
+          const is = row.endedAtMs === null ? await look(threadId, signal) : row;
+          if (!is) continue;
+          endedAtMs = is.runId === runId ? (is.endedAtMs ?? undefined) : undefined;
+          if (endedAtMs !== undefined && endedAtMs < before!) endedAtMs = undefined;
+        }
+        if (endedAtMs !== undefined)
+          for (const id of above)
+            if ((ends.get(id)?.endedAtMs ?? 0) <= endedAtMs)
+              ends.set(id, { id: runId, finished: status === "completed", endedAtMs });
       }
-      for (const id of above)
-        end(id, { id: row.runId, finished: row.status === "completed", endedAtMs });
+      known.set(threadId, now);
     }
-    if (gap)
-      for (const id of linked) {
-        if (rows.has(id)) continue;
-        const run = (await t3.thread(id, signal)).runs.find(({ state }) => state === "ended");
-        // How it went isn't in this answer, and nobody was looking, so it never shows as a success.
-        if (run?.endedAtMs && run.endedAtMs >= before)
-          end(id, { id: run.id, finished: false, endedAtMs: run.endedAtMs });
-      }
+    await each(asked, async ({ row, above }) => {
+      if (await waitsOnPerson(row, signal)) return;
+      for (const id of above)
+        working.set(id, [...(working.get(id) ?? []), ...(row.runId === null ? [] : [row.runId])]);
+    });
+    if (parents.size > PARENTS_MAX) parents.clear();
     readAt.set(projectId, startedAtMs);
     return working;
   }
 
-  async function look(threadIds: string[], signal: AbortSignal) {
-    for (const id of threadIds) if (!projects.has(id)) await describe(id, signal);
-    const byProject = new Map<string, string[]>();
-    for (const id of threadIds) {
-      const projectId = projects.get(id);
-      if (projectId) byProject.set(projectId, [...(byProject.get(projectId) ?? []), id]);
-    }
+  async function lookAll(wanted: string[], all: string[], signal: AbortSignal) {
+    await each(
+      all.filter((id) => !projects.has(id)),
+      async (id) => {
+        const is = await look(id, signal);
+        if (is) projects.set(id, is.projectId);
+      },
+    );
     const work = new Map<string, ThreadWork>();
-    for (const [projectId, ids] of byProject) {
-      const working = await readProject(projectId, new Set(ids), signal);
-      for (const id of ids) {
+    for (const projectId of new Set(wanted.map((id) => projects.get(id)))) {
+      if (projectId === undefined) continue;
+      const linked = all.filter((id) => projects.get(id) === projectId);
+      const working = await unlessRefused(readProject(projectId, new Set(linked), signal));
+      const was = answers.get(projectId);
+      if (working instanceof T3CodeError) {
+        // The project may be gone, or its threads elsewhere. One refusal ends no light.
+        for (const id of linked) projects.delete(id);
+        const kept = was && !was.failed ? was.working : new Map<string, string[]>();
+        answers.set(projectId, { working: kept, failed: true });
+      } else answers.set(projectId, { working, failed: false });
+      const now = answers.get(projectId)!.working;
+      for (const id of linked) {
         const lastRun = ends.get(id);
-        work.set(id, { working: working.has(id), ...(lastRun ? { lastRun } : {}) });
+        work.set(id, {
+          working: now.has(id),
+          runIds: now.get(id) ?? [],
+          ...(lastRun ? { lastRun } : {}),
+        });
       }
     }
     return work;
   }
 
   return {
-    /** What every linked thread is doing. Ask with all of them, so none is missed by another home's read. */
-    read(threadIds: string[]): Promise<Map<string, ThreadWork>> {
-      const key = JSON.stringify(threadIds);
+    /**
+     * What each wanted thread is doing. `all` names the linked threads of every
+     * home, so one home's read of a shared project misses none of another's.
+     */
+    read(wanted: string[], all: string[]): Promise<Map<string, ThreadWork>> {
+      const key = JSON.stringify([wanted, all]);
       if (last?.key === key && nowMs() - last.atMs < SHARED_MS) return last.work;
-      const work = reads.then(() => look(threadIds, AbortSignal.timeout(READ_MS)));
+      const work = reads.then(() => lookAll(wanted, all, AbortSignal.timeout(READ_MS)));
       reads = work.catch(() => undefined);
       const mine = { key, atMs: nowMs(), work };
       last = mine;

@@ -28,6 +28,8 @@
   border-radius: calc(var(--cv-radius) + var(--band));
   overflow: hidden;
   container-type: size;
+  /* Off screen, the turn stops. */
+  content-visibility: auto;
   mask:
     linear-gradient(#000 0 0) content-box exclude,
     linear-gradient(#000 0 0);
@@ -43,6 +45,9 @@
     background: conic-gradient(transparent 50%, var(--dohc-agent) 80%, transparent);
     animation: cv-light-turn 12s steps(240) infinite;
   }
+}
+.cv-card[inert] .cv-light-path::before {
+  animation-play-state: paused;
 }
 @keyframes cv-light-turn {
   to {

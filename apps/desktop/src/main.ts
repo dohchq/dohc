@@ -8525,7 +8525,9 @@ const chatWrites = createChatWrites({
     const run = withWorkspaceAttachment({ workspaceId }, (lease) =>
       workspaceActivity.agentRun(lease.state.activity),
     );
-    if (run?.threadId !== threadId) recentAgentWork.posted(workspaceId, threadId, messageId);
+    const shows =
+      run?.threadId === threadId && !recentAgentWork.hasEnded(workspaceId, run.agentRunId);
+    if (!shows) recentAgentWork.posted(workspaceId, threadId, messageId);
   },
   currentPathOf: async (workspaceId, objectId) => {
     const workspace = findWorkspace(workspaceId);
@@ -14535,13 +14537,13 @@ function registerIpcHandlers(): AgentDoors {
       await createFolder(workspace.rootPath, folderPath);
     },
     rememberRunModel: runModels.remember,
-    liveThreadIdForWorkspace: (workspaceId) =>
+    liveRunForWorkspace: (workspaceId) =>
       withWorkspaceAttachment({ workspaceId }, (lease) => {
         const run = workspaceActivity.agentRun(lease.state.activity);
-        return run &&
+        return run?.threadId &&
           run.dispatch !== "self-test" &&
           !recentAgentWork.hasEnded(workspaceId, run.agentRunId)
-          ? (run.threadId ?? null)
+          ? { runId: run.agentRunId, threadId: run.threadId }
           : null;
       }) ?? null,
     recentAgentWork: recentAgentWork.list,

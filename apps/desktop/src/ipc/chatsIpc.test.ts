@@ -36,7 +36,7 @@ function shown<Result extends object>(result: Result): Exclude<Result, { failure
 function fixture(
   kind: ScopeKind = "local",
   persistedStore?: DesktopLinkedChatStore,
-  liveThreadIdForWorkspace?: (workspaceId: string) => string | null,
+  liveRunForWorkspace?: () => { runId: string; threadId: string } | null,
 ) {
   const stateDirectory = createTestScratchSync("chats-ipc-settings-");
   const workspace: RegistryEntry = {
@@ -487,7 +487,7 @@ function fixture(
     automationCollectionOf: () => () => null,
     ensureGroupFolder,
     rememberRunModel,
-    liveThreadIdForWorkspace: liveThreadIdForWorkspace ?? (() => null),
+    liveRunForWorkspace: liveRunForWorkspace ?? (() => null),
     recentAgentWork,
     forwardedThreadIds,
     subscribeChatWrites,
@@ -1168,8 +1168,8 @@ describe("what agents did in each Room", () => {
     unreadCount: 0,
   });
   const run = (id: string, endedAtMs: number) => ({ id, finished: true, endedAtMs });
-  async function read(kind: ScopeKind) {
-    const h = fixture(kind);
+  async function read(kind: ScopeKind, live?: string) {
+    const h = fixture(kind, undefined, () => (live ? { runId: "now", threadId: live } : null));
     h.storeMethods.listChannels.mockResolvedValue([row("busy"), row("forwarded"), row("still")]);
     h.storeMethods.findThreadChannelId.mockImplementation(async ({ threadId }) =>
       threadId === "file" ? null : threadId.split("/")[0]!,
@@ -1194,8 +1194,19 @@ describe("what agents did in each Room", () => {
     });
   });
 
+  it("names the run at work, beside what is recent there", async () => {
+    const { busy, still } = await read("local", "busy/a");
+    expect(busy).toMatchObject({ runId: "now", lastRun: { id: "new" }, lastPost: { id: "m" } });
+    expect(still).toBeUndefined();
+    expect((await read("local", "still/a")).still).toEqual({ runId: "now", forwarded: false });
+  });
+
   it("says nothing of it in a received share", async () => {
-    expect(await read("view")).toEqual({ busy: undefined, forwarded: undefined, still: undefined });
+    expect(await read("view", "busy/a")).toEqual({
+      busy: undefined,
+      forwarded: undefined,
+      still: undefined,
+    });
   });
 });
 

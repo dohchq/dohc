@@ -105,9 +105,43 @@ it("reads again after a failed read, and stops once nothing it could find is fre
 
 it("leaves chat and other workspaces alone", async () => {
   changes.changed({ workspaceId: "other" });
-  changes.changed({ workspaceId: "w", chatChanged: true });
+  changes.changed({ workspaceId: "w", chatChanged: true, paths: [] });
   await vi.advanceTimersByTimeAsync(SOON);
   expect(listEngineMoments).not.toHaveBeenCalled();
+});
+
+it("reads when a chat change was joined with a change that names no files", async () => {
+  listEngineMoments.mockResolvedValue(files([moment("1", "a.md")]));
+  changes.changed({ workspaceId: "w", chatChanged: true });
+  await vi.advanceTimersByTimeAsync(SOON);
+  expect(onFile.mock.calls).toEqual([["a.md"]]);
+});
+
+it("finds a list change made while it read an earlier one's pages", async () => {
+  lists([entry(1, human)]);
+  changes.listChanged("l");
+  await vi.advanceTimersByTimeAsync(SOON);
+  const page = (headRevision: number, entries: object[], nextBeforeRevision: number | null) =>
+    dataset.mockResolvedValueOnce({ kind: "history", headRevision, entries, nextBeforeRevision });
+  page(4, [entry(4, human), entry(3, human)], 3);
+  page(5, [entry(2, human)], null);
+  changes.listChanged("l");
+  await vi.advanceTimersByTimeAsync(SOON);
+  expect(onList).not.toHaveBeenCalled();
+  lists([entry(5), entry(4, human)]);
+  changes.listChanged("l");
+  await vi.advanceTimersByTimeAsync(SOON);
+  expect(onList.mock.calls).toEqual([["l", "t1"]]);
+});
+
+it("replays no older change of a list when its canvas is opened", async () => {
+  lists([entry(1)]);
+  changes.listChanged("later");
+  await vi.advanceTimersByTimeAsync(30_000);
+  placed.add("later");
+  changes.placed();
+  await vi.advanceTimersByTimeAsync(SOON);
+  expect(reads()).toBe(0);
 });
 
 it("reports the table of a list an agent changed, back to the last revision it read", async () => {

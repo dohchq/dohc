@@ -1,6 +1,7 @@
 import type { WorkspaceActivityEvent } from "../../ipc/bridgeContract";
+import { activityAffectsFiles } from "../../ipc/bridgeConstants";
 import type { bridge } from "../bridge";
-import { isFresh } from "./agentLights";
+import { HOLD_MS, isFresh } from "./agentLights";
 
 /** Joins the changes of one burst, and keeps reads apart while more keep coming. */
 const SOON_MS = 250;
@@ -108,7 +109,7 @@ export function createAgentChanges(deps: {
     const datasetPath = deps.listPath(datasetId);
     if (datasetPath === undefined) return true;
     const last = revisions.get(datasetId) ?? 0;
-    let head = last;
+    let head: number | undefined;
     let byAgent = false;
     let beforeRevision: number | undefined;
     do {
@@ -122,7 +123,8 @@ export function createAgentChanges(deps: {
       });
       if (stopped) return true;
       if (page.kind !== "history") return false;
-      head = Math.max(head, page.headRevision);
+      // A change made between two pages is above this head, so the next read finds it.
+      head ??= page.headRevision;
       for (const entry of page.entries)
         if (
           entry.revision > last &&
@@ -141,18 +143,18 @@ export function createAgentChanges(deps: {
       beforeRevision = more ? (page.nextBeforeRevision ?? undefined) : undefined;
     } while (beforeRevision !== undefined);
     const tableId = byAgent ? await tableOf(datasetId, datasetPath) : null;
-    revisions.set(datasetId, head);
+    revisions.set(datasetId, Math.max(last, head));
     if (tableId !== null && !stopped) deps.onList(datasetId, tableId);
     return true;
   }
   const lists = new Map<string, () => void>();
   // Changed lists that were on no canvas. An agent can fill a new list just before it places it.
-  const unplaced = new Set<string>();
+  const unplaced = new Map<string, number>();
 
   function listChanged(datasetId: string, fields = false): void {
     if (fields) onlyTable.delete(datasetId);
     if (deps.listPath(datasetId) === undefined) {
-      unplaced.add(datasetId);
+      unplaced.set(datasetId, Date.now());
       return;
     }
     unplaced.delete(datasetId);
@@ -164,17 +166,21 @@ export function createAgentChanges(deps: {
   return {
     /** Something in the workspace changed. */
     changed(event: WorkspaceActivityEvent): void {
-      const { workspaceId: of, ...what } = event;
-      if (of !== undefined && of !== workspaceId) return;
+      if (event.workspaceId !== undefined && event.workspaceId !== workspaceId) return;
       // Chat says who wrote on its own.
-      if (what.chatChanged && !what.namedPaths && !what.paths && !what.pathSetChanged) return;
+      if (!activityAffectsFiles(event)) return;
       files();
     },
     /** A list's records changed, or its `fields` did. */
     listChanged,
     /** The canvases may show other lists now. */
     placed(): void {
-      for (const datasetId of [...unplaced]) listChanged(datasetId);
+      for (const [datasetId, atMs] of [...unplaced]) {
+        if (deps.listPath(datasetId) === undefined) continue;
+        unplaced.delete(datasetId);
+        // An older change is one the person missed, not one to light now.
+        if (Date.now() - atMs <= HOLD_MS) listChanged(datasetId);
+      }
     },
     stop(): void {
       stopped = true;

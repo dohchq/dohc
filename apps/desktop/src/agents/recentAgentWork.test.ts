@@ -32,3 +32,11 @@ test("an ended run stays ended after its minute, and an old end found at start-u
   work.runEnded("w", "t1", { id: "old", finished: false, endedAtMs: now - 120_000 });
   expect(work.list("w")).toEqual([]);
 });
+
+test("an older run whose end is found last replaces no newer one, and both stay ended", () => {
+  const work = createRecentAgentWork(() => 1_000_000);
+  work.runEnded("w", "t1", { id: "new", finished: true, endedAtMs: 999_000 });
+  work.runEnded("w", "t1", { id: "old", finished: false, endedAtMs: 990_000 });
+  expect(work.list("w")[0]!.lastRun!.id).toBe("new");
+  expect(work.hasEnded("w", "new") && work.hasEnded("w", "old")).toBe(true);
+});

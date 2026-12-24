@@ -54,6 +54,8 @@ export function createAgentWatch(deps: {
   sources(): Iterable<Source>;
   /** Reads the Rooms again. The answer comes to `rooms`. */
   readRooms(): void;
+  /** An agent worked in the widgets with this key while the window was out of sight. */
+  missed?(key: string): void;
 }) {
   const { api, workspaceId } = deps;
   const lights = createAgentLights();
@@ -68,24 +70,46 @@ export function createAgentWatch(deps: {
     onList: (datasetId, tableId) => lights.hold(listKey(datasetId, tableId)),
   });
   let started = false;
+  let shownAtMs = 0;
+  // Nobody could see it, so it gets no light once the window is back.
+  const unseen = (atMs: number) => document.hidden || atMs < shownAtMs;
+  function mark(key: string, atMs: number): void {
+    if (unseen(atMs)) deps.missed?.(key);
+    else if (isFresh(atMs, Date.now())) lights.hold(key);
+  }
 
   // Lights the runs in one kind of place, and marks one that began and ended between two reads.
   function runs() {
     const ended = new Map<string, string>();
+    // The runs last seen at work in each place, also after they ended.
+    const watched = new Map<string, readonly string[]>();
     let live = new Set<string>();
     let first = true;
     return {
-      read(now: readonly { key: string; working: boolean; lastRun?: Run | undefined }[]) {
+      read(
+        now: readonly {
+          key: string;
+          working: boolean;
+          runIds: readonly string[];
+          lastRun?: Run | undefined;
+        }[],
+      ) {
         const working = new Set<string>();
         const here = new Set<string>();
-        for (const { key, working: on, lastRun } of now) {
+        for (const { key, working: on, runIds, lastRun } of now) {
           here.add(key);
-          const fresh = lastRun !== undefined && ended.get(key) !== lastRun.id && !first;
+          const over = first || ended.get(key) === lastRun?.id ? undefined : lastRun;
           if (lastRun) ended.set(key, lastRun.id);
-          if (on) working.add(key);
-          else if (fresh && !live.has(key) && isFresh(lastRun.endedAtMs, Date.now()))
-            lights.hold(key);
-          lights.live(key, "run", on, fresh && lastRun.finished);
+          const seen = !!over && !!watched.get(key)?.includes(over.id);
+          if (on) {
+            working.add(key);
+            watched.set(key, runIds);
+          } else if (over && (unseen(over.endedAtMs) || (!live.has(key) && !seen)))
+            mark(key, over.endedAtMs);
+          // Only the end of a run this window watched, as it happens, is a success to show.
+          const succeeded =
+            seen && over.finished && !unseen(over.endedAtMs) && isFresh(over.endedAtMs, Date.now());
+          lights.live(key, "run", on, succeeded);
         }
         for (const key of live) if (!here.has(key)) lights.live(key, "run", false);
         live = working;
@@ -120,13 +144,14 @@ export function createAgentWatch(deps: {
     for (const { key, chat } of rows) {
       const post = chat.agentWork?.lastPost;
       if (!post) continue;
-      if (known && known.get(key) !== post.id && isFresh(post.atMs, Date.now())) lights.hold(key);
+      if (known && known.get(key) !== post.id) mark(key, post.atMs);
       posts.set(key, post.id);
     }
     roomRuns.read(
       rows.map(({ key, chat }) => ({
         key,
         working: !!chat.activeRun,
+        runIds: chat.agentWork?.runId ? [chat.agentWork.runId] : [],
         lastRun: chat.agentWork?.lastRun,
       })),
     );
@@ -186,6 +211,7 @@ export function createAgentWatch(deps: {
           reading = undefined;
           threadRuns.lose();
         } else {
+          shownAtMs = Date.now();
           deps.readRooms();
           void readThreads();
         }
@@ -210,6 +236,8 @@ export function createAgentWatch(deps: {
           if (mine(event)) deps.readRooms();
         }),
       ];
+      // The first read of the Rooms can fail before this starts.
+      if (roomFailures > 0) roomTimer = setTimeout(() => deps.readRooms(), retryIn(roomFailures));
       void readThreads();
       return () => {
         started = false;

@@ -290,7 +290,7 @@ export function registerChatsIpcHandlers<
     model: AgentModel,
     agentId: string,
   ): Promise<void>;
-  liveThreadIdForWorkspace(workspaceId: string): string | null;
+  liveRunForWorkspace(workspaceId: string): { runId: string; threadId: string } | null;
   recentAgentWork(workspaceId: string): readonly RecentThreadWork[];
   // The chat threads whose forwarded message an agent's own thread is working on.
   forwardedThreadIds(workspaceId: string): readonly string[];
@@ -318,7 +318,7 @@ export function registerChatsIpcHandlers<
     ensureGroupFolder,
     automationCollectionOf,
     rememberRunModel,
-    liveThreadIdForWorkspace,
+    liveRunForWorkspace,
     subscribeChatWrites,
   } = dependencies;
   const { requireChatScope, chatFileObjectId, resolveChatFileReferences } = dependencies.chatScope;
@@ -1076,10 +1076,10 @@ export function registerChatsIpcHandlers<
     const { workspaceId } = workspace;
     const channels = await store.listChannels({ workspaceId });
     operation.assertCurrent();
-    const threadId = liveThreadIdForWorkspace(workspaceId);
+    const live = liveRunForWorkspace(workspaceId);
     let activeChannelId: string | null = null;
-    if (threadId !== null) {
-      activeChannelId = await store.findThreadChannelId({ workspaceId, threadId });
+    if (live) {
+      activeChannelId = await store.findThreadChannelId({ workspaceId, threadId: live.threadId });
       operation.assertCurrent();
     }
     const agentWork = new Map<string, NonNullable<ChatUnreadRow["agentWork"]>>();
@@ -1088,6 +1088,8 @@ export function registerChatsIpcHandlers<
       const recent = new Map(
         dependencies.recentAgentWork(workspaceId).map((work) => [work.threadId, work]),
       );
+      if (live && activeChannelId !== null)
+        agentWork.set(activeChannelId, { runId: live.runId, forwarded: false });
       for (const id of new Set([...forwarded, ...recent.keys()])) {
         const channelId = await store.findThreadChannelId({ workspaceId, threadId: id });
         operation.assertCurrent();
@@ -1095,6 +1097,7 @@ export function registerChatsIpcHandlers<
         const { lastRun, lastPost } = recent.get(id) ?? {};
         const was = agentWork.get(channelId);
         agentWork.set(channelId, {
+          ...was,
           forwarded: was?.forwarded || forwarded.has(id),
           lastRun:
             (was?.lastRun?.endedAtMs ?? 0) > (lastRun?.endedAtMs ?? 0) ? was?.lastRun : lastRun,

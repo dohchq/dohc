@@ -1268,7 +1268,7 @@ const ActivityPage = z.object({
       status: z.string(),
       latestRunId: z.string().nullish(),
       waitingForInput: z.boolean().nullish(),
-      updatedAt: z.string(),
+      updatedAt: time,
     }),
   ),
   nextCursor: z.number().nullable(),
@@ -1311,8 +1311,52 @@ export async function listT3CodeThreadActivity(
       status: thread.status,
       runId: thread.latestRunId ?? null,
       waiting: thread.waitingForInput === true,
-      updatedAtMs: Date.parse(thread.updatedAt),
+      updatedAtMs: thread.updatedAt,
     })),
     nextCursor: page.nextCursor,
+  };
+}
+
+const LookRead = z.object({
+  thread: z.object({
+    threadId: z.string(),
+    projectId: z.string(),
+    parentThreadId: z.string().nullish(),
+    relationshipToParent: z.string().nullish(),
+    status: z.string(),
+    waitingForInput: z.boolean().nullish(),
+  }),
+  recentRuns: z.array(z.object({ runId: z.string(), completedAt: time.nullable() })),
+});
+export interface T3CodeThreadLook extends Omit<T3CodeThreadActivity, "updatedAtMs"> {
+  projectId: string;
+  /** When its newest run ended, or null while that one is open. */
+  endedAtMs: number | null;
+}
+/** Where one thread belongs and how its newest run stands. Its messages are not asked for. */
+export async function lookAtT3CodeThread(
+  session: T3CodeSession,
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<T3CodeThreadLook> {
+  const { thread, recentRuns } = shaped(
+    LookRead,
+    await session.call(
+      "t3_thread_read",
+      // The least T3 Code gives: one character of one message.
+      { threadId, view: "messages", limit: 1, maxCharsPerItem: 1, runLimit: 1 },
+      signal,
+    ),
+  );
+  if (thread.threadId !== threadId)
+    throw new T3CodeError("unexpected", "T3 Code returned another thread.");
+  return {
+    threadId,
+    projectId: thread.projectId,
+    subagentOf: thread.relationshipToParent === "subagent" ? (thread.parentThreadId ?? null) : null,
+    status: thread.status,
+    runId: recentRuns[0]?.runId ?? null,
+    waiting: thread.waitingForInput === true,
+    endedAtMs: recentRuns[0]?.completedAt ?? null,
   };
 }

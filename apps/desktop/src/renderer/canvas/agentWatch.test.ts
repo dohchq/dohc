@@ -10,6 +10,7 @@ const readCanvasThreadWork = vi.fn();
 const listEngineMoments = vi.fn();
 const dataset = vi.fn();
 const readRooms = vi.fn();
+const missed = vi.fn();
 const api = new Proxy({ readCanvasThreadWork, listEngineMoments, dataset } as never, {
   get: (known, name: string) =>
     name in (known as object)
@@ -40,18 +41,20 @@ const row = (activeRun: boolean, agentWork = {}) => ({
       kind: "channel" as const,
       unreadCount: 0,
       activeRun,
-      agentWork: { forwarded: false, ...agentWork },
+      agentWork: { forwarded: false, ...(activeRun ? { runId: "1" } : {}), ...agentWork },
     },
   ],
 });
-const work = (working: boolean, lastRun?: object) => [{ linkId: "t", working, lastRun }];
+const work = (working: boolean, lastRun?: object) => [
+  { linkId: "t", working, runIds: working ? ["1"] : [], lastRun },
+];
 const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
 const show = (visible: boolean) => {
   hidden = !visible;
   document.dispatchEvent(new Event("visibilitychange"));
 };
 function open() {
-  watch = createAgentWatch({ api, workspaceId: "w", sources: () => sources, readRooms });
+  watch = createAgentWatch({ api, workspaceId: "w", sources: () => sources, readRooms, missed });
   stop = watch.start();
 }
 
@@ -252,4 +255,47 @@ it("stops listening and reading when the home closes", async () => {
   const reads = readCanvasThreadWork.mock.calls.length;
   await wait(60_000);
   expect(readCanvasThreadWork).toHaveBeenCalledTimes(reads);
+});
+
+it("pulses only for the run it watched, as it ends", async () => {
+  watch.rooms(row(true));
+  watch.rooms(row(false, { lastRun: run("2") }));
+  expect(room()).toEqual({ lit: false, succeeded: false });
+  watch.rooms(row(true));
+  watch.rooms(row(false, { lastRun: run("1", true, 3_600_000) }));
+  expect(room()).toEqual({ lit: false, succeeded: false });
+});
+
+it("doesn't light a Room again when the end of the run it showed is saved late", () => {
+  watch.rooms(row(true));
+  watch.rooms(row(false));
+  watch.rooms(row(false, { lastRun: run("1") }));
+  expect(room().lit).toBe(false);
+});
+
+it("lights nothing on return for work that ended while the window was hidden, and says it was missed", async () => {
+  watch.rooms(row(true));
+  readCanvasThreadWork.mockResolvedValue(work(false));
+  watch.placed();
+  await wait(0);
+  show(false);
+  watch.rooms(row(false, { lastRun: run("1"), lastPost: { id: "m", atMs: Date.now() } }));
+  expect(missed.mock.calls).toEqual([["room:r"], ["room:r"]]);
+  missed.mockClear();
+  await wait(30_000);
+  readCanvasThreadWork.mockResolvedValue(work(false, run("2", true, 1_000)));
+  show(true);
+  await wait(0);
+  expect(room()).toEqual({ lit: false, succeeded: false });
+  expect(thread().lit).toBe(false);
+  expect(missed.mock.calls).toEqual([["thread:t"]]);
+});
+
+it("tries again when the first read of the Rooms failed before it began", async () => {
+  stop();
+  watch = createAgentWatch({ api, workspaceId: "w", sources: () => sources, readRooms, missed });
+  watch.roomsFailed();
+  stop = watch.start();
+  await wait(1_000);
+  expect(readRooms).toHaveBeenCalledOnce();
 });

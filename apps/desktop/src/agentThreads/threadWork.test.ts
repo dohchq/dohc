@@ -2,7 +2,12 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { T3CodeError, type T3CodeThreadActivity } from "./t3Code";
 import { createThreadWork } from "./threadWork";
 
-type Row = T3CodeThreadActivity & { ended?: number; prompt?: boolean };
+type Row = T3CodeThreadActivity & {
+  ended?: number;
+  prompt?: boolean;
+  projectId?: string;
+  hidden?: boolean;
+};
 let now: number;
 let rows: Map<string, Row>;
 beforeEach(() => {
@@ -23,8 +28,9 @@ const put = (threadId: string, more: Partial<Row> = {}) =>
 const ends = (threadId: string, status = "completed") =>
   put(threadId, { status, ended: now, updatedAtMs: now });
 function reader(pageSize = 100) {
-  const activity = vi.fn(async (input: { atWork: boolean; cursor?: number }) => {
+  const activity = vi.fn(async (input: { projectId: string; atWork: boolean; cursor?: number }) => {
     const all = [...rows.values()]
+      .filter(({ projectId = "p", hidden }) => projectId === input.projectId && !hidden)
       .filter(
         ({ status }) => !input.atWork || ["preparing", "starting", "running"].includes(status),
       )
@@ -35,40 +41,33 @@ function reader(pageSize = 100) {
       nextCursor: from + pageSize < all.length ? from + pageSize : null,
     };
   });
-  const thread = vi.fn(async (id: string) => {
-    const row = rows.get(id)!;
-    return {
-      waitingOnPerson: !!row.prompt,
-      runs: row.runId
-        ? [{ id: row.runId, state: row.ended ? "ended" : "working", endedAtMs: row.ended ?? null }]
-        : [],
-    };
-  });
-  const conversation = vi.fn(async (id: string) => {
+  const thread = vi.fn(async (id: string) => ({ waitingOnPerson: !!rows.get(id)!.prompt }));
+  const look = vi.fn(async (id: string) => {
     const row = rows.get(id);
-    if (!row) throw new T3CodeError("refused", "No such thread.");
-    return {
-      thread: {
-        projectId: "p",
-        parentThreadId: row.subagentOf,
-        relationshipToParent: row.subagentOf && "subagent",
-      },
-      messages: [],
-    };
+    if (!row) throw new T3CodeError("thread-gone", "No such thread.");
+    const { subagentOf, status, runId, waiting, ended = null, projectId = "p" } = row;
+    return { threadId: id, projectId, subagentOf, status, runId, waiting, endedAtMs: ended };
   });
-  const work = createThreadWork({ activity, thread, conversation } as never, () => now);
-  return { activity, thread, read: (...ids: string[]) => work.read(ids) };
+  const work = createThreadWork({ activity, thread, look } as never, () => now);
+  return {
+    activity,
+    thread,
+    look,
+    read: (...ids: string[]) => work.read(ids, ids),
+    readOf: work.read,
+  };
 }
 const wait = (ms = 5_000) => (now += ms);
 
 test("a thread is at work until its run ends, and says how it ended", async () => {
   put("a", { status: "running", runId: "r1" });
   const { read } = reader();
-  expect((await read("a")).get("a")).toEqual({ working: true });
+  expect((await read("a")).get("a")).toEqual({ working: true, runIds: ["r1"] });
   wait();
   ends("a");
   expect((await read("a")).get("a")).toEqual({
     working: false,
+    runIds: [],
     lastRun: { id: "r1", finished: true, endedAtMs: now },
   });
   wait();
@@ -82,10 +81,10 @@ test("a thread is at work until its run ends, and says how it ended", async () =
 test("a run that starts and ends between two reads is seen, and one from before the first read isn't", async () => {
   put("a", { status: "completed", runId: "old", ended: now - 5_000 });
   const { read } = reader();
-  expect((await read("a")).get("a")).toEqual({ working: false });
+  expect((await read("a")).get("a")).toEqual({ working: false, runIds: [] });
   wait();
   put("a", { updatedAtMs: now });
-  expect((await read("a")).get("a")).toEqual({ working: false });
+  expect((await read("a")).get("a")).toEqual({ working: false, runIds: [] });
   wait();
   put("a", { runId: "quick" });
   ends("a");
@@ -98,20 +97,20 @@ test("a subagent's work counts for the thread above it, through one that has end
   put("deep", { subagentOf: "middle", status: "running", runId: "d" });
   put("other", { status: "running", runId: "o" });
   const { read } = reader();
-  expect((await read("a", "b-gone")).get("a")).toEqual({ working: true });
+  expect((await read("a", "b-gone")).get("a")).toEqual({ working: true, runIds: ["d"] });
   expect((await read("a", "b-gone")).has("b-gone")).toBe(false);
 });
 
 test("a thread that waits on the person isn't at work, and its end still counts", async () => {
   put("a", { status: "running", runId: "r1", prompt: true });
   const { read } = reader();
-  expect((await read("a")).get("a")).toEqual({ working: false });
+  expect((await read("a")).get("a")).toEqual({ working: false, runIds: [] });
   wait(15_000);
   put("a", { prompt: false });
-  expect((await read("a")).get("a")).toEqual({ working: true });
+  expect((await read("a")).get("a")).toEqual({ working: true, runIds: ["r1"] });
   wait();
   put("a", { status: "waiting", updatedAtMs: now });
-  expect((await read("a")).get("a")).toEqual({ working: false });
+  expect((await read("a")).get("a")).toEqual({ working: false, runIds: [] });
   wait();
   ends("a");
   expect((await read("a")).get("a")).toMatchObject({ lastRun: { id: "r1", finished: true } });
@@ -144,7 +143,8 @@ test("after a long gap each linked thread is asked for its own run", async () =>
   activity.mockClear();
   expect((await read("a")).get("a")).toEqual({
     working: false,
-    lastRun: { id: "while-away", finished: false, endedAtMs },
+    runIds: [],
+    lastRun: { id: "while-away", finished: true, endedAtMs },
   });
   expect(activity).toHaveBeenCalledTimes(1);
 });
@@ -158,4 +158,95 @@ test("reads that come together share one, and a failed one is not kept", async (
   activity.mockRejectedValueOnce(new T3CodeError("not-running", "T3 Code is not running."));
   await expect(read("a")).rejects.toThrow("not running");
   expect((await read("a")).get("a")).toMatchObject({ working: true });
+});
+
+test("a short run is still found when T3 Code could not say when it ended at first", async () => {
+  put("a", { updatedAtMs: 1 });
+  const { read, look } = reader();
+  await read("a");
+  wait();
+  put("a", { runId: "quick" });
+  ends("a");
+  look.mockRejectedValueOnce(new T3CodeError("refused", "Not now."));
+  expect((await read("a")).get("a")).toEqual({ working: false, runIds: [] });
+  wait(20_000);
+  expect((await read("a")).get("a")).toMatchObject({ lastRun: { id: "quick", finished: true } });
+});
+
+test("a thread that is gone hides no other, after a gap or before one", async () => {
+  put("a", { status: "running", runId: "r1" });
+  put("b", { status: "running", runId: "r2" });
+  const { read, look, thread } = reader();
+  await read("a", "b");
+  rows.delete("a");
+  wait(3_600_000);
+  look.mockClear();
+  expect((await read("a", "b")).get("b")).toEqual({ working: true, runIds: ["r2"] });
+  wait();
+  expect((await read("a", "b")).get("a")).toEqual({ working: false, runIds: [] });
+  expect(look).toHaveBeenCalledTimes(1);
+  wait(15_000);
+  thread.mockRejectedValueOnce(new T3CodeError("refused", "Not now."));
+  expect((await read("a", "b")).get("b")).toMatchObject({ working: true });
+});
+
+test("a project that can't be read hides no other, and its light lasts one refusal", async () => {
+  put("a", { status: "running", runId: "r1", projectId: "bad" });
+  put("b", { status: "running", runId: "r2" });
+  const { read, activity } = reader();
+  await read("a", "b");
+  const list = activity.getMockImplementation()!;
+  activity.mockImplementation(async (input) => {
+    if (input.projectId === "bad") throw new T3CodeError("refused", "No such project.");
+    return list(input);
+  });
+  wait();
+  expect([...(await read("a", "b")).values()].map(({ working }) => working)).toEqual([true, true]);
+  wait();
+  expect([...(await read("a", "b")).values()].map(({ working }) => working)).toEqual([false, true]);
+  activity.mockImplementation(list);
+  wait();
+  expect((await read("a", "b")).get("a")).toMatchObject({ working: true });
+});
+
+test("a run whose thread leaves the lists as it ends says itself how it went", async () => {
+  put("a", { updatedAtMs: 1 });
+  put("sub", { subagentOf: "a", status: "running", runId: "r1" });
+  const { read } = reader();
+  expect((await read("a")).get("a")).toMatchObject({ working: true });
+  wait();
+  ends("sub");
+  put("sub", { hidden: true });
+  expect((await read("a")).get("a")).toEqual({
+    working: false,
+    runIds: [],
+    lastRun: { id: "r1", finished: true, endedAtMs: now },
+  });
+});
+
+test("a subagent's run that ends in a long gap is found too", async () => {
+  put("a", { updatedAtMs: 1 });
+  put("sub", { subagentOf: "a", status: "running", runId: "r1" });
+  const { read } = reader();
+  await read("a");
+  wait(600_000);
+  ends("sub", "failed");
+  wait(3_000_000);
+  expect((await read("a")).get("a")).toMatchObject({ lastRun: { id: "r1", finished: false } });
+});
+
+test("a home reads only the projects of its own threads, and misses none of another home's", async () => {
+  put("mine", { updatedAtMs: 1 });
+  put("theirs", { updatedAtMs: 1 });
+  put("far", { projectId: "other" });
+  const { readOf, activity } = reader();
+  const all = ["far", "mine", "theirs"];
+  await readOf(["mine"], all);
+  wait();
+  put("theirs", { runId: "quick" });
+  ends("theirs");
+  await readOf(["mine"], all);
+  expect(activity.mock.calls.every(([{ projectId }]) => projectId === "p")).toBe(true);
+  wait();
+  expect((await readOf(["theirs"], all)).get("theirs")).toMatchObject({ lastRun: { id: "quick" } });
 });

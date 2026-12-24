@@ -3229,6 +3229,7 @@ export const ListChatUnreadResult = z.object({
       // person linked is working on its message. Absent in a received share.
       agentWork: z
         .object({
+          runId: z.string().min(1).optional(),
           forwarded: z.boolean(),
           lastRun: z
             .object({ id: z.string().min(1), finished: z.boolean(), endedAtMs: z.number() })
@@ -8726,6 +8727,7 @@ export type CanvasThreadView = z.infer<typeof CanvasThreadView>;
 export const CanvasThreadWork = z.strictObject({
   linkId: z.uuid(),
   working: z.boolean(),
+  runIds: z.array(z.string()),
   // The newest run seen to end since dohc began to look.
   lastRun: z
     .strictObject({ id: z.string(), finished: z.boolean(), endedAtMs: z.number() })
