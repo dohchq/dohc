@@ -195,3 +195,27 @@ it("shows the words when saving them stalls after a slow look at whose they are"
   await vi.waitFor(() => expect(f.kept()).toEqual({ t1: "Tuesday" }));
   expect(tapped.state()).toEqual({ unread: [], unsaved: null });
 });
+
+it("says a reply isn't in a draft yet until the drafts count it", async () => {
+  // The alert of a reply typed before dohc ran names its registration, which the phone then has to read.
+  const f = await launch();
+  const signIn = f.signedIn()!;
+  const counted = async () => [f.tapped.unplaced(), await f.drafts.count(signIn)];
+  expect(await counted()).toEqual([false, 0]);
+
+  f.disk.failReads = /push_registrations/;
+  f.tapped.hold(alert("r1", "t1", "Tuesday"));
+  await vi.waitFor(() => expect(f.tapped.state().unread).toEqual(["r1"]));
+  f.tapped.dismiss(["r1"]);
+  expect(await counted()).toEqual([true, 0]);
+
+  // Its draft holds the words before they are on disk.
+  f.disk.failCommits = { match: /message_drafts/, lands: false };
+  f.disk.failReads = null;
+  await vi.waitFor(async () => expect(await counted()).toEqual([false, 1]));
+  expect(f.kept()).toEqual({});
+
+  f.disk.failCommits = null;
+  await vi.waitFor(() => expect(f.kept()).toEqual({ t1: "Tuesday" }));
+  expect(await counted()).toEqual([false, 1]);
+});

@@ -899,6 +899,15 @@ export class EngineRelayClient {
           "sync.push",
           await request("sync.push", { workspaceId: workspace.workspaceId }),
         );
+        if ("fileSending" in result)
+          return {
+            pushed: 0,
+            hasMore: true,
+            originsPushed: [],
+            ownerAdmissionPending: [],
+            sharingDeclined: [],
+            fileSending: true,
+          };
         return {
           pushed: result.pushed,
           hasMore: result.hasMore,

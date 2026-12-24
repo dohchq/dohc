@@ -2002,7 +2002,9 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
 
   /** Writes each text file's head where the disk still holds `diskSha256`, or no file for null. */
   async materializeHeads(files: { path: string; diskSha256: string | null }[]): Promise<void> {
-    await this.workspaceRequest(WORKSPACE_METHOD.filesMaterializeHeads, { files });
+    const answer = await this.workspaceRequest(WORKSPACE_METHOD.filesMaterializeHeads, { files });
+    if ("blocked" in answer)
+      throw new VersionFilesError({ kind: "blocked", files: answer.blocked });
   }
 
   /** Whether this workspace keeps files too large to sync, and those in the version on disk. */

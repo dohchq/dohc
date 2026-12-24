@@ -116,7 +116,7 @@ fn files_by_reason<K: Ord>(
         .collect()
 }
 
-fn blocked_json(blocked: Vec<BlockedFile>) -> Value {
+pub(super) fn blocked_json(blocked: Vec<BlockedFile>) -> Value {
     let files = blocked.into_iter().map(|BlockedFile { path, block }| {
         let file = json!({ "path": path });
         match block {

@@ -702,6 +702,7 @@ export interface WorkspaceEngineCapture {
   // Creates a named version forked from the active version's current disk
   // state and makes it active. Disk content is untouched (the fork starts as
   // an identical copy).
+  // Nothing in dohc offers this since private copies. Tests make older Versions with it.
   createVersion(name: string): Promise<WorkspaceVersionsSnapshot & KeptPages>;
   // Captures current disk state into the active version, then rewrites the
   // workspace folder to the target version's engine-owned text files.
@@ -1070,6 +1071,25 @@ const ENGINE_MAIN_VERSION_ID = "main";
 // the close retry and the detached debt's payment — start from it.
 const TEARDOWN_RETRY_INITIAL_MS = 1_000;
 const TEARDOWN_RETRY_CAP_MS = 10_000;
+
+// Windows refused dohc's own read, write or delete of this file, because
+// another program has it open. The copy dohc keeps first has another name, and
+// a folder where the file goes is nothing to close. Only the names can match,
+// because Windows gives the real path of a file in a linked folder.
+function isHeldOpen(path: string, error: unknown): boolean {
+  if (process.platform !== "win32") return false;
+  for (let at = error; at instanceof Error; at = at.cause) {
+    const refused: NodeJS.ErrnoException = at;
+    if (refused.code === "EBUSY")
+      return (
+        refused.syscall !== "rmdir" &&
+        refused.syscall !== "scandir" &&
+        refused.path !== undefined &&
+        basename(refused.path).toLowerCase() === basename(path).toLowerCase()
+      );
+  }
+  return false;
+}
 
 function isFileLockedCause(error: unknown): boolean {
   return hasRefusalInCauseChain(error, isFileLockedRefusal);
@@ -1706,7 +1726,7 @@ export type DiskTextState =
       size?: number;
     }
   // Transiently unreadable (EACCES/EBUSY/...): leave engine state alone.
-  | { kind: "unreadable" };
+  | { kind: "unreadable"; error?: unknown };
 
 /**
  * What the engine can own of a file the caller names ABSOLUTELY, for an
@@ -1868,7 +1888,7 @@ async function readDiskSecretState(
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     if (code === "ENOENT" || code === "ENOTDIR") return { kind: "absent" };
-    return { kind: "unreadable" };
+    return { kind: "unreadable", error };
   }
 }
 
@@ -3051,6 +3071,7 @@ export function createWorkspaceEngineCapture(
     policy: WorkspaceEnginePolicySnapshot,
     // Keep a copy promises a copy, even of bytes History recorded earlier.
     copy: "unrecorded" | "always" = "unrecorded",
+    // Only sync passes this. It waits for a file it can't write, and names it.
     engineHeads?: { path: string; diskSha256: string | null }[],
   ): Promise<void> {
     let context:
@@ -3156,7 +3177,7 @@ export function createWorkspaceEngineCapture(
       if (disk.kind === "unreadable") {
         throw await OutsideWriteCopyError.from(
           path,
-          new Error(`Could not read ${path}`),
+          new Error(`Could not read ${path}`, { cause: disk.error }),
           rootPath,
           PROTECTED_COPIES_PATH,
         );
@@ -3227,9 +3248,10 @@ export function createWorkspaceEngineCapture(
         }
       } catch (error) {
         cancel();
-        if (error instanceof OutsideWriteCopyError) throw error;
+        const cause = engineHeads ? blockedByFile(operation.path, error) : error;
+        if (cause instanceof OutsideWriteCopyError) throw cause;
         throw new Error(`Could not update ${operation.path} on disk: ${errorMessage(error)}`, {
-          cause: error,
+          cause,
         });
       } finally {
         if (copied) await reportOutsideWriteCopies();
@@ -3323,7 +3345,7 @@ export function createWorkspaceEngineCapture(
       // Its engine can die, or its tab close it, during that look.
       if (onFile && !entry.session.died() && liveYDocSessions.get(entry.path) === entry) {
         try {
-          await liveDocuments.closeSessions([entry.path], summary, { failure: blockedByNoteFile });
+          await liveDocuments.closeSessions([entry.path], summary, { failure: blockedByFile });
           continue;
         } catch (error) {
           // The file can go after that look, or its tab can close it meanwhile.
@@ -3354,14 +3376,15 @@ export function createWorkspaceEngineCapture(
   }
 
   // A version change closes the open notes before the engine checks the
-  // files, so a note's own file can stop it first. Name that file too.
-  function blockedByNoteFile(path: string, error: unknown): unknown {
-    if (!(error instanceof DaemonRefusalError)) return error;
-    const reason = isFileLockedRefusal(error)
-      ? "open"
-      : error.message === "file-write-incomplete"
-        ? "unwritten"
-        : null;
+  // files, so a note's own file can stop it first. Name that file too, as a
+  // received change does the file it could not write.
+  function blockedByFile(path: string, error: unknown): unknown {
+    const reason =
+      isFileLockedRefusal(error) || isHeldOpen(path, error)
+        ? "open"
+        : error instanceof DaemonRefusalError && error.message === "file-write-incomplete"
+          ? "unwritten"
+          : null;
     if (reason === null) return error;
     return new VersionFilesError(
       { kind: "blocked", files: [{ reason, count: 1, files: [{ path }] }] },
@@ -7904,12 +7927,7 @@ export function createWorkspaceEngineCapture(
           });
           // Create-and-switch: the fork is content-identical to the disk, so no
           // materialization is needed.
-          try {
-            await openVersion(engine, version.id);
-          } catch (error) {
-            if (error instanceof VersionFilesError) error.versionMade = true;
-            throw error;
-          }
+          await openVersion(engine, version.id);
           return versionsSnapshot(engine, true);
         });
       });

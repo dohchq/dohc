@@ -391,10 +391,10 @@ export const views = {
 
   /**
    * The latest change this person has seen on each placed file, by its opaque reference. Losing it only starts the
-   * comparison again. The canvas saves it.
+   * comparison again. The canvas saves it. The first ones could name a save the file never took, so these start afresh.
    */
   widgetsSeen: {
-    id: "widgetsSeen",
+    id: "widgetsSeen2",
     codec: z.record(z.string(), z.string()),
     read: () => Promise.reject(new ServerError("cancelled")),
     affectedBy: () => false,

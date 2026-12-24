@@ -16,14 +16,22 @@ import {
   type OwnerAdmissionPending,
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
-import { DaemonRefusalError } from "@dohc/workspace-engine-client";
+import { DaemonRefusalError, VersionFilesError } from "@dohc/workspace-engine-client";
 import { EngineWorkspaceShuttingDownError } from "@dohc/workspace-engine-client/daemon";
+import { syncBlockedWords } from "../cli/versionFilesWords";
 import { RelayBusyError, RelayLimitReachedError } from "./engineRelayClient";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
 import { pushWithIdentity } from "./pushWithIdentity";
 import { startRelayWatch } from "./relayWatch";
 import { relayIsAway } from "./relayWorkspaceProbe";
 import type { RelayLogChange } from "./relayLogWait";
+
+// The files a received change waits for, once a person can free them.
+function blockedFilesWords(error: unknown): string | null {
+  for (let at = error; at instanceof Error; at = at.cause)
+    if (at instanceof VersionFilesError) return syncBlockedWords(at.outcome);
+  return null;
+}
 
 export interface RelaySyncOperations {
   claim(): Promise<void>;
@@ -116,9 +124,10 @@ export interface CloudSyncEngineOptions {
 // that it is busy, which a later pass fixes by itself; "claim-refused" names a
 // refused setup; "workspace-unavailable" means the server answered that it
 // doesn't have the workspace for this account, whether it lost its storage or
-// access ended, and sync retries in case it comes back. Other failures are
-// "unknown"; their detail is the only
-// account of them. One failure runs from the first failed
+// access ended, and sync retries in case it comes back; "files-blocked" means
+// a received change can't be written because of files here that a person can
+// free, and its detail names them. Other failures are "unknown"; their detail
+// is the only account of them. One failure runs from the first failed
 // pass (`sinceMs`) until a pass succeeds, and `attempts` counts its failed
 // passes, so a surface can tell a blip from an outage.
 export interface CloudSyncFailure {
@@ -128,6 +137,7 @@ export interface CloudSyncFailure {
     | "limit-reached"
     | "claim-refused"
     | "workspace-unavailable"
+    | "files-blocked"
     | "unknown";
   detail: string;
   sinceMs: number;
@@ -190,7 +200,13 @@ const DRAIN_EMPTY_PASS_LIMIT = 8;
 // failure still gets the longer waits.
 const MAX_UNREACHABLE_WAIT_MS = 30_000;
 
-type PushOutcome = { ran?: boolean; hasMore: boolean; sent?: number; held?: number };
+type PushOutcome = {
+  ran?: boolean;
+  hasMore: boolean;
+  sent?: number;
+  held?: number;
+  fileSending?: boolean;
+};
 
 // While another computer listens, the first edit uploads at once and steady
 // edits follow at this pace. Each upload makes that computer pull.
@@ -246,6 +262,11 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   // Whether the last failure was an upload's alone, so downloads get through.
   let onlyUploadFailed = false;
   let sharingDeclined: SharingDeclined[] = [];
+  // What the last push that wasn't waiting for a file said is held or declined.
+  let standing: Pick<PushWorkspaceToRelayResult, "ownerAdmissionPending" | "sharingDeclined"> = {
+    ownerAdmissionPending: [],
+    sharingDeclined: [],
+  };
   let ownerAdmissionPending: OwnerAdmissionPending[] = [];
   let stopped = false;
   let nextBackoffMs = initialBackoffMs;
@@ -431,6 +452,12 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
 
   async function pushOnce() {
     const result = await pushWithIdentity({ push: () => operations.push(), claim });
+    if (result.fileSending) return { ...result, ...standing };
+    // Only these two. The rest of an answer is about its own push.
+    standing = {
+      ownerAdmissionPending: result.ownerAdmissionPending,
+      sharingDeclined: result.sharingDeclined,
+    };
     const held = result.ownerAdmissionPending.some((pending) => pending.historyHeld);
     const hasMore = result.hasMore && !held;
     uploadedChangeCount = hasMore && result.pushed > 0 ? uploadedChangeCount + result.pushed : 0;
@@ -457,7 +484,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
           lastWatchedStart = Date.now();
           const pushed = await pushOnce();
           countOwnAppends(pushed.pushed);
-          watchedDirty ||= pushed.pushed > 0 && pushed.hasMore;
+          watchedDirty ||= pushed.fileSending || (pushed.pushed > 0 && pushed.hasMore);
           watchedPushPaused = pushed.pushed === 0 && !watchedDirty;
           // A push reports every decline that stands, so one it leaves out has cleared.
           sharingDeclined = mergeSharingDeclined(pushed.sharingDeclined);
@@ -602,6 +629,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     if (claimRefused) {
       claimRefusal = error;
     }
+    const blocked = blockedFilesWords(error);
     setSyncFailure({
       cause: claimRefused
         ? "claim-refused"
@@ -613,12 +641,12 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
               ? "workspace-unavailable"
               : error instanceof RelayLimitReachedError
                 ? "limit-reached"
-                : "unknown",
+                : blocked !== null
+                  ? "files-blocked"
+                  : "unknown",
       detail: claimRefused
         ? error.message
-        : error instanceof Error
-          ? `${error.name}: ${error.message}`
-          : String(error),
+        : (blocked ?? (error instanceof Error ? `${error.name}: ${error.message}` : String(error))),
       sinceMs: syncFailure?.sinceMs ?? nowMs(),
       attempts: syncFailure ? syncFailure.attempts + (countsAsAttempt ? 1 : 0) : 1,
     });
@@ -681,18 +709,17 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         uploadRefused = error;
         return;
       }
-      passSharingDeclined.push(...result.sharingDeclined);
       passOwnerPending = result.ownerAdmissionPending;
       pushHasMore = result.hasMore;
       if (pushed) {
         pushed.ran = true;
         pushed.hasMore = result.hasMore;
+        pushed.fileSending = result.fileSending === true;
         pushed.sent = (pushed.sent ?? 0) + result.pushed;
         pushed.held = result.ownerAdmissionPending.length;
       }
       if (watched) watchedDirty ||= result.hasMore;
     };
-    const passSharingDeclined: PushWorkspaceToRelayResult["sharingDeclined"] = [];
     let pageWritten = false;
     const stoppedWaiting = new Error("The move stopped waiting while large files arrived.");
     const endIfStopped = () => {
@@ -821,15 +848,16 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         console.error(`[desktop] shared channel sync failed for ${options.rootDir}:`, error);
       }
     }
-    passSharingDeclined.push(...(pullResult.sharingDeclined ?? []));
     conflictCount = await options.capture.countOpenConflicts();
     ownerAdmissionPending = passOwnerPending;
-    if (uploadRefused) {
-      // Only an upload that got through says which declines have cleared.
-      sharingDeclined = mergeSharingDeclined([...sharingDeclined, ...passSharingDeclined]);
-      throw uploadRefused;
-    }
-    sharingDeclined = mergeSharingDeclined(passSharingDeclined);
+    // A push reports every decline that stands, so only one that got through
+    // says which have cleared.
+    sharingDeclined = mergeSharingDeclined([
+      ...standing.sharingDeclined,
+      ...(pullResult.sharingDeclined ?? []),
+    ]);
+    standing = { ...standing, sharingDeclined };
+    if (uploadRefused) throw uploadRefused;
     // A reopened journal can have more to push before this session sees
     // its first edit. Keep at least one pending until a pass drains it.
     pendingChangeCount = Math.max(
@@ -1072,10 +1100,17 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
           throw new Error(
             "dohc could not send changes to your server because sync stopped for this workspace.",
           );
-        const pushed = { ran: false, hasMore: true, sent: 0, held: 0 };
+        const pushed: PushOutcome & { sent: number; held: number } = {
+          ran: false,
+          hasMore: true,
+          sent: 0,
+          held: 0,
+        };
         await runPass(true, false, undefined, pushed);
         if (!pushed.ran) continue;
-        emptyPasses = pushed.hasMore && pushed.sent === 0 ? emptyPasses + 1 : 0;
+        // A file on its way is progress. One that stops moving fails the pass.
+        emptyPasses =
+          pushed.hasMore && pushed.sent === 0 && !pushed.fileSending ? emptyPasses + 1 : 0;
         if (emptyPasses === DRAIN_EMPTY_PASS_LIMIT)
           throw new Error(
             `dohc could not send changes to your server. It took none of them ${DRAIN_EMPTY_PASS_LIMIT} times in a row and said more were waiting.`,

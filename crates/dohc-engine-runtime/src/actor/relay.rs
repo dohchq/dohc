@@ -24,7 +24,10 @@ use tokio_util::sync::CancellationToken;
 
 #[path = "relay_file_downloads.rs"]
 mod relay_file_downloads;
+#[path = "relay_file_upload.rs"]
+mod relay_file_upload;
 use relay_file_downloads::FileDownloads;
+use relay_file_upload::FileUploads;
 
 // A build watches folders as well as individual files. Include a change
 // replacing an ancestor, and aliases on a case-insensitive disk.
@@ -347,6 +350,15 @@ enum RelayIoRequest {
 }
 
 impl RelayIoRequest {
+    /// The files this uploads, if it uploads any.
+    fn uploads(&self) -> &[BlobUploadRequest] {
+        match self {
+            RelayIoRequest::UploadBlob(upload) => std::slice::from_ref(upload),
+            RelayIoRequest::UploadBlobs(uploads) => uploads,
+            _ => &[],
+        }
+    }
+
     /// Whether the relay may store something once this request is issued.
     fn changes_relay(&self) -> bool {
         !matches!(
@@ -409,8 +421,10 @@ pub(super) struct PullPermit {
     held: Arc<tokio::sync::Mutex<FileDownloads>>,
     /// Cancelled when the store closes.
     closed: CancellationToken,
-    /// Stops the downloads that run now, whoever holds the permit.
+    /// Stops the files that are on their way now, whoever holds the permit.
     stop: Arc<Mutex<CancellationToken>>,
+    /// The file on its way out. A push holds no permit.
+    uploads: FileUploads,
     /// What the fetches of one page have read so far.
     whole_files: dohc_engine_sync::WholeFiles,
     /// Woken each time a pull finds the permit held.
@@ -550,13 +564,8 @@ impl DeferredRelayTransport {
                         .cloned(),
                 );
         }
-        let uploads = match (&request, &result) {
-            (RelayIoRequest::UploadBlob(upload), Ok(RelayIoResponse::UploadBlob)) => {
-                std::slice::from_ref(upload)
-            }
-            (RelayIoRequest::UploadBlobs(uploads), Ok(RelayIoResponse::UploadBlob)) => {
-                uploads.as_slice()
-            }
+        let uploads = match &result {
+            Ok(RelayIoResponse::UploadBlob) => request.uploads(),
             _ => &[],
         };
         if !uploads.is_empty() {
@@ -1048,6 +1057,9 @@ pub enum RelayOperationOutcome {
     PullFetched(Arc<dohc_engine_sync::PreparedOrdinaryPull>),
     /// The fetch stopped partway through its large files. The next goes on.
     FilesArriving,
+    /// The push sent nothing yet, because its first change waits for a file
+    /// that is on its way. The next push goes on.
+    FileSending,
     PullRetry,
     CursorCommitted {
         sharing_declined: Vec<dohc_engine_sync::SharingDeclined>,
@@ -1572,6 +1584,7 @@ impl ActorHandle {
             // request is its repair probe, which stores nothing, so only the probe
             // runs to its answer and the fetch stays cancellable.
             let mut preparation_attempt = 0;
+            let mut out_of_time = false;
             loop {
                 if token.is_cancelled() {
                     return Err(RuntimeError::Cancelled);
@@ -1682,6 +1695,31 @@ impl ActorHandle {
                             };
                             transport.complete(request, Ok(RelayIoResponse::DownloadBlobs(received)));
                             continue;
+                        } else if !request.uploads().is_empty() {
+                            let files = request.uploads();
+                            let account = relay.account.as_ref();
+                            let stop = self.pulls.stop();
+                            let sent = tokio::select! {
+                                biased;
+                                () = token.cancelled() => return Err(RuntimeError::Cancelled),
+                                () = self.pulls.closed.cancelled() => return Err(RuntimeError::ActorUnavailable),
+                                sent = self.pulls.uploads.send(files, account, started, &stop, &execute_io) => sent,
+                            };
+                            let Some(sent) = sent else {
+                                // The push sends what comes before the files, if
+                                // anything does, and else asks for them again.
+                                if std::mem::replace(&mut out_of_time, true) {
+                                    return Ok(RelayOperationOutcome::FileSending);
+                                }
+                                transport
+                                    .push_progress
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .end_preparation();
+                                continue;
+                            };
+                            transport.complete(request, sent.map(|()| RelayIoResponse::UploadBlob));
+                            continue;
                         }
                         let io_token = if request.changes_relay() {
                             let uncancellable = CancellationToken::new();
@@ -1740,10 +1778,11 @@ impl ActorHandle {
         .await;
         if let Some(downloads) = downloads {
             downloads.fetch_ends(&answer, &transport);
-        } else if matches!(answer, Err(RuntimeError::Relay(RelayError::Unauthorized))) {
-            // The app stops syncing, so no fetch comes to hear it. Who may not
+        }
+        if matches!(answer, Err(RuntimeError::Relay(RelayError::Unauthorized))) {
+            // The app stops syncing, so no request comes to hear it. Who may not
             // write may still read, so no other refusal stops the downloads.
-            self.pulls.stop_downloads();
+            self.pulls.stop_files();
         }
         if matches!(answer, Err(_) | Ok(RelayOperationOutcome::FilesArriving))
             && let Some(workspace_id) = fetching_workspace
@@ -1888,6 +1927,14 @@ async fn execute_http_request(
         })
         .await
         .map(RelayIoResponse::DownloadBlobs);
+    }
+    if !request.uploads().is_empty() {
+        return tokio::task::spawn_blocking(move || {
+            transport.upload_files_cancellable(request.uploads(), || token.is_cancelled())
+        })
+        .await
+        .map_err(|_| relay_io_aborted())?
+        .map(|()| RelayIoResponse::UploadBlob);
     }
 
     tokio::task::spawn_blocking(move || execute_blocking_request(&*transport, request))

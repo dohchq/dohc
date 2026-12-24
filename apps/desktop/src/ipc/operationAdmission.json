@@ -83,7 +83,6 @@
   "desktop:retry-secret-key": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "withRendererWorkspaceOperation + assertWritableWorkspace" }, "capability": "capture.secret.retry" },
   "desktop:retry-file-observation": { "guard": "trusted-sender", "scope": "workspace", "handlerCheck": { "check": "withRendererWorkspaceOperation" }, "capability": "file.observation.retry" },
   "desktop:list-workspace-versions": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "version.list" },
-  "desktop:create-workspace-version": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "version.create" },
   "desktop:switch-workspace-version": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "version.switch" },
   "desktop:list-workspace-version-conflicts": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "version.conflicts.list" },
   "desktop:resolve-workspace-version-conflict": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "version.conflict.resolve" },

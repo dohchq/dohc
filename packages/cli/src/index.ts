@@ -195,12 +195,6 @@ function buildCliRequest(
           ...(command.afterConflictId ? { afterConflictId: command.afterConflictId } : {}),
         },
       };
-    case "versionCreate":
-      return {
-        protocolVersion: common.protocolVersion,
-        verb: command.verb,
-        args: { cwd: common.cwd, actor: common.actor, name: command.name },
-      };
     case "versionSwitch":
     case "versionMerge":
     case "versionUpdate":

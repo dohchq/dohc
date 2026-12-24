@@ -8,7 +8,6 @@ export const USAGE_MAX_COUNT = 2_147_483_647;
 // Adapters must also exclude polling, autosave, retries, and failed results.
 // An issued id alone is never permission to count an invocation.
 export const USAGE_ACTION_IDS = [
-  "version.create",
   "version.switch",
   "version.compare",
   "version.merge",

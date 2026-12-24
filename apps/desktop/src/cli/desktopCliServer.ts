@@ -1250,13 +1250,6 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
                   nextAfterConflictId: page.nextAfterConflictId,
                 };
               },
-              create: async (name) => {
-                const snapshot = await asAgent(versions.create)({ name });
-                const created = snapshot.versions.find(
-                  (version) => version.id === snapshot.activeVersionId,
-                )!;
-                return { id: created.id, name: created.name };
-              },
               switch: (versionId) => asAgent(versions.switch)({ versionId }),
               merge: async (versionId) => {
                 const { mergedFileCount, unchangedFileCount, conflictCount } = await asAgent(

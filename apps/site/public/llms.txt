@@ -39,7 +39,7 @@ The desktop MCP server registers over 75 tools, including sync recovery and shar
 - Recall and files: `dohc_search_workspace`, `dohc_list_files`, `dohc_read_file`, `dohc_search_files`, `dohc_write_file`, `dohc_create_document`, `dohc_read_document`, `dohc_edit_document`
 - Structured data: `dohc_query_collection`, `dohc_create_record`, `dohc_set_record_fields`, `dohc_dataset`, `dohc_import_data`, `dohc_query_database`
 - Apps: `dohc_create_app`, `dohc_test_app`, `dohc_publish_app`
-- Automations, chat, and safety: `dohc_list_automations`, `dohc_switch_automation`, `dohc_list_groups`, `dohc_start_group_chat`, `dohc_start_file_chat`, `dohc_reply_to_chat`, `dohc_create_version`, `dohc_compare_version`, `dohc_merge_version`
+- Automations, chat, and safety: `dohc_list_automations`, `dohc_switch_automation`, `dohc_list_groups`, `dohc_start_group_chat`, `dohc_start_file_chat`, `dohc_reply_to_chat`, `dohc_create_private_copy`, `dohc_review_private_copy`, `dohc_merge_private_copy`
 
 ## Complete documentation
 

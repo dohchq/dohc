@@ -401,7 +401,6 @@ export const SOCKET_SAMPLES: {
   versionList: [{}],
   versionCompare: [{ version: "v1" }, { version: "v1", afterPath: "a.md" }],
   versionConflicts: [{}],
-  versionCreate: [{ name: "v1" }],
   versionSwitch: [{ version: "v1" }],
   versionMerge: [{ version: "v1" }],
   versionUpdate: [{ version: "v1" }],

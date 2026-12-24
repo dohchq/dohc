@@ -46,7 +46,11 @@
     animation: cv-light-turn 12s steps(240) infinite;
   }
 }
-/* Nor does it turn while the canvas moves, which needs every frame. */
+/* It holds still, and stays lit, between laps, while the window is out of focus, and
+   while the canvas moves, which needs every frame. A turn that waits inside its own
+   keyframes would still cost about half as much as one that moves. */
+:root:not([data-cv-light-lap]) .cv-light-path::before,
+:root[data-window-inactive] .cv-light-path::before,
 .cv-desk[data-cv-moving] .cv-light-path::before,
 .cv-card[inert] .cv-light-path::before {
   animation-play-state: paused;

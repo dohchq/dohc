@@ -399,7 +399,7 @@ fn second_append_out_late(
         assert!(resume(client, store, &mut progress).is_err());
         assert_eq!(progress.acknowledged, answered);
     }
-    progress.started -= PUSH_PRE_APPEND_BUDGET;
+    progress.end_preparation();
     progress
 }
 

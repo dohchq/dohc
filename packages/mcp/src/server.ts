@@ -9,6 +9,7 @@
 import { McpServer, type ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { resolve } from "node:path";
 import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
@@ -38,7 +39,6 @@ import {
   chatWatchInputSchema,
   cliAgentIdSchema,
   LIVE_DOCUMENT_REASON_STEPS,
-  MAX_VERSION_NAME_LENGTH,
   documentAgentNameSchema,
   documentEditTextSchema,
   reportedAgentPartSchema,
@@ -66,7 +66,6 @@ import {
   listVersions,
   compareVersion,
   listVersionConflicts,
-  createVersion,
   switchVersion,
   mergeVersion,
   updateVersion,
@@ -158,17 +157,18 @@ export const MCP_USAGE = [
   "  --help, -h               Show this help and exit.",
 ].join("\n");
 
-// The tools that left with account direct messages. An old config that names
-// one still starts, with the other tools it names.
-const RETIRED_TOOLS: ReadonlySet<string> = new Set([
-  "dohc_list_direct_conversations",
-  "dohc_read_direct_messages",
-  "dohc_send_direct_message",
-  "dohc_download_direct_attachment",
-  "dohc_mark_direct_read",
+// Tools that are gone, and why. An old config that names one still starts, with
+// the other tools it names.
+const NO_DIRECT_MESSAGES = "account direct messages were removed from dohc";
+const RETIRED_TOOLS: ReadonlyMap<string, string> = new Map([
+  ["dohc_list_direct_conversations", NO_DIRECT_MESSAGES],
+  ["dohc_read_direct_messages", NO_DIRECT_MESSAGES],
+  ["dohc_send_direct_message", NO_DIRECT_MESSAGES],
+  ["dohc_download_direct_attachment", NO_DIRECT_MESSAGES],
+  ["dohc_mark_direct_read", NO_DIRECT_MESSAGES],
+  ["dohc_create_version", "dohc_create_private_copy replaced it"],
 ]);
-const retiredNote = (arg: string) =>
-  `dohc-mcp: ignoring ${arg}; account direct messages were removed from dohc.\n`;
+const retiredNote = (arg: string, why: string) => `dohc-mcp: ignoring ${arg}; ${why}.\n`;
 // Tools that were renamed. An old config that names one offers it under its new name.
 const RENAMED_TOOLS: Readonly<Record<string, McpToolName>> = {
   dohc_inbox_add: "dohc_incoming_add",
@@ -187,7 +187,7 @@ export function parseArgs(argv: string[]): ToolContext {
   let privateAsk: string | undefined;
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i]!;
-    if (flag === "--workspace") root = pathArg(argv[++i], "--workspace");
+    if (flag === "--workspace") root = resolve(pathArg(argv[++i], "--workspace"));
     else if (flag === "--private-ask") {
       privateAsk = pathArg(argv[++i], flag);
       if (!/^ask-[a-f0-9]{64}$/u.test(process.env.DOHC_RUN_SECRET ?? ""))
@@ -198,8 +198,8 @@ export function parseArgs(argv: string[]): ToolContext {
       const name = argv[++i];
       toolsNamed = true;
       const renamed = name !== undefined && Object.hasOwn(RENAMED_TOOLS, name);
-      if (name !== undefined && RETIRED_TOOLS.has(name))
-        process.stderr.write(retiredNote(`--tool ${name}`));
+      const retired = name === undefined ? undefined : RETIRED_TOOLS.get(name);
+      if (retired !== undefined) process.stderr.write(retiredNote(`--tool ${name}`, retired));
       else if (renamed) {
         process.stderr.write(
           `dohc-mcp: --tool ${name} is now --tool ${RENAMED_TOOLS[name]}; using that.\n`,
@@ -208,14 +208,14 @@ export function parseArgs(argv: string[]): ToolContext {
       } else tools.add(toolArg(name));
     } else if (flag === "--agent-id") agentId = agentIdArg(argv[++i]);
     // An old config that still passes this keeps every other tool.
-    else if (flag === "--account-dms") process.stderr.write(retiredNote(flag));
+    else if (flag === "--account-dms") process.stderr.write(retiredNote(flag, NO_DIRECT_MESSAGES));
     else
       throw new Error(`Unknown argument ${JSON.stringify(flag)}. Run dohc-mcp --help for usage.`);
   }
   // Offering every tool instead would widen what the config allowed.
   if (toolsNamed && tools.size === 0)
     throw new Error(
-      "Every tool named with --tool was removed with account direct messages. Name a dohc tool, or drop --tool to offer them all.",
+      "Every tool named with --tool was removed from dohc. Name a dohc tool, or drop --tool to offer them all.",
     );
   const runId = process.env.DOHC_RUN_ID?.trim();
   return {
@@ -352,6 +352,7 @@ const CHANGE = { ...ADD, destructiveHint: true } as const satisfies ToolAnnotati
 const CHANGE_SERVER = { ...CHANGE, openWorldHint: true } as const satisfies ToolAnnotations;
 
 const HINTS = {
+  read: READ,
   add: ADD,
   change: CHANGE,
   "add-server": ADD_SERVER,
@@ -382,7 +383,7 @@ function buildInstructions(exposes: (name: McpToolName) => boolean): string {
   ).filter(exposes);
   const lines = [
     [
-      "dohc serves one workspace folder: files, live Markdown documents, Collections, apps, automations, and chat, with History and Versions.",
+      `dohc serves one workspace folder: files, live Markdown documents, Collections, apps, automations, chat${exposes("dohc_create_private_copy") ? ", History, and private copies to try a change in" : ", and History"}.`,
     ],
     [
       "- Markdown files are live documents.",
@@ -533,7 +534,7 @@ function registerWorkspaceResources(server: McpServer, ctx: ToolContext) {
 export function createDohcMcpServer(ctx: ToolContext): McpServer {
   const exposes = toolExposure(ctx);
   const server = new McpServer(
-    { name: "dohc", version: "0.4.0" },
+    { name: "dohc", version: "0.5.0" },
     {
       instructions: ctx.privateAsk
         ? "Work only with the pages and lists named in this private request. Use only describe and invoke for lists."
@@ -831,16 +832,6 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
       annotations: READ,
     },
     async (args) => text(await listVersionConflicts(ctx, args)),
-  );
-  register(
-    "dohc_create_version",
-    {
-      description:
-        "Create a version from the active one and switch the workspace folder to it. The new version starts as a copy. Refuses a name another version has. First saves the active version's files and the edits open in dohc. When dohc can tell which file stopped that, the reason names it and says whether the version was made. Owner workspace only.",
-      inputSchema: { name: z.string().min(1).max(MAX_VERSION_NAME_LENGTH) },
-      annotations: CHANGE,
-    },
-    async (args) => text(await createVersion(ctx, args)),
   );
   register(
     "dohc_switch_version",

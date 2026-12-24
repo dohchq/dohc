@@ -6,9 +6,10 @@ import {
   RelayWorkspaceUnavailableError,
   type MaterializeRelayPullPage,
   type PullWorkspaceFromRelayResult,
+  type PushWorkspaceToRelayResult,
   type RelayMaterializedPath,
 } from "@dohc/workspace-contracts/relay";
-import { DaemonRefusalError } from "@dohc/workspace-engine-client";
+import { DaemonRefusalError, VersionFilesError } from "@dohc/workspace-engine-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RelayBusyError, RelayLimitReachedError } from "./engineRelayClient";
 import { createRelaySyncEngine, type RelaySyncOperations } from "./relaySyncEngine";
@@ -444,6 +445,39 @@ describe("relaySyncEngine", () => {
       await sync.stop();
     });
 
+    it("names the file a received change waits for", async () => {
+      const sync = engine({ capture: capture() });
+      const blocked = (reason: "open" | "denied" | "unwritten") =>
+        new Error("Could not update plan.md on disk", {
+          cause: new VersionFilesError({
+            kind: "blocked",
+            files: [{ reason, count: 1, files: [{ path: "plan.md" }] }],
+          }),
+        });
+      pullMock.mockRejectedValue(blocked("open"));
+      await expect(sync.start()).rejects.toThrow("Could not update plan.md on disk");
+      expect(sync.snapshot().syncFailure).toMatchObject({
+        cause: "files-blocked",
+        detail:
+          "dohc could not sync this workspace because another program has plan.md open. Close the file there. dohc will keep trying to sync.",
+      });
+      pullMock.mockRejectedValue(blocked("denied"));
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(sync.snapshot().syncFailure).toMatchObject({
+        cause: "files-blocked",
+        detail:
+          "dohc could not sync this workspace because it can't change plan.md. The file or its folder is read-only, or dohc doesn't have permission. Allow changes to it. dohc will keep trying to sync.",
+      });
+      // Nothing a person can close or allow.
+      pullMock.mockRejectedValue(blocked("unwritten"));
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(sync.snapshot().syncFailure).toMatchObject({
+        cause: "unknown",
+        detail: "Error: Could not update plan.md on disk",
+      });
+      await sync.stop();
+    });
+
     it("reports a failed download, and tells whoever waits on the upload about the limit", async () => {
       const sync = engine({ capture: capture() });
       pushMock.mockRejectedValue(new RelayLimitReachedError());
@@ -794,6 +828,101 @@ describe("relaySyncEngine", () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(sync.snapshot().uploadedChangeCount).toBeUndefined();
       expect(sync.snapshot().lastSyncedAtMs).toBe(12345);
+      await sync.stop();
+    });
+
+    it("waits for a file that takes many pushes, receives meanwhile, and keeps what is known", async () => {
+      const sending = { ...more, pushed: 0, fileSending: true as const };
+      const declined = { versionId: "main", objectId: "big", path: "big.md" };
+      const sync = engine({ capture: capture() });
+      pushMock.mockResolvedValueOnce({
+        ...more,
+        sharingDeclined: [declined] as unknown as (typeof more)["sharingDeclined"],
+      });
+      await sync.start();
+      pullMock.mockClear();
+      for (let push = 0; push < 12; push += 1) pushMock.mockResolvedValueOnce(sending);
+      const received = vi.fn(async () => {
+        expect(sync.snapshot().uploadedChangeCount).toBe(500);
+        return pullResult();
+      });
+      for (let pull = 0; pull < 12; pull += 1) pullMock.mockImplementationOnce(received);
+      const drained = sync.drainRecorded();
+      while (received.mock.calls.length < 12) {
+        expect(sync.snapshot().sharingDeclined).toEqual([declined]);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await drained;
+      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, sharingDeclined: [] });
+      expect(sync.snapshot().syncFailure).toBeNull();
+      await sync.stop();
+    });
+
+    it("is not synced while a file is on its way, though the push before it left nothing", async () => {
+      const sync = engine({ capture: capture() });
+      pushMock.mockResolvedValueOnce({ ...more, pushed: 7, hasMore: false });
+      await sync.start();
+      const synced = sync.snapshot().lastSyncedAtMs;
+      expect(synced).not.toBeNull();
+      pushMock.mockClear();
+      const last = Promise.withResolvers<typeof more>();
+      pushMock
+        .mockResolvedValueOnce({ ...more, pushed: 0, fileSending: true })
+        .mockReturnValueOnce(last.promise);
+      let drained = false;
+      const draining = sync.drainRecorded().then(() => {
+        drained = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pushMock).toHaveBeenCalledTimes(2);
+      expect(drained).toBe(false);
+      expect(sync.snapshot().pendingChangeCount).toBeGreaterThan(0);
+      last.resolve({ ...more, pushed: 1, hasMore: false });
+      await draining;
+      expect(sync.snapshot().pendingChangeCount).toBe(0);
+      await sync.stop();
+    });
+
+    it("drops what a push said has cleared, though a later one in the same pass waits for a file", async () => {
+      const operations = mockOperations();
+      let filesArrive = false;
+      const sync = engine({
+        capture: capture(),
+        operations: {
+          ...operations,
+          pull: async (runBatch, filesArriving) => {
+            if (filesArrive) await filesArriving();
+            return await operations.pull(runBatch, filesArriving);
+          },
+        },
+      });
+      const held = {
+        versionId: "main",
+        objectId: "doc",
+        path: "doc.md",
+        historyHeld: false,
+      } as unknown as PushWorkspaceToRelayResult["ownerAdmissionPending"][number];
+      const declined = {
+        versionId: "main",
+        objectId: "big",
+        path: "big.md",
+      } as unknown as PushWorkspaceToRelayResult["sharingDeclined"][number];
+      pushMock.mockResolvedValueOnce({
+        ...more,
+        hasMore: false,
+        ownerAdmissionPending: [held],
+        sharingDeclined: [declined],
+      });
+      await sync.start();
+      expect(sync.snapshot().sharingDeclined).toEqual([declined]);
+      expect(sync.snapshot().ownerAdmissionPending).toEqual([held]);
+      pushMock
+        .mockResolvedValueOnce(more)
+        .mockResolvedValueOnce({ ...more, pushed: 0, fileSending: true });
+      filesArrive = true;
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(sync.snapshot().sharingDeclined).toEqual([]);
+      expect(sync.snapshot().ownerAdmissionPending).toEqual([]);
       await sync.stop();
     });
 

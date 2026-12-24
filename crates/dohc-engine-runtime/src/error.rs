@@ -76,6 +76,10 @@ pub enum RuntimeError {
     #[error("active-version materialization left {failed_jobs} job(s) incomplete")]
     ActiveVersionMaterializationIncomplete { failed_jobs: usize },
 
+    /// A page's writes wait, because something is in the way at these files.
+    #[error("{} file(s) could not take their write", .0.len())]
+    PageFilesBlocked(Vec<crate::BlockedFile>),
+
     /// A live scene references an authoritative binary head or blob that has
     /// not arrived yet. The Y.Doc remains canonical; callers may retry open.
     #[error("a linked artifact asset is not available yet")]
@@ -222,7 +226,8 @@ impl RuntimeError {
             RuntimeError::Relay(_) => "relay-failed",
             RuntimeError::Search(err) => err.code(),
             RuntimeError::Materialize(error) => error.code(),
-            RuntimeError::ActiveVersionMaterializationIncomplete { .. } => "file-write-incomplete",
+            RuntimeError::ActiveVersionMaterializationIncomplete { .. }
+            | RuntimeError::PageFilesBlocked(_) => "file-write-incomplete",
             RuntimeError::YdocArtifactAssetsPending => "ydoc-artifact-assets-pending",
             RuntimeError::YdocArtifactAssetsInvalid => "ydoc-artifact-assets-invalid",
             RuntimeError::YdocOpenConflict { .. } => "ydoc-conflict-open",
