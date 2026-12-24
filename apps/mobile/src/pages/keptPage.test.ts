@@ -140,6 +140,26 @@ const confirmed = (page: Awaited<ReturnType<typeof open>>) =>
     expect(page.provider().state()).toMatchObject({ status: "live", unsent: false }),
   );
 
+/** The body, with a mark for the start of each line. */
+const body = (doc: Y.Doc) =>
+  (doc.getText("sequence").toDelta() as { insert: unknown }[])
+    .map(({ insert }) => (typeof insert === "string" ? insert : "\n"))
+    .join("");
+const LINE = "\nSwimwear for Cascais";
+const cut = (doc: Y.Doc, text: string) =>
+  doc.getText("sequence").delete(body(doc).indexOf(text), text.length);
+const put = (doc: Y.Doc, after: string, text: string, before = "") =>
+  doc.getText("sequence").insert(body(doc).indexOf(after + before) + after.length, text);
+/** Presses Enter there, and types on the new line. */
+const enter = (doc: Y.Doc, at: number, text = "") => {
+  const line = new Y.XmlElement<{ type: string; path: string[] }>("block");
+  line.setAttribute("type", "paragraph");
+  line.setAttribute("path", []);
+  doc.getText("sequence").insertEmbed(at, line);
+  doc.getText("sequence").insert(at + 1, text);
+};
+const endOf = (doc: Y.Doc, text: string) => body(doc).indexOf(text) + text.length;
+
 it("writes nothing for edits the server confirms", async () => {
   const page = await open();
   page.type("One");
@@ -158,7 +178,7 @@ it("puts edits the server never got back after a restart, once, beside what was 
   relaunch();
 
   const other = await open(account("b"));
-  other.type("Written since. ");
+  put(other.doc, "Swimwear", " Written since.");
   await confirmed(other);
   expect(other.text()).not.toContain("Kept on the phone.");
   await other.close();
@@ -290,17 +310,6 @@ it.each([
   expect(rows()).toBe(1);
 });
 
-/** The body, with a mark for the start of each line. */
-const body = (doc: Y.Doc) =>
-  (doc.getText("sequence").toDelta() as { insert: unknown }[])
-    .map(({ insert }) => (typeof insert === "string" ? insert : "\n"))
-    .join("");
-const LINE = "\nSwimwear for Cascais";
-const cut = (doc: Y.Doc, text: string) =>
-  doc.getText("sequence").delete(body(doc).indexOf(text), text.length);
-const put = (doc: Y.Doc, after: string, text: string, before = "") =>
-  doc.getText("sequence").insert(body(doc).indexOf(after + before) + after.length, text);
-
 it.each<[string, (doc: Y.Doc) => void, (doc: Y.Doc) => void]>([
   ["at the end of a line deleted since", (doc) => put(doc, LINE, " Mine"), (doc) => cut(doc, LINE)],
   ["inside a line deleted since", (doc) => put(doc, "Swimwear", " Mine"), (doc) => cut(doc, LINE)],
@@ -329,6 +338,21 @@ it.each<[string, (doc: Y.Doc) => void, (doc: Y.Doc) => void]>([
     (doc) => put(doc, LINE, "Mine"),
     (doc) => put(doc, LINE, "Theirs"),
   ],
+  [
+    "at the end of a line someone pressed Enter in since",
+    (doc) => put(doc, LINE, " Mine"),
+    (doc) => enter(doc, endOf(doc, LINE), "Theirs"),
+  ],
+  [
+    "on a new line after one someone added to since",
+    (doc) => enter(doc, endOf(doc, LINE), "Mine"),
+    (doc) => put(doc, LINE, " theirs"),
+  ],
+  [
+    "next to a word when both deleted one of the spaces around it",
+    (doc) => (cut(doc, " for"), put(doc, "Passports", " Mine")),
+    (doc) => cut(doc, "for "),
+  ],
 ])("shows an edit made %s, and leaves the page alone", async (_, mine, theirs) => {
   const page = await open();
   page.line.up = false;
@@ -348,27 +372,47 @@ it.each<[string, (doc: Y.Doc) => void, (doc: Y.Doc) => void]>([
   expect(rows()).toBe(1);
 });
 
-it("puts edits back only where the words around them still are, whatever two people did", () => {
+it("puts a new line back beside one someone else added in the same place", async () => {
+  const page = await open();
+  page.line.up = false;
+  enter(page.doc, endOf(page.doc, LINE), "Mine first");
+  await saved("Mine first");
+  relaunch();
+  const other = await open(account("b"));
+  enter(other.doc, endOf(other.doc, LINE), "Theirs too");
+  await confirmed(other);
+  await other.close();
+
+  const again = await open();
+  await vi.waitFor(() => expect(body(again.doc)).toContain("\nMine first\n"));
+  expect(body(again.doc)).toContain("\nTheirs too\n");
+  expect(asked).toEqual([]);
+});
+
+it("puts edits back only where they make no new words and join no lines, over many edits by two people", () => {
   let seed = 7;
   const random = (below: number) => (seed = (seed * 48271) % 2147483647) % below;
   const start = fromBase64(PACKING_DOC);
+  const kinds = 9;
   let back = 0;
   let shown = 0;
   let apart = 0;
   for (let round = 0; round < 400; round += 1) {
     const [phone, server] = [new Y.Doc(), new Y.Doc()];
+    // Where both type in one place, Yjs puts the lower number first.
+    phone.clientID = 1 + random(1_000_000);
+    server.clientID = 1_000_001 - phone.clientID + random(1_000_000);
+    if (phone.clientID === server.clientID) server.clientID += 1;
     const updates: Uint8Array[] = [];
     Y.applyUpdate(phone, start);
     Y.applyUpdate(server, start);
     phone.on("update", (update: Uint8Array) => updates.push(update));
-    /**
-     * Types beside a word, at its end or in its place, or deletes a word or a line. Answers the lines changed and what
-     * was typed beside what.
-     */
+    /** One to three edits. Answers the lines changed, and each word typed with the one it was typed beside. */
     const change = (doc: Y.Doc, name: string) => {
       const typed: [word: string, beside: string][] = [];
       const lines = new Set<number>();
-      for (let step = 0; step <= random(3); step += 1) {
+      const steps = 1 + random(3);
+      for (let step = 0; step < steps; step += 1) {
         const rows = body(doc).split("\n").slice(1);
         const line = random(rows.length);
         const words = [...rows[line]!.matchAll(/\S+/g)];
@@ -376,28 +420,33 @@ it("puts edits back only where the words around them still are, whatever two peo
         const { 0: word, index } = words[random(words.length)]!;
         const from = rows.slice(0, line).reduce((sum, row) => sum + row.length + 1, 0);
         const at = from + 1 + index;
+        const end = at + word.length;
         const text = doc.getText("sequence");
-        const kind = random(5);
-        if (kind === 0) text.delete(at, word.length);
-        else if (kind === 1 && !typed.length) text.delete(from, rows[line]!.length + 1);
-        else {
-          const added = `${name}${step}`;
-          if (kind === 2) text.delete(at, word.length);
-          text.insert(kind === 2 ? at : at + word.length, kind === 4 ? ` ${added}` : added);
-          typed.push([added, kind === 2 ? "" : word]);
-        }
+        const added = `${name}${step}`;
         lines.add(line);
+        [
+          () => text.delete(at, word.length),
+          () => text.delete(at - 1, word.length + 1),
+          () => text.delete(at, Math.min(word.length + 1, text.length - at)),
+          () => text.delete(from, rows[line]!.length + 1),
+          // Joins the line to the one above.
+          () => line > 0 && text.delete(from, 1),
+          () => (text.delete(at, word.length), text.insert(at, added), typed.push([added, ""])),
+          () => (text.insert(end, added), typed.push([added, word])),
+          () => (text.insert(end, ` ${added}${random(2) ? " " : ""}`), typed.push([added, word])),
+          () => (enter(doc, end, added), typed.push([added, ""])),
+        ][random(kinds)]!();
       }
       return { typed, lines };
     };
     const mine = change(phone, "Mine");
     const theirs = change(server, "Theirs");
     if (updates.length === 0) continue;
-    const seen = Y.encodeSnapshot(Y.snapshot(phone));
-    const whole = fits(server, updates, seen);
+    const whole = fits(server, updates, Y.encodeSnapshot(Y.snapshot(phone)));
     if (mine.lines.size === 1 && theirs.lines.size === 1) {
       const [a, b] = [[...mine.lines][0]!, [...theirs.lines][0]!];
-      if (Math.abs(a - b) > 1) {
+      // An edit moves the lines below it, so the next one on the same number is up to two lines on.
+      if (Math.abs(a - b) > 4) {
         apart += 1;
         expect(whole, `round ${round}`).toBe(true);
       }
@@ -409,22 +458,23 @@ it("puts edits back only where the words around them still are, whatever two peo
     back += 1;
     const pages = [body(phone), body(server)];
     for (const update of updates) Y.applyUpdate(server, update);
-    const merged = body(server).split("\n");
+    const merged = body(server);
+    const known = new Set(pages.flatMap((page) => page.split(/\s/)));
+    expect(
+      merged.split(/\s/).filter((word) => !known.has(word)),
+      `round ${round}: words nobody wrote`,
+    ).toEqual([]);
     for (const [side, { typed }] of [mine, theirs].entries())
       for (const [added, word] of typed) {
-        // Its author still had both on one line. What was typed is the same whole word on the page.
-        const own = pages[side]!.split("\n").find(
-          (row) => row.includes(added) && row.includes(word),
-        );
+        const at = (page: string) => page.split("\n").find((row) => row.includes(added));
+        const own = at(pages[side]!);
         if (own === undefined) continue;
-        const row = merged.find((text) => text.includes(added));
-        expect(row, `round ${round}: ${added}`).toContain(word);
-        const whole = own.split(/\s/).find((text) => text.includes(added));
-        expect(row!.split(/\s/), `round ${round}: ${added}`).toContain(whole);
+        const row = at(merged);
+        if (own.includes(word)) expect(row, `round ${round}: ${added}`).toContain(word);
+        expect(row!.startsWith(added), `round ${round}: ${added}`).toBe(own.startsWith(added));
       }
-    const once = body(server);
     for (const update of updates) Y.applyUpdate(server, update);
-    expect(body(server)).toBe(once);
+    expect(body(server)).toBe(merged);
   }
   expect(back).toBeGreaterThan(50);
   expect(shown).toBeGreaterThan(20);

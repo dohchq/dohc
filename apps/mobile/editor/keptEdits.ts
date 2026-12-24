@@ -1,5 +1,9 @@
 import { yDocToMarkdown } from "@dohc/ydoc-projection";
-import { BODY_SEQUENCE_FIELD, declareBodySequence } from "@dohc/ydoc-projection/body-sequence-yjs";
+import {
+  BLOCK_ELEMENT,
+  BODY_SEQUENCE_FIELD,
+  declareBodySequence,
+} from "@dohc/ydoc-projection/body-sequence-yjs";
 import * as Y from "yjs";
 import { fromBase64, toBase64, type KeepMessage, type OfferedEdits } from "../src/pages/liveBridge";
 import { opensFormat } from "./format";
@@ -26,9 +30,7 @@ const REFUSALS: readonly (string | null)[] = [
  * Whether the kept updates go into `doc` whole and nobody changed since what they changed. `seen` is the page's snapshot
  * with them in it. What this refuses, the person is asked about, so it refuses too much rather than too little:
  * - a property or block setting that was also set or removed since, as it holds one value;
- * - a word the others changed too, as both changes would run together;
- * - text put next to something deleted since, as the end of a line that's gone would join the line above;
- * - a deletion next to something written since.
+ * - text in a place the others changed too, as the two would run together or end up on the wrong line.
  */
 export function fits(doc: Y.Doc, updates: readonly Uint8Array[], seen: Uint8Array): boolean {
   const copy = new Y.Doc({ gc: false });
@@ -80,7 +82,7 @@ export function fits(doc: Y.Doc, updates: readonly Uint8Array[], seen: Uint8Arra
                 named(struct.id.client, struct.id.clock, struct.length)),
           ),
         ) &&
-        !wordsClash(copy.getText(BODY_SEQUENCE_FIELD), then, before, named);
+        !changesMeet(copy.getText(BODY_SEQUENCE_FIELD), then, before);
     });
     return whole;
   } catch {
@@ -91,51 +93,42 @@ export function fits(doc: Y.Doc, updates: readonly Uint8Array[], seen: Uint8Arra
 }
 
 /**
- * Whether the phone and the others changed the same words. Between two spaces or line starts that both pages still have,
- * one side typed and the other deleted, or both replaced the same text. Or what both typed now makes one word.
+ * Whether the phone and the others both changed one place: what lies between two spaces or line starts that both pages
+ * still have. Only whole new lines from both can stay there together, one after the other.
  */
-function wordsClash(
-  sequence: Y.Text,
-  then: Y.Snapshot,
-  before: Y.Snapshot,
-  phoneDeleted: (client: number, clock: number) => boolean,
-): boolean {
-  const between = { typed: false, deleted: false, theyTyped: false, theyDeleted: false };
-  const word = { typed: false, theyTyped: false };
-  let bothDeleted = false;
+function changesMeet(sequence: Y.Text, then: Y.Snapshot, before: Y.Snapshot): boolean {
+  let phone = false;
+  let others = false;
+  /** Something there was deleted, or one side's text goes on from the other's, or from what was there. */
+  let mixed = false;
+  let last: "both" | "phone" | "others" = "both";
   for (let item = sequence._start; item; item = item.right) {
     if (!item.countable && !item.deleted) continue;
     const { content } = item;
     const { client, clock } = item.id;
     const thenHad = then.sv.get(client) ?? 0;
     const beforeHad = before.sv.get(client) ?? 0;
+    const lineStart =
+      content instanceof Y.ContentType &&
+      content.type instanceof Y.XmlElement &&
+      content.type.nodeName === BLOCK_ELEMENT;
     for (let at = clock; at < clock + item.length; at += 1) {
       const id = Y.createID(client, at);
       const onPhone = at < thenHad && !Y.isDeleted(then.ds, id);
       const onTheirs = at < beforeHad && !Y.isDeleted(before.ds, id);
-      const edge = !(content instanceof Y.ContentString) || /\s/.test(content.str[at - clock]!);
-      if (onPhone && onTheirs) {
-        if (!edge) continue;
-        between.typed = between.deleted = between.theyTyped = between.theyDeleted = false;
-        word.typed = word.theyTyped = bothDeleted = false;
-        continue;
+      if (!onPhone && !onTheirs) continue;
+      if (onPhone && !onTheirs && at < beforeHad) others = mixed = true;
+      else if (onTheirs && !onPhone && at < thenHad) phone = mixed = true;
+      else {
+        const by = onPhone && onTheirs ? "both" : onPhone ? "phone" : "others";
+        if (by !== last && !lineStart) mixed = true;
+        phone ||= by === "phone";
+        others ||= by === "others";
+        last = by;
       }
-      if (onPhone && at < beforeHad) between.theyDeleted = true;
-      else if (onTheirs && at < thenHad) between.deleted = true;
-      else if (onPhone || onTheirs) {
-        if (edge) word.typed = word.theyTyped = false;
-        else if (onPhone) word.typed = true;
-        else word.theyTyped = true;
-        if (onPhone) between.typed = true;
-        else between.theyTyped = true;
-      } else bothDeleted ||= at < beforeHad && phoneDeleted(client, at);
-      if (
-        (between.typed && between.theyDeleted) ||
-        (between.theyTyped && between.deleted) ||
-        (between.typed && between.theyTyped && bothDeleted) ||
-        (word.typed && word.theyTyped)
-      )
-        return true;
+      if (phone && others && mixed) return true;
+      const edge = !(content instanceof Y.ContentString) || /\s/.test(content.str[at - clock]!);
+      if (onPhone && onTheirs && edge) phone = others = mixed = false;
     }
   }
   return false;
