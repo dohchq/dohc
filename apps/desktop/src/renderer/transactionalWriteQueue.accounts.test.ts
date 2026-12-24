@@ -776,6 +776,36 @@ describe("a change typed while the session is out, once its account is back and 
   );
 });
 
+it.each(["fails", "hangs"])(
+  "a change that another window let go of never reaches the server when its next save %s",
+  async (how) => {
+    const pc = computer(),
+      onError = vi.fn(),
+      ran: unknown[] = [];
+    // Main looks once more as it sends.
+    const a = windowOn(pc, {
+      onError,
+      invoke: (async (request: { idempotencyKey: string; input: unknown }) => {
+        if (pc.removed.has(request.idempotencyKey)) throw refused("let_go");
+        ran.push(request.input);
+        return first.promise;
+      }) as never,
+    });
+    const first = deferred<never>();
+    for (const row of ["first", "second", "third"]) a.queue.enqueue(create(row), a.page);
+    await vi.waitFor(() => expect(pc.disk.size).toBe(3));
+    const { key } = pc.entries().find((entry) => valuesOf(entry) === "second")!;
+    pc.disk.delete(key);
+    pc.removed.add(key);
+    pc.hold(how === "hangs" ? () => new Promise(() => {}) : async () => Promise.reject("EIO"));
+    first.reject(new Error("lost"));
+    await vi.waitFor(() => expect(ran).toHaveLength(2), { timeout: 6000 });
+    expect(ran).toEqual([{ values: { name: "first" } }, { values: { name: "third" } }]);
+    expect(seen(a.queue).map(([, value]) => value)).not.toContain("second");
+    expect(onError.mock.calls.flat().join()).not.toContain("let_go");
+  },
+);
+
 it("a late word that main had no session finds the account back, and goes again", async () => {
   const a = windowOn(computer(), noFile);
   a.queue.enqueue(create("Lisbon"));

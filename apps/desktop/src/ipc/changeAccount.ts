@@ -9,6 +9,10 @@ export const MOVED: AppOperationRefusal = {
   code: "moved",
   message: "This Collection is on a server now. Try again.",
 };
+export const LET_GO: AppOperationRefusal = {
+  code: "let_go",
+  message: "This change was discarded in another window, or is settled.",
+};
 
 /** Whose change a window's request is, and whether its page takes the Collection for one on this computer alone. */
 export interface MadeBy {

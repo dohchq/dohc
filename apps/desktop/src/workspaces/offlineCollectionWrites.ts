@@ -166,6 +166,7 @@ const bytesOf = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "ut
 // opened. It holds with a disk that hangs, and before the copy opens.
 /** The changes a window settled or discarded. */
 const removed = new Set<string>();
+export const wasLetGo = (key: string): boolean => removed.has(key);
 /** The epoch of each change when main first heard of it. The file's own wins, as it came first. */
 const epochs = new Map<string, string | null>();
 let arrivals = 0;

@@ -1983,7 +1983,10 @@ export class WriteQueue {
       cause.code === "operation_refused";
     const code = refused ? refusalCode(cause) : undefined,
       offline = code === "offline";
-    if (code === "moved") {
+    if (code === "let_go") {
+      // Another window let go of it, and nothing ran.
+      letGoElsewhere([write.key]);
+    } else if (code === "moved") {
       // The Collection moved to a server since its page read it, and nothing ran. The page reads it there, and the change goes once this computer keeps it.
       this.unsend(flight, write);
       if (write.doubted) write.state = "unconfirmed";

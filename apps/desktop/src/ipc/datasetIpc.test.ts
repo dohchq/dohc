@@ -11,6 +11,7 @@ import { type LocalDatasetHost, type LocalDatasetInvocation } from "../workspace
 import { generateDatasetSources } from "../workspaces/datasetGenerator";
 import { type AppDatasetCapability, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
+import { listChangeArrived } from "../workspaces/offlineCollectionWrites";
 import { onServer, reachingServer, type OwnerDatasetData } from "../workspaces/remoteDataset";
 import type { NamedDatasetData } from "../workspaces/namedDataset";
 import { DatasetResult, type DatasetPlace } from "@dohc/cli/dataset";
@@ -939,6 +940,20 @@ describe("a change and the account it was made in", () => {
       code: "other_account",
     });
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("does not send a change that a window let go of, even during its last wait", async () => {
+    const invoke = vi.fn(async () => answer),
+      discarded = { ...change, idempotencyKey: crypto.randomUUID(), account: "ana" };
+    const f = home("ana", async () => {
+      listChangeArrived({ put: [], remove: [discarded.idempotencyKey] });
+      return { invoke } as unknown as OwnerDatasetData;
+    });
+    expect(await f.handler("window", discarded)).toMatchObject({ kind: "refused", code: "let_go" });
+    expect(invoke).not.toHaveBeenCalled();
+    expect(await f.handler("window", { ...change, account: "ana" })).toMatchObject({
+      kind: "invoked",
+    });
   });
 
   it("knows nothing ran when the session went before the list's server was reached", async () => {
