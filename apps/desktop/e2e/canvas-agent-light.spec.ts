@@ -247,9 +247,12 @@ test("a Room is lit for as long as its agent's run lives, whatever the window do
     // Out of focus the light holds still where it is, as bright as before, and
     // goes on from there. It neither starts again nor ends.
     await recordLights(page);
+    await page.emulateMedia({ reducedMotion: "no-preference" });
     await sayFocus(desktop, "focus");
     const state = async () => (await turnOf(light)).state;
-    await expect.poll(state, { timeout: 35_000 }).toBe("running");
+    await expect
+      .poll(() => turnOf(light), { timeout: 35_000 })
+      .toMatchObject({ state: "running", opacity: "0.8", ringMotions: 0 });
     await sayFocus(desktop, "blur");
     await expect.poll(state).toBe("paused");
     const still = await turnOf(light);

@@ -12,24 +12,27 @@ const REST_MS = 18_000;
 let shownLights = 0;
 let lapTimer: ReturnType<typeof setTimeout> | undefined;
 
-/** Every light travels and rests together: with any one moving, the window draws. */
+/**
+ * Every light travels and rests together, since any one moving makes the window
+ * draw. A rest always runs its length, so lights that come and go in quick
+ * succession cost no more than one that stays.
+ */
 function lap() {
-  clearTimeout(lapTimer);
   document.documentElement.toggleAttribute("data-cv-light-lap", true);
   lapTimer = setTimeout(() => {
     document.documentElement.toggleAttribute("data-cv-light-lap", false);
-    lapTimer = setTimeout(lap, REST_MS);
+    lapTimer = setTimeout(() => {
+      lapTimer = undefined;
+      if (shownLights > 0) lap();
+    }, REST_MS);
   }, LAP_MS);
 }
 
 function joinLaps() {
   shownLights += 1;
-  lap();
+  if (lapTimer === undefined) lap();
   return () => {
     shownLights -= 1;
-    if (shownLights > 0) return;
-    clearTimeout(lapTimer);
-    document.documentElement.toggleAttribute("data-cv-light-lap", false);
   };
 }
 
