@@ -1,5 +1,5 @@
 import { chatWords } from "@dohc/interface-words/notices";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, onTestFinished, vi } from "vitest";
 import type { AccountState, SignIn } from "../server/account";
 import { createServerClient } from "../server/client";
 import { createDraftStore, draftPlace } from "../conversation/drafts";
@@ -73,7 +73,8 @@ async function phone(server: Server = serve(), disk: KeptDisk = keptDisk(), left
     }),
     isCurrent: () => !session.signal.aborted,
   } as SignIn;
-  const outbox = createOutbox({ store: disk.launch(), sleep: () => new Promise(() => {}) });
+  const store = disk.launch();
+  const outbox = createOutbox({ store, sleep: () => new Promise(() => {}) });
   const state: AccountState = { status: "signed-in", signIn };
   outbox.follow({ state: () => state, subscribe: () => () => undefined });
   await vi.waitFor(() => expect(outbox.state().status).toBe("ready"));
@@ -86,6 +87,7 @@ async function phone(server: Server = serve(), disk: KeptDisk = keptDisk(), left
     disk,
     signIn,
     state,
+    store,
     outbox,
     alert,
     shown,
@@ -264,7 +266,7 @@ describe("a reply typed in a question's alert", () => {
   it("is kept as its chat's draft by a tap, for the account that wrote it, unless the outbox keeps it", async () => {
     const f = await phone();
     const signIn = { origin: f.server.origin, userId: "u-1", isCurrent: () => true } as SignIn;
-    const drafts = createDraftStore({ store: f.disk.launch(), held: () => false });
+    const drafts = createDraftStore({ store: f.store, held: () => false });
     await drafts.load(signIn);
     const kept = () => f.disk.sql("SELECT workspace_id, chat_id, lane, text FROM message_drafts");
     const recover = (data: object, id = "reply-9") =>
@@ -367,7 +369,7 @@ describe("a reply typed in a question's alert", () => {
     Object.assign(f.disk, fault);
     await f.send();
     const alert = f.shown.at(-1);
-    const store = f.disk.launch();
+    const { store } = f;
     if (alert && !alert.kept && f.alert.says !== null) {
       const drafts = createDraftStore({ store, held: () => false });
       const tapped = createTappedReplies({
@@ -381,7 +383,7 @@ describe("a reply typed in a question's alert", () => {
       await new Promise((resolve) => setTimeout(resolve, 30));
       // It can be retried, and says so, for as long as the fault lasts.
       if (tapped.words(REPLY.id, f.signIn) === undefined)
-        expect(tapped.state().unsaved ?? tapped.state().unread).toBeTruthy();
+        expect(tapped.state().unsaved || tapped.state().unread).toBeTruthy();
       f.disk.failCommits = f.disk.failReads = null;
       tapped.retry();
       await vi.waitFor(() => expect(tapped.words(REPLY.id, f.signIn)).toBe(REPLY.text));
@@ -396,6 +398,49 @@ describe("a reply typed in a question's alert", () => {
     expect({ kept, rows, sent }).toEqual(
       sent > 0 ? { kept: 0, rows: expect.any(Number), sent: 1 } : { kept: 1, rows: 0, sent: 0 },
     );
+  });
+
+  /** The store of tapped replies over one run of the app, and a tap on this reply's alert. */
+  function tapOn(f: Awaited<ReturnType<typeof phone>>) {
+    const drafts = createDraftStore({ store: f.store, held: () => false });
+    const generation = async () => DATA.generation;
+    const tapped = createTappedReplies({ outbox: f.outbox, drafts, generation });
+    onTestFinished(tapped.follow({ state: () => f.state, subscribe: () => () => undefined }));
+    const data = { ...DATA, owner: ownerOf(f.signIn), reply: REPLY.text, replyId: REPLY.id };
+    tapped.hold({ content: { data }, trigger: null });
+    return tapped;
+  }
+
+  it("isn't drafted as well when its alert is tapped while the outbox is still keeping it", async () => {
+    const f = await phone();
+    f.server.on("POST", WRITE, "offline");
+    const release = f.disk.holdCommits();
+    void f.send();
+    await vi.waitFor(() => expect(f.alert.says).toBe(replyMaybeSent));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const tapped = tapOn(f);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(tapped.words(REPLY.id, f.signIn)).toBeUndefined();
+    release();
+    await vi.waitFor(() => expect(tapped.words(REPLY.id, f.signIn)).toBeNull());
+    expect(f.disk.sql("SELECT text FROM message_drafts")).toEqual([]);
+    expect(f.outbox.state().records).toHaveLength(1);
+  });
+
+  it("still goes when the person sends it from its chat as a tap moves it to the draft", async () => {
+    const f = await phone();
+    f.disk.failCommits = { match: /RETURNING/, lands: false };
+    await f.send();
+    f.disk.failCommits = null;
+    expect(f.outbox.state().records).toMatchObject([{ withheld: true }]);
+    const release = f.disk.holdCommits();
+    const tapped = tapOn(f);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const sent = f.outbox.retryEnqueue(REPLY.id);
+    release();
+    await sent;
+    await vi.waitFor(() => expect(tapped.words(REPLY.id, f.signIn)).toBe(REPLY.text));
+    await vi.waitFor(() => expect(f.writes()).toHaveLength(1));
   });
 
   it("comes back only from an alert this phone made, not from one a server sent", () => {

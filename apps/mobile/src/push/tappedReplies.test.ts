@@ -40,6 +40,7 @@ async function launch(options: { keychain?: () => boolean; unread?: RegExp } = {
     outbox,
     drafts,
     generation: (signIn) => readGeneration(store, signIn),
+    againMs: 200,
   });
   onTestFinished(outbox.follow(account));
   onTestFinished(tapped.follow(account));
@@ -104,7 +105,7 @@ it("gives nothing back to a sign-in after a Sign out, even to the same account",
   const signedIn = state;
   f.disk.failCommits = { match: /message_drafts/, lands: false };
   tapped.hold(alert("r1", "t1", "Tuesday"));
-  await vi.waitFor(() => expect(tapped.state().unsaved).toBe("Tuesday"));
+  await vi.waitFor(() => expect(tapped.state().unsaved?.text).toBe("Tuesday"));
   // As AccountProvider's Sign out does.
   f.drafts.clear();
   move({
@@ -128,7 +129,7 @@ it("forgets them at Sign out, and keeps no other account's", async () => {
   await vi.waitFor(() => expect(f.tapped.words("r1", signIn)).toBeNull());
   f.disk.failCommits = { match: /message_drafts/, lands: false };
   f.tapped.hold(alert("r2", "t2", "Friday", { owner: ownerOf(OWNER) }));
-  await vi.waitFor(() => expect(f.tapped.state().unsaved).toBe("Friday"));
+  await vi.waitFor(() => expect(f.tapped.state().unsaved?.text).toBe("Friday"));
   f.tapped.dismiss();
   expect(f.tapped.state().unsaved).toBeNull();
 
@@ -140,5 +141,15 @@ it("forgets them at Sign out, and keeps no other account's", async () => {
   f.tapped.retry();
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(f.kept()).toEqual({});
+  expect(f.tapped.state()).toEqual({ unread: false, unsaved: null });
+});
+
+it("reads the outbox again by itself when it couldn't, and saves the words", async () => {
+  const f = await launch({ unread: /outbox/ });
+  expect(f.outbox.state().status).toBe("failed");
+  f.tapped.hold(alert("r1", "t1", "Tuesday"));
+  expect(f.tapped.state().unread).toBe(true);
+  f.disk.failReads = null;
+  await vi.waitFor(() => expect(f.kept()).toEqual({ t1: "Tuesday" }));
   expect(f.tapped.state()).toEqual({ unread: false, unsaved: null });
 });

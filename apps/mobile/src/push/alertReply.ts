@@ -21,6 +21,9 @@ const MARGIN_MS = 3000;
 /** The questions each outbox is being asked to answer. It shows a reply only once it surely keeps it. */
 const asked = new WeakMap<Outbox, Set<string>>();
 
+/** The replies each outbox is being asked to keep, which its state doesn't show until it knows whether it has. */
+const keeping = new WeakMap<object, Map<string, Promise<unknown>>>();
+
 interface Sending {
   readonly signIn: SignIn;
   readonly outbox: Outbox;
@@ -63,7 +66,10 @@ export async function sendAlertReply(options: Sending): Promise<void> {
       !mayAsk()
     )
       return await notSent();
-    await outbox.enqueue({ ...answer, operationId: id });
+    const kept = outbox.enqueue({ ...answer, operationId: id });
+    const others = keeping.get(outbox) ?? new Map<string, Promise<unknown>>();
+    keeping.set(outbox, others.set(id, kept));
+    await kept.finally(() => others.delete(id));
     const waiting = { title: chatWords.replyWaiting, kept: true, waiting: true, owner } as const;
     await native.reword(id, waiting);
     const stage = await settled(outbox, id, stop.signal);
@@ -144,6 +150,11 @@ export async function recoverReply(options: {
 }): Promise<RecoveredReply | null> {
   const { signIn, outbox, drafts, data, reply, generation } = options;
   if (!isFields(data)) return null;
+  // Until then it can't tell a reply that will send from one that won't.
+  await keeping
+    .get(outbox)
+    ?.get(reply.id)
+    ?.catch(() => undefined);
   const kept = () => outbox.state().records.find((each) => each.operationId === reply.id);
   const withheld = () => kept()?.withheld === true && !kept()?.attempted;
   if (kept() && !withheld()) return null;
@@ -164,14 +175,18 @@ export async function recoverReply(options: {
   return {
     text: reply.text,
     async save() {
+      if (!signIn.isCurrent()) return false;
       if (!drafts.saved(place)) await drafts.load(signIn).catch(() => undefined);
       await drafts.save();
       // Someone typing in the same chat's reply meanwhile leaves its row behind once more.
       if (!drafts.saved(place)) await drafts.save();
       if (!drafts.saved(place)) return false;
-      // Kept in both places when this fails, which is better than in neither.
+      // Kept in both places when this fails, or when the person has just sent it from its chat, which is better than in
+      // neither.
       if (withheld())
-        await outbox.discard({ kind: "record", operationId: reply.id }).catch(() => undefined);
+        await outbox
+          .discard({ kind: "record", operationId: reply.id }, { withheld: true })
+          .catch(() => undefined);
       return true;
     },
   };

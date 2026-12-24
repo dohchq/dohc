@@ -14,57 +14,83 @@ import { openTap, tapData, type AlertsState } from "./alerts";
 const UNAVAILABLE: AlertsState = { status: "unavailable" };
 const none = { subscribe: () => () => undefined, state: () => UNAVAILABLE };
 
+type Tap = Notifications.NotificationRequest;
+
 export function AlertTaps() {
   const router = useRouter();
   const response = Notifications.useLastNotificationResponse();
   const { signIn, alerts, workspaceList, chooseWorkspace, tappedReplies } = useAccountStores();
   const alertsState = useSyncExternalStore((alerts ?? none).subscribe, (alerts ?? none).state);
   const held = useSyncExternalStore(tappedReplies.subscribe, tappedReplies.state);
-  const handled = useRef<string | null>(null);
-  const [failed, setFailed] = useState<ServerProblemKind | null>(null);
-  const [attempt, setAttempt] = useState(0);
   const keyboardHeight = useKeyboardCover();
+  /** The last tap, taken from expo-notifications as it comes, and until its chat opens. */
+  const [tap, setTap] = useState<Tap | null>(null);
+  const seen = useRef<string | null>(null);
+  /** The same, at once, so an earlier tap whose chat is still being looked up can't open over it. */
+  const wanted = useRef<Tap | null>(null);
+  /** What is being opened, or was and couldn't be. Only Try again opens that one now. */
+  const tried = useRef<{ readonly tap: Tap; readonly signIn: SignIn } | null>(null);
+  /** A tapped reply something was said about before its words were on disk. */
+  const stalled = useRef<Tap | null>(null);
+  const [attempt, setAttempt] = useState(0);
+  const [failed, setFailed] = useState<ServerProblemKind | null>(null);
   /** A reply that wasn't sent, whose question this phone can't open, or can't yet. Its words are on disk. */
   const [lost, setLost] = useState<{
     readonly signIn: SignIn;
     readonly text: string;
     readonly again: boolean;
   } | null>(null);
-  const request =
-    response?.actionIdentifier === Notifications.DEFAULT_ACTION_IDENTIFIER
-      ? response.notification.request
-      : null;
-  const reply = request && replyOf(request);
-  const unsent = reply && signIn ? tappedReplies.words(reply.id, signIn) : null;
+  const replyId = tap && (replyOf(tap)?.id ?? null);
+  const unsent = replyId !== null && signIn ? tappedReplies.words(replyId, signIn) : null;
 
   useEffect(() => {
     if (!response) return;
-    // Kept, it would hide a tap on the chat's next alert, which Apple gives the same identifier.
-    if (!request) return Notifications.clearLastNotificationResponse();
+    // Kept there, it would hide a tap on the chat's next alert, which Apple gives the same identifier.
+    Notifications.clearLastNotificationResponse();
+    if (response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
+    const { request, date } = response.notification;
+    const key = `${request.identifier} ${date}`;
+    if (seen.current === key) return;
+    seen.current = key;
+    const last = wanted.current && replyOf(wanted.current);
+    if (last) tappedReplies.release(last.id);
     tappedReplies.hold(request);
-    const tap = `${request.identifier} ${response.notification.date}`;
-    // A reply's chat opens once its words are on disk, whatever the server answers.
-    if (!signIn || handled.current === tap || unsent === undefined) return;
-    if (alertsState.status === "loading") return;
-    handled.current = tap;
+    wanted.current = request;
+    setTap(request);
     setFailed(null);
     setLost(null);
+  }, [response, tappedReplies]);
+
+  useEffect(() => {
+    if (!tap || wanted.current !== tap || !signIn) return;
+    // A reply's chat opens once its words are on disk, whatever the server answers.
+    if (unsent === undefined) {
+      if (replyId !== null && tappedReplies.stuck(replyId)) stalled.current = tap;
+      return;
+    }
+    if (tried.current?.tap === tap && tried.current.signIn === signIn) return;
+    if (stalled.current === tap) {
+      // Saved by itself since, perhaps much later, so the person says whether to open it.
+      tried.current = { tap, signIn };
+      if (unsent !== null) setLost({ signIn, text: unsent, again: true });
+      return;
+    }
+    if (alertsState.status === "loading") return;
+    tried.current = { tap, signIn };
     void (async () => {
-      const data = tapData(request);
+      const data = tapData(tap);
       // Alerts doesn't read it again by itself after a read that failed.
       const saved = (await alerts?.savedGeneration().catch(() => null)) ?? null;
-      const target = await openTap(
-        signIn,
-        data,
-        () => alerts?.generation() ?? saved,
-        workspaceList,
-      );
-      if (handled.current !== tap || !signIn.isCurrent()) return;
-      if (target === null || target === "offline" || target === "server-busy") {
-        handled.current = null;
+      const generation = () => alerts?.generation() ?? saved;
+      const target = await openTap(signIn, data, generation, workspaceList);
+      if (wanted.current !== tap || !signIn.isCurrent()) return;
+      // Cut short, so the next change here looks again.
+      if (target === null) return void (tried.current = null);
+      if (target === "offline" || target === "server-busy")
         return unsent === null ? setFailed(target) : setLost({ signIn, text: unsent, again: true });
-      }
-      Notifications.clearLastNotificationResponse();
+      wanted.current = null;
+      setTap(null);
+      if (replyId !== null) tappedReplies.release(replyId);
       if (target === "home") {
         if (unsent !== null) setLost({ signIn, text: unsent, again: false });
         return router.navigate("/home");
@@ -82,9 +108,10 @@ export function AlertTaps() {
       });
     })();
   }, [
-    response,
-    request,
+    tap,
+    replyId,
     unsent,
+    held,
     signIn,
     alerts,
     alertsState,
@@ -95,23 +122,30 @@ export function AlertTaps() {
     router,
   ]);
 
-  const again = () => setAttempt((count) => count + 1);
+  // A pop-up closes before its action runs, so closing one never forgets the tap.
+  const again = () => {
+    tried.current = null;
+    stalled.current = null;
+    setAttempt((count) => count + 1);
+  };
 
-  if (signIn && (held.unsaved !== null || held.unread))
+  if (signIn && (held.unsaved || held.unread))
     return (
       <Toast
         message={{
           tone: "failure",
-          title: held.unsaved === null ? accountWords.savedUnreadable : chatWords.replyNotKept,
-          ...(held.unsaved === null ? {} : { body: held.unsaved }),
-          action: { label: noticesWords.tryAgain, onPress: tappedReplies.retry },
+          title: held.unsaved ? chatWords.replyNotKept : accountWords.savedUnreadable,
+          ...(held.unsaved ? { body: held.unsaved.text } : {}),
+          action: {
+            label: noticesWords.tryAgain,
+            onPress: () => {
+              tappedReplies.retry();
+              again();
+            },
+          },
         }}
         keyboardHeight={keyboardHeight}
-        onClose={() => {
-          tappedReplies.dismiss();
-          // Or the chat would open by itself once a later try saves them.
-          Notifications.clearLastNotificationResponse();
-        }}
+        onClose={tappedReplies.dismiss}
       />
     );
   if (lost && lost.signIn === signIn)
@@ -121,14 +155,7 @@ export function AlertTaps() {
           tone: "failure",
           title: chatWords.replyNotSent,
           body: lost.text,
-          ...(lost.again
-            ? {
-                action: {
-                  label: noticesWords.tryAgain,
-                  onPress: again,
-                },
-              }
-            : {}),
+          ...(lost.again ? { action: { label: noticesWords.tryAgain, onPress: again } } : {}),
         }}
         keyboardHeight={keyboardHeight}
         onClose={() => setLost(null)}
@@ -140,10 +167,7 @@ export function AlertTaps() {
       message={{
         tone: "failure",
         title: accountWords.problem(failed, serverName(signIn.origin)),
-        action: {
-          label: noticesWords.tryAgain,
-          onPress: again,
-        },
+        action: { label: noticesWords.tryAgain, onPress: again },
       }}
       keyboardHeight={keyboardHeight}
       onClose={() => setFailed(null)}

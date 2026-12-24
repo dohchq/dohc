@@ -10,14 +10,13 @@ import { createServerClient } from "../server/client";
 import { createOutbox } from "../server/outbox";
 import { readGeneration, saveRegistration } from "../server/pushRegistration";
 import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
-import { testServer, type Answer } from "../server/testServer";
+import { deferred, testServer, type Answer } from "../server/testServer";
 import { ownerOf } from "./alertReply";
 import { createAlerts, type Alerts } from "./alerts";
 import { createTappedReplies } from "./tappedReplies";
 
 const world = vi.hoisted(() => ({
   response: null as unknown,
-  cleared: 0,
   router: { navigate: vi.fn(), push: vi.fn() },
   stores: {} as Record<string, unknown>,
   toasts: [] as {
@@ -31,7 +30,6 @@ vi.mock("expo-notifications", () => ({
   DEFAULT_ACTION_IDENTIFIER: "default",
   useLastNotificationResponse: () => world.response,
   clearLastNotificationResponse: () => {
-    world.cleared += 1;
     world.response = null;
   },
 }));
@@ -40,7 +38,18 @@ vi.mock("../account/AccountProvider", () => ({ useAccountStores: () => world.sto
 vi.mock("../notices/useKeyboardCover", () => ({ useKeyboardCover: () => 0 }));
 vi.mock("../notices/Toast", () => ({
   Toast: (props: { message: (typeof world.toasts)[number]; onClose(): void }) => {
-    world.toasts.push({ ...props.message, onClose: props.onClose });
+    const { action, ...message } = props.message;
+    // As the real one does, it closes before its action runs.
+    const onPress = () => {
+      props.onClose();
+      action?.onPress();
+    };
+    world.toasts.push({
+      ...message,
+      ...(action ? { action: { onPress } } : {}),
+      onClose: props.onClose,
+    });
+
     return null;
   },
 }));
@@ -92,7 +101,6 @@ async function openFrom(
   });
   before?.(disk);
   world.toasts = [];
-  world.cleared = 0;
   world.router.push.mockClear();
   const account = { state: () => state, subscribe: () => () => undefined };
   const generation = () => readGeneration(store, OWNER);
@@ -261,11 +269,74 @@ it("opens nothing by itself after the person closes the word that a reply can't 
   );
   await f.settle();
   await act(async () => world.toasts.at(-1)!.onClose!());
-  expect(world.cleared).toBe(1);
   f.disk.failCommits = null;
-  await f.draw();
   await f.settle();
   expect(f.kept()).toEqual([{ chat_id: "t1", text: "Tuesday" }]);
+  // It was saved later, by itself. The person may be anywhere by then, so they say whether to open it.
+  expect(world.router.push).not.toHaveBeenCalled();
+  expect(world.toasts.at(-1)).toMatchObject({ title: chatWords.replyNotSent, body: "Tuesday" });
+  await f.again();
+  await f.settle();
+  expect(world.router.push).toHaveBeenCalledOnce();
+});
+
+it("opens the last tapped chat alone, whichever is looked up first", async () => {
+  const list = opens();
+  const slow = deferred<Answer>();
+  const answer = {
+    status: 200,
+    body: {
+      ok: true,
+      workspaces: [{ workspaceId: "w1", name: "Trip", canOpen: true, showOnPhone: true }],
+    },
+  };
+  list.on("GET", "/sync/account/workspaces", () => slow.promise);
+  const f = await openFrom({ owner: ownerOf(OWNER) }, list);
+  await f.settle();
+  f.disk.failCommits = { match: /message_drafts/, lands: false };
+  await f.tap("reply-2", { threadId: "t2", messageId: "q2", reply: "Friday" });
+  slow.resolve(answer);
+  await f.settle();
+  expect(world.router.push).not.toHaveBeenCalled();
+  expect(world.toasts.at(-1)).toMatchObject({ title: chatWords.replyNotKept, body: "Friday" });
+
+  f.disk.failCommits = null;
+  await f.again();
+  await f.settle();
+  expect(world.router.push).toHaveBeenCalledOnce();
+  expect(world.router.push).toHaveBeenCalledWith(
+    expect.objectContaining({ params: expect.objectContaining({ id: "t2", answer: "q2" }) }),
+  );
+});
+
+it("says of each reply it can't save, though the person closed what it said of another", async () => {
+  const f = await openFrom({ owner: ownerOf(OWNER) }, opens(), (disk) => {
+    disk.failCommits = { match: /message_drafts/, lands: false };
+  });
+  await f.settle();
+  await f.tap("reply-2", { threadId: "t2", messageId: "q2", reply: "Friday" });
+  await f.settle();
+  expect(world.toasts.at(-1)).toMatchObject({ body: "Tuesday" });
+  await act(async () => world.toasts.at(-1)!.onClose!());
+  expect(world.toasts.at(-1)).toMatchObject({ title: chatWords.replyNotKept, body: "Friday" });
+});
+
+it("doesn't open by itself what the person closed the offline word about", async () => {
+  const server = opens();
+  server.on("GET", "/sync/account/workspaces", "offline");
+  const f = await openFrom({ owner: ownerOf(OWNER) }, server);
+  await f.settle();
+  expect(world.toasts.at(-1)).toMatchObject({ title: chatWords.replyNotSent, body: "Tuesday" });
+  await act(async () => world.toasts.at(-1)!.onClose!());
+  server.on("GET", "/sync/account/workspaces", {
+    status: 200,
+    body: {
+      ok: true,
+      workspaces: [{ workspaceId: "w1", name: "Trip", canOpen: true, showOnPhone: true }],
+    },
+  });
+  await act(() => f.alerts.sync());
+  await f.settle();
   expect(world.router.push).not.toHaveBeenCalled();
 });
 

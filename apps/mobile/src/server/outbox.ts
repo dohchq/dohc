@@ -216,8 +216,13 @@ export interface Outbox {
    * so a relaunch may send it; and otherwise as the StoreError when the delete didn't commit. A failed discard keeps
    * the record in `state()`. `unsent` cancels a record no request has carried: it rejects as `invalid` unless the
    * record is queued, never attempted and not withheld, checked in the queue the send's `attempted` commit runs in.
+   * `withheld`, checked there too, deletes only one that is withheld and never attempted, so never one the person has
+   * just sent again.
    */
-  discard(target: DiscardTarget, options?: { readonly unsent?: boolean }): Promise<void>;
+  discard(
+    target: DiscardTarget,
+    options?: { readonly unsent?: boolean; readonly withheld?: boolean },
+  ): Promise<void>;
   /** Deletes a damaged kept.db, which the person was warned holds every message waiting on this phone, then reads. */
   deleteDamaged(): Promise<void>;
   /**
@@ -1128,7 +1133,9 @@ export function createOutbox(options: {
         );
         if (
           !record ||
-          (options?.unsent && (record.attempted || record.withheld || record.stage !== "queued"))
+          (options?.unsent && (record.attempted || record.withheld || record.stage !== "queued")) ||
+          (options?.withheld &&
+            (record.attempted || !record.withheld || confirming.has(record.sequence)))
         )
           throw new OutboxError("invalid");
         if (waitedFor(record)) throw new OutboxError("has-dependents");
