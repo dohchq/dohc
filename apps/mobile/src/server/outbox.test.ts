@@ -337,6 +337,21 @@ describe("enqueue", () => {
     },
   );
 
+  it("keeps a write under the ID its caller gives, and refuses one a record already has", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", path("post"), SAVED("thread-p"));
+    const { outbox, stop } = launch(disk, server);
+    await ready(outbox);
+    const input = { workspaceId: "ws-1", write: post("Once"), operationId: "mine" };
+    await expect(outbox.enqueue(input)).resolves.toMatchObject({ operationId: "mine" });
+    await expect(outbox.enqueue({ ...input, workspaceId: "ws-2" })).rejects.toEqual(
+      new OutboxError("invalid"),
+    );
+    expect(disk.rows()).toHaveLength(1);
+    stop();
+  });
+
   it("refuses with nothing written when no account is signed in, and a reaction without its thread", async () => {
     const disk = keptDisk();
     const { outbox, account } = launch(disk);

@@ -56,6 +56,13 @@ type SourceAdapter = Pick<
   "captureSourceMetadata" | "hydrateCapturedSources" | "listTextFileMetadata" | "workspace"
 >;
 
+/** A Collection's schema.sql changed, and nothing says how its records move to the new tables. */
+export class DatasetSchemaChangedError extends Error {
+  constructor(name: string) {
+    super(`The schema for "${name}" changed. Provide a migration file in migrations.`);
+  }
+}
+
 const MAX_STAGE_COUNT = 8;
 const MAX_COLLECTION_FILE_BYTES = 256 * 1024;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -857,9 +864,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
         let migrationSql: string;
         if (migrationPath === null) {
           if (targetRevision.schemaSha256 !== existing.revision.schemaSha256)
-            throw new Error(
-              `The schema for "${definition.name}" changed. Provide a migration file in migrations.`,
-            );
+            throw new DatasetSchemaChangedError(definition.name);
           migrationSql = "SELECT 1;";
         } else {
           migrationSql = readCaptured(migrationPath);

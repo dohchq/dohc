@@ -35,7 +35,8 @@ export function collectDelta(
   return changed;
 }
 
-const serverKey = (e: ElementSnapshot) => JSON.stringify([e.id, e.version, e.versionNonce]);
+/** An element's revision. */
+export const serverKey = (e: ElementSnapshot) => JSON.stringify([e.id, e.version, e.versionNonce]);
 
 /**
  * Each element's revision as the server sent it. Excalidraw's restore can raise a version to repair an element's order,

@@ -2062,7 +2062,9 @@ describe("YdocLiveAdapter", () => {
     });
 
     await expect(provider.close({ settle: false })).rejects.toBe(settlingCloseFailure);
-    await expect(provider.applyLocalUpdate(update)).rejects.toBe(settlingCloseFailure);
+    await expect(provider.applyLocalUpdate(update)).rejects.toThrow(
+      "is closing and has not released its daemon session",
+    );
     expect(engine.recordedUpdates).toHaveLength(0);
 
     allowClose = true;

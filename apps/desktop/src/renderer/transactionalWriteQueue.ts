@@ -24,6 +24,7 @@ import {
   emptyValue,
   fieldShape,
   isEmptyValue,
+  sameValue,
   object,
   parsePage,
   type TransactionalField,
@@ -50,6 +51,8 @@ export interface QueuedWrite {
   readonly values: Readonly<Record<string, Typed>>;
   /** The record's version when the person made the change. */
   readonly baseVersion: number;
+  /** The stored value under each cell as its person last saw it, however many of their own changes covered it since. A change kept from before dohc started has none. */
+  readonly seen?: Readonly<Record<string, AppBackendJson>>;
   /** The version the change was sent with. */
   sent?: number;
   /** The version a read gave this change, which waited for that read after a receipt that gave no version. */
@@ -181,6 +184,18 @@ export interface WriteQueuePage {
     shown: number,
   ): { values: Record<string, AppBackendJson>; version: number };
   readShown(token: number, rows: readonly TransactionalRow[]): void;
+  /**
+   * A cell of a record this page shows, for a change to it. `unseen`: its
+   * stored value is one the person has not seen, as when it arrived behind
+   * an open editor or behind their own unsaved value. `openedOn` is the
+   * stored value they last saw, where an editor knows it. `seen` and
+   * `version` go with the change.
+   */
+  cell(
+    row: TransactionalRow,
+    fieldId: string,
+    openedOn?: AppBackendJson,
+  ): { stored: AppBackendJson; unseen: boolean; seen?: AppBackendJson; version: number };
 }
 
 export const NOT_CONFIRMED = "dohc could not confirm this change.";
@@ -217,6 +232,9 @@ const FIELD_REMOVED = "This field was removed, so dohc did not save this value."
 const RULES_CHANGED =
   "The Collection's rules changed before dohc confirmed this change. Check the record, then make the change again.";
 const RECORD_GONE = "This record is no longer in the Collection, so dohc did not save this change.";
+// Another change to the record came first. The first is beside what the person gave, the second after "dohc did not delete…".
+export const RECORD_CHANGED = "This record changed first, so dohc did not save this value.";
+const CHANGED_BEFORE_DELETE = "This record changed first.";
 const DISCARDED =
   "dohc could not confirm this change, and you discarded it. Check the record before you make the change again.";
 
@@ -290,6 +308,13 @@ type Held = {
   refused?: true;
   /** The page that gave it as every list closed for another account. */
   closing?: WriteQueuePage;
+  /** Only another change to the record stood in the way, so the value can go again. */
+  conflict?: true;
+  /** The row in Notices that says so. */
+  notice?: string;
+  /** The stored value under the cell as the person last saw it, and the version the value was given at. For a conflict, the first that can hold theirs. */
+  seen?: AppBackendJson;
+  base?: number;
 };
 type Deletion = {
   id: number;
@@ -303,6 +328,8 @@ type Deletion = {
 type Settled = {
   id: number;
   seq: number;
+  /** The version the change left, when its receipt gave one. */
+  version: number | null;
   status: TableCellStatus;
   refusal?: { of: TableCellStatus; status: TableCellStatus };
 };
@@ -428,6 +455,9 @@ export class WriteQueue {
   private readonly unknown = new Map<string, Unknown>();
   /** Values dohc did not save, kept for the person until they dismiss them. */
   private readonly held: CellMap<Held> = new Map();
+  /** What each cell was last saved as from here, until a read shows someone else's value there. */
+  private readonly saved: CellMap<{ value: AppBackendJson; version: number | null; seq: number }> =
+    new Map();
   /** New records dohc did not save, kept the same way. */
   private readonly records: Array<{
     id: number;
@@ -458,7 +488,7 @@ export class WriteQueue {
   /** Handed-back changes this computer keeps until the person lets go of what they gave. */
   private readonly kept = new Map<string, PersistedOfflineWrite>();
   /** What the file holds of each change, as main last answered. */
-  private readonly saved = new Map<string, { json: string; call: number }>();
+  private readonly onFile = new Map<string, { json: string; call: number }>();
   /** Each change on its way to the file, as last sent. */
   private readonly saving = new Map<string, Saving>();
   /** Every change main was ever asked to keep, until main answered that it forgot it. */
@@ -639,6 +669,23 @@ export class WriteQueue {
           if (this.copy) this.park();
         };
       },
+      cell: (row, fieldId, openedOn) => {
+        const key = JSON.stringify(row.id),
+          own = this.own(key, fieldId),
+          settled = page.settled.get(key)?.get(fieldId),
+          // A record read before our own saved change shows what that change replaced.
+          behind = settled && !(settled.version !== null && row.version > settled.version),
+          stored = behind
+            ? (settled.status.value as AppBackendJson)
+            : (row.values[fieldId] ?? null);
+        // Without the value they saw, the version it was at has the host decide.
+        if (own && own.seen === undefined)
+          return { stored, unseen: false, version: own.base ?? row.version };
+        const seen = openedOn !== undefined ? openedOn : own ? own.seen! : stored;
+        return this.knows(key, fieldId, stored, seen)
+          ? { stored, unseen: false, seen: stored, version: row.version }
+          : { stored, unseen: true, seen, version: row.version };
+      },
       readStarted: () => (page.host?.offline ? -1 : this.seq),
       confirmed: (token, recordKey, shown) => {
         const values: Record<string, AppBackendJson> = {};
@@ -669,11 +716,34 @@ export class WriteQueue {
           // The read shows the record after the change that reported no version. A read that leaves the record out says nothing of it.
           if (row) {
             this.unknown.delete(recordKey);
-            this.versions.set(recordKey, this.read(recordKey, row.version, pending.seq));
+            this.versions.set(recordKey, this.read(row, pending.seq));
           } else {
             pending.lookup = true;
             pending.stuck = false;
           }
+        }
+        // Someone else saved the very value a refused change held, so nothing of it is unsaved.
+        // A saved page from before the conflict says nothing.
+        for (const row of rows) {
+          const key = JSON.stringify(row.id);
+          const shows = (fieldId: string, value: AppBackendJson) =>
+            Object.hasOwn(row.values, fieldId) && sameValue(value, row.values[fieldId]!);
+          for (const [fieldId, held] of this.held.get(key) ?? [])
+            if (
+              held.conflict &&
+              shows(fieldId, held.value) &&
+              !(held.base !== undefined && row.version < held.base)
+            )
+              this.release(key, fieldId);
+          // Someone else changed what we saved, which is ours no more. A copy read from before it says nothing.
+          for (const [fieldId, saved] of this.saved.get(key) ?? [])
+            if (
+              saved.seq <= token &&
+              Object.hasOwn(row.values, fieldId) &&
+              !shows(fieldId, saved.value) &&
+              !(saved.version !== null && row.version < saved.version)
+            )
+              take(this.saved, key, fieldId);
         }
         if (page.unread !== null && page.unread <= token) page.unread = null;
         if (this.offlineHeld && !this.rules?.offline) this.offlineHeld = false;
@@ -693,6 +763,7 @@ export class WriteQueue {
       values?: Record<string, Typed>;
       label: string;
       undo?: boolean;
+      seen?: Record<string, AppBackendJson>;
     },
     from?: WriteQueuePage,
   ): number {
@@ -709,6 +780,7 @@ export class WriteQueue {
       operationId: change.operationId,
       values: change.values ?? {},
       baseVersion: change.record?.version ?? 0,
+      ...(change.seen ? { seen: change.seen } : {}),
       key: crypto.randomUUID(),
       label: change.label,
       undo: change.undo ?? false,
@@ -720,15 +792,14 @@ export class WriteQueue {
     const waiting = queuedOffline ? this.wanted().size : 0;
     if (waiting >= MAX_OFFLINE_WRITES_PER_TABLE) {
       const reason = `Offline queue limit exceeded: maximum ${MAX_OFFLINE_WRITES_PER_TABLE} queued changes per table (got ${waiting + 1}).`;
-      this.drop(write, reason, true, true);
+      this.drop(write, reason, { refused: true });
       this.reports()?.onError(reason, new Error(reason), null);
       this.retain();
       this.changed();
       return write.id;
     }
     // A new change to a cell replaces the value dohc did not save there.
-    if (record)
-      for (const fieldId of Object.keys(write.values)) take(this.held, record.key, fieldId);
+    if (record) for (const fieldId of Object.keys(write.values)) this.release(record.key, fieldId);
     // A new deletion of a record replaces the one that did not happen.
     if (record && write.kind === "delete")
       this.deletions = this.deletions.filter((kept) => kept.recordKey !== record.key);
@@ -742,21 +813,38 @@ export class WriteQueue {
   skip(): number {
     return nextId++;
   }
-  /** Keeps a value dohc will not send, with why, on its cell. */
+  /**
+   * Keeps a value dohc will not send, with why, on its cell. `conflict`:
+   * someone else's value came first, so the cell shows theirs, with this one
+   * beside it to use again. `seen` and `base`: what the person last saw there.
+   */
   hold(
     row: Pick<TransactionalRow, "id">,
     field: TransactionalField,
     value: AppBackendJson,
     reason: string,
-    name = `record ${String(row.id)}`,
-    from?: WriteQueuePage,
+    {
+      name = `record ${String(row.id)}`,
+      conflict = false,
+      seen,
+      base,
+      from,
+    }: {
+      name?: string;
+      conflict?: boolean;
+      seen?: AppBackendJson;
+      base?: number;
+      from?: WriteQueuePage;
+    } = {},
   ): number {
     const id = nextId++,
+      key = JSON.stringify(row.id),
       closing = listAccount().phase === "closing" ? from : undefined,
-      before = this.held.get(JSON.stringify(row.id))?.get(field.fieldId);
+      before = this.held.get(key)?.get(field.fieldId);
     // Two places closed on one cell. The later text stays on it.
     if (closing && before?.closing && before.closing !== closing) this.keepReplaced(before);
-    put(this.held, JSON.stringify(row.id), field.fieldId, {
+    this.release(key, field.fieldId);
+    put(this.held, key, field.fieldId, {
       id,
       closing,
       order: this.nextOrder(),
@@ -765,14 +853,23 @@ export class WriteQueue {
       fieldName: field.name,
       value,
       reason,
+      ...(conflict ? { refused: true as const, conflict: true as const } : {}),
+      ...(seen !== undefined ? { seen } : {}),
+      ...(base !== undefined ? { base } : {}),
     });
     this.retire(id);
     this.retain();
     this.changed();
     return id;
   }
-  dismiss(recordKey: string, fieldId: string): void {
+  /** Lets go of the value kept on a cell, and of its row in Notices. */
+  private release(recordKey: string, fieldId: string): void {
+    const notice = this.held.get(recordKey)?.get(fieldId)?.notice;
     take(this.held, recordKey, fieldId);
+    if (notice !== undefined) this.reports()?.onSettled?.(notice);
+  }
+  dismiss(recordKey: string, fieldId: string): void {
+    this.release(recordKey, fieldId);
     this.changed();
   }
   /** Lets go of a new record dohc did not save. */
@@ -839,7 +936,8 @@ export class WriteQueue {
     for (const write of this.writes) write.checked = false;
   }
   /** A value on a cell that a newer one took the place of, where the person can still copy it. */
-  private keepReplaced({ fieldName, name, value }: Held): void {
+  private keepReplaced({ fieldName, name, value, notice }: Held): void {
+    if (notice !== undefined) this.reports()?.onSettled?.(notice);
     if (!this.rules) return;
     const { workspaceId, tableName } = this.rules;
     keepTyped(this.account, {
@@ -883,7 +981,7 @@ export class WriteQueue {
     const wanted = this.wanted();
     const left = new Set(
       [...wanted].flatMap(([key, entry]) => {
-        const saved = this.saved.get(key),
+        const saved = this.onFile.get(key),
           write = this.writes.find((candidate) => candidate.key === key);
         if (!saved || this.saving.has(key) || (write && this.flight?.write === write)) return [];
         const same = saved.json === JSON.stringify(entry);
@@ -902,7 +1000,7 @@ export class WriteQueue {
       if (left.has(this.records[at]!.key)) this.records.splice(at, 1);
     this.deletions = this.deletions.filter(({ key }) => !left.has(key));
     for (const key of left)
-      for (const held of [this.kept, this.saved, this.asked]) held.delete(key);
+      for (const held of [this.kept, this.onFile, this.asked]) held.delete(key);
   }
   /** Its account's lists may open again, so what is still here shows, is saved afresh, and goes on. */
   resumeAccount(): void {
@@ -970,6 +1068,9 @@ export class WriteQueue {
         steps: new Map([...(mine?.steps ?? []), ...steps]),
       });
     }
+    for (const [record, fields] of other.saved)
+      for (const [field, cell] of fields)
+        put(this.saved, record, field, { ...cell, seq: this.seq });
     for (const key of other.unknown.keys())
       this.unknown.set(key, { seq: this.seq, lookup: false, stuck: false });
     const both = [...this.held, ...other.held];
@@ -1021,7 +1122,7 @@ export class WriteQueue {
     const onDisk = new Set(entries.map((entry) => entry.key)),
       known = new Set([...this.writes.map((write) => write.key), ...this.kept.keys()]);
     // A change main answered for that is not in the file was lost there, or let go of in another window. Asking again tells which.
-    for (const key of this.saved.keys()) if (!onDisk.has(key)) this.saved.delete(key);
+    for (const key of this.onFile.keys()) if (!onDisk.has(key)) this.onFile.delete(key);
     // One already let go of in this window, whose removal never reached the file.
     for (const key of onDisk)
       if (settledKeys.has(key) && !known.has(key) && !this.copy) this.asked.add(key);
@@ -1057,7 +1158,7 @@ export class WriteQueue {
       };
     });
     for (const write of restored)
-      this.saved.set(write.key, { json: JSON.stringify(this.entryOf(write)), call: 0 });
+      this.onFile.set(write.key, { json: JSON.stringify(this.entryOf(write)), call: 0 });
     // A clock set back gives a new change a number under the kept ones, and it still came after them.
     for (const write of this.writes)
       if (write.order <= fresh.at(-1)!.order && !write.request) write.order = this.nextOrder();
@@ -1126,7 +1227,7 @@ export class WriteQueue {
       wanted = this.wanted();
     const onDisk = (key: string | undefined) => {
       const entry = key === undefined ? undefined : wanted.get(key);
-      return !!entry && this.saved.get(key!)?.json === JSON.stringify(entry);
+      return !!entry && this.onFile.get(key!)?.json === JSON.stringify(entry);
     };
     const risk = (
       id: number,
@@ -1215,7 +1316,7 @@ export class WriteQueue {
     this.discard(id);
     this.discardQueued(id);
     for (const [recordKey, fields] of this.held)
-      for (const [fieldId, held] of fields) if (held.id === id) take(this.held, recordKey, fieldId);
+      for (const [fieldId, held] of fields) if (held.id === id) this.release(recordKey, fieldId);
     this.dismissRecord(id);
   }
   /** Whether a save is out that nothing later replaced. */
@@ -1302,7 +1403,7 @@ export class WriteQueue {
       for (const [key, entry] of wanted) {
         if (unasked.has(key)) continue;
         const json = JSON.stringify(entry);
-        if (json === (this.saving.get(key) ?? this.saved.get(key))?.json) continue;
+        if (json === (this.saving.get(key) ?? this.onFile.get(key))?.json) continue;
         if (json !== this.unfit.get(key)?.json) put.push(entry);
       }
     for (let at = 0; at === 0 || at < put.length; at += MAX_OFFLINE_WRITES_PER_TABLE) {
@@ -1374,17 +1475,17 @@ export class WriteQueue {
     for (const slow of [call, ...older]) this.slow.delete(slow);
     const reasons = new Map(notKept.map(({ key, reason }) => [key, reason]));
     for (const [key, json] of sent) {
-      if (Math.max(this.saved.get(key)?.call ?? -1, this.unfit.get(key)?.call ?? -1) > call)
+      if (Math.max(this.onFile.get(key)?.call ?? -1, this.unfit.get(key)?.call ?? -1) > call)
         continue;
       if (reasons.has(key)) this.unfit.set(key, { json, call });
       else {
-        this.saved.set(key, { json, call });
+        this.onFile.set(key, { json, call });
         this.unfit.delete(key);
       }
     }
     // Main writes nothing more of them, whatever an older save still carries.
     for (const key of removed)
-      for (const held of [this.asked, this.forgetting, this.saving, this.saved, this.unfit])
+      for (const held of [this.asked, this.forgetting, this.saving, this.onFile, this.unfit])
         held.delete(key);
     // The signed-out copy and its account's own queue read one file.
     for (const other of queues)
@@ -1416,7 +1517,7 @@ export class WriteQueue {
       [...this.asked].some((key) => !wanted.has(key)) ||
       [...wanted].some(([key, entry]) => {
         const json = JSON.stringify(entry);
-        return json !== this.saved.get(key)?.json && json !== this.unfit.get(key)?.json;
+        return json !== this.onFile.get(key)?.json && json !== this.unfit.get(key)?.json;
       })
     );
   }
@@ -1455,7 +1556,7 @@ export class WriteQueue {
   }
   /** The account's file is another one now, or a new one, and holds none of this yet. */
   private newFile(): void {
-    this.saved.clear();
+    this.onFile.clear();
     this.fileFrom = this.saveCalls + 1;
     this.forgetSaves();
   }
@@ -1463,7 +1564,7 @@ export class WriteQueue {
   private forgetGone(keys: readonly string[]): void {
     let read = false;
     for (const key of keys) {
-      this.saved.delete(key);
+      this.onFile.delete(key);
       if (this.kept.delete(key)) settledKeys.add(key);
       const write = this.writes.find((candidate) => candidate.key === key);
       if (!write) {
@@ -1595,7 +1696,7 @@ export class WriteQueue {
         // The change may have landed, so its record's version is unknown until a read.
         this.forget(write);
         write.doubted = true;
-        this.drop(write, RULES_CHANGED, false, false, true);
+        this.drop(write, RULES_CHANGED, { keep: true });
       }
       this.reports()?.onError(
         "The Collection's rules changed. Check the records before making another change.",
@@ -1724,7 +1825,11 @@ export class WriteQueue {
         for (const write of still)
           if (other.has(write.key)) {
             this.forget(write);
-            this.drop(write, HOST_EPOCH_RESET, true, !write.doubted, true);
+            this.drop(write, HOST_EPOCH_RESET, {
+              refused: true,
+              ranNothing: !write.doubted,
+              keep: true,
+            });
           } else write.checked = true;
       }
       if (answer) for (const write of still) write.waited = false;
@@ -1810,7 +1915,7 @@ export class WriteQueue {
     };
     this.flight = flight;
     // One that may have run is saved once more though nothing in it changed, since main answers whether another window let go of it.
-    if (write.doubted) this.saved.delete(write.key);
+    if (write.doubted) this.onFile.delete(write.key);
     this.changed();
     // The change goes once this computer keeps it with its request, so whatever ends dohc next, the person sees it again.
     if (rules.saveChanges) this.saveNow();
@@ -1939,7 +2044,7 @@ export class WriteQueue {
           const row = rows.find((candidate) => JSON.stringify(candidate.id) === record.key);
           this.unknown.delete(record.key);
           if (row) {
-            this.versions.set(record.key, this.read(record.key, row.version, this.seq));
+            this.versions.set(record.key, this.read(row, this.seq));
             return;
           }
           // The record is gone, so nothing queued for it can save.
@@ -2011,11 +2116,14 @@ export class WriteQueue {
       // A deleted record has no later version for a page's copy of it to move to.
       if (write.kind === "delete")
         for (const page of this.pages) page.steps.delete(write.record.key);
+      for (const [fieldId, typed] of Object.entries(write.values))
+        put(this.saved, write.record.key, fieldId, { value: typed.value, version, seq: this.seq });
       for (const page of this.pages)
         for (const [fieldId, typed] of Object.entries(write.values)) {
           put(page.settled, write.record.key, fieldId, {
             id: write.id,
             seq: this.seq,
+            version,
             status: { state: "pending", value: typed.value as CollectionValue },
           });
         }
@@ -2079,7 +2187,7 @@ export class WriteQueue {
     if (this.flight !== flight) return;
     this.flight = null;
     // The file may be gone since, so what came of it stays here.
-    if (this.parked) this.saved.delete(write.key);
+    if (this.parked) this.onFile.delete(write.key);
     // With no page open, a failure still reaches the toast and Notices of the workspace's open shell, and names the Collection.
     // With no shell open either, the change stays as it ended, and Notices says so when the shell opens.
     const rules = this.rules!,
@@ -2114,16 +2222,20 @@ export class WriteQueue {
         // This computer refused the change, as the Collection's server is out of reach: nothing ran, and the changes after it would meet the same.
         this.outcome();
         const reason = cause instanceof Error && cause.message ? cause.message : OFFLINE;
-        this.drop(write, reason, true);
+        this.drop(write, reason, { refused: true });
         this.refuseUnsent(reason, false);
         reports?.onError(open ? reason : `${rules.tableName}: ${reason}`, cause, null);
       }
+    } else if (code === "stale_record" && write.record) {
+      this.outcome();
+      // Theirs came after the version the host was sent.
+      this.conflicted(write, (write.sent ?? write.read ?? write.baseVersion) + 1);
     } else if (refused && !offline) {
       this.outcome();
       this.drop(
         write,
         cause instanceof Error && cause.message ? `${REFUSED} ${cause.message}` : REFUSED,
-        true,
+        { refused: true },
       );
       reports?.onError(
         open
@@ -2137,7 +2249,7 @@ export class WriteQueue {
       // The host checks the rules before it looks for the request's receipt, so an earlier try with no answer may still have run.
       this.outcome();
       this.forget(write);
-      this.drop(write, RULES_CHANGED, false, !write.doubted, true);
+      this.drop(write, RULES_CHANGED, { ranNothing: !write.doubted, keep: true });
       reports?.onError(
         open
           ? "The Collection's rules changed. Check the records before making another change."
@@ -2171,10 +2283,71 @@ export class WriteQueue {
    * made after the read starts from what its own page showed, as any change does. So does one this computer kept
    * since before dohc started: the record may show a newer change by now, which it must not save over.
    */
-  private read(recordKey: string, version: number, seq: number): Known {
-    for (const write of this.writes)
-      if (write.record?.key === recordKey && !write.restored) write.read = version;
-    return { version, seq, steps: new Map() };
+  private read(row: TransactionalRow, seq: number): Known {
+    const key = JSON.stringify(row.id);
+    for (const write of this.writes.filter((each) => each.record?.key === key && !each.restored)) {
+      // The version may already hold a value its person has not seen, which it must not replace.
+      const unseen = Object.entries(write.seen ?? {}).some(
+        ([fieldId, seen]) =>
+          Object.hasOwn(row.values, fieldId) &&
+          !this.knows(key, fieldId, row.values[fieldId]!, seen),
+      );
+      if (unseen && !write.request) this.conflicted(write, row.version);
+      else write.read = row.version;
+    }
+    return { version: row.version, seq, steps: new Map() };
+  }
+
+  /** Another change to the record came first, at `since` or later, so this one did not save. */
+  private conflicted(write: QueuedWrite, since: number): void {
+    const deletes = write.kind === "delete",
+      reason = deletes ? CHANGED_BEFORE_DELETE : RECORD_CHANGED;
+    this.drop(write, reason, { refused: true, conflict: since });
+    // A later change of theirs took its place, so there is nothing of it to deal with.
+    const kept = [...(this.held.get(write.record!.key)?.values() ?? [])].some(
+      (held) => held.id === write.id,
+    );
+    if (!deletes && !kept) return;
+    const words = deletes ? `dohc did not delete ${recordOf(write)}. ${reason}` : reason;
+    // The row goes with the value: once the person deals with it, or a read shows the same one.
+    this.reports()?.onError(
+      this.pages.size > 0 ? words : `${this.rules!.tableName}: ${words}`,
+      new Error(words),
+      null,
+      deletes ? undefined : this.identity(write),
+    );
+  }
+
+  /** The person's own unsaved value that a cell shows, if it shows one: their newest change to it, or a value kept on it. */
+  private own(recordKey: string, fieldId: string): Pick<Held, "seen" | "base"> | null {
+    const held = this.held.get(recordKey)?.get(fieldId),
+      write = this.writes.findLast(
+        (each) => each.record?.key === recordKey && Object.hasOwn(each.values, fieldId),
+      );
+    if (write && write.order > (held?.order ?? 0))
+      return { seen: write.seen?.[fieldId], base: write.read ?? write.baseVersion };
+    // A refused value stands beside the stored one, which the cell shows.
+    return held && !held.refused ? held : null;
+  }
+  /** Whether a stored value is one the person knows: the one they saw, one they saved here, or one of theirs on its way. */
+  private knows(
+    recordKey: string,
+    fieldId: string,
+    stored: AppBackendJson,
+    seen: AppBackendJson,
+  ): boolean {
+    const saved = this.saved.get(recordKey)?.get(fieldId);
+    return (
+      sameValue(stored, seen) ||
+      (saved !== undefined && sameValue(stored, saved.value)) ||
+      this.writes.some(
+        (write) =>
+          write.record?.key === recordKey &&
+          write.request !== undefined &&
+          Object.hasOwn(write.values, fieldId) &&
+          sameValue(stored, write.values[fieldId]!.value),
+      )
+    );
   }
 
   /** Takes back a request still being saved, which has not gone. */
@@ -2195,7 +2368,7 @@ export class WriteQueue {
       if (write.doubted || write.request) this.cannotConfirm(write, new Error(NOT_CONFIRMED));
       else {
         dropped = true;
-        this.drop(write, reason, true);
+        this.drop(write, reason, { refused: true });
       }
     if (dropped && report && this.rules)
       this.reports()?.onError(
@@ -2208,7 +2381,7 @@ export class WriteQueue {
 
   /** Drops a change that was never sent, and says so when no page is open to show why. */
   private dropUnsent(write: QueuedWrite, reason: string, rules: WriteQueueRules): void {
-    this.drop(write, reason, false, !write.doubted, true);
+    this.drop(write, reason, { ranNothing: !write.doubted, keep: true });
     if (this.pages.size === 0)
       this.reports()?.onError(
         `dohc did not save a change to ${rules.tableName}. Open it to check its records.`,
@@ -2223,13 +2396,17 @@ export class WriteQueue {
    * deletion, in the page's list. `ranNothing`: the host answered that it
    * did not run the change. `keep`: neither the rules nor the person turned
    * it down, so this computer keeps it until the person lets go of it.
+   * `conflict`: another change to the record came first.
    */
   private drop(
     write: QueuedWrite,
     reason: string,
-    refused = false,
-    ranNothing = refused,
-    keep = false,
+    {
+      refused = false,
+      ranNothing = refused,
+      keep = false,
+      conflict,
+    }: { refused?: boolean; ranNothing?: boolean; keep?: boolean; conflict?: number } = {},
   ): void {
     // Kept, it never goes by itself again: the person was told that it did not save.
     const entry =
@@ -2293,6 +2470,8 @@ export class WriteQueue {
         continue;
       const fieldName =
         this.rules?.fields.find((field) => field.fieldId === fieldId)?.name ?? typed.under.name;
+      const seen = write.seen?.[fieldId];
+      this.release(key, fieldId);
       put(this.held, key, fieldId, {
         id: write.id,
         order: write.order,
@@ -2304,6 +2483,11 @@ export class WriteQueue {
         reason,
         ...doubt,
         ...(refused ? { refused: true as const } : {}),
+        ...(conflict !== undefined
+          ? { conflict: true as const, notice: this.identity(write) }
+          : {}),
+        ...(seen !== undefined ? { seen } : {}),
+        base: conflict ?? write.read ?? write.baseVersion,
       });
     }
   }
@@ -2334,11 +2518,14 @@ export class WriteQueue {
     };
     for (const [record, fields] of this.held)
       for (const [field, held] of fields) {
-        show(record, field, ["refused", held.id, held.value, held.reason, held.refused], () => ({
+        const { id, value, reason, refused, conflict, seen } = held;
+        show(record, field, ["refused", id, value, reason, refused, conflict, seen], () => ({
           state: "refused",
           value: held.value as CollectionValue,
           reason: held.reason,
           ...(held.refused ? { stored: true as const } : {}),
+          ...(held.conflict ? { conflict: true as const } : {}),
+          ...(held.refused || seen === undefined ? {} : { seen: seen as CollectionValue }),
           dismiss: () => this.dismiss(record, field),
         }));
       }
@@ -2372,23 +2559,29 @@ export class WriteQueue {
       if (typeof reason === "string") waits.set(write.id, reason);
       if (record === undefined) continue;
       for (const [field, typed] of Object.entries(write.values)) {
-        const value = typed.value as CollectionValue;
+        // A value kept on the cell since shows over a change that was already on its way.
+        if ((this.held.get(record)?.get(field)?.order ?? 0) > write.order) continue;
+        const seen = write.seen?.[field],
+          value = {
+            value: typed.value as CollectionValue,
+            ...(seen === undefined ? {} : { seen: seen as CollectionValue }),
+          };
         show(
           record,
           field,
-          [reason === null ? "unconfirmed" : (reason ?? "pending"), write.id, typed.value],
+          [reason === null ? "unconfirmed" : (reason ?? "pending"), write.id, typed.value, seen],
           () =>
             reason === null
               ? {
                   state: "unconfirmed",
-                  value,
+                  ...value,
                   reason: NOT_CONFIRMED,
                   retry: () => this.retry(write.id),
                   discard: () => this.discard(write.id),
                 }
               : reason === undefined
-                ? { state: "pending", value }
-                : { state: "waiting", value, reason },
+                ? { state: "pending", ...value }
+                : { state: "waiting", ...value, reason },
         );
       }
     }

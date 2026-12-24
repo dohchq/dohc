@@ -41,6 +41,7 @@ async function copies(storage: SyncRelayStorage, automations?: CopyAutomations) 
   const open = new Map<string, AutomationReplica>();
   let hooks: Parameters<typeof startAutomationReplicas>[0] | undefined;
   let opens = true;
+  const filling = new Set<string>();
   const pass = () => {
     const wanted = hooks!.wanted();
     for (const [workspaceId, reasons] of wanted) {
@@ -89,6 +90,7 @@ async function copies(storage: SyncRelayStorage, automations?: CopyAutomations) 
         reconcile: () => queueMicrotask(pass),
         deleteWorkspaces: async () => undefined,
         failedSyncs: () => new Map(),
+        filling: (id) => filling.has(id),
         settled: async () => undefined,
         close: async () => undefined,
       };
@@ -104,6 +106,15 @@ async function copies(storage: SyncRelayStorage, automations?: CopyAutomations) 
     },
     holdOpens: () => {
       opens = false;
+    },
+    letOpen: () => {
+      opens = true;
+    },
+    filling,
+    /** A sync caught the copy up, while the pass may still be at another's. */
+    fill: (workspaceId: string) => {
+      filling.delete(workspaceId);
+      hooks!.onFilled?.(workspaceId);
     },
   };
 }
@@ -149,6 +160,50 @@ describe("an account's visits to the server's copies", () => {
       .prepare("UPDATE sync_relay_workspaces SET owner_user_id = 'ben' WHERE workspace_id = 'trip'")
       .run();
     expect((await refusal(visit)).code).toBe("not_found");
+  });
+});
+
+describe("a browser's search of a copy that is still filling", () => {
+  it("leaves the fill to the passes, and keeps a copy that opens after it stopped waiting", async () => {
+    const storage = await relay();
+    const run = await copies(storage);
+    run.filling.add("trip");
+    run.holdOpens();
+    const gone = new AbortController();
+    const search = (signal = new AbortController().signal) => ({
+      ...(phone("session-1", signal) as Extract<CopyVisitor, { reason: "account" }>),
+      filled: true,
+    });
+    const work = vi.fn(async () => "found");
+    const first = run.copies.withServerCopy(OWNER, "trip", search(gone.signal), work);
+    await Promise.resolve();
+    run.copies.hold(OWNER, "trip", true);
+    gone.abort(new Error("said it is preparing"));
+    await expect(first).rejects.toThrow("said it is preparing");
+    // The open that search began ends before the next one asks.
+    expect(run.wanted().has("trip"), "a copy that is not open takes no place").toBe(false);
+    run.letOpen();
+    await run.copies.withServerCopy(OWNER, "trip", phone("session-2"), async () => undefined);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(run.wanted().get("trip"), "kept for the next search").toEqual(["account"]);
+    const second = run.copies.withServerCopy(OWNER, "trip", search(), work);
+    await new Promise((resolve) => setTimeout(resolve));
+    expect(work, "a search given up must not cancel the page being filled").not.toHaveBeenCalled();
+    run.fill("trip");
+    expect(await second).toBe("found");
+  });
+
+  it("keeps no reason for the account once Show on phone is off, even while the copy opens", async () => {
+    const storage = await relay();
+    const run = await copies(storage, {
+      wanted: () => ["trip"],
+      running: () => ["trip"],
+      ready: () => false,
+    });
+    run.copies.hold(OWNER, "trip", true);
+    expect(run.wanted().get("trip")).toEqual(["automation", "account"]);
+    storage.setShowOnPhone({ userId: OWNER, workspaceId: "trip", showOnPhone: false });
+    expect(run.wanted().get("trip")).toEqual(["automation"]);
   });
 });
 
@@ -230,6 +285,7 @@ describe("the copies the phone's unsent writes keep", () => {
           reconcile: () => undefined,
           deleteWorkspaces: async () => undefined,
           failedSyncs: () => new Map(),
+          filling: () => false,
           settled: async () => undefined,
           close: async () => undefined,
         };

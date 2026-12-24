@@ -119,11 +119,15 @@ import {
   createAccountOperationRateLimiter,
   createAccountOperationRoute,
 } from "./accountOperationRoutes";
+import { createActiveRuns } from "./activeRuns";
 import { createChatWakeRoutes, createChatWakeWaits } from "./chatWakeRoutes";
 import type { ServerCopies } from "./serverCopies";
 import type { AccountFileWriteLiveHost } from "./accountFileWrites";
 import type { PhonePages } from "./phonePages";
-import { createAccountSessionRoutes } from "./accountSessionRoutes";
+import {
+  createAccountSessionRoutes,
+  createBrowserAccountDevicesRoute,
+} from "./accountSessionRoutes";
 import { createAccountUsageRoute } from "./accountLimitRoutes";
 import type { OwnerLiveSockets } from "./namedLiveRoutes";
 import { bearerAccountSession, createAccountWorkspaceRoutes } from "./accountWorkspaceRoutes";
@@ -191,6 +195,10 @@ import {
 } from "./linkSecurity";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { createMessageDeleteRoute } from "./messageDeleteRoute";
+import {
+  BROWSER_ACCOUNT_DEVICE_REMOVE_ROUTE,
+  BROWSER_ACCOUNT_DEVICES_ROUTE,
+} from "@dohc/security-contract/account-devices";
 import { createBrowserWorkspacesRoute } from "./browserWorkspacesRoute";
 import { PresenceHub } from "./presence";
 import { OwnerListeners } from "./ownerListeners";
@@ -1025,6 +1033,11 @@ export function createSyncRelayHandler({
     : undefined;
   const accountFeedWaits = createAccountFeedWaits(storage, discussionActivity);
   const chatWakeWaits = createChatWakeWaits(storage, discussionActivity);
+  const activeRuns = createActiveRuns({
+    storage,
+    nowMs,
+    changed: (accountId) => chatWakeWaits.wakeRuns(accountId),
+  });
   // A credential change makes the account's held feed, wake, and Notice reads check it now.
   const wakeAccountWaits = (userId: string) => {
     accountFeedWaits.wakeAccount(userId);
@@ -1032,19 +1045,30 @@ export function createSyncRelayHandler({
     noticeWaits.wakeAccount(userId);
   };
   const accountUsageSessions = resolvePhoneCapableAccountSession ?? resolveAccountSession;
-  const respondToAccountSessions =
+  const accountSessionOptions =
     resolvePhoneCapableAccountSession && accountSessions
-      ? createAccountSessionRoutes({
+      ? {
           storage,
           resolveAccountSession: resolvePhoneCapableAccountSession,
           sessions: accountSessions,
+          limiter: accountOperationRateLimiter,
           feedWaits: { wakeAccount: wakeAccountWaits },
           nowMs,
           sockets: ownerSockets,
-          revoked: (userId, sessionId) => {
+          revoked: (userId: string, sessionId: string) => {
             ownerListeners.endSession(userId, sessionId);
             phoneApps.end({ userId, sessionId });
           },
+        }
+      : undefined;
+  const respondToAccountSessions =
+    accountSessionOptions && createAccountSessionRoutes(accountSessionOptions);
+  const browserAccountDevices =
+    accountSessionOptions && shareWebOrigin && relayExchangeKeyHash
+      ? createBrowserAccountDevicesRoute({
+          ...accountSessionOptions,
+          publicOrigin: shareWebOrigin,
+          hasExchangeKey: hasValidRelayExchangeKey,
         })
       : undefined;
   const namedCollections =
@@ -1092,6 +1116,7 @@ export function createSyncRelayHandler({
         limiter: accountOperationRateLimiter,
         feedWaits: accountFeedWaits,
         wakeWaits: chatWakeWaits,
+        runs: activeRuns,
         lookupUserDisplayName,
         refreshMentionAccountNames,
         serverUrl: relayPublicOrigin,
@@ -1125,6 +1150,7 @@ export function createSyncRelayHandler({
         storage,
         resolveAccountSession,
         waits: chatWakeWaits,
+        runs: activeRuns,
         nowMs,
         limiter: accountOperationRateLimiter,
       })
@@ -2183,6 +2209,7 @@ export function createSyncRelayHandler({
       : undefined,
     "account-operation": respondToAccountOperation,
     "chat-runners": respondToChatWakes,
+    "chat-runs": respondToChatWakes,
     "chat-wakes": respondToChatWakes,
     "chat-wake": respondToChatWakes,
     notices: respondToNoticeRoute,
@@ -2328,6 +2355,14 @@ export function createSyncRelayHandler({
       if (pathname === NAMED_CANVASES_PATH) {
         return namedCanvases ? await namedCanvases(request) : errorResponse(notFound());
       }
+      if (
+        pathname === BROWSER_ACCOUNT_DEVICES_ROUTE ||
+        pathname === BROWSER_ACCOUNT_DEVICE_REMOVE_ROUTE
+      ) {
+        return browserAccountDevices
+          ? await browserAccountDevices(request)
+          : errorResponse(notFound());
+      }
       if (pathname === "/sync/live/named-documents") {
         return namedDocuments ? await namedDocuments(request) : errorResponse(notFound());
       }
@@ -2374,6 +2409,7 @@ export function createSyncRelayHandler({
     dispose() {
       accountFeedWaits.close();
       appEventWaits?.close();
+      activeRuns.close();
       chatWakeWaits.close();
       noticeWaits.close();
       return personalAgents.dispose();
@@ -2381,6 +2417,7 @@ export function createSyncRelayHandler({
     endPhoneAppLaunches: (scope: PhoneAppLaunchScope) => phoneApps.end(scope),
     deleteAccount(userId: string, workspaceIds: readonly string[], shareIds: readonly string[]) {
       // Held reads check the fenced account now.
+      activeRuns.deleteAccount(userId);
       wakeAccountWaits(userId);
       ownerListeners.deleteAccount(userId);
       personalAgents.deleteAccount(userId);

@@ -1,5 +1,6 @@
 import type { WorkspaceSearchResult } from "@dohc/workspace-contracts/retrieval";
 import { afterEach, describe, expect, it } from "vitest";
+import { EngineRequestError } from "@dohc/workspace-engine-client/daemon";
 import { searchWorkspacePages, type PhoneSearchFiles } from "./phoneSearch";
 import { closeTestStorages } from "./testing";
 
@@ -112,5 +113,26 @@ describe("searchWorkspacePages", () => {
     });
     expect(result.results[0]).not.toHaveProperty("related");
     expect(result.results[0]).not.toHaveProperty("objectId");
+  });
+
+  it("is not complete when the engine refuses to search one of the folders it narrows to", async () => {
+    const drawings = Array.from({ length: 50 }, (_, index) =>
+      hit({ path: `mixed/${index}.excalidraw`, objectId: `drawing-${index}` }),
+    );
+    const files = mockFiles(["docs/plan.md", "mixed/0.excalidraw"], ({ pathPrefix }) => {
+      if (pathPrefix === undefined) return searchResult({ results: drawings, truncated: true });
+      throw Object.assign(Object.create(EngineRequestError.prototype) as object, {
+        wireError: { code: "INVALID_PARAMS" },
+      });
+    });
+    expect(
+      await searchWorkspacePages(files, {
+        workspaceId: "trip",
+        query: "alfama",
+        limit: 20,
+        signal: new AbortController().signal,
+      }),
+    ).toMatchObject({ results: [], truncated: false, complete: false });
+    expect(files.calls).toHaveLength(2);
   });
 });

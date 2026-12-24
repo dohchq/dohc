@@ -74,6 +74,11 @@ export interface CollectionCellChange {
   value: CollectionValue;
   /** Observed value and pending local predecessor values for this edit. */
   previousValues?: readonly CollectionValue[];
+  /**
+   * The stored value the person had last seen in the cell when they began,
+   * when it may be another one now, as when it changed behind their editor.
+   */
+  openedOn?: CollectionValue;
 }
 
 /**
@@ -106,14 +111,16 @@ export interface TableFieldMark {
  * What the person did to one cell that the host has not confirmed. `value`
  * shows in place of the stored one, and the editor opens on it. With
  * `stored`, the Collection refused the change: the cell shows the stored
- * value, and `value` only starts the next edit. The stored value is
- * `stored.value` when the host knows of a saved change the record does not
- * show yet. The host
+ * value with `value` beside it as not saved, and the next edit starts from
+ * `value`. The stored value is `stored.value` when the host knows of a saved
+ * change the record does not show yet. With `conflict`, only another change
+ * to the record stood in the way, so the cell offers `value` again. The host
  * gives the words: the table cannot know why a change waits or was refused.
  * `discard` gives the change up for good. Absent, the cell offers only Try again.
  * A `held` change is kept and lands later: the cell shows the stored value beside the words until dismissed.
+ * `seen` is the stored value the person last saw in a cell that now shows their own.
  */
-export type TableCellStatus = { value: CollectionValue } & (
+export type TableCellStatus = { value: CollectionValue; seen?: CollectionValue } & (
   | { state: "pending" }
   | { state: "waiting"; reason: string }
   | { state: "held"; reason: string; dismiss(): void }
@@ -123,6 +130,7 @@ export type TableCellStatus = { value: CollectionValue } & (
       reason: string;
       dismiss(): void;
       stored?: true | { value: CollectionValue };
+      conflict?: true;
     }
 );
 
@@ -198,6 +206,8 @@ export interface TableAbandonedDraft {
   value?: CollectionValue;
   /** From a picker, whose value the person had not saved. */
   picker?: true;
+  /** The stored value the person had last seen in the cell when its editor opened. */
+  openedOn: CollectionValue;
 }
 
 /** A value that stops a new row's save: its field, and why, in the host's words. */
@@ -483,6 +493,8 @@ export function useStatusesChange(statuses: TableCellStatuses): number {
 }
 const MARK_ICON = { size: 12, strokeWidth: 1.9, "aria-hidden": true } as const;
 /** A 16px control inside a cell's line. */
+/** Saves the value a conflict left unsaved over the current one. */
+export const USE_MINE = "Use mine";
 const MARK_BUTTON =
   "grid size-4 shrink-0 place-items-center rounded text-muted transition-colors duration-75 hover:bg-hover hover:text-ink";
 /** What Discard does, since nothing brings the change back. A host that lists the change elsewhere says the same there. */
@@ -708,8 +720,17 @@ function NewRowLead(props: {
  * A pending change is a quiet dot. One that waits, could not be confirmed,
  * or was refused shows an icon, with its words on hover and for a screen
  * reader. The selected cell shows the same words under it. A `still` mark has no buttons.
+ * `onUse` saves the value a conflict left unsaved.
  */
-export function StatusMark({ status, still }: { status: TableCellStatus; still?: boolean }) {
+export function StatusMark({
+  status,
+  still,
+  onUse,
+}: {
+  status: TableCellStatus;
+  still?: boolean;
+  onUse?: (value: CollectionValue) => void;
+}) {
   if (status.state === "pending") {
     return (
       <span data-cell-status="pending" className="ml-1 inline-flex shrink-0 items-center">
@@ -740,6 +761,21 @@ export function StatusMark({ status, still }: { status: TableCellStatus; still?:
     >
       <Icon {...MARK_ICON} className={tone} />
       <span className="sr-only">{status.reason}</span>
+      {!still && onUse && status.state === "refused" && status.conflict ? (
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={USE_MINE}
+          title={USE_MINE}
+          className={MARK_BUTTON}
+          onClick={(event) => {
+            event.stopPropagation();
+            onUse(status.value);
+          }}
+        >
+          <RotateCw {...MARK_ICON} />
+        </button>
+      ) : null}
       {action && !still ? (
         <button
           type="button"
@@ -777,6 +813,24 @@ export function StatusMark({ status, still }: { status: TableCellStatus; still?:
   );
 }
 
+/** Whether a cell shows its stored value with what the person gave beside it, as not saved. */
+export const showsUnsaved = (status: TableCellStatus | undefined) =>
+  status?.state === "refused" && status.stored !== undefined;
+
+/** What the person gave, beside the stored value it did not replace. */
+export function UnsavedValue({ children }: { children: ReactNode }) {
+  return (
+    <span
+      data-cell-unsaved=""
+      title="Not saved"
+      className="ml-1 inline-flex max-w-1/2 shrink-0 items-center overflow-hidden rounded-xs bg-danger/8 px-1"
+    >
+      <span className="sr-only">Not saved: </span>
+      {children}
+    </span>
+  );
+}
+
 /** A status's value in place of the stored one. A change the Collection refused only starts the next edit. A held one shows the stored value. */
 export function shownValue(
   field: string,
@@ -792,6 +846,45 @@ export function shownValue(
     value: (stored ?? status).value,
     validation: { status: "valid" },
     resolvedRelations: indexed?.resolvedRelations ?? [],
+  };
+}
+
+/** The stored value the person has last seen in a cell, which one of their own unsaved values may cover. */
+export function seenValue(
+  field: string,
+  indexed: CollectionIndexedValue | undefined,
+  status: TableCellStatus | undefined,
+): CollectionValue {
+  return status?.seen === undefined
+    ? (shownValue(field, indexed, status)?.value ?? null)
+    : status.seen;
+}
+
+/**
+ * The stored value the person had last seen in a cell when they began:
+ * `opened` always, `changed` only once `seen` gives another. `cell` names the
+ * cell with an open editor, or is null. A multi-select edit replays onto the
+ * newer picks instead.
+ */
+export function useOpenedOn(
+  cell: string | null,
+  seen: () => CollectionValue,
+): { opened(): CollectionValue; changed(): Pick<CollectionCellChange, "openedOn"> } {
+  const now = () => {
+    const value = seen();
+    return value === "" ? null : value;
+  };
+  const opened = useRef<{ cell: string | null; value: CollectionValue }>({
+    cell: null,
+    value: null,
+  });
+  if (opened.current.cell !== cell) opened.current = { cell, value: now() };
+  return {
+    opened: () => opened.current.value,
+    changed: () =>
+      JSON.stringify(now()) === JSON.stringify(opened.current.value)
+        ? {}
+        : { openedOn: opened.current.value },
   };
 }
 
@@ -842,8 +935,8 @@ function CellContent(props: {
   changeMarks: TableChangeMarks;
   host: TableHostCell | undefined;
   editable: boolean;
-  /** Takes a checkbox's toggle. Absent, the box is disabled. */
-  onToggle: ((change: CollectionCellChange) => number) | undefined;
+  /** Takes a checkbox's toggle and a value used again. Absent, the cell can't change. */
+  onChange: ((change: CollectionCellChange) => number) | undefined;
   personLabel: ((userId: string) => string | null) | undefined;
   onOpenLink: ((url: string) => void) | undefined;
   onOpenRelation:
@@ -852,11 +945,26 @@ function CellContent(props: {
   wrapRelationChip: RelationChipWrapper | undefined;
   onInspectChange: (recordId: string, field: string) => void;
 }) {
-  const { field, record, statuses, changeMarks, host, onToggle, onOpenRelation, onInspectChange } =
+  const { field, record, statuses, changeMarks, host, onChange, onOpenRelation, onInspectChange } =
     props;
+  const change =
+    onChange &&
+    ((value: CollectionValue) =>
+      onChange({ recordId: record.id, recordPath: record.path, field: field.name, value }));
   const status = useSyncExternalStore(statuses.subscribe, () =>
     statuses.get(record.id, field.name),
   );
+  // Saves over the value shown beside it, and no other.
+  const use =
+    onChange &&
+    ((value: CollectionValue) =>
+      onChange({
+        recordId: record.id,
+        recordPath: record.path,
+        field: field.name,
+        value,
+        openedOn: seenValue(field.name, props.indexed, status),
+      }));
   const changeMark = useSyncExternalStore(changeMarks.subscribe, () =>
     changeMarks.getCell(record.id, field.name),
   );
@@ -868,12 +976,7 @@ function CellContent(props: {
       label={props.label}
       indexed={shownValue(field.name, props.indexed, status)}
       personLabel={props.personLabel}
-      onChange={
-        onToggle
-          ? (value) =>
-              onToggle({ recordId: record.id, recordPath: record.path, field: field.name, value })
-          : undefined
-      }
+      onChange={change}
       recordId={record.id}
       status={status}
       editable={props.editable}
@@ -907,6 +1010,17 @@ function CellContent(props: {
       ) : null}
       <span className="relative z-[1] flex min-w-0 flex-1 items-center overflow-hidden">
         {content}
+        {!host && showsUnsaved(status) ? (
+          <UnsavedValue>
+            <FieldCell
+              field={field}
+              label={`${props.label}, not saved`}
+              indexed={shownValue(field.name, props.indexed, status, true)}
+              personLabel={props.personLabel}
+              emptyText="Empty"
+            />
+          </UnsavedValue>
+        ) : null}
       </span>
       {changeMark && status?.state !== "pending" ? (
         <button
@@ -932,7 +1046,7 @@ function CellContent(props: {
           />
         </button>
       ) : null}
-      {status ? <StatusMark status={status} /> : null}
+      {status ? <StatusMark status={status} onUse={use} /> : null}
     </>
   );
 }
@@ -1286,7 +1400,7 @@ export function TableView({
           changeMarks={changeMarks ?? NO_CHANGE_MARKS}
           host={host}
           editable={editable}
-          onToggle={edits ? onCellChange : undefined}
+          onChange={edits ? onCellChange : undefined}
           personLabel={personLabel}
           onOpenLink={onOpenLink}
           onOpenRelation={onOpenRelation}
@@ -1355,6 +1469,11 @@ export function TableView({
 
   // The selected cell's status, read here so its words can show under it.
   const statuses = cellStatuses ?? NO_STATUSES;
+  const openedOn = useOpenedOn(editing && `${editing.recordId}:${editing.field}`, () =>
+    editing
+      ? seenValue(editing.field, editingValue, statuses.get(editing.recordId, editing.field))
+      : null,
+  );
   const selectedStatus = useSyncExternalStore(statuses.subscribe, () =>
     selected === null ? undefined : statuses.get(selected.recordId, selected.field),
   );
@@ -2255,6 +2374,13 @@ export function TableView({
     at && editing === null && selectedStatus && selectedStatus.state !== "pending"
       ? selectedStatus
       : null;
+  // Where a value used again goes, while its cell takes changes.
+  const noteRow = note && at ? rows[at.row] : undefined;
+  const noteField = note && at ? fields[at.column] : undefined;
+  const noteCell =
+    noteRow && noteField && editsAt(noteRow, noteField)
+      ? { recordId: noteRow.id, recordPath: noteRow.path, field: noteField.name }
+      : null;
   const leaveNote = () => scrollRef.current?.focus({ preventScroll: true });
   // The value that stops the new row's save, in words under its cell while that cell is selected.
   const invalid =
@@ -2825,7 +2951,9 @@ export function TableView({
                               recordPath: editingRow.path,
                               field: editingField.name,
                               value,
-                              ...(previousValues === undefined ? {} : { previousValues }),
+                              ...(previousValues === undefined
+                                ? openedOn.changed()
+                                : { previousValues }),
                             })
                           }
                           close={closeEditor}
@@ -2839,6 +2967,7 @@ export function TableView({
                                       text,
                                       ...(value === undefined ? {} : { value }),
                                       ...(editingPickerWidth !== null && { picker: true }),
+                                      openedOn: openedOn.opened(),
                                     });
                                 }
                               : undefined
@@ -2899,6 +3028,24 @@ export function TableView({
                       {note.reason}
                     </p>
                     <div className="flex gap-1 empty:hidden">
+                      {note.state === "refused" && note.conflict && noteCell ? (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          className="h-6 rounded-md border border-line px-2 text-[12px] text-ink transition-colors hover:bg-hover"
+                          onClick={() => {
+                            leaveNote();
+                            const { field } = noteCell;
+                            onCellChange?.({
+                              ...noteCell,
+                              value: note.value,
+                              openedOn: seenValue(field, valueFor(noteRow!, field), note),
+                            });
+                          }}
+                        >
+                          {USE_MINE}
+                        </button>
+                      ) : null}
                       {note.state !== "waiting" ? (
                         <button
                           type="button"

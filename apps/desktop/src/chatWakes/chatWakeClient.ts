@@ -1,9 +1,11 @@
 import {
+  AgentRunReply,
   CHAT_WAKE_WAIT_MAX_MS,
   ChatRunnersReply,
   ChatWakeClaimReply,
   ChatWakePage,
   ChatWakeQueuedReply,
+  type AgentRunReport,
   type ChatRunnerDeclaration,
   type ChatWakeView,
   type WaitingChatWake,
@@ -78,11 +80,16 @@ export interface ChatWakeClient {
   confirmQueued(wakeId: string, installId: string, signal: AbortSignal): Promise<ChatWakeView>;
 }
 
+export interface AgentRunClient {
+  /** Says this computer runs the agent now, for one lease. */
+  reportRun(workspaceId: string, report: AgentRunReport, signal: AbortSignal): Promise<void>;
+}
+
 export function createChatWakeClient(input: {
   relay: SyncRelayConnection;
   /** A signal that aborts after `ms`. Tests pass one they control. */
   timeout?: (ms: number) => AbortSignal;
-}): ChatWakeClient {
+}): ChatWakeClient & AgentRunClient {
   const timeout = input.timeout ?? ((ms: number) => AbortSignal.timeout(ms));
   const request = async (
     path: string,
@@ -104,17 +111,25 @@ export function createChatWakeClient(input: {
       throw new ChatWakeAnswerError(label);
     }
   };
-  const post = (path: string, body: unknown, signal: AbortSignal, label: string) =>
+  const send = (
+    method: "POST" | "PUT",
+    path: string,
+    body: unknown,
+    signal: AbortSignal,
+    label: string,
+  ) =>
     request(
       path,
       {
-        method: "POST",
+        method,
         headers: { "content-type": "application/json" },
         body: JSON.stringify(body),
         signal: AbortSignal.any([signal, timeout(CHAT_WAKE_MUTATION_MS)]),
       },
       label,
     );
+  const post = (path: string, body: unknown, signal: AbortSignal, label: string) =>
+    send("POST", path, body, signal, label);
   const wakePath = (wakeId: string, action: "claim" | "queued") =>
     `/sync/wakes/${encodeURIComponent(wakeId)}/${action}`;
 
@@ -150,6 +165,12 @@ export function createChatWakeClient(input: {
         answer.data.runners !== declaration.runners.length
       )
         throw new ChatWakeAnswerError("Runner declaration");
+    },
+
+    async reportRun(workspaceId, report, signal) {
+      const path = `/sync/workspaces/${encodeURIComponent(workspaceId)}/runs`;
+      const answer = AgentRunReply.safeParse(await send("PUT", path, report, signal, "Run report"));
+      if (!answer.success) throw new ChatWakeAnswerError("Run report");
     },
 
     async waitWakes({ installId, since, holdMs }, signal) {

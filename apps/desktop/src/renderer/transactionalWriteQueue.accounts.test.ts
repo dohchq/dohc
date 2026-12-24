@@ -1341,7 +1341,10 @@ it.each([
   // As each place closes, its editor hands over its text.
   const turn = become("B");
   for (const at of [one, two])
-    places[at]!.queue.hold({ id: 1 }, name, texts[at]!, "Not saved", "Ana", places[at]!.page);
+    places[at]!.queue.hold({ id: 1 }, name, texts[at]!, "Not saved", {
+      name: "Ana",
+      from: places[at]!.page,
+    });
   await turn;
   expect(onError).not.toHaveBeenCalled();
   expect(parkedWork()).toHaveLength(2);

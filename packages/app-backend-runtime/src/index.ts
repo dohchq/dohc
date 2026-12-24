@@ -29,7 +29,7 @@ export type {
   JsonValue,
   RuntimeLimits,
 } from "./protocol.js";
-export { AppBackendRuntimeError, isAppBackendRuntimeError } from "./protocol.js";
+export { AppBackendRuntimeError, diagnosticOf, isAppBackendRuntimeError } from "./protocol.js";
 
 let active = 0;
 const MAX_ACTIVE = 8;

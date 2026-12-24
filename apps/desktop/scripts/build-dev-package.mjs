@@ -1,0 +1,160 @@
+import { chmod, cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import * as esbuild from "esbuild";
+import { buildClosedAppBuiltins } from "../src/workspaces/closedAppBuiltins.ts";
+import { stageAppBackendRuntime } from "./stage-app-backend-runtime.mjs";
+
+const desktopRoot = fileURLToPath(new URL("..", import.meta.url));
+const repoRoot = resolve(desktopRoot, "../..");
+// npm installs these. The first runs a native binary, and the others hold the Wasm that runs operations.
+const INSTALLED = ["esbuild", "quickjs-emscripten-core", "@jitl/quickjs-wasmfile-release-sync"];
+// The app kit's own packages, which reach the package already built.
+const IN_THE_KIT = ["react", "react-dom", "scheduler", "lucide-react", "tailwindcss"];
+
+const LAUNCHER = `#!/usr/bin/env node
+if (Number(process.versions.node.split(".")[0]) < 24) {
+  console.error("dohc-dev needs Node.js 24 or newer. This is " + process.version + ".");
+  process.exit(2);
+}
+// The compiler runs only the esbuild that came with it.
+delete process.env.ESBUILD_BINARY_PATH;
+// node:sqlite is still marked experimental.
+const { emitWarning } = process;
+process.emitWarning = (warning, ...rest) =>
+  (rest[0]?.type ?? rest[0]) === "ExperimentalWarning" || emitWarning(warning, ...rest);
+await import("./main.mjs");
+`;
+
+async function packageRoot(name, from) {
+  const require = createRequire(join(from, "package.json"));
+  for (let folder = dirname(require.resolve(name)); ; folder = dirname(folder)) {
+    const manifest = await readFile(join(folder, "package.json"), "utf8").then(
+      JSON.parse,
+      () => null,
+    );
+    if (manifest?.name === name) return { folder, version: manifest.version };
+    if (folder === dirname(folder)) throw new Error(`Cannot find ${name}.`);
+  }
+}
+
+async function copyLicense(name, folder, destination) {
+  const file = (await readdir(folder)).find((entry) => /^licen[cs]e(\.(md|txt))?$/i.test(entry));
+  if (!file) throw new Error(`${name} has no license file to ship.`);
+  await cp(join(folder, file), join(destination, `${name.replace("/", "-")}.txt`));
+}
+
+/** Writes the installable dohc-dev package to `destination`, replacing only an earlier one. */
+export async function buildDevPackage({
+  destination = join(desktopRoot, "resources/dohc-dev"),
+} = {}) {
+  destination = resolve(destination);
+  const present = await readdir(destination).catch((error) => {
+    if (error.code === "ENOENT") return [];
+    throw error;
+  });
+  if (present.length) {
+    const manifest = await readFile(join(destination, "package.json"), "utf8").then(
+      JSON.parse,
+      () => null,
+    );
+    if (manifest?.name !== "dohc-dev")
+      throw new Error(`${destination} holds something else. Choose an empty folder.`);
+  }
+  await rm(destination, { recursive: true, force: true });
+  await mkdir(join(destination, "builtins"), { recursive: true });
+  const licenses = join(destination, "licenses");
+  await mkdir(licenses);
+
+  const [builtins] = await Promise.all([
+    buildClosedAppBuiltins(esbuild, desktopRoot),
+    stageAppBackendRuntime({ destination: join(destination, "runtime") }),
+  ]);
+  for (const [name, asset] of builtins.files)
+    await writeFile(join(destination, "builtins", name), asset.bytes);
+  // npm leaves a nested node_modules out of a package, so its manifest lists these instead.
+  // main.mjs holds the Collection compiler, and nothing here runs automations.
+  for (const extra of [
+    "node_modules",
+    "manifest.json",
+    "automation-worker.mjs",
+    "dataset-compiler.mjs",
+  ])
+    await rm(join(destination, "runtime", extra), { recursive: true, force: true });
+
+  const { metafile } = await esbuild.build({
+    absWorkingDir: desktopRoot,
+    entryPoints: ["src/dev/main.ts"],
+    outfile: join(destination, "main.mjs"),
+    bundle: true,
+    platform: "node",
+    format: "esm",
+    target: "node24",
+    minifyWhitespace: true,
+    minifySyntax: true,
+    metafile: true,
+    logLevel: "error",
+    external: INSTALLED,
+    define: {
+      __DOHC_STAGED_BUILTINS__: JSON.stringify({
+        digest: builtins.digest,
+        files: Object.fromEntries([...builtins.files].map(([name, asset]) => [name, asset.sha256])),
+      }),
+    },
+  });
+  const bundled = new Map();
+  const [output] = Object.values(metafile.outputs);
+  for (const [input, { bytesInOutput }] of Object.entries(output.inputs)) {
+    if (!bytesInOutput) continue;
+    const at = input.lastIndexOf("node_modules/");
+    if (at < 0) continue;
+    const parts = input.slice(at + "node_modules/".length).split("/");
+    const name = parts.slice(0, parts[0].startsWith("@") ? 2 : 1).join("/");
+    bundled.set(name, resolve(desktopRoot, input.slice(0, at), "node_modules", name));
+  }
+  const kitRoot = join(repoRoot, "packages/app-kit");
+  for (const name of IN_THE_KIT) {
+    const from =
+      name === "scheduler" ? (await packageRoot("react-dom", desktopRoot)).folder : desktopRoot;
+    const { folder } = await packageRoot(name, from).catch(() => packageRoot(name, kitRoot));
+    bundled.set(name, folder);
+  }
+  for (const [name, folder] of bundled) await copyLicense(name, folder, licenses);
+
+  const runtimeRoot = join(repoRoot, "packages/app-backend-runtime");
+  const dependencies = {};
+  for (const name of INSTALLED) dependencies[name] = (await packageRoot(name, runtimeRoot)).version;
+  const { version } = JSON.parse(await readFile(join(desktopRoot, "package.json"), "utf8"));
+  await writeFile(
+    join(destination, "package.json"),
+    `${JSON.stringify(
+      {
+        name: "dohc-dev",
+        version,
+        // Nothing publishes this yet, so npm refuses to.
+        private: true,
+        description: "Runs a dohc app from a terminal, without the dohc desktop app.",
+        license: "AGPL-3.0-only",
+        type: "module",
+        bin: { "dohc-dev": "dohc-dev.mjs" },
+        engines: { node: ">=24" },
+        dependencies,
+      },
+      null,
+      2,
+    )}\n`,
+  );
+  await writeFile(join(destination, "dohc-dev.mjs"), LAUNCHER);
+  await chmod(join(destination, "dohc-dev.mjs"), 0o755);
+  await cp(join(repoRoot, "LICENSE"), join(destination, "LICENSE"));
+  await cp(join(desktopRoot, "src/dev/README.md"), join(destination, "README.md"));
+  return { destination, dependencies };
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  const { destination } = await buildDevPackage(
+    process.argv[2] ? { destination: process.argv[2] } : {},
+  );
+  console.log(destination);
+}

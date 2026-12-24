@@ -1572,12 +1572,13 @@ fn capture_manifest_seed_in(
         }
         entries.push(CaptureManifestSeedEntry { path, size, sha256 });
     }
-    // The relay writes folder markers, so their heads are never capture
-    // heads. A placed one still belongs here: a folder renamed while dohc
-    // was closed must retire its old marker. A pulled marker has no job,
-    // so one the desktop had yet to place counts as placed and is retired
-    // too; the relay keeps its folder ruled while it has files. SQL LIKE
-    // folds ASCII only, so is_access_marker picks the markers.
+    // The relay writes folder markers, so their heads are capture's only
+    // after going along with a respelled folder. A placed one still belongs
+    // here: a folder renamed while dohc was closed must retire its old marker.
+    // A pulled marker has no job, so one the desktop had yet to place counts
+    // as placed and is retired too; the relay keeps its folder ruled while it
+    // has files. SQL LIKE folds ASCII only, so is_access_marker picks the
+    // markers.
     let mut markers = conn
         .prepare(
             "SELECT a.path, s.blob_sha256, tb.byte_length FROM path_aliases a \

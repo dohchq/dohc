@@ -957,3 +957,35 @@ it("a long value, then a short one, leaves the short one on this computer", asyn
   const next = windowOn(pc, { offline: true });
   expect(next.page.statuses.get("1", "name")).toMatchObject({ value: "short" });
 });
+
+it("keeps a value beside someone else's for the person, and not in this computer's file", async () => {
+  const pc = computer(),
+    { queue, sent, page } = windowOn(pc);
+  queue.enqueue({ ...edit("mine"), seen: { name: "first" } }, page);
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  expect(pc.disk.size).toBe(1);
+  sent[0]!.answer.reject(refused("stale_record"));
+  await vi.waitFor(() => expect(pc.disk.size).toBe(0));
+  expect(page.statuses.get("1", "name")).toMatchObject({
+    state: "refused",
+    value: "mine",
+    conflict: true,
+    stored: true,
+  });
+  // Only this window has it, so quitting says so.
+  expect(tableChangesAtRisk().filter(({ safe }) => !safe)).toHaveLength(1);
+});
+
+it("shows a value kept on a cell over an older change read from the file after it", async () => {
+  const pc = computer();
+  windowOn(pc, { offline: true }).queue.enqueue(edit("older"));
+  await vi.waitFor(() => expect(pc.disk.size).toBe(1));
+  kill(pc);
+  const { queue, page } = windowOn(pc, { offline: true }, { read: false });
+  queue.hold({ id: 1 }, name, "typed since", "Not saved");
+  queue.hydrateOfflineWrites(pc.entries());
+  expect(page.statuses.get("1", "name")).toMatchObject({ state: "refused", value: "typed since" });
+  expect(page.cell({ id: 1, version: 1, values: { name: "stored" } }, "name")).toMatchObject({
+    version: 1,
+  });
+});

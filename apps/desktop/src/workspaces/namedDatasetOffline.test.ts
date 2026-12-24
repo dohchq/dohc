@@ -106,6 +106,7 @@ async function fixture(maxBytes?: number) {
       { status, headers: { "x-dohc-dataset-access": token } },
     );
   });
+  const onAccessChanged = vi.fn();
   const saves: Promise<unknown>[] = [];
   const cache = (binding: unknown = ["workspace", "share"]) => {
     const scoped = registry.scope({ owner, binding, assertCurrent() {} });
@@ -141,13 +142,14 @@ async function fixture(maxBytes?: number) {
       relayJson: async () => {
         throw Error("unexpected transport");
       },
-      offline: { cache: cache(binding), relayResponse },
+      offline: { cache: cache(binding), relayResponse, onAccessChanged },
     });
   return {
     directory,
     data,
     cache,
     relayResponse,
+    onAccessChanged,
     registry: () => registry,
     async settled() {
       await Promise.all(saves.splice(0));
@@ -196,6 +198,31 @@ it("saves only exact authorized result pages across restart, with honest stale s
   expect(bytes).toContain("Sarah");
   for (const forbidden of ["private-token", "operationSource", "schemaSql", "history", "retry"])
     expect(bytes).not.toContain(forbidden);
+});
+
+it("tells once when a read's answer came under other access or rules, or was refused for them", async () => {
+  const f = await fixture();
+  await f.data().inspect!(id(1));
+  await f.data().invoke(invocation);
+  expect(f.onAccessChanged).not.toHaveBeenCalled();
+  f.token("d".repeat(64));
+  await f.data().invoke(invocation);
+  await f.data().invoke(invocation);
+  expect(f.onAccessChanged).toHaveBeenCalledTimes(1);
+  // The list of Collections itself carries what changed.
+  f.token("e".repeat(64));
+  await f.data().list({});
+  expect(f.onAccessChanged).toHaveBeenCalledTimes(1);
+  f.status(409);
+  await expect(f.data().invoke(invocation)).rejects.toThrow(/rules changed/);
+  expect(f.onAccessChanged).toHaveBeenCalledTimes(2);
+  // A refused description already shows in the list that asked for it.
+  await expect(f.data().describe(id(1))).rejects.toThrow(/rules changed/);
+  expect(f.onAccessChanged).toHaveBeenCalledTimes(2);
+  // A busy server says nothing about access.
+  f.status(429);
+  await expect(f.data().invoke(invocation)).rejects.toThrow(/429/);
+  expect(f.onAccessChanged).toHaveBeenCalledTimes(2);
 });
 
 it("isolates share/workspace scopes and removes the previous account's disk pages", async () => {

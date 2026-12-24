@@ -312,9 +312,8 @@ it("keeps exit blocked when disk and recovery storage fail, then drains on retry
   } finally {
     writes.mockRestore();
     store.fail(null);
-    await act(async () => {
-      await settlePendingEditorDrafts();
-    });
+    // Outside act: a test that times out inside one breaks every later render.
+    await settlePendingEditorDrafts();
   }
   expect(hasPendingEditorDrafts()).toBe(false);
   expect(store.rows()).toMatchObject([{ draft: { title: "In memory" } }]);

@@ -316,22 +316,25 @@ export function ResourceCellEditor(props: {
   scope: CollectionResourceScope;
   field: TransactionalField;
   initial: AppBackendJson;
+  /** The stored value the person has last seen in the cell. `onSave` gets it as it was when the editor opened. */
+  seen: AppBackendJson;
   relationLabels?: ReadonlyMap<string, string>;
   upload?: CollectionResources["uploadFile"];
   resolve?: CollectionResources["resolveRelation"];
   onError: CollectionResourceError;
   /** dohc did not save the value it opens on, so Save sends it as it stands. */
   refused?: boolean;
-  onSave(value: AppBackendJson): void;
+  onSave(value: AppBackendJson, openedOn: AppBackendJson): void;
   onClose(): void;
   /** The editor went with its page, holding a value neither saved nor cancelled. */
-  onAbandon(value: AppBackendJson): void;
+  onAbandon(value: AppBackendJson, openedOn: AppBackendJson): void;
   /** A file started or stopped uploading, for a host that holds what would go without it. */
   onBusy?(busy: boolean): void;
 }) {
   const { field } = props;
   // Compared with what it opened on, so a value an app wrote meanwhile leaves it untouched and Save writes nothing.
   const [opened] = useState(props.initial);
+  const [openedOn] = useState(props.seen);
   const [value, setValue] = useState(opened);
   const [uploading, setUploading] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -339,7 +342,10 @@ export function ResourceCellEditor(props: {
     root.current?.querySelector<HTMLElement>("input, button")?.focus();
   }, []);
   const changed = JSON.stringify(value) !== JSON.stringify(opened);
-  const close = useAbandonedPick(changed ? () => props.onAbandon(value) : null, props.onClose);
+  const close = useAbandonedPick(
+    changed ? () => props.onAbandon(value, openedOn) : null,
+    props.onClose,
+  );
   const input = {
     scope: props.scope,
     field,
@@ -385,7 +391,7 @@ export function ResourceCellEditor(props: {
           data-unsaved={changed || undefined}
           disabled={uploading}
           onClick={() => {
-            if (changed || props.refused) props.onSave(value);
+            if (changed || props.refused) props.onSave(value, openedOn);
             close();
           }}
         >

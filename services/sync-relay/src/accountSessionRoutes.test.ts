@@ -1,3 +1,4 @@
+import { TokenBucketLimiter } from "@dohc/service-http";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   UnauthorizedError,
@@ -63,7 +64,10 @@ function sessionTable(rows: StoredSession[]): HandlerOverrides {
   };
 }
 
-async function relay(revokeSession?: AccountSessions["revoke"]) {
+async function relay(
+  revokeSession?: AccountSessions["revoke"],
+  accountOperationRateLimiter?: TokenBucketLimiter,
+) {
   const rows: StoredSession[] = [
     {
       userId: "ana",
@@ -71,6 +75,7 @@ async function relay(revokeSession?: AccountSessions["revoke"]) {
       token: "token-ana-phone",
       createdAtMs: 2_000,
       userAgent: "dohc-mobile/1 (iPhone)",
+      clientKind: "phone",
     },
     {
       userId: "ana",
@@ -78,6 +83,7 @@ async function relay(revokeSession?: AccountSessions["revoke"]) {
       token: "token-ana-desktop",
       createdAtMs: 1_000,
       userAgent: null,
+      clientKind: "desktop",
     },
     {
       userId: "ben",
@@ -85,6 +91,7 @@ async function relay(revokeSession?: AccountSessions["revoke"]) {
       token: "token-ben-phone",
       createdAtMs: 1_500,
       userAgent: "dohc-mobile/1 (Android)",
+      clientKind: "phone",
     },
   ];
   const storage = (await testStorage()) as StorageContext;
@@ -96,6 +103,7 @@ async function relay(revokeSession?: AccountSessions["revoke"]) {
     discussionActivity: activity,
     ...table,
     ownerLiveSockets: () => sockets,
+    ...(accountOperationRateLimiter ? { accountOperationRateLimiter, nowMs: () => 1_000_000 } : {}),
   });
   return { rows, storage, activity, h, sockets };
 }
@@ -125,9 +133,16 @@ describe("the account's sessions", () => {
           sessionId: "ana-phone",
           createdAtMs: 2_000,
           client: "dohc-mobile/1 (iPhone)",
+          kind: "phone",
           current: true,
         },
-        { sessionId: "ana-desktop", createdAtMs: 1_000, client: null, current: false },
+        {
+          sessionId: "ana-desktop",
+          createdAtMs: 1_000,
+          client: null,
+          kind: "desktop",
+          current: false,
+        },
       ],
     });
     expect(text).not.toContain("token");
@@ -163,6 +178,20 @@ describe("the account's sessions", () => {
   });
 });
 
+describe("asking too often", () => {
+  it("slows one sign-in's list and removals without spending its other requests' allowance", async () => {
+    const limiter = new TokenBucketLimiter(2, 1, 16);
+    const { rows, h } = await relay(undefined, limiter);
+    // The same sign-in's ordinary requests are already at their limit.
+    while (limiter.allow("ana-phone", 1_000_000));
+    expect((await h(list(as("token-ana-phone")))).status).toBe(200);
+    expect((await h(list(as("token-ana-phone")))).status).toBe(200);
+    expect((await h(revoke("ana-desktop", as("token-ana-phone")))).status).toBe(503);
+    expect(rows.map((row) => row.sessionId)).toContain("ana-desktop");
+    expect((await h(list(as("token-ana-desktop")))).status, "another sign-in").toBe(200);
+  });
+});
+
 describe("revoking a session", () => {
   it("signs out another of the account's own sessions", async () => {
     const { h } = await relay();
@@ -175,6 +204,7 @@ describe("revoking a session", () => {
         sessionId: "ana-phone",
         createdAtMs: 2_000,
         client: "dohc-mobile/1 (iPhone)",
+        kind: "phone",
         current: true,
       },
     ]);
@@ -198,7 +228,14 @@ describe("revoking a session", () => {
     expect(sockets.stopSession).toHaveBeenCalledExactlyOnceWith("ana", "ana-desktop");
 
     const { resolveAccountSession, accountSessions } = sessionTable([
-      { userId: "ana", sessionId: "ana-phone", token: "t", createdAtMs: 1, userAgent: null },
+      {
+        userId: "ana",
+        sessionId: "ana-phone",
+        token: "t",
+        createdAtMs: 1,
+        userAgent: null,
+        clientKind: "phone",
+      },
     ]);
     const revoked = vi.fn();
     const respond = createAccountSessionRoutes({

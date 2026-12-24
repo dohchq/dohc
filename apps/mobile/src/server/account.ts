@@ -141,6 +141,7 @@ const isProblem = (error: unknown, ...problems: readonly ServerProblem[]) =>
 export function createAccount(options: {
   readonly store: SignInStore;
   readonly fetch: Fetch;
+  readonly userAgent?: string;
   readonly now?: () => number;
   readonly sleep?: (ms: number, signal: AbortSignal) => Promise<void>;
   /**
@@ -470,6 +471,7 @@ export function createAccount(options: {
           now,
           sleep: options.sleep ?? sleep,
           reconnecting,
+          userAgent: options.userAgent,
         };
         const outcome = await waitForDeviceToken(origin, start, runtime);
         // Held before the check, so a token that arrived for a superseded sign-in still has its session ended.

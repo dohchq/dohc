@@ -8,6 +8,7 @@ import {
   type PushMessage,
 } from "../chatMessageInterest";
 import type { StorageContext } from "./context";
+import { alertsOwnQuestion, questionIsOpen } from "./openQuestions";
 import {
   phoneAlertAllowed,
   phoneAlertCategory,
@@ -171,6 +172,7 @@ function senderKey(storage: StorageContext, message: PushMessage): string {
   return `link:${String(grant ?? message.linkPrincipalId)}`;
 }
 
+/** Of a chat's waiting alerts, a phone gets the latest one, and each question its owner's own agent asked. */
 function dropOlderPhoneAlerts(
   storage: StorageContext,
   row: { generation: number; workspaceId: string; threadId: string },
@@ -178,11 +180,55 @@ function dropOlderPhoneAlerts(
 ): void {
   const thread = [row.generation, row.workspaceId, row.threadId] as const;
   storage.db
-    .prepare(`UPDATE ${TABLE} SET state = 'dropped' WHERE generation = ? AND workspace_id = ?
+    .prepare(`UPDATE ${TABLE} AS d SET state = 'dropped' WHERE generation = ? AND workspace_id = ?
       AND thread_id = ? AND state = 'pending' AND (lease_until_ms IS NULL OR lease_until_ms <= ?)
-      AND relay_seq < (SELECT max(relay_seq) FROM ${TABLE} WHERE generation = ? AND workspace_id = ?
-        AND thread_id = ? AND state = 'pending' AND expires_at_ms > ?)`)
+      AND relay_seq < (SELECT max(n.relay_seq) FROM ${TABLE} n WHERE n.generation = ? AND n.workspace_id = ?
+        AND n.thread_id = ? AND n.state = 'pending' AND n.expires_at_ms > ?
+        AND NOT ${alertsOwnQuestion("n")})
+      AND NOT ${alertsOwnQuestion("d")}`)
     .run(...thread, nowMs, ...thread, nowMs);
+}
+
+/** Whether the message is a question the account's own agent asked, answered by now. Its alert would say nothing new. */
+const answered = (storage: StorageContext, message: PushMessage | null, userId: string) =>
+  message !== null &&
+  isOwnAgentMessage(message, userId) &&
+  questionIsOpen(storage, message) === false;
+
+/**
+ * Frees the places of the waiting alerts whose questions these decisions, as the log holds them, have answered. Runs
+ * inside the append transaction, once per question. One being sent is checked again as it goes, and if it must be tried
+ * again.
+ */
+export function dropAnsweredPhoneAlerts(
+  storage: StorageContext,
+  workspaceId: string,
+  decisions: readonly string[],
+  nowMs: number,
+): void {
+  if (decisions.length === 0) return;
+  const questions = new Map<string, readonly [string, string]>();
+  for (const json of decisions) {
+    let decision: { state?: unknown; threadId?: unknown; messageId?: unknown } | null;
+    try {
+      decision = JSON.parse(json) as typeof decision;
+    } catch {
+      continue;
+    }
+    const { state, threadId, messageId } = decision ?? {};
+    if (state === "resolved" && typeof threadId === "string" && typeof messageId === "string")
+      questions.set(JSON.stringify([threadId, messageId]), [threadId, messageId]);
+  }
+  const waiting = storage.db.prepare(`SELECT delivery_id, relay_seq, account_user_id FROM ${TABLE}
+    WHERE workspace_id = ? AND thread_id = ? AND message_id = ? AND installation_id IS NULL
+      AND state = 'pending' AND relay_seq IS NOT NULL AND (lease_until_ms IS NULL OR lease_until_ms <= ?)`);
+  const drop = storage.db.prepare(`UPDATE ${TABLE} SET state = 'dropped' WHERE delivery_id = ?`);
+  for (const [threadId, messageId] of questions.values())
+    for (const row of waiting.all(workspaceId, threadId, messageId, nowMs)) {
+      const message = readPushMessage(storage, Number(row.relay_seq));
+      if (answered(storage, message, String(row.account_user_id)))
+        drop.run(String(row.delivery_id));
+    }
 }
 
 interface DeliveryRow {
@@ -285,6 +331,7 @@ export function recordPushArrival(
       !isOwnAgentMessage(message, userId) ||
       !pushMessageAccess(storage, message, userId) ||
       !phoneCanShow(storage, userId, workspaceId, threadId) ||
+      answered(storage, message, userId) ||
       !phoneAlertAllowed(readPushNotificationPreferences(storage, userId, nowMs), {
         workspaceId,
         category: "agent",
@@ -323,6 +370,7 @@ export function recordPushDeliveries(
   const native =
     apnsConfigured &&
     phoneCanShow(storage, userId, workspaceId, threadId) &&
+    !answered(storage, message, userId) &&
     phoneAlertAllowed(readPushNotificationPreferences(storage, userId, nowMs), {
       workspaceId,
       category: phoneAlertCategory(message, userId, reason),
@@ -395,7 +443,8 @@ export function recordNoticePushDeliveries(
       expiresAtMs <= nowMs ||
       !message ||
       !isOwnAgentMessage(message, userId) ||
-      !pushMessageAccess(storage, message, userId)
+      !pushMessageAccess(storage, message, userId) ||
+      answered(storage, message, userId)
     )
       return;
     relaySeq = message.relaySeq;
@@ -537,8 +586,14 @@ export function finishPushDelivery(
         delivery.deliveryId,
         delivery.leaseToken,
       ).changes;
-    if (finished && outcome === "retry" && delivery.installationId === null)
-      dropRetryBehindNewerPhoneAlert(storage, delivery.deliveryId);
+    if (finished && outcome === "retry" && delivery.installationId === null) {
+      // Answered while Apple had it, so another try would only take one from an alert that says something.
+      if (answered(storage, readPushMessage(storage, delivery.relaySeq), delivery.userId))
+        storage.db
+          .prepare(`UPDATE ${TABLE} SET state = 'dropped' WHERE delivery_id = ?`)
+          .run(delivery.deliveryId);
+      else dropRetryBehindNewerPhoneAlert(storage, delivery.deliveryId);
+    }
   });
 }
 
@@ -548,7 +603,8 @@ function dropRetryBehindNewerPhoneAlert(storage: StorageContext, deliveryId: str
       AND EXISTS (SELECT 1 FROM ${TABLE} n WHERE n.installation_id IS NULL
         AND n.generation = ${TABLE}.generation AND n.workspace_id = ${TABLE}.workspace_id
         AND n.thread_id = ${TABLE}.thread_id AND n.relay_seq > ${TABLE}.relay_seq
-        AND n.state IN ('pending', 'sent'))`)
+        AND n.state IN ('pending', 'sent') AND NOT ${alertsOwnQuestion("n")})
+      AND NOT ${alertsOwnQuestion(TABLE)}`)
     .run(deliveryId);
 }
 

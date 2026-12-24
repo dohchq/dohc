@@ -323,10 +323,30 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
       { path: plan, contents: "# Plan\n\nBring the float." },
       { path: packing, contents: "# Packing\n\nCount the boxes." },
       { path: "Supplier.md", contents: "# Supplier\n\nPrivate quote." },
+      { path: "Trips/Menu.md", contents: "# Menu\n\nSoup at noon." },
     ]);
     await waitForWorkspaceFile(desk, ws, plan);
     await placeCanvasFile(desk, plan, title);
     await placeCanvasFile(desk, "Supplier.md");
+    await placeCanvasFile(desk, "Trips/Menu.md");
+    // Someone was given an earlier Menu in the canvas's folder. The share outlives that file.
+    const menu = `${folder}/Menu.md`;
+    await writeWorkspaceFiles(ownerTemp, [{ path: menu, contents: "# Menu\n\nAn older one." }]);
+    await waitForWorkspaceFile(desk, ws, menu);
+    const earlier = await desk.evaluate(
+      async ({ workspaceId, path, recipientEmail }) => {
+        const api = (window as unknown as ApiWindow).dohcDesktop;
+        const share = await api.createRelayShare({
+          workspaceId,
+          paths: [path],
+          recipientEmail,
+          access: "view",
+        });
+        await api.deleteWorkspacePath({ workspaceId, relativePath: path });
+        return { shareId: share.shareId, grantId: share.grantId };
+      },
+      { workspaceId: ws, path: menu, recipientEmail: `${EDITOR}@dohc.test` },
+    );
 
     // A second canvas brings the tab strip. The first canvas's tab menu opens its Share sheet,
     // which lists both lists and shares neither until the owner includes one.
@@ -346,7 +366,37 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     await expect(entry("Stock")).toContainText("View only");
     await expect(entry("Prices")).toContainText("List left out");
     await expect(entry("Plan")).toContainText("shared if synced");
-    await expect(entry("Supplier")).toContainText("Outside this share");
+    // Files kept outside the canvas stay out until the owner moves each one in, by name.
+    const outside = sheet.getByRole("region", { name: "Files outside this canvas" });
+    await expect(outside).toContainText("They won’t see Supplier or Menu.");
+    await expect(outside.getByRole("button", { name: "Move Supplier here" })).toBeVisible({
+      timeout: 30_000,
+    });
+    // The earlier share would open whatever lands at its path, so Menu waits until it ends.
+    await expect(outside).toContainText("An older share would show it");
+    await expect(outside.getByRole("button", { name: /^Move Menu/ })).toHaveCount(0);
+    await desk.evaluate(
+      async (grant) => (window as unknown as ApiWindow).dohcDesktop.revokeRelayShareGrant(grant),
+      { workspaceId: ws, ...earlier },
+    );
+    await sheet.getByRole("button", { name: "Close" }).click();
+    await tabs.getByRole("button", { name: title, exact: true }).click({ button: "right" });
+    await desk.getByRole("menuitem", { name: "Share canvas…" }).click();
+    await sheet.getByRole("button", { name: "Include Stock" }).click();
+    await outside.getByRole("button", { name: "Move Menu here" }).click({ timeout: 30_000 });
+    await expect(outside.getByRole("button", { name: "Move Menu back" })).toBeVisible({
+      timeout: 30_000,
+    });
+    // Nobody else can open it yet, so it can still go back.
+    await outside.getByRole("button", { name: "Move Menu back" }).click();
+    await expect(outside.getByRole("button", { name: "Move Menu here" })).toBeVisible();
+    await outside.getByRole("button", { name: "Move Menu here" }).click();
+    await expect(outside.getByRole("button", { name: "Move Menu back" })).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(outside).toContainText("They won’t see Supplier.");
+    await expect(entry("Menu")).toContainText("shared if synced");
+    await expect(entry("Supplier")).toHaveCount(0);
     await expect(preview).toContainText("whole history");
     await expect(preview).not.toContainText("Secret price");
     await sheet.screenshot({ path: test.info().outputPath("invitation.png") });
@@ -385,7 +435,7 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
       );
     const shared = await grantFor(RECIPIENT);
     expect(shared.subjectName).toBe(title);
-    // Plan and Stock have references. Packing comes along without a widget.
+    // Plan, Menu and Stock have references. Packing comes along without a widget.
     // Neither Prices nor the outside Supplier note should get a reference.
     const served = (shareId: string, user: string) =>
       expect
@@ -401,13 +451,13 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
               workReferences?: unknown[];
             };
             const paths = new Set(ops.map((op) => op.payload.payloadAfterPath ?? op.payload.path));
-            return paths.has(`${folder}/canvas.dohc.json`) &&
-              paths.has(plan) &&
-              paths.has(packing) &&
-              !paths.has("Supplier.md") &&
-              workReferences.length === 2
+            const missing = [`${folder}/canvas.dohc.json`, plan, packing, menu].filter(
+              (path) => !paths.has(path),
+            );
+            // Said in full, so a failure names what the server left out.
+            return !missing.length && !paths.has("Supplier.md") && workReferences.length === 3
               ? "served"
-              : "";
+              : JSON.stringify({ missing, paths: [...paths], references: workReferences });
           },
           { timeout: 90_000, intervals: [1_000] },
         )
@@ -432,6 +482,7 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
       const list = canvasWidget(page, "Stock");
       await expect(list.getByRole("grid")).toContainText("Lanterns", { timeout: 60_000 });
       await expect(canvasWidget(page, "Plan")).toContainText("Bring the float.");
+      await expect(canvasWidget(page, "Menu")).toContainText("Soup at noon.");
       const room = canvasWidget(page, "Room");
       const composer = room.getByTestId("chats-lane-composer");
       if (posts) await expect(composer).toBeVisible({ timeout: 30_000 });
