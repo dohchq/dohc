@@ -14,7 +14,7 @@ import type { CaptureVersionedTextStore } from "./workspaceEngineCaptureLiveStor
 it("asks with the files it would change, and cancels unless a person chooses to merge", () => {
   const box = mergeQuestionBox({
     name: "checkout",
-    workspace: { workspaceId: "ws-1", name: "Shop" },
+    workspace: { workspaceId: "ws-1", name: "Shop", rootPath: "/work/Shop" },
     folder: "/copies/checkout",
     changes: [
       ...Array.from({ length: 14 }, (_, i) => ({ path: `${i}.md`, change: "deleted" as const })),
@@ -30,7 +30,7 @@ it("asks with the files it would change, and cancels unless a person chooses to 
     "Delete 13.md\nMove and edit a.md to b Edit c\uFFFDdm.txt\nand 2 files more.",
   );
   expect(box.detail).toContain("2 files can’t be merged.");
-  expect(box.detail).toContain("/copies/checkout");
+  expect(box.detail).toContain("from /copies/checkout to /work/Shop.");
   expect(box).toMatchObject({ buttons: ["Merge 17 files", "Cancel"], defaultId: 1, cancelId: 1 });
 });
 

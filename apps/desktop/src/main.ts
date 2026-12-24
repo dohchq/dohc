@@ -3352,6 +3352,10 @@ const endedCopies = createEndedCopies({
 // approves each merge here.
 const privateCopies = createPrivateCopies({
   file: () => join(stateDir(), "private-copies.json"),
+  workspaceName: (workspaceId) => {
+    const entry = findWorkspace(workspaceId);
+    return entry ? basename(entry.rootPath) : null;
+  },
   workspaceRoots: () => listWorkspaces().map((entry) => entry.rootPath),
   workspace: async (workspaceId) => {
     const entry = findWorkspace(workspaceId);

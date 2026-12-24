@@ -1148,7 +1148,7 @@ Returns `{ ok: true, name, updated, conflicts, notUpdated, records: { name, file
 
 ### `dohc_review_private_copy`
 
-List what a merge of the private copy called name would change in the workspace, the conflicts its last update left open, and the files a merge leaves behind. Compare folder with workspaceFolder to see each change. It changes no files. When the work is ready, say what changed and call dohc_merge_private_copy. That call asks the person, so don't ask for a yes in chat first. Owner workspace only.
+List the files the private copy called name changed since its last update, the conflicts that update left open, and the files a merge leaves behind. Compare folder with workspaceFolder to see each change. It changes no files. A merge updates the copy first, so it can still find a new conflict. When the work is ready, say what changed and call dohc_merge_private_copy. That call asks the person, so don't ask for a yes in chat first. Owner workspace only.
 
 Private copies are the workspace owner's, so a shared view does not offer this tool.
 

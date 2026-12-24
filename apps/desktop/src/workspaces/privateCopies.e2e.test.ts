@@ -71,12 +71,14 @@ async function open(files: Files, answer: (question: MergeQuestion) => Promise<b
     answer,
     write: (approved: ApprovedFiles): Promise<unknown> => real.capture.writeApprovedFiles(approved),
     closed: async (): Promise<void> => {},
+    name: "Shop" as string | null,
     records: null as WorkspaceCollections["local"],
   };
   readLocalStateFrom(real.sessions);
   const make = () =>
     createPrivateCopies({
       file: () => join(stateDir, "private-copies.json"),
+      workspaceName: () => world.name,
       workspaceRoots: () => [real.root],
       workspace: async (workspaceId) => ({
         workspaceId,
@@ -514,17 +516,22 @@ it.skipIf(engine.missing)("ends or refuses a copy it can't use, and never opens 
     expect(await w.copies.update({ name: "other" }, w.inWorkspace)).toMatchObject({
       code: "not-found",
     });
-    // Another workspace's agent can't reach it by name.
-    expect(
-      await w.copies.finish(
-        { name: "Work", discard: true },
-        { cwd: dirname(w.real.root), workspaceId: "other" },
-      ),
-    ).toMatchObject({ code: "not-found", reason: expect.stringContaining("workspace, Shop.") });
+    // Another workspace's agent can't reach it by name, nor one whose folder is gone.
+    for (const caller of [
+      { cwd: dirname(w.real.root), workspaceId: "other" },
+      { cwd: `${w.real.root} moved`, workspaceId: null },
+    ])
+      expect(await w.copies.finish({ name: "Work", discard: true }, caller)).toMatchObject({
+        code: "not-found",
+      });
     // Commits made in the copy are work too, though dohc doesn't track them.
-    await copy.put({ ".git/HEAD": "ref: refs/heads/main\n" });
-    expect(await copy.finish()).toMatchObject({ code: "unmerged", paths: [".git"] });
-    await rm(join(copy.root, ".git"), { recursive: true });
+    await copy.put({ ".git/HEAD": "ref: refs/heads/main\n", "app/.git/HEAD": "ref: x\n" });
+    expect(await copy.finish()).toMatchObject({ code: "unmerged", paths: [".git", "app/.git"] });
+    for (const at of [".git", "app"]) await rm(join(copy.root, at), { recursive: true });
+    // A workspace someone renamed goes by its new name.
+    w.world.name = "Store";
+    expect(await w.copies.list()).toMatchObject({ copies: [{ workspace: "Store" }] });
+    w.world.name = null;
     await expect(w.copies.refuseOpening(copy.root)).rejects.toThrow("a private copy of Shop");
     for (const at of [dirname(copy.root), join(copy.root, "not/made/yet")])
       await expect(w.copies.refuseOpening(at)).rejects.toThrow("a private copy of Shop");
@@ -565,6 +572,9 @@ it.skipIf(engine.missing)("ends or refuses a copy it can't use, and never opens 
     expect(await whileFinishing(() => copy.put(late))).toMatchObject({ code: "changed" });
     expect(await onDisk(copy.root)).toMatchObject(late);
     await copy.put({ "late.txt": null });
+    const repository = { ".git/HEAD": "ref: refs/heads/main\n" };
+    expect(await whileFinishing(() => copy.put(repository))).toMatchObject({ code: "changed" });
+    await rm(join(copy.root, ".git"), { recursive: true });
     const aside = `${copy.root} aside`;
     const others = [
       () => put(copy.root, { "other.txt": "other\n" }),

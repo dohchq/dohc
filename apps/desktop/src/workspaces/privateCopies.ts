@@ -103,7 +103,7 @@ export interface CopiedWorkspace {
 
 export interface MergeQuestion {
   name: string;
-  workspace: { workspaceId: string; name: string };
+  workspace: { workspaceId: string; name: string; rootPath: string };
   folder: string;
   /** In the order the merge writes them, so deletes come first. */
   changes: PrivateCopyChange[];
@@ -122,6 +122,8 @@ export interface PrivateCopiesDependencies {
   file(): string;
   /** Opens a workspace the caller owns. Throws WorkspaceCopyStoppedError with why it can't. */
   workspace(workspaceId: string): Promise<CopiedWorkspace>;
+  /** What the workspace is called now, or null when dohc no longer lists it. */
+  workspaceName(workspaceId: string): string | null;
   workspaceRoots(): readonly string[];
   /** A free folder for a new copy, outside every workspace, or null. */
   freeFolder(workspaceName: string, name: string): Promise<string | null>;
@@ -202,7 +204,7 @@ export function mergeQuestionBox({
       ...(notMerged > 0
         ? [`${counted(notMerged)} can’t be merged. dohc copy review lists what stays behind.`]
         : []),
-      `Look at the files in ${onOneLine(folder)} first. You can restore each file from History afterwards.`,
+      `The files go from ${onOneLine(folder)} to ${onOneLine(workspace.rootPath)}. Look at them first. You can restore each file from History afterwards.`,
     ].join("\n"),
     buttons: [`Merge ${counted(changes.length)}`, "Cancel"],
     defaultId: 1,
@@ -246,6 +248,10 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
     change((current) => current.map((row) => (row.id === id ? { ...row, ...fields } : row)));
   const forget = (id: string) => change((current) => current.filter((row) => row.id !== id));
 
+  // People rename a workspace after copying it.
+  const workspaceOf = (row: Row) =>
+    dependencies.workspaceName(row.workspaceId) ?? row.workspaceName;
+
   const around = async (path: string): Promise<Row | null> => folderAround(path, await rows());
   // Whether a folder on disk is, or is inside, the first one. Not when either is gone.
   const holds = async (folder: string, inside: string): Promise<boolean> => {
@@ -263,17 +269,25 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
       if (here) return here;
       throw refuse("not-found", "Name a copy, or run this in a copy's folder.");
     }
-    const matches = (await rows()).filter((row) => row.name.toLowerCase() === name.toLowerCase());
     const from = here?.workspaceId ?? caller.workspaceId;
-    const found = from === null ? matches : matches.filter((row) => row.workspaceId === from);
-    if (found.length === 1) return found[0]!;
-    if (found.length === 0 && matches.length > 0)
+    // A client's settings can still name a folder someone moved since. dohc
+    // can't tell which workspace that was.
+    if (from === null && !(await stat(caller.cwd).catch(() => null)))
       throw refuse(
         "not-found",
-        `${name} is a private copy of another workspace, ${matches[0]!.workspaceName}. Run this in that workspace's folder or in the copy's.`,
+        `${caller.cwd} isn't there anymore. Run this in the workspace's folder or in the copy's.`,
       );
+    const found = (await rows()).filter(
+      (row) =>
+        row.name.toLowerCase() === name.toLowerCase() &&
+        (from === null || row.workspaceId === from),
+    );
+    if (found.length === 1) return found[0]!;
     throw found.length === 0
-      ? refuse("not-found", `No private copy is named ${name}. List the copies to see their names.`)
+      ? refuse(
+          "not-found",
+          `${from === null ? `No private copy is named ${name}.` : `This workspace has no private copy named ${name}.`} List the copies to see their names.`,
+        )
       : refuse(
           "not-found",
           `More than one workspace has a copy named ${name}. Run this in the workspace's folder or in the copy's.`,
@@ -454,7 +468,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
       if (current.length === 0) return;
       const refusal = (row: Row, holds: string) =>
         new WorkspaceFolderRefusalError(
-          `This folder ${holds} ${row.name}, a private copy of ${row.workspaceName}. Work in it with your own tools, and use dohc copy to merge it.`,
+          `This folder ${holds} ${row.name}, a private copy of ${workspaceOf(row)}. Work in it with your own tools, and use dohc copy to merge it.`,
         );
       // The folder may not exist yet, and someone may have moved a copy, which
       // keeps the id dohc gave it.
@@ -494,7 +508,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
       const copies = await Promise.all(
         (await rows()).map(async (row) => ({
           name: row.name,
-          workspace: row.workspaceName,
+          workspace: workspaceOf(row),
           folder: row.rootPath,
           createdAtMs: row.createdAtMs,
           state: !(await stat(row.rootPath).catch(() => null))
@@ -534,7 +548,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
           return {
             ok: true as const,
             name: row.name,
-            workspace: row.workspaceName,
+            workspace: workspaceOf(row),
             folder: row.rootPath,
             workspaceFolder: rootPath,
             changes: listed(changes),
@@ -591,19 +605,22 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
               `The workspace and ${row.name} both changed ${counted(conflicts.length)}. Settle each conflict, then merge again.`,
               conflicts,
             );
-          const work = await beside(row, (workspace) => changesIn(copy, workspace));
+          const work = await beside(row, async (workspace) => ({
+            ...(await changesIn(copy, workspace)),
+            rootPath: workspace.rootPath,
+          }));
           if (work.steps.length > 0) asking.add(row.id);
           else if (row.merging) await patch(row.id, { merging: undefined });
           return { ok: true as const, row, ...work };
         }),
       );
       if (!prepared.ok) return prepared;
-      const { row, all, steps, notMerged } = prepared;
+      const { row, all, steps, notMerged, rootPath } = prepared;
       const changes = inPathOrder(steps);
       const merged = {
         ok: true as const,
         name: row.name,
-        workspace: row.workspaceName,
+        workspace: workspaceOf(row),
         changes: listed(changes),
         changesTotal: changes.length,
         notMerged: listed(notMerged),
@@ -614,7 +631,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
         // they approve is checked again before anything is written.
         const approved = await dependencies.askToMerge({
           name: row.name,
-          workspace: { workspaceId: row.workspaceId, name: row.workspaceName },
+          workspace: { workspaceId: row.workspaceId, name: workspaceOf(row), rootPath },
           folder: row.rootPath,
           changes: steps.map(named),
           notMerged: notMerged.length,
@@ -706,13 +723,10 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
           );
         if (!input.discard) {
           const before = await filesOnDisk(row.rootPath);
-          // A copy starts without one, and dohc ignores it, but commits are work too.
-          const repository = await stat(join(row.rootPath, ".git")).catch(() => null);
           await inFolder(row, async (copy) => {
             const { steps, mine } = await workIn(copy);
             const unmerged = [
               ...new Set([
-                ...(repository ? [".git"] : []),
                 ...steps.map(({ path }) => path),
                 ...mine.apart,
                 ...pathsOf(row.conflicts),
@@ -721,7 +735,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
             if (unmerged.length > 0)
               throw refuse(
                 "unmerged",
-                `${row.name} has ${counted(unmerged.length)} the workspace doesn't have. Merge them, or finish it with discard if the person says they can go.`,
+                `${row.name} has ${counted(unmerged.length)} the workspace doesn't have. Merge what you can and keep the rest somewhere else, or finish it with discard if the person says they can go.`,
                 unmerged,
               );
           });
