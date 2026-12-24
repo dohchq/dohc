@@ -613,6 +613,12 @@ it("shakes a message T3 Code will not take, and not one that could not be sent",
   expect(shaken).toEqual([]);
   await failsWith("This thread is closed.", "Error [action-refused]: This thread is closed.");
   expect(shaken).toEqual([box]);
+
+  // One that waits for an answer takes no message until then.
+  await reads(asks);
+  const again = recordShakes();
+  fireEvent.keyDown(box, { key: "Enter" });
+  expect(again).toEqual([box]);
 });
 
 it("stays quiet for a message sent here", async () => {

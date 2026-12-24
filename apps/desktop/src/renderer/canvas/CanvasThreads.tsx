@@ -533,6 +533,8 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
                 onKeyDown={(e) => {
                   if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
+                    // The thread waits for an answer first, so this can't go.
+                    if (view.waiting && draft?.message.trim() && !e.repeat) refuse(box.current);
                     void send();
                   }
                 }}
