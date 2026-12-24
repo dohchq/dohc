@@ -24,6 +24,7 @@ import { normalizeLanguage } from "../editor/pmHelpers";
 import { stripMarkdown } from "../markdown/stripMarkdown";
 import { assetUrl } from "../editor/imageSrc";
 import { basenameOf, isHtmlPath } from "../path";
+import { textHash } from "../textHash";
 import { SandboxedVisualFrame, type VisualSource } from "../SandboxedVisualFrame";
 import { SecondaryButton } from "../ui/controls";
 import { CopyButton } from "../ui/CopyButton";
@@ -603,20 +604,6 @@ const { remember, recall } = createDrawnCache<Drawn>(2_000_000);
 const gaveUp = new Set<number>();
 const parsing = new Map<string, Promise<Drawn>>();
 
-// cyrb53: a 53-bit string hash.
-function hash(text: string): number {
-  let h1 = 0xdeadbeef;
-  let h2 = 0x41c6ce57;
-  for (let at = 0; at < text.length; at++) {
-    const code = text.charCodeAt(at);
-    h1 = Math.imul(h1 ^ code, 2654435761);
-    h2 = Math.imul(h2 ^ code, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return 4294967296 * (2097151 & h2) + (h1 >>> 0);
-}
-
 // Chips depend on the mention candidates and the attachments, so a body with
 // an "@" keys on them too, through a short id per distinct list. Equal lists
 // share an id while the table holds them; past its size the table starts
@@ -672,7 +659,7 @@ function drawNow(
     };
   }
   const sync = fitsMainThread(body);
-  if (gaveUp.has(hash(body)))
+  if (gaveUp.has(textHash(body)))
     return textOnly(body, sync ? chatChips(body, candidates, attachments) : []);
   if (!sync) return null;
   const chips = chatChips(body, candidates, attachments);
@@ -692,7 +679,7 @@ function drawNow(
     value = undefined;
   }
   if (!value) {
-    gaveUp.add(hash(body));
+    gaveUp.add(textHash(body));
     value = textOnly(body, chips);
   }
   remember(key, value, value.weight);
@@ -725,7 +712,7 @@ function drawLater(
       }
     }
     if (!value) {
-      gaveUp.add(hash(body));
+      gaveUp.add(textHash(body));
       value = textOnly(body, answer?.chips ?? []);
     }
     remember(key, value, value.weight);

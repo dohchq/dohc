@@ -41,7 +41,7 @@ export interface CollectionResources {
   resolveRelation?(
     request: CollectionRelationRequest,
     signal: AbortSignal,
-  ): Promise<{ options: CollectionRelationOption[]; hasMore: boolean }>;
+  ): Promise<{ options: CollectionRelationOption[]; hasMore: boolean; revision?: number }>;
 }
 export type CollectionResourceError = (
   fallback: string,

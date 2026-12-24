@@ -1499,7 +1499,8 @@ impl EngineService {
                     "received shares do not stop owner documents",
                 ));
             }
-            if method.starts_with("automations.") {
+            // `makeDurable` only syncs the store, which a stopped pull needs.
+            if method.starts_with("automations.") && method != "automations.makeDurable" {
                 return Err(WireError::new(
                     ErrorCode::Forbidden,
                     "received shares do not execute automations",

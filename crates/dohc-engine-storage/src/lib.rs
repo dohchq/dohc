@@ -75,6 +75,8 @@ pub use blob::{
 };
 pub use checkpoint::{CheckpointWait, HeldReader, WalPressure};
 pub use diagnostics::{CorruptionKind, classify};
+#[cfg(any(test, feature = "test-support"))]
+pub use durability::watch::{SyncedCommitWatch, watch_synced_commits};
 pub use error::{SpaceShortfall, StorageError};
 pub use faults::{FaultAction, FaultInjector, FaultPoint, NoFaults};
 #[cfg(all(

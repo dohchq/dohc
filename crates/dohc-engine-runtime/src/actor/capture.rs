@@ -1030,6 +1030,32 @@ impl ActorHandle {
         })
     }
 
+    /// Whether History has a file that isn't protected at `path` in
+    /// `version_id`. Blocks the caller.
+    pub fn has_file_blocking(
+        &self,
+        workspace_id: String,
+        version_id: String,
+        path: String,
+    ) -> Result<bool, RuntimeError> {
+        self.run_blocking(move |store, _| {
+            super::versions::has_head(store, &workspace_id, &version_id, &path, false)
+        })
+    }
+
+    /// [`Self::has_file_blocking`] for a caller on a runtime.
+    pub async fn has_file(
+        &self,
+        workspace_id: String,
+        version_id: String,
+        path: String,
+    ) -> Result<bool, RuntimeError> {
+        self.run(move |store, _| {
+            super::versions::has_head(store, &workspace_id, &version_id, &path, false)
+        })
+        .await
+    }
+
     /// Capture a binary file on the actor's writer, blocking the caller.
     pub fn capture_ingest_binary_blocking(
         &self,

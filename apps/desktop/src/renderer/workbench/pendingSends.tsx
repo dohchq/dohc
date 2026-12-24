@@ -269,13 +269,14 @@ function createStore(workspaceId: string) {
     visible: (row: PendingSend) =>
       row.state !== "lost" &&
       (row.stamp === undefined ? !session.known : session.known && row.stamp === session.key),
-    send(input: PendingSendInput) {
+    send(input: PendingSendInput): string {
       const known = session.known;
+      const id = `message-${crypto.randomUUID()}`;
       rows = [
         ...rows,
         {
           ...input,
-          id: `message-${crypto.randomUUID()}`,
+          id,
           ...(input.start ? { newThreadId: `thread-${crypto.randomUUID()}` } : {}),
           ...(known ? { stamp: session.key } : {}),
           state: known && !session.changing ? "queued" : "held",
@@ -283,6 +284,7 @@ function createStore(workspaceId: string) {
       ];
       changed();
       pump();
+      return id;
     },
     retry(id: string) {
       const row = rows.find((each) => each.id === id);

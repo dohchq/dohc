@@ -21,10 +21,12 @@ import {
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { openLinkExternally } from "../linkActivation";
+import { textHash } from "../textHash";
 import type { MenuItem } from "../ui/Menu";
 import { cleanStartPageUrl, normalizeBrowserUrl, safeBrowserTitle } from "./browserUrl";
 import { clipBrowserToNote } from "./CanvasFooter";
 import { appendRoomDraft } from "./CanvasRoom";
+import { useSeenWidget } from "./seen";
 import { WidgetActions } from "./WidgetSettings";
 import type { CanvasContext, Placement, Source } from "./types";
 
@@ -40,7 +42,8 @@ type Props = {
   running: boolean;
   onOpen: () => void;
   onPause: () => void;
-  onSaveStart: (url: string, title: string) => void;
+  /** Says whether the layout took it. */
+  onSaveStart: (url: string, title: string) => boolean;
   onTitle?: (title: string) => void;
   // The full address this page first opens, which its card saves without sign-in details. Read once.
   takeLaunch?: () => string | undefined;
@@ -143,10 +146,39 @@ function SignIn(props: { auth: NonNullable<NavState["auth"]>; answer(login: Logi
   );
 }
 
+const startOf = (url: string, profile: string) =>
+  textHash(JSON.stringify([url, profile])).toString(36);
+
+/** Compares a web page's saved address, for a card that shows nothing else of the page. */
+export function useSeenStart(source: { url: string; profile: string }): void {
+  const widget = useSeenWidget();
+  const start = startOf(source.url, source.profile);
+  useEffect(() => widget?.show("start", start), [widget, start]);
+}
+
 /** A web page on the canvas. A saved one waits behind its address until someone opens it. */
 export function CanvasBrowser(props: Props) {
-  const { source } = props;
-  if (props.running) return <LiveBrowser {...props} />;
+  const { source, running } = props;
+  const widget = useSeenWidget();
+  // An open page does not move to a start page saved elsewhere, which shows the next time.
+  const start = startOf(source.url, source.profile);
+  const [shown, setShown] = useState(start);
+  if (!running && shown !== start) setShown(start);
+  useEffect(() => widget?.show("start", shown), [widget, shown]);
+  if (running)
+    return (
+      <LiveBrowser
+        {...props}
+        onSaveStart={(url, title) => {
+          const saved = cleanStartPageUrl(url);
+          if (!saved || !props.onSaveStart(url, title)) return false;
+          const next = startOf(saved, source.profile);
+          setShown(next);
+          widget?.show("start", next, true);
+          return true;
+        }}
+      />
+    );
   return (
     <div className="cv-empty cv-browser-cover">
       <WidgetActions items={menu(props, { url: source.url, title: source.title })} />

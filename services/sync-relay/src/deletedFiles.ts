@@ -89,7 +89,7 @@ export async function runDeletedFiles(
     const files = new VersionedLiveAdapter(replica.client, replica.workspace, { workspaceId });
     const read = async (): Promise<DeletedFilesResult> => {
       const rows = storage.accountDeletedPageRows({ workspaceId, before, limit: PAGE });
-      const inUse = rows.length > 0 && (await namesInUse(files, workspaceId));
+      let inUse: ((path: string) => boolean) | undefined;
       const folders = new Map<string, boolean>();
       const found: DeletedFile[] = [];
       for (const { objectId } of rows) {
@@ -101,10 +101,11 @@ export async function runDeletedFiles(
           !(await restorablePath(files, workspaceId, moment.path, folders))
         )
           continue;
+        inUse ??= await namesInUse(files, workspaceId);
         const blocked =
           !moment.beforePresent || moment.beforeContentKind !== "text" || !moment.beforeBlobSha256
             ? "restore-unavailable"
-            : inUse && inUse(moment.path)
+            : inUse(moment.path)
               ? "path-exists"
               : undefined;
         found.push({

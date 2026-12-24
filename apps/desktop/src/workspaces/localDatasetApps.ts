@@ -89,6 +89,21 @@ export function selectDatasetCapability(
   return matched;
 }
 
+/** The Collection a named operation reaches, and whether it only reads, from the app's approval. */
+export function approvedOperation(
+  candidate: AppPublicationCandidate,
+  name: string,
+  dataset: string | undefined,
+): { dataset: string; readOnly: boolean } | null {
+  try {
+    const capability = selectDatasetCapability(datasetCapabilitiesOf(candidate), dataset);
+    const found = capability.operations.find((operation) => operation.name === name);
+    return found ? { dataset: capability.datasetId, readOnly: found.readOnly } : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Uses the dataset authority database. No app gets the owner data API or source artifacts. */
 export function createLocalDatasetApps(options: {
   db: JournalDb;

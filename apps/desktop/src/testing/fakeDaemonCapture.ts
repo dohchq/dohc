@@ -13,7 +13,10 @@ import {
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { scanWorkspaceFilesTolerant } from "@dohc/workspace-fs";
 import { readDiskContent } from "../workspaces/workspaceEngineCapture";
-import { readWorkspaceEnginePolicy } from "../workspaces/workspaceEnginePolicyFile";
+import {
+  policyAdmitsNewPath,
+  readWorkspaceEnginePolicy,
+} from "../workspaces/workspaceEnginePolicyFile";
 
 type JsonObject = { [key: string]: JsonValue | undefined };
 
@@ -270,6 +273,13 @@ export function createFakeDaemonCapture(input: {
         continue;
       }
       onDisk.add(file.path);
+      if (
+        classification === "tracked" &&
+        !policyAdmitsNewPath(policy, file.path) &&
+        !(await call(VERSIONED_METHOD.textRead, { versionId, path: file.path }))
+      ) {
+        continue;
+      }
       await ingestPath(versionId, file.path);
     }
     for (const file of await listText(versionId)) {

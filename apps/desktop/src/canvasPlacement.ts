@@ -22,6 +22,8 @@ export { sameWidget, nextZ, widgetSize };
 export type Placement = Pick<Card, "id" | "bounds" | "z"> & {
   source: Source | null;
   privateThread?: boolean;
+  // What its change light is kept under, where that isn't its id.
+  seenAs?: string;
 };
 
 export function placement(card: Card, source: Source | undefined): Placement & Card {

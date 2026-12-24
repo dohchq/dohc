@@ -35,6 +35,44 @@ where
     Ok(value)
 }
 
+/// Lets a test see each commit that synced the WAL, on its own thread. A copy
+/// of the store taken there is what a power cut can leave.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) mod watch {
+    use std::cell::RefCell;
+
+    type Watcher = Box<dyn FnMut()>;
+
+    thread_local! {
+        static WATCHER: RefCell<Option<Watcher>> = const { RefCell::new(None) };
+    }
+
+    /// A FULL commit ended. One that changed no row synced nothing.
+    pub(crate) fn committed(conn: &rusqlite::Connection, changes_before: u64) {
+        if conn.total_changes() == changes_before {
+            return;
+        }
+        if let Some(mut watcher) = WATCHER.take() {
+            watcher();
+            WATCHER.set(Some(watcher));
+        }
+    }
+
+    /// Stops the watch when dropped.
+    pub struct SyncedCommitWatch(());
+
+    impl Drop for SyncedCommitWatch {
+        fn drop(&mut self) {
+            WATCHER.set(None);
+        }
+    }
+
+    pub fn watch_synced_commits(watcher: impl FnMut() + 'static) -> SyncedCommitWatch {
+        WATCHER.set(Some(Box::new(watcher)));
+        SyncedCommitWatch(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

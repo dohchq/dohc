@@ -3287,6 +3287,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             }
         }
 
+        if applied > 0 || !changed_paths.is_empty() {
+            make_pull_durable(store, workspace_id, faults)?;
+        }
         let holds_work = crate::deferred::has_unapplied(store, workspace_id)?;
         let pending_cursor = RelayCursor {
             cursor,
@@ -6525,6 +6528,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     /// that stored it, as when two pulls of one share overlap. It may hold
     /// History of a file whose move an applied page already marked, so it
     /// stops too.
+    ///
+    /// A pull that stops partway is not synced here. Whoever finds its
+    /// in-flight marker syncs the store before it writes files.
     pub fn pull_share_view(
         &self,
         store: &mut EngineStore,
@@ -6780,6 +6786,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 page.next_reference_after.as_deref(),
             )
             .map_err(reference_error)?;
+        }
+        if applied > 0 || !changed.is_empty() {
+            make_pull_durable(store, workspace_id, faults)?;
         }
         Ok(ShareViewPullOutcome {
             fetched,
@@ -8243,6 +8252,17 @@ impl Holding {
             unready.insert(object_id.to_owned());
         }
     }
+}
+
+/// Sync what a pull applied. Its files are written right after it returns, so
+/// a power cut that undid the pull and kept the files would make the next
+/// capture record the other device's change as this person's edit.
+fn make_pull_durable(
+    store: &mut EngineStore,
+    workspace_id: &str,
+    faults: &dyn FaultInjector,
+) -> Result<(), RelayError> {
+    dohc_engine_domain::make_writes_durable(store, workspace_id, faults).map_err(domain)
 }
 
 #[derive(Default)]

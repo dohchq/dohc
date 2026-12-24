@@ -89,6 +89,8 @@ function fakeEngine() {
           path,
           contentKind: "text",
           byteLength: Buffer.byteLength(versions.get(versionId)!.get(path)!),
+          sha256: versions.get(versionId)!.get(path)!,
+          latestMomentId: path,
         })),
         more: paths.length > limit,
       };

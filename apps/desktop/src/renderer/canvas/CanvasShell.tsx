@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useEffectEvent,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -81,6 +82,15 @@ import { isWorkFileRefused, readError } from "../../ipc/errorWords";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { deferCalendarDate } from "../collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "../fieldRemoval";
+import {
+  keepSeenCanvases,
+  seenAs,
+  seenHome,
+  seenOrStandIn,
+  useSeenCanvas,
+  useStandIns,
+} from "./seen";
+import { SeenGone } from "./seenFile";
 import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { closeTopMenu, useDismiss } from "../ui/useDismiss";
@@ -793,6 +803,40 @@ function Desk({
       setSheet((sheet) => (sheet === "new-thread" || sheet === "link-thread" ? null : sheet));
     });
   }, [workspace.sync]);
+  // A deleted canvas can come back, and one that can't be read now is still there.
+  useEffect(() => {
+    const ids = [...allRecords.map((r) => r.layout.id), ...unavailableIds];
+    if (ids.length && isMain(initial.version.id)) keepSeenCanvases(workspaceId, new Set(ids));
+  }, [workspaceId, allRecords, unavailableIds, initial.version.id]);
+  const signedIn = useWorkspaceQuery(session, {
+    key: `canvas-account:${workspace.sync}:${account.revision}`,
+    manual: !workspace.sync || account.changing,
+    load: async () => {
+      const { settled, sessionKey } = await bridge().cloudStatus({ workspaceId });
+      // Another account is on its way, and this is asked again once it is here.
+      return settled ? (sessionKey ?? null) : undefined;
+    },
+  });
+  const { value: viewer, error: accountError, retry: askAccount } = signedIn;
+  useEffect(() => {
+    if (!accountError) return;
+    const again = setTimeout(() => void askAccount(), 5_000);
+    return () => clearTimeout(again);
+  }, [accountError, askAccount]);
+  // Another version's work can arrive before this page is drawn again for it.
+  const versionMoves =
+    runtime.versionChanging ||
+    (isMain(initial.version.id) ? "main" : initial.version.id) !==
+      (runtime.openVersion?.id ?? "main");
+  // Null until it is known who looks at this connected home, and at which version.
+  const seenIn = useMemo(() => {
+    if (versionMoves) return null;
+    if (!workspace.sync) return workspaceId;
+    return viewer === undefined ? null : seenHome(workspaceId, viewer);
+  }, [versionMoves, workspace.sync, workspaceId, viewer]);
+  // This page's own, so nothing said on it is taken for what the next one shows.
+  const standIn = useId();
+  useStandIns(standIn, seenIn);
   const threadsRetired = !id || (!!workspace.sync && account.changing);
   const threads = useWorkspaceQuery(session, {
     key: `canvas-threads:${id}:${workspace.sync}:${account.revision}`,
@@ -973,7 +1017,17 @@ function Desk({
     });
   }
   undo.desk = {
-    edit: (canvas, change) => flushSync(() => edit(canvas, change)),
+    edit: (canvas, change) =>
+      flushSync(() =>
+        edit(canvas, (now) => {
+          const next = change(now);
+          const seen = seenOrStandIn(standIn, seenIn, canvas);
+          seen.repointed(now.cards, next.cards, ({ id, reference = "" }) =>
+            seenAs(id, sources.current.get(reference), initial.version.id),
+          );
+          return next;
+        }),
+      ),
     isOpen,
     saveThreads,
     show: showStep,
@@ -2411,7 +2465,11 @@ function Desk({
         return { ...rest, reference, ...(view ? { view } : {}) };
       }),
     }));
-    if (found) announce("Changed the widget to " + sourceName(chosen) + ".", target.canvas, step);
+    if (!found) return;
+    seenOrStandIn(standIn, seenIn, target.canvas).restart(
+      seenAs(target.card, chosen, initial.version.id),
+    );
+    announce("Changed the widget to " + sourceName(chosen) + ".", target.canvas, step);
   }
   const section = sheet === "settings" ? (runtime.syncSettings ? "sync" : settingsPage) : sheet;
   const showingAgents = section === "agents" || section === "add-agent";
@@ -2852,6 +2910,10 @@ function Desk({
           <CanvasLayer
             key={canvas}
             record={record}
+            seenIn={seenIn}
+            standIn={standIn}
+            versionId={initial.version.id}
+            local={!workspace.sync}
             visible={visible}
             warmHere={warmHere}
             onUnsavedInk={onUnsavedInk}
@@ -3727,6 +3789,13 @@ type CanvasLayerProps = {
   record: CanvasRecord;
   visible: boolean;
   warmHere: boolean;
+  // What this person has seen here is kept under this. Null until it is known who they are.
+  seenIn: string | null;
+  standIn: string;
+  // The version this canvas was read in.
+  versionId: string;
+  // Its Collections are this computer's own.
+  local: boolean;
   onUnsavedInk: (canvas: string, unsaved: boolean) => void;
   style: string;
   backgroundPage: string | undefined;
@@ -3791,6 +3860,10 @@ const CanvasLayer = memo(function CanvasLayer({
   record,
   visible,
   warmHere,
+  seenIn,
+  standIn,
+  versionId,
+  local,
   onUnsavedInk,
   style,
   backgroundPage,
@@ -3910,11 +3983,24 @@ const CanvasLayer = memo(function CanvasLayer({
     [resolved, sourcesRef],
   );
   const cards = useMemo(() => record.layout.cards.filter(isKnownCard), [record.layout.cards]);
+  const seen = useSeenCanvas(standIn, seenIn, canvas, local);
+  useEffect(() => {
+    // Threads load on their own, and only for the canvas on screen.
+    if (visible && !loading && !threadsError)
+      seen.keep(
+        new Set([
+          ...record.layout.cards.map((card) => seenAs(card.id, undefined, versionId)),
+          ...(localThreads ?? []).map((link) => "thread:" + link.id),
+        ]),
+        versionId,
+      );
+  }, [seen, record.layout.cards, localThreads, visible, loading, threadsError, versionId]);
   const placements = useMemo<Placement[]>(() => {
     const front = nextZ(record.layout.cards);
     const next: Placement[] = cards.map((c) => ({
       ...placement(c, sourceFor(c)),
       z: visible && c.id === activeId ? front : c.z,
+      seenAs: seenAs(c.id, sourceFor(c), versionId),
     }));
     for (const link of localThreads ?? []) {
       const key = "thread:" + link.id;
@@ -3927,7 +4013,7 @@ const CanvasLayer = memo(function CanvasLayer({
       });
     }
     return next;
-  }, [record.layout.cards, cards, sourceFor, visible, activeId, localThreads]);
+  }, [record.layout.cards, cards, sourceFor, visible, activeId, localThreads, versionId]);
   const threadsByKey = useMemo(() => {
     if (!localThreads?.length) return null;
     const map = new Map<string, CanvasThreadLink>();
@@ -4168,6 +4254,7 @@ const CanvasLayer = memo(function CanvasLayer({
               "Opening…"
             ) : (
               <>
+                {!unread && <SeenGone />}
                 <FileQuestion />
                 <p>
                   {unread
@@ -4286,15 +4373,16 @@ const CanvasLayer = memo(function CanvasLayer({
                 url && c.id === p.id && isBrowserCard(c)
                   ? { ...c, browser: { ...c.browser, url, title: title || undefined } }
                   : c;
-              if (
-                !url ||
-                !deskRef.current.edit(canvas, (v) => ({ ...v, cards: v.cards.map(start) }))
-              )
+              const saved =
+                !!url &&
+                !!deskRef.current.edit(canvas, (v) => ({ ...v, cards: v.cards.map(start) }));
+              if (!saved)
                 deskRef.current.report(
                   url
                     ? "Couldn’t update the start page."
                     : `dohc can’t save this start page. ${LIMIT}`,
                 );
+              return saved;
             }}
             onTitle={d.namesFor.current.get(key)}
             takeLaunch={() => {
@@ -4392,6 +4480,7 @@ const CanvasLayer = memo(function CanvasLayer({
         background={background}
         visible={visible}
         loading={loading}
+        seen={seen}
         placements={placements}
         ink={ink}
         camera={camera}

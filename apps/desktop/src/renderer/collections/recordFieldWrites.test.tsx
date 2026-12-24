@@ -144,6 +144,32 @@ describe("retained failures", () => {
     await waitFor(() => expect(doc.getMap("frontmatter").has("status")).toBe(false));
   });
 
+  it("ends an undo that finds the field changed since, so nothing waits for it", async () => {
+    render(<CollectionFieldWriteHost />);
+    const ended = vi.fn();
+    const undo = { ...CHANGE, value: ["a"], previousValues: [["a", "b"]] };
+    const doc = new Y.Doc();
+    doc.getMap("frontmatter").set("id", "rec-1");
+    doc.getMap("frontmatter").set("status", ["c"]);
+    docMock.current = engineDocState({ available: true, doc });
+    act(() => {
+      enqueueCollectionFieldWrite(
+        "ws-1",
+        "tasks",
+        undo,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        ended,
+        false,
+        "put-back",
+      );
+    });
+    await waitFor(() => expect(ended).toHaveBeenCalledOnce());
+    expect(collectionWriteFailures()).toEqual([]);
+  });
+
   it("keeps the original value when the session cannot open, and shows it with no page mounted", async () => {
     docMock.current = engineDocState({ available: false });
     render(<CollectionFieldWriteHost />);
