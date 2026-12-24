@@ -4,7 +4,7 @@ import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCaptur
 import { historyMomentPathsAdmitted } from "../workspaces/workspaceEnginePolicyFile";
 
 const PAGE_ROWS = 50;
-const MAX_PAGES_AFTER_A_CHANGE = 40;
+const MAX_PAGES_WITH_CHANGES = 40;
 // The CLI and MCP wait 30 seconds for an answer.
 const MAX_SCAN_MS = 15_000;
 
@@ -100,12 +100,12 @@ export async function listChanges(
     }
     if (page.nextCursor === null) return { changes, more: false };
     const late = now() - startedAt >= MAX_SCAN_MS;
-    if (changes.length > 0 && (late || pages >= MAX_PAGES_AFTER_A_CHANGE))
+    if (changes.length > 0 && (late || pages >= MAX_PAGES_WITH_CHANGES))
       return { changes, more: true };
     // An empty answer has no change to continue from, so it would hide the older ones.
     if (late)
       throw new Error(
-        "dohc looked through this workspace's newest changes for 15 seconds and found none it can list. Pass a file or a folder to look for its changes only.",
+        "dohc looked through this workspace's changes for 15 seconds and found none it can list. Pass a file or a folder to look for its changes only.",
       );
     cursor = changesOnly(page.nextCursor);
   }

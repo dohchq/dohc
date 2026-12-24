@@ -1450,13 +1450,17 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
         capture
           ? await capture.filePathForObjectId(objectId)
           : ((await resolveViewFile({ objectId }))?.path ?? null),
-      listMoments: async ({ pathPrefix, ...input }) => {
+      listMoments: async (input) => {
         // Unreadable rules hide every change, as the desktop's History does.
         // A share view's store holds only what its share imported, so it reads no rules.
         const policy = capture ? await readWorkspaceEnginePolicy(workspace.rootPath) : null;
         if (policy?.errors.length)
           return { status: "policy-unreadable", unreadable: policy.unreadable };
-        if (policy && pathPrefix !== undefined && historyExcludesSubtree(policy, pathPrefix)) {
+        if (
+          policy &&
+          input.pathPrefix !== undefined &&
+          historyExcludesSubtree(policy, input.pathPrefix)
+        ) {
           return { changes: [], more: false };
         }
         const sharedHistory = <T>(
@@ -1472,7 +1476,6 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           },
           {
             ...input,
-            ...(pathPrefix !== undefined ? { pathPrefix } : {}),
             workspaceId: workspace.workspaceId,
             admitted: policy ? historyPathAdmission(policy) : () => true,
           },

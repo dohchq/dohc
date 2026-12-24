@@ -174,11 +174,12 @@ it
 it.skipIf(engine.missing)(
   "lists an agent every change to a home, one answer after another",
   async () => {
-    const { capture, workspaceId, stop, root } = await openRealCapture("list-changes");
+    const { capture, workspaceId, stop, root, withEngine } = await openRealCapture("list-changes");
     try {
       for (const text of ["One\n", "Two\n", "Three\n"]) {
         await writeFile(join(root, "note.md"), text);
         await writeFile(join(root, ".env"), `KEY=${text}`);
+        await withEngine((client) => client.reconcileCapture());
         await capture.flush();
       }
       const { moments } = await capture.listMoments();
