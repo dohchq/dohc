@@ -6978,7 +6978,9 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 return Err(RelayError::InvalidResponse);
             }
             state.arriving = received.arriving;
-            state.last_batch_small = received.largest <= SMALL_BLOB_BYTES;
+            // Part of a batch says nothing about the rest, which may be on its way.
+            state.last_batch_small =
+                received.blobs == chunk.len() && received.largest <= SMALL_BLOB_BYTES;
             let after_chunk = store_mutation_stamp(store)?;
             // Our own chunk writes only advance `total_changes`; a changed
             // `opening` or `PRAGMA data_version` means another connection wrote
@@ -11928,6 +11930,8 @@ mod wave2_relay_tests {
         /// Large blobs asked for all at once fail, and small ones beside them
         /// arrive.
         large_at_once_fails: bool,
+        /// The most blobs that the next answer has.
+        next_answer: AtomicUsize,
         pending: AtomicBool,
         yield_once_per_download: bool,
         cross_conn_delete_during_first_chunk:
@@ -12005,6 +12009,10 @@ mod wave2_relay_tests {
             let results = req
                 .blobs
                 .into_iter()
+                .take(
+                    self.next_answer
+                        .swap(MAX_BLOB_DOWNLOAD_BATCH, Ordering::SeqCst),
+                )
                 .map(|spec| {
                     let bytes = self
                         .blobs
@@ -12123,6 +12131,7 @@ mod wave2_relay_tests {
             download_calls: AtomicUsize::new(0),
             requests: std::sync::Mutex::default(),
             large_at_once_fails: false,
+            next_answer: AtomicUsize::new(MAX_BLOB_DOWNLOAD_BATCH),
             pending: AtomicBool::new(false),
             yield_once_per_download: true,
             cross_conn_delete_during_first_chunk: std::sync::Mutex::new(Some((
@@ -12203,6 +12212,8 @@ mod wave2_relay_tests {
         store: EngineStore,
         ops: Vec<ReplicationEnvelope>,
         blobs: HashMap<String, Vec<u8>>,
+        /// The most blobs that the first answer of a fetch has.
+        first_answer: usize,
     }
 
     impl TypedPull {
@@ -12226,6 +12237,7 @@ mod wave2_relay_tests {
                 store,
                 ops: Vec::new(),
                 blobs: HashMap::new(),
+                first_answer: MAX_BLOB_DOWNLOAD_BATCH,
             };
             let base = pull.update(b"the whole note".to_vec(), None);
             (pull, base)
@@ -12291,6 +12303,7 @@ mod wave2_relay_tests {
                 download_calls: AtomicUsize::new(0),
                 requests: std::sync::Mutex::default(),
                 large_at_once_fails,
+                next_answer: AtomicUsize::new(self.first_answer),
                 pending: AtomicBool::new(false),
                 yield_once_per_download: true,
                 cross_conn_delete_during_first_chunk: std::sync::Mutex::default(),
@@ -12391,6 +12404,21 @@ mod wave2_relay_tests {
 
         fetched.unwrap();
         assert_eq!(all_at_once(&requests), [false, true, false, true]);
+    }
+
+    #[test]
+    fn part_of_a_batch_does_not_say_that_the_rest_is_small() {
+        let (mut pull, base) = TypedPull::new();
+        let base_bytes = pull.blobs[&base].clone();
+        pull.store.put_binary_blob(&base_bytes).unwrap();
+        pull.updates(3, 100, '0'..'4', &base);
+        pull.updates(8, SMALL_BLOB_BYTES + 1, '4'..'g', &base);
+        pull.first_answer = 3;
+
+        let (requests, fetched) = pull.fetch(false);
+
+        fetched.unwrap();
+        assert_eq!(all_at_once(&requests), [false, false]);
     }
 
     #[test]

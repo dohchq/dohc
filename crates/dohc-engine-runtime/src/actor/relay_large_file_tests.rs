@@ -31,6 +31,8 @@ struct Relay {
     cut_off_at: Mutex<Option<usize>>,
     /// Records other work here during each download.
     busy: Mutex<Option<ActorHandle>>,
+    /// How long the log takes to answer.
+    log_takes: Mutex<Duration>,
 }
 
 impl Relay {
@@ -47,6 +49,7 @@ impl Relay {
             lists: Mutex::default(),
             cut_off_at: Mutex::default(),
             busy: Mutex::default(),
+            log_takes: Mutex::default(),
         })
     }
 
@@ -157,7 +160,11 @@ impl Relay {
 
     async fn answer(&self, request: RelayIoRequest) -> Result<RelayIoResponse, RelayError> {
         match request {
-            RelayIoRequest::Pull(request) => Ok(RelayIoResponse::Pull(self.pull(request.cursor))),
+            RelayIoRequest::Pull(request) => {
+                let takes = *self.log_takes.lock().unwrap();
+                tokio::time::advance(takes).await;
+                Ok(RelayIoResponse::Pull(self.pull(request.cursor)))
+            }
             RelayIoRequest::DownloadBlobs(request) | RelayIoRequest::DownloadFile(request) => {
                 tokio::time::advance(self.delay).await;
                 let busy = self.busy.lock().unwrap().clone();
@@ -198,7 +205,7 @@ async fn run(
     let relay = Arc::clone(relay);
     actor
         .relay_with_io(
-            false,
+            AnsweredBy::default(),
             operation,
             LeaseRegistry::default(),
             CancellationToken::new(),
@@ -400,6 +407,25 @@ async fn a_film_arrives_however_slow_the_list_of_its_parts() {
         }
         assert_eq!(asked, [part]);
     }
+    supervisor.close(&path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_film_arrives_however_slow_the_log_is() {
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    let relay = Relay::new(Duration::from_secs(1));
+    // No time of a fetch is left for its files.
+    *relay.log_takes.lock().unwrap() = MAX_FILES_FETCH;
+    let mut fetched = run(&actor, &relay, fetch()).await;
+    for _ in 0..PARTS * 2 {
+        if !matches!(fetched, Ok(RelayOperationOutcome::FilesArriving)) {
+            break;
+        }
+        fetched = run(&actor, &relay, fetch()).await;
+    }
+    arrives(&actor, &relay, fetched).await;
     supervisor.close(&path).unwrap();
 }
 

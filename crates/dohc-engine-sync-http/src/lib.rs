@@ -1107,6 +1107,10 @@ fn configured_agent(
 ) -> Agent {
     let builder = Agent::config_builder()
         .timeout_global(Some(timeout))
+        // A long file raises the limit above. The quiet limit watches only a
+        // connection that is there.
+        .timeout_resolve(Some(timeout))
+        .timeout_connect(Some(timeout))
         .http_status_as_error(false)
         .https_only(!allow_insecure_loopback)
         .max_redirects(0)

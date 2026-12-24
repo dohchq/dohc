@@ -407,6 +407,8 @@ struct DeferredRelayState {
 #[derive(Clone, Default)]
 pub(super) struct PullPermit {
     held: Arc<tokio::sync::Mutex<FileDownloads>>,
+    /// Cancelled when the store closes.
+    closed: CancellationToken,
     /// What the fetches of one page have read so far.
     whole_files: dohc_engine_sync::WholeFiles,
     /// Woken each time a pull finds the permit held.
@@ -432,6 +434,14 @@ impl PullPermit {
             held = Arc::clone(&self.held).lock_owned() => Ok(held),
         }
     }
+}
+
+/// The relay that answers an operation.
+#[derive(Default)]
+struct AnsweredBy {
+    native_settlements: bool,
+    /// The account and server, unless a test answers.
+    account: Option<RelayConfiguration>,
 }
 
 #[derive(Clone, Default)]
@@ -489,6 +499,24 @@ impl DeferredRelayTransport {
         }
         state.pending = Some(request);
         Err(RelayError::Local(RELAY_IO_PENDING.to_owned()))
+    }
+
+    /// The answered downloads that no step has read.
+    fn unread_downloads(&self) -> Vec<(BlobDownloadBatchRequest, BlobDownloadBatchResponse)> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut state.completed)
+            .into_iter()
+            .filter_map(|answered| match answered {
+                (
+                    RelayIoRequest::DownloadBlobs(batch),
+                    Ok(RelayIoResponse::DownloadBlobs(received)),
+                ) if batch.blobs.iter().all(|blob| blob.part.is_none()) => Some((batch, received)),
+                _ => None,
+            })
+            .collect()
     }
 
     fn take_pending(&self) -> Option<RelayIoRequest> {
@@ -938,7 +966,7 @@ mod deferred_relay_tests {
         let io_started = Arc::clone(&started);
         let io_release = Arc::clone(&release);
         let push = actor.relay_with_io(
-            false,
+            AnsweredBy::default(),
             RelayOperation::Push {
                 workspace_id: "ws".into(),
                 now_ms: 1_200,
@@ -1432,9 +1460,7 @@ impl ActorHandle {
         if token.is_cancelled() {
             return Err(RuntimeError::Cancelled);
         }
-        if matches!(operation, RelayOperation::FetchPull { .. }) {
-            self.pulls.acquire(&token).await?.of(&configuration);
-        }
+        let account = Some(configuration.clone());
         let http_transport = build_http_transport(configuration)?;
         // A hosted replica reads and writes only the session host's scoped
         // feed, and so does the operation that creates one.
@@ -1450,7 +1476,10 @@ impl ActorHandle {
         });
         // Keep the deferred I/O state out of callers' inline RPC futures.
         Box::pin(self.relay_with_io(
-            http_transport.publishes_native_settlements(),
+            AnsweredBy {
+                native_settlements: http_transport.publishes_native_settlements(),
+                account,
+            },
             operation,
             leases,
             token,
@@ -1473,7 +1502,10 @@ impl ActorHandle {
         T: RelayTransport + Send + Sync + 'static,
     {
         Box::pin(self.relay_with_io(
-            transport.publishes_native_settlements(),
+            AnsweredBy {
+                native_settlements: transport.publishes_native_settlements(),
+                account: None,
+            },
             operation,
             LeaseRegistry::new(),
             token,
@@ -1494,7 +1526,7 @@ impl ActorHandle {
 
     async fn relay_with_io<F, Fut>(
         &self,
-        native_settlements: bool,
+        relay: AnsweredBy,
         operation: RelayOperation,
         leases: LeaseRegistry,
         mut token: CancellationToken,
@@ -1506,7 +1538,7 @@ impl ActorHandle {
         Fut: Future<Output = Result<RelayIoResponse, RelayError>> + Send + 'static,
     {
         let transport = DeferredRelayTransport {
-            native_settlements,
+            native_settlements: relay.native_settlements,
             continuation: dohc_engine_sync::PullContinuation::after(&self.pulls.whole_files),
             ..DeferredRelayTransport::default()
         };
@@ -1522,6 +1554,9 @@ impl ActorHandle {
         };
         let mut downloads = pull.as_mut().filter(|_| fetching_workspace.is_some());
         if let Some(downloads) = &mut downloads {
+            if let Some(account) = &relay.account {
+                downloads.of(account);
+            }
             downloads.fetch_begins();
         }
         let started = tokio::time::Instant::now();
@@ -1610,13 +1645,24 @@ impl ActorHandle {
                         {
                             return Ok(RelayOperationOutcome::FilesArriving);
                         }
+                        let answer_by = started + MAX_FILES_FETCH;
                         if let RelayIoRequest::DownloadBlobs(batch) = &request
                             && let Some(downloads) = &mut downloads
+                            && batch.blobs.iter().any(|blob| blob.part.is_some())
+                        {
+                            let alone = tokio::select! {
+                                biased;
+                                () = token.cancelled() => return Err(RuntimeError::Cancelled),
+                                alone = downloads.all_done(answer_by) => alone,
+                            };
+                            if !alone {
+                                return Ok(RelayOperationOutcome::FilesArriving);
+                            }
+                        } else if let RelayIoRequest::DownloadBlobs(batch) = &request
+                            && let Some(downloads) = &mut downloads
                             && !batch.likely_small
-                            && batch.blobs.iter().all(|blob| blob.part.is_none())
                         {
                             self.pulls.watch(downloads);
-                            let answer_by = started + MAX_FILES_FETCH;
                             let received = tokio::select! {
                                 biased;
                                 () = token.cancelled() => return Err(RuntimeError::Cancelled),
@@ -1684,7 +1730,7 @@ impl ActorHandle {
         }
         .await;
         if let Some(downloads) = downloads {
-            downloads.fetch_ends(matches!(answer, Ok(RelayOperationOutcome::FilesArriving)));
+            downloads.fetch_ends(&answer, &transport);
         }
         if matches!(answer, Err(_) | Ok(RelayOperationOutcome::FilesArriving))
             && let Some(workspace_id) = fetching_workspace
@@ -1896,6 +1942,7 @@ where
 /// Fan one deterministic bridge request into bounded blocking GETs. At the
 /// 20 MiB widest ceiling, four active bodies plus eight capped ordered replies
 /// bound blob bytes held here to 240 MiB, plus allocator and request overhead.
+/// `FileDownloads` holds about eight more replies that wait for their fetch.
 /// Typed updates run all at once. The transport still reads four large bodies.
 async fn execute_blob_download_batch<F>(
     request: BlobDownloadBatchRequest,

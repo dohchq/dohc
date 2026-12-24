@@ -1,8 +1,8 @@
 //! Ordinary files that arrive over a link too slow for one request, asked for
 //! the way the app does: 30 seconds a request, and again after a failure.
 use super::*;
-use dohc_engine_storage::hex_sha256;
-use dohc_engine_sync::ReplicationEnvelope;
+use dohc_engine_storage::{FILE_PART_BYTES, hex_sha256};
+use dohc_engine_sync::{FileParts, ReplicationEnvelope};
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -26,14 +26,17 @@ struct SlowLink {
 
 impl SlowLink {
     fn new(files: usize, bytes: usize, bytes_a_second: usize) -> Arc<Self> {
+        let file = |file| {
+            let mut content = vec![file as u8; bytes];
+            content[0] = 200;
+            content
+        };
+        Self::with((0..files).map(file).collect(), bytes_a_second)
+    }
+
+    fn with(files: Vec<Vec<u8>>, bytes_a_second: usize) -> Arc<Self> {
         Arc::new(Self {
-            files: (0..files)
-                .map(|file| {
-                    let mut content = vec![file as u8; bytes];
-                    content[0] = 200;
-                    content
-                })
-                .collect(),
+            files,
             bytes_a_second,
             link: tokio::sync::Mutex::default(),
             carried: Mutex::default(),
@@ -90,7 +93,11 @@ impl SlowLink {
         }
     }
 
-    async fn download(&self, sha256: &str) -> Result<BlobDownloadResponse, RelayError> {
+    async fn download(
+        &self,
+        sha256: &str,
+        part: Option<usize>,
+    ) -> Result<BlobDownloadResponse, RelayError> {
         let files = &self.files;
         let at = files.iter().position(|file| hex_sha256(file) == sha256);
         let at = at.ok_or(RelayError::BlobMissing)?;
@@ -104,7 +111,19 @@ impl SlowLink {
             tokio::time::sleep(Duration::from_secs(2)).await;
             return Err(RelayError::ServerBusy);
         }
-        let file = &files[at];
+        let mut file = files[at].as_slice();
+        if let Some(part) = part {
+            file = file.chunks(FILE_PART_BYTES).nth(part).unwrap();
+        } else if file.len() > dohc_engine_domain::MAX_CAPTURE_BINARY_FILE_BYTES {
+            let parts = file.chunks(FILE_PART_BYTES);
+            return Ok(BlobDownloadResponse {
+                bytes: Vec::new(),
+                parts: Some(FileParts {
+                    byte_length: file.len() as u64,
+                    part_sha256s: parts.map(hex_sha256).collect(),
+                }),
+            });
+        }
         {
             let mut at_once = self.at_once.lock().unwrap();
             at_once.0 += 1;
@@ -118,7 +137,7 @@ impl SlowLink {
         }
         self.at_once.lock().unwrap().0 -= 1;
         Ok(BlobDownloadResponse {
-            bytes: file.clone(),
+            bytes: file.to_vec(),
             parts: None,
         })
     }
@@ -129,7 +148,7 @@ impl SlowLink {
             RelayIoRequest::DownloadBlobs(request) | RelayIoRequest::DownloadFile(request) => {
                 let mut results = Vec::new();
                 for blob in &request.blobs {
-                    results.push(self.download(&blob.sha256).await);
+                    results.push(self.download(&blob.sha256, blob.part).await);
                 }
                 Ok(RelayIoResponse::DownloadBlobs(BlobDownloadBatchResponse {
                     results,
@@ -184,22 +203,8 @@ async fn fetch(
     actor: &ActorHandle,
     link: &Arc<SlowLink>,
 ) -> Result<RelayOperationOutcome, RuntimeError> {
-    let link = Arc::clone(link);
     let token = CancellationToken::new();
-    let fetch = actor.relay_with_io(
-        false,
-        RelayOperation::FetchPull {
-            workspace_id: "ws".into(),
-            settle_repairs: false,
-        },
-        LeaseRegistry::default(),
-        token.clone(),
-        None,
-        move |request, _token| {
-            let link = Arc::clone(&link);
-            async move { link.answer(request).await }
-        },
-    );
+    let fetch = fetch_until(actor, link, token.clone());
     as_time_passes(actor, async {
         let mut fetch = std::pin::pin!(fetch);
         tokio::select! {
@@ -210,6 +215,29 @@ async fn fetch(
         fetch.await
     })
     .await
+}
+
+async fn fetch_until(
+    actor: &ActorHandle,
+    link: &Arc<SlowLink>,
+    token: CancellationToken,
+) -> Result<RelayOperationOutcome, RuntimeError> {
+    let link = Arc::clone(link);
+    let fetch = actor.relay_with_io(
+        AnsweredBy::default(),
+        RelayOperation::FetchPull {
+            workspace_id: "ws".into(),
+            settle_repairs: false,
+        },
+        LeaseRegistry::default(),
+        token,
+        None,
+        move |request, _token| {
+            let link = Arc::clone(&link);
+            async move { link.answer(request).await }
+        },
+    );
+    fetch.await
 }
 
 /// Fetches until every file is here, once each, for at most `within`. Returns
@@ -239,13 +267,23 @@ async fn all_arrive(link: &Arc<SlowLink>, within: Duration) -> Vec<String> {
             link.bytes() / KIB,
         );
     }
+    all_here(&actor, link).await;
+    supervisor.close(&path).unwrap();
+    answers
+}
+
+/// Every file is stored, and the link carried each once.
+async fn all_here(actor: &ActorHandle, link: &SlowLink) {
     let hashes: Vec<String> = link.files.iter().map(|file| hex_sha256(file)).collect();
     let stored = actor
         .run(move |store, _cache| {
             Ok(store.read_with(|conn| {
                 let mut stored = 0;
                 for sha256 in &hashes {
-                    stored += usize::from(dohc_engine_storage::has_binary_blob(conn, sha256)?);
+                    stored += usize::from(
+                        dohc_engine_storage::has_binary_blob(conn, sha256)?
+                            || dohc_engine_storage::is_stored_in_parts(conn, sha256)?,
+                    );
                 }
                 Ok::<_, dohc_engine_storage::StorageError>(stored)
             })?)
@@ -254,8 +292,6 @@ async fn all_arrive(link: &Arc<SlowLink>, within: Duration) -> Vec<String> {
         .unwrap();
     assert_eq!(stored, link.files.len());
     assert_eq!(*link.carried.lock().unwrap(), link.bytes());
-    supervisor.close(&path).unwrap();
-    answers
 }
 
 #[tokio::test(start_paused = true)]
@@ -295,7 +331,7 @@ async fn goes_on_after(then: impl AsyncFnOnce(&ActorHandle)) -> bool {
     let (_scratch, path) = home();
     let supervisor = crate::WorkspaceSupervisor::new();
     let actor = supervisor.open(&path, 1_100).unwrap().actor;
-    let link = SlowLink::new(1, 64 * KIB * KIB, 64 * KIB);
+    let link = SlowLink::new(1, 10 * KIB * KIB, 32 * KIB);
     let fetched = fetch(&actor, &link).await;
     assert!(
         matches!(fetched, Ok(RelayOperationOutcome::FilesArriving)),
@@ -352,4 +388,106 @@ async fn a_download_stops_when_the_account_changes() {
 async fn one_file_that_needs_minutes_arrives() {
     let link = SlowLink::new(1, 8 * KIB * KIB, 64 * KIB);
     all_arrive(&link, link.needs() * 3 / 2).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_film_and_photos_arrive_over_a_slow_link() {
+    let photos = SlowLink::new(16, 2 * KIB * KIB, 64 * KIB).files.clone();
+    // The relay is asked for files in the order of their hashes.
+    let first = photos.iter().map(|photo| hex_sha256(photo)).min().unwrap();
+    let film = (0..=u8::MAX)
+        .map(|cut| {
+            let parts = (0..11_u8).map(|part| vec![cut ^ part; FILE_PART_BYTES]);
+            parts.collect::<Vec<_>>().concat()
+        })
+        .find(|film| hex_sha256(film) < first)
+        .unwrap();
+    let link = SlowLink::with([photos, vec![film]].concat(), 64 * KIB);
+    let answers = all_arrive(&link, link.needs() * 3 / 2).await;
+    assert!(
+        answers.iter().all(|answer| answer == "arriving"),
+        "{answers:?}"
+    );
+}
+
+/// Lets a second pass without asking the actor for anything.
+async fn a_second_passes() {
+    for _ in 0..20 {
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+        tokio::time::advance(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_fetch_cancelled_before_it_stored_a_file_leaves_it_for_the_next() {
+    let _held = hold_clock();
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    let link = SlowLink::new(1, 512 * KIB, 512 * KIB);
+    let token = CancellationToken::new();
+    let fetching = tokio::spawn({
+        let (actor, link, token) = (actor.clone(), Arc::clone(&link), token.clone());
+        async move { fetch_until(&actor, &link, token).await }
+    });
+    as_time_passes(&actor, async {
+        while link.at_once.lock().unwrap().0 == 0 {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await;
+    // Other work holds the store while the file arrives.
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let other_work = tokio::spawn({
+        let actor = actor.clone();
+        async move {
+            actor
+                .run(move |_store, _cache| {
+                    let _ = released.recv();
+                    Ok(())
+                })
+                .await
+        }
+    });
+    for _ in 0..3 {
+        a_second_passes().await;
+    }
+    token.cancel();
+    release.send(()).unwrap();
+    other_work.await.unwrap().unwrap();
+    let cancelled = fetching.await.unwrap();
+    assert!(
+        matches!(cancelled, Err(RuntimeError::Cancelled)),
+        "{cancelled:?}"
+    );
+
+    let fetched = fetch(&actor, &link).await;
+    assert!(
+        matches!(fetched, Ok(RelayOperationOutcome::PullFetched(_))),
+        "{fetched:?}"
+    );
+    all_here(&actor, &link).await;
+    supervisor.close(&path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_download_stops_when_the_home_closes() {
+    let _held = hold_clock();
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    // This handle outlives the close.
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    let link = SlowLink::new(1, 10 * KIB * KIB, 32 * KIB);
+    let fetched = fetch(&actor, &link).await;
+    assert!(
+        matches!(fetched, Ok(RelayOperationOutcome::FilesArriving)),
+        "{fetched:?}"
+    );
+    supervisor.close(&path).unwrap();
+    a_second_passes().await;
+    let before = *link.carried.lock().unwrap();
+    a_second_passes().await;
+    assert_eq!(*link.carried.lock().unwrap(), before);
 }

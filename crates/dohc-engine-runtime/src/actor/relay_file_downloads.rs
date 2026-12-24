@@ -29,7 +29,7 @@ struct Downloaded {
 /// The downloads of one store, held by the pull that waits for them.
 #[derive(Default)]
 pub(super) struct FileDownloads {
-    /// At most `MAX_BLOB_DOWNLOAD_BATCH`, so no more is held than a batch.
+    /// No more than `MAX_BLOB_DOWNLOAD_BATCH`, and the file that is needed first.
     files: Vec<FileDownload>,
     running: JoinSet<Downloaded>,
     /// How many files may download at once, less one. A batch on a slow link
@@ -38,11 +38,27 @@ pub(super) struct FileDownloads {
     /// The last fetch answered that files are arriving, so what fails until the
     /// next one is still news.
     arriving: bool,
-    fetches: u64,
+    /// When a fetch last asked for files.
+    asked_at: Option<Instant>,
     /// Something waits to drop what no fetch asks for.
     watched: bool,
     /// Whose downloads these are.
     pub(super) account: Option<RelayConfiguration>,
+}
+
+/// Whether the relay answered with the list of a file's parts, which the fetch
+/// goes on with before any other file.
+fn lists_parts(result: &Result<BlobDownloadResponse, RelayError>) -> bool {
+    matches!(result, Ok(file) if file.parts.is_some())
+}
+
+fn single_files(
+    batch: &BlobDownloadBatchRequest,
+) -> impl Iterator<Item = BlobDownloadBatchRequest> + '_ {
+    batch.blobs.iter().map(|blob| BlobDownloadBatchRequest {
+        blobs: vec![blob.clone()],
+        ..batch.clone()
+    })
 }
 
 impl FileDownloads {
@@ -61,7 +77,6 @@ impl FileDownloads {
     }
 
     pub(super) fn fetch_begins(&mut self) {
-        self.fetches += 1;
         if !self.arriving {
             self.finish_all();
             self.files
@@ -70,8 +85,34 @@ impl FileDownloads {
         self.arriving = false;
     }
 
-    pub(super) fn fetch_ends(&mut self, arriving: bool) {
-        self.arriving = arriving;
+    /// Takes back the files that `transport` was given and the fetch never
+    /// read, because it was cancelled first.
+    pub(super) fn fetch_ends(
+        &mut self,
+        answer: &Result<RelayOperationOutcome, RuntimeError>,
+        transport: &DeferredRelayTransport,
+    ) {
+        self.arriving = matches!(answer, Ok(RelayOperationOutcome::FilesArriving));
+        match answer {
+            // Every file of the page is stored, or none may be read any more.
+            Ok(RelayOperationOutcome::PullFetched(_))
+            | Err(RuntimeError::Relay(
+                RelayError::Unauthorized
+                | RelayError::WorkspaceUnavailable
+                | RelayError::EpochSuperseded
+                | RelayError::StreamIdentityMismatch,
+            )) => self.clear(),
+            _ => {
+                for (batch, received) in transport.unread_downloads() {
+                    for (request, result) in single_files(&batch).zip(received.results) {
+                        self.files.push(FileDownload {
+                            request,
+                            result: Some(result),
+                        });
+                    }
+                }
+            }
+        }
     }
 
     fn finish_all(&mut self) {
@@ -89,13 +130,11 @@ impl FileDownloads {
             }
             return;
         };
-        self.wider = if done.took < STORE_EVERY {
-            (self.wider * 2 + 1).min(MAX_CONCURRENT_BLOB_DOWNLOADS - 1)
-        } else if done.took < SLOW_FILE {
-            self.wider
-        } else {
-            0
-        };
+        if done.took >= SLOW_FILE {
+            self.wider = 0;
+        } else if done.took < STORE_EVERY && done.result.is_ok() && !lists_parts(&done.result) {
+            self.wider = (self.wider * 2 + 1).min(MAX_CONCURRENT_BLOB_DOWNLOADS - 1);
+        }
         if let Some(file) = self
             .files
             .iter_mut()
@@ -105,14 +144,15 @@ impl FileDownloads {
         }
     }
 
-    /// How many of the first files are here, and whether the last one failed.
-    /// What arrived after a failed one stays for the next fetch.
+    /// How many of the first files are here, and whether the fetch must have
+    /// them now, because the last one failed or arrives in parts. What is here
+    /// after that one stays for later.
     fn here(&self, asked: &[BlobDownloadBatchRequest]) -> (usize, bool) {
         for (at, request) in asked.iter().enumerate() {
             let file = self.files.iter().find(|file| file.request == *request);
             match file.and_then(|file| file.result.as_ref()) {
-                Some(Ok(_)) => {}
-                Some(Err(_)) => return (at + 1, true),
+                Some(result) if result.is_err() || lists_parts(result) => return (at + 1, true),
+                Some(_) => {}
                 None => return (at, false),
             }
         }
@@ -131,19 +171,13 @@ impl FileDownloads {
         F: Fn(RelayIoRequest, CancellationToken) -> Fut,
         Fut: Future<Output = Result<RelayIoResponse, RelayError>> + Send + 'static,
     {
-        let asked: Vec<BlobDownloadBatchRequest> = batch
-            .blobs
-            .iter()
-            .map(|blob| BlobDownloadBatchRequest {
-                blobs: vec![blob.clone()],
-                ..batch.clone()
-            })
-            .collect();
+        self.asked_at = Some(Instant::now());
+        let asked: Vec<BlobDownloadBatchRequest> = single_files(batch).collect();
         let store_by = answer_by.min(Instant::now() + STORE_EVERY);
         loop {
             self.finish_all();
-            let (here, failed) = self.here(&asked);
-            if here == asked.len() || failed || here > 0 && Instant::now() >= store_by {
+            let (here, at_once) = self.here(&asked);
+            if here == asked.len() || at_once || here > 0 && Instant::now() >= store_by {
                 return Some(self.take(&asked[..here]));
             }
             for file in &asked {
@@ -151,7 +185,7 @@ impl FileDownloads {
                     break;
                 }
                 if self.files.iter().all(|started| started.request != *file)
-                    && self.make_room(&asked)
+                    && self.make_room(file, &asked)
                 {
                     self.start(file.clone(), execute_io);
                 }
@@ -169,9 +203,26 @@ impl FileDownloads {
         }
     }
 
+    /// Whether no file downloads any more, by `answer_by`. A part of a large file
+    /// waits for this: it has one request to arrive whole.
+    pub(super) async fn all_done(&mut self, answer_by: Instant) -> bool {
+        self.asked_at = Some(Instant::now());
+        let done = async {
+            while let Some(done) = self.running.join_next().await {
+                self.finish(done);
+            }
+        };
+        tokio::time::timeout_at(answer_by, done).await.is_ok()
+    }
+
     /// Room for one more file, if need be instead of one that this fetch does
-    /// not ask for next.
-    fn make_room(&mut self, asked: &[BlobDownloadBatchRequest]) -> bool {
+    /// not ask for next. The first file always has room, or the files after it
+    /// could keep it out.
+    fn make_room(
+        &mut self,
+        file: &BlobDownloadBatchRequest,
+        asked: &[BlobDownloadBatchRequest],
+    ) -> bool {
         if self.files.len() >= MAX_BLOB_DOWNLOAD_BATCH
             && let Some(unasked) = self
                 .files
@@ -180,7 +231,7 @@ impl FileDownloads {
         {
             self.files.swap_remove(unasked);
         }
-        self.files.len() < MAX_BLOB_DOWNLOAD_BATCH
+        self.files.len() < MAX_BLOB_DOWNLOAD_BATCH || *file == asked[0]
     }
 
     fn start<F, Fut>(&mut self, request: BlobDownloadBatchRequest, execute_io: &F)
@@ -229,26 +280,38 @@ impl FileDownloads {
 }
 
 impl PullPermit {
-    /// Drops what `downloads` holds once no fetch comes for it any more.
+    /// Stops every download. A handle to the store may outlive it.
+    pub(in crate::actor) fn close(&self) {
+        self.closed.cancel();
+    }
+
+    /// Drops what `downloads` holds once no fetch comes for it any more, or the
+    /// store closes.
     pub(super) fn watch(&self, downloads: &mut FileDownloads) {
         if std::mem::replace(&mut downloads.watched, true) {
             return;
         }
-        let mut fetches = downloads.fetches;
+        let mut until = Instant::now() + UNCLAIMED_FOR;
         let held = Arc::downgrade(&self.held);
+        let closed = self.closed.clone();
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(UNCLAIMED_FOR).await;
+                tokio::select! {
+                    () = closed.cancelled() => {}
+                    () = tokio::time::sleep_until(until) => {}
+                }
                 let Some(held) = held.upgrade() else {
                     return;
                 };
                 let mut downloads = held.lock().await;
-                if downloads.fetches == fetches || downloads.files.is_empty() {
+                until = downloads
+                    .asked_at
+                    .map_or(until, |asked_at| asked_at + UNCLAIMED_FOR);
+                if closed.is_cancelled() || until <= Instant::now() {
                     downloads.clear();
                     downloads.watched = false;
                     return;
                 }
-                fetches = downloads.fetches;
             }
         });
     }
