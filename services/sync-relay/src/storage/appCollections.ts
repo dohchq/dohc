@@ -59,7 +59,7 @@ export interface AppCollectionAcceptancePolicy {
 export interface ApproveAppCollectionInput extends ReadAppPublicationInput {
   expectedAuthorityRevision: number;
   capability: unknown | null;
-  /** The version this one replaces, whose approval must still give everything this one gets. */
+  /** The live version on this link that this one replaces. Its approval must still give everything this one gets. */
   requireActiveBindingsFrom?: string;
 }
 export interface AcceptAppCollectionInput extends LinkAppPublicationInput {
@@ -214,9 +214,19 @@ export function approveAppCollection(storage: StorageContext, input: ApproveAppC
       if (input.requireActiveBindingsFrom !== undefined) {
         const held = storage.db
           .prepare(
-            "SELECT capability_json FROM sync_relay_app_collection_approvals WHERE publication_id=? AND workspace_id=? AND active=1",
+            `SELECT a.capability_json FROM sync_relay_app_collection_approvals a
+             JOIN sync_relay_app_publications p ON p.publication_id=a.publication_id
+             WHERE a.publication_id=? AND a.workspace_id=? AND a.active=1 AND p.active=1
+               AND p.publication_id<>? AND p.share_id=? AND p.grant_id=? AND p.grant_generation=?`,
           )
-          .get(input.requireActiveBindingsFrom, input.workspaceId);
+          .get(
+            input.requireActiveBindingsFrom,
+            input.workspaceId,
+            input.publicationId,
+            share.shareId,
+            grant.grantId,
+            grant.generation,
+          );
         if (
           !held ||
           !narrowsAppCollectionCapability(

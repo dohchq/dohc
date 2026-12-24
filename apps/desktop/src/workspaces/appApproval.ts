@@ -86,14 +86,15 @@ export function assertMayApprove(
 
 /**
  * Why an agent can't share this build of an app, or null. Outside dohc's window, people get what the version they
- * have now may use, and nothing more. `ended` says that they had one and it was stopped.
+ * have now may use, and nothing more. `ended` says that they had one and it was stopped. `rules` are the lists
+ * whose rules changed.
  */
 export function sharedAccessRefusal(
   audience: "link" | "canvas",
   next: AppPublicationCandidate,
   live: AppPublicationCandidate | null,
   ended: boolean,
-  keptRules?: ReadonlySet<string>,
+  rules?: KeptRules,
 ): string | null {
   const share =
     audience === "canvas"
@@ -103,9 +104,10 @@ export function sharedAccessRefusal(
   const added = addedAppAccess(
     live ?? { capabilities: [] },
     next,
-    (held, cap) => keptRules?.has(keptRule(held, cap)) === true,
+    (held, cap) => rules?.kept.has(keptRule(held, cap)) === true,
   );
   if (!added.length) return null;
+  if (rules?.unread.length) return `${unreadRules(rules.unread)} Try again. ${share}`;
   return `This app asks to ${asksFor(added)}, ${live ? "which the version people have now can't" : "and no one has shared that yet"}. ${share}`;
 }
 

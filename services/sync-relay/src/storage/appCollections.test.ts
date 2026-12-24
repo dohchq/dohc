@@ -374,47 +374,76 @@ it("refuses approval widening and unselected collections before updating revisio
   expect(f.storage.readAppPublication(f.owner).authorityRevision).toBe(2);
 });
 
-it("approves the next version only within what the version it replaces may still use", () => {
-  const f = fixture();
-  let builds = 0;
-  const next = (allowedFields: string[]) => {
-    const value = candidate();
-    value.sourceRevision = hash(`build ${++builds}`);
-    const { publicationId } = f.storage.publishAppPublication({
-      workspaceId: "w",
-      shareId: "s",
-      grantId: "g",
-      generation: 1,
-      ownerUserId: "owner",
-      candidate: value,
-      blobs: [{ sha256: hash(script), bytes: script }],
-      limits,
-      nowMs: 11,
-    });
-    return () =>
-      f.storage.approveAppCollection({
-        ...f.owner,
-        publicationId,
-        expectedAuthorityRevision: 1,
-        capability: { ...capability, allowedFields, readFields: allowedFields },
-        requireActiveBindingsFrom: f.owner.publicationId,
-      });
-  };
-  const narrow = ["destination"];
-  f.storage.approveAppCollection({
-    ...f.owner,
-    expectedAuthorityRevision: 2,
-    capability: { ...capability, allowedFields: narrow, readFields: narrow },
+/** The next version of the fixture's app on the same link, published and waiting for its Collection approval. */
+function nextVersion(f: ReturnType<typeof fixture>) {
+  const value = candidate();
+  value.sourceRevision = hash("next");
+  const { publicationId } = f.storage.publishAppPublication({
+    workspaceId: "w",
+    shareId: "s",
+    grantId: "g",
+    generation: 1,
+    ownerUserId: "owner",
+    candidate: value,
+    blobs: [{ sha256: hash(script), bytes: script }],
+    limits,
+    nowMs: 11,
   });
-  expect(next(["destination", "name"])).toThrow("Collection access changed while deploying.");
-  // The owner ends the access after the next version was published and before it was approved.
-  const approve = next(narrow);
-  expect(approve()).toMatchObject({ authorityRevision: 2 });
-  const late = next(["destination", "name"]);
-  f.raw
-    .prepare("UPDATE sync_relay_app_collection_approvals SET active=0 WHERE publication_id=?")
-    .run(f.owner.publicationId);
-  expect(late).toThrow("Collection access changed while deploying.");
+  const approve = (allowedFields = capability.allowedFields) =>
+    f.storage.approveAppCollection({
+      ...f.owner,
+      publicationId,
+      expectedAuthorityRevision: 1,
+      capability: { ...capability, allowedFields, readFields: allowedFields },
+      requireActiveBindingsFrom: f.owner.publicationId,
+    });
+  return { publicationId, approve };
+}
+const setApproval = (f: ReturnType<typeof fixture>, next: AppCollectionCapability | null) =>
+  f.storage.approveAppCollection({ ...f.owner, expectedAuthorityRevision: 2, capability: next });
+const CHANGED = "Collection access changed while deploying.";
+
+it("approves the next version within what the live one may use", () => {
+  const f = fixture();
+  expect(nextVersion(f).approve()).toMatchObject({ authorityRevision: 2 });
+});
+
+it.each<[string, (f: ReturnType<typeof fixture>) => unknown]>([
+  ["ended the live version's Collection access", (f) => setApproval(f, null)],
+  [
+    "unpublished the live version",
+    (f) => f.storage.withdrawAppPublication({ ...f.owner, expectedAuthorityRevision: 2 }),
+  ],
+])("approves no next version once the owner %s", (_change, change) => {
+  const f = fixture();
+  const next = nextVersion(f);
+  change(f);
+  expect(() => next.approve()).toThrow(CHANGED);
+});
+
+it("approves only the fields the owner left the live version", () => {
+  const f = fixture();
+  const left = ["destination"];
+  setApproval(f, { ...capability, allowedFields: left, readFields: left });
+  const next = nextVersion(f);
+  expect(() => next.approve()).toThrow(CHANGED);
+  expect(next.approve(left)).toMatchObject({ authorityRevision: 2 });
+});
+
+it("gives a restored version no Collection access from its earlier approval", () => {
+  const f = fixture();
+  expect(nextVersion(f).approve()).toMatchObject({ authorityRevision: 2 });
+  const { authorityRevision } = f.storage.readAppPublication(f.owner);
+  const restored = f.storage.reactivateAppPublication({
+    ...f.owner,
+    expectedAuthorityRevision: authorityRevision,
+    nowMs: 12,
+  });
+  expect(restored.active).toBe(true);
+  const revision = { expectedAuthorityRevision: restored.authorityRevision };
+  expect(() => f.accept(revision)).toThrow();
+  f.storage.approveAppCollection({ ...f.owner, ...revision, capability });
+  expect(f.accept({ expectedAuthorityRevision: restored.authorityRevision + 1 })).toBeTruthy();
 });
 
 it("rolls back the blob, enrollment, public mapping and receipt when log append fails", () => {

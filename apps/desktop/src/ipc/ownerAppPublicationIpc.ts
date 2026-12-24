@@ -52,7 +52,7 @@ import {
   resolveRemoteDatasetRevision,
 } from "../workspaces/remoteDataset";
 import { hasGeneratedDatasetSources } from "../workspaces/datasetFieldMigration";
-import { sharedAccessRefusal, unreadRules, type KeptRules } from "../workspaces/appApproval";
+import { sharedAccessRefusal, type KeptRules } from "../workspaces/appApproval";
 
 /**
  * The relay's own refusal of the publication list: a 404 with its not_found body. A 403, or a 404 from something in
@@ -601,13 +601,8 @@ export function createOwnerAppPublicationHandler<
           (await dependencies.keptRules?.(operation.workspace, live, next, operation.signal));
         session.assertCurrent();
         operation.signal.throwIfAborted();
-        const refusal = sharedAccessRefusal(audience, next, live, ended, kept?.kept);
-        if (refusal)
-          throw new Error(
-            kept?.unread.length
-              ? `${unreadRules(kept.unread)} Try again, or ask a person to publish it in dohc.`
-              : refusal,
-          );
+        const refusal = sharedAccessRefusal(audience, next, live, ended, kept ?? undefined);
+        if (refusal) throw new Error(refusal);
       };
       clearExpired();
       if (input.action === "createLink") {

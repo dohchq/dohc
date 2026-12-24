@@ -927,6 +927,10 @@ describe("dataset linkReads, schema migrations, and binding authority", () => {
     // Changed list rules wait for a person, unless they give the app the same reach.
     setupDatasetApp(h, { revision: 2, includeRead: true, includeNameField: false });
     await expect(h.deploy()).rejects.toThrow("asks to use the changed rules of Responses");
+    h.keptRules.mockResolvedValueOnce({ kept: new Set(), unread: ["Responses"] });
+    await expect(h.deploy()).rejects.toThrow(
+      "dohc couldn't read the rules of Responses, so it can't tell whether this app asks for more than it has. Try again. Only a person can publish it",
+    );
     h.keptRules.mockImplementation(async (_workspace, held, next) => ({
       kept: new Set([
         keptRule(
