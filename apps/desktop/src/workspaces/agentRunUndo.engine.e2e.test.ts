@@ -171,6 +171,23 @@ it.skipIf(engine.missing)(
       expect(undone.restored.map((item) => item.path).sort()).toEqual([path, picture]);
       expect(existsSync(join(rootPath, path))).toBe(true);
       expect(existsSync(join(rootPath, picture!))).toBe(true);
+
+      // Undoing that undo never removes a sketch, so the picture it shows has to stay too.
+      const reverse = await capture.planUndoAgentRun(undone.correlationId!, {
+        kind: "restore-batch",
+      });
+      expect(reverse.restorable).toEqual([]);
+      expect(reverse.skipped.map(({ path, reason }) => ({ path, reason }))).toEqual([
+        { path, reason: "drawing" },
+        { path: picture, reason: "drawing" },
+      ]);
+      await capture.undoAgentRun(
+        undone.correlationId!,
+        { kind: "human", humanId: "local-person" },
+        { kind: "restore-batch", expectedPlanToken: reverse.planToken },
+      );
+      expect(existsSync(join(rootPath, path))).toBe(true);
+      expect(existsSync(join(rootPath, picture!))).toBe(true);
     } finally {
       await capture.stop();
       await sessions.closeAll();
