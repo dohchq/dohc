@@ -284,6 +284,8 @@ export function createChatWrites(dependencies: {
   betweenDispatchScans<Result>(workspaceId: string, write: () => Promise<Result>): Promise<Result>;
   // Tells open windows the workspace's chats changed, for writes they did not make.
   notifyRenderer(workspaceId: string): void;
+  // An agent's new message was saved here.
+  agentPosted?(workspaceId: string, threadId: string, messageId: string): void;
   // Where a file sits now in a joined workspace's store, or null when it
   // sits nowhere. A file's thread takes the level at that path.
   currentPathOf(workspaceId: string, objectId: string): Promise<string | null>;
@@ -1075,6 +1077,8 @@ export function createChatWrites(dependencies: {
 
   type ReplyInput = ChatMessageInput & { threadId: string; parentMessageId?: string };
 
+  const byAgent = (writer: ChatWriter) => writer.via === "cli" && writer.actor === "agent";
+
   // A post saved in a received canvas's Room waits for its send.
   function queuedInRoom(place: ChatWritePlace, admission: Admission, messageId: string) {
     if (admission.linkedRoom)
@@ -1100,6 +1104,8 @@ export function createChatWrites(dependencies: {
       input.signal,
     );
     queuedInRoom(place, admission, message.id);
+    if (byAgent(input.writer))
+      dependencies.agentPosted?.(place.workspaceId, input.threadId, message.id);
     return message;
   }
 
@@ -1160,6 +1166,8 @@ export function createChatWrites(dependencies: {
         input.signal,
       );
       queuedInRoom(place, admission, started.message.id);
+      if (byAgent(input.writer))
+        dependencies.agentPosted?.(place.workspaceId, started.thread.id, started.message.id);
     } catch (error) {
       const sent = await replayedMessage(place, input, target);
       if (!sent) throw error;

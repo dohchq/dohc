@@ -24,7 +24,7 @@ export function animate(
   el: Element,
   keyframes: Keyframe[],
   token: keyof typeof MOTION,
-  options?: Pick<KeyframeAnimationOptions, "composite" | "fill">,
+  options?: Pick<KeyframeAnimationOptions, "composite" | "fill" | "duration">,
 ) {
   if (prefersReducedMotion() || typeof el.animate !== "function") return null;
   const exit = token === "exit";

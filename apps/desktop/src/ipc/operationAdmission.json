@@ -142,6 +142,7 @@
   "desktop:move-canvas-thread": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "agent.thread.canvas.manage" },
   "desktop:unlink-canvas-thread": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "agent.thread.canvas.manage" },
   "desktop:read-canvas-thread": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "agent.thread.canvas.read" },
+  "desktop:read-canvas-thread-work": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "agent.thread.canvas.read" },
   "desktop:send-canvas-thread": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "agent.thread.canvas.send" },
   "desktop:open-canvas-thread": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "agent.thread.canvas.open" },
   "desktop:read-canvas-thread-question": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "agent.thread.canvas.read" },

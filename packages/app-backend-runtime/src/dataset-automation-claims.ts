@@ -332,7 +332,7 @@ const tableNames = new TextDecoder("utf-8", { fatal: true });
 // structure alone: values are skipped, never decoded, so a value the reader
 // refuses does not hide them. Null when the structure itself is unreadable.
 // The layout is the one dataset-change-facts.ts describes.
-function touched(definition: DatasetDefinition, changeset: Uint8Array): Set<string> | null {
+export function touched(definition: DatasetDefinition, changeset: Uint8Array): Set<string> | null {
   const found = new Set<string>();
   let offset = 0;
   const byte = () => {

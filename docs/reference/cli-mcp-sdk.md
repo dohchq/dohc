@@ -2848,8 +2848,9 @@ Reads from the Collection's authority: when place.kind is server, headRevision i
 - `expectedDatasetId`: `UUID`
 - `beforeRevision`: `integer`
 - `limit`: `integer`
+- `tables`: `boolean`
 
-Returns `{ kind: "history", datasetId, name?, lineage?, olderRecordedAtMs?, archived?, headRevision, entries: { revision, operation, callerReference, recordedAtMs, approvedRevisionHash, changesetBytes, attachmentCount, undo?, automation?, approvalAgent?, actor?, by?, schema? }[], nextBeforeRevision, place?: { kind: "here" } | { kind: "server", host } }`.
+Returns `{ kind: "history", datasetId, name?, lineage?, olderRecordedAtMs?, archived?, headRevision, entries: { revision, operation, callerReference, recordedAtMs, approvedRevisionHash, changesetBytes, attachmentCount, tableIds?, undo?, automation?, approvalAgent?, actor?, by?, schema? }[], nextBeforeRevision, place?: { kind: "here" } | { kind: "server", host } }`.
 
 #### `dohc dataset historyRevision`
 

@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { type BrowserViewEvent } from "../../ipc/bridgeContract";
 import type { MenuEntry, MenuItem } from "../ui/Menu";
+import { AgentLightsContext } from "./AgentLight";
+import { createAgentLights } from "./agentLights";
 import { CanvasBrowser } from "./CanvasBrowser";
 import type { CanvasContext } from "./types";
 import { SeenWidgetProvider } from "./ChangeGlow";
@@ -269,6 +271,49 @@ it("can be paused and opened elsewhere when its page could not open or stopped w
     expect.objectContaining({ action: "open", url: "https://example.org/next" }),
   );
   expect(browserView).not.toHaveBeenCalledWith(expect.objectContaining({ action: "reload" }));
+});
+
+it("lights a page while an agent controls it, and not once it crashes or closes", async () => {
+  const lights = createAgentLights();
+  const at = { lights, canvasId: "c", roomId: "r" };
+  const lit = () => lights.find((key) => key.startsWith("page:c/")).lit;
+  const url = "https://example.com/";
+  const { unmount } = render(
+    <AgentLightsContext value={at}>{browser(context(), { running: true })}</AgentLightsContext>,
+  );
+  await act(async () => {});
+  act(() => state(url));
+  expect(lit()).toBe(false);
+  act(() => state(url, { control: "agent" }));
+  expect(lit()).toBe(true);
+  act(() => state(url, { control: "human" }));
+  expect(lit()).toBe(false);
+  act(() => state(url, { control: "agent" }));
+  act(() => state(url, { control: "agent", crashed: true }));
+  expect(lit()).toBe(false);
+  act(() => state(url, { control: "agent" }));
+  expect(lit()).toBe(true);
+  unmount();
+  expect(lit()).toBe(false);
+});
+
+it("marks a page once an agent has worked in it, and not when a person takes it over", async () => {
+  const seen = { show: vi.fn(), markUnseen: vi.fn() };
+  render(
+    <SeenWidgetProvider seen={seen as never} id="p">
+      {browser(context(), { running: true })}
+    </SeenWidgetProvider>,
+  );
+  await act(async () => {});
+  const url = "https://example.com/";
+  act(() => state(url, { control: "human" }));
+  act(() => state(url, { control: "none" }));
+  act(() => state(url, { control: "agent" }));
+  act(() => state(url, { control: "human" }));
+  expect(seen.markUnseen).not.toHaveBeenCalled();
+  act(() => state(url, { control: "agent" }));
+  act(() => state(url, { control: "none" }));
+  expect(seen.markUnseen.mock.calls).toEqual([["p"]]);
 });
 
 it("asks only the person to sign in, and shows when an agent is using the page", async () => {

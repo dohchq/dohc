@@ -187,6 +187,40 @@ const revision = describeDatasetRevision({
   operationSource: source,
 });
 
+it("names the tables a change touched only when asked, and none for a change that touched none", async () => {
+  const f = await fixture({
+    resolveAuthority: () => ({
+      principalKey: "owner",
+      caller: { kind: "owner", userId: "owner" },
+    }),
+  });
+  await f.host.activate("owner", {
+    workspaceId: scope.workspaceId,
+    revision,
+    schemaSql,
+    operationSource: source,
+  });
+  for (const [operationId, key] of [
+    [id(6), "adds"],
+    [id(12), "changes nothing"],
+  ] as const)
+    await f.host.invoke("owner", {
+      ...scope,
+      revision: 1,
+      revisionSha256: revision.revisionSha256,
+      operationId,
+      input: { value: key },
+      idempotencyKey: key,
+    });
+  expect(
+    f.host.history("owner", { ...scope, tables: true }).entries.map(({ tableIds }) => tableIds),
+  ).toEqual([[], [id(2)]]);
+  expect(f.host.history("owner", scope).entries.map(({ tableIds }) => tableIds)).toEqual([
+    undefined,
+    undefined,
+  ]);
+});
+
 it("runs only the one webhook action its ceiling names, as the webhook, and never for an app, a link, or a member", async () => {
   const webhook = { kind: "webhook" as const, webhookId: "whk_1" };
   const allowed: DatasetAuthority = {
