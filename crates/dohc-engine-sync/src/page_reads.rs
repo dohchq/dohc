@@ -24,6 +24,9 @@ enum Event<'a> {
     Mark(&'a ReplicationEnvelope, ThreadReadSet),
 }
 
+/// A thread's events in relay order, each with its place there.
+type Events<'a> = Vec<(i64, Event<'a>)>;
+
 /// One account's place in a thread as the relay order moves it.
 struct Reader {
     place: Option<Place>,
@@ -79,8 +82,8 @@ fn threads<'a>(
     workspace_id: &str,
     page: &Coordinates<'_>,
     ops: &'a [ReplicationEnvelope],
-) -> Result<BTreeMap<&'a str, Vec<(i64, Event<'a>)>>, SyncError> {
-    let mut threads: BTreeMap<&str, Vec<(i64, Event<'_>)>> = BTreeMap::new();
+) -> Result<BTreeMap<&'a str, Events<'a>>, SyncError> {
+    let mut threads: BTreeMap<&str, Events<'_>> = BTreeMap::new();
     let mut messages: HashMap<&str, (&str, i64)> = HashMap::new();
     // Of records that share a message id, it belongs to the first valid one the
     // relay took. Whoever uses it again chooses that record's time, not its place.
