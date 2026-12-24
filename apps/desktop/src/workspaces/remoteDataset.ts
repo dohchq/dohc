@@ -42,6 +42,7 @@ import type { CloudCredentials } from "./cloudCredentialStore";
 import { credentialScopedOperation } from "./credentialScopedOperation";
 import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
 import { RelaySessionError } from "../mainChatIpcHandlers";
+import { retryAfterMs } from "./retryAfter";
 import type { DatasetTransferReceipt, DatasetTransferTarget } from "./localDatasetTransfer";
 import type {
   createDatasetHost,
@@ -51,6 +52,12 @@ import type {
 } from "@dohc/app-backend-runtime/dataset-host";
 import type { CollectionAutomationPress } from "@dohc/automation-executor/collection-automations";
 import type { AutomationPressActor } from "@dohc/workspace-engine-client";
+
+/** The HTTP status a failure carries, or 0 when no answer arrived. */
+const httpStatus = (error: unknown): number =>
+  error instanceof Error && "status" in error && typeof error.status === "number"
+    ? error.status
+    : 0;
 
 type RuntimeDatasetHost = ReturnType<typeof createDatasetHost>;
 
@@ -963,13 +970,14 @@ export function createRemoteDatasetTransferTarget(input: {
         session.assertCurrent();
         const confirmed = completed(
           await status(value.transferId, signal).catch((refusal: unknown) => {
-            // An ended session, lost access or a busy server says more than the answer that didn't arrive.
-            const status = refusal instanceof Error && "status" in refusal ? refusal.status : null;
-            const answered = error instanceof Error && "status" in error;
+            // An ended session, lost access or a longer wait says more than an answer
+            // that didn't arrive or may pass. A lasting refusal of the import stands.
+            const status = httpStatus(error);
+            const lasting = status >= 400 && status < 500 && status !== 408 && status !== 429;
             if (
               refusal instanceof RelaySessionError ||
-              status === 403 ||
-              (status === 429 && !answered)
+              httpStatus(refusal) === 403 ||
+              (!lasting && (retryAfterMs(refusal) ?? 0) > (retryAfterMs(error) ?? 0))
             )
               throw refusal;
             return null;

@@ -638,23 +638,27 @@ describe("sync setup's send", () => {
     controller.abort();
   });
 
-  it("keeps the wait the server asks for when it refuses the check after a lost answer", async () => {
-    let lost = false;
+  it.each([
+    ["its answer is lost", new TypeError("terminated"), 429],
+    ["it fails for a moment", refused(503), 429],
+    ["it is full for good", refused(413), 413],
+  ])("keeps the longest wait a server asks for when %s", async (_what, failure, status) => {
+    let sent = false;
     const { sendUp, controller } = await collectionOnThisComputer({
       async relay(path, init, send) {
-        if (lost && init.method === "GET")
+        if (sent && init.method === "GET")
           throw keepRetryAfter(
             refused(429),
             new Response(null, { headers: { "retry-after": "120" } }),
           );
         if (!importing(path, init)) return send(init);
-        lost = true;
-        throw new TypeError("terminated");
+        sent = true;
+        throw failure;
       },
     });
     const error = (await sendUp({ retry: retry(1) })).get(id(1));
-    expect(error).toMatchObject({ cause: { status: 429 } });
-    expect(retryAfterMs((error as Error).cause)).toBe(120_000);
+    expect(error).toMatchObject({ cause: { status } });
+    expect(retryAfterMs((error as Error).cause)).toBe(status === 429 ? 120_000 : undefined);
     controller.abort();
   });
 
