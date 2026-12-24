@@ -7,6 +7,7 @@ import { createDatasetAutomations, createDatasetAutomationAuthority } from "./da
 import { createDatasetWebhooks } from "./datasetWebhooks";
 import { createHash, randomUUID } from "node:crypto";
 import { join } from "node:path";
+import { statfsSync } from "node:fs";
 import { mkdir, realpath } from "node:fs/promises";
 import {
   resolveCompatibleDatasetRevision,
@@ -30,6 +31,7 @@ import type { DatasetAttemptRequest } from "@dohc/security-contract/dataset-atte
 import {
   createDatasetSupervisor,
   type DatasetSupervisorOptions,
+  DatasetStorageFullError,
 } from "@dohc/app-backend-runtime/supervisor";
 import { createRecoveryInstaller } from "@dohc/app-backend-runtime/recovery-install";
 import {
@@ -49,7 +51,8 @@ import {
 } from "@dohc/security-contract/app-publication";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import type { StorageContext } from "./storage/context";
-import { assertContentQuota } from "./storage/accountPlans";
+import { assertContentQuota, assertReopenCopyQuota } from "./storage/accountPlans";
+import { SyncRelayQuotaExceededError } from "./storage/errors";
 import { canvasShareOf } from "./storage/canvasShares";
 import {
   canvasAppGrants,
@@ -88,6 +91,12 @@ const ownerPrincipalKey = (workspaceId: string) =>
   hash(JSON.stringify(["dohc-dataset-owner-v1", workspaceId]));
 // A moved folder can reach the server as a delete and a later write, and a deleted file can come straight back.
 const COLLECTION_MISSING_GRACE_MS = 120_000;
+/**
+ * Free disk room a Collection's copy leaves when it passes its account's storage limit: 1 GiB for everything else, and
+ * three copies (file, rows and write-ahead log) for each of the four saves that may run at once, at 128 MiB each.
+ */
+const REOPEN_COPY_FREE_BYTES = 3 * 1024 ** 3;
+
 export interface RelayDatasetHostOptions {
   storage: StorageContext;
   directory: string;
@@ -99,6 +108,9 @@ export interface RelayDatasetHostOptions {
   nowMs?: () => number;
   runtime?: DatasetSupervisorOptions["runtime"];
   maxWorkers?: number;
+  replayCacheMs?: number;
+  /** Free bytes on the disk that holds a folder. */
+  freeBytes?: (directory: string) => number;
   maxParticipantsPerGrant?: number;
   compileOperations?: DatasetHostOptions<AppBackendAuth>["compileOperations"];
   onShutdownError(error: unknown): void;
@@ -136,7 +148,13 @@ const outsideAppRoot = (candidate: AppPublicationCandidate) =>
 
 export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
   const { storage, limits, publicEditRelease } = options,
-    nowMs = options.nowMs ?? Date.now;
+    nowMs = options.nowMs ?? Date.now,
+    freeBytes =
+      options.freeBytes ??
+      ((directory: string) => {
+        const { bavail, bsize } = statfsSync(directory);
+        return bavail * bsize;
+      });
   // Only artifact-verified revisions read from this host's catalog reach this cache.
   const generatedVerdicts = new Map<string, boolean>();
   function generatedRevision(approved: DatasetRevision): boolean {
@@ -276,14 +294,30 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     directory: async () => workers,
     runtime: options.runtime,
     maxWorkers: options.maxWorkers,
+    replayCacheMs: options.replayCacheMs,
+    // Everyone who opens a workspace's Collections uses its owner's turns.
+    accountOf: ({ workspaceId }) =>
+      storage.workspaces.owner(workspaceId) ?? `workspace:${workspaceId}`,
     nowMs,
-    onMaintenanceError(scope) {
-      console.warn("dataset_materialization_deferred", scope);
+    onMaintenanceError(scope, error) {
+      if (error instanceof DatasetStorageFullError)
+        console.warn("dataset_materialization_deferred", scope, String(error.cause));
+      else console.warn("dataset_materialization_deferred", scope);
     },
     maintenanceStorage: {
       authorize: current,
-      account: (allocation) =>
-        account(allocation.scope.workspaceId, allocation.scope.datasetId, allocation.bytes),
+      account({ scope: { workspaceId, datasetId }, bytes, needed }) {
+        try {
+          account(workspaceId, datasetId, bytes, false, needed ? assertReopenCopy : undefined);
+        } catch (error) {
+          if (needed && error instanceof SyncRelayQuotaExceededError)
+            throw new DatasetStorageFullError(
+              "There isn't enough storage to open this Collection. Its owner can permanently delete a Collection they don't need, or ask whoever runs the server for more room.",
+              { cause: error },
+            );
+          throw error;
+        }
+      },
     },
   });
   let closing: Promise<void> | undefined;
@@ -310,10 +344,40 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
   const automationAuthority = createDatasetAutomationAuthority(current, storage);
   let webhooks!: ReturnType<typeof createDatasetWebhooks>;
   const automationListeners = new Set<(workspaceId: string, failed: boolean) => void>();
-  function account(workspaceId: string, datasetId: string, bytes: number, create = false): void {
+  function assertReopenCopy(_: StorageContext, workspaceId: string, bytes: number): void {
+    assertReopenCopyQuota(storage, workspaceId, bytes, () => {
+      for (const directory of [storage.options.directory, workers]) {
+        let free: number;
+        try {
+          free = freeBytes(directory);
+        } catch (cause) {
+          throw new DatasetStorageFullError(
+            "This Collection can't open because this server could not check how much room it has. Whoever runs it can see why in its log.",
+            { cause },
+          );
+        }
+        if (!(free >= REOPEN_COPY_FREE_BYTES))
+          throw new DatasetStorageFullError(
+            "This Collection can't open because this server is out of room. Whoever runs it needs to free up space.",
+            {
+              cause: new Error(
+                `${directory} has ${free} bytes free. Opening a Collection past its account's limit needs ${REOPEN_COPY_FREE_BYTES}.`,
+              ),
+            },
+          );
+      }
+    });
+  }
+  function account(
+    workspaceId: string,
+    datasetId: string,
+    bytes: number,
+    create = false,
+    assertQuota: typeof assertContentQuota = assertContentQuota,
+  ): void {
     current();
     if (!Number.isSafeInteger(bytes)) throw new Error("Invalid dataset allocation.");
-    assertContentQuota(storage, workspaceId, bytes);
+    assertQuota(storage, workspaceId, bytes);
     if (create)
       storage.db
         .prepare("INSERT INTO sync_relay_dataset_usage VALUES(?,?,?)")
@@ -1167,8 +1231,9 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       accountCheckpointStage(_auth, allocation) {
         account(allocation.scope.workspaceId, allocation.scope.datasetId, allocation.bytes);
       },
-      accountMetadata(_auth, allocation) {
-        account(allocation.workspaceId, allocation.datasetId, allocation.bytes);
+      accountMetadata(_auth, { workspaceId, datasetId, bytes, archiving }) {
+        // An owner with no room left archives a Collection before deleting it to make some.
+        account(workspaceId, datasetId, bytes, false, archiving && (() => {}));
       },
       wakeAutomations(scope, failed) {
         for (const wake of automationListeners) wake(scope.workspaceId, failed);

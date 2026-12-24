@@ -1282,7 +1282,7 @@ export const CLI_CAPABILITIES = distinct(
     automationRetry: ["automation.run.retry"],
     automationPress: ["automation.button.press"],
     automationButtons: ["automation.buttons.inspect"],
-    dataset: Object.values(DATASET_CAPABILITIES),
+    dataset: [...new Set(Object.values(DATASET_CAPABILITIES))],
     appPublication: Object.values(APP_PUBLICATION_CAPABILITIES),
     ownerAppResponses: Object.values(APP_RESPONSE_CAPABILITIES),
   } as const,
@@ -2165,10 +2165,19 @@ const versionConflictsResultSchema = z.union([
   historyPolicyUnreadableSchema,
 ]);
 
+// The pages open in dohc whose unsaved edits a version change kept in Notices.
+const keptPages = { keptPages: z.array(z.string().min(1)).optional() };
+/** A line for each of them, which an answer or a refusal ends with. */
+export const keptPageLines = (pages: readonly string[] = []): string[] =>
+  pages.map(
+    (path) =>
+      `“${path.replace(/\s+/g, " ")}” has edits that weren't saved to it. They are kept in Notices in dohc.`,
+  );
+
 const versionNameSchema = z.object({ id: z.string().min(1), name: z.string().min(1) }).strict();
 // The new version, now the active one.
 const versionCreateResultSchema = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), version: versionNameSchema }).strict(),
+  z.object({ ok: z.literal(true), version: versionNameSchema, ...keptPages }).strict(),
   rawFailureSchema,
 ]);
 const versionSwitchResultSchema = z.discriminatedUnion("ok", [
@@ -2177,6 +2186,7 @@ const versionSwitchResultSchema = z.discriminatedUnion("ok", [
       ok: z.literal(true),
       version: versionNameSchema,
       changedFileCount: z.number().int().nonnegative(),
+      ...keptPages,
     })
     .strict(),
   rawFailureSchema,
@@ -2191,6 +2201,7 @@ const versionMergeSuccessSchema = z
     unchangedFileCount: z.number().int().nonnegative(),
     conflictCount: z.number().int().nonnegative(),
     ...versionConflictsPage,
+    ...keptPages,
   })
   .strict();
 const versionMergeResultSchema = z.union([
@@ -2212,7 +2223,11 @@ const versionArchiveResultSchema = z.discriminatedUnion("ok", [
   rawFailureSchema,
 ]);
 // The open conflicts that remain, as version conflicts lists them.
-const versionResolveResultSchema = versionConflictsResultSchema;
+const versionResolveResultSchema = z.union([
+  z.object({ ok: z.literal(true), ...versionConflictsPage, ...keptPages }).strict(),
+  rawFailureSchema,
+  historyPolicyUnreadableSchema,
+]);
 
 // Files dohc moved aside while it saved, because another program changed
 // them meanwhile. Each waits out of sight until saveKeptCopy moves it to a

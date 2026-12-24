@@ -469,7 +469,8 @@ let lookupUserDisplayName: (userId: string) => Promise<string | null> | string |
 let lookupUserDisplayNames: LookupUserDisplayNames;
 // The test seam has no browser sign-ins, so it serves no push subscriptions
 // and no personal agent sign-in. Its Bearer identities are desktop sign-ins, or
-// phones for `phone:<user>`.
+// phones for `phone:<user>`. A test that needs the routes only an owner's
+// computers call, such as its agents' wakes and runs, asks for them.
 const accountResolvers: {
   actor: ResolveActor;
   session?: ResolveAccountSession;
@@ -477,7 +478,13 @@ const accountResolvers: {
   sessions?: AccountSessions;
   credentialFence?: CredentialFence;
 } = testAuthSeam
-  ? { actor: createTestActorResolver(), phoneCapableSession: createTestAccountSessionResolver() }
+  ? {
+      actor: createTestActorResolver(),
+      phoneCapableSession: createTestAccountSessionResolver(),
+      ...(process.env.SYNC_RELAY_TEST_COMPUTER_ROUTES === "1"
+        ? { session: refusingPhones(createTestAccountSessionResolver()) }
+        : {}),
+    }
   : await (async () => {
       const { createWorkspaceAuth } = await import("@dohc/workspace-auth/betterAuth");
       const checkAccountStore = accountStoreGuard(expectedNamespace, fatal);
@@ -682,6 +689,14 @@ function createTestAccountSessionResolver(): ResolveAccountSession {
       expiresAtMs: Number.MAX_SAFE_INTEGER,
       clientKind: "desktop",
     };
+  };
+}
+
+function refusingPhones(resolve: ResolveAccountSession): ResolveAccountSession {
+  return async (request) => {
+    const session = await resolve(request);
+    if (session.clientKind === "phone") throw new UnauthorizedError();
+    return session;
   };
 }
 

@@ -1,18 +1,26 @@
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { type AppDatasetBinding, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
-import { fixture as appFixture, limits, owner } from "./datasetTestFixture";
+import { fixture as appFixture, limits, owner, pushFile } from "./datasetTestFixture";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import { type AppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import { disableAppPublication } from "./storage/publications";
 import type { PublicEditRelease } from "@dohc/security-contract";
-import { createRelayDatasetHost, type RelayDatasetHost } from "./datasetHost";
-import { ACCOUNT_STORAGE_BYTES_SQL } from "./storage/accountPlans";
+import {
+  createRelayDatasetHost,
+  type RelayDatasetHost,
+  type RelayDatasetHostOptions,
+} from "./datasetHost";
+import {
+  ACCOUNT_STORAGE_BYTES_SQL,
+  readAccountPlan,
+  writeAccountPlan,
+} from "./storage/accountPlans";
 import { workspaceUsageBytes } from "./storage/workspaces";
 import {
   fenceAccount,
@@ -104,6 +112,8 @@ async function fixture(
   startupExclusive = false,
   prepared = { revision, schemaSql, operationSource },
   publicEditRelease?: PublicEditRelease,
+  maxWorkers?: number,
+  overrides?: Partial<RelayDatasetHostOptions>,
 ) {
   const { revision, schemaSql, operationSource } = prepared;
   const base = appFixture(),
@@ -119,10 +129,12 @@ async function fixture(
       blobDirectory: join(directory, "blobs"),
       limits,
       startupExclusive,
+      maxWorkers,
       nowMs: () => now,
       onShutdownError(error) {
         shutdownErrors.push(error);
       },
+      ...overrides,
     });
   host = await create();
   cleanups.push(async () => {
@@ -332,6 +344,57 @@ it("keeps public submission separate from discovery and rejects forged cross-wor
   ).rejects.toThrow();
   expect(() => f.host.bindPublication(otherOwner, { ...scope, publicationId })).toThrow();
   expect(f.host.list(otherOwner, { workspaceId: "other" }).datasets).toEqual([]);
+});
+
+it("gives another owner a turn while one owner's Collections, in two workspaces, keep the worker busy", async () => {
+  const f = await fixture(undefined, undefined, undefined, 1);
+  const people = [
+    { workspaceId: "w", userId: "owner" },
+    { workspaceId: "w-two", userId: "owner" },
+    { workspaceId: "other", userId: "other-owner" },
+  ].map((person) => ({ kind: "named" as const, ...person }));
+  const read = (auth: (typeof people)[number]) =>
+    f.host.invoke(auth, {
+      workspaceId: auth.workspaceId,
+      datasetId: scope.datasetId,
+      revision: revision.revision,
+      revisionSha256: revision.revisionSha256,
+      operationId: id(6),
+      input: {},
+      idempotencyKey: "read",
+    });
+  for (const auth of people) {
+    f.storage.workspaces.claim({
+      workspaceId: auth.workspaceId,
+      ownerUserId: auth.userId,
+      createdAtMs: 1,
+    });
+    await f.host.activate(auth, {
+      workspaceId: auth.workspaceId,
+      revision,
+      schemaSql,
+      operationSource,
+      capacityBytes: 1024 * 1024,
+    });
+  }
+  let stopped = false,
+    answered = 0;
+  const busy = [people[0]!, people[0]!, people[1]!, people[1]!].map(async (auth) => {
+    while (!stopped) {
+      await read(auth);
+      answered++;
+    }
+  });
+  try {
+    await vi.waitFor(() => expect(answered).toBeGreaterThan(10), { timeout: 10_000 });
+    const started = performance.now();
+    expect((await read(people[2]!)).result).toEqual([]);
+    // One turn, the request running at its end, and a swap. The waiting limit is 30 seconds.
+    expect(performance.now() - started).toBeLessThan(10_000);
+  } finally {
+    stopped = true;
+    await Promise.all(busy);
+  }
 });
 
 it("refuses a share link's running submit once its link is paused, its app's manifest record changes, or its app is taken down", async () => {
@@ -1313,3 +1376,141 @@ it("holds room for two full copies while a field change waits for approval, and 
   });
   await vi.waitFor(() => expect(usageOf(f)).toBe(keptBytes(f)), 10_000);
 }, 60_000);
+
+/** Leaves `free` bytes under the owner's storage limit. */
+const leaveAccountFree = (f: Fixture, free: number) =>
+  writeAccountPlan(f.storage, "owner", {
+    planName: "Small",
+    storageQuotaBytes: accountBytes(f) + free,
+    maxWorkspaces: null,
+    maxPublications: null,
+    updatedAtMs: (readAccountPlan(f.storage, "owner")?.updatedAtMs ?? 0) + 1,
+  });
+
+/** A Collection with three changes no copy holds yet, in an account with no storage left. */
+async function fullAccount(overrides?: Partial<RelayDatasetHostOptions>) {
+  // Every replayed change with more left to replay needs a saved copy.
+  const f = await fixture(true, undefined, undefined, undefined, {
+    replayCacheMs: 0,
+    freeBytes: () => Infinity,
+    ...overrides,
+  });
+  await f.activate();
+  for (const name of ["Ana", "Ben", "Cy"])
+    await f.invoke(owner, id(5), { name }, undefined, `add-${name}`);
+  await f.host.close();
+  leaveAccountFree(f, 0);
+  return f;
+}
+
+const isWorkers = (directory: string) => basename(directory).startsWith("relay-dataset-test-");
+
+it("opens a Collection whose changes need a saved copy when its account has no storage left", async () => {
+  const f = await fullAccount();
+  const full = accountBytes(f);
+  for (let turn = 0; turn < 2; turn++) {
+    await f.reopen();
+    const read = await f.invoke(owner, id(6), {}, undefined, `read-${turn}`);
+    expect(read.result).toHaveLength(3);
+    // The Collection's first copy and one newer one, however often it opens.
+    expect(f.storage.db.prepare("SELECT 1 FROM dohc_dataset_checkpoints").all()).toHaveLength(2);
+    expect(usageOf(f)).toBe(keptBytes(f));
+  }
+  expect(accountBytes(f)).toBeGreaterThan(full);
+  await expect(f.invoke(owner, id(5), { name: "One more" }, undefined, "more")).rejects.toThrow(
+    "This workspace has reached its storage limit.",
+  );
+});
+
+it("gets an account back under its limit when a Collection is permanently deleted, not a file", async () => {
+  const f = await fullAccount();
+  const note = { path: "note.md", text: "A note. ".repeat(1024) };
+  leaveAccountFree(f, 64 * 1024);
+  pushFile(f.storage, "note", null, note);
+  leaveAccountFree(f, 0);
+  const limit = accountBytes(f);
+  await f.reopen();
+  await f.invoke(owner, id(6), {}, undefined, "read");
+  const over = accountBytes(f);
+  expect(over).toBeGreaterThan(limit);
+
+  // Sync history keeps a deleted file's contents.
+  pushFile(f.storage, "note", note, null);
+  await f.storage.collectUnreferencedBlobs("w", { nowMs: Date.now() });
+  expect(accountBytes(f)).toBeGreaterThanOrEqual(over);
+
+  // The workspace has no room left either.
+  leaveFree(f, 0);
+  f.host.archiveDataset(owner, scope);
+  const archived = accountBytes(f);
+  f.host.restoreDataset(owner, scope);
+  f.host.archiveDataset(owner, scope);
+  expect(accountBytes(f)).toBe(archived);
+  const preview = f.host.deletePreview(owner, scope);
+  await f.host.deleteDataset(owner, {
+    ...scope,
+    expected: preview.cursor,
+    reviewToken: preview.reviewToken,
+    acknowledge: true,
+  });
+  expect(accountBytes(f)).toBeLessThan(limit);
+  pushFile(f.storage, "later", null, { path: "later.md", text: "Room again." });
+});
+
+it.each([
+  {
+    refused: "the workspace is close to its limit",
+    prepare: (f: Fixture) => leaveFree(f, 6 * 1024 * 1024),
+    words:
+      "There isn't enough storage to open this Collection. Its owner can permanently delete a Collection they don't need, or ask whoever runs the server for more room.",
+    logged: "quota",
+  },
+  {
+    refused: "the disk that holds the database is nearly full",
+    freeBytes: (directory: string) => (isWorkers(directory) ? Infinity : 1024 ** 3),
+    words:
+      "This Collection can't open because this server is out of room. Whoever runs it needs to free up space.",
+    logged: `has ${1024 ** 3} bytes free`,
+  },
+  {
+    refused: "the disk that holds the workers' files is nearly full",
+    freeBytes: (directory: string) => (isWorkers(directory) ? 1024 ** 3 : Infinity),
+    words:
+      "This Collection can't open because this server is out of room. Whoever runs it needs to free up space.",
+    logged: `has ${1024 ** 3} bytes free`,
+  },
+  {
+    refused: "the server can't read its free room",
+    freeBytes() {
+      throw new Error("statfs failed for a private path");
+    },
+    words:
+      "This Collection can't open because this server could not check how much room it has. Whoever runs it can see why in its log.",
+    logged: "statfs failed for a private path",
+  },
+])("says why a Collection in a full account can't open when $refused", async (row) => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  cleanups.push(async () => warn.mockRestore());
+  const f = await fullAccount(row.freeBytes && { freeBytes: row.freeBytes });
+  row.prepare?.(f);
+  const used = usageOf(f);
+  await f.reopen();
+  await expect(f.invoke(owner, id(6), {}, undefined, "first")).rejects.toMatchObject({
+    code: "replay_not_saved",
+    message: `${row.words} Try again later.`,
+    storageFull: row.words,
+  });
+  // Whoever runs the server finds the cause in its log. People don't get it.
+  expect(warn).toHaveBeenCalledWith(
+    "dataset_materialization_deferred",
+    scope,
+    expect.stringContaining(row.logged),
+  );
+  await expect(f.invoke(owner, id(6), {}, undefined, "second")).rejects.toMatchObject({
+    code: "dataset_reopen_wait",
+    message: `${row.words} Try again in 5 seconds.`,
+    storageFull: row.words,
+  });
+  expect(usageOf(f)).toBe(used);
+  expect(usageOf(f)).toBe(keptBytes(f));
+});

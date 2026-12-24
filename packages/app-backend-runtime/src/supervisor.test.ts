@@ -9,6 +9,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDatasetJournal, type DatasetCursor, type DatasetJournal } from "./journal.ts";
 import {
   createDatasetSupervisor,
+  DatasetStorageFullError,
   type DatasetInvocation,
   type DatasetInvocationBatch,
   type DatasetMigration,
@@ -48,6 +49,8 @@ async function fixture(
     queueMs?: number;
     onMaintenanceError?: DatasetSupervisorOptions["onMaintenanceError"];
     workerRoot?: string;
+    accountOf?: DatasetSupervisorOptions["accountOf"];
+    replayCacheMs?: number;
   } = {},
 ) {
   const approvedSchema = options.schemaSql ?? schemaSql,
@@ -85,9 +88,9 @@ async function fixture(
   const authorize = () => {
     if (db.prepare("SELECT allowed FROM grants").get()!.allowed !== 1) throw Error("denied");
   };
-  function initialize(datasetId = scope.datasetId) {
+  function initialize(datasetId = scope.datasetId, workspaceId = scope.workspaceId) {
     journal.initialize({
-      scope: { ...scope, datasetId },
+      scope: { workspaceId, datasetId },
       hostEpoch: "host",
       approvedRevisionHash: hash("approved"),
       source: approvedSource,
@@ -109,6 +112,8 @@ async function fixture(
     idleMs: options.idleMs,
     queueMs: options.queueMs,
     onMaintenanceError: options.onMaintenanceError,
+    accountOf: options.accountOf,
+    replayCacheMs: options.replayCacheMs,
   });
   cleanups.push(async () => {
     await supervisor.close();
@@ -852,6 +857,334 @@ it("counts requests waiting for a worker toward the 128-request limit", workerWa
   hold.release();
   expect((await first).revision).toBe(1);
   for (const result of await Promise.all(waiting)) expect(result.result).toEqual(expect.any(Array));
+});
+
+/** Keeps two requests to each of these Collections going until stopped, and reports how many were answered. */
+function keepBusy(f: Awaited<ReturnType<typeof fixture>>, datasetIds: string[], refuse: boolean) {
+  let stopped = false,
+    answered = 0;
+  const readers = datasetIds.flatMap((datasetId) =>
+    Array.from({ length: 2 }, async () => {
+      while (!stopped) {
+        const request = f.invoke({ refuse }, { scope: { ...f.scope, datasetId }, readOnly: true });
+        if (refuse) await expect(request).rejects.toThrow("No spaces remain.");
+        else await request;
+        answered++;
+      }
+    }),
+  );
+  return {
+    answered: () => answered,
+    async stop() {
+      stopped = true;
+      await Promise.all(readers);
+    },
+  };
+}
+
+it.each([
+  { workers: 1, busy: ["a"], refuse: false },
+  { workers: 1, busy: ["a", "b"], refuse: false },
+  { workers: 1, busy: ["a"], refuse: true },
+  { workers: 2, busy: ["a", "b", "c"], refuse: false },
+])(
+  "gives another account a turn while one keeps $busy on $workers workers busy (refused: $refuse)",
+  async ({ workers, busy, refuse }) => {
+    const f = await fixture({
+      maxWorkers: workers,
+      accountOf: ({ workspaceId }) => workspaceId,
+    });
+    for (const datasetId of busy) f.initialize(datasetId);
+    f.initialize("theirs", "another");
+    const first = keepBusy(f, busy, refuse);
+    try {
+      await vi.waitFor(() => expect(first.answered()).toBeGreaterThan(10), workerWait);
+      const other = await f.invoke(
+        {},
+        {
+          scope: { workspaceId: "another", datasetId: "theirs" },
+          readOnly: true,
+          signal: AbortSignal.timeout(10_000),
+        },
+      );
+      expect(other.result).toEqual([]);
+    } finally {
+      await first.stop();
+    }
+  },
+);
+
+it(
+  "answers a finished request before its worker stops for another account",
+  workerWait,
+  async () => {
+    const hold = holdFirstAction();
+    const order: string[] = [];
+    const f = await fixture({
+      maxWorkers: 1,
+      accountOf: ({ workspaceId }) => workspaceId,
+      launch: (options) =>
+        hold.launch({
+          ...options,
+          onExit: (...exit) => {
+            order.push("stopped");
+            options.onExit(...exit);
+          },
+        }),
+    });
+    f.initialize("theirs", "another");
+    const first = f.invoke({ id: "first", value: "saved" }).then((result) => {
+      order.push("answered");
+      return result;
+    });
+    await hold.holding;
+    const other = f.invoke(
+      {},
+      { scope: { workspaceId: "another", datasetId: "theirs" }, readOnly: true },
+    );
+    // Past the first request's turn.
+    await new Promise((resolve) => setTimeout(resolve, 2_100));
+    hold.release();
+    expect((await first).revision).toBe(1);
+    expect((await other).result).toEqual([]);
+    expect(order.slice(0, 2)).toEqual(["answered", "stopped"]);
+    expect(await f.items()).toEqual([{ id: "first", value: "saved" }]);
+  },
+);
+
+it(
+  "reopens a Collection each turn while its account has no room to save a copy of it",
+  // It opens a worker five times.
+  { timeout: 5 * DEFAULT_LIMITS.deadlineMs },
+  async () => {
+    let refused = 0;
+    const f = await fixture({
+      maxWorkers: 1,
+      accountOf: ({ workspaceId }) => workspaceId,
+      // Every replay counts as costly.
+      replayCacheMs: 0,
+      nowMs: () => 0,
+      maintenanceStorage: {
+        authorize() {},
+        account({ scope, bytes }) {
+          if (scope.workspaceId !== "workspace" || bytes <= 0) return;
+          refused++;
+          throw Error("Storage is full.");
+        },
+      },
+    });
+    f.initialize("theirs", "another");
+    await f.invoke({ id: "one", value: "saved" });
+    for (let turn = 0; turn < 2; turn++) {
+      // The only worker goes to the other account, so the next read reopens this one.
+      await f.invoke(
+        {},
+        { scope: { workspaceId: "another", datasetId: "theirs" }, readOnly: true },
+      );
+      const before = refused;
+      expect(await f.items()).toEqual([{ id: "one", value: "saved" }]);
+      expect(refused).toBeGreaterThan(before);
+    }
+  },
+);
+
+it("says storage is full only when that is why a Collection can't reopen", workerWait, async () => {
+  let now = 0,
+    refuse: (() => Error) | undefined;
+  const asked: { bytes: number; needed?: boolean }[] = [],
+    logged: string[] = [];
+  const f = await fixture({
+    maxWorkers: 1,
+    // Every replayed event with more left to replay needs a saved copy.
+    replayCacheMs: 0,
+    nowMs: () => now,
+    onMaintenanceError: (_scope, error) => logged.push((error as Error).message),
+    maintenanceStorage: {
+      authorize() {},
+      account({ scope, bytes, needed }) {
+        if (scope.workspaceId !== "workspace" || bytes <= 0) return;
+        asked.push({ bytes, needed });
+        if (refuse) throw refuse();
+      },
+    },
+  });
+  f.initialize("other", "elsewhere");
+  await f.invoke({ id: "one", value: "saved" }, { idempotencyKey: "one" });
+  await f.invoke({ id: "two", value: "saved" }, { idempotencyKey: "two" });
+  await f.invoke({}, { scope: { workspaceId: "elsewhere", datasetId: "other" }, readOnly: true });
+
+  refuse = () => new DatasetStorageFullError("There is no room.");
+  await expect(f.items()).rejects.toMatchObject({
+    code: "replay_not_saved",
+    message: "There is no room. Try again later.",
+  });
+  await expect(f.items()).rejects.toThrow("There is no room. Try again in 5 seconds.");
+  // The reservation is what the copy can hold, not the Collection's 128 MiB limit.
+  expect(asked).toHaveLength(1);
+  expect(asked[0]!.needed).toBe(true);
+  expect(asked[0]!.bytes).toBeLessThan(1024 * 1024);
+
+  now = 5_000;
+  refuse = () => new Error("C:/private/path broke");
+  await expect(f.items()).rejects.toThrow(
+    "dohc could not save this Collection's records. Try again.",
+  );
+  await expect(f.items()).rejects.toThrow(
+    "This Collection is waiting to reopen. Try again in 10 seconds.",
+  );
+
+  // The log names each new reason once, so whoever runs the host can find the current one.
+  now = 15_000;
+  refuse = () => new DatasetStorageFullError("The disk is full.");
+  await expect(f.items()).rejects.toThrow("The disk is full. Try again later.");
+  now = 35_000;
+  await expect(f.items()).rejects.toThrow("The disk is full. Try again later.");
+  expect(logged).toEqual(["There is no room.", "C:/private/path broke", "The disk is full."]);
+
+  now = 75_000;
+  refuse = undefined;
+  expect(await f.items()).toHaveLength(2);
+});
+
+it("keeps a Collection's place when it replaces its own worker", workerWait, async () => {
+  const hold = holdFirstAction();
+  const f = await fixture({
+    maxWorkers: 1,
+    schemaSql: `${schemaSql} CREATE TABLE extra(id TEXT PRIMARY KEY NOT NULL);`,
+    tables: ["items", "extra"],
+    launch: hold.launch,
+  });
+  f.initialize("other");
+  const order: string[] = [];
+  const first = f.invoke({ id: "first", value: "saved" });
+  await hold.holding;
+  // A worker opens for one list of tables, so another list replaces it.
+  const replaced = f
+    .invoke({}, { tables: ["extra", "items"], readOnly: true })
+    .then(() => order.push("replaced"));
+  const other = f
+    .invoke({}, { scope: { ...f.scope, datasetId: "other" }, readOnly: true })
+    .then(() => order.push("other"));
+  await new Promise(setImmediate);
+  hold.release();
+  await Promise.all([first, replaced, other]);
+  expect(order).toEqual(["replaced", "other"]);
+});
+
+it("keeps waiting room for other accounts", workerWait, async () => {
+  const hold = holdFirstAction();
+  const f = await fixture({
+    maxWorkers: 1,
+    accountOf: ({ workspaceId }) => workspaceId.split("-")[0]!,
+    launch: hold.launch,
+  });
+  // One account's Collections count together, whichever workspace they are in.
+  for (const [datasetId, workspaceId] of [
+    ["b", "workspace"],
+    ["c", "workspace-two"],
+    ["d", "workspace-two"],
+    ["theirs", "another"],
+  ])
+    f.initialize(datasetId, workspaceId);
+  const read = (datasetId: string, workspaceId: string, input = {}) =>
+    f.invoke(input, { scope: { workspaceId, datasetId }, readOnly: true });
+  const first = f.invoke({ id: "first", value: "saved" });
+  await hold.holding;
+  const waiting = [
+    ...Array.from({ length: 32 }, () => read("b", "workspace")),
+    ...Array.from({ length: 32 }, () => read("c", "workspace-two")),
+  ];
+  await new Promise(setImmediate);
+  for (const [datasetId, workspaceId] of [
+    ["b", "workspace"],
+    ["d", "workspace-two"],
+  ] as const)
+    await expect(read(datasetId, workspaceId)).rejects.toMatchObject({
+      code: "queue_full",
+      message:
+        "This account has 64 Collection requests waiting, and dohc keeps its last 64 places for others. Try again in a moment.",
+    });
+  waiting.push(read("theirs", "another"));
+  hold.release();
+  await first;
+  for (const result of await Promise.all(waiting)) expect(result.result).toEqual(expect.any(Array));
+});
+
+it("keeps room for other accounts' large requests", workerWait, async () => {
+  const hold = holdFirstAction();
+  const f = await fixture({
+    maxWorkers: 1,
+    accountOf: ({ workspaceId }) => workspaceId,
+    launch: hold.launch,
+  });
+  f.initialize("b");
+  f.initialize("theirs", "another");
+  const first = f.invoke({ id: "first", value: "saved" });
+  await hold.holding;
+  const cancel = new AbortController();
+  /** Each row is 0.85 MiB. */
+  const save = (rows: number, datasetId: string, workspaceId = f.scope.workspaceId) =>
+    f.invokeMany(
+      Array.from({ length: rows }, (_, row) => ({ id: `row-${row}`, value: "x".repeat(890_000) })),
+      { scope: { workspaceId, datasetId }, profile: "bulk", signal: cancel.signal },
+    );
+  const waiting = [save(5, "b")];
+  // The limit has room for this one, but then not for another account's.
+  await expect(save(7, "b")).rejects.toMatchObject({
+    code: "queue_full",
+    message:
+      "This account has 4.2 MiB of Collection work waiting. With this request's 5.9 MiB it would pass the 8.0 MiB it can have waiting now. Try again in a moment.",
+  });
+  waiting.push(save(7, "theirs", "another"));
+  await new Promise(setImmediate);
+  cancel.abort(new Error("The import stopped."));
+  for (const request of waiting) await expect(request).rejects.toThrow("The import stopped.");
+  hold.release();
+  await first;
+});
+
+it("saves a small Collection's copy in little room, and gives a refused one's room back", async () => {
+  let limit = 1024 * 1024,
+    used = 0;
+  const refusedAt: number[] = [],
+    errors: unknown[] = [];
+  const f = await fixture({
+    materializationEvents: 1,
+    maintenanceStorage: {
+      authorize() {},
+      account({ bytes, needed }) {
+        expect(needed).toBe(false);
+        if (bytes > 0 && used + bytes > limit) {
+          refusedAt.push(used);
+          throw new Error("Storage is full.");
+        }
+        used += bytes;
+      },
+    },
+    onMaintenanceError: (_scope, error) => errors.push(error),
+  });
+  const saved = () =>
+    f.journal.materialization({ scope: f.scope, authorize: f.authorize })?.cursor.revision;
+  const stages = () =>
+    f.journal.checkpointStages({ workspaceId: f.scope.workspaceId, authorize: f.authorize });
+  await f.invoke({ id: "one", value: "saved" }, { idempotencyKey: "one" });
+  await f.invoke({}, { readOnly: true });
+  await vi.waitFor(() => expect(saved()).toBe(1), workerWait);
+  await vi.waitFor(() => expect(stages()).toEqual([]), workerWait);
+  const kept = used;
+  expect(errors).toEqual([]);
+
+  // Room for the file but not for the rows made from it.
+  limit = used + 40 * 1024;
+  await f.invoke({ id: "two", value: "saved" }, { idempotencyKey: "two" });
+  await f.invoke({}, { readOnly: true });
+  await vi.waitFor(() => expect(errors).toHaveLength(1), workerWait);
+  await vi.waitFor(() => expect(used).toBe(kept), workerWait);
+  expect(refusedAt).toEqual([expect.any(Number)]);
+  expect(refusedAt[0]).toBeGreaterThan(kept);
+  expect(stages()).toEqual([]);
+  expect(saved()).toBe(1);
+  expect(await f.items()).toHaveLength(2);
 });
 
 it.each(["full hash", "schema"])(

@@ -189,24 +189,24 @@
   border-top: 1px solid var(--cv-line);
 }
 
-/* Set on the edges only: an inherited property on the plane would restyle
+/* Set on the edges and selected cards only: an inherited property on the plane would restyle
    every element in every card whenever the zoom crosses a step. */
-.cv-plane[data-cv-handle="1.25"] .cv-edge {
+.cv-plane[data-cv-handle="1.25"] :is(.cv-edge, [data-cv-selected]) {
   --cv-handle: 1.25;
 }
-.cv-plane[data-cv-handle="1.5"] .cv-edge {
+.cv-plane[data-cv-handle="1.5"] :is(.cv-edge, [data-cv-selected]) {
   --cv-handle: 1.5;
 }
-.cv-plane[data-cv-handle="1.75"] .cv-edge {
+.cv-plane[data-cv-handle="1.75"] :is(.cv-edge, [data-cv-selected]) {
   --cv-handle: 1.75;
 }
-.cv-plane[data-cv-handle="2"] .cv-edge {
+.cv-plane[data-cv-handle="2"] :is(.cv-edge, [data-cv-selected]) {
   --cv-handle: 2;
 }
-.cv-plane[data-cv-handle="2.25"] .cv-edge {
+.cv-plane[data-cv-handle="2.25"] :is(.cv-edge, [data-cv-selected]) {
   --cv-handle: 2.25;
 }
-.cv-plane[data-cv-handle="2.5"] .cv-edge {
+.cv-plane[data-cv-handle="2.5"] :is(.cv-edge, [data-cv-selected]) {
   --cv-handle: 2.5;
 }
 
@@ -251,6 +251,31 @@
   border: solid var(--cv-accent);
   border-width: 0 2px 2px 0;
   border-radius: 0 0 100%;
+}
+
+@property --cv-handle {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
+.cv-card[data-cv-selected]:not([data-cv-expanded]) {
+  outline: calc(2px * var(--cv-handle)) solid var(--cv-accent);
+  outline-offset: calc(3px * var(--cv-handle));
+}
+
+.cv-box {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  border: 1px solid var(--cv-accent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--cv-accent) 9%, transparent);
+
+  &[hidden] {
+    display: none;
+  }
 }
 
 .cv-guide {
@@ -317,6 +342,9 @@
   .cv-card[data-cv-active] {
     outline: 2px solid Highlight;
   }
+  .cv-card[data-cv-selected]:not([data-cv-expanded]) {
+    outline: 4px double Highlight;
+  }
   .cv-guide {
     background: Highlight;
   }
@@ -345,7 +373,7 @@
   &:is(:hover,:focus-within,[data-cv-lift]) .cv-grip::before {opacity:.52}
 }
 
-:is([data-paper=Lakeside],[data-cv-focus]) .cv-card:not([data-cv-expanded]) > .cv-head {
+:is([data-paper=Lakeside],[data-cv-backdrop],[data-cv-focus]) .cv-card:not([data-cv-expanded]) > .cv-head {
   align-self:flex-start;
   max-width:100%;
   padding-inline:12px 5px;
@@ -399,11 +427,19 @@
   background-image:url("../../../../site/public/night.png");
 }
 [data-paper=Lakeside] .cv-stage::before {content:"";position:absolute;inset:0;pointer-events:none}
+.cv-backdrop {
+  position:absolute;inset:0;pointer-events:none;
+  & > * {position:absolute;inset:0;width:100%;height:100%;border:0;object-fit:cover}
+}
 .cv-palette {display:grid;grid-template-columns:repeat(2,1fr);gap:16px}
 .cv-palette button {
   display:flex;align-items:center;gap:6px;flex-wrap:wrap;cursor:pointer;font-weight:550;
   & span {flex-basis:100%;border-radius:13px;border:1px solid var(--cv-line);height:92px;
     background:var(--cv-dots) 0 0 / 12px 12px, var(--cv-paper)}
+  &[data-paper=Custom] span {
+    overflow:hidden;background:linear-gradient(146deg,#ffd3e2 43%,#e07aa6 44% 66%,#7a4fc2 67%);
+    & > * {width:100%;height:100%;object-fit:cover}
+  }
   &:hover span,&[aria-pressed=true] span {outline:2px solid var(--cv-accent);outline-offset:2px}
 }
 .cv-related {display:grid;gap:12px}

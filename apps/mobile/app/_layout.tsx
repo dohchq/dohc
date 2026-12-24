@@ -18,7 +18,13 @@ import { Platform, useColorScheme, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { PortalProvider } from "react-native-teleport";
-import { AccountGate, AccountProvider, useAccount } from "../src/account/AccountProvider";
+import {
+  AccountGate,
+  AccountProvider,
+  useAccount,
+  useAccountStores,
+} from "../src/account/AccountProvider";
+import { useSheetOpen } from "../src/captureLink";
 import { demoMode } from "../src/demo";
 import { WorkspacesProvider } from "../src/chats/Workspaces";
 import { FeedNotice } from "../src/workspace/FeedNotice";
@@ -46,10 +52,12 @@ import {
   showToast,
   type ToastSlots,
 } from "../src/notices/toastSlots";
+import { useKeyboardCover } from "../src/notices/useKeyboardCover";
 import { AlertTaps } from "../src/push/AlertTaps";
 import { ChoiceSheetHost } from "../src/ChoiceSheet";
 import { PageEditors } from "../src/pages/PageEditors";
 import { useTheme } from "../src/theme";
+import { fileRoute } from "../src/workspace/fileRoute";
 
 // A sample build signs in to no server: its account serves the sample's data from memory (src/account/SampleAccount.tsx).
 // src/routes.test.ts reads the next statement as text, on one line.
@@ -73,9 +81,10 @@ const sampleToast: ToastMessage | null =
       }
     : null;
 
-function SignedInToastEffects({ clearWorkspace }: { clearWorkspace(): void }) {
+function WorkspaceToasts({ clearWorkspace }: { clearWorkspace(): void }) {
   const { currentWorkspaceId, captureQueue, workspaces } = useAccount();
   const show = useShowToast();
+  const router = useRouter();
   const notices = useOptionalNoticesActions();
   const prevWorkspace = useRef(currentWorkspaceId);
   useEffect(() => {
@@ -90,21 +99,49 @@ function SignedInToastEffects({ clearWorkspace }: { clearWorkspace(): void }) {
     const ev = captureState.lastEvent;
     if (!ev || ev.seq <= seenSeq.current) return;
     seenSeq.current = ev.seq;
-    const { toast, notice } = captureFeedback(ev, currentWorkspaceId, workspaces);
+    const { toast, notice } = captureFeedback(
+      ev,
+      currentWorkspaceId,
+      workspaces,
+      ({ path, objectId }) => router.push(fileRoute("page", ev.workspaceId, path, { objectId })),
+    );
     if (toast) show(toast);
     if (notice) notices?.add(notice);
-  }, [captureState.lastEvent, currentWorkspaceId, workspaces, notices, show]);
+  }, [captureState.lastEvent, currentWorkspaceId, workspaces, notices, show, router]);
+  return null;
+}
+
+/** Opens each share from another app in its own capture, once no sheet or other capture is open. */
+function OpensShared() {
+  const { sharedText } = useAccountStores();
+  const router = useRouter();
+  const capturing = usePathname() === "/capture";
+  const sheet = useSheetOpen();
+  // Its ID, which stays equal while the same share is next, so an event for another can't open it twice.
+  const next = useSyncExternalStore(sharedText.subscribe, () => sharedText.next()?.id ?? null);
+  useEffect(() => {
+    if (next !== null && !capturing && !sheet)
+      router.push({ pathname: "/capture", params: { shared: String(next) } });
+  }, [next, capturing, sheet, router]);
   return null;
 }
 
 // The toast on screen. It alone follows the route, so a navigation renders it again and not the Notices under it.
 function ShownToast({ message, onClose }: { message: ToastMessage | null; onClose(): void }) {
   const pathname = usePathname();
+  const keyboardHeight = useKeyboardCover();
   if (!message || (pathname === "/notices" && !message.holdsUndo)) return null;
-  return <Toast key={message.id ?? message.title} message={message} onClose={onClose} />;
+  return (
+    <Toast
+      key={message.id ?? message.title}
+      message={message}
+      keyboardHeight={keyboardHeight}
+      onClose={onClose}
+    />
+  );
 }
 
-function ToastHost({ signedIn, children }: { signedIn: boolean; children: ReactNode }) {
+function ToastHost({ children }: { children: ReactNode }) {
   const [slots, setSlots] = useState<ToastSlots>(
     demoMode === "toast" || demoMode === "toast-copied"
       ? { shown: sampleToast, waiting: null }
@@ -142,7 +179,8 @@ function ToastHost({ signedIn, children }: { signedIn: boolean; children: ReactN
           <ToastDockValue value={dock}>
             <NoticesProvider>
               <View style={{ flex: 1 }}>
-                {signedIn ? <SignedInToastEffects clearWorkspace={clearWorkspace} /> : null}
+                <WorkspaceToasts clearWorkspace={clearWorkspace} />
+                <OpensShared />
                 {children}
                 <ShownToast message={slots.shown} onClose={close} />
               </View>
@@ -254,7 +292,7 @@ export default function RootLayout() {
           />
           <Stack.Screen
             name="settings-sessions"
-            options={{ title: accountWords.sessions, headerShadowVisible: false }}
+            options={{ title: accountWords.signedInDevices, headerShadowVisible: false }}
           />
           <Stack.Screen
             name="settings-agents"
@@ -265,6 +303,8 @@ export default function RootLayout() {
           <Stack.Screen name="app-review" options={{ title: appWords.review }} />
           {/* A record's field, changed in a sheet with Cancel and Save in its header. */}
           <Stack.Screen name="collection-field" options={{ presentation: "modal" }} />
+          {/* What the app icon's shortcut opens, in a sheet with Cancel and Add in its own bar. */}
+          <Stack.Screen name="capture" options={{ presentation: "modal", headerShown: false }} />
           {/* The app runs under its own name, without the swipe back that the app's own swipes would meet. */}
           <Stack.Screen name="app-run" options={{ gestureEnabled: false }} />
           <Stack.Screen name="sketch" options={{ gestureEnabled: false }} />
@@ -291,7 +331,7 @@ export default function RootLayout() {
     <KeyboardProvider>
       {SampleAccount ? (
         <SampleAccount>
-          <ToastHost signedIn={false}>
+          <ToastHost>
             <WorkspacesProvider>
               <CanvasSession>
                 <PortalProvider>{app}</PortalProvider>
@@ -302,7 +342,7 @@ export default function RootLayout() {
       ) : (
         <AccountProvider>
           <AccountGate>
-            <ToastHost signedIn>
+            <ToastHost>
               <WorkspacesProvider>
                 <UploadProvider>
                   <CanvasSession>

@@ -188,6 +188,38 @@ describe("chat runner process", () => {
     },
   );
 
+  it.runIf(process.platform !== "win32")("starts a run beside its watcher", async () => {
+    const root = await createTestScratch("dohc-chat-runner-");
+    const errors: unknown[] = [];
+    const runner = createChatRunnerProcess(
+      { stateDir: () => join(root, "state"), appRoot: () => root, isPackaged: () => false },
+      (error) => errors.push(error),
+    );
+    const run = await runner.spawnConfiguredRunner({
+      rootPath: root,
+      runId: "run-1",
+      agentName: "Nova",
+      logPath: join(root, "run.log"),
+      command: "/bin/sleep 600",
+      dohcTools: "reply",
+      prompt: "",
+      runSecret: "a".repeat(64),
+      assertMayStart: () => undefined,
+    });
+    const exit = new Promise((resolve) => run.onExit((...result) => resolve(result)));
+    const watchers = () =>
+      execFileSync("ps", ["-eo", "ppid=,args="], { encoding: "utf8" })
+        .split("\n")
+        .filter(
+          (line) => Number.parseInt(line, 10) === process.pid && line.includes("read -r group"),
+        );
+    expect(watchers()).toHaveLength(1);
+    runner.endProcessGroup(run);
+    expect(await exit).toEqual([null, "SIGKILL"]);
+    await vi.waitFor(() => expect(watchers()).toEqual([]));
+    expect(errors).toEqual([]);
+  });
+
   it.each(["claude", "codex", "custom"] as const)(
     "refuses missing packaged Node before %s configuration, recording, or spawn",
     async (tool) => {

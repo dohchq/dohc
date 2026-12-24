@@ -58,6 +58,7 @@ export type {
   MigrationPreviewTableSummary,
   MigrationPreviewReportPage,
 } from "./migration-preview-report.js";
+import { createWorkerTurns } from "./worker-turns.js";
 
 /** A batch stops taking rows at any of these, so other work waits about a second at most and one commit stays bounded. */
 const BATCH_MS = 1_000,
@@ -242,6 +243,11 @@ export interface DatasetSupervisorOptions {
   startup?(): void | Promise<void>;
   runtime?: PersistentRuntimeOptions;
   maxWorkers?: number;
+  /**
+   * The account a workspace's Collections count for, so accounts take turns with the workers and each leaves waiting
+   * room for the others. Asked once while a Collection is in use. Without it, everything here is one account's.
+   */
+  accountOf?(scope: DatasetScope): string;
   idleMs?: number;
   queueMs?: number;
   nowMs?: () => number;
@@ -258,7 +264,13 @@ export interface DatasetSupervisorOptions {
   /** Host-lifetime maintenance authority and quota, independent of any request credential. */
   maintenanceStorage?: {
     authorize(): void;
-    account(allocation: Readonly<CheckpointStageAllocation>): unknown;
+    /**
+     * `needed` marks a copy that a reopen cannot continue without. A host may let it past a limit that refuses new
+     * content. Throw `DatasetStorageFullError` when storage is full, so callers learn why.
+     */
+    account(
+      allocation: Readonly<CheckpointStageAllocation> & { readonly needed?: boolean },
+    ): unknown;
   };
 }
 type Worker = {
@@ -266,6 +278,8 @@ type Worker = {
   directory: string;
   cursor: DatasetCursor;
   tables: string[];
+  /** When it was ready to serve, after any replay, on the `performance.now()` clock. */
+  readyAt: number;
 };
 type Job = {
   bytes: number;
@@ -279,12 +293,13 @@ type Job = {
 };
 type Lane = {
   scope: DatasetScope;
+  account: string;
   lifecycle: AbortController;
-  admission?: { bytes: number; deadline: number };
-  idleWork?: Promise<void>;
+  /** The running job. It counts as waiting until it has a worker. */
+  admission?: { bytes: number; deadline: number; waiting: boolean };
   queue: Job[];
   active: boolean;
-  lastUsed: number;
+  idleSince: number;
   worker?: Worker;
   stopping?: Promise<void>;
   idle?: ReturnType<typeof setTimeout>;
@@ -296,21 +311,29 @@ type Lane = {
 const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const REOPEN_WAIT_MS = 5_000;
 /**
- * Collections saving a checkpoint at once, however many workers run. Each save reserves its Collection's whole size
- * limit, 128 MiB by default, so more could fill a desktop home's 1 GiB and push out saved app versions.
+ * Collections saving a checkpoint at once, however many workers run. Each save holds room for two copies of its
+ * Collection, up to 128 MiB each by default, so more could fill a desktop home's 1 GiB and push out saved app versions.
  */
 const MAX_CHECKPOINT_SAVES = 4;
 /** A dataset whose reopen ran out of time or CPU refuses to reopen until its wait ends. */
 export class DatasetReopenWaitError extends Error {
   readonly code = "dataset_reopen_wait";
-  constructor(readonly retryAfterMs: number) {
+  constructor(
+    readonly retryAfterMs: number,
+    /** Set when full storage is the reason: the host's words for it, which callers may see. */
+    readonly storageFull?: string,
+  ) {
     const unit = retryAfterMs >= 60_000 ? "minute" : "second";
     const count = Math.ceil(retryAfterMs / (unit === "minute" ? 60_000 : 1000));
     super(
-      `This Collection is waiting to reopen. Try again in ${count} ${unit}${count === 1 ? "" : "s"}.`,
+      `${storageFull ?? "This Collection is waiting to reopen."} Try again in ${count} ${unit}${count === 1 ? "" : "s"}.`,
     );
     this.name = "DatasetReopenWaitError";
   }
+}
+/** The host has no room for a Collection's copy. Callers see the message, so the host keeps paths and sizes out of it. */
+export class DatasetStorageFullError extends Error {
+  override readonly name = "DatasetStorageFullError";
 }
 const WORKER_FAILURES = new Set([
   "worker_budget",
@@ -323,6 +346,16 @@ const WORKER_FAILURES = new Set([
   "queue_full",
   "queue_deadline",
 ]);
+async function fileBytes(path: string, optional = false): Promise<number> {
+  try {
+    const info = await lstat(path);
+    if (!info.isFile()) throw new Error("A Collection's working file is not a regular file.");
+    return info.size;
+  } catch (error) {
+    if (optional && (error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    throw error;
+  }
+}
 const waitedTooLong = () =>
   new PersistentRuntimeError(
     "queue_deadline",
@@ -344,7 +377,7 @@ const inactive = () =>
  */
 export function isDatasetWorkerFailure(
   error: unknown,
-): error is Error & { code: string; retryAfterMs?: number } {
+): error is Error & { code: string; retryAfterMs?: number; storageFull?: string } {
   const code = (error as { code?: unknown } | undefined)?.code,
     retryAfterMs = (error as { retryAfterMs?: unknown } | undefined)?.retryAfterMs;
   return (
@@ -470,15 +503,18 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   }
   const lanes = new Map<string, Lane>();
   const blockedMaintenance = new Set<string>();
-  const maintenanceWarnings = new Set<string>();
+  /** Collections whose copy could not be saved, with the storage reason last logged. Other causes share one entry. */
+  const maintenanceWarnings = new Map<string, string>();
   const maintenance = new Map<string, { cancel: AbortController; done: Promise<void> }>();
   const candidates = new Map<string, Candidate>();
   const candidateCleanup = new Set<Promise<void>>();
-  // A failed reopen or uncached replay would repeat the same work, so each
-  // doubles the wait before the next reopen. The count starts over
-  // once the longest wait has passed since the last wait ended.
-  const reopenWaits = new Map<string, { failures: number; untilMs: number }>();
-  function recordReopenWait(scope: DatasetScope): number {
+  // A failed reopen would repeat the same work, so each doubles the wait before the next one.
+  // The count starts over once the longest wait has passed since the last wait ended.
+  const reopenWaits = new Map<
+    string,
+    { failures: number; untilMs: number; storageFull?: string }
+  >();
+  function recordReopenWait(scope: DatasetScope, storageFull?: string): number {
     if (!reopenWaitCapMs) return 0;
     const key = JSON.stringify(scope),
       previous = reopenWaits.get(key),
@@ -486,11 +522,14 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     const failures =
       previous && at - previous.untilMs < reopenWaitCapMs ? previous.failures + 1 : 1;
     const retryAfterMs = Math.min(REOPEN_WAIT_MS * 2 ** (failures - 1), reopenWaitCapMs);
-    reopenWaits.set(key, { failures, untilMs: at + retryAfterMs });
+    reopenWaits.set(key, { failures, untilMs: at + retryAfterMs, storageFull });
     return retryAfterMs;
   }
   function reopenFailure(scope: DatasetScope, error: unknown): unknown {
-    const retryAfterMs = recordReopenWait(scope);
+    const retryAfterMs = recordReopenWait(
+      scope,
+      error instanceof PersistentRuntimeError ? error.storageFull : undefined,
+    );
     if (!retryAfterMs) return error;
     // A storage or validation error can name host paths, so callers get a plain one.
     const failure =
@@ -507,19 +546,37 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     return failure;
   }
   let preparingCandidates = 0;
-  let closed = false,
-    workerCount = 0,
-    useSequence = 0,
-    queuedCount = 0,
-    queuedBytes = 0,
-    capacityWaiters = 0,
-    capacityWaitBytes = 0;
+  let closed = false;
+  const turns = createWorkerTurns<Lane>({
+    maxWorkers,
+    stopIdle(lane) {
+      if (lane.idle) clearTimeout(lane.idle);
+      lane.idle = undefined;
+      // Another Collection's cleanup error is not the waiting request's. Its lane goes once nothing uses it.
+      void stopWorker(lane)
+        .catch(() => {})
+        .then(() => pump(lane));
+    },
+  });
   const now = options.nowMs ?? Date.now,
     requestId = orderedRequestIds(now);
-  /** Requests queued in lanes or waiting for a worker share one limit. */
-  function refuseWaiting(bytes: number): void {
-    const requests = queuedCount + capacityWaiters,
-      waitingBytes = queuedBytes + capacityWaitBytes;
+  /**
+   * Requests queued in lanes or waiting for a worker share one limit. An account with work waiting is refused once
+   * that and its new request pass half the limit, or the room left. One with none waiting may use all that is left.
+   */
+  function refuseWaiting(account: string, bytes: number): void {
+    let requests = 0,
+      waitingBytes = 0,
+      ownRequests = 0,
+      ownBytes = 0;
+    for (const lane of lanes.values())
+      for (const job of lane.admission?.waiting ? [lane.admission, ...lane.queue] : lane.queue) {
+        requests++;
+        waitingBytes += job.bytes;
+        if (!options.accountOf || lane.account !== account) continue;
+        ownRequests++;
+        ownBytes += job.bytes;
+      }
     if (requests >= MAX_WAITING_REQUESTS)
       throw tooMuchWork(
         `dohc has ${requests} Collection requests waiting, which is its limit. Try again in a moment.`,
@@ -528,12 +585,25 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       throw tooMuchWork(
         `dohc has ${mebibytes(waitingBytes)} MiB of Collection work waiting, and this request's ${mebibytes(bytes)} MiB would pass its limit of 16 MiB. Try again in a moment.`,
       );
+    if (ownRequests >= MAX_WAITING_REQUESTS - requests)
+      throw tooMuchWork(
+        `This account has ${ownRequests} Collection requests waiting, and dohc keeps its last ${MAX_WAITING_REQUESTS - requests} places for others. Try again in a moment.`,
+      );
+    const ownLimit = Math.min(
+      MAX_WAITING_BYTES / (ownRequests ? 2 : 1),
+      MAX_WAITING_BYTES - waitingBytes,
+    );
+    if (ownBytes + bytes > ownLimit)
+      throw tooMuchWork(
+        `This account has ${mebibytes(ownBytes)} MiB of Collection work waiting. With this request's ${mebibytes(bytes)} MiB it would pass the ${mebibytes(ownLimit)} MiB it can have waiting now. Try again in a moment.`,
+      );
   }
 
   function reportMaintenanceError(scope: DatasetScope, error: unknown): void {
-    const key = JSON.stringify(scope);
-    if (maintenanceWarnings.has(key)) return;
-    maintenanceWarnings.add(key);
+    const key = JSON.stringify(scope),
+      reason = error instanceof DatasetStorageFullError ? error.message : "";
+    if (maintenanceWarnings.get(key) === reason) return;
+    maintenanceWarnings.set(key, reason);
     try {
       options.onMaintenanceError?.({ ...scope }, error);
     } catch {
@@ -544,20 +614,29 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     lane: Lane,
     reason: "ordinary" | "replay-checkpoint" | "replay-tail" = "ordinary",
     signal?: AbortSignal,
-  ): Promise<boolean> {
+  ): Promise<void> {
     const afterCostlyReplay = reason !== "ordinary";
-    const storage = options.maintenanceStorage,
+    const needed = reason === "replay-checkpoint";
+    const storage = options.maintenanceStorage && {
+        ...options.maintenanceStorage,
+        account: (allocation: Readonly<CheckpointStageAllocation>) =>
+          options.maintenanceStorage!.account({ ...allocation, needed }),
+      },
       worker = lane.worker;
     const key = JSON.stringify(lane.scope);
-    if (!storage || !worker || closed) return true;
-    const notSaved = (cause?: unknown) =>
-      Object.assign(
+    if (!storage || !worker || closed) return;
+    const notSaved = (cause?: unknown) => {
+      const storageFull = cause instanceof DatasetStorageFullError ? cause.message : undefined;
+      return Object.assign(
         new PersistentRuntimeError(
           "replay_not_saved",
-          "dohc could not save this Collection's records. Try again.",
+          storageFull
+            ? `${storageFull} Try again later.`
+            : "dohc could not save this Collection's records. Try again.",
         ),
-        { cause },
+        { cause, storageFull },
       );
+    };
     const full = () => maintenance.size >= Math.min(maxWorkers, MAX_CHECKPOINT_SAVES);
     if (afterCostlyReplay) {
       await maintenance.get(key)?.done;
@@ -577,8 +656,8 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       stop.throwIfAborted();
     }
     if (blockedMaintenance.has(key) || maintenance.has(key) || full()) {
-      if (reason === "replay-checkpoint") throw notSaved();
-      return false;
+      if (needed) throw notSaved();
+      return;
     }
     const expected = { ...worker.cursor },
       cancel = new AbortController();
@@ -586,7 +665,6 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     let path: string | undefined,
       directory: string | undefined,
       captured = false,
-      installed = false,
       failure: unknown;
     let releaseCapture!: () => void;
     const captureReady = new Promise<void>((resolve) => (releaseCapture = resolve));
@@ -621,11 +699,18 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         )
           return;
         lane.nextMaterializationRevision = expected.revision + materializationEvents;
-        // Account the physical snapshot before SQLite creates it, including its overlap with chunk staging.
+        // Account the physical snapshot before SQLite creates it, including its overlap with chunk staging. Nothing
+        // writes until it is captured, and every page it can hold is in one of these files.
+        const reservedBytes = Math.min(
+          (await fileBytes(join(worker.directory, "app.sqlite"))) +
+            (await fileBytes(join(worker.directory, "app.sqlite-wal"), true)),
+          current.capacityBytes,
+        );
+        authorize();
         reservations.push(
           options.journal.stageCheckpoint({
             scope: lane.scope,
-            expectedBytes: current.capacityBytes,
+            expectedBytes: reservedBytes,
             sha256: digest(`materialization-reservation-${randomUUID()}`),
             authorize,
             account: storage.account,
@@ -642,12 +727,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         )
           throw new Error("The Collection changed while dohc saved its records.");
         const info = await lstat(path);
-        if (
-          !info.isFile() ||
-          info.isSymbolicLink() ||
-          info.size < 100 ||
-          info.size > current.capacityBytes
-        )
+        if (!info.isFile() || info.isSymbolicLink() || info.size < 100 || info.size > reservedBytes)
           throw new Error("This Collection's records are larger than the space reserved for them.");
         // The immutable snapshot owns its cursor and directory. Later operations can use the worker.
         captured = true;
@@ -699,7 +779,6 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
                 bytes: allocation.bytes - allocation.stagedCreditBytes - allocation.releasedBytes,
               }),
           });
-          installed = true;
           reopenWaits.delete(key);
           maintenanceWarnings.delete(JSON.stringify(lane.scope));
           reservations.pop();
@@ -742,16 +821,9 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     maintenance.set(key, { cancel, done });
     // Ordinary maintenance lets foreground work continue once its snapshot is
     // captured. Admitted replay maintenance waits until its cache is installed.
-    if (!afterCostlyReplay) {
-      await captureReady;
-      return true;
-    }
+    if (!afterCostlyReplay) return captureReady;
     await done;
-    if (failure !== undefined) {
-      if (reason === "replay-checkpoint") throw notSaved(failure);
-      return installed;
-    }
-    return true;
+    if (failure !== undefined && needed) throw notSaved(failure);
   }
   async function cancelMaintenance(scope: DatasetScope): Promise<void> {
     const task = maintenance.get(JSON.stringify(scope));
@@ -824,16 +896,18 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   async function removeDirectory(path: string): Promise<void> {
     await ownership!.removeDirectory(path);
   }
-  async function stopWorker(lane: Lane): Promise<void> {
+  /** With `replace`, the lane keeps its place among the workers for the one it opens next. */
+  async function stopWorker(lane: Lane, replace = false): Promise<void> {
     if (lane.stopping) return lane.stopping;
     const worker = lane.worker;
     if (!worker) return;
     lane.worker = undefined;
+    const stopped = replace ? undefined : turns.stopping(lane);
     lane.stopping = (async () => {
       try {
         await worker.runtime.close();
       } finally {
-        workerCount--;
+        stopped?.();
         await removeDirectory(worker.directory);
       }
     })();
@@ -860,7 +934,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   async function waitForCapacity(
     lane: Lane,
     input: DatasetAccess,
-    pending: Promise<void>[],
+    pending: Promise<void>,
   ): Promise<void> {
     standing(input);
     lane.lifecycle.signal.throwIfAborted();
@@ -877,7 +951,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         if (input.signal?.aborted || lane.lifecycle.signal.aborted) abort();
         timer = setTimeout(() => reject(waitedTooLong()), remaining);
         // A different dataset's cleanup error does not determine this request's authority.
-        void Promise.race(pending.map((promise) => promise.catch(() => {}))).then(resolve);
+        void pending.catch(() => {}).then(resolve);
       });
     } finally {
       if (timer) clearTimeout(timer);
@@ -890,67 +964,23 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     if (!head(input).active) throw inactive();
   }
   /**
-   * Reserves a worker for the lane. While every worker is in use, the request waits, within its queue deadline, for
-   * one to go idle or stop, then stops that idle worker.
+   * Reserves a worker for the lane, unless it already holds one. The request waits for its turn within its queue
+   * deadline. A lane that fails to open its worker gives it up when the job ends.
    */
   async function reserveWorker(lane: Lane, input: DatasetAccess): Promise<void> {
-    let waiting = false;
-    const admitWait = () => {
-      if (waiting) return;
-      refuseWaiting(lane.admission!.bytes);
-      waiting = true;
-      capacityWaiters++;
-      capacityWaitBytes += lane.admission!.bytes;
-    };
-    try {
-      if (lane.stopping) {
-        admitWait();
-        await waitForCapacity(lane, input, [lane.stopping]);
-      }
-      while (workerCount >= maxWorkers) {
-        standing(input);
-        lane.lifecycle.signal.throwIfAborted();
-        let idle: Lane | undefined;
-        for (const candidate of lanes.values()) {
-          if (candidate === lane || candidate.active || !candidate.worker) continue;
-          if (!idle || candidate.lastUsed < idle.lastUsed) idle = candidate;
-        }
-        if (idle) {
-          admitWait();
-          if (idle.idle) clearTimeout(idle.idle);
-          idle.idle = undefined;
-          await waitForCapacity(lane, input, [stopWorker(idle)]);
-        } else {
-          // Wait for another lane's work. A lane never waits for a worker while it holds one,
-          // so the work on a busy worker ends.
-          const pending = [...lanes.values()]
-            .filter((candidate) => candidate !== lane)
-            .flatMap((candidate) =>
-              candidate.idleWork
-                ? [candidate.idleWork]
-                : candidate.stopping
-                  ? [candidate.stopping]
-                  : candidate.active && candidate.done
-                    ? [candidate.done]
-                    : [],
-            );
-          if (!pending.length)
-            throw tooMuchWork("dohc is busy with other Collections. Try again in a moment.");
-          admitWait();
-          await waitForCapacity(lane, input, pending);
-        }
-      }
-      standing(input);
-      lane.lifecycle.signal.throwIfAborted();
-      if (!head(input).active) throw inactive();
-      // Reserve before asynchronous opening so different datasets cannot exceed the pool.
-      workerCount++;
-    } finally {
-      if (waiting) {
-        capacityWaiters--;
-        capacityWaitBytes -= lane.admission!.bytes;
+    if (lane.stopping) await waitForCapacity(lane, input, lane.stopping);
+    if (!turns.holds(lane)) {
+      const given = new Promise<void>((resolve) => turns.ask(lane, resolve));
+      try {
+        if (!turns.holds(lane)) await waitForCapacity(lane, input, given);
+      } finally {
+        turns.leave(lane);
       }
     }
+    standing(input);
+    lane.lifecycle.signal.throwIfAborted();
+    if (!head(input).active) throw inactive();
+    lane.admission!.waiting = false;
   }
   async function openWorker(
     lane: Lane,
@@ -958,7 +988,8 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     reopen: { admitted: boolean },
   ): Promise<Worker> {
     const wait = reopenWaits.get(JSON.stringify(lane.scope));
-    if (wait && now() < wait.untilMs) throw new DatasetReopenWaitError(wait.untilMs - now());
+    if (wait && now() < wait.untilMs)
+      throw new DatasetReopenWaitError(wait.untilMs - now(), wait.storageFull);
     // Before admission, so a host that refuses the folder says why, and the
     // refusal is not counted as a failed reopen.
     const owner = await owned();
@@ -1042,7 +1073,13 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
           },
           options.runtime,
         );
-        return { runtime, directory, cursor: checkpoint.cursor, tables: [...input.tables] };
+        return {
+          runtime,
+          directory,
+          cursor: checkpoint.cursor,
+          tables: [...input.tables],
+          readyAt: performance.now(),
+        };
       }
       let worker: Worker;
       if (cache) {
@@ -1063,7 +1100,6 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       lane.worker = worker;
       return worker;
     } catch (error) {
-      workerCount--;
       if (directory) await removeDirectory(directory);
       throw error;
     }
@@ -1076,15 +1112,18 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       (!sameAuthority(lane.worker.cursor, current.cursor) ||
         !sameTables(lane.worker.tables, input.tables))
     )
-      await stopWorker(lane);
+      await stopWorker(lane, true);
     // Waiting for a worker slot is admission, not reopening, so it earns no wait.
     const previousWorker = lane.worker;
-    const reopen = { admitted: Boolean(previousWorker), uncachedTail: false };
+    const reopen = { admitted: Boolean(previousWorker) };
     try {
       const worker = await reopenAndReplay(lane, input, current.cursor, reopen);
-      if (reopen.uncachedTail) recordReopenWait(lane.scope);
-      // Reusing a recovered worker must not clear its next-reopen wait.
-      else if (worker !== previousWorker) reopenWaits.delete(JSON.stringify(lane.scope));
+      // A new worker clears earlier failures and starts a new turn. A Collection's tables change only with its rules, so
+      // it cannot keep replacing its worker.
+      if (worker !== previousWorker) {
+        reopenWaits.delete(JSON.stringify(lane.scope));
+        worker.readyAt = performance.now();
+      }
       return worker;
     } catch (error) {
       if (!reopen.admitted || !reopenFailed(lane, input, current.cursor)) throw error;
@@ -1108,7 +1147,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     lane: Lane,
     input: DatasetAccess,
     target: DatasetCursor,
-    reopen: { admitted: boolean; uncachedTail: boolean },
+    reopen: { admitted: boolean },
   ): Promise<Worker> {
     const worker = lane.worker ?? (await openWorker(lane, input, reopen));
     if (worker.cursor.revision > target.revision)
@@ -1158,9 +1197,10 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         checkpointIntervalMs = Math.max(replayCacheMs, 4 * (replayStart - checkpointStart));
       }
     }
-    // Cache a completed replay when capacity allows; its journal remains authoritative.
+    // Cache a completed replay when capacity allows; its journal remains authoritative. Without a cache the next reopen
+    // repeats this replay, which is bounded: with more left after the interval, it had to save above.
     if (replayedSinceCheckpoint && performance.now() - replayStarted >= replayCacheMs) {
-      reopen.uncachedTail = !(await maintainMaterialization(lane, "replay-tail", input.signal));
+      await maintainMaterialization(lane, "replay-tail", input.signal);
       if (!lane.worker)
         throw new PersistentRuntimeError(
           "replay_not_saved",
@@ -1612,7 +1652,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       snapshot: NonNullable<PersistentOpenInput["fieldRecovery"]>;
     },
   ): Promise<Worker> {
-    await stopWorker(lane);
+    await stopWorker(lane, true);
     const owner = await owned();
     await reserveWorker(lane, input);
     let directory: string | undefined, runtime: PersistentAppBackend | undefined;
@@ -1723,11 +1763,16 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         await batch.flush();
       }
       if (!sameCursor(cursor, through)) throw new Error("This Collection's history is incomplete.");
-      lane.worker = { runtime, directory, cursor: through, tables: [] };
+      lane.worker = {
+        runtime,
+        directory,
+        cursor: through,
+        tables: [],
+        readyAt: performance.now(),
+      };
       return lane.worker;
     } catch (error) {
       await runtime?.close().catch(() => {});
-      workerCount--;
       if (directory) await removeDirectory(directory);
       throw error;
     }
@@ -2167,16 +2212,18 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   ): Promise<T> {
     standing(input);
     const admittedHead = head(input, receipt);
-    refuseWaiting(bytes);
     const key = JSON.stringify(input.scope);
     let lane = lanes.get(key);
+    const account = lane?.account ?? options.accountOf?.(input.scope) ?? "";
+    refuseWaiting(account, bytes);
     if (!lane) {
       lane = {
         scope: input.scope,
+        account,
         lifecycle: new AbortController(),
         queue: [],
         active: false,
-        lastUsed: 0,
+        idleSince: 0,
       };
       lanes.set(key, lane);
     }
@@ -2193,8 +2240,6 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         const index = target.queue.indexOf(job);
         if (index < 0) return;
         target.queue.splice(index, 1);
-        queuedCount--;
-        queuedBytes -= job.bytes;
         clearTimeout(job.timeout);
         input.signal?.removeEventListener("abort", job.abort);
         reject(error);
@@ -2216,8 +2261,6 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       };
       input.signal?.addEventListener("abort", job.abort, { once: true });
       target.queue.push(job);
-      queuedCount++;
-      queuedBytes += bytes;
       pump(target);
       immediateHead = undefined;
     });
@@ -2228,72 +2271,68 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     const job = lane.queue.shift();
     if (!job) {
       if (lane.worker) {
-        lane.lastUsed = ++useSequence;
+        lane.idleSince = performance.now();
         lane.idle = setTimeout(() => {
           lane.active = true;
-          lane.idleWork = (async () => {
+          lane.done = (async () => {
             try {
               await maintainMaterialization(lane);
               await stopWorker(lane);
             } finally {
-              lane.idleWork = undefined;
               lane.active = false;
               pump(lane);
             }
           })();
-          lane.done = lane.idleWork;
           // close observes cleanup failures; timers must not reject without a handler.
           void lane.done.catch(() => {});
         }, idleMs);
         lane.idle.unref();
-      } else if (!lane.stopping) lanes.delete(JSON.stringify(lane.scope));
+        turns.idle();
+      } else if (!lane.stopping) {
+        const key = JSON.stringify(lane.scope);
+        if (lanes.get(key) === lane) lanes.delete(key);
+      }
       return;
     }
     clearTimeout(job.timeout);
-    queuedCount--;
-    queuedBytes -= job.bytes;
     job.signal?.removeEventListener("abort", job.abort);
     lane.active = true;
-    lane.admission = { bytes: job.bytes, deadline: job.deadline };
+    lane.admission = { bytes: job.bytes, deadline: job.deadline, waiting: !lane.worker };
     lane.done = (async () => {
-      let released = false;
+      let settle = () => {};
       try {
         const result = await job.work();
+        settle = () => job.resolve(result);
         if (
           options.maintenanceStorage &&
           lane.worker &&
           !blockedMaintenance.has(JSON.stringify(lane.scope)) &&
           lane.worker.cursor.revision >= (lane.nextMaterializationRevision ?? materializationEvents)
         ) {
-          job.resolve(result);
+          settle();
           // Capture an immutable cache, then let foreground work continue during its staging.
-          lane.idleWork = (async () => {
-            try {
-              await new Promise<void>((resolve) => setImmediate(resolve));
-              await maintainMaterialization(lane);
-            } finally {
-              lane.idleWork = undefined;
-            }
-          })();
-          await lane.idleWork;
-        } else {
-          released = true;
-          lane.admission = undefined;
-          lane.active = false;
-          pump(lane);
-          job.resolve(result);
-          return;
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          await maintainMaterialization(lane);
         }
       } catch (error) {
-        job.reject(error);
-      } finally {
-        if (!released) {
-          lane.admission = undefined;
-          lane.active = false;
-          pump(lane);
+        settle = () => job.reject(error);
+      }
+      lane.admission = undefined;
+      try {
+        if (!lane.worker) turns.release(lane);
+        else if (turns.turnOver(lane)) {
+          // This job is over, so its caller does not wait for the worker to stop.
+          settle();
+          await stopWorker(lane);
         }
+      } finally {
+        lane.active = false;
+        pump(lane);
+        settle();
       }
     })();
+    // close observes a cleanup failure. It is not the caller's.
+    void lane.done.catch(() => {});
   }
 
   function migrationInput(raw: DatasetMigration): DatasetMigration {
@@ -2559,8 +2598,6 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         lane.idle = undefined;
       }
       for (const job of lane.queue.splice(0)) {
-        queuedCount--;
-        queuedBytes -= job.bytes;
         clearTimeout(job.timeout);
         job.signal?.removeEventListener("abort", job.abort);
         job.reject(deleted());
@@ -2585,8 +2622,6 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
             .abort("dohc closed this workspace's Collections. Open the workspace again.")
             .catch(() => {});
         for (const job of lane.queue.splice(0)) {
-          queuedCount--;
-          queuedBytes -= job.bytes;
           clearTimeout(job.timeout);
           job.signal?.removeEventListener("abort", job.abort);
           job.reject(

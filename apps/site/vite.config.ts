@@ -30,14 +30,10 @@ const PAGE_BY_ROUTE = new Map(GENERATED_PAGES.map((page) => [page.route, page]))
 const PAGE_BY_MD = new Map(GENERATED_PAGES.map((page) => [`/${page.markdownPath}`, page]));
 
 function exampleZip(slug: string) {
-  // Ship only the committed example, never local files dropped into its folder.
-  return execFileSync(
-    "git",
-    ["archive", "--format=zip", "--add-file=LICENSE", "HEAD:examples", slug],
-    {
-      cwd: REPO_ROOT,
-    },
-  );
+  // Ship only the committed example and its license, never local files dropped into its folder.
+  return execFileSync("git", ["archive", "--format=zip", "HEAD:examples", "LICENSE", slug], {
+    cwd: REPO_ROOT,
+  });
 }
 
 // The demo renders the desktop's styles inside a shadow root, where `:root`

@@ -117,6 +117,7 @@ async function setup(options: { copies?: boolean; conflictOpen?: boolean } = {})
         reconcile: () => queueMicrotask(pass),
         deleteWorkspaces: async () => undefined,
         failedSyncs: () => new Map(),
+        filling: () => false,
         settled: async () => undefined,
         close: async () => undefined,
       };

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import type { SearchResultsEvent, ImportWorkspaceFilesResult } from "../../ipc/bridgeContract";
@@ -57,50 +57,58 @@ const api = vi.hoisted(() => ({
     ],
   })),
   dataset: vi.fn<(input: { after?: string; action?: string }) => Promise<unknown>>(
-    async ({ after }) => ({
-      kind: "list",
-      nextCursor: after ? null : "second",
-      datasets: after
-        ? [
-            {
-              datasetId: "stock",
-              datasetPath: "orders/dataset.json",
-              name: "Stock",
-              operations: [
-                { kind: "read", readOnly: true, tableId: "item", fieldIds: ["status", "due"] },
-              ],
-              tables: [
-                {
-                  tableId: "item",
-                  name: "Items",
-                  fields: [
-                    {
-                      fieldId: "status",
-                      name: "Status",
-                      type: "select",
-                      options: ["Open", "Done"],
-                    },
-                    { fieldId: "due", name: "Due", type: "date" },
-                    { fieldId: "internal", name: "Internal", type: "date" },
-                  ],
-                },
-              ],
-            },
-          ]
-        : [
-            {
-              datasetId: "old",
-              datasetPath: "archive/dataset.json",
-              archived: true,
-              tables: [{ tableId: "old", name: "Archived" }],
-            },
-            {
-              datasetId: "wrong",
-              datasetPath: null,
-              tables: [{ tableId: "bad", name: "Ambiguous" }],
-            },
-          ],
-    }),
+    async ({ after, action }) =>
+      action === "invoke"
+        ? { kind: "invoked", result: { rows: [], nextCursor: null } }
+        : {
+            kind: "list",
+            nextCursor: after ? null : "second",
+            datasets: after
+              ? [
+                  {
+                    datasetId: "stock",
+                    datasetPath: "orders/dataset.json",
+                    name: "Stock",
+                    operations: [
+                      {
+                        kind: "read",
+                        readOnly: true,
+                        tableId: "item",
+                        fieldIds: ["status", "due"],
+                      },
+                    ],
+                    tables: [
+                      {
+                        tableId: "item",
+                        name: "Items",
+                        fields: [
+                          {
+                            fieldId: "status",
+                            name: "Status",
+                            type: "select",
+                            options: ["Open", "Done"],
+                          },
+                          { fieldId: "due", name: "Due", type: "date" },
+                          { fieldId: "internal", name: "Internal", type: "date" },
+                        ],
+                      },
+                    ],
+                  },
+                ]
+              : [
+                  {
+                    datasetId: "old",
+                    datasetPath: "archive/dataset.json",
+                    archived: true,
+                    tables: [{ tableId: "old", name: "Archived" }],
+                  },
+                  {
+                    datasetId: "wrong",
+                    datasetPath: null,
+                    tables: [{ tableId: "bad", name: "Ambiguous" }],
+                  },
+                ],
+          },
   ),
   importWorkspaceFiles: vi.fn<() => Promise<ImportWorkspaceFilesResult>>(),
   writeWorkspaceAsset: vi.fn(async () => {}),
@@ -130,6 +138,7 @@ function context() {
     channel: {} as CanvasContext["channel"],
     files: [
       { path: folder + "/canvas.dohc.json", kind: "file" },
+      { path: folder + "/canvas.background.svg", kind: "file" },
       { path: folder + "/flyer.pdf", kind: "file" },
       { path: "orders/intro.md", kind: "file" },
     ],
@@ -231,14 +240,19 @@ it("starts a blank table, board or calendar from an empty home and places it", a
     const definition = created();
     const [table] = definition.tables;
     expect(definition.schemaPath).toBe("Tasks/schema.sql");
-    expect(ctx.open).toHaveBeenCalledExactlyOnceWith({
-      kind: "table",
-      path: "Tasks/dataset.json",
-      datasetId: definition.datasetId,
-      tableId: table!.tableId,
-      name: "Tasks",
-      ...(view && { view: { kind: view, field: table!.fields[2]!.fieldId } }),
-    });
+    // "edit" opens a table ready for its first record.
+    expect(ctx.open).toHaveBeenCalledExactlyOnceWith(
+      {
+        kind: "table",
+        path: "Tasks/dataset.json",
+        datasetId: definition.datasetId,
+        tableId: table!.tableId,
+        name: "Tasks",
+        ...(view && { view: { kind: view, field: table!.fields[2]!.fieldId } }),
+      },
+      undefined,
+      view ? undefined : "edit",
+    );
     // A failure to place it names the list, not its dataset.json.
     expect(sourceName(vi.mocked(ctx.open).mock.calls[0]![0] as Source)).toBe("Tasks");
     expect(ctx.refresh).toHaveBeenCalled();
@@ -711,6 +725,7 @@ it("keeps browsing in Files, skips cancelled folders and previews before adding"
   expect(api.createWorkspaceFolder).not.toHaveBeenCalled();
   fireEvent.click(screen.getByText("Print fair"));
   expect(screen.queryByText("canvas.dohc.json")).toBeNull();
+  expect(screen.queryByText("canvas.background.svg")).toBeNull();
   fireEvent.click(screen.getByLabelText("Preview flyer.pdf"));
   expect(screen.getByText("Viewing " + folder + "/flyer.pdf")).toBeTruthy();
   expect(ctx.open).not.toHaveBeenCalled();
@@ -1586,5 +1601,153 @@ it("opens a note Search found by its text at the matching line, placed or not", 
       });
       return { status: "accepted" };
     });
+  }
+});
+
+type Read = { action?: string; input: { search: string; after?: unknown } };
+async function searchTables(search: string, read: (input: Read) => Promise<unknown>) {
+  api.dataset.mockImplementation(async (input) => {
+    const asked = input as unknown as Read;
+    if (asked.action === "cancelInvoke") return { kind: "cancelled" };
+    return asked.action === "invoke" ? read(asked) : listed(input);
+  });
+  render(
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasAdd ctx={context()} search close={vi.fn()} />
+    </WorkspaceSessionProvider>,
+  );
+  fireEvent.change(screen.getByRole("textbox"), { target: { value: search } });
+}
+const page = (rows: { id: string; status: string }[], nextCursor: unknown = null) => ({
+  kind: "invoked",
+  result: {
+    rows: rows.map(({ id, status }) => ({ id, version: 1, values: { status } })),
+    nextCursor,
+  },
+});
+
+it("finds a table's record past any that match only by an id the table doesn't show", async () => {
+  try {
+    const hidden = Array.from({ length: 50 }, (_, i) => ({ id: `Ope-${i}`, status: "Done" }));
+    await searchTables("Ope", async ({ input }) =>
+      input.after
+        ? page([{ id: "r1", status: "Open" }])
+        : page(hidden, { id: "Ope-49", value: "Ope-49" }),
+    );
+    const found = await screen.findByRole("button", { name: /^Preview Open/ });
+    expect(found.textContent).toContain("Items");
+    expect(screen.queryByRole("button", { name: /Done/ })).toBeNull();
+  } finally {
+    api.dataset.mockImplementation(listed);
+  }
+});
+
+it("never says a table it couldn't search holds no matches", async () => {
+  try {
+    await searchTables("Shut", async () => {
+      throw Error("The table is busy.");
+    });
+    await screen.findByText("Some tables couldn’t be searched.");
+    expect(screen.queryByText("No matches")).toBeNull();
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "x".repeat(201) } });
+    await screen.findByText(/Table searches accept 200 characters/);
+    expect(screen.queryByText("No matches")).toBeNull();
+  } finally {
+    api.dataset.mockImplementation(listed);
+  }
+});
+
+it("shows a table's records while a slow one still searches, then says that one couldn't be searched", async () => {
+  const many = async (input: { after?: string; action?: string }) => {
+    const page = (await listed(input)) as { datasets: Record<string, unknown>[] };
+    const [stock] = page.datasets.filter(({ datasetId }) => datasetId === "stock");
+    // Six tables that never answer come before the one that does.
+    const stuck = Array.from({ length: 6 }, (_, i) => ({
+      ...stock,
+      datasetId: `stuck-${i}`,
+      datasetPath: `stuck-${i}/dataset.json`,
+    }));
+    return stock ? { ...page, datasets: [...stuck, stock] } : page;
+  };
+  const cancelled = vi.fn();
+  api.dataset.mockImplementation(async (input) => {
+    const asked = input as unknown as Read & { datasetPath: string };
+    if (asked.action === "cancelInvoke") return cancelled();
+    if (asked.action !== "invoke") return many(input);
+    return asked.datasetPath.startsWith("stuck")
+      ? new Promise(() => {})
+      : page([{ id: "r1", status: "Open" }]);
+  });
+  try {
+    render(
+      <WorkspaceSessionProvider workspaceId="home">
+        <CanvasAdd ctx={context()} search close={vi.fn()} />
+      </WorkspaceSessionProvider>,
+    );
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Ope" } });
+    await screen.findByRole("button", { name: /^Preview Open/ }, { timeout: 2_000 });
+    expect(screen.queryByText("Some tables couldn’t be searched.")).toBeNull();
+    expect(cancelled).not.toHaveBeenCalled();
+    await screen.findByText("Some tables couldn’t be searched.", {}, { timeout: 6_000 });
+    expect(cancelled).toHaveBeenCalledTimes(6);
+    expect(screen.getByRole("button", { name: /^Preview Open/ })).toBeTruthy();
+  } finally {
+    api.dataset.mockImplementation(listed);
+  }
+}, 10_000);
+
+it("shows a recovered table's records on Try again while another still can't be reached", async () => {
+  const second = async (input: { after?: string; action?: string }) => {
+    const page = (await listed(input)) as { datasets: Record<string, unknown>[] };
+    const [stock] = page.datasets.filter(({ datasetId }) => datasetId === "stock");
+    const other = { ...stock, datasetId: "other", datasetPath: "other/dataset.json" };
+    return stock ? { ...page, datasets: [stock, other] } : page;
+  };
+  let again = false;
+  api.dataset.mockImplementation(async (input) => {
+    const asked = input as unknown as Read & { datasetPath: string };
+    if (asked.action === "cancelInvoke") return { kind: "cancelled" };
+    if (asked.action !== "invoke") return second(input);
+    if (!again) throw Error("The server is away.");
+    return asked.datasetPath.startsWith("other")
+      ? new Promise(() => {})
+      : page([{ id: "r1", status: "Open" }]);
+  });
+  try {
+    render(
+      <WorkspaceSessionProvider workspaceId="home">
+        <CanvasAdd ctx={context()} search close={vi.fn()} />
+      </WorkspaceSessionProvider>,
+    );
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Ope" } });
+    const failed = await screen.findByText("Some tables couldn’t be searched.");
+    again = true;
+    fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+    // Well before the other table's three seconds are up.
+    await screen.findByRole("button", { name: /^Preview Open/ }, { timeout: 1_500 });
+  } finally {
+    api.dataset.mockImplementation(listed);
+  }
+});
+
+it("stops waiting for a slow table and cancels its search", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((ms) => {
+    const stop = new AbortController();
+    setTimeout(() => stop.abort(Error("Timed out.")), ms);
+    return stop.signal;
+  });
+  try {
+    await searchTables("Ope", () => new Promise(() => {}));
+    await waitFor(() =>
+      expect(api.dataset).toHaveBeenCalledWith(expect.objectContaining({ action: "invoke" })),
+    );
+    await act(() => vi.advanceTimersByTimeAsync(3_000));
+    await screen.findByText("Some tables couldn’t be searched.");
+    expect(api.dataset).toHaveBeenCalledWith(expect.objectContaining({ action: "cancelInvoke" }));
+  } finally {
+    vi.useRealTimers();
+    timeout.mockRestore();
+    api.dataset.mockImplementation(listed);
   }
 });

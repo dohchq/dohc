@@ -639,12 +639,13 @@ Apply the setting without stopping the rest of the deployment:
 node tools/self-host/bootstrap.mjs start
 ```
 
-A copy the phone has also read stays for one day after the restart or the phone's last read, then goes with its run history.
-With automations off, a read from the phone or a personal agent still makes a copy of the workspace under `/host-data`.
+A copy the phone or a browser search has also read stays for one day after the restart or the last such read, then goes with its run history.
+With automations off, a read from the phone or a personal agent, or a search in the owner's browser, still makes a copy of the workspace under `/host-data`.
 That copy goes a day after the last read.
 At startup, the server ends the phone and personal-agent hold on a copy whose workspace has **Show on phone** turned off, or has a new owner.
 Such a copy goes at once unless an automation still uses it.
 To keep a workspace's phone reads off the server, turn off **Show on phone** for it in the phone's Settings.
+That also turns off search for it in a browser, which reads the same copy.
 The synced workspace files remain in the relay.
 At the owner's next desktop check-in, schedules move back to that computer.
 Set `DOHC_RELAY_AUTOMATIONS=1` and restart to enable server automations again.
@@ -731,7 +732,8 @@ An account at its storage limit keeps reading, deleting files or messages, settl
 The server refuses new uploads and new content writes with `quota_exceeded` and tells the owner the limit, the unit and the current usage.
 People the owner shares with only see that the workspace has reached its storage limit.
 After a refused upload, desktop dohc keeps downloading changes from other devices. It keeps the refused work on that computer, shows that it isn't sent, and tries again by itself.
-Deleting files may not lower usage, because sync history keeps their contents. To let uploads continue, raise the limit.
+Deleting files may not lower usage, because sync history keeps their contents. Permanently deleting a Collection does. To let uploads continue, do that or raise the limit.
+A Collection that needs a new saved copy to open can take an account past its limit, by 2 GiB at most and only while the server has at least 3 GiB free. Its workspace's own limit still applies.
 Desktop Settings shows the account's usage against its limits.
 
 To link Settings to the page where people change plan, set `DOHC_SERVER_BILLING_URL` to an `https://` address (`http://` is accepted for local testing).

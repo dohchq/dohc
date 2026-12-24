@@ -165,6 +165,7 @@ import {
 import * as automationHostStorage from "./storage/automationHosts";
 import * as automationWorkspaceStorage from "./storage/automationWorkspaces";
 import * as accountWorkspaceStorage from "./storage/accountWorkspaces";
+import { listOpenQuestions } from "./storage/openQuestions";
 import * as operationRecordStorage from "./storage/operationRecords";
 import * as chatWakeStorage from "./storage/chatWakes";
 import * as accountFeedStorage from "./storage/accountFeed";
@@ -425,6 +426,7 @@ export function openSyncRelayStorage(
       {
         pushConfigured: options.pushConfigured ?? false,
         apnsConfigured: options.apnsConfigured ?? false,
+        directory: dirname(resolved),
         workspaceQuotaBytes,
         accountLimits: options.accountLimits ?? UNLIMITED_ACCOUNT,
         blobGraceMs,
@@ -574,7 +576,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   constructor(
     readonly db: SqliteDb,
-    readonly options: Required<Omit<OpenSyncRelayStorageOptions, "liveTickets" | "opened">>,
+    readonly options: import("./storage/context").StorageContext["options"],
     private readonly liveTickets: LiveTicketStoragePolicy | undefined,
     private readonly owner: RelayWriteOwner,
   ) {
@@ -1262,6 +1264,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return noticeStorage.readNoticeChanges(this, input);
   }
 
+  agentRunEnded(input: Parameters<typeof noticeStorage.agentRunEnded>[1]): boolean {
+    return noticeStorage.agentRunEnded(this, input);
+  }
+
   noticeHead(recipientUserId: string): number {
     return noticeStorage.noticeHead(this, recipientUserId);
   }
@@ -1426,6 +1432,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return accountWorkspaceStorage.listAccountWorkspaces(this, userId);
   }
 
+  listOpenQuestions(userId: string) {
+    return listOpenQuestions(this, userId);
+  }
+
   showsOnPhone(userId: string, workspaceId: string) {
     return accountWorkspaceStorage.showsOnPhone(this, userId, workspaceId);
   }
@@ -1534,6 +1544,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   declaredAgentNames(input: { accountId: string; workspaceId: string }) {
     return chatWakeStorage.declaredAgentNames(this, input);
+  }
+
+  declaredRunnerName(input: Parameters<typeof chatWakeStorage.declaredRunnerName>[1]) {
+    return chatWakeStorage.declaredRunnerName(this, input);
   }
 
   chatWakeHead(accountId: string) {
@@ -2624,6 +2638,14 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   /** Folders inside a canvas folder that hold or held a list on main. A canvas share leaves them out. */
   canvasListFolders(workspaceId: string): string[] {
     return readCanvasListFolders(this.db, workspaceId);
+  }
+
+  currentFileRelaySeq(input: {
+    workspaceId: string;
+    versionId: string;
+    path: string;
+  }): number | null {
+    return currentFilesStorage.currentFileRelaySeq(this, input);
   }
 
   isCurrentFileState(input: {

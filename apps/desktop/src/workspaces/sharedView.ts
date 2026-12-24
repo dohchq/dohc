@@ -12,7 +12,7 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
-import type { BigIntStats } from "node:fs";
+import { constants, type BigIntStats } from "node:fs";
 import { basename, dirname, join, posix, relative, resolve, sep } from "node:path";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
@@ -699,7 +699,8 @@ export function withShareViewRefreshLifecycleLock<T>(
 }
 
 async function syncFolder(folder: string): Promise<void> {
-  const dir = await open(folder, "r");
+  // On POSIX only a folder opens, so a pipe in its place can't hold this up.
+  const dir = await open(folder, constants.O_RDONLY | (constants.O_DIRECTORY ?? 0));
   try {
     await dir.sync();
   } catch (error) {
@@ -709,6 +710,27 @@ async function syncFolder(folder: string): Promise<void> {
     await dir.close();
   }
 }
+
+// In a power cut, a rename or delete can come undone until its folder is
+// flushed. The old file, or the gap, would then look like the person's edit, so
+// this runs before a record forgets the path. Each folder on the way may be new.
+async function flushFoldersOf(rootPath: string, paths: Iterable<string>): Promise<void> {
+  const folders = new Set<string>([rootPath]);
+  for (const path of paths) {
+    let folder = rootPath;
+    for (const name of path.split("/").slice(0, -1)) {
+      folder = join(folder, name);
+      folders.add(folder);
+    }
+  }
+  for (const folder of folders) {
+    await syncFolder(folder).catch((error: NodeJS.ErrnoException) => {
+      // A folder that is gone or that dohc may not open must not stop a refresh.
+      if (!UNOPENED_FOLDER_CODES.has(error.code ?? "")) throw error;
+    });
+  }
+}
+const UNOPENED_FOLDER_CODES = new Set(["ENOENT", "ENOTDIR", "EACCES", "EPERM", "EBUSY"]);
 
 // What a refresh says when the view's open has not prepared `.dohc/local`.
 const NOT_OPENED_REFUSAL =
@@ -740,17 +762,10 @@ async function writeRecord(
   content: string,
 ): Promise<void> {
   const folder = await recordsFolderForWrite(records);
-  // Flush before publish, so a crash can't lose a record that protects work.
-  await atomicReplaceFile(join(folder, name), async (temporary) => {
-    // 0600 whatever the umask: the reader refuses a record others can write.
-    const handle = await open(temporary, "wx", 0o600);
-    try {
-      await handle.writeFile(content, "utf8");
-      await handle.sync();
-    } finally {
-      await handle.close();
-    }
-  });
+  // 0600 whatever the umask: the reader refuses a record others can write.
+  await atomicReplaceFile(join(folder, name), (temporary) =>
+    writeFile(temporary, content, { flag: "wx", mode: 0o600 }),
+  );
   await syncFolder(folder);
 }
 
@@ -1067,6 +1082,7 @@ async function clearPendingCounts(
       const pending = await readPendingFileUnlocked(records.rootPath);
       const { counts, projected } = pending;
       let changed = false;
+      const forgotten: string[] = [];
       for (const path of new Set(paths)) {
         const count = counts[path];
         if (count === undefined) continue;
@@ -1074,11 +1090,14 @@ async function clearPendingCounts(
         if (all || count <= 1) {
           delete counts[path];
           delete projected[path];
+          forgotten.push(path);
         } else {
           counts[path] = count - 1;
         }
       }
-      if (changed) await writePendingFileUnlocked(records, pending);
+      if (!changed) return;
+      if (forgotten.length > 0) await flushFoldersOf(records.rootPath, forgotten);
+      await writePendingFileUnlocked(records, pending);
     },
   );
 }
@@ -1379,6 +1398,7 @@ async function mutateCollisionRecord(
       const before = current.size;
       for (const path of paths) current[change](path);
       if (current.size !== before) {
+        if (change === "delete") await flushFoldersOf(records.rootPath, paths);
         await writeCollisionRecordUnlocked(records, shareId, current);
       }
     },

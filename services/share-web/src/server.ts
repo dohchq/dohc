@@ -23,12 +23,14 @@ import { createNamedCollectionsClient, NAMED_COLLECTIONS_API } from "./namedColl
 import { createNamedRecipientChatClient } from "./namedRecipientChat";
 import { createNamedRecipientDocumentsClient } from "./namedRecipientDocuments";
 import { createWorkspaceListClient } from "./workspaceList";
+import { createWorkspaceSearchClient } from "./workspaceSearch";
 import type { NamedLiveBrowserLimits } from "@dohc/ydoc-projection/named-live-browser-transport";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { LINK_SECRET_PATTERN, SHA256_HEX_PATTERN } from "@dohc/security-contract/wire-patterns";
 import {
+  holdSource,
   matchesIfNoneMatch,
   negotiateEncoding,
   precompressStaticAsset,
@@ -90,7 +92,7 @@ import { createPersonalAgentClient } from "./personalAgentClient";
 import { createPersonalLiveClient } from "./personalLiveClient";
 import { COLLECTION_WRITES_PATH, MAX_COLLECTION_WRITE_ENVELOPE_BYTES } from "./collectionWrites";
 import { viewerPage, WORKSPACES_PATH } from "../viewer/src/pages";
-import { WORKSPACES_API } from "../viewer/src/workspacesWire";
+import { WORKSPACE_SEARCH_API, WORKSPACES_API } from "../viewer/src/workspacesWire";
 import { canvasInvitationPathShareId } from "@dohc/workspace-contracts/deep-links";
 import { serveCanvasInvitationPage } from "./canvasInvitationPage";
 import { serveWorkLinkPage } from "./workLinkPage";
@@ -1056,7 +1058,7 @@ export function createShareWebApplication({
   const fetchRelay: RelayFetch = (request) => {
     const headers = new Headers(request.headers);
     headers.set(RELAY_API_VERSION_HEADER, String(RELAY_API_VERSION));
-    return sendToRelay(new Request(request, { headers }));
+    return sendToRelay(holdSource(new Request(request, { headers }), request));
   };
   const publicEditRelease = parsePublicEditRelease(releaseInput);
   if (publicEditRelease && !linkLiveConfig)
@@ -1149,6 +1151,15 @@ export function createShareWebApplication({
     : undefined;
   const workspaceList = namedBrowserSessionLimits
     ? createWorkspaceListClient({
+        relayUrl,
+        publicOrigin: accountAuth!.publicOrigin,
+        exchangeKey: relayExchangeKey!,
+        limits: namedBrowserSessionLimits,
+        fetchRelay,
+      })
+    : undefined;
+  const workspaceSearch = namedBrowserSessionLimits
+    ? createWorkspaceSearchClient({
         relayUrl,
         publicOrigin: accountAuth!.publicOrigin,
         exchangeKey: relayExchangeKey!,
@@ -2508,6 +2519,13 @@ export function createShareWebApplication({
       mark(pathname);
       if (!workspaceList) return refused();
       const result = await workspaceList(request);
+      return response(result.body, { status: result.status, headers: result.headers });
+    }
+
+    if (pathname === WORKSPACE_SEARCH_API) {
+      mark(pathname);
+      if (!workspaceSearch) return refused();
+      const result = await workspaceSearch(request);
       return response(result.body, { status: result.status, headers: result.headers });
     }
 

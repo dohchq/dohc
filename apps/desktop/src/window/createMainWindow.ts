@@ -320,6 +320,11 @@ export function createMainWindow(options?: {
         ...machineProfilePreloadArguments(machineProfile),
       ]),
       webviewTag: role === "workspace",
+      // Refuse sandboxed frames, and any frame inside them, focus by script and
+      // sound before a click unless their `allow` grants it, so a canvas
+      // background can't take the keyboard or play sound (CanvasBackground).
+      enableBlinkFeatures: "BlockingFocusWithoutUserActivation",
+      autoplayPolicy: "document-user-activation-required",
     },
   });
   installWebviewGate(window.webContents, machineProfile.keptAppViews);

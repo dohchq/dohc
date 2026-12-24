@@ -671,6 +671,111 @@ test("a Notice about a Room message in another workspace opens that Room at the 
   }
 });
 
+test("the owner's phone hears an agent start, keep working and end, and how each run ended", async () => {
+  test.setTimeout(240_000);
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  let relay: SyncRelayHandle | null = null;
+  const owner = "phone-hears-runs-owner";
+  const workspaceId = "phone-hears-runs";
+  try {
+    relay = await spawnSyncRelay({
+      dbPath: join(temp.baseDir, "relay", "relay.sqlite"),
+      env: { SYNC_RELAY_TEST_COMPUTER_ROUTES: "1" },
+    });
+    const { baseUrl } = relay;
+    const claim = await fetch(`${baseUrl}/sync/workspaces`, {
+      method: "POST",
+      headers: { authorization: `Bearer test:${owner}`, "content-type": "application/json" },
+      body: JSON.stringify({ workspaceId }),
+    });
+    expect(claim.ok).toBe(true);
+    await seedWorkspaceManifest(temp, workspaceId);
+    await seedWorkspaceRegistry(temp, [
+      { workspaceId, rootPath: temp.rootPath, remote: { serverUrl: baseUrl, ownerUserId: owner } },
+    ]);
+    await seedCloudCredentials(temp, {
+      serverUrl: baseUrl,
+      relayUrl: baseUrl,
+      userId: owner,
+      token: `test:${owner}`,
+    });
+    // Nova works until it's stopped. Ada replies.
+    await seedRunnerSettings(temp, "hold", join(temp.baseDir, "held-run.json"));
+    const file = join(temp.homeDir, USER_SETTINGS_FILE);
+    const settings = JSON.parse(await readFile(file, "utf8")) as DesktopUserSettings;
+    const nova = settings.agents.default!;
+    settings.agents.ada = { ...nova, name: "Ada", launch: { command: runnerCommand("report") } };
+    await writeFile(file, JSON.stringify(settings));
+
+    const phone = async <Answer>(path: string): Promise<Answer> => {
+      const response = await fetch(`${baseUrl}${path}`, {
+        headers: { authorization: `Bearer phone:${owner}` },
+      });
+      expect(response.status).toBe(200);
+      return (await response.json()) as Answer;
+    };
+    type Runs = {
+      digest: string;
+      active: Array<{ runId: string; agentName: string; leaseMs: number }>;
+    };
+    const runs = async (known = "", hold = 0) =>
+      (
+        await phone<{ runs: Runs }>(
+          `/sync/${workspaceId}/ops/wakeChanges?runs=${known}&hold=${hold}`,
+        )
+      ).runs;
+    const results = async () =>
+      (
+        await phone<{ notices: Array<{ kind: string; runResult?: unknown }> }>(
+          "/sync/notices?scope=phone",
+        )
+      ).notices
+        .filter((notice) => notice.kind === "agent-run")
+        .map((notice) => notice.runResult);
+
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { page } = desktop;
+    await waitForWorkspaceReady(page);
+    const room = await openAgentRoom(page, null);
+    const composer = room.getByTestId("chats-lane-composer");
+    await composer.fill("@Nova keep working");
+    await composer.press("Enter");
+    const stop = room.getByTestId("chats-lane-stop-agent-run");
+    await expect(stop).toBeVisible();
+    await expect
+      .poll(async () => (await runs()).active.map((run) => run.agentName), { timeout: 30_000 })
+      .toEqual(["Nova"]);
+    const working = await runs();
+
+    // Past the first report's 30 s lease, only the heartbeat keeps it there.
+    await page.waitForTimeout(33_000);
+    expect((await runs()).active).toMatchObject([{ runId: working.active[0]!.runId }]);
+
+    // The read the phone holds open answers once the run stops.
+    const ended = runs((await runs()).digest, 25_000);
+    await stop.click();
+    expect((await ended).active).toEqual([]);
+    await expect.poll(results).toEqual([{ outcome: "stopped", askedBy: "owner" }]);
+
+    await composer.fill("@Ada check the exports");
+    await composer.press("Enter");
+    await expect(room.getByTestId("chats-lane-message").filter({ hasText: REPORT })).toHaveCount(1);
+    await expect
+      .poll(results, { timeout: 30_000 })
+      .toContainEqual({ outcome: "finished", askedBy: "owner" });
+    await expect.poll(async () => (await runs()).active).toEqual([]);
+  } finally {
+    // The relay's database is in the workspace's folder, so it stops first.
+    await cleanupDesktopWorkspace(desktop, {
+      cleanup: async () => {
+        await relay?.stop();
+        await temp.cleanup();
+      },
+    });
+  }
+});
+
 test("a dispatched run's credential stays out of its log, History, and chat", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;

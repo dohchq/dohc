@@ -37,6 +37,7 @@ const jsonFields: Readonly<Record<string, unknown>> = {
   tableId: id,
   operationId: id,
   idempotencyKey: "request-1",
+  operation: "addItem",
   invocationId: id,
   rows: [{ input: {}, idempotencyKey: "row-1" }],
   url: "https://example.com/",

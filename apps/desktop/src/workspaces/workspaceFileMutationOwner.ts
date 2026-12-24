@@ -38,6 +38,7 @@ import {
 } from "./shareWriteGate";
 import {
   normalizeWorkspaceImageAssetPath,
+  prepareWorkspaceFileRead,
   resolveWorkspaceFile,
   resolveWorkspaceMaterializePath,
   withExclusiveWorkspaceOperation,
@@ -80,14 +81,30 @@ type WorkspaceFileMutationIpcHandler<Event, Result = void> = (
   payload: unknown,
 ) => Promise<Result>;
 
-export interface WorkspaceFileMutationOwner<Event> {
+/** What a caller checks around a move, throwing to refuse it. */
+export interface MoveGuard<Workspace> {
+  /** Last before the move waits for the workspace's lock, so open editors can still save. */
+  before(workspace: Readonly<Workspace>): Promise<void>;
+  /** Once, with the lock held, right before the disk changes. */
+  admit(workspace: Readonly<Workspace>): Promise<void>;
+}
+
+export interface WorkspaceFileMutationOwner<
+  Event,
+  Workspace extends WorkspaceFileMutationWorkspace = WorkspaceFileMutationWorkspace,
+> {
   createFile: WorkspaceFileMutationIpcHandler<Event, CreateWorkspaceFileResult>;
   createFolder: WorkspaceFileMutationIpcHandler<Event, CreateWorkspaceFileResult>;
   duplicateFile: WorkspaceFileMutationIpcHandler<
     Event,
     import("zod").infer<typeof DuplicateWorkspaceFileResult>
   >;
-  movePath: WorkspaceFileMutationIpcHandler<Event, MoveWorkspacePathResult>;
+  /** `guard` can refuse a move in a workspace this computer owns. */
+  movePath(
+    event: Event,
+    payload: unknown,
+    guard?: MoveGuard<Workspace>,
+  ): Promise<MoveWorkspacePathResult>;
   deletePath: WorkspaceFileMutationIpcHandler<Event, DeleteWorkspacePathResult>;
   undoHistoryOperation: WorkspaceFileMutationIpcHandler<Event, DeleteUndoResult>;
   readHistoryOperation: WorkspaceFileMutationIpcHandler<
@@ -190,6 +207,13 @@ async function writeAsPerson(
   }
 }
 
+async function readImage(rootPath: string, path: string): Promise<Uint8Array> {
+  const source = await prepareWorkspaceFileRead(rootPath, normalizeWorkspaceImageAssetPath(path));
+  // Where the path leads must be an image too.
+  normalizeWorkspaceImageAssetPath(source.path);
+  return (await source.readAsset()).bytes;
+}
+
 const pathChanged = () => new Error("The file path changed. Check where the path now points.");
 
 // Answers the workspace path of a file already checked, refusing when the
@@ -235,7 +259,7 @@ export function createWorkspaceFileMutationOwner<
   // share view's journal. The shell answers with a direct push.
   shareViewEdited(workspaceId: string): void;
   logError(message: string, error: unknown): void;
-}): WorkspaceFileMutationOwner<IpcEvent> {
+}): WorkspaceFileMutationOwner<IpcEvent, Workspace> {
   const shareTarget = (workspace: { readonly workspaceId: string }) => ({
     kind: "standalone" as const,
     workspaceId: workspace.workspaceId,
@@ -427,7 +451,7 @@ export function createWorkspaceFileMutationOwner<
         },
       );
     },
-    movePath: async (event, payload) => {
+    movePath: async (event, payload, guard) => {
       const request = admitMutation(event, payload, MoveWorkspacePathPayload.parse);
       const person = await dependencies.localPerson();
       let published = false;
@@ -457,12 +481,10 @@ export function createWorkspaceFileMutationOwner<
                 capture,
                 requestId: randomUUID(),
                 trashItem: dependencies.trashItem,
-                ...(dependencies.beforeMove
-                  ? {
-                      beforeMove: (storedSpelling: () => Promise<string>) =>
-                        dependencies.beforeMove!(workspace.workspaceId, storedSpelling),
-                    }
-                  : {}),
+                beforeMove: async (storedSpelling) => {
+                  await dependencies.beforeMove?.(workspace.workspaceId, storedSpelling);
+                  await guard?.before(workspace);
+                },
                 recordShareMove: dependencies.recordShareMove,
                 linkRewrites: history.rewriteHistoryLinks
                   ? {
@@ -492,11 +514,13 @@ export function createWorkspaceFileMutationOwner<
                     storedShareMounts(workspace),
                     shareMountRegistryIsPresent(workspace),
                   ),
+                ...(guard && { beforeRename: () => guard.admit(workspace) }),
               }),
             );
             dependencies.onPathSetChanged?.(workspace.workspaceId);
             return moved;
           }
+          if (guard) throw new Error("Move files in the workspace they came from.");
           return withExclusiveWorkspaceOperation(workspace.rootPath, async (markChanged, lease) => {
             const { fromPath, toPath } = normalizeWorkspaceMovePaths(input.fromPath, input.toPath);
             assertMoveDocumentKind(fromPath, toPath, "rename");
@@ -708,6 +732,8 @@ export function createWorkspaceFileMutationOwner<
           assertWritableWorkspace(workspace);
           await withStaleSensitiveWorkspaceOperation(workspace.rootPath, async (lease) => {
             const requestedPath = normalizeWorkspaceImageAssetPath(input.relativePath);
+            const bytes =
+              "bytes" in input ? input.bytes : await readImage(workspace.rootPath, input.copyOf);
             const path = await resolveWorkspaceMaterializePath(workspace.rootPath, requestedPath);
             if (liveDocumentKindForPath(path.resolvedPath) !== null) {
               throw new Error("A live document cannot be replaced by an image attachment.");
@@ -722,7 +748,7 @@ export function createWorkspaceFileMutationOwner<
                   lease,
                   absolute,
                   () =>
-                    writeAsPerson(capture, workspace.rootPath, absolute, input.bytes, person, {
+                    writeAsPerson(capture, workspace.rootPath, absolute, bytes, person, {
                       createOnly: true,
                       signal,
                     }),
@@ -732,7 +758,7 @@ export function createWorkspaceFileMutationOwner<
                 // An attachment already there: the disk write accepts the same bytes and refuses others.
                 if (!targetExists(error)) throw error;
               }
-              await writeWorkspaceAssetInLease(workspace.rootPath, lease, path, input.bytes);
+              await writeWorkspaceAssetInLease(workspace.rootPath, lease, path, bytes);
             });
             dependencies.onPathSetChanged?.(workspace.workspaceId);
           });

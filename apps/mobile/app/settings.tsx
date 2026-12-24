@@ -65,6 +65,7 @@ function SettingsScreen() {
     captureQueue,
     sketchDrafts,
     drafts,
+    pageDrafts,
     workspaces,
     reloadWorkspaces,
     setShowOnPhone,
@@ -105,15 +106,17 @@ function SettingsScreen() {
     });
   }, [account, signIn]);
   const signOut = useCallback(async () => {
-    const [sketches, unsent] = await Promise.all([
+    const [sketches, unsent, pages] = await Promise.all([
       sketchDrafts.count(signIn).catch(() => null),
       drafts.count(signIn).catch(() => null),
+      pageDrafts.count(signIn).catch(() => null),
     ]);
     const counts = outbox.signOutCounts();
     const message = accountWords.signOutBody(
       counts && unsent !== null ? { ...counts, unsent: counts.unsent + unsent } : null,
       captureQueue.signOutCount(),
       sketches,
+      pages,
     );
     if (
       await confirm({
@@ -124,7 +127,7 @@ function SettingsScreen() {
       })
     )
       leave();
-  }, [captureQueue, drafts, leave, outbox, server, signIn, sketchDrafts]);
+  }, [captureQueue, drafts, leave, outbox, pageDrafts, server, signIn, sketchDrafts]);
 
   return (
     <ScrollView
@@ -179,7 +182,7 @@ function SettingsScreen() {
       <SettingsGroup title={accountWords.access} inset={58}>
         <SettingsLinkRow
           icon={Smartphone}
-          title={accountWords.sessions}
+          title={accountWords.signedInDevices}
           onPress={() => router.push("/settings-sessions")}
         />
         <SettingsLinkRow

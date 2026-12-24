@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
-// A link can open any route directly, so each route says which builds it serves (src/sampleOnly.tsx). The canvas, Chats, Notices, a chat,
+// A link can open any route directly, so each route says which builds it serves (src/sampleOnly.tsx). The canvas, Chats, Notices, a chat, capture,
 // a page and an agent's card serve both builds: each shows sample data only in a sample build.
 const ROOT = join(__dirname, "..");
 const APP = join(ROOT, "app");
@@ -11,6 +11,7 @@ const SAMPLE_TEST = '__DEV__ || process.env.EXPO_PUBLIC_DOHC_SAMPLE === "1"';
 const BOTH_BUILDS: Readonly<Record<string, string>> = {
   "index.tsx": "export default CanvasScreen;",
   "room.tsx": "export default RoomScreen;",
+  "capture.tsx": "export default CaptureScreen;",
   "chats.tsx": "export default demo ? ChatsFromSample : ServerChats;",
   "notices.tsx": "export default ServerNotices;",
   "chat/[id].tsx": "export default ServerConversation;",
@@ -33,7 +34,7 @@ function files(directory: string): string[] {
 
 const routes = () =>
   files(APP)
-    .filter((path) => !path.endsWith("_layout.tsx"))
+    .filter((path) => !/(?:_layout|\+native-intent)\.tsx$/.test(path))
     .map((path) => slashed(relative(APP, path)));
 
 describe("routes opened from a link", () => {

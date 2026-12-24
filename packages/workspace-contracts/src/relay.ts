@@ -672,6 +672,39 @@ export function isNoticeTarget(value: unknown): value is NoticeTarget {
   );
 }
 
+/** How an agent's run ended, as the computer that ran it saved it. Only `finished` means the agent replied. */
+const AGENT_RUN_OUTCOMES = [
+  "finished",
+  "no-reply",
+  "timed-out",
+  "failed",
+  "not-started",
+  "restarted",
+  "quit",
+  "stopped",
+] as const;
+export type AgentRunOutcome = (typeof AGENT_RUN_OUTCOMES)[number];
+
+/** What an `agent-run` notice says of its run beside its words. `target.run` names the run. */
+export interface AgentRunResult {
+  outcome: AgentRunOutcome;
+  /**
+   * Who asked for the run: `owner` for a message the workspace's owner sent themselves, else `automation`. Absent when
+   * the computer couldn't tell. The owner's own computer says so, and it grants nothing.
+   */
+  askedBy?: "owner" | "automation";
+}
+
+/** The result a value names, or null. A newer computer's outcome or asker this build doesn't know is no result, never an error. */
+export function agentRunResult(value: unknown): AgentRunResult | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { outcome, askedBy } = value as Record<string, unknown>;
+  const known = AGENT_RUN_OUTCOMES.find((each) => each === outcome);
+  if (known === undefined) return null;
+  if (askedBy === undefined) return { outcome: known };
+  return askedBy === "owner" || askedBy === "automation" ? { outcome: known, askedBy } : null;
+}
+
 // How the sender reaches the notice's workspace: the owner names the
 // workspace, and a person it was shared with names the share. The relay
 // derives the workspace from a share and never serves a grantee the owner's
@@ -700,6 +733,8 @@ export type PostNoticeRequest = NoticeReach &
     title: string;
     body: string;
     target: NoticeTarget;
+    // Only an `agent-run` notice to yourself keeps it. An earlier relay ignores it.
+    runResult?: AgentRunResult;
     // The computer that posted. It names where a notice started and grants
     // nothing: an action a notice offers, such as Try again on a failed
     // automation, must check that the notice's sender is the person acting,
@@ -758,6 +793,8 @@ export interface RelayNotice {
   body: string;
   // Null once the recipient can no longer read what the notice pointed at.
   target: NoticeTarget | null;
+  /** An `agent-run` notice's result, from a computer that sends one, while the notice has its target. */
+  runResult?: AgentRunResult;
   originInstallId: string;
   createdAtMs: number;
   readAtMs: number | null;

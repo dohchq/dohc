@@ -195,6 +195,22 @@ describe("a group share is one grant for the channel and its folder", () => {
           ops: [
             moment("m-in", "team/plan.md", inSha),
             moment("m-out", "private/SENTINEL.md", outSha),
+            // A file that moves into the folder belongs to the files half too.
+            moment("m-moved", "private/arriving.md", inSha),
+            logOp("moment.append", {
+              momentId: "m-arrived",
+              versionId: "main",
+              objectId: "object-m-moved",
+              path: "team/arrived.md",
+              recordedAtMs: 1001,
+              operation: "rename",
+              payloadBeforeBlobSha256: inSha,
+              payloadBeforePath: "private/arriving.md",
+              payloadAfterBlobSha256: inSha,
+              payloadAfterPath: "team/arrived.md",
+              metadata: { origin: "user" },
+              beforePresent: "present",
+            }),
           ],
         }),
       ),
@@ -209,6 +225,7 @@ describe("a group share is one grant for the channel and its folder", () => {
     expect(fileKinds.some((kind) => kind.startsWith("chat."))).toBe(false);
     const fileBodies = JSON.stringify(files);
     expect(fileBodies).toContain("team/plan.md");
+    expect(fileBodies).toContain("team/arrived.md");
     expect(fileBodies).not.toContain("SENTINEL");
     expect(fileBodies).not.toContain("private");
     expect(fileBodies).not.toContain(".env.local");

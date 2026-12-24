@@ -114,6 +114,11 @@ lacks. All three read the crate-private block store and change nothing. The
 engine reads them around an update it applies, to refuse one that would leave
 such an item. Tests: `crates/yrs-interop/tests/stored_items.rs`.
 
+`src/transaction.rs` changes `TransactionMut::delete` to use a work list
+instead of recursion. Items are deleted in the same order as before, each one
+before the items inside it. The bytes a nested delete sends and stores are
+pinned in `crates/yrs-interop/tests/nested_deletes.rs`.
+
 `src/id_set.rs` adds `Ranges::subset_of`, which forwards to the existing
 `IdRange::subset_of`. Stop's release checks that each client's deleted ranges
 are covered without looking the client up again. The collab owner-outbox

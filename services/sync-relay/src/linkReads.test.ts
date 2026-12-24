@@ -31,6 +31,7 @@ const OWNER = "owner";
 const RECIPIENT = "recipient";
 const WORKSPACE = "workspace-link-reads";
 const receivedIdentity = createReceivedIdentity(LINK_KEY);
+const EXCHANGE_KEY = "link-read-preflight-relay-key-at-least-32";
 const UNKNOWN_CAPABILITY = "z".repeat(43);
 
 it.each(["view"] as const)(
@@ -164,6 +165,58 @@ it("serves one link-grant identity to browser and agent holders, separated from 
   expect(named.receivedSource).not.toBe(browser.receivedSource);
   for (const body of [browser, agent, other]) expect(JSON.stringify(body)).not.toContain(WORKSPACE);
 });
+it("lets a link's page follow a file moved out of the share, and one moved in", async () => {
+  const storage = await newStorage(),
+    h = handler(storage, {
+      relayExchangeKey: EXCHANGE_KEY,
+      publicEditRelease: { version: 1 },
+      namedBrowserSessionLimits: {
+        maxSessions: 8,
+        retentionMs: 60_000,
+        maxPendingRequests: 4,
+        maxRequestBytes: 8192,
+        maxResponseBytes: 16384,
+        timeoutMs: 1000,
+      },
+    });
+  await seed(h);
+  await putBlob(h, "arriving");
+  await putBlob(h, "leaving");
+  const { capability } = await createLink(h, { paths: ["docs"], access: "edit" });
+  const files = new Map();
+  let since = 0;
+  const follow = async () => {
+    const log = await json(
+      await h(linkRequest(capability, `/sync/link/log?since=${since}&limit=100`)),
+    );
+    expect(log.ok, JSON.stringify(log)).toBe(true);
+    since = Number(log.nextCursor);
+    foldLogOps(files, log.ops as RelayOp[]);
+    const current = await json(await h(linkRequest(capability, "/sync/link/current")));
+    expect(filesFromAccumulator(files)).toEqual(current.files);
+    return filesFromAccumulator(files).map((file) => file.path);
+  };
+  await appendMoments(h, [
+    moment(3, "docs/leaving.md", "leaving", 1_300, { objectId: "object-leaving" }),
+    moment(4, "private/arriving.md", "arriving", 1_400, { objectId: "object-arriving" }),
+  ]);
+  expect(await follow()).toEqual(["docs/leaving.md", "docs/shared.md"]);
+  await appendMoments(h, [
+    moment(5, "private/left.md", "leaving", 1_500, {
+      objectId: "object-leaving",
+      operation: "rename",
+      beforePath: "docs/leaving.md",
+      beforeContent: "leaving",
+    }),
+    moment(6, "docs/arrived.md", "arriving", 1_600, {
+      objectId: "object-arriving",
+      operation: "rename",
+      beforePath: "private/arriving.md",
+      beforeContent: "arriving",
+    }),
+  ]);
+  expect(await follow()).toEqual(["docs/arrived.md", "docs/shared.md"]);
+});
 const LINK_REFUSAL_BODY = '{"ok":false,"error":"not found"}';
 
 type TestWorkspaceIdentity = {
@@ -259,7 +312,7 @@ async function createLink(
         ...jsonBody({ secret }),
         headers: {
           "content-type": "application/json",
-          "x-dohc-relay-exchange-key": "link-read-preflight-relay-key-at-least-32",
+          "x-dohc-relay-exchange-key": EXCHANGE_KEY,
         },
       }),
     ),
