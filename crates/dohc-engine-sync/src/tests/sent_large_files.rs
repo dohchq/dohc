@@ -1524,6 +1524,34 @@ fn every_edit_of_text_that_once_was_a_large_film_is_sent() {
     }
 }
 
+/// What was only kept here to recover it is not sent. The edit after it then
+/// follows the text that others have, and both stay text.
+#[test]
+fn text_that_once_was_a_large_film_follows_what_was_sent_of_it() {
+    let (relay, mut desk, mut laptop) = with_a_note(false);
+    for version in ["draft", "main"] {
+        desk.syncs = false;
+        desk.write_in(version, "note.txt", "kept");
+        set(
+            &mut desk,
+            "UPDATE moments SET metadata_origin='capture-recovery' WHERE moment_id=\
+               (SELECT moment_id FROM moments ORDER BY moment_order DESC LIMIT 1)",
+        );
+        desk.syncs = true;
+        desk.write_in(version, "note.txt", "two");
+        let sent = desk.text(
+            "SELECT json_extract(payload_json,'$.beforeContentKind')||' '|| \
+               json_extract(payload_json,'$.beforeBlobSha256')||' '|| \
+               json_extract(payload_json,'$.payloadAfterContentKind') \
+             FROM replication_log ORDER BY rowid DESC LIMIT 1",
+        );
+        assert_eq!(sent, format!("text {} text", hex_sha256(b"one")));
+        settle(&relay, &mut [&mut desk, &mut laptop]);
+        assert_eq!(laptop.files_in(version), a_note("two"));
+        assert_eq!(desk.questions() + laptop.questions(), 0);
+    }
+}
+
 /// An older dohc reads the log of a home until that names a large file. It
 /// knows no file that comes later than its draft, only a draft's own changes.
 #[test]

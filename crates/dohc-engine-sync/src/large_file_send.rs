@@ -567,9 +567,8 @@ pub(crate) fn send_in_tx(
 
 /// Whether the change `moment_id` can't be sent as it was made, because it
 /// belongs to a large file, or to one that was large before it was first sent.
-/// Of the second kind that is a change with large content, one that follows a
-/// change others don't have, and one that was sent, or that a later change
-/// already went without.
+/// Of the second kind that is a change with large content, and one that follows
+/// a change others don't have.
 pub(crate) fn is_built_to_send(
     conn: &Connection,
     file: &LargeFile,
@@ -602,14 +601,7 @@ pub(crate) fn is_built_to_send(
                  AND r.apply_disposition='applied' \
                  AND json_extract(r.payload_json,'$.versionId')=+m.version_id \
                  AND CASE f.type WHEN 'object' THEN \
-                   json_extract(f.value,'$.latestMomentId')=m.before_latest_moment_id END) \
-             OR EXISTS(SELECT 1 FROM moments n JOIN replication_log r \
-               ON r.workspace_id=n.workspace_id AND r.op_kind='moment.append' \
-                 AND r.apply_disposition='applied' \
-                 AND json_extract(r.payload_json,'$.momentId')=+n.moment_id \
-               WHERE n.workspace_id=m.workspace_id AND n.version_id=m.version_id \
-                 AND n.object_id=m.object_id AND n.moment_order>=m.moment_order \
-                 AND COALESCE(n.sync_record_only,0)=0)) \
+                   json_extract(f.value,'$.latestMomentId')=m.before_latest_moment_id END)) \
          FROM moments m WHERE m.workspace_id=?1 AND m.moment_id=?2"
     ))
     .and_then(|mut select| select.query_row([&file.workspace_id, moment_id], |row| row.get(0)))
