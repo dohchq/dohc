@@ -36,7 +36,7 @@ export const collectionWords = {
    * which, so this names no fix that only helps with one. Follows `collectionFailed` or `recordsFailed`.
    */
   storageFull:
-    "The server couldn't set aside enough storage to open it. Ask whoever runs the server for help.",
+    "The server could not set aside enough storage to open it. Ask whoever runs the server for help.",
   /** A table whose Collection has no operation that reads it. */
   noRead: (table: string) => `Nothing in this Collection reads ${table}'s records.`,
   recordMissing: "dohc could not find this record. Go back and open it again.",
