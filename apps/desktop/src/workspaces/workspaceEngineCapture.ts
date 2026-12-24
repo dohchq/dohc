@@ -8530,7 +8530,14 @@ export function createWorkspaceEngineCapture(
         const failed: UndoAgentRunFailedItem[] = [];
         const ownRestoredMomentIds = new Set<string>();
         let dynamicSkipAdded = false;
-        for (const item of targetsToRestore) {
+        // Restoring a drawing also restores the images deleted with it, so an image left for
+        // later would look like someone else's file. Images already back are left alone.
+        const drawingsLast = targetsToRestore.toSorted(
+          (a, b) =>
+            Number(liveDocumentKindForPath(a.path) === "scene") -
+            Number(liveDocumentKindForPath(b.path) === "scene"),
+        );
+        for (const item of drawingsLast) {
           if (undoOptions.hasOtherWindow?.()) {
             skipped.push({
               path: item.path,
