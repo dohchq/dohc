@@ -43,7 +43,7 @@ import { fileRoute } from "../workspace/fileRoute";
 import { useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
 import type { SketchDraft } from "./sketchDelta";
 import { cachedSketchHtmlUri, sketchHtmlUri } from "./sketchFile";
-import { draftFor, type KeptSketch } from "./sketchDrafts";
+import { canvasFor, draftFor, type KeptSketch } from "./sketchDrafts";
 import { sketchTitle } from "./sketchList";
 
 const CLEAN_EDIT = {
@@ -173,11 +173,14 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       else openCanvases.delete(canvasKey);
     };
   }, [activeObjectId, canvasKey]);
-  // Before the read and the load below, which leave out what was set aside of these.
+  // Before the read and the load below, which leave out what was set aside of these. The newest read counts even while
+  // the canvas shows an earlier one.
+  const newestScene = viewState.value?.kind === "sketch" ? viewState.value : null;
   useEffect(() => {
-    if (activeScene && data)
-      sketchDrafts.onServer(signIn, data.workspaceId, activeScene.objectId, activeScene.elements);
-  }, [activeScene, data, signIn, sketchDrafts]);
+    if (!data) return;
+    for (const scene of [activeScene, newestScene])
+      if (scene) sketchDrafts.onServer(signIn, data.workspaceId, scene.objectId, scene.elements);
+  }, [activeScene, data, newestScene, signIn, sketchDrafts]);
   const [readDraft, setReadDraft] = useState<
     (typeof NOT_KEPT & { readonly id: number; readonly objectId: string }) | null
   >(null);
@@ -219,8 +222,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   /** Raised when what the page posts next must not be mixed with what it posted before: a load, a Save, a Discard. */
   const turnRef = useRef(1);
   const draftRef = useRef<SketchDraft | null>(null);
-  /** The strokes this web view was given unsaved, or has posted since. */
-  const hadRef = useRef(new Set<string>());
+  const canvasRef = useRef(canvasFor(null, false));
   const savedOnMountRef = useRef(false);
   const collectToken = useRef(0);
   const pendingCollect = useRef<{
@@ -271,16 +273,13 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     (draft: SketchDraft | null) => {
       const objectId = sceneRef.current?.objectId;
       if (workspaceId === undefined || objectId === undefined) return;
-      const none = !draft?.elements.length;
-      if (none && !draftRef.current?.elements.length) return;
       draftRef.current = draft;
-      for (const { id } of draft?.elements ?? []) hadRef.current.add(id);
-      sketchDrafts.write(signIn, workspaceId, objectId, draft, hadRef.current);
+      sketchDrafts.write(signIn, workspaceId, objectId, draft, canvasRef.current);
     },
     [signIn, sketchDrafts, workspaceId],
   );
   // The same sketch opened again above this one may have saved or discarded its row. This canvas still shows its own.
-  // New strokes drawn above are set aside in the row until the sketch is next opened with no other canvas of it open.
+  // Changes made above are set aside in the row until the sketch is next opened with no other canvas of it open.
   useFocusEffect(useCallback(() => keepDraft(draftRef.current), [keepDraft]));
 
   const scenePayload = useCallback(
@@ -378,7 +377,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       return;
     }
     turnRef.current += 1;
-    // Checked again: since the read, another canvas can have opened, or shown that the server has a stroke set aside.
+    // Checked again: since the read, another canvas can have opened, or shown that the server has a change set aside.
     const alone = openCanvases.get(canvasKey) === 1;
     const now =
       kept.draft && data
@@ -386,7 +385,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
         : null;
     const draft = draftFor(now, alone);
     draftRef.current = draft;
-    for (const { id } of draft?.elements ?? []) hadRef.current.add(id);
+    canvasRef.current = canvasFor(now, alone);
     sendScene(activeScene, "__dohcSketchLoad", activeFresh, { draft, keeps: kept.keeps });
   }, [
     webPhase,
@@ -599,7 +598,6 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       saveAbortRef.current?.abort();
       saveAttemptRef.current = null;
       sceneRef.current = null;
-      hadRef.current = new Set();
       turnRef.current += 1;
       setShownId(null);
       setWebPhase("idle");

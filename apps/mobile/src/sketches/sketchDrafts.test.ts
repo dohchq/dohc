@@ -3,7 +3,7 @@ import type { SignIn } from "../server/account";
 import { deleteAccountRows } from "../server/keptStore";
 import { keptDisk } from "../server/testKeptDisk";
 import type { SketchDraft } from "./sketchDelta";
-import { createSketchDrafts, draftFor, type SketchDrafts } from "./sketchDrafts";
+import { canvasFor, createSketchDrafts, draftFor, type SketchDrafts } from "./sketchDrafts";
 
 const account = (userId: string, current = () => true) =>
   ({ origin: "https://example.test", userId, isCurrent: current }) as unknown as SignIn;
@@ -20,9 +20,10 @@ const draft = (...ids: string[]): SketchDraft => ({
 });
 
 const home = (drafts: SketchDrafts, signIn: SignIn) => drafts.read(signIn, "home", "sketch");
-/** Writes as one canvas, which had every stroke these tests draw. */
+/** A canvas that had these strokes unsaved. */
+const canvas = (...had: string[]) => canvasFor(draft(...had), true);
 const write = (drafts: SketchDrafts, signIn: SignIn, value: SketchDraft | null) =>
-  drafts.write(signIn, "home", "sketch", value, new Set(["one", "two", "late", "theirs"]));
+  drafts.write(signIn, "home", "sketch", value, canvas("one", "two", "late", "theirs"));
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
@@ -64,8 +65,8 @@ it("tries a failed write again, and reads what it still has to write", async () 
   disk.failWrites = /sketch_drafts/;
   write(drafts, me, draft("two"));
   write(drafts, me, null);
-  drafts.write(me, "home", "other", draft("three"), new Set());
-  drafts.write(me, "home", "third", draft("four"), new Set());
+  drafts.write(me, "home", "other", draft("three"), canvas());
+  drafts.write(me, "home", "third", draft("four"), canvas());
   expect(await home(drafts, me)).toBeNull();
   expect(await drafts.count(me)).toBe(2);
   const onDisk = () => disk.sql("SELECT object_id FROM sketch_drafts ORDER BY object_id");
@@ -119,16 +120,16 @@ function twice() {
   const start = () =>
     createSketchDrafts({ store: disk.launch(), held: () => false, hasRoom: () => room });
   let drafts = start();
-  const canvas =
+  const writer =
     (...had: string[]) =>
     (value: SketchDraft | null) =>
-      drafts.write(me, "home", "sketch", value, new Set(had));
+      drafts.write(me, "home", "sketch", value, canvas(...had));
   return {
     disk,
     me,
     drafts: () => drafts,
-    lower: canvas("x"),
-    upper: canvas("x", "y"),
+    lower: writer("x"),
+    upper: writer("x", "y"),
     fill: () => (room = false),
     relaunch() {
       disk.crash();
@@ -142,7 +143,7 @@ function twice() {
     },
   };
 }
-const ASIDE = { ...draft("x"), aside: [stroke("y")] };
+const ASIDE = { ...draft("x"), aside: draft("y") };
 
 it("sets aside a stroke that the canvas writing never had, for the next to open alone", async () => {
   const { drafts, lower, me, relaunch, row, upper } = twice();
@@ -151,7 +152,7 @@ it("sets aside a stroke that the canvas writing never had, for the next to open 
   lower(draft("x"));
   expect(await row()).toEqual(ASIDE);
   lower(null);
-  expect(await row()).toEqual({ ...draft(), aside: [stroke("y")] });
+  expect(await row()).toEqual({ ...draft(), aside: draft("y") });
   expect(await drafts().count(me)).toBe(1);
   relaunch();
   const kept = await home(drafts(), me);
@@ -161,10 +162,10 @@ it("sets aside a stroke that the canvas writing never had, for the next to open 
   expect(await row()).toBeNull();
 });
 
-it("sets aside no stroke that was erased, saved, or only changed", async () => {
+it("sets aside no stroke that was erased or saved, or that the canvas writing has too", async () => {
   const { drafts, lower, me, row, upper } = twice();
   const cases: [SketchDraft, () => void][] = [
-    [{ ...draft("x", "y"), base: { x: null, y: "1" } }, () => lower(draft("x"))],
+    [{ ...draft("x"), elements: [{ ...stroke("x"), version: 2 }] }, () => lower(draft("x"))],
     [
       { ...draft("x", "y"), elements: [stroke("x"), { ...stroke("y"), isDeleted: true }] },
       () => lower(draft("x")),
@@ -188,6 +189,52 @@ it("sets aside no stroke that was erased, saved, or only changed", async () => {
   lower(draft("x"));
   expect(await row()).toEqual(draft("x"));
 });
+
+it("sets aside changes to saved strokes, with what they were changed from", async () => {
+  const { drafts, lower, me, row, upper } = twice();
+  const changed = [
+    { ...stroke("saved"), version: 2 },
+    { ...stroke("erased"), version: 2, isDeleted: true },
+  ];
+  const aside = { elements: changed, base: { saved: "1", erased: "1" } };
+  upper(aside);
+  await row();
+  lower(draft("x"));
+  expect(await row()).toEqual({ ...draft("x"), aside });
+  drafts().onServer(me, "home", "sketch", [stroke("saved"), stroke("erased")]);
+  expect(draftFor(await home(drafts(), me), true)).toEqual({
+    elements: [stroke("x"), ...changed],
+    base: { x: null, ...aside.base },
+  });
+  drafts().onServer(me, "home", "sketch", changed);
+  expect(await home(drafts(), me)).toEqual(draft("x"));
+});
+
+it.each([true, false])(
+  "never writes over another canvas's draft for strokes it was only given (kept.db works: %s)",
+  async (works) => {
+    const { disk, drafts, lower, me, row, upper } = twice();
+    upper(draft("x", "y"));
+    await row();
+    lower(null);
+    await row();
+    const given = await home(drafts(), me);
+    const alone = canvasFor(given, true);
+    const post = (value: SketchDraft | null) => drafts().write(me, "home", "sketch", value, alone);
+    if (!works) disk.failWrites = /sketch_drafts/;
+    // Another canvas, above it, was given nothing.
+    drafts().write(me, "home", "sketch", draft("above"), canvas());
+    post(draftFor(given, true));
+    expect(await home(drafts(), me)).toMatchObject(draft("above"));
+    post(null);
+    expect(await home(drafts(), me)).toMatchObject(draft("above"));
+    disk.failWrites = null;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await row()).toEqual(draft("above"));
+    post(draft("z"));
+    expect(await row()).toEqual({ ...draft("z"), aside: draft("above") });
+  },
+);
 
 it("keeps only the canvas's own draft while the phone is almost full", async () => {
   const { drafts, fill, lower, me, row, upper } = twice();

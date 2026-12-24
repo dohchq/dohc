@@ -622,13 +622,11 @@ it("discards them for good even if the phone couldn't write at that moment", asy
 
 it("keeps what it shows again when the same sketch, opened above it, let its row go", async () => {
   await draw(await launch(), "stroke");
-  (world.sketchDrafts as SketchDrafts).write(
-    world.signIn as SignIn,
-    "home",
-    "sketch",
-    null,
-    new Set(["stroke"]),
-  );
+  (world.sketchDrafts as SketchDrafts).write(world.signIn as SignIn, "home", "sketch", null, {
+    had: new Set(['["stroke",1,7]']),
+    given: new Set(),
+    owns: true,
+  });
   await settle();
   expect(kept()).toEqual([]);
   await act(async () => world.focus());
@@ -915,3 +913,59 @@ it("never puts an old copy back over a stroke it saw saved before its page start
   await settle();
   expect(late.ids()).toEqual(["stroke", "later"]);
 });
+
+it("never puts an old copy back over a stroke read from the server just as its page starts", async () => {
+  const { back } = await drawAbove();
+  await back();
+  // Its save landed, though the app never heard, and another device has changed it since.
+  server.scene = [{ id: "newer", type: "freedraw", version: 2, versionNonce: 7, isDeleted: false }];
+  let answer = () => {};
+  server.slow = new Promise((resolve) => (answer = resolve));
+  await show(false);
+  await show(true);
+  const late = world.pages.at(-1) as Page;
+  const data = openWorkspace().state().data!;
+  const view = views.sketch("Plan.excalidraw");
+  const stop = data.subscribe(view, () => {
+    if (!data.state(view).loading) late.start();
+  });
+  answer();
+  await settle();
+  stop();
+  expect(late.versions()).toEqual(["stroke@1"]);
+});
+
+it.each(["goes back", "closes the app"])(
+  "keeps a change made over strokes it gave back when the person %s",
+  async (then) => {
+    const saved = { id: "saved", type: "freedraw", version: 1, versionNonce: 7, isDeleted: false };
+    server.scene = [saved];
+    await draw(await launch(), "stroke");
+    const saveLower = world.save;
+    const { upper, back } = await openAbove();
+    await draw(upper, "newer");
+    await act(async () => sketchPool.lost(upper.id));
+    await back();
+    world.save = saveLower;
+    await save();
+    const lower = await reopen();
+    expect(lower.versions()).toEqual(["newer@1"]);
+    const above = await openAbove();
+    expect(above.upper.versions()).toEqual([]);
+    above.upper.strokes = [{ ...saved, version: 2 }];
+    await act(async () => above.upper.postDraft(above.upper.handed!.turn));
+    await settle();
+    let next: Page;
+    if (then === "goes back") {
+      await act(async () => sketchPool.lost(above.upper.id));
+      await above.back();
+      next = await reopen();
+    } else {
+      // The lower page posts what it was given only now.
+      await act(async () => lower.postDraft(lower.handed!.turn));
+      await settle();
+      next = await launch();
+    }
+    expect(next.versions()).toEqual(["saved@2", "newer@1"]);
+  },
+);
