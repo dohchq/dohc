@@ -379,3 +379,82 @@ test("@canvas-feel a tick and a sent message land once, and never again on a can
     await cleanupDesktopWorkspace(desktop, workspace);
   }
 });
+
+test("@canvas-feel a dragged tab follows the pointer, scrolls its row and lands where it is dropped", async () => {
+  test.setTimeout(120_000);
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    const row = page.locator(".cv-tabs");
+    const tabs = row.locator("[data-cv-tab]");
+    const names = () => tabs.locator("span").allTextContents();
+    const add = page.getByRole("button", { name: "New canvas", exact: true });
+    const hidden = () => row.evaluate((nav) => nav.scrollWidth - nav.clientWidth);
+    for (let count = 1; count < 5 || (await hidden()) < 200; count++) {
+      await add.click();
+      await expect(tabs).toHaveCount(count);
+      expect(count).toBeLessThan(40);
+    }
+    const made = await names();
+    const current = page.locator("[data-current-canvas]");
+    const open = await current.getAttribute("data-current-canvas");
+    await row.evaluate((nav) => nav.scrollTo(0, 0));
+    const box = async (at: number) => (await tabs.nth(at).boundingBox())!;
+    const middle = async (at: number) => {
+      const { x, y, width, height } = await box(at);
+      return { x: x + width / 2, y: y + height / 2 };
+    };
+    const still = () => waitForVisibleAnimations(page);
+
+    // The tab stays under the pointer and its neighbors make room before the drop.
+    const from = await middle(0);
+    const second = await box(1);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    const to = (await middle(2)).x;
+    await page.mouse.move(to, from.y, { steps: 8 });
+    await still();
+    expect(Math.abs((await middle(0)).x - to)).toBeLessThan(1);
+    expect((await box(1)).x).toBeLessThan(second.x);
+    await page.mouse.up();
+    const moved = [made[1], made[2], made[0], ...made.slice(3)];
+    await expect.poll(names).toEqual(moved);
+    // Dropping a tab doesn't open its canvas.
+    expect(await current.getAttribute("data-current-canvas")).toBe(open);
+
+    // Held at the end, the row scrolls until its last tab, and Escape puts everything back.
+    await row.evaluate((nav) => nav.scrollTo(0, 0));
+    await still();
+    const start = await middle(0);
+    const edges = (await row.boundingBox())!;
+    const drag = async () => {
+      // Focus mode shows only the current tab until the pointer is on it.
+      await row.locator("[aria-current]").hover();
+      await row.evaluate((nav) => nav.scrollTo(0, 0));
+      await still();
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(edges.x + edges.width - 4, start.y, { steps: 8 });
+      // Focus mode has 2 px of its own past the last tab.
+      await expect
+        .poll(() => row.evaluate((nav) => nav.scrollWidth - nav.clientWidth - nav.scrollLeft))
+        .toBeLessThan(4);
+    };
+    await page.getByRole("button", { name: "Focus mode", exact: true }).click();
+    const focus = page.locator("[data-cv-focus]");
+    await drag();
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    expect(await names()).toEqual(moved);
+    await expect(focus).toHaveCount(1);
+    await drag();
+    await page.mouse.up();
+    await expect.poll(names).toEqual([...moved.slice(1), moved[0]]);
+    await expect(focus).toHaveCount(1);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
