@@ -118,6 +118,26 @@ it.skipIf(engine.missing)(
         adapter.makeWorkReference({ workspaceId, target: { kind: "file", path: "Trips/Menu.md" } }),
       );
       const file = { reference, path: "Trips/Menu.md" };
+      await writeAndCapture(
+        live,
+        rootPath,
+        `${folder}/canvas.dohc.json`,
+        JSON.stringify({
+          version: 1,
+          id: CANVAS,
+          title: "Print fair",
+          channelName: "print-fair",
+          roomId: null,
+          cards: [
+            {
+              id: "00000000-0000-4000-8000-000000000001",
+              reference,
+              z: 0,
+              bounds: { x: 0, y: 0, width: 320, height: 240 },
+            },
+          ],
+        }),
+      );
       const move = (moved: Parameters<typeof moves.move>[1]["file"]) =>
         moves.move({}, { workspaceId, canvasId: CANVAS, moveId: "m", file: moved });
 
@@ -135,6 +155,16 @@ it.skipIf(engine.missing)(
       expect(await move({ reference, path: landing, backTo: "Trips/Menu.md" })).toEqual({
         path: "Trips/Menu.md",
       });
+
+      // The server remembers a list that was at the canvas's top, and leaves its files out for good.
+      const definition = `${folder}/collection.yaml`;
+      await writeAndCapture(live, rootPath, definition, "name: Leads\n");
+      await pushUntilDrained(live.relay);
+      expect(await move(file)).toEqual({ stays: "was-list" });
+      await rm(join(rootPath, definition));
+      await live.reconcileCapture();
+      await pushUntilDrained(live.relay);
+      expect(await move(file)).toEqual({ stays: "was-list" });
 
       // Another file at the path isn't the one the widget shows.
       await rm(join(rootPath, "Trips/Menu.md"));

@@ -315,7 +315,10 @@ export function RelayShareDialog(props: {
         independent.keep(person);
         reloadInvited();
       },
-      removed: independent.retire,
+      removed: (grantId) => {
+        independent.retire(grantId);
+        reloadInvited();
+      },
     },
     ...(props.shareRemovals ? { shareRemovals: props.shareRemovals } : {}),
     ...(props.disconnectedAgents ? { disconnectedAgents: props.disconnectedAgents } : {}),
@@ -461,7 +464,7 @@ export function RelayShareDialog(props: {
                       }
                       onEnded={() => {
                         local.retire(person.grantId);
-                        void loadInvited();
+                        reloadInvited();
                       }}
                       onCodeOnly={() => {
                         if (scopeNow.current !== scope) return;

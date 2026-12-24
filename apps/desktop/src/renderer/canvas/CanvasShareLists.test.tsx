@@ -681,6 +681,70 @@ describe("What this invitation includes", () => {
       expect((await section()).textContent).toContain("Someone already has this canvas");
     });
 
+    it("offers nothing on the old answer while main is asked again", async () => {
+      const u = userEvent.setup();
+      place("Trips/Lisbon plan.md", "Trips/Budget.md");
+      const sheet = live();
+      await u.click(await button("Move Lisbon plan here"));
+      await waitFor(() => expect(document.activeElement?.ariaDisabled).toBeNull());
+      const slow = Promise.withResolvers<{ stays: null[] }>();
+      bridgeMock.checkCanvasFileMoves.mockReturnValueOnce(slow.promise);
+      sheet.sharesChanged("a link was made");
+      await waitFor(() => expect(screen.queryByRole("button", { name: /Budget/ })).toBeNull());
+      // The button just pressed keeps its place and focus, and does nothing until main answers.
+      const pressed = await button("Move Lisbon plan back");
+      expect(document.activeElement).toBe(pressed);
+      const moves = bridgeMock.moveCanvasFile.mock.calls.length;
+      await u.click(pressed);
+      expect(bridgeMock.moveCanvasFile).toHaveBeenCalledTimes(moves);
+      await act(async () => slow.resolve({ stays: [null, null] }));
+      await button("Move Budget here");
+      expect(document.activeElement).toBe(await button("Move Lisbon plan back"));
+    });
+
+    it("says once that it couldn't check", async () => {
+      const u = userEvent.setup();
+      place("Trips/Lisbon plan.md", "Trips/Budget.md");
+      live();
+      const here = await button("Move Lisbon plan here");
+      stays = { "Trips/Lisbon plan.md": "unchecked", "Trips/Budget.md": "unchecked" };
+      await u.click(here);
+      await screen.findByTestId("canvas-share-files-unchecked");
+      const said = (await section()).textContent!;
+      expect(said).toContain("It didn’t move.");
+      expect(said.match(/couldn’t check/gi)).toHaveLength(1);
+      expect(said).toContain("In Trips");
+    });
+
+    it("counts the files left out, against the rest once one moved", async () => {
+      const u = userEvent.setup();
+      place("Trips/A.md", "Trips/B.md", "Trips/C.md", "Trips/D.md");
+      live();
+      await button("Move A here");
+      expect((await section()).textContent).toContain("They won’t see these 4 files.");
+      await u.click(await button("Move A here"));
+      await button("Move A back");
+      expect((await section()).textContent).toContain("They won’t see 3 of these files.");
+    });
+
+    it("forgets where a file came from once it went back", async () => {
+      const u = userEvent.setup();
+      place("Trips/Lisbon plan.md");
+      live();
+      await u.click(await button("Move Lisbon plan here"));
+      await waitFor(async () =>
+        expect((await button("Move Lisbon plan back")).ariaDisabled).toBeNull(),
+      );
+      await u.click(await button("Move Lisbon plan back"));
+      await button("Move Lisbon plan here");
+      // It comes into the canvas some other way, which this dialog can't undo.
+      at = [`${folder}/Lisbon plan.md`];
+      act(() => tell({ paths: [`${folder}/canvas.dohc.json`] }));
+      await waitFor(() =>
+        expect(screen.queryByRole("region", { name: "Files outside this canvas" })).toBeNull(),
+      );
+    });
+
     it("takes its buttons back when asking again fails", async () => {
       place("Trips/Lisbon plan.md");
       const sheet = live();

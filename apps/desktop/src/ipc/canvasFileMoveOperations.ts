@@ -14,6 +14,7 @@ export const CanvasFileStay = z.enum([
   "other-sketch",
   "too-large",
   "name-taken",
+  "was-list",
   "rules",
   "not-main",
   "changed",

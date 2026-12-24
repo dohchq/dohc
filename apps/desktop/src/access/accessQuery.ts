@@ -217,6 +217,7 @@ function grantedRows(listing: RosterListing): {
 
 /** Who the shares in one listing let open each path. A path needs no file there. */
 export function grantedIndex(listing: RosterListing) {
+  if (listing.grants === null) throw new Error("This listing says nothing about who has a share.");
   const { rows, members } = grantedRows(listing);
   return createAccessIndex(rows, members);
 }

@@ -82,9 +82,9 @@ type WorkspaceFileMutationIpcHandler<Event, Result = void> = (
 
 /** What a caller checks around a move, throwing to refuse it. */
 export interface MoveGuard<Workspace> {
-  /** Before the move waits for the workspace's lock, so open editors can still save. */
+  /** Last before the move waits for the workspace's lock, so open editors can still save. */
   before(workspace: Readonly<Workspace>): Promise<void>;
-  /** With the lock held, and again right before the disk changes. */
+  /** Once, with the lock held, right before the disk changes. */
   admit(workspace: Readonly<Workspace>): Promise<void>;
 }
 
@@ -467,19 +467,16 @@ export function createWorkspaceFileMutationOwner<
         }) => {
           if (!receivedShare) {
             assertWritableWorkspace(workspace);
-            await guard?.before(workspace);
             const history = dependencies.historyFor(workspace);
             const moved = MoveWorkspacePathResult.parse(
               await moveWorkspacePathByHand({ workspace, assertCurrent }, input, person, {
                 capture,
                 requestId: randomUUID(),
                 trashItem: dependencies.trashItem,
-                ...(dependencies.beforeMove
-                  ? {
-                      beforeMove: (storedSpelling: () => Promise<string>) =>
-                        dependencies.beforeMove!(workspace.workspaceId, storedSpelling),
-                    }
-                  : {}),
+                beforeMove: async (storedSpelling) => {
+                  await dependencies.beforeMove?.(workspace.workspaceId, storedSpelling);
+                  await guard?.before(workspace);
+                },
                 recordShareMove: dependencies.recordShareMove,
                 linkRewrites: history.rewriteHistoryLinks
                   ? {
@@ -501,16 +498,15 @@ export function createWorkspaceFileMutationOwner<
                   return release;
                 },
                 markDeleted: (path) => yDocSessions.markDeletedUnderPath(authorityId, path),
-                admit: async () => {
-                  await refuseMoveAcrossShareMount(
+                admit: () =>
+                  refuseMoveAcrossShareMount(
                     workspace.rootPath,
                     input.fromPath,
                     input.toPath,
                     storedShareMounts(workspace),
                     shareMountRegistryIsPresent(workspace),
-                  );
-                  await guard?.admit(workspace);
-                },
+                  ),
+                ...(guard && { beforeRename: () => guard.admit(workspace) }),
               }),
             );
             dependencies.onPathSetChanged?.(workspace.workspaceId);

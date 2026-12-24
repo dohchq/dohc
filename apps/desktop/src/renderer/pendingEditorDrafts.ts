@@ -1,18 +1,18 @@
-import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
+import {
+  hasPendingYDocDeliveries,
+  sameFile,
+  settleYDocDeliveries,
+  type EditedFile,
+} from "./pendingYDocDeliveries";
 import type { DraftFlush } from "./useAutosavedTextDraft";
 
 export const EDITOR_WRITE_STALL_MS = 20_000;
-
-type PendingEditorDraftTarget = {
-  workspaceId: string;
-  path: string;
-};
 
 type PendingEditorDraft = {
   pending(): boolean;
   flush: DraftFlush;
   capture(): void;
-  target?: () => PendingEditorDraftTarget;
+  target?: () => EditedFile;
   saved?: () => boolean;
   retired: boolean;
 };
@@ -38,7 +38,7 @@ export function registerPendingEditorDraft(
   pending: () => boolean,
   flush: DraftFlush,
   capture: () => void,
-  target?: () => PendingEditorDraftTarget,
+  target?: () => EditedFile,
   saved?: () => boolean,
 ): () => void {
   const editor: PendingEditorDraft = { pending, flush, capture, target, saved, retired: false };
@@ -60,20 +60,22 @@ export function pendingEditorDraftPaths(workspaceId: string): string[] {
   return [...paths];
 }
 
-/** Whether an editor in this window still holds unsaved text for a file, once it has saved if asked. */
-export async function editorHoldsDraft(ask: {
-  workspaceId: string;
-  path: string;
-  save: boolean;
-}): Promise<boolean> {
-  const key = pathCollisionKey(ask.path);
-  const holding = () =>
-    [...editors].filter((editor) => {
-      const target = editor.pending() ? editor.target?.() : undefined;
-      return target?.workspaceId === ask.workspaceId && pathCollisionKey(target.path) === key;
-    });
-  if (ask.save) await Promise.allSettled(holding().map((editor) => editor.flush()));
-  return holding().length > 0;
+/**
+ * Whether an editor in this window holds text for a file that isn't in it, once it has saved if
+ * asked: a draft, or a live page's edits on their way to main.
+ */
+export async function editorHoldsDraft({
+  save,
+  ...file
+}: EditedFile & { save: boolean }): Promise<boolean> {
+  if (save) {
+    const [sent, saved] = await Promise.all([
+      settleYDocDeliveries(file),
+      saveShareDrafts(file.workspaceId, file.path).catch(() => false),
+    ]);
+    if (!sent || !saved) return true;
+  }
+  return hasPendingYDocDeliveries(file) || pendingDrafts(file.workspaceId, file.path).length > 0;
 }
 
 export function onPendingEditorDraftSettled(listener: () => void): () => void {
@@ -86,13 +88,21 @@ export function hasPendingEditorDrafts(): boolean {
   return [...editors].some((editor) => editor.pending());
 }
 
-// A proposal can only carry a file saved to the share. Unlike closing a
-// window, capturing a recovery draft does not finish this operation.
-export async function saveShareDrafts(workspaceId: string): Promise<boolean> {
-  const pending = () =>
-    [...editors].filter(
-      (editor) => editor.target?.().workspaceId === workspaceId && editor.pending(),
+const pendingDrafts = (workspaceId: string, path?: string) =>
+  [...editors].filter((editor) => {
+    const target = editor.target?.();
+    return (
+      target?.workspaceId === workspaceId &&
+      (path === undefined || sameFile(target, { workspaceId, path })) &&
+      editor.pending()
     );
+  });
+
+// A proposal can only carry a file saved to the share, and a file main moves
+// takes only what is in it. Unlike closing a window, capturing a recovery
+// draft does not finish this operation. With `path`, only that file's drafts.
+export async function saveShareDrafts(workspaceId: string, path?: string): Promise<boolean> {
+  const pending = () => pendingDrafts(workspaceId, path);
   const drafts = pending();
   if (drafts.length === 0) return true;
   let timer: ReturnType<typeof setTimeout> | undefined;

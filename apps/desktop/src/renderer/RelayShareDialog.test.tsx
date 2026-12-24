@@ -337,6 +337,16 @@ vi.mock("./bridge", () => ({
   }),
 }));
 
+// What the files section is told changes when who has the canvas does.
+const canvasFiles = vi.hoisted(() => ({ revision: "" }));
+vi.mock("./canvas/CanvasShareFiles", async (original) => ({
+  ...(await original<typeof import("./canvas/CanvasShareFiles")>()),
+  CanvasShareFiles: ({ revision }: { revision: string }) => {
+    canvasFiles.revision = revision;
+    return null;
+  },
+}));
+
 let writeText: MockInstance<(text: string) => Promise<void>>;
 
 beforeEach(() => {
@@ -1411,6 +1421,61 @@ describe("people and links on one surface", () => {
     await user.click(screen.getByTestId("share-create"));
     expect(await screen.findByText(already)).toBeTruthy();
     expect(await screen.findByTestId("share-invited-ana")).toBeTruthy();
+  });
+
+  describe("asks again which files can move", () => {
+    const canvas = "canvas-11111111-2222-4333-8444-555555555555";
+    const selector = { paths: [canvas], versionId: null };
+    const open = () => {
+      bridgeMock.onWorkspaceActivity.mockReturnValue(() => undefined);
+      render(
+        <RelayShareDialog
+          workspaceId="ws-1"
+          target={{
+            kind: "paths",
+            paths: [canvas],
+            label: "Print fair",
+            canvas: { id: "11111111-2222-4333-8444-555555555555" },
+          }}
+          onClose={() => {}}
+        />,
+      );
+    };
+
+    it("once Copy invitation learns that someone's access ended", async () => {
+      bridgeMock.getShareCopyDetails.mockResolvedValue({ status: "ended" });
+      bridgeMock.listSharingAccess.mockResolvedValue(
+        sharingAccess([invitedRow("ana", "ana@dohc.test", { selector })]),
+      );
+      const user = userEvent.setup();
+      open();
+      const row = await screen.findByTestId("share-invited-ana");
+      const before = canvasFiles.revision;
+      await choosePersonOption(user, row, "Copy invitation");
+      await waitFor(() => expect(canvasFiles.revision).not.toBe(before));
+    });
+
+    it("once a person kept from an ended link is removed", async () => {
+      bridgeMock.listRelayShareLinks.mockResolvedValue({
+        links: [
+          readableLink("kept-link", {
+            shareId: "share-kept",
+            selector,
+            status: "revoked",
+            revokedAtMs: CREATED_MS + 1,
+          }),
+        ],
+        supportedLinkAccess: ["view", "comment"],
+        independentGrants: [independentGrant("kept", { shareId: "share-kept", selector })],
+      });
+      const user = userEvent.setup();
+      open();
+      const person = await screen.findByTestId("share-independent-kept");
+      const before = canvasFiles.revision;
+      await choosePersonOption(user, person, "Remove access");
+      await waitFor(() => expect(bridgeMock.revokeRelayShareGrant).toHaveBeenCalledOnce());
+      await waitFor(() => expect(canvasFiles.revision).not.toBe(before));
+    });
   });
 
   it("removes a person's access from their menu, and hands Undo to the shell", async () => {

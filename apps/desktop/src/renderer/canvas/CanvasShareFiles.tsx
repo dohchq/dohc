@@ -27,6 +27,7 @@ const STAYS: Record<CanvasFileStay, string> = {
   "other-sketch": "Another canvas’s sketch",
   "too-large": "Over 10 MB, too large to sync",
   "name-taken": "A file there has the same name",
+  "was-list": "This canvas held a list, so a share would leave the file out",
   rules: "Folder rules differ there",
   "not-main": "Open Main to move it",
   changed: "Changed since you opened this",
@@ -66,7 +67,11 @@ export function CanvasShareFiles(props: {
   const [cameFrom, setCameFrom] = useState<ReadonlyMap<string, string>>(new Map());
   const [moving, setMoving] = useState<string | null>(null);
   const [last, setLast] = useState<string | null>(null);
-  const [failed, setFailed] = useState<{ reference: string; words: string } | null>(null);
+  const [failed, setFailed] = useState<{
+    reference: string;
+    why?: CanvasFileStay;
+    words?: string;
+  } | null>(null);
   const files = props.files
     .flatMap(({ reference, path }): CanvasFile[] => {
       if (!path.startsWith(`${canvasFolder(canvasId)}/`))
@@ -77,7 +82,7 @@ export function CanvasShareFiles(props: {
     // By where each came from, so a row keeps its place when its file moves.
     .sort((a, b) => ((a.backTo ?? a.path) < (b.backTo ?? b.path) ? -1 : 1));
   const checked = useWorkspaceQuery(useWorkspaceSession(), {
-    key: JSON.stringify([canvasId, files]),
+    key: JSON.stringify([canvasId, files, revision]),
     load: async () => {
       if (!files.length) return new Map<string, CanvasFileStay | null>();
       const { stays } = await bridge().checkCanvasFileMoves({ workspaceId, canvasId, files });
@@ -85,12 +90,6 @@ export function CanvasShareFiles(props: {
     },
   });
   const { retry } = checked;
-  const asked = useRef(revision);
-  useEffect(() => {
-    if (asked.current === revision) return;
-    asked.current = revision;
-    void retry();
-  }, [revision, retry]);
 
   // The dialog closed: a move main is still checking stops.
   const moveId = useRef<string | null>(null);
@@ -104,10 +103,11 @@ export function CanvasShareFiles(props: {
     [workspaceId],
   );
 
-  // An answer from before a failed check says nothing about now.
-  const answered = checked.error === null ? checked.value : undefined;
+  // Only the newest check's answer counts: none while it runs, and none once it failed.
+  const settling = checked.error === null && (checked.pending || checked.value === undefined);
+  const answered = settling || checked.error !== null ? undefined : checked.value;
   const stays = (file: CanvasFile) => answered?.get(file.reference);
-  const settling = checked.pending && checked.value === undefined;
+  const unchecked = checked.error !== null || files.some((file) => stays(file) === "unchecked");
   // The button just pressed keeps its place, and keyboard focus, while main checks the other way.
   const shown = (file: CanvasFile) =>
     stays(file) === null || moving === file.reference || (settling && last === file.reference);
@@ -129,10 +129,15 @@ export function CanvasShareFiles(props: {
     try {
       const result = await bridge().moveCanvasFile({ workspaceId, canvasId, moveId: id, file });
       if ("stays" in result) {
-        setFailed({ reference, words: `It didn’t move. ${STAYS[result.stays]}.` });
+        setFailed({ reference, why: result.stays });
         await retry();
       } else {
-        if (backTo === undefined) setCameFrom((now) => new Map(now).set(reference, path));
+        setCameFrom((now) => {
+          const next = new Map(now);
+          if (backTo === undefined) next.set(reference, path);
+          else next.delete(reference);
+          return next;
+        });
         await props.onMoved();
       }
     } catch (cause) {
@@ -169,9 +174,11 @@ export function CanvasShareFiles(props: {
           <p className="m-0 text-[12px] leading-4 text-muted">
             <span className="text-ink">
               They won’t see{" "}
-              {left.length > 2
-                ? `${left.length} of these files`
-                : left.map(({ name }) => name).join(" or ")}
+              {left.length <= 2
+                ? left.map(({ name }) => name).join(" or ")
+                : left.length === rows.length
+                  ? `these ${left.length} files`
+                  : `${left.length} of these files`}
               .
             </span>{" "}
             {answers.includes(null)
@@ -180,7 +187,7 @@ export function CanvasShareFiles(props: {
           </p>
         ) : null}
       </div>
-      {checked.error !== null || files.some((file) => stays(file) === "unchecked") ? (
+      {unchecked ? (
         <RetryRow testId="canvas-share-files-unchecked" onRetry={() => void retry()}>
           dohc couldn’t check who can open this canvas.
         </RetryRow>
@@ -199,7 +206,7 @@ export function CanvasShareFiles(props: {
                 <span className="text-[12px] text-muted">
                   {back
                     ? "In this canvas now"
-                    : why
+                    : why && why !== "unchecked"
                       ? STAYS[why]
                       : from && `In ${basenameOf(from)}`}
                 </span>
@@ -218,7 +225,9 @@ export function CanvasShareFiles(props: {
               </div>
               {failed?.reference === reference ? (
                 <p role="alert" className="m-0 text-[12px] leading-4 text-danger">
-                  {failed.words}
+                  {failed.words ??
+                    // The line above already says it when the newest check found that too.
+                    `It didn’t move.${failed.why && !(unchecked && failed.why === "unchecked") ? ` ${STAYS[failed.why]}.` : ""}`}
                 </p>
               ) : null}
             </li>

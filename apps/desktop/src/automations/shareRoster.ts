@@ -562,15 +562,18 @@ export function createShareRosters(dependencies: {
       state.retry = null;
     }
     const running = (async () => {
-      let status: "requested" | "unavailable";
-      do {
-        state.again = false;
-        status = await listOnce(workspaceId, state);
-      } while (state.again && !state.retired);
-      return status;
-    })().finally(() => {
-      state.running = null;
-    });
+      try {
+        let status: "requested" | "unavailable";
+        do {
+          state.again = false;
+          status = await listOnce(workspaceId, state);
+        } while (state.again && !state.retired);
+        return status;
+      } finally {
+        // In the same turn as the last look at `again`, so no request joins a listing that ended.
+        state.running = null;
+      }
+    })();
     state.running = running;
     retry?.settle(running);
     return running;

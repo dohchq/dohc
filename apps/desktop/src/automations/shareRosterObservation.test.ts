@@ -401,3 +401,20 @@ it("answers nothing when a fresh listing fails, is unreadable or takes too long"
   await h.advance(RELAY_FETCH_TIMEOUT_MS);
   expect(await slow).toBeNull();
 });
+
+it("never answers from a listing that ended just as it was asked", async () => {
+  // Every point between the relay's answer and the listing's own clean-up.
+  for (let ticks = 0; ticks < 12; ticks += 1) {
+    const h = harness();
+    const r = h.make();
+    const response = deferred<RosterAnswer>();
+    h.list.mockImplementationOnce(() => response.promise);
+    const first = r.relist("w");
+    response.resolve(answered);
+    for (let n = 0; n < ticks; n += 1) await Promise.resolve();
+    const listed = h.list.mock.calls.length;
+    await r.sharesNow("w");
+    await first;
+    expect.soft(h.list.mock.calls.length, `after ${ticks} ticks`).toBeGreaterThan(listed);
+  }
+});

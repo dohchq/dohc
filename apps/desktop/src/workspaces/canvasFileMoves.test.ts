@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import type { RosterListing } from "@dohc/automation-executor/roster-listing";
 import { canvasFolder } from "@dohc/workspace-contracts/canvas";
 import type { WorkReferenceView } from "@dohc/workspace-contracts/links";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { CanvasFile } from "../ipc/canvasFileMoveOperations";
 import { deferred } from "../testing/deferred";
 import { createCanvasFileMoves } from "./canvasFileMoves";
@@ -17,6 +17,7 @@ const CANVAS = "11111111-2222-4333-8444-555555555555";
 const OTHER = "99999999-2222-4333-8444-555555555555";
 const folder = canvasFolder(CANVAS);
 const MENU = "m".repeat(43);
+const BUDGET = "b".repeat(43);
 const menu: CanvasFile = { reference: MENU, path: "Trips/Menu.md" };
 const menuBack: CanvasFile = {
   reference: MENU,
@@ -53,6 +54,7 @@ function shares(...selectors: Selector[]): RosterListing {
     links: [],
     formerGrants: [],
     endedGrants: [],
+    canvasListFolders: [],
   } as unknown as RosterListing;
 }
 const on = (...paths: string[]) => shares({ paths, versionId: null });
@@ -63,7 +65,24 @@ async function home(at = "Trips/Menu.md") {
     await mkdir(dirname(join(rootPath, path)), { recursive: true });
     await writeFile(join(rootPath, path), text);
   };
-  await write(`${folder}/canvas.dohc.json`, "{}");
+  const layout = (...references: string[]) =>
+    write(
+      `${folder}/canvas.dohc.json`,
+      JSON.stringify({
+        version: 1,
+        id: CANVAS,
+        title: "Print fair",
+        channelName: "print-fair",
+        roomId: null,
+        cards: references.map((reference, n) => ({
+          id: `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`,
+          reference,
+          z: n,
+          bounds: { x: 0, y: 0, width: 320, height: 240 },
+        })),
+      }),
+    );
+  await layout(MENU, BUDGET);
   await mkdir(join(rootPath, "Trips"), { recursive: true });
   await write(at, "Soup at noon.");
   const workspace = { workspaceId: "home", rootPath };
@@ -135,6 +154,7 @@ async function home(at = "Trips/Menu.md") {
   return {
     rootPath,
     write,
+    layout,
     names,
     world,
     gate,
@@ -243,8 +263,8 @@ describe("a file the owner moves into a canvas before sharing it", () => {
     it("lists once for the whole dialog, and again for the click", async () => {
       const h = await home();
       await h.write("Trips/Budget.md");
-      h.names.set("b".repeat(43), "Trips/Budget.md");
-      const budget = { reference: "b".repeat(43), path: "Trips/Budget.md" };
+      h.names.set(BUDGET, "Trips/Budget.md");
+      const budget = { reference: BUDGET, path: "Trips/Budget.md" };
       expect(
         await h.moves.check(
           { workspaceId: "home", rootPath: h.rootPath },
@@ -307,6 +327,17 @@ describe("a file the owner moves into a canvas before sharing it", () => {
       expect(h.has("Trips/Menu.md/Private.md")).toBe(true);
     });
 
+    it("stays when a folder takes its place while the server is asked", async () => {
+      const h = await home();
+      h.sharesNow.mockImplementationOnce(async () => {
+        await rm(join(h.rootPath, "Trips/Menu.md"));
+        await h.write("Trips/Menu.md/Private.md");
+        return shares();
+      });
+      expect(await h.move()).toEqual({ stays: "changed" });
+      expect(h.has("Trips/Menu.md/Private.md")).toBe(true);
+    });
+
     it("stays while a named version is open", async () => {
       const h = await home();
       h.world.version = "v1";
@@ -336,6 +367,41 @@ describe("a file the owner moves into a canvas before sharing it", () => {
       "leaves an app's %s at the top of the home",
       async (name) => {
         await (await home(name)).stays("part-of");
+      },
+    );
+
+    it.each([
+      ["logo.png", "index.html", "<img src=logo.png>"],
+      ["src/view.tsx", "app.publish.json", '{"version":1,"entryPath":"src/App.tsx"}'],
+      ["vite.config.ts", "index.html", ""],
+    ])(
+      "leaves %s with the app at the top of the home that is built from it",
+      async (path, name, text) => {
+        const h = await home(path);
+        await h.write(name, text);
+        await h.stays("part-of");
+      },
+    );
+
+    it("moves what the app at the top of the home isn't built from", async () => {
+      const page = await home("Menu.md");
+      await page.write("index.html");
+      expect(await page.move()).toEqual({ path: `${folder}/Menu.md` });
+      // This one lists its files, and the photo isn't among them.
+      const photo = await home("Trips/Beach.jpg");
+      await photo.write(
+        "app.publish.json",
+        '{"version":1,"entryPath":"src/App.tsx","inputs":["src/App.tsx"]}',
+      );
+      expect(await photo.move()).toEqual({ path: `${folder}/Beach.jpg` });
+    });
+
+    it.each(["dohc.json", "vite.config.ts"])(
+      "stays in an app's folder that only holds %s",
+      async (name) => {
+        const h = await home("Shop/src/logo.png");
+        await h.write(`Shop/${name}`, "{}");
+        await h.stays("part-of");
       },
     );
 
@@ -419,22 +485,121 @@ describe("a file the owner moves into a canvas before sharing it", () => {
     expect(await moving).toEqual({ path: `${folder}/Menu.md` });
   });
 
-  it("doesn't use an answer that got old while the move waited for its turn", async () => {
-    const h = await home();
-    const turn = deferred<void>();
-    const busy = withExclusiveWorkspaceOperation(h.rootPath, () => turn.promise);
-    const now = vi.spyOn(Date, "now");
-    try {
+  describe("the server's answer", () => {
+    // Both clocks, so the test doesn't depend on which one counts.
+    const later = (ms: number) => {
+      const [wall, mono] = [Date.now() + ms, performance.now() + ms];
+      vi.spyOn(Date, "now").mockReturnValue(wall);
+      vi.spyOn(performance, "now").mockReturnValue(mono);
+    };
+    afterEach(() => void vi.restoreAllMocks());
+
+    it("isn't used once it got old while the move waited for its turn", async () => {
+      const h = await home();
+      const turn = deferred<void>();
+      const busy = withExclusiveWorkspaceOperation(h.rootPath, () => turn.promise);
       const moving = h.move();
       await vi.waitFor(() => expect(h.sharesNow).toHaveBeenCalled());
       await new Promise((resolve) => setImmediate(resolve));
-      now.mockReturnValue(Date.now() + 6_000);
+      later(6_000);
       turn.resolve();
       expect(await moving).toEqual({ stays: "unchecked" });
       expect(h.has("Trips/Menu.md")).toBe(true);
-    } finally {
-      now.mockRestore();
       await busy;
+    });
+
+    it("is as old as the question, however long the server took", async () => {
+      const h = await home();
+      h.sharesNow.mockImplementationOnce(async () => {
+        later(6_000);
+        return shares();
+      });
+      expect(await h.move()).toEqual({ stays: "unchecked" });
+      expect(h.has("Trips/Menu.md")).toBe(true);
+    });
+
+    it("isn't used once it got old while the windows were asked about unsaved text", async () => {
+      const h = await home();
+      h.draftsSaved.mockImplementation(async ({ save }) => {
+        if (!save) later(6_000);
+        return true;
+      });
+      expect(await h.move()).toEqual({ stays: "unchecked" });
+      expect(h.has("Trips/Menu.md")).toBe(true);
+    });
+  });
+
+  it("moves nothing when the dialog closes during the last question to the windows", async () => {
+    const h = await home();
+    h.draftsSaved.mockImplementation(async ({ save }) => {
+      if (!save) h.moves.stop("m8");
+      return true;
+    });
+    expect(await h.move(menu, "m8")).toEqual({ stays: "stopped" });
+    expect(h.has("Trips/Menu.md")).toBe(true);
+  });
+
+  it("asks the windows once more, right before the file moves", async () => {
+    const h = await home();
+    await h.move();
+    expect(h.asked.map(({ save }) => save)).toEqual([true, false]);
+  });
+
+  describe("the canvas", () => {
+    it("must still hold the file's widget when the file moves", async () => {
+      const h = await home();
+      h.sharesNow.mockImplementationOnce(async () => {
+        await h.layout(BUDGET);
+        return shares();
+      });
+      expect(await h.move()).toEqual({ stays: "changed" });
+      expect(h.has("Trips/Menu.md")).toBe(true);
+      await h.stays("changed");
+    });
+
+    it("isn't made again when it was deleted meanwhile", async () => {
+      const h = await home();
+      h.sharesNow.mockImplementationOnce(async () => {
+        await rm(join(h.rootPath, folder), { recursive: true });
+        return shares();
+      });
+      expect(await h.move()).toEqual({ stays: "changed" });
+      expect(h.has("Trips/Menu.md")).toBe(true);
+      expect(h.has(folder)).toBe(false);
+    });
+
+    it("takes no file while the server leaves its folder out of every share", async () => {
+      const h = await home();
+      h.world.listing = { ...shares(), canvasListFolders: [folder] } as RosterListing;
+      await h.stays("was-list");
+      // Moving out again doesn't depend on it.
+      const back = await home(`${folder}/Menu.md`);
+      back.world.listing = h.world.listing;
+      expect(await back.check(menuBack)).toBeNull();
+      // Another folder in the canvas may have been a list.
+      h.world.listing = { ...shares(), canvasListFolders: [`${folder}/Leads`] } as RosterListing;
+      expect(await h.check()).toBeNull();
+      // A server that doesn't say can't promise anyone gets the file.
+      const { canvasListFolders: _, ...silent } = shares() as { canvasListFolders?: string[] };
+      h.world.listing = silent as RosterListing;
+      await h.stays("unchecked");
+    });
+
+    it("takes no file while a list's definition is at its top, synced or not", async () => {
+      const h = await home();
+      await h.write(`${folder}/collection.yaml`);
+      await h.stays("was-list");
+    });
+  });
+
+  it("looks up nothing outside the home for a place to go back to", async () => {
+    const h = await home(`${folder}/Menu.md`);
+    await writeFile(join(h.rootPath, "..", "Outside.md"), "Someone else's.");
+    try {
+      await h.stays("kept-out", { ...menuBack, backTo: "../Outside.md" });
+      await h.stays("kept-out", { ...menuBack, backTo: "../Nothing.md" });
+    } finally {
+      await rm(join(h.rootPath, "..", "Outside.md"));
     }
   });
 
