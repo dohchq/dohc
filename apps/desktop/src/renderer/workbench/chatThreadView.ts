@@ -153,23 +153,13 @@ interface LaneRead extends ChatThreadShown {
 // earlier version of it never shows.
 export interface ChatThreadReads {
   lanes: Map<string, LaneRead>;
-  // By lane on screen, whether an agent's question there still has no answer.
-  asks: Map<string, boolean>;
   // Whose each message is and its colour change with the account and the
   // workspace's server, and no revision says so. This moves with them, and a
   // read from an earlier version is never kept.
   version: number;
 }
 
-export const emptyChatThreadReads = (): ChatThreadReads => ({
-  lanes: new Map(),
-  asks: new Map(),
-  version: 0,
-});
-
-/** Whether an agent's question still has no answer in a channel that is on screen. */
-export const agentAsks = ({ asks }: ChatThreadReads, channelId: string): boolean =>
-  [...asks].some(([key, open]) => open && key.includes(`:lane:${channelId}:`));
+export const emptyChatThreadReads = (): ChatThreadReads => ({ lanes: new Map(), version: 0 });
 
 // `linked`: the workspace has a server, which names its people.
 export function useChatThreadReads(linked: boolean): ChatThreadReads {
@@ -813,15 +803,6 @@ export function useChatThreadView(input: {
       });
   }, [channelId, open, postId, shown]);
 
-  useEffect(() => {
-    if (!keptReads || !value) return;
-    const open = new Set(value.decisions.flatMap((d) => (d.state === "open" ? [d.messageId] : [])));
-    keptReads.asks.set(
-      key,
-      value.messages.some((m) => m.authorKind === "agent" && !m.deletedAtMs && open.has(m.id)),
-    );
-    return () => void keptReads.asks.delete(key);
-  }, [key, keptReads, value]);
   useEffect(() => {
     if (!keptReads || value?.version !== keptReads.version) return;
     // An automation's message links to its Collection's folder, which can move

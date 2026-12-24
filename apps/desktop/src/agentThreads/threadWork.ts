@@ -42,6 +42,7 @@ interface Known {
   open: boolean;
   atWork: boolean;
   waits: boolean;
+  // When T3 Code was last asked about it alone, because no list had it.
   askedAtMs: number;
 }
 type Now = { working: Map<string, string[]>; waiting: Set<string> };
@@ -189,7 +190,8 @@ export function createThreadWork(
       const open = OPEN.includes(status);
       const atWork = AT_WORK.includes(status);
       const waits = open && (waiting || status === "waiting");
-      const now = { projectId, runId, open, atWork, waits, askedAtMs: startedAtMs };
+      const askedAtMs = missing.has(threadId) ? startedAtMs : 0;
+      const now = { projectId, runId, open, atWork, waits, askedAtMs };
       if (open) {
         known.set(threadId, now);
         unsure.delete(threadId);

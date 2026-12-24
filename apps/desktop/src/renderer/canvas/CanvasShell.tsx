@@ -116,7 +116,8 @@ import {
   useSourcesOpening,
   widgetHeading,
 } from "./canvasReport";
-import { agentAsks, type ChatThreadReads, useChatThreadReads } from "../workbench/chatThreadView";
+import { type ChatThreadReads, useChatThreadReads } from "../workbench/chatThreadView";
+import { agentAsksInRoom } from "./roomQuestion";
 import { PendingSendNotices } from "../workbench/pendingSends";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -1937,7 +1938,10 @@ function Desk({
     setExpanded(null);
     close();
   }
+  // Canvases settled here whose Room may still have to say what waits in it.
+  const settling = useRef(new Set<string>());
   function reopen(canvas: string) {
+    settling.current.delete(canvas);
     setPrefs((p) => ({ ...p, settled: p.settled.filter((i) => i !== canvas) }));
   }
   async function create(source?: Layout) {
@@ -2005,8 +2009,6 @@ function Desk({
   function settle(record: CanvasRecord) {
     const canvas = record.layout.id;
     const { working, waiting } = agentWatch.doing(canvas, record.channel.id);
-    // Only the Room in front is read as it changes.
-    const asks = id === canvas && agentAsks(roomReads, record.channel.id);
     setRunning((all) => all.filter((v) => v.canvas !== canvas));
     const next = deskCallbackRef.current.replacementFor(canvas);
     setPrefs((p) => ({
@@ -2019,10 +2021,26 @@ function Desk({
       setExpanded(null);
     }
     close();
-    notice(settledWords({ working, waiting: waiting || asks }), () => {
-      reopen(canvas);
-      if (id === canvas) select(canvas);
-    });
+    const say = (waits: boolean) =>
+      notice(
+        settledWords({ working, waiting: waits }),
+        () => {
+          reopen(canvas);
+          if (id === canvas) select(canvas);
+        },
+        { identity: "settled:" + canvas },
+      );
+    say(waiting);
+    if (waiting) return;
+    // A shared Room can answer late, so Undo doesn't wait for it.
+    settling.current.add(canvas);
+    void agentAsksInRoom(workspaceId, record.channel.id).then(
+      (asks) => {
+        if (settling.current.delete(canvas) && asks && live.current) say(true);
+      },
+      // The settle still holds. Only what waits in the Room stays unsaid.
+      () => settling.current.delete(canvas),
+    );
   }
   async function changeDeletion(record: CanvasRecord, deleting: boolean) {
     const { id: canvas, title } = record.layout;
@@ -2030,6 +2048,7 @@ function Desk({
       const saved = await setDeleted(record, deleting);
       if (!saved || !live.current) return;
       if (deleting) {
+        settling.current.delete(canvas);
         const next = deskCallbackRef.current.replacementFor(canvas);
         setRunning((all) => all.filter((v) => v.canvas !== canvas));
         setPrefs((p) => ({

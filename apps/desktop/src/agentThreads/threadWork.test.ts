@@ -113,11 +113,11 @@ test("a thread that waits on the person isn't at work, and its end still counts"
   wait();
   put("a", { status: "waiting", updatedAtMs: now });
   expect((await read("a")).get("a")).toEqual(waits);
-  // It moved long before the next read, which does not list it.
-  put("a", { updatedAtMs: 1 });
+  // Settled in T3 Code while it waits, so no list has it.
+  put("a", { hidden: true });
   wait();
   expect((await read("a")).get("a")).toEqual(waits);
-  wait();
+  wait(15_000);
   ends("a");
   expect((await read("a")).get("a")).toEqual({
     working: false,
@@ -137,6 +137,26 @@ test("a thread that waited before dohc began to look, or whose subagent does, wa
   expect(work.get("a")).toEqual({ working: false, runIds: [], waiting: true });
   expect(work.get("b")).toEqual({ working: true, runIds: ["r2"], waiting: true });
   expect(work.get("c")).toEqual({ working: false, runIds: [], waiting: true });
+});
+
+test("a thread that leaves the lists as it stops waiting is asked at the next read", async () => {
+  put("a", { status: "waiting", runId: "r1" });
+  const { read, look } = reader();
+  expect((await read("a")).get("a")).toMatchObject({ waiting: true });
+  wait();
+  ends("a");
+  put("a", { hidden: true });
+  expect((await read("a")).get("a")).toMatchObject({ lastRun: { id: "r1" } });
+  // One that still waits out of the lists is asked less often.
+  put("b", { status: "waiting", runId: "r2" });
+  await read("a", "b");
+  put("b", { hidden: true });
+  wait();
+  await read("a", "b");
+  look.mockClear();
+  wait();
+  expect((await read("a", "b")).get("b")).toMatchObject({ waiting: true });
+  expect(look).not.toHaveBeenCalled();
 });
 
 test("a busy project is read until the pages reach the last read, and no further", async () => {
