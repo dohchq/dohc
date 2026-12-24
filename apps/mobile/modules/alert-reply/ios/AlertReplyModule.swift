@@ -139,9 +139,11 @@ final class AlertReplies: NSObject, NotificationDelegate {
   ) {
     let content = UNMutableNotificationContent()
     content.title = alert.title
-    content.body = alert.body ?? entry.text
+    // Never the reply's own words: iOS may show them on a locked phone whose owner hides what dohc's alerts say.
+    content.body = alert.body ?? (alert.kept ? "" : "Tap to see your reply.")
     // A tap gives back the words of a reply the outbox may not have. One it keeps is in its chat.
-    let own: [String: Any] = alert.kept ? ["replyKept": true] : ["reply": entry.text, "replyId": id]
+    var own: [String: Any] = alert.kept ? ["replyKept": true] : ["reply": entry.text, "replyId": id]
+    own["owner"] = alert.owner
     content.userInfo = entry.data.merging(own) { _, own in own }
     let trigger = after.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
     let request = UNNotificationRequest(identifier: alertPrefix + id, content: content, trigger: trigger)
@@ -198,6 +200,7 @@ struct ReplyAlertRecord: Record {
   @Field var title: String = ""
   @Field var body: String?
   @Field var kept: Bool = false
+  @Field var owner: String?
 
   init() {}
   init(title: String) { self.title = title }

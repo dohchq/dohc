@@ -9,7 +9,7 @@ import { Toast } from "../notices/Toast";
 import type { SignIn } from "../server/account";
 import { isFields } from "../server/api";
 import { serverName } from "../server/origin";
-import { replyOf } from "./alertReply";
+import { ownerOf, replyOf } from "./alertReply";
 import { openTap, tapData, type AlertsState } from "./alerts";
 
 const UNAVAILABLE: AlertsState = { status: "unavailable" };
@@ -55,8 +55,12 @@ export function AlertTaps() {
       const kept = outbox.state().records.some((record) => record.operationId === reply?.id);
       const unsent = reply && !kept ? reply.text : null;
       if (target === "home") {
-        // Only the sign-in whose alert it was answered sees the words again.
-        const own = isFields(data) && data.generation === generation();
+        // Only the account that wrote the words sees them again. An alert shown before dohc ran names its registration.
+        const own =
+          isFields(data) &&
+          (data.owner === undefined
+            ? data.generation === generation()
+            : data.owner === ownerOf(signIn));
         setLost(unsent !== null && own ? { signIn, text: unsent } : null);
         return router.navigate("/home");
       }

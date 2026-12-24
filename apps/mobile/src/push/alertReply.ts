@@ -37,7 +37,8 @@ export async function sendAlertReply(options: Sending): Promise<void> {
   const { signIn, outbox, native } = options;
   const { id } = options.reply;
   const left = () => native.remaining(id) - MARGIN_MS;
-  const notSent = () => native.finish(id, { title: chatWords.replyNotSent });
+  const owner = ownerOf(signIn);
+  const notSent = () => native.finish(id, { title: chatWords.replyNotSent, owner });
   if (left() <= 0) return notSent();
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), left());
@@ -46,23 +47,25 @@ export async function sendAlertReply(options: Sending): Promise<void> {
     const answer = await verifiedAnswer(options, stop.signal);
     // The end of the sign-in ends its replies and their alerts.
     if (!signIn.isCurrent()) return;
-    if (!answer || !(await native.reword(id, { title: chatWords.replyMaybeSent })) || !mayAsk())
+    if (
+      !answer ||
+      !(await native.reword(id, { title: chatWords.replyMaybeSent, owner })) ||
+      !mayAsk()
+    )
       return await notSent();
     await outbox.enqueue({ ...answer, operationId: id });
-    const waiting = { title: chatWords.replyWaiting, kept: true } as const;
+    const waiting = { title: chatWords.replyWaiting, kept: true, owner } as const;
     await native.reword(id, waiting);
     const stage = await settled(outbox, id, stop.signal);
     // A reply that lost to another answer is still posted, as in the app.
     if (stage === "sent") return await native.finish(id, null);
     if (!signIn.isCurrent()) return;
     if (stage === "waiting") return await native.finish(id, waiting);
-    await native.finish(id, { title: chatWords.replyNotSent, kept: true });
+    await native.finish(id, { title: chatWords.replyNotSent, kept: true, owner });
   } catch (error) {
-    const kind = error instanceof OutboxError ? error.kind : null;
-    // A Sign out closes the outbox before it ends the sign-in. If it fails, the alert still to show stands.
-    if (!signIn.isCurrent() || kind === "closed") return;
-    if (kind !== "indeterminate") return await notSent();
-    await native.finish(id, { title: chatWords.replyMaybeSent });
+    if (!signIn.isCurrent()) return;
+    if (!(error instanceof OutboxError && error.kind === "indeterminate")) return await notSent();
+    await native.finish(id, { title: chatWords.replyMaybeSent, owner });
   } finally {
     clearTimeout(timer);
   }
@@ -126,6 +129,10 @@ function settled(
     if (signal.aborted) end("waiting");
   });
 }
+
+/** The account a reply's alert belongs to, as the alert names it. */
+export const ownerOf = (signIn: Pick<SignIn, "origin" | "userId">) =>
+  JSON.stringify([signIn.origin, signIn.userId]);
 
 /**
  * The reply an alert of this phone's own gives back, and the write it was to be, or null for any other alert. A server

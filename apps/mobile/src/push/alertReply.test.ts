@@ -5,7 +5,8 @@ import { createServerClient } from "../server/client";
 import { createOutbox } from "../server/outbox";
 import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
 import { deferred, testServer, type Answer } from "../server/testServer";
-import { replyOf, sendAlertReply } from "./alertReply";
+import type { ReplyAlert } from "../../modules/alert-reply";
+import { ownerOf, replyOf, sendAlertReply } from "./alertReply";
 
 const DATA = { generation: 4, workspaceId: "w1", threadId: "t1", messageId: "q1" };
 const REPLY = { id: "reply-1", text: "Tuesday", data: DATA };
@@ -75,12 +76,14 @@ async function phone(server: Server = serve(), disk: KeptDisk = keptDisk(), left
   outbox.follow({ state: () => state, subscribe: () => () => undefined });
   await vi.waitFor(() => expect(outbox.state().status).toBe("ready"));
   const until = Date.now() + leftMs;
+  const shown: ReplyAlert[] = [];
   const alert = { says: replyNotSent as string | null, ended: false, refuses: false };
   return {
     server,
     disk,
     outbox,
     alert,
+    shown,
     signOut: () => session.abort(),
     writes: () => server.calls.filter((call) => call.path === WRITE).map((call) => call.body),
     send: (reply: typeof REPLY = REPLY, generation = 4) =>
@@ -89,12 +92,15 @@ async function phone(server: Server = serve(), disk: KeptDisk = keptDisk(), left
         outbox,
         native: {
           remaining: () => (alert.ended ? 0 : Math.max(0, until - Date.now())),
-          reword: async (_, { title }) => {
+          reword: async (_, instead) => {
+            const { title } = instead;
+            shown.push(instead);
             if (alert.refuses) return false;
             alert.says = title;
             return true;
           },
           finish: async (_, instead) => {
+            if (instead) shown.push(instead);
             alert.says = instead?.title ?? null;
             alert.ended = true;
           },
@@ -237,6 +243,29 @@ describe("a reply typed in a question's alert", () => {
     refused.server.on("POST", WRITE, { status: 400 });
     await refused.send();
     expect(refused.alert.says).toBe(replyNotSent);
+  });
+
+  it("isn't shown by any of its alerts, which name the account a tap gives it back to", async () => {
+    const f = await phone(serve(), keptDisk(), 3_300);
+    f.server.on("POST", WRITE, "offline");
+    await f.send();
+    const other = await phone();
+    other.server.on("POST", READ, "offline");
+    await other.send();
+    const owner = ownerOf({ origin: f.server.origin, userId: "u-1" });
+    expect(f.shown.length + other.shown.length).toBeGreaterThan(3);
+    for (const each of [...f.shown, ...other.shown]) {
+      expect(each.owner).toBe(owner);
+      expect(JSON.stringify(each)).not.toContain(REPLY.text);
+    }
+  });
+
+  it("says so when a Sign out that then fails had closed the outbox", async () => {
+    const f = await phone();
+    const left = f.outbox.signOut(() => new Promise(() => {}));
+    await f.send();
+    expect(f.alert.says).toBe(replyNotSent);
+    void left;
   });
 
   it("comes back only from an alert this phone made, not from one a server sent", () => {

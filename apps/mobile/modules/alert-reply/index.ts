@@ -9,12 +9,14 @@ export interface AlertReply {
   readonly data: Readonly<Record<string, unknown>>;
 }
 
-/** The words of an alert about a reply. Its body is the reply, unless `body` is given. */
+/** The words of an alert about a reply. It never shows the reply's own words: a tap gives them back. */
 export interface ReplyAlert {
   readonly title: string;
   readonly body?: string;
   /** The outbox keeps the reply, so a tap opens its chat without giving the words back. */
   readonly kept?: true;
+  /** The account that sent it, so a tap gives the words back to no other. */
+  readonly owner?: string;
 }
 
 /**
