@@ -593,7 +593,11 @@ function translateRelayError(method: string, error: unknown): never {
 
 export interface EngineRelayWorkspaceClient {
   push(): Promise<PushWorkspaceToRelayResult>;
-  pull(runBatch: RunRelayPullBatch): Promise<PullWorkspaceFromRelayResult>;
+  /** `filesArriving` runs between the stages of a download too long for one request. */
+  pull(
+    runBatch: RunRelayPullBatch,
+    filesArriving?: () => Promise<void>,
+  ): Promise<PullWorkspaceFromRelayResult>;
   commitCursor(cursor: Record<string, JsonValue | undefined>): Promise<CommitRelayCursorResult>;
   // Collections updates wait for a pull that has not committed its last page.
   collectionsWaiting(): Promise<boolean>;
@@ -905,7 +909,7 @@ export class EngineRelayClient {
           sharingDeclined: result.sharingDeclined,
         };
       },
-      pull: async (runBatch) => {
+      pull: async (runBatch, filesArriving) => {
         let fetched = 0;
         let applied = 0;
         let skipped = 0;
@@ -932,10 +936,15 @@ export class EngineRelayClient {
           }
         >();
         for (;;) {
-          const { pageToken } = decodeOrdinarySyncResult(
+          const fetch = decodeOrdinarySyncResult(
             "sync.fetchPull",
             await request("sync.fetchPull", { workspaceId: workspace.workspaceId }),
           );
+          if ("filesArriving" in fetch) {
+            await filesArriving?.();
+            continue;
+          }
+          const { pageToken } = fetch;
           const result = await runBatch(async (materializePage) => {
             let answer: JsonValue;
             try {

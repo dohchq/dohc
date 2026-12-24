@@ -3754,35 +3754,37 @@ function engineForWorkspace(
       push: () => daemonRelay.push(),
       // Each page's files, once written, go to the Collection automation
       // executor: a pull need not leave a watcher batch.
-      pull: async (runBatch) => {
+      pull: async (runBatch, filesArriving) => {
         try {
-          const pulled = await daemonRelay.pull((apply) =>
-            runBatch((materializePage) =>
-              apply(async (changed) => {
-                await materializePage(changed);
-                if (downloaded) {
-                  for (const { path, operation } of changed) {
-                    if (operation === "delete") downloaded.delete(path);
-                    else downloaded.add(path);
+          const pulled = await daemonRelay.pull(
+            (apply) =>
+              runBatch((materializePage) =>
+                apply(async (changed) => {
+                  await materializePage(changed);
+                  if (downloaded) {
+                    for (const { path, operation } of changed) {
+                      if (operation === "delete") downloaded.delete(path);
+                      else downloaded.add(path);
+                    }
+                    windowEmit.homeDownloadProgress({
+                      workspaceId: workspace.workspaceId,
+                      files: downloaded.size,
+                    });
                   }
-                  windowEmit.homeDownloadProgress({
-                    workspaceId: workspace.workspaceId,
-                    files: downloaded.size,
-                  });
-                }
-                await withWorkspaceAttachmentAsync(workspace, (lease) =>
-                  workspaceActivity.handlePulledPaths(
-                    lease.state.activity,
-                    changed.map((change) => change.path),
-                  ),
-                ).catch((error) =>
-                  console.error(
-                    `[desktop] reload pulled file consumers for ${workspace.workspaceId}:`,
-                    error,
-                  ),
-                );
-              }),
-            ),
+                  await withWorkspaceAttachmentAsync(workspace, (lease) =>
+                    workspaceActivity.handlePulledPaths(
+                      lease.state.activity,
+                      changed.map((change) => change.path),
+                    ),
+                  ).catch((error) =>
+                    console.error(
+                      `[desktop] reload pulled file consumers for ${workspace.workspaceId}:`,
+                      error,
+                    ),
+                  );
+                }),
+              ),
+            filesArriving,
           );
           downloaded = null;
           return pulled;
