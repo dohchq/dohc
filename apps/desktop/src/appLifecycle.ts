@@ -278,6 +278,9 @@ export function createAppLifecycle<Window, Workspace, Settings>(dependencies: {
   function collectOpenWorkspaceArgs(argv: string[]): string[] {
     const openWorkspaceArg = "--open-workspace";
     const paths: string[] = [];
+    // An unpackaged run names the app's entry. Paths before it are Electron's
+    // own, such as a script preloaded with -r.
+    const entry = argv.findIndex((arg) => arg.replace(/\\/g, "/").endsWith("/dist/main/main.js"));
     for (let index = 1; index < argv.length; index += 1) {
       const arg = argv[index] ?? "";
       if (arg === openWorkspaceArg) {
@@ -292,9 +295,7 @@ export function createAppLifecycle<Window, Workspace, Settings>(dependencies: {
         paths.push(arg.slice(openWorkspaceArg.length + 1));
         continue;
       }
-      if (arg.startsWith("--")) continue;
-      const portable = arg.replace(/\\/g, "/");
-      if (portable.endsWith("/dist/main/main.js")) continue;
+      if (arg.startsWith("--") || index <= entry) continue;
       if (isAbsolute(arg) && arg !== runtime.execPath) paths.push(arg);
     }
     return [...new Set(paths)];

@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createAppLifecycle } from "./appLifecycle";
 import { WILL_QUIT_BUDGET_MS } from "./shutdownBudgets";
@@ -272,6 +273,24 @@ const handoffUrl = `dohc://open/${"a".repeat(43)}?relay=${encodeURIComponent("ht
 const workLinkUrl = `dohc://l/${"b".repeat(43)}?server=${encodeURIComponent("https://dohc.example")}`;
 
 describe("desktop open intents", () => {
+  it("opens the paths after the app's entry, not the scripts Electron preloads before it", async () => {
+    const at = (path: string) => resolve("/checkout", path);
+    const args = [
+      process.execPath,
+      "-r",
+      at("probe.cjs"),
+      `--open-workspace=${at("home")}`,
+      at("apps/desktop/dist/main/main.js"),
+      at("plan.md"),
+    ];
+    const f = fixture((d) => {
+      d.runtime.argv = args;
+    });
+    await boot(f);
+    const opened = vi.mocked(f.dependencies.workspaces.openPath);
+    expect(opened.mock.calls.map(([path]) => path)).toEqual([at("home"), at("plan.md")]);
+  });
+
   it("opens a second instance's work link and ignores a malformed one", async () => {
     const f = fixture();
     await boot(f);
