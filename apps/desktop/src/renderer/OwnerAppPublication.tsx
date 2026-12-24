@@ -453,6 +453,8 @@ function PublicationDialog(
   const [reload, setReload] = useState(0);
   const [prepared, setPrepared] = useState<Prepared | null>(null);
   const [reactivating, setReactivating] = useState(false);
+  /** The earlier version under review, to review again. */
+  const restoring = useRef<LocalHistoryEntry | null>(null);
   const [linkReads, setLinkReads] = useState<NonNullable<AppDatasetCapability["linkReads"]>>([]);
   const [preparedLink, setPreparedLink] = useState("");
   const [preparedGrantId, setPreparedGrantId] = useState<string | null>(null);
@@ -1310,6 +1312,7 @@ function PublicationDialog(
       candidate.current = result;
       setPrepared(verifiedPrepared(result));
       setReactivating(true);
+      restoring.current = localHistory ? publication : null;
       setSupersedes(localHistory ? [] : replaces);
       setPreparedNote(localHistory ? null : note);
       setPreparedGrantId(targetGrant);
@@ -1577,16 +1580,15 @@ function PublicationDialog(
   // Main compares the two as it does before it refuses an agent. Without its answer, the change shows.
   const asksForNothingNew =
     !!askedAccess?.change && !askedAccess.change.adds.length && !askedAccess.change.drops.length;
+  const uncomparedRow = (onRetry: () => void) => (
+    <RetryRow testId="app-access-uncompared" disabled={checking || !!busy} onRetry={onRetry}>
+      dohc couldn’t compare this with the access the app has now.
+    </RetryRow>
+  );
   const uncompared =
-    approval && askedAccess && !askedAccess.change ? (
-      <RetryRow
-        testId="app-access-uncompared"
-        disabled={checking}
-        onRetry={() => setLocalReload((value) => value + 1)}
-      >
-        dohc couldn’t compare this with the access the app has now.
-      </RetryRow>
-    ) : null;
+    approval && askedAccess && !askedAccess.change
+      ? uncomparedRow(() => setLocalReload((value) => value + 1))
+      : null;
   const candidateFailed = candidateState === "failed";
   const showsPending = !!approval && changed && (candidateFailed || !asksForNothingNew);
   const firstAccess = activeAccess ?? askedAccess;
@@ -2427,6 +2429,13 @@ function PublicationDialog(
                   folder do not change.
                 </p>
               </div>
+              {approval && !prepared.change
+                ? uncomparedRow(() => {
+                    const entry = restoring.current;
+                    back();
+                    if (entry) void reviewReactivation(entry);
+                  })
+                : null}
               <AppAccessSummary
                 {...accessProps(prepared, activeAccess)}
                 change={prepared.change}

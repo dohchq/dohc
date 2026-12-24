@@ -1080,6 +1080,41 @@ describe("owner app publication", () => {
           expect(actions("approveStaged")).toMatchObject([{ approvalRevision: 7 }]);
         });
 
+        it("says it couldn't compare an earlier version, and reviews that one again", async () => {
+          const publicationId = "9".repeat(64);
+          let change: typeof wider | undefined;
+          const answers = local([before]);
+          api.publishOwnerApp.mockImplementation(async (request) => {
+            if (request.action === "checkLocal")
+              return checkedAnswer("trip", [before], checkedSource, {
+                history: [{ publicationId, sourceRevision: "9".repeat(64), savedAtMs: 1 }] as never,
+              });
+            if (request.action === "reviewReactivation")
+              return { ...prepared, local: true, capabilities: [approvedAccess], change };
+            return answers(request);
+          });
+          const user = userEvent.setup();
+          renderLocal();
+          await openLocal();
+          await user.click(await screen.findByRole("button", { name: "Review" }));
+          await screen.findByRole("heading", { name: "Restore earlier version" });
+          const failed = screen.getByTestId("app-access-uncompared");
+          change = wider;
+          await user.click(within(failed).getByRole("button", { name: "Try again" }));
+          await waitFor(() =>
+            expect(access().textContent).toContain('Can also run "submit" in Orders'),
+          );
+          expect(screen.getByRole("heading", { name: "Restore earlier version" })).toBeTruthy();
+          expect(screen.queryByTestId("app-access-uncompared")).toBeNull();
+          expect(actions("reviewReactivation")).toMatchObject([
+            { publicationId },
+            { publicationId },
+          ]);
+          expect(actions("cancel")).toContainEqual(
+            expect.objectContaining({ approvalId: prepared.approvalId }),
+          );
+        });
+
         it("names what an earlier version changes, and leaves that review once the approval moves", async () => {
           const moved = listen();
           let now = before;
@@ -1107,6 +1142,7 @@ describe("owner app publication", () => {
           await user.click(await screen.findByRole("button", { name: "Review" }));
           await screen.findByRole("heading", { name: "Restore earlier version" });
           expect(within(access()).queryByTestId("app-access-change")).toBeNull();
+          expect(screen.queryByTestId("app-access-uncompared")).toBeNull();
           now = after;
           moved();
           expect(approveButton().disabled).toBe(true);

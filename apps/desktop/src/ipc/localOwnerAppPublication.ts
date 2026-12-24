@@ -354,7 +354,10 @@ export function createLocalOwnerAppPublicationHandler<
       current();
       return {
         approvalRevision,
-        ...(unread.length ? {} : { change: compareAccess(active, candidate, kept) }),
+        // Personal apps have no rules to read, now or on another try, so changed ones show as a change.
+        ...(unread.length && deps.listRules
+          ? {}
+          : { change: compareAccess(active, candidate, kept) }),
       };
     };
     // A person approves what their review showed. The store checks the same revision again as it commits.

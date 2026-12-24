@@ -442,6 +442,10 @@ it("lets an agent update a Personal app after the owner renames its list", async
   const before = await m.approve("trip");
   await m.renameTrips();
   const after = await m.approve("trip");
+  expect(after.prepared.change).toEqual({
+    adds: [expect.stringMatching(/^use the changed rules of /)],
+    drops: [],
+  });
   expect(after.publicationId).not.toBe(before.publicationId);
   expect(await m.invoke({ action: "listLocal", appRoot: "trip" })).toMatchObject({
     publications: [{ publicationId: after.publicationId, active: true }],
