@@ -23,8 +23,9 @@ import {
 
 afterEach(closeTestStorages);
 
-type Row = AccountSessionSummary & { userId: string; token: string };
-const row = (userId: string, clientKind: "phone" | "desktop" | "browser", createdAtMs: number) =>
+type Kind = "phone" | "desktop" | "browser";
+type Row = AccountSessionSummary & { userId: string; token: string; clientKind: Kind };
+const row = (userId: string, clientKind: Kind, createdAtMs: number) =>
   ({
     userId,
     sessionId: `${userId}-${clientKind}`,
