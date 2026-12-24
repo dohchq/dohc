@@ -168,7 +168,8 @@ const states: Record<string, State> = {
       await tick();
     },
     after: (_, pc) => (pc as unknown as { release(): void }).release(),
-    back: () => [],
+    // The answer is about the file that B's sign-in deleted, so A still has the row, which never went.
+    back: () => ["goes"],
     counted: () => 1,
   },
   "being saved, and then not kept": {
@@ -905,8 +906,8 @@ describe("a signed-out copy that closed", () => {
       await (expired ? stay("A") : become("A"));
       await vi.waitFor(() => expect(pc.disk.size).toBe(0));
       await tick();
-      // Once, by the account's own queue. Without one, by a new queue under the copy's rules.
-      expect(asked.filter((account) => account === "A")).toHaveLength(expired ? 0 : 1);
+      // Once, with the account's own list closed.
+      expect(asked.filter((account) => account === "A")).toHaveLength(1);
       // The notice the copy's page left goes too.
       expect(words()).toEqual([]);
       expect(tableChangesAtRisk()).toEqual([]);
@@ -957,7 +958,8 @@ describe("a signed-out copy that closed", () => {
     close();
     a.sent[0]!.answer.reject(lost());
     await tick();
-    expect(parkedWork()).not.toEqual([]);
+    // It counts once, as the copy's own.
+    expect([tableChangesAtRisk(), parkedWork()]).toEqual([[expect.anything()], []]);
     await become("A");
     await tick();
     expect(seen(windowOn(pc).queue)).toEqual([]);
@@ -966,8 +968,10 @@ describe("a signed-out copy that closed", () => {
   it("asks nothing as another account, and tells it nothing", async () => {
     const { asked, pc } = await letGo((a) => a.queue.enqueue(create("Lisbon")));
     const { onError } = shell();
-    // The shell that opened had it try once more.
+    // The shell that opened had it try once more, and hears that it failed.
     await tick();
+    expect(onError).toHaveBeenCalledTimes(1);
+    onError.mockClear();
     asked.length = 0;
     await become("B");
     await tick();
@@ -1159,7 +1163,11 @@ describe("a signed-out copy that closed", () => {
       const copy = opened.copy();
       copy.discard();
       await tick();
-      expect(opened.words()).toEqual([notKept, notRemoved]);
+      // One warning for the list, and quitting names both.
+      expect(opened.words()).toEqual([notKept]);
+      expect(tableChangesAtRisk()).toContainEqual(
+        expect.objectContaining({ label: "Settled changes in People" }),
+      );
       return { ...opened, copy };
     };
 
@@ -1256,8 +1264,8 @@ describe("a signed-out copy that closed", () => {
           void stay("A");
         }
         await pass(1100 + more);
-        // A copy that ended took its own back.
-        expect(words()).toHaveLength((second === "a second copy" ? 1 : 0) + (more ? 1 : 0));
+        // One removal, asked for once, whoever let go of the change.
+        expect(words()).toEqual([notRemoved]);
         firstEnds!();
         await pass(5000);
         expect(pc.disk.size).toBe(0);
@@ -1277,7 +1285,7 @@ describe("a signed-out copy that closed", () => {
         await pass(100);
         two.discard();
         await pass(2500);
-        expect(words()).toEqual([notRemoved, notRemoved]);
+        expect(words()).toEqual([notRemoved]);
         oneEnds!();
         await pass(100);
         expect(pc.entries().map(valuesOf)).toEqual(["Porto"]);

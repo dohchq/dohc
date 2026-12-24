@@ -21,6 +21,7 @@ import {
   resetWriteQueuesForTests,
   settleTableSaves,
   tableChangesAtRisk,
+  tableDelivery,
   type WriteQueueHost,
 } from "./transactionalWriteQueue";
 
@@ -134,7 +135,7 @@ describe("a change this computer can't keep still goes out", () => {
     await vi.waitFor(() => expect(pc.disk.size).toBe(2));
   });
 
-  it("waits two seconds for a disk that hangs, then sends, and later changes don't wait", async () => {
+  it("waits two seconds for a disk that hangs, then sends, and a later change waits for its own save", async () => {
     vi.useFakeTimers();
     const pc = computer();
     pc.hold(() => new Promise(() => undefined));
@@ -147,7 +148,9 @@ describe("a change this computer can't keep still goes out", () => {
     expect(onError.mock.calls.some(([words]) => String(words).includes("can't keep"))).toBe(true);
     queue.enqueue(edit("b", 2));
     sent[0]!.answer.resolve({ result: { id: 1, version: 2 } });
-    await vi.advanceTimersByTimeAsync(10);
+    await vi.advanceTimersByTimeAsync(1_900);
+    expect(sent).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(200);
     expect(sent).toHaveLength(2);
   });
 
@@ -272,7 +275,7 @@ describe("a save that fails or hangs", () => {
     await vi.waitFor(() => expect(pc.entries().map(valuesOf)).toEqual(["short"]));
     gates[0]!.resolve();
     await tick();
-    expect(queue.delivery("w")).toBe("waiting");
+    expect(tableDelivery("w")).toBe("waiting");
   });
 });
 
@@ -412,7 +415,7 @@ describe("a save that hangs or loses its turn", () => {
     gates[0]!.reject(new Error("EPERM"));
     await vi.advanceTimersByTimeAsync(10);
     expect(onError).not.toHaveBeenCalled();
-    expect(queue.delivery("w")).toBe("waiting");
+    expect(tableDelivery("w")).toBe("waiting");
   });
 
   it("never counts an older save over a newer one that had no room", async () => {
@@ -431,10 +434,10 @@ describe("a save that hangs or loses its turn", () => {
     queue.dismissRecord(-1);
     await vi.waitFor(() => expect(gates).toHaveLength(2));
     gates[1]!.resolve();
-    await vi.waitFor(() => expect(queue.delivery("w")).toBe("attention"));
+    await vi.waitFor(() => expect(tableDelivery("w")).toBe("attention"));
     gates[0]!.resolve();
     await tick();
-    expect(queue.delivery("w")).toBe("attention");
+    expect(tableDelivery("w")).toBe("attention");
   });
 });
 

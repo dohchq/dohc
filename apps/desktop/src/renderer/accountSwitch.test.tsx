@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, configure, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   key,
@@ -21,7 +21,6 @@ import { parkedWork } from "./listAccount";
 // Whose unfinished typing is whose, on the real page. Every kind of it, in a list on this computer and in one on
 // a server, is left open while each thing that can happen to the window's account happens.
 vi.mock("@dohc/collection-views", async () => (await import("../testing/listPage")).plainBoard);
-configure({ asyncUtilTimeout: 2000 });
 beforeEach(sizeListPages);
 afterEach(async () => {
   cleanup();

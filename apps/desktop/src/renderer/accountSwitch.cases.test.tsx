@@ -1,13 +1,5 @@
 // @vitest-environment jsdom
-import {
-  act,
-  cleanup,
-  configure,
-  fireEvent,
-  screen,
-  waitFor,
-  within,
-} from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred } from "../testing/deferred";
 import {
@@ -31,7 +23,6 @@ import { tableChangesAtRisk, tableDelivery } from "./transactionalWriteQueue";
 
 // The paths through a change of account that reviews of it found, on the real page.
 vi.mock("@dohc/collection-views", async () => (await import("../testing/listPage")).plainBoard);
-configure({ asyncUtilTimeout: 2000 });
 beforeEach(sizeListPages);
 afterEach(async () => {
   cleanup();

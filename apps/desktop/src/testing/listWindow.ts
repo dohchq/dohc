@@ -11,7 +11,7 @@ import {
   admitCollectionChanges,
   openCollectionChangeShell,
 } from "../renderer/collectionChangeShells";
-import { hearListAccount } from "../renderer/listAccount";
+import { hearListAccount, listAccount } from "../renderer/listAccount";
 import type { TransactionalField } from "../renderer/transactionalCollectionModel";
 import type { TransactionalInvoke } from "../renderer/TransactionalCollectionPage";
 import {
@@ -146,7 +146,15 @@ let changes = 0,
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
 const hear = (account: string | null, more: { expired?: boolean; relay?: string } = {}) =>
   hearListAccount(
-    { account, expired: false, relay: "relay.test", ...more, changes, answer: ++answers },
+    // Main names no address while nobody is signed in.
+    {
+      account,
+      expired: false,
+      relay: account && "relay.test",
+      ...more,
+      changes,
+      answer: ++answers,
+    },
     true,
   );
 /** Main says another account is the window's now. Its pages close before anything changes hands, as under the gate. */
@@ -159,6 +167,12 @@ export async function become(account: string | null): Promise<void> {
 /** Main says something else of the same account, so no page closes. */
 export async function stay(...said: Parameters<typeof hear>): Promise<void> {
   hear(...said);
+  await settled();
+}
+/** A sign-in or sign-out begins. Whoever was signed in still is. */
+export async function signingIn(): Promise<void> {
+  const { account, expired, relay } = listAccount();
+  hearListAccount({ account, expired, relay, changes, answer: ++answers }, false);
   await settled();
 }
 export const openWindow = () => {

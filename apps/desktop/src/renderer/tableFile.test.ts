@@ -1,0 +1,1099 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type {
+  OfflineCollectionWritesChange,
+  OfflineCollectionWritesSaved,
+} from "../ipc/offlineCollectionWritesContract";
+import { deferred } from "../testing/deferred";
+import {
+  become,
+  computer,
+  create,
+  kill,
+  name,
+  openWindow,
+  refused,
+  scope,
+  seen,
+  signingIn,
+  stay,
+  valuesOf,
+  windowOn,
+  type Computer,
+} from "../testing/listWindow";
+import { accountReports, resetAccountNoticesForTests, type ListReports } from "./accountNotices";
+import {
+  admitCollectionChanges,
+  collectionChangeShell,
+  openCollectionChangeShell,
+} from "./collectionChangeShells";
+import { listAccount, parkedWork, resetListAccountForTests } from "./listAccount";
+import { tableFiles } from "./tableFile";
+import {
+  hasWriteQueueForTests,
+  resetWriteQueuesForTests,
+  settleTableSaves,
+  subscribeToTableChanges,
+  tableChangesAtRisk,
+  tableDelivery,
+  WriteQueue,
+  type WriteQueueHost,
+} from "./transactionalWriteQueue";
+
+// One file keeps a list's changes for one account. Its own pages and a signed-out copy share what is known of it,
+// and nothing about one change is ever taken for another's.
+beforeEach(async () => {
+  resetListAccountForTests();
+  openWindow();
+  await become("A");
+  vi.useFakeTimers();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  resetWriteQueuesForTests();
+  resetAccountNoticesForTests();
+  resetListAccountForTests();
+});
+
+const pass = (ms = 20) => vi.advanceTimersByTimeAsync(ms);
+/** What main hears with timers under the test's control. */
+const turn = async (said: Promise<void>) => {
+  await pass();
+  await said;
+};
+const notRemoved = expect.stringContaining("could not remove settled changes"),
+  notKept = expect.stringContaining("can't keep changes");
+const notRemovedYet = (failed: boolean) =>
+  expect.stringContaining(failed ? "could not remove these" : "has not removed these");
+const settledRow = expect.objectContaining({ label: "Settled changes in People" });
+
+/** The workspace's shell, with what its Notices say of this computer's file. */
+const notices = () => {
+  const rows = new Map<string, { words: string; retry: (() => void) | null }>();
+  openCollectionChangeShell("w", {
+    onError: (words, _, retry, identity = words) => void rows.set(identity, { words, retry }),
+    onSettled: (identity) => void rows.delete(identity),
+    onNotice: vi.fn(),
+  });
+  admitCollectionChanges("w");
+  const ofFile = () => [...rows].filter(([, { words }]) => words.includes("this computer"));
+  return {
+    words: () => ofFile().map(([, { words }]) => words),
+    /** Every row, whatever it is about. */
+    all: () => [...rows.values()].map(({ words }) => words),
+    tryAgain() {
+      const [identity, { retry }] = ofFile().at(-1)!;
+      rows.delete(identity);
+      retry!();
+    },
+    /** The person takes the row away. */
+    dismiss: () => void rows.delete(ofFile().at(-1)![0]),
+  };
+};
+const pageReports = () =>
+  accountReports(
+    { account: listAccount().account },
+    () => collectionChangeShell("w") as ListReports,
+  );
+
+/** A disk where each save waits until the test says how it ends. */
+const disk = (pc: Computer) => {
+  type Call = {
+    change: OfflineCollectionWritesChange;
+    ended: boolean;
+    works(): Promise<void>;
+    fails(): Promise<void>;
+    answers(saved: OfflineCollectionWritesSaved): Promise<void>;
+  };
+  const calls: Call[] = [];
+  const saveChanges = (change: OfflineCollectionWritesChange) => {
+    const answer = deferred<OfflineCollectionWritesSaved>();
+    for (const key of change.remove) pc.removed.add(key);
+    const end = async (how: () => unknown) => {
+      call.ended = true;
+      await how();
+      await pass();
+    };
+    const call: Call = {
+      change,
+      ended: false,
+      works: () => end(async () => answer.resolve(await pc.save(change))),
+      fails: () => end(() => answer.reject(new Error("EIO"))),
+      answers: (saved) => end(() => answer.resolve(saved)),
+    };
+    calls.push(call);
+    return answer.promise;
+  };
+  const open = () => calls.filter(({ ended }) => !ended);
+  return {
+    saveChanges,
+    calls,
+    puts: (value: string) =>
+      open().filter(({ change }) => change.put.map(valuesOf).includes(value)),
+    removals: (key: string) => open().filter(({ change }) => change.remove.includes(key)),
+    /** The disk is well again: every save ends, and those that follow from it. */
+    async recovers() {
+      for (let at = 0; at < 50 && open().length > 0; at++) await open()[0]!.works();
+      expect(open()).toEqual([]);
+    },
+  };
+};
+type Disk = ReturnType<typeof disk>;
+
+/** A's window on a list, with `rows` sent and not confirmed, each one kept in the file. */
+const opened = async (rows: string[] = [], rules: Partial<WriteQueueHost> = {}) => {
+  const told = notices(),
+    pc = computer();
+  let slow: Disk | null = null;
+  const save = (change: OfflineCollectionWritesChange) => (slow?.saveChanges ?? pc.save)(change);
+  const a = windowOn(pc, { ...rules, ...pageReports(), saveChanges: save });
+  for (const row of rows) {
+    a.queue.enqueue(create(row));
+    await pass();
+    a.sent.at(-1)?.answer.reject(new Error("lost"));
+    await pass();
+  }
+  expect(pc.entries().map(valuesOf)).toEqual(rows);
+  const key = (row: string) => pc.entries().find((entry) => valuesOf(entry) === row)!.key;
+  const keys = Object.fromEntries(rows.map((row) => [row, key(row)]));
+  /** The list as anyone sees it while A is signed out or A's session is out. */
+  const copy = (rules: Partial<WriteQueueHost> = {}) => {
+    const queue = new WriteQueue(scope, null, true),
+      page = queue.page();
+    page.sync({ ...a, ...pageReports(), offline: true, signedOut: true, copyOf: "A", ...rules });
+    const close = page.open();
+    queue.hydrateOfflineWrites(pc.entries());
+    return { queue, close, discard: (row: string) => discard(queue, row) };
+  };
+  return { ...told, pc, a, keys, copy, slowly: () => (slow = disk(pc)) };
+};
+const discard = (queue: WriteQueue, row: string) => {
+  for (const item of queue.attention())
+    if ("write" in item && valuesOf(item.write) === row) {
+      queue.discard(item.write.id);
+      queue.discardQueued(item.write.id);
+    }
+  // What was given stays for the person until they let go of that too.
+  for (const item of queue.attention())
+    if (item.kind === "record" && valuesOf(item) === row) queue.dismissRecord(item.id);
+};
+const sentRows = (a: { sent: { request: { input: unknown } }[] }) =>
+  a.sent.map(({ request }) => (request.input as { values: { name: string } }).values.name);
+
+describe("a second request to remove one change", () => {
+  it.each([0, 2100])(
+    "fails %i ms after the first worked, and a new edit is neither warned about nor sent early",
+    async (later) => {
+      const { a, keys, copy, slowly, words } = await opened(["Lisbon"]);
+      await turn(stay("A", { expired: true }));
+      const file = slowly();
+      const { discard, close } = copy();
+      discard("Lisbon");
+      await pass();
+      close();
+      await turn(stay("A"));
+      await file.removals(keys.Lisbon!)[0]!.works();
+      await pass(later);
+      a.queue.enqueue(create("Porto"));
+      await pass();
+      for (const again of file.removals(keys.Lisbon!)) await again.fails();
+      expect(words()).toEqual([]);
+      expect(tableDelivery("w")).toBe("pending");
+      expect(sentRows(a)).toEqual(["Lisbon"]);
+      await file.recovers();
+      expect(sentRows(a)).toEqual(["Lisbon", "Porto"]);
+    },
+  );
+
+  it.each([0, 2100])(
+    "from another copy fails %i ms after the first worked, and says nothing of what is let go of next",
+    async (later) => {
+      const { pc, keys, copy, slowly, words } = await opened(["Lisbon", "Porto"]);
+      await turn(stay("A", { expired: true }));
+      const file = slowly(),
+        [one, two] = [copy(), copy()];
+      one.discard("Lisbon");
+      await pass();
+      two.discard("Lisbon");
+      await pass();
+      await file.removals(keys.Lisbon!)[0]!.works();
+      await pass(later);
+      two.discard("Porto");
+      await pass();
+      for (const again of file.removals(keys.Lisbon!)) await again.fails();
+      expect(words()).toEqual([]);
+      await file.recovers();
+      expect([pc.disk.size, words(), tableChangesAtRisk()]).toEqual([0, [], []]);
+    },
+  );
+
+  it("by Try again worked, and the one that hung fails: a new edit is neither warned about nor sent early", async () => {
+    const { a, keys, slowly, words, tryAgain } = await opened(["Lisbon"]);
+    const file = slowly();
+    discard(a.queue, "Lisbon");
+    await pass(2100);
+    expect(words()).toEqual([notRemoved]);
+    tryAgain();
+    await pass();
+    const [hung, again] = file.removals(keys.Lisbon!);
+    await again!.works();
+    a.queue.enqueue(create("Porto"));
+    await pass();
+    await hung!.fails();
+    expect(words()).toEqual([]);
+    expect(sentRows(a)).toEqual(["Lisbon"]);
+    await file.recovers();
+    expect(sentRows(a)).toEqual(["Lisbon", "Porto"]);
+  });
+
+  it("is never asked for while the first is out, whoever lets go of the change", async () => {
+    const { a, pc, keys, copy, slowly } = await opened(["Lisbon"]);
+    await turn(stay("A", { expired: true }));
+    const file = slowly(),
+      [one, two] = [copy(), copy()];
+    one.discard("Lisbon");
+    await pass();
+    // It leaves every list of the file at once.
+    expect([seen(two.queue), seen(a.queue)]).toEqual([[], []]);
+    one.close();
+    two.close();
+    await turn(stay("A"));
+    expect(file.removals(keys.Lisbon!)).toHaveLength(1);
+    await file.recovers();
+    expect([pc.disk.size, tableChangesAtRisk()]).toEqual([0, []]);
+  });
+});
+
+describe("the warning about this computer's file", () => {
+  it("changes its words, then goes, once the last change it can't keep is discarded", async () => {
+    const { a, slowly, words } = await opened([], { offline: true });
+    const file = slowly();
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    const { key } = file.calls[0]!.change.put[0]!;
+    await file.puts("Lisbon")[0]!.fails();
+    expect(words()).toEqual([notKept]);
+    expect(tableDelivery("w")).toBe("attention");
+    discard(a.queue, "Lisbon");
+    await pass();
+    expect(words()).toEqual([]);
+    expect(tableChangesAtRisk()).toEqual([
+      expect.objectContaining({ reason: notRemovedYet(false), settling: true }),
+    ]);
+    await file.removals(key)[0]!.fails();
+    expect(words()).toEqual([notRemoved]);
+    expect(tableDelivery("w")).toBe("attention");
+    expect(tableChangesAtRisk()).toEqual([
+      expect.objectContaining({ reason: notRemovedYet(true), settling: false }),
+    ]);
+    a.queue.enqueue(create("Porto"));
+    await pass();
+    await file.recovers();
+    expect([words(), tableDelivery("w"), tableChangesAtRisk()]).toEqual([[], "waiting", []]);
+  });
+
+  it("goes with that change while the session is out too, when nothing can be asked", async () => {
+    const { a, slowly, words, tryAgain } = await opened([], { offline: true });
+    const file = slowly();
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    await file.puts("Lisbon")[0]!.fails();
+    await turn(stay("A", { expired: true }));
+    expect(words()).toEqual([notKept]);
+    tryAgain();
+    await pass();
+    expect([words(), file.calls.length]).toEqual([[notKept], 1]);
+    discard(a.queue, "Lisbon");
+    await pass();
+    expect([words(), tableDelivery("w")]).toEqual([[], null]);
+    // Main was asked to keep it, so quitting still says so.
+    expect(tableChangesAtRisk()).toEqual([settledRow]);
+  });
+
+  it("goes though another change still waits to be asked about", async () => {
+    const { a, slowly, words, pc } = await opened([], {
+      checkChanges: () => new Promise(() => {}),
+    });
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    // The session runs out before this one is saved, so main is asked about it first, and doesn't answer.
+    a.queue.enqueue(create("Braga"));
+    await turn(stay("A", { expired: true }));
+    await turn(stay("A"));
+    const file = slowly();
+    a.queue.enqueue(create("Porto"));
+    await pass();
+    await file.puts("Porto")[0]!.fails();
+    expect(words()).toEqual([notKept]);
+    a.queue.enqueue(create("Faro"));
+    await pass();
+    await file.recovers();
+    expect(pc.entries().map(valuesOf)).toEqual(["Lisbon", "Porto", "Faro"]);
+    expect(words()).toEqual([]);
+  });
+
+  it.each(["after", "before"] as const)(
+    "shows though an older save of a change works %s its newer one fails",
+    async (when) => {
+      const { a, slowly, words } = await opened([], { offline: true });
+      const file = slowly(),
+        id = a.queue.enqueue(create("short"));
+      await pass();
+      Object.assign(a.queue.find(id)!, { values: { name: { value: "newer", under: name } } });
+      a.queue.dismissRecord(-1);
+      await pass();
+      const [older, newer] = [file.puts("short")[0]!, file.puts("newer")[0]!];
+      if (when === "after") await newer.fails();
+      await turn(stay("A", { expired: true }));
+      await older.works();
+      if (when === "before") await newer.fails();
+      expect(words()).toEqual([notKept]);
+      expect(tableDelivery("w")).toBe("attention");
+    },
+  );
+
+  it("says a change could not be removed when that is all that failed, though others are kept", async () => {
+    const { a, slowly, words, keys } = await opened(["Lisbon", "Porto"]);
+    const file = slowly();
+    await turn(stay("A", { expired: true }));
+    await turn(stay("A"));
+    discard(a.queue, "Lisbon");
+    await pass();
+    for (const call of file.removals(keys.Lisbon!)) await call.fails();
+    expect(words()).toEqual([notRemoved]);
+  });
+
+  it("is one: what it can't keep first, then what it could not remove", async () => {
+    const { a, pc, slowly, words, keys } = await opened(["Lisbon"], {});
+    a.page.sync({ ...a, offline: true });
+    const file = slowly();
+    discard(a.queue, "Lisbon");
+    await pass();
+    await file.removals(keys.Lisbon!)[0]!.fails();
+    expect(words()).toEqual([notRemoved]);
+    a.queue.enqueue(create("Porto"));
+    await pass();
+    // The removal goes again next to the new save. Quitting says that it failed, whatever else is listed.
+    expect(tableChangesAtRisk()).toContainEqual(settledRow);
+    for (const call of file.calls.filter(({ ended }) => !ended)) await call.fails();
+    expect(words()).toEqual([notKept]);
+    expect(tableChangesAtRisk()).toContainEqual(settledRow);
+    expect(tableChangesAtRisk().length).toBeGreaterThan(1);
+    discard(a.queue, "Porto");
+    await pass();
+    expect(words()).toEqual([notRemoved]);
+    expect(tableChangesAtRisk()).toContainEqual(settledRow);
+    await file.recovers();
+    a.queue.enqueue(create("Faro"));
+    await pass();
+    await file.recovers();
+    expect(pc.entries().map(valuesOf)).toEqual(["Faro"]);
+    expect([words(), tableChangesAtRisk()]).toEqual([[], []]);
+  });
+});
+
+describe("a change waits for its own save, and for nothing else", () => {
+  it("at most 2 seconds each on a disk that hangs", async () => {
+    const { a, slowly, pc } = await opened();
+    const file = slowly();
+    a.queue.enqueue(create("Lisbon"));
+    a.queue.enqueue(create("Porto"));
+    await pass(1900);
+    expect(sentRows(a)).toEqual([]);
+    await pass(200);
+    expect(sentRows(a)).toEqual(["Lisbon"]);
+    a.queue.enqueue(create("Faro"));
+    a.sent[0]!.answer.resolve({ result: { id: 9 } });
+    // It is saved once more with its request before it goes.
+    await pass(1900);
+    expect(sentRows(a)).toEqual(["Lisbon"]);
+    await pass(200);
+    expect(sentRows(a)).toEqual(["Lisbon", "Porto"]);
+    a.sent[1]!.answer.resolve({ result: { id: 10 } });
+    await pass(1900);
+    expect(sentRows(a)).toEqual(["Lisbon", "Porto"]);
+    await pass(200);
+    expect(sentRows(a)).toEqual(["Lisbon", "Porto", "Faro"]);
+    await file.recovers();
+    expect(pc.entries().map(valuesOf)).toEqual(["Faro"]);
+  });
+
+  it.each(["fails", "hangs", "has no room"] as const)(
+    "though the save of an earlier one %s",
+    async (how) => {
+      const { a, slowly, pc } = await opened();
+      const file = slowly();
+      pc.refuse((entry) => (valuesOf(entry) === "Lisbon" ? "This change is too long." : undefined));
+      a.queue.enqueue(create("Lisbon"));
+      await pass();
+      const first = file.puts("Lisbon")[0]!;
+      if (how === "fails") await first.fails();
+      else if (how === "has no room") await first.works();
+      else await pass(2100);
+      expect(sentRows(a)).toEqual(["Lisbon"]);
+      a.queue.enqueue(create("Porto"));
+      a.sent[0]!.answer.reject(new Error("lost"));
+      await pass(500);
+      expect(sentRows(a)).toEqual(["Lisbon"]);
+      const own = file.puts("Porto").at(-1)!;
+      await own.works();
+      expect(pc.entries().map(valuesOf)).toContain("Porto");
+      expect(sentRows(a)).toEqual(["Lisbon", "Porto"]);
+    },
+  );
+
+  it("though a removal fails", async () => {
+    const { a, slowly, pc } = await opened();
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    const [key] = pc.disk.keys(),
+      file = slowly();
+    a.sent[0]!.answer.resolve({ result: { id: 9 } });
+    await pass();
+    await file.removals(key!)[0]!.fails();
+    a.queue.enqueue(create("Porto"));
+    await pass(500);
+    expect(sentRows(a)).toEqual(["Lisbon"]);
+    await file.recovers();
+    expect(sentRows(a)).toEqual(["Lisbon", "Porto"]);
+  });
+});
+
+describe("a file whose account or address changes while a save is out", () => {
+  it.each([
+    ["works", "fails"],
+    ["fails", "works"],
+  ] as const)(
+    "joins what nobody typed with A's own: A's save %s and nobody's %s",
+    async (own, nobodys) => {
+      const { a, pc, slowly } = await opened();
+      const file = slowly();
+      a.queue.enqueue(create("Lisbon"));
+      await pass();
+      const first = file.puts("Lisbon")[0]!;
+      await turn(become(null));
+      const nobody = windowOn(pc, { saveChanges: file.saveChanges });
+      nobody.queue.enqueue(create("Porto"));
+      await pass();
+      const second = file.puts("Porto")[0]!;
+      await turn(become("A"));
+      const again = windowOn(pc, { saveChanges: file.saveChanges });
+      await first[own]();
+      await second[nobodys]();
+      await file.recovers();
+      const everything = () => [...a.sent, ...nobody.sent, ...again.sent];
+      for (let at = 0; at < 2; at++) {
+        await pass(100);
+        everything()[at]!.answer.resolve({ result: { id: 9 + at } });
+        await pass();
+        await file.recovers();
+      }
+      const keys = everything().map(({ request }) => request.idempotencyKey);
+      expect(new Set(keys).size).toBe(2);
+      expect(keys).toHaveLength(2);
+      expect([pc.disk.size, again.queue.size, tableChangesAtRisk()]).toEqual([0, 0, []]);
+    },
+  );
+
+  it.each(["works", "fails", "gone"] as const)(
+    "hears nothing of the first address's late answer after going there and back: %s",
+    async (how) => {
+      const { a, slowly, words } = await opened([], { offline: true });
+      const file = slowly();
+      a.queue.enqueue(create("Lisbon"));
+      await pass();
+      const [first] = file.puts("Lisbon");
+      const { key } = first!.change.put[0]!;
+      await turn(stay("A", { relay: "new.test" }));
+      await turn(stay("A"));
+      expect(file.puts("Lisbon")).toHaveLength(3);
+      if (how === "gone") {
+        // Another window let go of it, whichever file that was in.
+        await first!.answers({ notKept: [], gone: [key] });
+        expect(a.queue.size).toBe(0);
+        expect(file.removals(key)).toHaveLength(1);
+        return;
+      }
+      await first![how]();
+      expect(words()).toEqual([]);
+      // Only what this address's file holds makes it safe to quit.
+      expect(tableChangesAtRisk().filter(({ safe }) => !safe)).not.toEqual([]);
+      await file.puts("Lisbon").at(-1)!.works();
+      expect(tableChangesAtRisk().filter(({ key }) => !key.includes(":persist"))).toEqual([]);
+    },
+  );
+
+  it("asks for a removal owed at one address once that address is back, and not at another", async () => {
+    const { a, pc, slowly, words, keys } = await opened(["Lisbon"]);
+    const file = slowly();
+    discard(a.queue, "Lisbon");
+    await pass();
+    const [first] = file.removals(keys.Lisbon!);
+    await turn(stay("A", { relay: "new.test" }));
+    await first!.fails();
+    expect([words(), file.removals(keys.Lisbon!)]).toEqual([[], []]);
+    // The first address's file still holds it.
+    expect(tableChangesAtRisk()).toEqual([settledRow]);
+    a.close();
+    await pass();
+    await turn(stay("A"));
+    expect(file.removals(keys.Lisbon!)).toHaveLength(1);
+    await file.recovers();
+    expect([pc.disk.size, tableChangesAtRisk()]).toEqual([0, []]);
+  });
+
+  it("keeps a change whose save fails while A is away, and says nothing of it in the signed-out copy", async () => {
+    const { a, pc, slowly, words, copy } = await opened([], { offline: true });
+    const file = slowly();
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    await turn(become(null));
+    const { queue, close } = copy();
+    await pass();
+    expect(tableChangesAtRisk()).toEqual([]);
+    await file.puts("Lisbon")[0]!.fails();
+    expect([seen(queue), words()]).toEqual([[], []]);
+    expect(parkedWork()).toHaveLength(1);
+    close();
+    await turn(become("A"));
+    await file.recovers();
+    expect(pc.entries().map(valuesOf)).toEqual(["Lisbon"]);
+    expect(seen(windowOn(pc, { offline: true }).queue)).toEqual([["waiting", "Lisbon"]]);
+  });
+
+  it.each(["before", "after"] as const)(
+    "counts a removal that failed %s A left, without what it was",
+    async (when) => {
+      const { a, slowly, keys, words } = await opened(["Lisbon"]);
+      const file = slowly();
+      discard(a.queue, "Lisbon");
+      await pass();
+      if (when === "before") await file.removals(keys.Lisbon!)[0]!.fails();
+      await turn(become(null));
+      if (when === "after") {
+        expect(parkedWork()).toEqual([expect.objectContaining({ settling: true })]);
+        expect(tableDelivery("w")).toBe(null);
+        await file.removals(keys.Lisbon!)[0]!.fails();
+      }
+      expect([words(), tableDelivery("w"), tableChangesAtRisk()]).toEqual([[], null, []]);
+      expect(parkedWork()).toHaveLength(1);
+      expect(JSON.stringify(parkedWork())).not.toContain("Lisbon");
+      expect(parkedWork()[0]!.settling).toBe(false);
+      // Main deletes A's file as B signs in.
+      await turn(become("B"));
+      expect([words(), parkedWork(), tableChangesAtRisk()]).toEqual([[], [], []]);
+      await turn(become("A"));
+      await file.recovers();
+      expect([parkedWork(), tableChangesAtRisk()]).toEqual([[], []]);
+    },
+  );
+});
+
+describe("the file is read", () => {
+  it.each(["before", "after"] as const)(
+    "while a save is out, with what it held %s it",
+    async (when) => {
+      const { a, pc, slowly } = await opened([], { offline: true });
+      const file = slowly();
+      a.queue.enqueue(create("Lisbon"));
+      await pass();
+      const [out] = file.puts("Lisbon"),
+        there = when === "after" ? out!.change.put : [];
+      a.queue.hydrateOfflineWrites(there);
+      await pass();
+      expect(seen(a.queue)).toEqual([["waiting", "Lisbon"]]);
+      await out!.works();
+      // An older read, shown late.
+      a.queue.hydrateOfflineWrites(there);
+      await pass();
+      await file.recovers();
+      expect(seen(a.queue)).toEqual([["waiting", "Lisbon"]]);
+      expect([pc.disk.size, tableChangesAtRisk()]).toEqual([1, []]);
+    },
+  );
+
+  it.each(["before", "after"] as const)(
+    "while a removal is out, with what it held %s it",
+    async (when) => {
+      const { a, pc, slowly } = await opened(["Lisbon"], { offline: true });
+      const file = slowly(),
+        there = pc.entries();
+      discard(a.queue, "Lisbon");
+      await pass();
+      const [out] = file.calls;
+      a.queue.hydrateOfflineWrites(when === "before" ? there : []);
+      await pass();
+      expect(seen(a.queue)).toEqual([]);
+      expect(file.calls).toHaveLength(1);
+      await out!.works();
+      a.queue.hydrateOfflineWrites(there);
+      await pass();
+      expect(file.calls).toHaveLength(1);
+      expect(seen(a.queue)).toEqual([]);
+      expect([pc.disk.size, tableChangesAtRisk()]).toEqual([0, []]);
+    },
+  );
+});
+
+it("doesn't wait at quitting for a removal nothing asks for yet, though another is out", async () => {
+  const { a, slowly } = await opened(["Lisbon", "Porto"]);
+  slowly();
+  discard(a.queue, "Lisbon");
+  await pass();
+  expect(tableChangesAtRisk()).toEqual([expect.objectContaining({ settling: true })]);
+  await turn(stay("A", { expired: true }));
+  discard(a.queue, "Porto");
+  await pass();
+  expect(tableChangesAtRisk()).toEqual([expect.objectContaining({ settling: false })]);
+});
+
+it("asks as A for a removal nobody's list still had to make when A signs in", async () => {
+  await turn(become(null));
+  const pc = computer(),
+    file = disk(pc),
+    nobody = windowOn(pc, { offline: true });
+  nobody.queue.enqueue(create("Lisbon"));
+  await pass();
+  const [key] = pc.disk.keys();
+  nobody.page.sync({ ...nobody, saveChanges: file.saveChanges });
+  discard(nobody.queue, "Lisbon");
+  await pass();
+  await file.removals(key!)[0]!.fails();
+  await turn(become("A"));
+  expect(file.removals(key!)).toHaveLength(1);
+  await file.recovers();
+  expect([pc.disk.size, tableChangesAtRisk()]).toEqual([0, []]);
+});
+
+it.each(["lost", "let go of in another window"] as const)(
+  "asks again to keep a change that is not in the file when it is read: %s",
+  async (how) => {
+    const { a, pc, keys } = await opened(["Lisbon"]);
+    pc.disk.clear();
+    if (how !== "lost") pc.removed.add(keys.Lisbon!);
+    a.queue.hydrateOfflineWrites([]);
+    await pass();
+    expect([pc.disk.size, a.queue.size]).toEqual(how === "lost" ? [1, 1] : [0, 0]);
+  },
+);
+
+describe("a removal nobody's list is open for", () => {
+  it.each(["well", "still failing"] as const)(
+    "is asked for when A signs in after a restart, the disk %s",
+    async (disk) => {
+      const first = await opened(["Lisbon"]);
+      await turn(become(null));
+      kill(first.pc);
+      const { words, tryAgain } = notices(),
+        { pc, keys, copy } = first,
+        file = first.slowly(),
+        { discard, close } = copy();
+      discard("Lisbon");
+      await pass();
+      close();
+      await file.removals(keys.Lisbon!)[0]!.fails();
+      expect(words()).toEqual([notRemoved]);
+      expect([tableChangesAtRisk(), parkedWork()]).toEqual([[settledRow], []]);
+      await turn(become("A"));
+      const [again] = file.removals(keys.Lisbon!);
+      if (disk === "still failing") {
+        await again!.fails();
+        expect(words()).toEqual([notRemoved]);
+        expect(tableChangesAtRisk()).toEqual([settledRow]);
+        tryAgain();
+        await pass();
+      }
+      let heard: unknown;
+      const stop = subscribeToTableChanges(() => (heard = tableDelivery("w")));
+      await file.recovers();
+      stop();
+      expect([pc.disk.size, words(), tableChangesAtRisk()]).toEqual([0, [], []]);
+      expect([heard, tableFiles()]).toEqual([null, []]);
+    },
+  );
+
+  it.each([
+    ["a sign-in is under way", () => signingIn()],
+    ["the session is out", () => stay("A", { expired: true })],
+    ["the server has another address", () => stay("A", { relay: "new.test" })],
+  ])("waits while %s", async (_, meanwhile) => {
+    const { a, pc, slowly, keys } = await opened(["Lisbon"]);
+    const file = slowly();
+    discard(a.queue, "Lisbon");
+    a.close();
+    await pass();
+    await file.removals(keys.Lisbon!)[0]!.fails();
+    for (const call of file.removals(keys.Lisbon!)) await call.fails();
+    await turn(meanwhile());
+    expect(file.removals(keys.Lisbon!)).toEqual([]);
+    await turn(stay("A"));
+    await file.recovers();
+    expect([pc.disk.size, tableChangesAtRisk()]).toEqual([0, []]);
+  });
+});
+
+it("asks for no removal while main says the open list has no session", async () => {
+  const { a, pc, slowly, keys } = await opened(["Lisbon"]);
+  a.queue.enqueue(create("Porto"));
+  await pass();
+  a.sent.at(-1)!.answer.reject(refused("other_account"));
+  await pass();
+  const file = slowly();
+  discard(a.queue, "Lisbon");
+  await pass();
+  expect(file.calls).toEqual([]);
+  await turn(stay("A", { expired: true }));
+  await turn(stay("A"));
+  expect(file.removals(keys.Lisbon!)).toHaveLength(1);
+  await file.recovers();
+  expect(pc.entries().map(valuesOf)).toEqual(["Porto"]);
+});
+
+it("asks through the signed-out copy while the session is out, though A's own page opens after it", async () => {
+  const { pc, copy, keys } = await opened(["Lisbon"]);
+  await turn(stay("A", { expired: true }));
+  kill(pc);
+  const own = disk(pc),
+    copys = disk(pc),
+    { discard } = copy({ saveChanges: copys.saveChanges });
+  windowOn(pc, { offline: true, saveChanges: own.saveChanges });
+  await pass();
+  discard("Lisbon");
+  await pass();
+  expect([own.calls.length, copys.removals(keys.Lisbon!).length]).toEqual([0, 1]);
+});
+
+it("says nothing of A's once signed out again, though a copy was open before A came back", async () => {
+  const { a, slowly, copy, keys } = await opened(["Lisbon"]);
+  await turn(stay("A", { expired: true }));
+  const { close } = copy();
+  await pass();
+  await turn(stay("A"));
+  close();
+  const file = slowly();
+  discard(a.queue, "Lisbon");
+  await pass();
+  await file.removals(keys.Lisbon!)[0]!.fails();
+  await turn(become(null));
+  expect([tableChangesAtRisk(), parkedWork().length]).toEqual([[], 1]);
+});
+
+it("saves a change once when its list closes and opens again in one turn", async () => {
+  const { a, pc, slowly } = await opened([], { offline: true });
+  const file = slowly();
+  a.queue.dismissRecord(-1);
+  a.close();
+  windowOn(pc, { offline: true, saveChanges: file.saveChanges }).queue.enqueue(create("Lisbon"));
+  await pass();
+  expect(file.puts("Lisbon")).toHaveLength(1);
+});
+
+it("counts nothing of an earlier address's file for a change confirmed since", async () => {
+  const { a } = await opened([], { offline: true });
+  a.queue.enqueue(create("Lisbon"));
+  await pass();
+  await turn(stay("A", { relay: "new.test" }));
+  a.page.sync({ ...a, offline: false });
+  await pass();
+  a.sent[0]!.answer.resolve({ result: { id: 9 } });
+  await pass();
+  expect([a.queue.size, tableChangesAtRisk()]).toEqual([0, []]);
+});
+
+it("asks for more than one request may carry in parts, and for each removal once", async () => {
+  const { a, pc, slowly, keys } = await opened(["Lisbon"]);
+  const file = slowly();
+  for (let at = 0; at < 401; at++) a.queue.enqueue(create(`row ${at}`));
+  discard(a.queue, "Lisbon");
+  await pass();
+  expect(file.calls.map(({ change }) => change.put.length)).toEqual([1, 200, 200]);
+  expect(file.removals(keys.Lisbon!)).toHaveLength(1);
+  await file.recovers();
+  expect(pc.disk.size).toBe(200);
+});
+
+it("leaves a change to the file once its save works while A is away", async () => {
+  const { a, slowly } = await opened([], { offline: true });
+  const file = slowly();
+  a.queue.enqueue(create("Lisbon"));
+  await pass();
+  await turn(become(null));
+  expect(hasWriteQueueForTests(scope)).toBe(true);
+  await file.puts("Lisbon")[0]!.works();
+  expect(hasWriteQueueForTests(scope)).toBe(false);
+});
+
+it("keeps here what came of a change while A was away, as main deletes the file once B signs in", async () => {
+  const { a, pc } = await opened();
+  a.queue.enqueue(create("Lisbon"));
+  await pass();
+  await turn(become(null));
+  a.sent[0]!.answer.reject(new Error("lost"));
+  await pass();
+  await turn(become("B"));
+  pc.disk.clear();
+  await turn(become("A"));
+  expect(seen(windowOn(pc).queue)).toEqual([["unconfirmed", "Lisbon"]]);
+  expect(pc.entries().map(valuesOf)).toEqual(["Lisbon"]);
+});
+
+it("is forgotten once its last list closes with nothing left to do", async () => {
+  const { a } = await opened();
+  a.close();
+  await pass();
+  expect(tableFiles()).toEqual([]);
+});
+
+it("waits before a switch for the saves of the other workspaces only", async () => {
+  const { a, slowly } = await opened([], { offline: true });
+  const file = slowly(),
+    ended: string[] = [];
+  a.queue.enqueue(create("Lisbon"));
+  await pass();
+  void settleTableSaves("w", 1000).then(() => ended.push("w"));
+  void settleTableSaves("other", 1000).then(() => ended.push("other"));
+  await pass();
+  expect(ended).toEqual(["w"]);
+  await file.recovers();
+  expect(ended).toEqual(["w", "other"]);
+});
+
+it("doesn't say it can't keep a change the person let go of in a copy", async () => {
+  const { a, copy, slowly, words } = await opened(["Lisbon"]);
+  slowly();
+  for (const item of a.queue.attention()) if ("write" in item) a.queue.retry(item.write.id);
+  await pass(2100);
+  expect([sentRows(a), words()]).toEqual([["Lisbon", "Lisbon"], [notKept]]);
+  await turn(stay("A", { expired: true }));
+  copy().discard("Lisbon");
+  await pass();
+  expect(words()).toEqual([]);
+});
+
+describe("a change another list lets go of while its request is out", () => {
+  it.each([
+    ["no answer", () => new Error("lost")],
+    ["main had no session", () => refused("other_account")],
+    ["the server refused it", () => refused("invalid_value")],
+  ])("goes quietly: %s", async (_, why) => {
+    const { a, pc, copy, slowly, all } = await opened();
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    await turn(stay("A", { expired: true }));
+    const { discard, close } = copy();
+    discard("Lisbon");
+    await pass();
+    const file = slowly();
+    a.sent[0]!.answer.reject(why());
+    await pass();
+    expect([seen(a.queue), a.queue.size, all()]).toEqual([[], 0, []]);
+    close();
+    await turn(stay("A"));
+    await pass();
+    await file.recovers();
+    expect(sentRows(a)).toEqual(["Lisbon"]);
+    expect([pc.disk.size, tableChangesAtRisk()]).toEqual([0, []]);
+  });
+});
+
+describe("a change saved more than once", () => {
+  const change = (
+    a: Awaited<ReturnType<typeof opened>>["a"],
+    id: number,
+    value: string,
+  ): Promise<unknown> => {
+    Object.assign(a.queue.find(id)!, { values: { name: { value, under: name } } });
+    a.queue.dismissRecord(-1);
+    return pass();
+  };
+
+  it.each(["fails", "hangs"] as const)(
+    "is safe once it is again what the file holds, though a save between %s",
+    async (how) => {
+      const { a, slowly, words } = await opened([], { offline: true }),
+        id = a.queue.enqueue(create("one"));
+      await pass();
+      const file = slowly();
+      await change(a, id, "two");
+      if (how === "fails") await file.puts("two")[0]!.fails();
+      else await pass(2100);
+      expect(words()).toEqual([notKept]);
+      await change(a, id, "one");
+      if (how === "hangs") {
+        // The one that hangs may still replace it, so it is saved again.
+        expect(words()).toEqual([notKept]);
+        await file.puts("one")[0]!.works();
+      }
+      expect(words()).toEqual([]);
+      expect(tableChangesAtRisk().filter(({ safe }) => !safe)).toEqual([]);
+      expect(tableDelivery("w")).toBe("waiting");
+      // What went wrong before says nothing of the next one.
+      await change(a, id, "three");
+      expect(words()).toEqual([]);
+    },
+  );
+
+  it("is tried again when it is once more what had no room, after another was kept", async () => {
+    const { a, pc, words } = await opened([], { offline: true });
+    pc.refuse((entry) => (valuesOf(entry) === "long" ? "too long" : undefined));
+    const id = a.queue.enqueue(create("long"));
+    await pass();
+    expect(words()).toEqual([notKept]);
+    await change(a, id, "short");
+    pc.refuse(() => undefined);
+    await change(a, id, "long");
+    expect([pc.entries().map(valuesOf), words()]).toEqual([["long"], []]);
+  });
+
+  it("says nothing more once an older save of the same works after Try again failed", async () => {
+    const { a, slowly, words, tryAgain } = await opened([], { offline: true });
+    const file = slowly();
+    a.queue.enqueue(create("Lisbon"));
+    await pass(2100);
+    tryAgain();
+    await pass();
+    // Trying again, nothing has gone wrong yet.
+    expect([words(), tableDelivery("w")]).toEqual([[], "waiting"]);
+    const [hung, again] = file.puts("Lisbon");
+    await again!.fails();
+    expect(words()).toEqual([notKept]);
+    await hung!.works();
+    expect([words(), tableDelivery("w")]).toEqual([[], "waiting"]);
+  });
+
+  it("is no longer warned about once a slow save of it works, though the session is out", async () => {
+    const { a, slowly, words } = await opened([], { offline: true });
+    const file = slowly();
+    a.queue.enqueue(create("Lisbon"));
+    await pass(2100);
+    await turn(stay("A", { expired: true }));
+    expect(words()).toEqual([notKept]);
+    await file.puts("Lisbon")[0]!.works();
+    expect(words()).toEqual([]);
+  });
+
+  it("waits for its new save after one failed while the server was away", async () => {
+    const { a, slowly } = await opened([], { offline: true });
+    const file = slowly();
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    await file.puts("Lisbon")[0]!.fails();
+    a.page.sync({ ...a, offline: false });
+    await pass(500);
+    expect(sentRows(a)).toEqual([]);
+    await file.puts("Lisbon").at(-1)!.works();
+    expect(sentRows(a)).toEqual(["Lisbon"]);
+  });
+});
+
+describe("the warning", () => {
+  it("goes as the address changes, and the change waiting for its save waits for one there", async () => {
+    const { a, slowly, words } = await opened([], { offline: true });
+    const file = slowly();
+    a.queue.enqueue(create("Porto"));
+    await pass();
+    await file.puts("Porto")[0]!.fails();
+    a.page.sync({ ...a, offline: false });
+    await pass();
+    expect(words()).toEqual([notKept]);
+    const old = file.puts("Porto");
+    await turn(stay("A", { relay: "new.test" }));
+    expect(words()).toEqual([]);
+    const saving = () => tableChangesAtRisk().filter(({ key }) => key.endsWith(":persist"));
+    expect(saving()).toHaveLength(1);
+    for (const call of old) await call.works();
+    expect(sentRows(a)).toEqual([]);
+    await file.recovers();
+    expect(sentRows(a)).toEqual(["Porto"]);
+  });
+
+  it("stays away once dismissed, until it went and something fails again", async () => {
+    const { a, slowly, words, dismiss } = await opened([], { offline: true });
+    const file = slowly();
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    await file.puts("Lisbon")[0]!.fails();
+    dismiss();
+    a.queue.enqueue(create("Porto"));
+    await pass();
+    for (const call of file.puts("Lisbon")) await call.fails();
+    expect(words()).toEqual([]);
+    expect(tableDelivery("w")).toBe("attention");
+    a.queue.enqueue(create("Faro"));
+    await pass();
+    await file.recovers();
+    expect(tableDelivery("w")).toBe("waiting");
+    a.queue.enqueue(create("Braga"));
+    await pass();
+    await file.puts("Braga")[0]!.fails();
+    expect(words()).toEqual([notKept]);
+  });
+
+  it("tries a change that had no room once more on Try again", async () => {
+    const { a, pc, words, tryAgain } = await opened([], { offline: true });
+    pc.refuse(() => "full");
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    expect(words()).toEqual([notKept]);
+    const asked = pc.puts.length;
+    a.queue.dismissRecord(-1);
+    await pass();
+    expect(pc.puts).toHaveLength(asked);
+    tryAgain();
+    await pass();
+    expect(words()).toEqual([notKept]);
+    pc.refuse(() => undefined);
+    tryAgain();
+    await pass();
+    expect([pc.disk.size, words()]).toEqual([1, []]);
+  });
+});
+
+it("counts nothing for A while signed out once the save that was out works", async () => {
+  const { a, slowly } = await opened([], { offline: true });
+  const file = slowly();
+  a.queue.enqueue(create("Lisbon"));
+  await pass();
+  await turn(become(null));
+  expect(parkedWork()).toEqual([expect.objectContaining({ settling: true })]);
+  await file.puts("Lisbon")[0]!.works();
+  expect(parkedWork()).toEqual([]);
+});
+
+it("says a list needs the person though its file has everything", async () => {
+  await opened(["Lisbon"]);
+  expect([tableDelivery("w"), tableChangesAtRisk()]).toEqual(["attention", []]);
+});
+
+it("is still saving while a confirmed change is being removed, and tries nothing again for another workspace", async () => {
+  const { a, slowly, words } = await opened();
+  a.queue.enqueue(create("Lisbon"));
+  await pass();
+  const file = slowly();
+  a.sent[0]!.answer.resolve({ result: { id: 9 } });
+  await pass();
+  expect(tableDelivery("w")).toBe("pending");
+  await file.calls[0]!.fails();
+  for (const call of file.calls.filter(({ ended }) => !ended)) await call.fails();
+  const asked = file.calls.length;
+  const shell = { onError: vi.fn(), onSettled: vi.fn(), onNotice: vi.fn() };
+  openCollectionChangeShell("other", shell);
+  admitCollectionChanges("other");
+  await pass();
+  expect([words(), file.calls.length]).toEqual([[notRemoved], asked]);
+});
+
+it("sends nothing next to a request that is out for a change another window let go of, nor saves that again", async () => {
+  const { a, slowly } = await opened();
+  const file = slowly();
+  a.queue.enqueue(create("Lisbon"));
+  await pass(2100);
+  const [save] = file.puts("Lisbon");
+  await save!.answers({ notKept: [], gone: [save!.change.put[0]!.key] });
+  a.queue.enqueue(create("Porto"));
+  await pass(2100);
+  expect([sentRows(a), file.puts("Lisbon")]).toEqual([["Lisbon"], []]);
+  a.sent[0]!.answer.resolve({ result: { id: 9 } });
+  await pass();
+  await file.recovers();
+  expect(sentRows(a)).toEqual(["Lisbon", "Porto"]);
+});
