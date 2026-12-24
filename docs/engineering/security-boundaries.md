@@ -1110,6 +1110,16 @@ A canvas share can include lists whose records are Markdown files. Their folders
 
 The tests are in [canvasShareCollections.test.ts](../../services/sync-relay/src/canvasShareCollections.test.ts) and [canvasShareRecordEditing.test.ts](../../services/sync-relay/src/canvasShareRecordEditing.test.ts).
 
+## Share canvas moves a file in only when nobody's access changes
+
+A canvas share reaches one folder. A file placed from elsewhere in the home stays outside it, and Share canvas names each one and says the other person won't see it. **Move here** moves that one file into the canvas's folder. The move grants nothing: the invitation the owner sends next does.
+
+- dohc offers the move only while the server's current list of shares shows nobody can open the canvas or the file. It asks again on the click. A list that is out of date or missing offers nothing. A share made on another computer in the last minute can be missing from it.
+- Once anyone has the canvas, by name or by link, a move would show them the file too. A file someone already has where it is would leave their share. Share canvas offers neither.
+- A list's record, a file in an app's folder, another canvas's sketch, another person's file and a file kept out of sharing have no button.
+
+The check is in [CanvasShareFiles.tsx](../../apps/desktop/src/renderer/canvas/CanvasShareFiles.tsx). It guards the owner against surprise. The relay still decides what each share reaches.
+
 ## Canvas layouts in a share
 
 When a share reaches a canvas layout, the relay sends a recipient copy at the same path. It keeps the canvas name, Room binding, arrangement and work references. List widgets keep their type, grouping or date field and sort order. The relay leaves out searches, filters, web widgets and unrecognized widgets, including on lists the owner shared. This applies to named and link reads and to earlier layouts that Edit can read. It changes no list or Room grant.

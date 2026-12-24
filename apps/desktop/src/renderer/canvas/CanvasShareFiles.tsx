@@ -1,98 +1,199 @@
-import { useId } from "react";
-import type { VisibilityPolicyResult } from "@dohc/security-contract/visibility-policy";
-import { prepareSharePath, sharedCollectionOf } from "@dohc/security-contract/share-selector";
+import { useId, useState, type MouseEvent } from "react";
+import { sharedCollectionOf } from "@dohc/security-contract/share-selector";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
-import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
-import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
-import { inkPath, isCanvasFolder } from "../../canvasFolder";
+import { isCanvasFolder } from "../../canvasFolder";
+import type { ShareAccess } from "../../ipc/bridgeContract";
+import { bridge } from "../bridge";
+import { ipcErrorMessage } from "../ipcError";
 import { basenameOf, dirnameOf } from "../path";
-import { SectionLabel } from "../ui/controls";
-import type { Source } from "./types";
-
-/** A file with a widget on the canvas that a share of the canvas's folder doesn't reach. */
-export type OutsideFile = {
-  path: string;
-  /** Why it has to stay where it is, or null when the owner can move it. */
-  stays: string | null;
-};
-
-// A folder that holds one of these is a list or an app, and its files belong together.
-const OWNS_ITS_FILES = ["collection.yaml", "dataset.json", "app.publish.json", "index.html"];
-const LIST_DEFINITIONS = ["collection.yaml", "dataset.json"];
-
-/** The outside files among a canvas's widgets. A list's own widget has its own section. */
-export function outsideFiles(
-  folder: string,
-  sources: Iterable<Source>,
-  files: readonly string[],
-  policy: ((path: string) => VisibilityPolicyResult) | undefined,
-): OutsideFile[] {
-  const owning = new Set<string>();
-  for (const file of files) {
-    const path = pathCollisionKey(file);
-    if (OWNS_ITS_FILES.includes(basenameOf(path)) && dirnameOf(path)) owning.add(dirnameOf(path));
-  }
-  const found = new Map<string, OutsideFile>();
-  for (const source of sources) {
-    if (source.kind !== "file") continue;
-    const { path } = source;
-    const key = pathCollisionKey(path);
-    if (path.startsWith(`${folder}/`) || LIST_DEFINITIONS.includes(basenameOf(key))) continue;
-    let above = dirnameOf(key);
-    while (above && !owning.has(above)) above = dirnameOf(above);
-    const canvas = dirnameOf(path);
-    found.set(path, {
-      path,
-      stays: isSharedWithMePath(path)
-        ? "Another person’s file"
-        : !policy
-          ? "Couldn’t check"
-          : policy(path).visibility === "hidden" || !prepareSharePath(path)
-            ? "Kept out of sharing"
-            : above
-              ? "Part of a list or app"
-              : isCanvasFolder(canvas) && path === inkPath(canvas)
-                ? "Another canvas’s sketch"
-                : null,
-    });
-  }
-  return [...found.values()];
-}
+import { RetryRow, SecondaryButton, SectionLabel } from "../ui/controls";
+import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
+import { useWorkspaceSession } from "../workspace/workspaceSession";
+import { layoutOf, reachOf, refreshShares, type OutsideFile } from "./outsideFiles";
 
 const placeOf = (path: string) => {
   const folder = dirnameOf(path);
   return isCanvasFolder(folder) ? "In another canvas" : folder ? `In ${basenameOf(folder)}` : null;
 };
 
+// Opening or closing a picker can move a button or checkbox label under a
+// second click. Cancel the label's native activation too.
+export function onlyFirstClick(event: MouseEvent) {
+  if (event.detail > 1) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+}
+
+const LEVEL: Record<ShareAccess, string> = {
+  view: "They can read it",
+  comment: "They can read and comment",
+  edit: "They can edit it",
+};
+
+type Moved = { from: string; to: string };
+
+/**
+ * The files on a canvas that a share of it doesn't reach, each with one click that moves it into
+ * the canvas's folder. A move shares nothing by itself: it's offered only while the server says
+ * nobody can open the canvas or the file, and checked again on the click, so it changes nobody's
+ * access. Share does that.
+ */
 export function CanvasShareFiles(props: {
+  workspaceId: string;
+  folder: string;
   files: readonly OutsideFile[];
+  /** The files already in the canvas's folder that a widget shows. */
+  inside: readonly string[];
   /** The folders of the Document Collections the owner includes, whose records come along. */
   collections: readonly string[];
+  access: ShareAccess;
+  disabled: boolean;
+  /** Changes when a share is made here, so who can open the canvas is asked again. */
+  revision: string;
+  onMoving: (moving: boolean) => void;
+  onMoved: () => void;
 }) {
+  const { workspaceId, folder, inside, access } = props;
   const heading = useId();
-  const files = props.files.filter(
+  const [moved, setMoved] = useState<readonly Moved[]>([]);
+  const [moving, setMoving] = useState<string | null>(null);
+  const [failed, setFailed] = useState<{ path: string; words: string } | null>(null);
+  const outside = props.files.filter(
     ({ path }) => sharedCollectionOf(props.collections, path) === null,
   );
-  if (!files.length) return null;
+  const movable = outside.filter(({ stays }) => stays === null).map(({ path }) => path);
+  const reach = useWorkspaceQuery(useWorkspaceSession(), {
+    key: JSON.stringify([folder, movable, props.revision]),
+    load: async () => {
+      if (!movable.length) return null;
+      await refreshShares(workspaceId);
+      const [canvas, ...files] = await Promise.all(
+        [layoutOf(folder), ...movable].map((path) => reachOf(workspaceId, path)),
+      );
+      return { canvas: canvas!, files: new Map(movable.map((path, i) => [path, files[i]!])) };
+    },
+  });
+  const canvas = reach.value?.canvas;
+
+  // A moved file keeps its row, under the path it came from, so its button stays put.
+  const rows = [
+    ...outside.map((file) => ({ ...file, to: moved.find((m) => m.from === file.path)?.to })),
+    ...moved
+      .filter((m) => inside.includes(m.to) && !outside.some((file) => file.path === m.from))
+      .map((m) => ({ path: m.from, stays: null, to: m.to as string | undefined })),
+  ].sort((a, b) => (a.path < b.path ? -1 : 1));
+  if (!rows.length) return null;
+  const left = rows.filter((row) => row.to === undefined);
+
+  async function move(path: string, to: string | undefined) {
+    if (moving !== null) return;
+    setMoving(path);
+    props.onMoving(true);
+    setFailed(null);
+    try {
+      if (to === undefined) {
+        await refreshShares(workspaceId);
+        const [here, there] = await Promise.all([
+          reachOf(workspaceId, layoutOf(folder)),
+          reachOf(workspaceId, path),
+        ]);
+        if (here !== "nobody" || there !== "nobody") {
+          void reach.retry();
+          throw new Error(
+            here === "unknown" || there === "unknown"
+              ? "dohc couldn’t check who can open this file. Try again."
+              : "Who can open this file or canvas changed, so it didn’t move.",
+          );
+        }
+        const result = await bridge().moveWorkspacePath({
+          workspaceId,
+          fromPath: path,
+          toPath: `${folder}/${basenameOf(path)}`,
+        });
+        setMoved((now) => [...now, { from: path, to: result.path }]);
+      } else {
+        await bridge().moveWorkspacePath({ workspaceId, fromPath: to, toPath: path });
+        setMoved((now) => now.filter((m) => m.from !== path));
+      }
+      props.onMoved();
+    } catch (cause) {
+      setFailed({ path, words: ipcErrorMessage(cause, "dohc could not move this file.") });
+    } finally {
+      setMoving(null);
+      props.onMoving(false);
+    }
+  }
+
   return (
     <section aria-labelledby={heading} className="flex flex-col gap-2">
       <div className="flex flex-col gap-1">
         <SectionLabel as="h3" id={heading} className="m-0">
           Files outside this canvas
         </SectionLabel>
-        <p className="m-0 text-[12px] leading-4 text-ink">
-          They won’t see {files.length === 1 ? "this file" : "these files"}.
-        </p>
+        {left.length ? (
+          <p className="m-0 text-[12px] leading-4 text-muted">
+            <span className="text-ink">
+              They won’t see{" "}
+              {left.length > 2
+                ? `${left.length} of these files`
+                : left.map((row) => fileDisplayName(row.path)).join(" or ")}
+              .
+            </span>{" "}
+            {!movable.length
+              ? null
+              : canvas === "nobody"
+                ? "Move a file here to include it. Images and files it links to stay behind."
+                : canvas === "someone"
+                  ? "Moving a file here would also show it to everyone who already has this canvas."
+                  : null}
+          </p>
+        ) : null}
       </div>
+      {canvas === "unknown" || reach.error !== null ? (
+        <RetryRow testId="canvas-share-files-unchecked" onRetry={() => void reach.retry()}>
+          dohc couldn’t check who can open this canvas.
+        </RetryRow>
+      ) : null}
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
-        {files.map(({ path, stays }) => (
-          <li key={path} className="flex items-center gap-2 text-[13px]">
-            <span title={path} className="min-w-0 flex-1 truncate text-ink">
-              {fileDisplayName(path)}
-            </span>
-            <span className="text-[12px] text-muted">{stays ?? placeOf(path)}</span>
-          </li>
-        ))}
+        {rows.map(({ path, stays, to }) => {
+          const name = fileDisplayName(path);
+          const own = reach.value?.files.get(path);
+          const offered =
+            to !== undefined || (stays === null && canvas === "nobody" && own === "nobody");
+          const detail =
+            to !== undefined
+              ? LEVEL[access]
+              : (stays ??
+                (canvas === "nobody" && own === "someone" ? "Shared where it is" : placeOf(path)));
+          return (
+            <li key={path} className="flex flex-col gap-1" onClickCapture={onlyFirstClick}>
+              <div className="flex items-center gap-2 text-[13px]">
+                <span title={to ?? path} className="min-w-0 flex-1 truncate text-ink">
+                  {name}
+                </span>
+                <span className="text-[12px] text-muted">{detail}</span>
+                {offered ? (
+                  <SecondaryButton
+                    size="compact"
+                    disabled={props.disabled}
+                    // Not disabled, which would drop keyboard focus from the button pressed.
+                    aria-disabled={moving !== null || undefined}
+                    aria-label={to === undefined ? `Move ${name} here` : `Move ${name} back`}
+                    onClick={() => void move(path, to)}
+                  >
+                    {moving === path ? "Moving…" : to === undefined ? "Move here" : "Move back"}
+                  </SecondaryButton>
+                ) : null}
+              </div>
+              {failed?.path === path ? (
+                <p role="alert" className="m-0 text-[12px] leading-4 text-danger">
+                  {failed.words}
+                </p>
+              ) : null}
+            </li>
+          );
+        })}
       </ul>
     </section>
   );

@@ -3,6 +3,7 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { EmailShareForm } from "./EmailShareForm";
+import { WorkspaceSessionProvider } from "./workspace/workspaceSession";
 
 const SHARE_CODE = "dohc-share:share-1:http://relay.test";
 const CANVAS_ADDRESS = "https://share.dohc.test/s/canvas/share-1";
@@ -141,6 +142,7 @@ describe("EmailShareForm", () => {
           lists: [],
           collections: [],
           outside: [],
+          inside: [],
           missed: false,
           retry: () => undefined,
           pending: false,
@@ -151,6 +153,11 @@ describe("EmailShareForm", () => {
           readRoom: async () => "room-1",
         }}
       />,
+      {
+        wrapper: ({ children }) => (
+          <WorkspaceSessionProvider workspaceId="ws-1">{children}</WorkspaceSessionProvider>
+        ),
+      },
     );
     await user.type(screen.getByTestId("share-email"), "friend@dohc.test");
     await user.click(screen.getByTestId("share-create"));

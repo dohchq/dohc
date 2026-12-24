@@ -18,6 +18,7 @@ import {
   type ListPick,
   type Picked,
 } from "./canvas/CanvasShareLists";
+import { canvasFolder } from "../canvasLayout";
 import { CanvasInvitation } from "./canvas/CanvasInvitation";
 import { CanvasShareFiles } from "./canvas/CanvasShareFiles";
 import type { RelayShareTarget } from "./RelayShareDialog";
@@ -36,6 +37,7 @@ const NO_LISTS: CanvasListsRead = {
   lists: [],
   collections: [],
   outside: [],
+  inside: [],
   inventory: undefined,
   missed: false,
   retry: () => undefined,
@@ -103,6 +105,8 @@ export function EmailShareForm(props: {
   const [folders, setFolders] = useState<readonly string[]>([]);
   // Picks belong to one invite: once one is tried and doesn't go through, a new address starts over.
   const [tried, setTried] = useState(false);
+  // A file is moving into or out of the canvas, which changes what Share sends.
+  const [moving, setMoving] = useState(false);
   const [phase, setPhase] = useState<"idle" | "checking" | "creating">("idle");
   const [error, setError] = useState<{ words: string; address: boolean } | null>(null);
   const [made, setInvited] = useState<{
@@ -165,7 +169,8 @@ export function EmailShareForm(props: {
   const waiting =
     noRoom ||
     (!!canvas &&
-      (overLimit ||
+      (moving ||
+        overLimit ||
         (lists.pending && !lists.inventory) ||
         (lists.missed && !lists.inventory) ||
         (refusedUnder !== null && refusedUnder === lists.lists)));
@@ -342,7 +347,18 @@ export function EmailShareForm(props: {
 
       {canvas && props.target.kind === "paths" ? (
         <div className="mt-3 flex flex-col gap-3">
-          <CanvasShareFiles files={lists.outside} collections={collections} />
+          <CanvasShareFiles
+            workspaceId={props.workspaceId}
+            folder={canvasFolder(canvas.id)}
+            files={lists.outside}
+            inside={lists.inside}
+            collections={collections}
+            access={access}
+            disabled={busy}
+            revision={made?.result.grantId ?? ""}
+            onMoving={setMoving}
+            onMoved={lists.retry}
+          />
           <CanvasInvitation
             paths={props.target.paths}
             lists={lists}

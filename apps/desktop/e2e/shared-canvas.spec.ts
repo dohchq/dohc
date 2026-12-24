@@ -323,10 +323,12 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
       { path: plan, contents: "# Plan\n\nBring the float." },
       { path: packing, contents: "# Packing\n\nCount the boxes." },
       { path: "Supplier.md", contents: "# Supplier\n\nPrivate quote." },
+      { path: "Trips/Menu.md", contents: "# Menu\n\nSoup at noon." },
     ]);
     await waitForWorkspaceFile(desk, ws, plan);
     await placeCanvasFile(desk, plan, title);
     await placeCanvasFile(desk, "Supplier.md");
+    await placeCanvasFile(desk, "Trips/Menu.md");
 
     // A second canvas brings the tab strip. The first canvas's tab menu opens its Share sheet,
     // which lists both lists and shares neither until the owner includes one.
@@ -346,7 +348,19 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     await expect(entry("Stock")).toContainText("View only");
     await expect(entry("Prices")).toContainText("List left out");
     await expect(entry("Plan")).toContainText("shared if synced");
-    await expect(entry("Supplier")).toContainText("Outside this share");
+    // Files kept outside the canvas stay out until the owner moves each one in, by name.
+    const outside = sheet.getByRole("region", { name: "Files outside this canvas" });
+    await expect(outside).toContainText("They won’t see Menu or Supplier.");
+    await expect(outside.getByRole("button", { name: "Move Supplier here" })).toBeVisible({
+      timeout: 30_000,
+    });
+    await outside.getByRole("button", { name: "Move Menu here" }).click();
+    await expect(outside.getByRole("button", { name: "Move Menu back" })).toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(outside).toContainText("They won’t see Supplier.");
+    await expect(entry("Menu")).toContainText("shared if synced");
+    await expect(entry("Supplier")).toHaveCount(0);
     await expect(preview).toContainText("whole history");
     await expect(preview).not.toContainText("Secret price");
     await sheet.screenshot({ path: test.info().outputPath("invitation.png") });
@@ -385,7 +399,7 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
       );
     const shared = await grantFor(RECIPIENT);
     expect(shared.subjectName).toBe(title);
-    // Plan and Stock have references. Packing comes along without a widget.
+    // Plan, Menu and Stock have references. Packing comes along without a widget.
     // Neither Prices nor the outside Supplier note should get a reference.
     const served = (shareId: string, user: string) =>
       expect
@@ -404,8 +418,9 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
             return paths.has(`${folder}/canvas.dohc.json`) &&
               paths.has(plan) &&
               paths.has(packing) &&
+              paths.has(`${folder}/Menu.md`) &&
               !paths.has("Supplier.md") &&
-              workReferences.length === 2
+              workReferences.length === 3
               ? "served"
               : "";
           },
@@ -432,6 +447,7 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
       const list = canvasWidget(page, "Stock");
       await expect(list.getByRole("grid")).toContainText("Lanterns", { timeout: 60_000 });
       await expect(canvasWidget(page, "Plan")).toContainText("Bring the float.");
+      await expect(canvasWidget(page, "Menu")).toContainText("Soup at noon.");
       const room = canvasWidget(page, "Room");
       const composer = room.getByTestId("chats-lane-composer");
       if (posts) await expect(composer).toBeVisible({ timeout: 30_000 });

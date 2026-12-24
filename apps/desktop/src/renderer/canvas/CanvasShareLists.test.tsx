@@ -23,7 +23,10 @@ const bridgeMock = {
   automationShareImpact: vi.fn(),
   createRelayShare: vi.fn(),
   dataset: vi.fn(),
+  getObjectAccess: vi.fn(),
   listWorkspaceFiles: vi.fn(),
+  moveWorkspacePath: vi.fn(),
+  requestAccessRefresh: vi.fn(),
   onWorkspaceActivity: vi.fn(),
 };
 vi.mock("../bridge", () => ({ bridge: () => bridgeMock }));
@@ -73,10 +76,19 @@ const orders: DatasetDescription = {
   ],
 } as unknown as DatasetDescription;
 
+// The server's answer for a path that `people` people can open.
+const reached = (people: number, freshness = "fresh") => ({
+  coverage: { kind: "granted" },
+  freshness,
+  rows: Array.from({ length: people }, (_, n) => ({ grantId: `g${n}` })),
+});
+
 beforeEach(() => {
   vi.resetAllMocks();
   bridgeMock.automationShareImpact.mockResolvedValue({ stops: [] });
   bridgeMock.onWorkspaceActivity.mockReturnValue(() => undefined);
+  bridgeMock.requestAccessRefresh.mockResolvedValue({ status: "requested" });
+  bridgeMock.getObjectAccess.mockResolvedValue(reached(0));
   store.readRoomWire.mockResolvedValue("room-wire");
   bridgeMock.createRelayShare.mockResolvedValue({
     shareId: "share-1",
@@ -470,12 +482,9 @@ describe("What this invitation includes", () => {
     expect(detail("Plan")).toContain("shared if synced");
     expect(within(preview()).queryByText("Private")).toBeNull();
     const outside = screen.getByRole("region", { name: "Files outside this canvas" });
-    expect(outside.textContent).toContain("They won’t see this file.");
-    expect(
-      within(outside)
-        .getAllByRole("listitem")
-        .map((row) => row.textContent),
-    ).toEqual(["PrivateIn Library"]);
+    expect(outside.textContent).toContain("They won’t see Private.");
+    await within(outside).findByRole("button", { name: "Move Private here" });
+    expect(within(outside).getAllByRole("listitem")).toHaveLength(1);
     expect(detail("Tally")).toContain("Source files may be shared");
     expect(detail("Friday")).toContain("List folder left out");
     expect(detail("Quotes")).toContain("List left out");
@@ -530,6 +539,177 @@ describe("What this invitation includes", () => {
     await u.type(screen.getByTestId("share-email"), "ben@dohc.test{Enter}");
     await waitFor(() => expect(bridgeMock.createRelayShare).toHaveBeenCalledOnce());
     expect(bridgeMock.createRelayShare.mock.calls[0]![0].canvas).not.toHaveProperty("collections");
+  });
+  describe("files outside the canvas", () => {
+    const layout = `${folder}/canvas.dohc.json`;
+    const section = () => screen.findByRole("region", { name: "Files outside this canvas" });
+    // Where each widget's file is now. A move changes it, as the engine's own lookup does.
+    let at: string[];
+    function place(...paths: string[]) {
+      at = paths;
+      const references = paths.map((_, n) => String(n).repeat(43));
+      store.readLayout.mockResolvedValue({ layout: { cards: references.map(placed) } });
+      store.resolveCardsReporting.mockImplementation(async () => ({
+        sources: new Map<string, Source>(
+          at.map((path, n) => [references[n]!, { kind: "file", path }]),
+        ),
+        unread: new Set(),
+        missed: false,
+      }));
+      bridgeMock.listWorkspaceFiles.mockImplementation(async () => ({
+        files: at.map((path) => ({ path })),
+        visibility: { status: "ready", rules: [{ path: "Home/Diary.md", visibility: "hidden" }] },
+      }));
+      bridgeMock.moveWorkspacePath.mockImplementation(
+        async ({ fromPath, toPath }: { fromPath: string; toPath: string }) => {
+          at = at.map((path) => (path === fromPath ? toPath : path));
+          return { path: toPath };
+        },
+      );
+    }
+    const canOpen = (who: Record<string, ReturnType<typeof reached>>) =>
+      bridgeMock.getObjectAccess.mockImplementation(
+        async ({ ref }: { ref: { path: string } }) => who[ref.path] ?? reached(0),
+      );
+
+    it("moves nothing and shares only the canvas's folder when the owner makes no choice", async () => {
+      const u = userEvent.setup();
+      place("Trips/Lisbon plan.md");
+      live();
+      await screen.findByRole("button", { name: "Move Lisbon plan here" });
+      expect((await section()).textContent).toContain("They won’t see Lisbon plan.");
+      await u.type(screen.getByTestId("share-email"), "ben@dohc.test{Enter}");
+      await waitFor(() => expect(bridgeMock.createRelayShare).toHaveBeenCalledOnce());
+      expect(bridgeMock.moveWorkspacePath).not.toHaveBeenCalled();
+      expect(bridgeMock.createRelayShare.mock.calls[0]![0]).toMatchObject({
+        paths: [folder],
+        canvas: { lists: [] },
+      });
+      expect(at).toEqual(["Trips/Lisbon plan.md"]);
+    });
+
+    it("moves only the named file on one click, says what they can do with it, and moves it back", async () => {
+      const u = userEvent.setup();
+      place("Trips/Lisbon plan.md", "Trips/Budget.md");
+      live();
+      await u.dblClick(await screen.findByRole("button", { name: "Move Lisbon plan here" }));
+      await screen.findByRole("button", { name: "Move Lisbon plan back" });
+      expect(bridgeMock.moveWorkspacePath.mock.calls).toEqual([
+        [
+          {
+            workspaceId: "ws-1",
+            fromPath: "Trips/Lisbon plan.md",
+            toPath: `${folder}/Lisbon plan.md`,
+          },
+        ],
+      ]);
+      // The move sent no invitation, and the other file still stays out.
+      expect(bridgeMock.createRelayShare).not.toHaveBeenCalled();
+      expect((await section()).textContent).toContain("They won’t see Budget.");
+      expect((await section()).textContent).toContain("They can read it");
+      // Keyboard focus stays on the button, which now moves the file back.
+      expect(document.activeElement?.getAttribute("aria-label")).toBe("Move Lisbon plan back");
+      await waitFor(() => expect(detail("Lisbon plan")).toContain("In this folder"));
+      await u.click(screen.getByTestId("share-access"));
+      await u.click(await screen.findByTestId("share-access-edit"));
+      expect((await section()).textContent).toContain("They can edit it");
+      await u.click(screen.getByRole("button", { name: "Move Lisbon plan back" }));
+      await screen.findByRole("button", { name: "Move Lisbon plan here" });
+      expect(at).toEqual(["Trips/Lisbon plan.md", "Trips/Budget.md"]);
+    });
+
+    it("offers no move that would show a file to people who already have the canvas", async () => {
+      place("Trips/Lisbon plan.md");
+      canOpen({ [layout]: reached(1) });
+      live();
+      await waitFor(async () =>
+        expect((await section()).textContent).toContain(
+          "also show it to everyone who already has this canvas",
+        ),
+      );
+      expect(screen.queryByRole("button", { name: /^Move/ })).toBeNull();
+    });
+
+    it("offers no move that would take a file from people it is already shared with", async () => {
+      place("Trips/Lisbon plan.md", "Trips/Budget.md");
+      canOpen({ "Trips/Budget.md": reached(1) });
+      live();
+      await screen.findByRole("button", { name: "Move Lisbon plan here" });
+      expect(screen.queryByRole("button", { name: "Move Budget here" })).toBeNull();
+      expect((await section()).textContent).toContain("BudgetShared where it is");
+    });
+
+    it("offers no move until the server's current answer says who can open the canvas", async () => {
+      const u = userEvent.setup();
+      place("Trips/Lisbon plan.md");
+      canOpen({ [layout]: reached(0, "stale") });
+      live();
+      const unchecked = await screen.findByTestId("canvas-share-files-unchecked");
+      expect(screen.queryByRole("button", { name: /^Move/ })).toBeNull();
+      canOpen({});
+      await u.click(within(unchecked).getByRole("button", { name: "Try again" }));
+      await screen.findByRole("button", { name: "Move Lisbon plan here" });
+    });
+
+    it("checks again on the click, so someone given the canvas meanwhile gets nothing", async () => {
+      const u = userEvent.setup();
+      place("Trips/Lisbon plan.md");
+      live();
+      const button = await screen.findByRole("button", { name: "Move Lisbon plan here" });
+      canOpen({ [layout]: reached(1) });
+      await u.click(button);
+      expect((await within(await section()).findByRole("alert")).textContent).toContain(
+        "it didn’t move",
+      );
+      expect(bridgeMock.moveWorkspacePath).not.toHaveBeenCalled();
+      await waitFor(() => expect(screen.queryByRole("button", { name: /^Move/ })).toBeNull());
+    });
+
+    it("holds Share while a file moves, and says why a move was refused", async () => {
+      const u = userEvent.setup();
+      place("Trips/Lisbon plan.md");
+      const refusal = Promise.withResolvers<{ path: string }>();
+      bridgeMock.moveWorkspacePath.mockReturnValueOnce(refusal.promise);
+      live();
+      await u.click(await screen.findByRole("button", { name: "Move Lisbon plan here" }));
+      await waitFor(() => expect(bridgeMock.moveWorkspacePath).toHaveBeenCalledOnce());
+      await u.type(screen.getByTestId("share-email"), "ben@dohc.test{Enter}");
+      expect((screen.getByTestId("share-create") as HTMLButtonElement).disabled).toBe(true);
+      await act(async () =>
+        refusal.reject(new Error("Destination already exists: Lisbon plan.md")),
+      );
+      expect((await within(await section()).findByRole("alert")).textContent).toContain(
+        "already exists",
+      );
+      expect(bridgeMock.createRelayShare).not.toHaveBeenCalled();
+      expect((screen.getByTestId("share-create") as HTMLButtonElement).disabled).toBe(false);
+    });
+
+    it("names files that have to stay where they are, without a button", async () => {
+      place(
+        "Home/Diary.md",
+        "Shop/index.html",
+        "Shop/Prices.md",
+        "shared-with-me/ana/Menu.md",
+        "Work/Leads/Ana.md",
+      );
+      const listed = [...at, "Work/Leads/dataset.json"];
+      bridgeMock.listWorkspaceFiles.mockResolvedValue({
+        files: listed.map((path) => ({ path })),
+        visibility: { status: "ready", rules: [{ path: "Home/Diary.md", visibility: "hidden" }] },
+      });
+      live();
+      const rows = within(await section()).getAllByRole("listitem");
+      expect(rows.map((row) => row.textContent)).toEqual([
+        "DiaryKept out of sharing",
+        "PricesPart of a list or app",
+        expect.stringContaining("Part of a list or app"),
+        "AnaPart of a list or app",
+        "MenuAnother person’s file",
+      ]);
+      expect(screen.queryByRole("button", { name: /^Move/ })).toBeNull();
+      expect(bridgeMock.getObjectAccess).not.toHaveBeenCalled();
+    });
   });
   it("finishes a single Share after an unchanged refresh during the automation check", async () => {
     const u = userEvent.setup();
@@ -663,6 +843,7 @@ describe("Share canvas", () => {
     lists: lists.lists ?? [stock],
     collections: lists.collections ?? NO_FILES,
     outside: [],
+    inside: [],
     inventory: lists.pending
       ? undefined
       : {
@@ -693,7 +874,7 @@ describe("Share canvas", () => {
       canvasLists={read(lists)}
     />
   );
-  const sheet = (lists: Lists = {}) => render(form(lists));
+  const sheet = (lists: Lists = {}) => render(form(lists), { wrapper: inSession });
   async function choose(u: ReturnType<typeof user>, level: "view" | "comment" | "edit") {
     await u.click(screen.getByTestId("share-access"));
     await u.click(await screen.findByTestId(`share-access-${level}`));
@@ -1040,7 +1221,7 @@ describe("Share canvas", () => {
   it("clears the no-Room line once the Room arrives", async () => {
     const u = user();
     // The Room was there when the sheet opened, and gone by the time Share asked.
-    const view = render(form({ readRoom: async () => null }));
+    const view = sheet({ readRoom: async () => null });
     await share(u);
     expect((await screen.findByTestId("share-error")).textContent).toContain(
       "Room isn't on your server yet",
@@ -1051,7 +1232,7 @@ describe("Share canvas", () => {
 
   it("clears the no-Room line when the same Room answers again", async () => {
     const u = user();
-    const view = render(form({ readRoom: async () => null }));
+    const view = sheet({ readRoom: async () => null });
     await share(u);
     await screen.findByTestId("share-error");
     view.rerender(form({ roomRead: { wire: "room-wire" } }));

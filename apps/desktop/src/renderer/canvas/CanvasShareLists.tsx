@@ -1,12 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type MouseEvent,
-} from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import {
@@ -33,7 +25,8 @@ import {
   readRoomWire,
   resolveCardsReporting,
 } from "./canvasStore";
-import { outsideFiles, type OutsideFile } from "./CanvasShareFiles";
+import { onlyFirstClick } from "./CanvasShareFiles";
+import { outsideFiles, type OutsideFile } from "./outsideFiles";
 import type { Source } from "./types";
 
 /** A list the owner included, under the rules they saw when they picked. */
@@ -63,6 +56,7 @@ export type DocumentList = {
 const NO_LISTS: readonly DatasetDescription[] = [];
 const NO_COLLECTIONS: readonly DocumentList[] = [];
 const NO_OUTSIDE: readonly OutsideFile[] = [];
+const NO_PATHS: readonly string[] = [];
 
 // The folder whose list a file widget shows, when this home can share it.
 function collectionFolderOf(source: Source): string | null {
@@ -159,6 +153,9 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
         lists,
         collections,
         outside,
+        inside: [...sources.values()].flatMap((s) =>
+          s.kind === "file" && s.path.startsWith(folder + "/") ? [s.path] : [],
+        ),
         missed:
           missed || (checkFiles && !policy) || read.some((answer) => answer.status === "rejected"),
       };
@@ -218,6 +215,8 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
     collections: query.value?.collections ?? NO_COLLECTIONS,
     /** The files with a widget here that a share of the canvas doesn't reach. */
     outside: (unavailable ? undefined : query.value?.outside) ?? NO_OUTSIDE,
+    /** The files with a widget here that are in the canvas's own folder. */
+    inside: (unavailable ? undefined : query.value?.inside) ?? NO_PATHS,
     missed: !!query.value?.missed || unavailable,
     retry,
     /** The lists are being read, as again after a refusal. */
@@ -319,15 +318,6 @@ export function includedLists(
         ]
       : [],
   );
-}
-
-// Opening or closing a picker can move a button or checkbox label under a
-// second click. Cancel the label's native activation too.
-function onlyFirstClick(event: MouseEvent) {
-  if (event.detail > 1) {
-    event.preventDefault();
-    event.stopPropagation();
-  }
 }
 
 /** Why a list offers nothing at this level, said in one line. */
