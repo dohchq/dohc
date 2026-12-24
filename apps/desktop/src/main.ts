@@ -9869,10 +9869,8 @@ shareViewFiles = {
     withShareViewFilesOperation(target, (files) => files.list(target, options)),
   projectionStatus: (target) =>
     withShareViewFilesOperation(target, (files) => files.projectionStatus(target)),
-  reconcile: (lease, target, request, onPullCommitted) =>
-    withShareViewFilesOperation(target, (files) =>
-      files.reconcile(lease, target, request, onPullCommitted),
-    ),
+  reconcile: (lease, target, ...rest) =>
+    withShareViewFilesOperation(target, (files) => files.reconcile(lease, target, ...rest)),
   unmount: (lease, target) =>
     withShareViewFilesOperation(target, (files) => files.unmount(lease, target)),
 };
