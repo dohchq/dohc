@@ -2484,6 +2484,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
             });
           });
           child.onExit(() => {
+            endProcessGroup(child);
             void complete({
               ok: false,
               detail: "The agent exited before replying to the test.",

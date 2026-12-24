@@ -24,6 +24,7 @@ const SHOULD_MATCH = [
   ["idleSeconds", (r) => r.settings?.idleSeconds],
   ["soakMinutes", (r) => r.settings?.soakMinutes],
   ["runs", (r) => r.settings?.runs],
+  ["coldLaunches", (r) => r.settings?.coldLaunches],
   ["skipFresh", (r) => r.settings?.skipFresh],
 ];
 

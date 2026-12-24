@@ -272,6 +272,21 @@ describe("metadata-only access checks", () => {
       expect(h.syncNotices).toHaveBeenCalledOnce();
     });
 
+    it("tells the window once about edits a pull replaced, even when that refresh failed", async () => {
+      const h = await openedAs(false);
+      const edit = { path: "docs/plan.md", momentId: "moment-mine" };
+      h.probeLog.mockResolvedValue({ unchanged: false, hasOps: true });
+      h.reconcile.mockImplementationOnce(
+        async (_lease, _target, _request, _pulled, onKeptEdits) => {
+          onKeptEdits?.([edit]);
+          throw new Error("the engine stopped");
+        },
+      );
+      await expect(refresh(h, "manual")).rejects.toThrow("the engine stopped");
+      expect(await refresh(h, "manual")).toMatchObject({ ok: true, keptEdits: [edit] });
+      expect(await refresh(h, "manual")).not.toHaveProperty("keptEdits");
+    });
+
     it("still lowers the level at once, from one read", async () => {
       const h = await openedAs(false);
       h.fetchAccess.mockClear();

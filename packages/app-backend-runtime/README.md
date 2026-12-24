@@ -219,6 +219,23 @@ The child accepts one request on `process.parentPort` and sends one reply.
 The utility-process adapter should send `{ kind: "close" }` after it receives the reply.
 The child exits after that close message.
 
+## Sharing workers
+
+A supervisor runs 4 workers unless its host sets another number, and one worker serves one dataset at a time.
+A host that serves several accounts passes `accountOf`, which names the account a workspace's datasets count for. The relay names the workspace's owner, so visitors use the owner's share.
+
+A free worker goes to the waiting account that holds the fewest. When none is free, accounts give workers up between operations, never during one:
+
+- An account that holds at least two more than a waiting account gives one up after its current operation.
+- An account's worker goes to an account that has none once it has served for 2 seconds, or after 200 ms without work.
+- An account's idle worker goes to one that already has some after 2 seconds without work, or at once within the same account.
+
+A waiting account can still wait for one long operation to end. A request that gets no worker within 30 seconds fails with `queue_deadline`.
+
+Up to 128 operations and 16 MiB of input can wait. An operation is refused with `queue_full` if it would take what its account has waiting past half of either limit, or past the room left before it. An account with nothing waiting can use whatever room is left, so one large operation is never refused for its account's share. Input is counted with the file details dohc adds to each row, so it can be several times larger than the request.
+
+The desktop passes no `accountOf`: everything there belongs to one person, and datasets get workers in the order they ask.
+
 ## Retention and startup maintenance
 
 Local and relay hosts keep one replaceable materialization checkpoint per dataset to reduce worker replay.

@@ -11,7 +11,7 @@ import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { createLiveValidationExecutor } from "../../sync-relay/src/liveValidation.js";
 import { createLiveMarkdownRegistrationValidator } from "../../../packages/ydoc-projection/src/liveDocumentValidation.js";
 import { createEngineClient } from "../../../packages/workspace-engine-client/src/daemon/engineClient.js";
-import { serveFetchHandler } from "@dohc/service-http";
+import { closeServer, serveFetchHandler } from "@dohc/service-http";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import {
   initializeRelayDeployment,
@@ -372,7 +372,7 @@ it("uses shared links over MCP with native durable edits, View restrictions, rev
     });
     publicHttp.listen(0, "127.0.0.1");
     await once(publicHttp, "listening");
-    closes.push(() => new Promise<void>((done) => publicHttp.close(() => done())));
+    closes.push(() => closeServer(publicHttp, 0));
     const publicUrl = `http://127.0.0.1:${(publicHttp.address() as { port: number }).port}`;
     const publicFetch = behindPublicHost(() => publicUrl);
     async function ownerRequest(path: string, body: unknown) {
@@ -596,7 +596,7 @@ it("signs a personal agent in over HTTP, and it posts, waits and refreshes acros
     });
     relayHttp.listen(0, "127.0.0.1");
     await once(relayHttp, "listening");
-    closes.push(() => new Promise<void>((done) => relayHttp.close(() => done())));
+    closes.push(() => closeServer(relayHttp, 0));
     const relayUrl = `http://127.0.0.1:${(relayHttp.address() as { port: number }).port}`;
 
     // Each share-web start is a new process's state; the relay holds every credential.
@@ -620,7 +620,7 @@ it("signs a personal agent in over HTTP, and it posts, waits and refreshes acros
       publicHttp.listen(0, "127.0.0.1");
       await once(publicHttp, "listening");
       publicUrl = `http://127.0.0.1:${(publicHttp.address() as { port: number }).port}`;
-      stopShareWeb = () => new Promise<void>((done) => publicHttp.close(() => done()));
+      stopShareWeb = () => closeServer(publicHttp, 0);
     }
     await startShareWeb();
     closes.push(() => stopShareWeb());

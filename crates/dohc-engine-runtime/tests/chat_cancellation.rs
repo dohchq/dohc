@@ -61,7 +61,7 @@ async fn cancelled_core_chat_mutations_leave_channels_threads_messages_and_revis
         .await
         .expect("channels before cancellation");
     let threads_before = actor
-        .chat_threads_list(workspace_id.clone())
+        .chat_threads_list(workspace_id.clone(), None, 500)
         .await
         .expect("threads before cancellation");
     let messages_before = actor
@@ -180,7 +180,7 @@ async fn cancelled_core_chat_mutations_leave_channels_threads_messages_and_revis
     );
     assert_eq!(
         actor
-            .chat_threads_list(workspace_id.clone())
+            .chat_threads_list(workspace_id.clone(), None, 500)
             .await
             .expect("threads after cancellation"),
         threads_before

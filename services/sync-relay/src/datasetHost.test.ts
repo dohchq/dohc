@@ -104,6 +104,7 @@ async function fixture(
   startupExclusive = false,
   prepared = { revision, schemaSql, operationSource },
   publicEditRelease?: PublicEditRelease,
+  maxWorkers?: number,
 ) {
   const { revision, schemaSql, operationSource } = prepared;
   const base = appFixture(),
@@ -119,6 +120,7 @@ async function fixture(
       blobDirectory: join(directory, "blobs"),
       limits,
       startupExclusive,
+      maxWorkers,
       nowMs: () => now,
       onShutdownError(error) {
         shutdownErrors.push(error);
@@ -332,6 +334,57 @@ it("keeps public submission separate from discovery and rejects forged cross-wor
   ).rejects.toThrow();
   expect(() => f.host.bindPublication(otherOwner, { ...scope, publicationId })).toThrow();
   expect(f.host.list(otherOwner, { workspaceId: "other" }).datasets).toEqual([]);
+});
+
+it("gives another owner a turn while one owner's Collections, in two workspaces, keep the worker busy", async () => {
+  const f = await fixture(undefined, undefined, undefined, 1);
+  const people = [
+    { workspaceId: "w", userId: "owner" },
+    { workspaceId: "w-two", userId: "owner" },
+    { workspaceId: "other", userId: "other-owner" },
+  ].map((person) => ({ kind: "named" as const, ...person }));
+  const read = (auth: (typeof people)[number]) =>
+    f.host.invoke(auth, {
+      workspaceId: auth.workspaceId,
+      datasetId: scope.datasetId,
+      revision: revision.revision,
+      revisionSha256: revision.revisionSha256,
+      operationId: id(6),
+      input: {},
+      idempotencyKey: "read",
+    });
+  for (const auth of people) {
+    f.storage.workspaces.claim({
+      workspaceId: auth.workspaceId,
+      ownerUserId: auth.userId,
+      createdAtMs: 1,
+    });
+    await f.host.activate(auth, {
+      workspaceId: auth.workspaceId,
+      revision,
+      schemaSql,
+      operationSource,
+      capacityBytes: 1024 * 1024,
+    });
+  }
+  let stopped = false,
+    answered = 0;
+  const busy = [people[0]!, people[0]!, people[1]!, people[1]!].map(async (auth) => {
+    while (!stopped) {
+      await read(auth);
+      answered++;
+    }
+  });
+  try {
+    await vi.waitFor(() => expect(answered).toBeGreaterThan(10), { timeout: 10_000 });
+    const started = performance.now();
+    expect((await read(people[2]!)).result).toEqual([]);
+    // One turn, the request running at its end, and a swap. The waiting limit is 30 seconds.
+    expect(performance.now() - started).toBeLessThan(10_000);
+  } finally {
+    stopped = true;
+    await Promise.all(busy);
+  }
 });
 
 it("refuses a share link's running submit once its link is paused, its app's manifest record changes, or its app is taken down", async () => {
