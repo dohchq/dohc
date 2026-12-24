@@ -312,6 +312,8 @@ export function createAppLaunchHandler(options: {
     publicationId: string;
     material?: LaunchMaterial;
     abort: AbortController;
+    /** Its app or account was deleted. A deadline can end the request first, so its signal can't say this. */
+    removed?: boolean;
   }>();
   const stagedSlots = new Set<Launch>();
   const issueRate = new TokenBucketLimiter(12, 0.2, 2048),
@@ -540,7 +542,10 @@ export function createAppLaunchHandler(options: {
   }
   function end(matches: (publicationId: string, material?: LaunchMaterial) => boolean) {
     for (const request of requests)
-      if (matches(request.publicationId, request.material)) request.abort.abort();
+      if (matches(request.publicationId, request.material)) {
+        request.removed = true;
+        request.abort.abort();
+      }
     for (const [host, launch] of launches)
       if (matches(launch.publicationId, launch.material)) {
         evictPublication(launch.publicationId);
@@ -690,8 +695,15 @@ export function createAppLaunchHandler(options: {
         } as Transformer<Uint8Array, Uint8Array>);
       const signal = AbortSignal.any([request.signal, abort.signal]);
       let scope:
-        | { publicationId: string; material?: LaunchMaterial; abort: AbortController }
+        | {
+            publicationId: string;
+            material?: LaunchMaterial;
+            abort: AbortController;
+            removed?: boolean;
+          }
         | undefined;
+      // A deleted app is gone, so its sign-in never says to try again.
+      const signInUnavailable = () => (scope?.removed ? refusal() : unavailable());
       let namedIssue = false;
       let watching: Launch | undefined;
       // A file read holds its slot until its bytes end.
@@ -796,8 +808,10 @@ export function createAppLaunchHandler(options: {
               signal,
             );
           } else return refusal();
-          if (!material.ok)
+          if (!material.ok) {
+            if (signInRequest && material.status === 503) return signInUnavailable();
             return namedIssue && material.status === 503 ? unavailable() : refusal();
+          }
           scope.material = material;
           signal.throwIfAborted();
           if (signInRequest) {
@@ -812,6 +826,7 @@ export function createAppLaunchHandler(options: {
               if (session) {
                 const ended = await signInStep(app, step, {}, session, address, signal);
                 await ended.body?.cancel().catch(() => {});
+                if (scope.removed) return refusal();
                 // The cookie stays until the relay ends the session, so other open apps never act signed in after it.
                 if (ended.status === 429) return rateLimited();
                 if (ended.status >= 500) return unavailable();
@@ -864,8 +879,10 @@ export function createAppLaunchHandler(options: {
               );
             }
             try {
-              if (response.status >= 500) return unavailable();
+              if (response.status >= 500) return signInUnavailable();
               const data = await readBoundedJson(response, 2048, signal).catch(() => null);
+              // The relay's answer can still arrive after the app was deleted.
+              if (scope.removed) return refusal();
               if (response.status === 200 && step === "code")
                 return Response.json({ ok: true }, { headers });
               const user =
@@ -902,6 +919,8 @@ export function createAppLaunchHandler(options: {
                   { code: refused.code, message: refused.message },
                   { status: response.status, headers },
                 );
+              // The relay said yes, but its answer ran out of time.
+              if (response.status === 200 && abort.signal.aborted) return unavailable();
               return response.status === 429 ? rateLimited() : refusal();
             } finally {
               await response.body?.cancel().catch(() => {});
@@ -1332,6 +1351,9 @@ export function createAppLaunchHandler(options: {
           return navigation
             ? stoppedPage(410, LINK_REFUSALS.app_collection_missing.error)
             : Response.json(linkRefusalBody("app_collection_missing"), { status: 410, headers });
+        // Out of time or no relay: the same sign-in can work on another try.
+        if (signInRequest && (abort.signal.aborted || error instanceof RelayUnavailable))
+          return signInUnavailable();
         return (namedIssue || (launch && namedMaterial(launch.material))) &&
           error instanceof RelayUnavailable
           ? unavailable()

@@ -1,7 +1,8 @@
-import { expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createHash } from "node:crypto";
 import { getCookies } from "better-auth/cookies";
 import { APP_SESSION_MS, createAppLaunchHandler } from "./appLaunch";
+import type { LinkBrowserMaterial } from "./server";
 // Runs before a compressed document is handed back, as slow compression of a large document would allow.
 const zlibHook = vi.hoisted(() => ({
   beforeGzipDone: undefined as (() => Promise<void>) | undefined,
@@ -26,6 +27,7 @@ function fixture(
 ) {
   let signIn: ((step: string, request: Request) => Promise<Response>) | undefined,
     plain = false;
+  let renewal: ((signal: AbortSignal) => Promise<LinkBrowserMaterial>) | undefined;
   let now = 1000000,
     revision = 1,
     active = true,
@@ -43,16 +45,18 @@ function fixture(
     relayUrl: "https://relay.example.org",
     nowMs: () => now,
     ...(exchangeKey ? { exchangeKey } : {}),
-    resolveMaterial: async (_d, c) =>
-      c?.split("; ").includes("viewer=session")
-        ? {
-            ok: true,
-            capabilityToken: "server-capability",
-            profileSecret: "server-profile",
-            setCookie: null,
-            currentCapability: async () => capability,
-          }
-        : { ok: false, status: 404 },
+    resolveMaterial: async (_d, c, signal) =>
+      renewal
+        ? renewal(signal)
+        : c?.split("; ").includes("viewer=session")
+          ? {
+              ok: true,
+              capabilityToken: "server-capability",
+              profileSecret: "server-profile",
+              setCookie: null,
+              currentCapability: async () => capability,
+            }
+          : { ok: false, status: 404 },
     fetchRelay: async (r) => {
       requests.push(r);
       await hold();
@@ -128,6 +132,10 @@ function fixture(
     },
     onSignIn(answer: (step: string, request: Request) => Promise<Response>) {
       signIn = answer;
+    },
+    /** The link's session ran out, so the relay must renew it. */
+    onRenewal(answer: (signal: AbortSignal) => Promise<LinkBrowserMaterial>) {
+      renewal = answer;
     },
     // The app doesn't let the link's visitors sign in.
     plainApp() {
@@ -603,6 +611,109 @@ it("signs a share-link visitor in on the viewer, and keeps the session in a cook
   expect(
     (await f.signIn({ step: "sign-out" }, { cookie: `viewer=session; ${userCookie}` })).status,
   ).toBe(503);
+});
+
+it("asks a visitor to try signing in again when the relay is down, never for a new link", async () => {
+  const f = signInFixture();
+  f.onSignIn(() => Promise.reject(new Error("connection refused")));
+  expect((await f.signIn({ step: "code", email: ada.email })).status).toBe(503);
+  f.onRenewal(async () => ({ ok: false, status: 503 }));
+  expect((await f.signIn({ step: "code", email: ada.email })).status).toBe(503);
+  // Opening the app from a link says nothing about why it failed.
+  expect((await f.issue()).status).toBe(404);
+});
+
+describe("a sign-in that runs out of time or loses its app", () => {
+  beforeEach(() => void vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] }));
+  afterEach(() => void vi.useRealTimers());
+
+  /** Leaves a sign-in waiting at one point. `finish` lets the relay answer there. */
+  async function waitingAt(point: "renewal" | "answer" | "body", late: "fails" | "busy" | "yes") {
+    const f = signInFixture();
+    let finish!: () => void;
+    let arrived!: () => void;
+    const arrival = new Promise<void>((resolve) => (arrived = resolve));
+    const held = new Promise<void>((resolve) => (finish = resolve));
+    const wait = async () => {
+      arrived();
+      await held;
+      if (late === "fails") throw new Error("connection reset");
+    };
+    const verified = { ...ada, sessionToken: userToken, expiresAtMs: 1000000 + 3600_000 };
+    if (point === "renewal")
+      f.onRenewal(async () => {
+        await wait();
+        return { ok: false, status: 503 };
+      });
+    else
+      f.onSignIn(async () => {
+        if (point === "answer") await wait();
+        if (late === "busy") return new Response(null, { status: 503 });
+        const bytes = new TextEncoder().encode(JSON.stringify(verified));
+        return new Response(
+          new ReadableStream({
+            async pull(controller) {
+              if (point === "body") await wait();
+              controller.enqueue(bytes);
+              controller.close();
+            },
+          }),
+        );
+      });
+    const answer = f.signIn({ step: "verify", email: ada.email, code: "123456" });
+    await arrival;
+    return {
+      answer,
+      finish,
+      outOfTime: () => vi.advanceTimersByTimeAsync(15_000),
+      deleteApp: () => f.handler.deleteAccount("deleted-owner", [], [publicationId]),
+    };
+  }
+  it.each([
+    ["renewal", "fails"],
+    ["renewal", "busy"],
+    ["answer", "fails"],
+    ["answer", "busy"],
+    ["answer", "yes"],
+    ["body", "fails"],
+    ["body", "yes"],
+  ] as const)(
+    "refuses it when its app is deleted at the %s, which then %s",
+    async (point, late) => {
+      const signIn = await waitingAt(point, late);
+      signIn.deleteApp();
+      signIn.finish();
+      expect((await signIn.answer).status).toBe(404);
+    },
+  );
+
+  it.each([
+    ["renewal", "fails"],
+    ["renewal", "busy"],
+    ["answer", "fails"],
+    ["answer", "busy"],
+    ["answer", "yes"],
+  ] as const)(
+    "refuses it when its app is deleted after its time ran out at the %s, which then %s",
+    async (point, late) => {
+      const signIn = await waitingAt(point, late);
+      await signIn.outOfTime();
+      signIn.deleteApp();
+      signIn.finish();
+      expect((await signIn.answer).status).toBe(404);
+    },
+  );
+
+  it.each([
+    ["renewal", "fails"],
+    ["answer", "fails"],
+    ["body", "fails"],
+  ] as const)("asks for another try when time runs out at the %s", async (point, late) => {
+    const signIn = await waitingAt(point, late);
+    await signIn.outOfTime();
+    signIn.finish();
+    expect((await signIn.answer).status).toBe(503);
+  });
 });
 
 it("refuses a sign-in step from anywhere but the viewer, with any other shape, or without the visitor's address", async () => {
