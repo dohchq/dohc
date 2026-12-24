@@ -121,6 +121,10 @@ export const workspaceWords = {
   searchIncomplete: "Search could not finish all pages.",
   noSearchResults: (query: string) => `No pages match "${query}".`,
   searchFailed: "dohc could not search this workspace.",
+  searchPreparing:
+    "Your server is still getting this home ready to search. A large home can take several minutes. Keep search open and it will search by itself.",
+  searchUnprepared:
+    "Your server has not finished getting this home ready, so nothing was searched. Try again later.",
   // ChatMarkdown.tsx
   openFile: (name: string) => `Open ${name}`,
   // MentionComposer.tsx

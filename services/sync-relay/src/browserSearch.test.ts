@@ -270,6 +270,48 @@ it("says the server is still preparing the home, and tells a copy that keeps fai
   });
 });
 
+it("tells only a phone that asks for it that the home is still being prepared", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  cleanup.push(() => void vi.useRealTimers());
+  const f = await home();
+  f.visit.mockImplementation(
+    async (_owner, _workspace, visitor) =>
+      await new Promise((_resolve, reject) => {
+        const { signal } = visitor as { signal: AbortSignal };
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }),
+  );
+  const phone = { cookie: "", authorization: "Bearer session:owner-1:phone-1:phone" };
+  const ask = async (suffix: string, ms: number, during = () => {}) => {
+    const visits = f.visit.mock.calls.length;
+    const asked = f.ask(phone, "plan", suffix);
+    await vi.waitFor(() => expect(f.visit).toHaveBeenCalledTimes(visits + 1));
+    during();
+    await vi.advanceTimersByTimeAsync(ms);
+    return await asked;
+  };
+  const busy = { status: 503, body: expect.objectContaining({ code: "server_busy" }) };
+  f.state.filling = true;
+  expect(await ask("?preparing=1", 5_000)).toEqual({
+    status: 200,
+    body: { ok: true, preparing: true },
+  });
+  expect(f.visit.mock.lastCall![2], "leaves the filling to the server").toMatchObject({
+    filled: true,
+  });
+  expect(f.hold).toHaveBeenLastCalledWith("owner-1", workspaceId, true);
+  // Show on phone went off while it waited.
+  expect(await ask("?preparing=1", 5_000, () => f.showOnPhone(false))).toEqual(notFound);
+  f.showOnPhone(true);
+  // An app from before this answer waits as it did, and gets the answer it knows.
+  f.hold.mockClear();
+  expect(await ask("", 12_000)).toEqual(busy);
+  expect(f.visit.mock.lastCall![2]).not.toHaveProperty("filled");
+  expect(f.hold).not.toHaveBeenCalled();
+  f.state.filling = false;
+  expect(await ask("?preparing=1", 12_000)).toEqual(busy);
+});
+
 it("says a query without a letter or number has nothing to look for", async () => {
   const f = await home();
   f.search.mockRejectedValue(
