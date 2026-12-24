@@ -28,9 +28,18 @@ type Place = (i64, Arc<str>);
 /// A page's records by origin and sequence.
 type Coordinates<'a> = HashSet<(&'a str, i64)>;
 
+fn coordinate(op: &ReplicationEnvelope) -> (&str, i64) {
+    (op.origin_id.as_str(), op.origin_seq)
+}
+
 enum Event<'a> {
     Message(Message),
-    Mark(&'a ReplicationEnvelope, ThreadReadSet),
+    Mark {
+        op: &'a ReplicationEnvelope,
+        mark: ThreadReadSet,
+        /// It stays held while this page applies.
+        later: bool,
+    },
 }
 
 /// A message under the id its records share. When they give it different
@@ -44,6 +53,8 @@ struct Message {
     /// Stored before this page began to apply, by an earlier try at it or
     /// while a mark waited.
     stored: bool,
+    /// Not of this page: stored while a mark waited.
+    passed: bool,
 }
 
 impl Message {
@@ -91,36 +102,45 @@ pub(crate) fn of(
 ) -> Result<PageReads, SyncError> {
     let mut reads = PageReads::default();
     store.read_with(|conn| {
-        let mut waiting = waiting(conn, workspace_id, READ_SET)?;
-        if waiting.is_empty() && !ops.iter().any(|op| op.op_kind == READ_SET) {
+        let mut held = crate::deferred::waiting_of_kind(conn, workspace_id, READ_SET)?;
+        let mut parked = parked(conn, workspace_id, READ_SET)?;
+        if held.is_empty() && parked.is_empty() && !ops.iter().any(|op| op.op_kind == READ_SET) {
             return Ok(reads);
         }
-        let waits: HashSet<(String, i64)> = waiting
-            .iter()
-            .map(|op| (op.origin_id.clone(), op.origin_seq))
-            .collect();
         for kind in [APPEND, TOMBSTONE] {
-            waiting.extend(self::waiting(conn, workspace_id, kind)?);
+            held.extend(crate::deferred::waiting_of_kind(conn, workspace_id, kind)?);
+            parked.extend(self::parked(conn, workspace_id, kind)?);
         }
-        let fetched: Coordinates<'_> = ops
+        let fetched: Coordinates<'_> = ops.iter().map(coordinate).collect();
+        let waiting = Waiting {
+            marks: held
+                .iter()
+                .chain(&parked)
+                .filter(|op| op.op_kind == READ_SET)
+                .map(coordinate)
+                .collect(),
+            later: held
+                .iter()
+                .map(coordinate)
+                .filter(|op| !fetched.contains(op))
+                .collect(),
+        };
+        let ops: Vec<&ReplicationEnvelope> = held
             .iter()
-            .map(|op| (op.origin_id.as_str(), op.origin_seq))
-            .collect();
-        let ops: Vec<&ReplicationEnvelope> = waiting
-            .iter()
-            .filter(|op| !fetched.contains(&(op.origin_id.as_str(), op.origin_seq)))
+            .chain(&parked)
+            .filter(|op| !fetched.contains(&coordinate(op)))
             .chain(ops)
             .collect();
         let page: Coordinates<'_> = ops
             .iter()
             .filter(|op| op.op_kind == READ_SET && op.origin_id != local_origin)
-            .map(|op| (op.origin_id.as_str(), op.origin_seq))
+            .map(|op| coordinate(op))
             .collect();
-        for (thread_id, events) in threads(conn, workspace_id, &page, &ops, &waits)? {
+        for (thread_id, events) in threads(conn, workspace_id, &page, &ops, &waiting)? {
             let accounts: BTreeSet<&str> = events
                 .iter()
                 .filter_map(|(_, event)| match event {
-                    Event::Mark(_, mark) => Some(mark.account_user_id.as_str()),
+                    Event::Mark { mark, .. } => Some(mark.account_user_id.as_str()),
                     Event::Message(_) => None,
                 })
                 .collect();
@@ -134,15 +154,22 @@ pub(crate) fn of(
     })
 }
 
-/// The records of one kind that wait here, held behind a file conflict or
-/// parked, with the relay's place for them. A mark parked for a late message
-/// it names is set already.
-fn waiting(
+/// The records that wait here from an earlier page.
+struct Waiting<'a> {
+    /// Marks, held behind a file conflict or parked for their message.
+    marks: Coordinates<'a>,
+    /// Held records that don't rejoin this page, so none of them applies in it.
+    later: Coordinates<'a>,
+}
+
+/// The parked records of one kind, with the relay's place for them. A mark
+/// parked for a late message it names is set already.
+fn parked(
     conn: &Connection,
     workspace_id: &str,
     op_kind: &str,
 ) -> Result<Vec<ReplicationEnvelope>, SyncError> {
-    let mut waiting = crate::deferred::waiting_of_kind(conn, workspace_id, op_kind)?;
+    let mut found = Vec::new();
     let mut statement = conn
         .prepare_cached(
             "SELECT log.origin_id, log.origin_seq, log.payload_json, log.recorded_at_ms, \
@@ -156,7 +183,7 @@ fn waiting(
                  json_extract(log.payload_json, '$.lastReadMessageId'))",
         )
         .map_err(SyncError::corrupt)?;
-    let parked = statement
+    let rows = statement
         .query_map(params![workspace_id, op_kind], |row| {
             Ok((
                 row.get::<_, String>(0)?,
@@ -167,10 +194,10 @@ fn waiting(
             ))
         })
         .map_err(SyncError::corrupt)?;
-    for row in parked {
+    for row in rows {
         let (origin_id, origin_seq, payload, recorded_at_ms, relay_seq) =
             row.map_err(SyncError::corrupt)?;
-        waiting.push(ReplicationEnvelope {
+        found.push(ReplicationEnvelope {
             settlement_admission: None,
             admitted_author_snapshot: None,
             workspace_id: workspace_id.to_owned(),
@@ -182,18 +209,18 @@ fn waiting(
             relay_seq: Some(relay_seq),
         });
     }
-    Ok(waiting)
+    Ok(found)
 }
 
 /// Each thread's messages and marks that this copy can take, in relay order.
-/// Messages stored here that the relay took after one of the marks that
-/// `waits`, and that it would pass, take part too.
+/// Messages stored here that the relay took after a waiting mark, and that it
+/// would pass, take part too.
 fn threads<'a>(
     conn: &Connection,
     workspace_id: &str,
     page: &Coordinates<'_>,
     ops: &[&'a ReplicationEnvelope],
-    waits: &HashSet<(String, i64)>,
+    waiting: &Waiting<'_>,
 ) -> Result<BTreeMap<&'a str, Events<'a>>, SyncError> {
     let mut threads: BTreeMap<&str, Events<'_>> = BTreeMap::new();
     let mut messages: HashMap<&str, Vec<MessageRecord<'_>>> = HashMap::new();
@@ -232,6 +259,9 @@ fn threads<'a>(
             let times = records.iter().map(|record| record.created_at_ms);
             if let Some(first) = records.iter().min_by_key(|record| record.relay_seq)
                 && first.op.op_kind == APPEND
+                && records
+                    .iter()
+                    .any(|record| !waiting.later.contains(&coordinate(record.op)))
                 && let Some(earliest_at_ms) = times.clone().min()
                 && let Some(latest_at_ms) = times.max()
             {
@@ -242,6 +272,7 @@ fn threads<'a>(
                         earliest_at_ms,
                         latest_at_ms,
                         stored: matches!(stored, Stored::FromThePage),
+                        passed: false,
                     }),
                 ));
             }
@@ -254,9 +285,7 @@ fn threads<'a>(
         else {
             continue;
         };
-        if !page.contains(&(op.origin_id.as_str(), op.origin_seq))
-            || origin_refusal(&op.origin_id, &op.op_kind).is_some()
-        {
+        if !page.contains(&coordinate(op)) || origin_refusal(&op.origin_id, &op.op_kind).is_some() {
             continue;
         }
         let Some(mark) = thread_read(&op.payload) else {
@@ -273,7 +302,7 @@ fn threads<'a>(
                 })
             });
         if arrives || names_a_message(conn, workspace_id, &mark)? {
-            if waits.contains(&(op.origin_id.clone(), op.origin_seq)) {
+            if waiting.marks.contains(&coordinate(op)) {
                 let place: Place = (
                     mark.last_read_created_at_ms,
                     Arc::from(mark.last_read_message_id.as_str()),
@@ -286,10 +315,14 @@ fn threads<'a>(
                     *reach = place;
                 }
             }
-            threads
-                .entry(thread_id)
-                .or_default()
-                .push((relay_seq, Event::Mark(op, mark)));
+            threads.entry(thread_id).or_default().push((
+                relay_seq,
+                Event::Mark {
+                    op,
+                    mark,
+                    later: waiting.later.contains(&coordinate(op)),
+                },
+            ));
         }
     }
     for (thread_id, (first, reach)) in &waits_from {
@@ -334,6 +367,7 @@ fn stored_after(
                         earliest_at_ms: created_at_ms,
                         latest_at_ms: created_at_ms,
                         stored: true,
+                        passed: true,
                     },
                 ))
             },
@@ -573,12 +607,13 @@ fn follow(
                 }
                 if behind.is_some() || late_before.contains(&message.id) {
                     reader.late.insert(message.id.clone(), message.clone());
-                } else {
+                } else if !message.passed {
+                    // One stored before is on time, and has no late row to clear.
                     reader.unread.push(message.clone());
                 }
             }
-            Event::Mark(_, mark) if mark.account_user_id != account => {}
-            Event::Mark(op, mark) => {
+            Event::Mark { mark, .. } if mark.account_user_id != account => {}
+            Event::Mark { op, mark, later } => {
                 let place: Place = (
                     mark.last_read_created_at_ms,
                     Arc::from(mark.last_read_message_id.as_str()),
@@ -620,6 +655,10 @@ fn follow(
                     reader.keeps_late = named.is_some();
                 } else if reader.place.as_ref() == Some(&place) {
                     reader.keeps_late |= named.is_some();
+                }
+                // What it read counts in the page it applies in.
+                if *later {
+                    set.read.clear();
                 }
                 marks.push(set);
             }

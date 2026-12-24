@@ -995,3 +995,30 @@ fn a_post_after_a_read_that_waits_leaves_a_late_message_unread() {
         );
     }
 }
+
+/// Many reads can wait while a thread grows. They carry nothing about the
+/// messages that came on time, so the pages in between stay small.
+#[test]
+fn reads_that_wait_over_a_long_history_stay_small() {
+    let mut home = Waiting::new();
+    let mut page = vec![(50, home.save.clone())];
+    for n in 0..20 {
+        let id = format!("message-{n}");
+        page.push((60 + n, post("ana-laptop", n, &id, 1_000 + n)));
+        let mark = read("my-laptop", 0, (1_000 + n, id.as_str()), &[]);
+        page.push((60 + n, home.d_record(1 + n, mark)));
+    }
+    let held: Vec<_> = home
+        .in_relay_order(page.clone())
+        .into_iter()
+        .filter(|op| op.op_kind == "chat.thread.read.set")
+        .collect();
+    assert!(home.pull(page), "D's work waits");
+    // One page that leaves them held, and one they rejoin.
+    for ops in [Vec::new(), held] {
+        let reads = crate::page_reads::of(&home.b, "ws", "device-b", &ops).unwrap();
+        let carried: usize = reads.marks.iter().map(|mark| mark.read.len()).sum();
+        assert_eq!(carried, 0, "{} rejoin", ops.len());
+        assert!(reads.late.is_empty());
+    }
+}
