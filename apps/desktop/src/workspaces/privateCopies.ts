@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { mkdir, readFile, realpath, stat } from "node:fs/promises";
-import { basename, dirname, join, relative, resolve } from "node:path";
+import { mkdir, readFile, readdir, realpath, stat } from "node:fs/promises";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   PRIVATE_COPY_LISTED_FILES,
   type PrivateCopyCreateInput,
@@ -69,6 +69,7 @@ import { folderAround } from "./workspaceRootIdentity";
 // workspace, so it never opens in a window, syncs, or runs automations. Its
 // engine is open only while a command works in it.
 
+const Unmerged = z.enum(["declined", "changed", "stopped", "failed"]);
 const Row = z.object({
   // The new folder's own workspace id.
   id: z.string().min(1),
@@ -90,10 +91,7 @@ const Row = z.object({
       answer: z
         .discriminatedUnion("state", [
           z.object({ state: z.literal("merged"), files: z.number(), leftOut: z.number() }),
-          z.object({
-            state: z.enum(["declined", "stopped", "failed"]),
-            reason: z.string().min(1),
-          }),
+          z.object({ state: Unmerged, reason: z.string().min(1) }),
         ])
         .optional(),
     })
@@ -169,14 +167,12 @@ export type PrivateCopies = ReturnType<typeof createPrivateCopies>;
 export interface RunCopies {
   /** The real path of the folder they are in. */
   folder: string;
-  /** The names of the copies' folders in it now. */
+  /** The folders in it now, for a tool that needs a rule for each. */
   copies: string[];
 }
 export interface RunCopiesOptions {
-  /** Makes the folder, for a tool that takes only one that is there. */
-  make: boolean;
-  /** How many copies the tool can keep a run's hands off the .dohc of. */
-  most?: number;
+  /** How many folders a tool that needs the folder made, and a rule for each in it, takes. */
+  eachUpTo?: number;
 }
 
 class Refused extends Error {
@@ -194,10 +190,7 @@ const counted = (count: number) => `${count} ${count === 1 ? "file" : "files"}`;
 const keptAnswer = (given: PrivateCopyMergeAnswer): KeptAnswer =>
   given.ok
     ? { state: "merged", files: given.changesTotal, leftOut: given.notApprovedTotal }
-    : {
-        state: given.code === "declined" || given.code === "stopped" ? given.code : "failed",
-        reason: given.reason,
-      };
+    : { state: Unmerged.catch("failed").parse(given.code), reason: given.reason };
 const inPathOrder = (steps: readonly CopyStep[]) =>
   steps.map(changeOf).sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 
@@ -620,7 +613,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
      */
     async forRun(
       workspace: { workspaceId: string; name: string },
-      { make, most = Infinity }: RunCopiesOptions,
+      { eachUpTo }: RunCopiesOptions,
     ): Promise<RunCopies | null> {
       const folder = await copiesFolderOf(dependencies.copiesHome(), workspace);
       if (!fitsToolRules(folder)) return null;
@@ -630,15 +623,15 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
         () => false,
       );
       if (!separate) return null;
-      // A copy whose folder is gone can share its path with a newer one.
-      const copies = new Set(
-        (await rows())
-          .filter(({ rootPath }) => relative(folder, dirname(rootPath)) === "")
-          .map(({ rootPath }) => basename(rootPath)),
-      );
-      if (copies.size > most) return null;
-      if (make) await mkdir(folder, { recursive: true });
-      return { folder, copies: [...copies] };
+      if (eachUpTo === undefined) return { folder, copies: [] };
+      await mkdir(folder, { recursive: true });
+      // What is there, since a person may have renamed a copy's folder.
+      const copies = (await readdir(folder, { withFileTypes: true }))
+        .filter((entry) => entry.isDirectory())
+        .map(({ name }) => name);
+      const fits =
+        copies.length <= eachUpTo && copies.every((name) => fitsToolRules(join(folder, name)));
+      return fits ? { folder, copies } : null;
     },
 
     create: (input: PrivateCopyCreateInput, caller: CopyCaller): Promise<PrivateCopyCreateResult> =>
@@ -791,7 +784,9 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
               const { steps, notMerged } = found;
               if (steps.length === 0) {
                 // The merge that stopped has nothing left to finish, so its answer is over too.
-                if (row.merging) await patch(row.id, { merging: undefined, asked: undefined });
+                const over = row.asked?.answer?.state === "stopped";
+                if (row.merging)
+                  await patch(row.id, { merging: undefined, ...(over && { asked: undefined }) });
                 return {
                   ok: true,
                   answer: Promise.resolve({
@@ -814,15 +809,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
                 steps,
                 notMerged,
                 askedAtMs: atMs,
-                // A person can be quicker than this write.
-                asked: () =>
-                  change((current) =>
-                    current.map((each) =>
-                      each.id === row.id && each.asked?.atMs !== atMs
-                        ? { ...each, asked: { atMs } }
-                        : each,
-                    ),
-                  ),
+                asked: () => patch(row.id, { asked: { atMs } }),
                 merge: (chosen) =>
                   answering(() =>
                     alone(row.id, (now) =>

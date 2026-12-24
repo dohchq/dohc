@@ -1902,7 +1902,7 @@ Ask to merge the copy's changes into the workspace.
 
 It updates the copy, then dohc shows the person at this computer each change. They can leave files out. No command can answer for them. If you stop this command, the question stays open. In a run dohc started, the command ends with exit code 1 once dohc has asked. If a file changes after they approve, dohc merges nothing, or stops at that file if it had already started. Merge again to review what's left. To undo a merged file, restore it from History.
 
-With `--json`, prints `{ schemaVersion, ok: true, outcome: "merged", name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notApproved, notApprovedTotal, notMerged } | { ok: true, outcome: "nothing", name, workspace, notMerged } | { ok: true, outcome: "asked", message, name, workspace, asked: { path, change, from?, edited?: true }[], askedTotal, notMerged }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+With `--json`, prints `{ schemaVersion, ok: true, outcome: "merged", name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notApproved, notApprovedTotal, notMerged }` or `{ schemaVersion, ok: true, outcome: "nothing", name, workspace, notMerged }` or `{ schemaVersion, ok: true, outcome: "asked", message, name, workspace, asked: { path, change, from?, edited?: true }[], askedTotal, notMerged }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
 
 #### `dohc copy finish`
 

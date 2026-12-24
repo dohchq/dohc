@@ -1597,7 +1597,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           ? ((await options
               .privateCopiesFor?.(
                 workspace,
-                profile.tool === "codex" ? { make: true, most: CODEX_COPIES } : { make: false },
+                profile.tool === "codex" ? { eachUpTo: CODEX_COPIES } : {},
               )
               // Without it the run still starts, and works in the workspace.
               .catch((error: unknown) => {

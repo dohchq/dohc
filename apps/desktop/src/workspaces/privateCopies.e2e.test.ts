@@ -349,8 +349,8 @@ it.skipIf(engine.missing)("tells a run that dohc asked, and later what a person 
     expect(await last()).toEqual([undefined]);
     const shop = { workspaceId: "real", name: "Shop" };
     const folder = resolve(dirname(copy.root));
-    expect(await w.copies.forRun(shop, { make: false })).toEqual({ folder, copies: ["work"] });
-    expect(await w.copies.forRun(shop, { make: false, most: 0 })).toBeNull();
+    expect(await w.copies.forRun(shop, { eachUpTo: 1 })).toEqual({ folder, copies: ["work"] });
+    expect(await w.copies.forRun(shop, { eachUpTo: 0 })).toBeNull();
     expect(await w.copies.merge({ name: "work" }, run)).toMatchObject({ outcome: "nothing" });
     expect(await last()).toEqual([undefined]);
     await copy.put({ "a.txt": "a2\n" });
@@ -395,12 +395,13 @@ it.skipIf(engine.missing)("tells a run that dohc asked, and later what a person 
     expect(await w.copies.merge({ name: "work" }, run)).toMatchObject({ code: "failed" });
     expect(await last()).toMatchObject([{ state: "declined" }]);
 
-    // A folder someone moved away leaves its place to the next copy.
-    await rename(copy.root, join(w.home, "moved"));
+    // A folder someone renamed leaves its place to the next copy, and still gets its rule.
+    await rename(copy.root, join(folder, "draft"));
     expect(await w.create("work?")).toMatchObject({ root: copy.root });
-    expect(await w.copies.forRun(shop, { make: false })).toEqual({ folder, copies: ["work"] });
+    const both = await w.copies.forRun(shop, { eachUpTo: 2 });
+    expect(both?.copies.sort()).toEqual(["draft", "work"]);
     w.world.roots = [dirname(folder)];
-    expect(await w.copies.forRun(shop, { make: false })).toBeNull();
+    expect(await w.copies.forRun(shop, {})).toBeNull();
   } finally {
     await w.real.stop();
   }
@@ -492,6 +493,19 @@ it.skipIf(engine.missing)("finishes a merge that stopped partway", async () => {
     });
     expect(await onDisk(copy.root)).toEqual(await onDisk(w.real.root));
     expect(await w.copies.list(w.inWorkspace)).toMatchObject({ copies: [{ mergeStopped: false }] });
+
+    // Someone declines the rest of one that stopped. That stays the last answer
+    // once the copy has nothing left to merge.
+    w.world.write = stopAfterOneRead;
+    await copy.put({ "b.txt": "b3\n", "c.txt": "c3\n" });
+    expect(await copy.merge()).toMatchObject({ code: "stopped" });
+    w.world.answer = async () => false;
+    expect(await copy.merge()).toMatchObject({ code: "declined" });
+    await copy.put({ "c.txt": "new\n" });
+    expect(await copy.merge()).toMatchObject({ outcome: "nothing" });
+    expect(await w.copies.list(w.inWorkspace)).toMatchObject({
+      copies: [{ mergeStopped: false, lastMerge: { state: "declined" } }],
+    });
   } finally {
     await w.real.stop();
   }

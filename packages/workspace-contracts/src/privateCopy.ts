@@ -131,11 +131,12 @@ export type PrivateCopyCreateResult = z.infer<typeof PrivateCopyCreateResult>;
 const lastMerge = z
   .object({
     askedAtMs: z.number().int().nonnegative(),
-    // "declined": a person chose Don't merge. "stopped": only some files merged.
-    // "failed": they approved, but nothing merged. reason says why for each.
+    // "declined": a person chose Don't merge. "changed": they approved, but a file
+    // was no longer what they saw. "stopped": only some files merged. "failed":
+    // nothing merged for another cause. reason says why for each.
     // "unknown": the question ended without an answer dohc could keep, as when
     // it closed.
-    state: z.enum(["waiting", "merged", "declined", "stopped", "failed", "unknown"]),
+    state: z.enum(["waiting", "merged", "declined", "changed", "stopped", "failed", "unknown"]),
     files: Total.optional(),
     // Files the person left out of the merge.
     leftOut: Total.optional(),

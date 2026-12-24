@@ -122,6 +122,16 @@ it("answers whoever asked when no window can, or when dohc closes", async () => 
   expect(await again.answer).toBe(await unseen.answer);
   // The copy keeps what a person said before.
   expect(unseen.seen).not.toHaveBeenCalled();
+  // A question dohc can't keep is over, or that answer could pass for this one's.
+  const shown = Promise.withResolvers<void>();
+  const unsaved = await asked(() => shown.promise);
+  unsaved.seen.mockRejectedValue(new Error("The disk is full."));
+  shown.resolve();
+  expect(await unsaved.open).toBe(false);
+  expect(await unsaved.answer).toMatchObject({
+    code: "failed",
+    reason: expect.stringContaining("The disk is full."),
+  });
   const open = await asked();
   await open.reviews.close();
   expect(await open.answer).toMatchObject({

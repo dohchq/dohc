@@ -182,6 +182,7 @@ function lastMergeLine({ lastMerge }: { lastMerge?: PrivateCopyLastMerge }): str
         `${asked} merged ${counted(files, "file", "files")}${leftOut > 0 ? `, left ${leftOut} out` : ""}.`,
       ];
     case "declined":
+    case "changed":
     case "stopped":
     case "failed":
       return [`${asked} ${lineSafe(reason ?? "not merged.")}`];

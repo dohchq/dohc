@@ -26,7 +26,7 @@ export interface WaitingMerge {
   steps: readonly CopyStep[];
   notMerged: readonly string[];
   askedAtMs: number;
-  /** Notes that a window shows the question. */
+  /** Keeps that dohc asked, in place of the last answer. */
   asked(): Promise<void>;
   /** Writes the files the person chose, once each is still what they saw. */
   merge(chosen: readonly CopyStep[]): Promise<PrivateCopyMergeAnswer>;
@@ -39,15 +39,15 @@ export interface PrivateCopyReviewsDependencies {
   changed(workspaceId: string): void;
   /** Makes sure a window shows the workspace, so there is somewhere to answer. */
   show(workspaceId: string): Promise<void>;
-  /** A copy's row couldn't be written. The merge itself goes on. */
+  /** A person's answer couldn't be saved. The merge itself is done. */
   report(error: unknown): void;
 }
 
 /** A question for a person, as whoever asked follows it. */
 export interface AskedMerge {
   /**
-   * Resolves once a window shows it: true while a person has yet to answer,
-   * false when `answer` is there or on its way.
+   * Resolves once dohc has a window for it: true while a person has yet to
+   * answer, false when `answer` is there or on its way.
    */
   open: Promise<boolean>;
   /** Resolves after the merge. */
@@ -71,6 +71,7 @@ export const changeOf = (step: CopyStep): PrivateCopyChange => ({
     step.before.sha256 !== step.after.sha256 && { edited: true as const }),
 });
 
+const why = (error: unknown) => (error instanceof Error ? error.message : String(error));
 const CLOSED = "dohc closed before anyone answered, so nothing was merged.";
 const declined = (reason: string): PrivateCopyMergeAnswer => ({
   ok: false,
@@ -120,18 +121,16 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
     dependencies.changed(review.workspace.workspaceId);
     return answer;
   }
+  function fail(review: Review, reason: string): void {
+    if (isOpen(review)) end(review, { ok: false, code: "failed", reason });
+  }
   async function show(review: Review): Promise<boolean> {
     const { workspaceId, name } = review.workspace;
     if (!isOpen(review)) return false;
     try {
       await dependencies.show(workspaceId);
     } catch {
-      if (isOpen(review))
-        end(review, {
-          ok: false,
-          code: "failed",
-          reason: `dohc could not open a window to ask. Open ${name} in dohc, then merge again.`,
-        });
+      fail(review, `dohc could not open a window to ask. Open ${name} in dohc, then merge again.`);
     }
     return isOpen(review);
   }
@@ -169,7 +168,16 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
       waiting.set(review.id, review);
       dependencies.changed(merge.workspace.workspaceId);
       const open = show(review).then(async (shown) => {
-        if (shown) await merge.asked().catch(dependencies.report);
+        // Without this, the last answer could pass for the one to this question.
+        if (shown)
+          await merge
+            .asked()
+            .catch((error: unknown) =>
+              fail(
+                review,
+                `dohc could not save its question, so nothing was merged: ${why(error)}`,
+              ),
+            );
         return isOpen(review);
       });
       return { open, answer: review.answer.promise };
@@ -278,7 +286,7 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
           : review.merge(chosen).catch((error: unknown): PrivateCopyMergeAnswer => ({
               ok: false,
               code: "failed",
-              reason: `The merge failed: ${error instanceof Error ? error.message : String(error)}`,
+              reason: `The merge failed: ${why(error)}`,
             }));
       review.settling = answer.then(async (settled) => {
         await review.answered(settled).catch(dependencies.report);
