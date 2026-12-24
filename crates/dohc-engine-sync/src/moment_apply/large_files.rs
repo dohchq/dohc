@@ -571,6 +571,31 @@ pub(crate) fn show_file_here_in_tx(
     Ok(())
 }
 
+/// Record a change of a version that nobody made as such, and that was sent, as
+/// the one that made the file what it is there.
+pub(crate) fn record_made_change_in_tx(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    payload: serde_json::Value,
+) -> Result<(), SyncError> {
+    let payload: MomentAppendPayload =
+        serde_json::from_value(payload).map_err(SyncError::corrupt)?;
+    let before = super::moment_before_from_payload(tx, &payload)?;
+    super::insert_moment(tx, workspace_id, &payload, &before, false)?;
+    tx.execute(
+        "UPDATE snapshots SET latest_moment_id=?4 \
+         WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
+        params![
+            workspace_id,
+            payload.version_id,
+            payload.object_id,
+            payload.moment_id
+        ],
+    )
+    .map(drop)
+    .map_err(SyncError::persist)
+}
+
 /// Whether one of `ops` brings the first large file, whose content was here in
 /// one row, so that the store has nothing in parts and tracks no file yet.
 pub(crate) fn bring_a_large_file(
@@ -600,12 +625,14 @@ pub(crate) fn bring_a_large_file(
 
 /// Close each question about a name between a file here, or one that is gone by
 /// now, and the one that `payload` deletes, which never got that name here.
+/// While an ordinary file still has the name, a question with another ordinary
+/// one stays.
 pub(super) fn close_lost_claims_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
     payload: &MomentAppendPayload,
 ) -> Result<(), SyncError> {
-    if !is_large_file(tx, workspace_id, &payload.object_id)? {
+    if !dohc_engine_storage::has_large_file_tables(tx)? {
         return Ok(());
     }
     tx.execute(
@@ -614,7 +641,9 @@ pub(super) fn close_lost_claims_in_tx(
          WHERE workspace_id=?1 AND target_version_id=?2 AND status='open' \
            AND metadata_origin='sync' AND incoming_exists=1 AND incoming_object_id=?3 \
            AND incoming_latest_moment_id IN (?4,?5) \
-           AND (current_exists=0 OR current_object_id<>?3)",
+           AND (current_exists=0 OR current_object_id<>?3 \
+             AND EXISTS(SELECT 1 FROM large_files l WHERE l.workspace_id=?1 \
+               AND l.object_id IN (incoming_object_id,current_object_id)))",
         params![
             workspace_id,
             payload.version_id,

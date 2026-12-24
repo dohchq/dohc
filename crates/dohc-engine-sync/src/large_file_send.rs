@@ -10,7 +10,9 @@ use rusqlite::{Connection, OptionalExtension as _, Transaction, params};
 use serde_json::{Value, json};
 
 use crate::SyncError;
-use crate::moment_apply::large_files::{SentChange, last_sent_changes, waits_for_an_answer};
+use crate::moment_apply::large_files::{
+    SentChange, last_sent_changes, record_made_change_in_tx, waits_for_an_answer,
+};
 use crate::outbound::PortableBefore;
 
 /// Whether a file that `$moment` changed was large here once. Its size says so,
@@ -86,6 +88,8 @@ struct Here {
     moment_id: String,
     is_delete: bool,
     is_recovery: bool,
+    /// An ordinary file can take a text name, and be large again elsewhere.
+    is_text: bool,
 }
 
 fn corrupt(error: rusqlite::Error) -> SyncError {
@@ -94,31 +98,31 @@ fn corrupt(error: rusqlite::Error) -> SyncError {
 
 fn here(conn: &Connection, file: &LargeFile) -> Result<Option<Here>, SyncError> {
     let coordinate = params![file.workspace_id, file.version_id, file.object_id];
-    let head: Option<(String, String, String, bool)> = conn
+    let head: Option<Here> = conn
         .prepare_cached(concat!(
-            "SELECT s.path,s.binary_sha256,s.latest_moment_id, \
+            "SELECT s.path,COALESCE(s.binary_sha256,s.blob_sha256),s.latest_moment_id, \
                EXISTS(SELECT 1 FROM moments m WHERE m.workspace_id=s.workspace_id \
                  AND m.moment_id=s.latest_moment_id AND NOT (",
             dohc_engine_domain::exclude_capture_recovery_sql!("m"),
-            ")) \
-             FROM snapshots s WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.object_id=?3 \
-               AND s.content_kind='binary'"
+            ")),s.content_kind='text' \
+             FROM snapshots s WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.object_id=?3"
         ))
         .and_then(|mut select| {
             select
                 .query_row(coordinate, |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                    Ok(Here {
+                        left: Some((row.get(0)?, row.get(1)?)),
+                        moment_id: row.get(2)?,
+                        is_delete: false,
+                        is_recovery: row.get(3)?,
+                        is_text: row.get(4)?,
+                    })
                 })
                 .optional()
         })
         .map_err(corrupt)?;
-    if let Some((path, sha256, moment_id, is_recovery)) = head {
-        return Ok(Some(Here {
-            left: Some((path, sha256)),
-            moment_id,
-            is_delete: false,
-            is_recovery,
-        }));
+    if head.is_some() {
+        return Ok(head);
     }
     // Missing is not deleted: the file may never have become this version's,
     // as when another file kept its name. A checked delete can still fail.
@@ -136,6 +140,7 @@ fn here(conn: &Connection, file: &LargeFile) -> Result<Option<Here>, SyncError> 
                     moment_id: row.get(0)?,
                     is_delete: row.get(1)?,
                     is_recovery: false,
+                    is_text: false,
                 })
             })
             .optional()
@@ -153,6 +158,20 @@ pub(crate) fn is_sent(
         "SELECT EXISTS(SELECT 1 FROM replication_log WHERE workspace_id=?1 \
          AND op_kind='moment.append' AND json_extract(payload_json,'$.momentId')=?2 \
          AND apply_disposition='applied')",
+    )
+    .and_then(|mut select| select.query_row([workspace_id, moment_id], |row| row.get(0)))
+    .map_err(corrupt)
+}
+
+/// Whether the change `moment_id` goes with an answer that is still to be sent.
+fn is_part_of_an_answer(
+    conn: &Connection,
+    workspace_id: &str,
+    moment_id: &str,
+) -> Result<bool, SyncError> {
+    conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM replication_pending_conflict_moments \
+         WHERE workspace_id=?1 AND moment_id=?2)",
     )
     .and_then(|mut select| select.query_row([workspace_id, moment_id], |row| row.get(0)))
     .map_err(corrupt)
@@ -231,8 +250,11 @@ pub(crate) fn next(
         return Ok(Next::Nothing);
     }
     let here = here(conn, file)?;
+    if here.as_ref().is_some_and(|here| here.is_text) {
+        return Ok(Next::Nothing);
+    }
     let now = here.as_ref().and_then(|here| here.left.clone());
-    let begun_with = unsent_fork_row(conn, file)?;
+    let mut begun_with = unsent_fork_row(conn, file)?;
     if here.is_none() && begun_with.is_none() {
         return Ok(Next::Nothing);
     }
@@ -241,17 +263,25 @@ pub(crate) fn next(
         .iter()
         .chain(begun_with.iter().map(|begun_with| &begun_with.left))
     {
-        let length = stored_length(conn, sha256)?.unwrap_or_default();
-        is_small_here &= !goes_in_parts(length.max(0) as u64);
+        is_small_here &= !is_large(conn, sha256)?;
     }
-    if is_small_here && !is_large_elsewhere(conn, file)? {
-        // Nothing would tell other computers that it was large, so it follows
-        // the ordinary rules here too.
-        return Ok(if is_small_everywhere_here(conn, file)? {
-            Next::Ordinary
-        } else {
-            Next::Later
-        });
+    if !is_large_elsewhere(conn, file)? {
+        if is_small_here {
+            // Nothing would tell other computers that it was large, so it
+            // follows the ordinary rules here too.
+            return Ok(if is_small_everywhere_here(conn, file)? {
+                Next::Ordinary
+            } else {
+                Next::Later
+            });
+        }
+        // Only a dohc that knows large files reads a row that comes late, and
+        // nothing small keeps an older one from the log.
+        if let Some(begun_with_small) = &begun_with
+            && !is_large(conn, &begun_with_small.left.1)?
+        {
+            begun_with = None;
+        }
     }
     if let Some(begun_with) = begun_with {
         let (_, sha256) = &begun_with.left;
@@ -316,32 +346,23 @@ pub(crate) fn next(
 /// goes with the push, and the change here is the one other computers get, so
 /// that its next one follows it there.
 fn next_as_ordinary(conn: &Connection, file: &LargeFile) -> Result<Next, SyncError> {
-    let here = here(conn, file)?;
-    let now = here.as_ref().and_then(|here| here.left.as_ref());
-    // Once the version has moved on, its own changes say what the file is. An
-    // older dohc would take the row for the file even if it said otherwise.
-    if let Some(begun_with) =
-        unsent_fork_row(conn, file)?.filter(|begun_with| now == Some(&begun_with.left))
-    {
-        return Ok(Next::Begin(ForkRow {
-            moment_id: begun_with.moment_id,
-            base_only: false,
-        }));
-    }
-    let sent = last_sent_changes(conn, &file.workspace_id, &file.version_id, &file.object_id)?;
-    let Some(mut here) = here else {
+    let Some(here) = here(conn, file)? else {
         return Ok(Next::Nothing);
     };
-    if !is_sent(conn, &file.workspace_id, &here.moment_id)?
-        && let Some(earlier) = unsent_start_of_a_version(conn, file)?
+    // The version still has what it began with and nobody was told that. An
+    // older dohc could bring it back after a delete if it came as a late row.
+    if let Some(begun_with) =
+        unsent_fork_row(conn, file)?.filter(|begun_with| begun_with.moment_id == here.moment_id)
     {
-        here = earlier;
+        return Ok(Next::Change(begun_with.as_change()));
     }
+    let sent = last_sent_changes(conn, &file.workspace_id, &file.version_id, &file.object_id)?;
     let from = sent.iter().find(|change| change.left.is_some());
     if here.is_recovery
         || here.left.is_none() && (!here.is_delete || from.is_none())
         || sent.iter().any(|change| change.moment_id == here.moment_id)
         || is_sent(conn, &file.workspace_id, &here.moment_id)?
+        || is_part_of_an_answer(conn, &file.workspace_id, &here.moment_id)?
     {
         return Ok(Next::Nothing);
     }
@@ -354,60 +375,22 @@ fn next_as_ordinary(conn: &Connection, file: &LargeFile) -> Result<Next, SyncErr
     }))
 }
 
-/// The first change to `file` here that another version began with and that
-/// was never sent. That version's file names it, so other computers need it.
-fn unsent_start_of_a_version(
-    conn: &Connection,
-    file: &LargeFile,
-) -> Result<Option<Here>, SyncError> {
-    conn.prepare_cached(
-        "SELECT m.payload_after_path,m.after_binary_sha256,m.moment_id \
-         FROM fork_base_snapshots b JOIN moments m \
-           ON m.workspace_id=b.workspace_id AND m.moment_id=b.latest_moment_id \
-         WHERE b.workspace_id=?1 AND b.object_id=?3 AND m.version_id=?2 AND m.object_id=?3 \
-           AND m.after_binary_sha256=b.binary_sha256 AND m.payload_after_path=b.path \
-           AND NOT EXISTS(SELECT 1 FROM replication_log r WHERE r.workspace_id=m.workspace_id \
-             AND r.op_kind='moment.append' AND r.apply_disposition='applied' \
-             AND json_extract(r.payload_json,'$.momentId')=+m.moment_id) \
-         ORDER BY m.moment_order LIMIT 1",
-    )
-    .and_then(|mut select| {
-        select
-            .query_row(
-                params![file.workspace_id, file.version_id, file.object_id],
-                |row| {
-                    Ok(Here {
-                        left: Some((row.get(0)?, row.get(1)?)),
-                        moment_id: row.get(2)?,
-                        is_delete: false,
-                        is_recovery: false,
-                    })
-                },
-            )
-            .optional()
-    })
-    .map_err(corrupt)
-}
-
 /// Send `file` as the ordinary file it is in every version, and stop tracking
 /// it.
 fn send_as_ordinary_in_tx(tx: &Transaction<'_>, file: &LargeFile) -> Result<(), SyncError> {
-    let version_ids = version_ids(tx, &file.workspace_id)?;
-    // A version sends what it began with, what each other one began with from
-    // it, and what it has now. A file that is no longer tracked never goes on
-    // from here, so all of it goes at once.
-    let most = version_ids.len() + 2;
-    for version_id in version_ids {
+    // A file that is no longer tracked never goes on from here.
+    for version_id in version_ids(tx, &file.workspace_id)? {
         let file = LargeFile {
             version_id,
             ..file.clone()
         };
-        for _ in 0..most {
-            let next = next_as_ordinary(tx, &file)?;
-            if next == Next::Nothing {
-                break;
-            }
-            next.send_in_tx(tx, &file)?;
+        let next = next_as_ordinary(tx, &file)?;
+        next.send_in_tx(tx, &file)?;
+        // The change is made here too, or the version's next one would follow
+        // a change that others don't have.
+        if let Next::Change(change @ Change { own: None, .. }) = &next {
+            let (payload, _) = change.payload(tx, &file)?;
+            record_made_change_in_tx(tx, &file.workspace_id, payload)?;
         }
     }
     dohc_engine_storage::untrack_large_file(tx, &file.workspace_id, &file.object_id)?;
@@ -584,24 +567,42 @@ pub(crate) fn send_in_tx(
 
 /// Whether the change `moment_id` can't be sent as it was made, because it
 /// belongs to a large file, or to one that was large before it was first sent.
-/// Such a file's earlier changes were never sent, and its first one in each
-/// version is built: others may not know that a version began with the file.
-/// Neither is one that was sent, or that a later change already went without.
+/// Of the second kind that is a change with large content, one that follows a
+/// change others don't have, and one that was sent, or that a later change
+/// already went without.
 pub(crate) fn is_built_to_send(
     conn: &Connection,
     file: &LargeFile,
     moment_id: &str,
 ) -> Result<bool, SyncError> {
     if dohc_engine_storage::is_large_file(conn, &file.workspace_id, &file.object_id)? {
-        return Ok(true);
+        // Text is never large, also where another version has the file large.
+        return conn
+            .prepare_cached(
+                "SELECT COALESCE(payload_after_content_kind,'binary')<>'text' FROM moments \
+                 WHERE workspace_id=?1 AND moment_id=?2",
+            )
+            .and_then(|mut select| {
+                select.query_row([&file.workspace_id, moment_id], |row| row.get(0))
+            })
+            .map_err(corrupt);
     }
     conn.prepare_cached(concat!(
         "SELECT ",
         was_large_here_sql!("m"),
-        " AND (NOT EXISTS(SELECT 1 FROM replication_log r WHERE r.workspace_id=m.workspace_id \
+        " AND (EXISTS(SELECT 1 FROM binary_blobs b \
+               WHERE b.sha256=m.after_binary_sha256 AND b.byte_length>10485760) \
+             OR NOT EXISTS(SELECT 1 FROM replication_log r WHERE r.workspace_id=m.workspace_id \
                AND r.op_kind='moment.append' AND r.apply_disposition='applied' \
                AND json_extract(r.payload_json,'$.momentId')=+m.before_latest_moment_id \
                AND json_extract(r.payload_json,'$.versionId') IS +m.version_id) \
+             AND NOT EXISTS(SELECT 1 FROM replication_log r \
+               JOIN json_each(r.payload_json,'$.forkSnapshots') f \
+               WHERE r.workspace_id=m.workspace_id AND r.op_kind='version.create' \
+                 AND r.apply_disposition='applied' \
+                 AND json_extract(r.payload_json,'$.versionId')=+m.version_id \
+                 AND CASE f.type WHEN 'object' THEN \
+                   json_extract(f.value,'$.latestMomentId')=m.before_latest_moment_id END) \
              OR EXISTS(SELECT 1 FROM moments n JOIN replication_log r \
                ON r.workspace_id=n.workspace_id AND r.op_kind='moment.append' \
                  AND r.apply_disposition='applied' \
@@ -690,9 +691,12 @@ impl Change {
             Some((path, sha256)) => {
                 payload["path"] = json!(path);
                 payload["payloadAfterPath"] = json!(path);
-                payload["payloadAfterContentKind"] = json!("binary");
-                payload["payloadAfterBlobSha256"] = json!(sha256);
-                payload["payloadAfterByteLength"] = json!(stored_length(tx, sha256)?);
+                // Its own content can be text.
+                if payload["payloadAfterBlobSha256"] != json!(sha256) {
+                    payload["payloadAfterContentKind"] = json!("binary");
+                    payload["payloadAfterBlobSha256"] = json!(sha256);
+                    payload["payloadAfterByteLength"] = json!(stored_length(tx, sha256)?);
+                }
             }
             // Name the file other computers have, not one they never got.
             None => {
@@ -788,15 +792,24 @@ fn sent_payload(
     let Some((path, sha256)) = &change.left else {
         return Err(SyncError::CoordinateDiverged);
     };
-    let updated_at_ms: Option<i64> = conn
+    // The version can have begun with it as an ordinary text file.
+    let begun_with: Option<(i64, String, Option<i64>)> = conn
         .query_row(
-            "SELECT updated_at_ms FROM fork_base_snapshots \
-             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
-            params![file.workspace_id, file.version_id, file.object_id],
-            |row| row.get(0),
+            "SELECT s.updated_at_ms,s.content_kind,COALESCE( \
+               (SELECT byte_length FROM binary_blobs WHERE sha256=s.binary_sha256), \
+               (SELECT byte_length FROM blobs WHERE sha256=s.blob_sha256)) \
+             FROM fork_base_snapshots s \
+             WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.object_id=?3 \
+               AND COALESCE(s.binary_sha256,s.blob_sha256)=?4",
+            params![file.workspace_id, file.version_id, file.object_id, sha256],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()
         .map_err(corrupt)?;
+    let (updated_at_ms, kind, byte_length) = match begun_with {
+        Some((updated_at_ms, kind, byte_length)) => (Some(updated_at_ms), kind, byte_length),
+        None => (None, "binary".to_owned(), stored_length(conn, sha256)?),
+    };
     Ok(json!({
         "momentId": change.moment_id,
         "versionId": file.version_id,
@@ -804,9 +817,9 @@ fn sent_payload(
         "operation": "write",
         "recordedAtMs": updated_at_ms,
         "payloadAfterPath": path,
-        "payloadAfterContentKind": "binary",
+        "payloadAfterContentKind": kind,
         "payloadAfterBlobSha256": sha256,
-        "payloadAfterByteLength": stored_length(conn, sha256)?,
+        "payloadAfterByteLength": byte_length,
         "metadata": {"origin": "sync", "summary": null, "correlationId": null},
     }))
 }
@@ -824,6 +837,12 @@ pub(crate) fn stored_length(conn: &Connection, sha256: &str) -> Result<Option<i6
 /// Whether a relay takes content of this length only in parts.
 pub(crate) fn goes_in_parts(byte_length: u64) -> bool {
     byte_length > MAX_ORDINARY_FILE_BYTES as u64
+}
+
+/// Whether a relay takes this content only in parts.
+fn is_large(conn: &Connection, sha256: &str) -> Result<bool, SyncError> {
+    let length = stored_length(conn, sha256)?.unwrap_or_default();
+    Ok(goes_in_parts(length.max(0) as u64))
 }
 
 /// The versions of `workspace_id`, the main one first.

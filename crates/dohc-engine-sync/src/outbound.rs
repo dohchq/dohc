@@ -841,7 +841,6 @@ pub(crate) fn journal_late_fork_row_in_tx(
         .find(|row| row["objectId"] == file.object_id.as_str())
         .ok_or(SyncError::CoordinateDiverged)?;
     as_sent(&mut row);
-    row["comesLate"] = serde_json::json!(true);
     let mut payload = version_header_in_tx(tx, &record)?;
     payload["forkSnapshots"] = serde_json::json!([row]);
     journal_local_op_in_tx(

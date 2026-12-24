@@ -38,10 +38,6 @@ struct ForkSnapshot {
     /// compares with.
     #[serde(default)]
     fork_base_only: bool,
-    /// It was large when its version was sent, so it comes by itself. Any other
-    /// row that comes later is from a version too big for one op.
-    #[serde(default)]
-    comes_late: bool,
 }
 
 #[derive(Deserialize)]
@@ -308,8 +304,7 @@ fn insert_shipped_snapshot(
         )?;
         large = dohc_engine_storage::is_large_file(tx, &op.workspace_id, &snapshot.object_id)?;
     }
-    // One that was large on its computer can come late as an ordinary file.
-    if is_head && (large || is_binary && snapshot.comes_late) {
+    if is_head && large {
         is_head = begins_late_with(tx, op, version_id, &snapshot, applied)?;
     }
     let (content_kind, text_sha, binary_sha) = if is_binary {
