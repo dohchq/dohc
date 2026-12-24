@@ -390,7 +390,7 @@ it("gives what a Room agent's thread waits on, under its Notice's id, and says w
   };
   expect(await look()).toEqual({ waiting: [], complete: true });
   expect(await agentThreads.roomThreads()).toEqual({
-    following: new Set([thread.id]),
+    following: new Map([[thread.id, expect.any(Number)]]),
     telling: new Set(),
   });
 

@@ -253,6 +253,29 @@ describe("what an agent thread is doing with a forwarded message", () => {
     states.stop();
   });
 
+  it("says a thread still waits on the person when its question outlives the work and the reminder", async () => {
+    const reminders: ForwardRow["reminder"][] = [
+      { state: "sent", runId: "run-1", atMs: 3_000 },
+      { state: "recorded", atMs: 3_000 },
+    ];
+    for (const reminder of reminders) {
+      const { states, tool } = setup({}, [{ ...forwarded(), reminder }]);
+      const over = [run("run-1", "ended")];
+      tool(thread(over, { waitingOnPerson: true, waitingItemId: "q-1", questionId: "q-1" }));
+      await states.check();
+      expect(line(states)).toMatchObject({ state: "waiting-in-tool", questionId: "q-1" });
+      expect(await states.followed()).toMatchObject([{ asks: { questionId: "q-1" } }]);
+      // An approval came beside it, so it can't be answered here now.
+      tool(thread(over, { waitingOnPerson: true, waitingItemId: "q-1" }));
+      await states.check();
+      expect(await states.followed()).toMatchObject([{ asks: { questionId: null } }]);
+      tool(thread(over));
+      await states.check();
+      expect(line(states)).toMatchObject({ state: "silent" });
+      states.stop();
+    }
+  });
+
   it("never sends a second reminder after a restart between recording it and sending it", async () => {
     const stopped: ForwardRow = { ...forwarded(), reminder: { state: "recorded", atMs: 3_000 } };
     const { states, tool, forward } = setup({}, [stopped]);

@@ -304,11 +304,20 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     const { questionId } = thread;
     const what = questionId ?? thread.waitingItemId ?? "";
     if (!thread.waitingOnPerson) asks.delete(key);
-    else if (asks.get(key)?.what !== what) asks.set(key, { what, questionId, sinceMs: nowMs() });
+    else {
+      const was = asks.get(key);
+      if (was?.what !== what) asks.set(key, { what, questionId, sinceMs: nowMs() });
+      else if (was.questionId !== questionId) asks.set(key, { ...was, questionId });
+    }
     // What the thread waits on, for a message whose work waits or is in line behind work that does.
     const waiting = thread.waitingOnPerson
       ? { on: true, questionId: thread.questionId }
       : { on: false, questionId: null };
+    // A question can outlive the work that asked it.
+    const quiet = (sentAtMs: number, toolMs: number) =>
+      thread.waitingOnPerson
+        ? show(row, "waiting-in-tool", sentAtMs, nowMs(), waiting)
+        : show(row, "silent", sentAtMs, toolMs);
     if (reminder.state === "recorded") {
       // dohc stopped between recording the reminder and learning whether the
       // tool took it. None follows it. The line goes by the work the thread
@@ -320,7 +329,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
           : show(row, "working", reminder.atMs, reminder.atMs);
       if (since.some((entry) => entry.state === "in-line"))
         return show(row, "in-line", reminder.atMs, reminder.atMs, waiting);
-      return show(row, "silent", reminder.atMs, nowMs());
+      return quiet(reminder.atMs, nowMs());
     }
     const sentAtMs = reminder.state === "sent" ? reminder.atMs : row.forwardedAtMs;
     const { phase, run } = await phaseOf(
@@ -334,7 +343,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
       return thread.waitingOnPerson
         ? show(row, "waiting-in-tool", sentAtMs, nowMs(), waiting)
         : show(row, "working", sentAtMs, run?.startedAtMs ?? sentAtMs);
-    if (reminder.state === "sent") return show(row, "silent", sentAtMs, run?.endedAtMs ?? nowMs());
+    if (reminder.state === "sent") return quiet(sentAtMs, run?.endedAtMs ?? nowMs());
 
     const message = await dependencies.reminder(row);
     if (!isCurrent(row) || message === "later") return;

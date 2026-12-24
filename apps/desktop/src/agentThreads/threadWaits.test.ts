@@ -32,8 +32,8 @@ interface Thread {
   status: string;
   asks: { questions: string[]; approval: string | null };
   settled: boolean;
-  // A card T3 Code counts as waiting, though not among the thread's requests.
-  card: boolean;
+  // A card T3 Code's list counts as waiting, though not among the thread's requests. A read of the thread may not show it.
+  card: "shown" | "hidden" | null;
   updatedAtMs: number;
 }
 
@@ -56,7 +56,7 @@ async function setup() {
       status: "running",
       asks: { questions: [], approval: null },
       settled: false,
-      card: false,
+      card: null,
       ...threads.get(id),
       updatedAtMs: (clock += 1),
       ...more,
@@ -75,7 +75,6 @@ async function setup() {
     status: thread.status,
     parentThreadId: thread.parent,
     relationshipToParent: thread.parent && "subagent",
-    waitingForInput: asking(thread) > 0 || thread.card,
     pendingRequestCount: asking(thread),
     activeRunId: thread.status === "running" ? `run-${id}` : null,
     latestRunId: `run-${id}`,
@@ -83,32 +82,41 @@ async function setup() {
     archived: false,
     settled: thread.settled,
   });
-  t3.tools.t3_thread_list = ({ statuses, settled }) => ({
-    threads: [...threads]
+  // Newest activity first, and fewer to a page than asked for when they are large.
+  t3.tools.t3_thread_list = ({ statuses, settled, limit, cursor }) => {
+    const all = [...threads]
       .filter(
         ([, thread]) =>
           (!statuses || (statuses as string[]).includes(thread.status)) &&
           (settled === undefined || thread.settled === settled),
       )
-      .map(([id, thread]) => wire(id, thread)),
-    nextCursor: null,
-  });
+      .sort(([, a], [, b]) => b.updatedAtMs - a.updatedAtMs);
+    const from = Number(cursor ?? 0);
+    const to = from + Math.min(Number(limit), state.rowsToAPage);
+    return {
+      // Only the list says that a thread waits for input.
+      threads: all.slice(from, to).map(([id, thread]) => ({
+        ...wire(id, thread),
+        waitingForInput: asking(thread) > 0 || thread.card !== null,
+      })),
+      nextCursor: to < all.length ? to : null,
+    };
+  };
   t3.tools.t3_thread_read = ({ threadId, view }) => {
     const thread = threadOf(threadId);
     return {
       thread: wire(String(threadId), thread),
       recentRuns: [],
-      items:
-        view === "activity" && thread.asks.approval
-          ? [
-              {
-                itemId: thread.asks.approval,
-                type: "approval_request",
-                status: "waiting",
-                runId: `run-${String(threadId)}`,
-              },
-            ]
+      items: [
+        ...(thread.card === "shown" ? [{ itemId: "card", type: "link_request" }] : []),
+        ...(thread.asks.approval
+          ? [{ itemId: thread.asks.approval, type: "approval_request" }]
+          : []),
+      ].flatMap((item) =>
+        view === "activity"
+          ? [{ ...item, status: "waiting", runId: `run-${String(threadId)}` }]
           : [],
+      ),
     };
   };
   t3.tools.t3_pending_request = ({ action, threadId }) => {
@@ -135,11 +143,14 @@ async function setup() {
   const owns = async (workspaceId: string) => own.has(workspaceId);
   const state = {
     room: { waiting: [], complete: true } as RoomWaits,
-    roomThreads: { following: new Set(), telling: new Set() } as RoomThreads,
+    roomThreads: { following: new Map(), telling: new Set() } as RoomThreads,
+    rowsToAPage: 100,
     signedOut: false,
     unreadable: new Set<string>(),
     // Holds back the next read of the saved links, after it was made.
     holdLinks: null as Promise<void> | null,
+    // Holds back the next change of Notices.
+    holdNotices: null as Promise<void> | null,
     aheadMs: 0,
   };
   const context = {
@@ -182,7 +193,12 @@ async function setup() {
         return canvases.get(canvasId) ?? null;
       },
       rooms: async () => state.room,
-      roomThreads: async () => state.roomThreads,
+      roomThreads: async () => {
+        const hold = state.holdNotices;
+        state.holdNotices = null;
+        await hold;
+        return state.roomThreads;
+      },
       nowMs: () => Date.now() + state.aheadMs,
       notices,
       changed: (event) => void events.push(WaitingAgentQuestions.parse(event)),
@@ -484,7 +500,8 @@ it("posts one Notice for a thread on two canvases, and moves it when the first i
 
 it("tells each approval of one run apart, and leaves its answer to T3 Code", async () => {
   const { put, canvas, start } = await setup();
-  put("a", { asks: { questions: [], approval: "item-1" } });
+  // An old card, which T3 Code leaves open though the thread went on without it, tells none of them apart.
+  put("a", { card: "shown", asks: { questions: [], approval: "item-1" } });
   const app = start();
   await app.link(canvas("Launch"), "a");
   await app.waits.look();
@@ -510,7 +527,7 @@ it("gives each question once when a Room agent runs in a linked thread, and leav
     sinceMs: 1,
   };
   state.room = { waiting: [{ ...room, toolThreadId: "a" }], complete: true };
-  state.roomThreads = { following: new Set(["a"]), telling: new Set(["q1"]) };
+  state.roomThreads = { following: new Map([["a", 0]]), telling: new Set(["q1"]) };
   await app.waits.look();
   expect((await app.read()).waiting).toEqual([room]);
   expect(await app.listed()).toEqual([]);
@@ -682,7 +699,7 @@ it("says something may be missing when the links can't be read or the person is 
 it("leaves a question to the Room that follows its thread at first, and tells of it when the Room doesn't", async () => {
   const { ask, canvas, start, state } = await setup();
   ask("a", "q1");
-  state.roomThreads = { following: new Set(["a"]), telling: new Set() };
+  state.roomThreads = { following: new Map([["a", 0]]), telling: new Set() };
   const app = start();
   await app.link(canvas("Launch"), "a");
   await app.waits.look();
@@ -692,7 +709,7 @@ it("leaves a question to the Room that follows its thread at first, and tells of
   await app.waits.look();
   expect(await app.listed()).toHaveLength(1);
   // The Room tells of it after all, even one in another home. Its Notice is enough.
-  state.roomThreads = { following: new Set(["a"]), telling: new Set(["q1"]) };
+  state.roomThreads = { following: new Map([["a", 0]]), telling: new Set(["q1"]) };
   app.waits.roomChanged("home");
   await vi.waitFor(async () => expect(await app.listed()).toEqual([]));
 });
@@ -732,9 +749,9 @@ it("finds a question that outlives the run that asked it, also after a restart",
   expect(app.post).not.toHaveBeenCalled();
 });
 
-it("tells of anything T3 Code says waits, though it is no request dohc knows", async () => {
+it("tells of a card that only T3 Code's list says waits, and says so when it can't tell what does", async () => {
   const { put, canvas, start } = await setup();
-  put("a", { status: "completed", card: true });
+  put("a", { status: "completed", card: "shown" });
   const app = start();
   await app.link(canvas("Launch"), "a");
   await app.waits.look();
@@ -742,9 +759,19 @@ it("tells of anything T3 Code says waits, though it is no request dohc knows", a
   expect(await app.listed()).toMatchObject([
     { title: 'A T3 Code thread on "Launch" needs you in T3 Code' },
   ]);
+  expect((await app.read()).complete).toBe(true);
+
+  put("a", { card: null });
+  await app.waits.look();
+  expect(await app.read()).toMatchObject({ waiting: [], complete: true });
+  put("a", { card: "hidden" });
+  for (let i = 0; i < 2; i++) {
+    await app.waits.look();
+    expect(await app.read()).toMatchObject({ waiting: [], complete: false });
+  }
 });
 
-it("tells of the thread's next question when a Room still names the one before", async () => {
+it("gives both questions while a Room and a widget name different ones, and one Notice for the widget's", async () => {
   const { ask, canvas, start, state } = await setup();
   ask("a", "q2");
   const app = start();
@@ -762,12 +789,12 @@ it("tells of the thread's next question when a Room still names the one before",
     ],
     complete: false,
   };
-  state.roomThreads = { following: new Set(["a"]), telling: new Set(["q1"]) };
+  state.roomThreads = { following: new Map([["a", 0]]), telling: new Set(["q1"]) };
   state.aheadMs = 31_000;
   await app.waits.look();
   state.aheadMs = 62_000;
   await app.waits.look();
-  expect((await app.read()).waiting).toMatchObject([{ requestId: "q2" }]);
+  expect((await app.read()).waiting).toMatchObject([{ requestId: "q1" }, { requestId: "q2" }]);
   expect(await app.listed()).toHaveLength(1);
 
   // Answered here, so the Room's older news of it is left out too.
@@ -784,7 +811,7 @@ it("leaves the Notice of a thread further down to the Room that tells of its que
   put("grandchild", { parent: "child", asks: { questions: ["q1"], approval: null } });
   const app = start();
   await app.link(canvas("Launch"), "parent");
-  state.roomThreads = { following: new Set(["grandchild"]), telling: new Set(["q1"]) };
+  state.roomThreads = { following: new Map([["grandchild", 0]]), telling: new Set(["q1"]) };
   await app.waits.look();
   expect(await app.listed()).toEqual([]);
   expect((await app.read()).waiting).toMatchObject([{ requestId: null }]);
@@ -896,7 +923,7 @@ it("looks by itself, less often after a failure, and gives up on a T3 Code that 
     owns,
     canvasTitle: async () => "Launch",
     rooms: async () => ({ waiting: [], complete: true }),
-    roomThreads: async () => ({ following: new Set(), telling: new Set() }),
+    roomThreads: async () => ({ following: new Map(), telling: new Set() }),
     notices: {
       list: async () => ({ notices: [] }) as never,
       postNotice: vi.fn(),
@@ -960,4 +987,191 @@ it("never says all clear when an unlink is undone while T3 Code is still asked",
   answer();
   await app.waits.look();
   expect(await app.read()).toMatchObject({ waiting: [{ requestId: "q1" }], complete: true });
+});
+
+it("reads only what changed since the last whole look, however many threads there are", async () => {
+  const { t3, put, ask, canvas, start, state } = await setup();
+  const longAgo = 1_700_000_000_000;
+  for (let i = 0; i < 60; i++) put(`t${i}`, { updatedAtMs: longAgo + i * 1_000 });
+  put("t1", { asks: { questions: ["q1"], approval: null }, updatedAtMs: longAgo });
+  state.rowsToAPage = 25;
+  const app = start();
+  const scope = canvas("Launch");
+  for (const id of ["t1", "t2"]) await app.link(scope, id);
+  await app.waits.look();
+  expect(await app.read()).toMatchObject({ waiting: [{ requestId: "q1" }], complete: true });
+
+  const lists = async () => {
+    t3.calls.length = 0;
+    await app.waits.look();
+    return t3.calls.filter((call) => call.tool === "t3_thread_list").length;
+  };
+  put("t59");
+  await lists();
+  t3.calls.length = 0;
+  await app.waits.look();
+  expect(t3.calls.map((call) => call.tool)).toEqual(["t3_thread_list"]);
+  ask("t2", "q2");
+  expect(await lists()).toBe(1);
+  expect((await app.read()).waiting).toHaveLength(2);
+
+  // Settled in T3 Code, so it left the list without a word. dohc asks the thread itself in a while.
+  put("t1", { settled: true });
+  state.aheadMs = 31_000;
+  expect(await lists()).toBe(1);
+  expect((await app.read()).waiting).toMatchObject([{ requestId: "q2" }]);
+
+  // Another link may be to a thread that hasn't changed in a long time.
+  put("t3", { asks: { questions: ["q3"], approval: null }, updatedAtMs: longAgo });
+  await app.link(scope, "t3");
+  await app.waits.look();
+  expect((await app.read()).waiting).toHaveLength(2);
+});
+
+it("keeps the wait of a card whose thread is too far down the list to be read again", async () => {
+  const { put, canvas, start, state } = await setup();
+  put("a", { card: "shown", updatedAtMs: 1_700_000_000_000 });
+  put("b", { updatedAtMs: 1_700_000_001_000 });
+  for (const id of ["c", "d"]) put(id);
+  state.rowsToAPage = 3;
+  const app = start();
+  await app.link(canvas("Launch"), "a");
+  await app.waits.look();
+  state.aheadMs = 31_000;
+  await app.waits.look();
+  expect(await app.read()).toMatchObject({ waiting: [{ requestId: null }], complete: true });
+  expect(await app.listed()).toHaveLength(1);
+  put("a", { card: null });
+  await app.waits.look();
+  expect(await app.read()).toMatchObject({ waiting: [], complete: true });
+});
+
+it("misses no thread that slips between two pages after a restart, and says so when it can't be sure", async () => {
+  const { t3, put, ask, canvas, start, state } = await setup();
+  ask("a", "q1");
+  for (let i = 0; i < 6; i++) put(`other-${i}`);
+  const before = start();
+  await before.link(canvas("Launch"), "a");
+  await before.waits.look();
+  before.waits.stop();
+
+  state.rowsToAPage = 4;
+  const list = t3.tools.t3_thread_list!;
+  // A thread on the first page is settled once that page was read.
+  const settles = (times: number) => {
+    let next = 5;
+    t3.tools.t3_thread_list = (args) => {
+      const page = list(args);
+      if (args.cursor === undefined && times-- > 0) put(`other-${next--}`, { settled: true });
+      return page;
+    };
+  };
+  settles(1);
+  const app = start();
+  const withdraw = vi.spyOn(app.notices, "withdraw");
+  await app.waits.look();
+  expect(await app.read()).toMatchObject({ waiting: [{ requestId: "q1" }], complete: true });
+  app.waits.stop();
+
+  for (let i = 0; i < 6; i++) put(`other-${i}`, { settled: false });
+  settles(3);
+  const busy = start();
+  const alsoWithdraw = vi.spyOn(busy.notices, "withdraw");
+  await busy.waits.look();
+  expect(await busy.read()).toMatchObject({ waiting: [], complete: false });
+  for (const spy of [withdraw, alsoWithdraw, app.post, busy.post])
+    expect(spy).not.toHaveBeenCalled();
+});
+
+it("posts nothing for a question when the Room that told of it is first to see its answer", async () => {
+  const { ask, canvas, start, state } = await setup();
+  ask("a", "q1");
+  state.roomThreads = { following: new Map([["a", 0]]), telling: new Set(["q1"]) };
+  const app = start();
+  await app.link(canvas("Launch"), "a");
+  await app.waits.look();
+  state.aheadMs = 31_000;
+  ask("a");
+  state.roomThreads = { following: new Map([["a", 0]]), telling: new Set() };
+  app.waits.roomChanged("home");
+  await app.read();
+  await app.waits.look();
+  expect(app.post).not.toHaveBeenCalled();
+});
+
+it("leaves a question to its Room while the Room looks again after a newer message", async () => {
+  const { ask, canvas, start, state } = await setup();
+  ask("a", "q1");
+  state.roomThreads = { following: new Map([["a", 0]]), telling: new Set(["q1"]) };
+  const app = start();
+  await app.link(canvas("Launch"), "a");
+  await app.waits.look();
+  state.aheadMs = 60_000;
+  state.roomThreads = {
+    following: new Map([["a", Date.now() + state.aheadMs]]),
+    telling: new Set(),
+  };
+  await app.waits.look();
+  expect(app.post).not.toHaveBeenCalled();
+  state.aheadMs = 120_000;
+  await app.waits.look();
+  expect(await app.listed()).toHaveLength(1);
+});
+
+it("posts nothing once the thread is unlinked, though dohc was about to", async () => {
+  const { ask, canvas, start, state, context } = await setup();
+  ask("a", "q1");
+  const app = start();
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  state.holdNotices = held;
+  const target = await app.link(canvas("Launch"), "a");
+  await vi.waitFor(() => expect(state.holdNotices).toBeNull());
+  await app.handlers.unlinkCanvasThread(target, context);
+  answer();
+  await app.waits.look();
+  expect(app.post).not.toHaveBeenCalled();
+});
+
+it("takes the Notice of an unlinked thread back at once, though T3 Code is stalled", async () => {
+  const { t3, ask, canvas, start, context } = await setup();
+  ask("a", "q1");
+  const app = start();
+  const target = await app.link(canvas("Launch"), "a");
+  await app.waits.look();
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  cleanups.push(() => answer());
+  const asked = new Promise<void>((resolve) => {
+    t3.tools.t3_thread_list = async () => {
+      resolve();
+      await held;
+      return { threads: [], nextCursor: null };
+    };
+  });
+  void app.waits.look();
+  await asked;
+  await app.handlers.unlinkCanvasThread(target, context);
+  await vi.waitFor(async () => expect(await app.listed()).toEqual([]));
+});
+
+it("answers a child's question though T3 Code's first page doesn't hold the child", async () => {
+  const { put, ask, canvas, start, state, context } = await setup();
+  put("parent");
+  put("child", { parent: "parent" });
+  ask("child", "q1");
+  put("other");
+  state.rowsToAPage = 1;
+  const app = start();
+  const target = await app.link(canvas("Launch"), "parent");
+  state.rowsToAPage = 2;
+  await app.waits.look();
+  state.rowsToAPage = 1;
+  const answer = (childId: string) =>
+    app.handlers.answerCanvasThreadQuestion(
+      { ...target, childId, requestId: "q1", answers: { q: "Yes" } },
+      context,
+    );
+  await expect(answer("other")).rejects.toThrow("no longer listed");
+  expect(await answer("child")).toEqual({ status: "answered" });
 });

@@ -1666,10 +1666,13 @@ function notifyRenderer(scope?: WorkspaceActivityScope): void {
 }
 
 function sendRendererActivity(scope?: WorkspaceActivityScope): void {
-  if ((scope?.paths ?? scope?.namedPaths)?.some((path) => path.endsWith("/canvas.dohc.json"))) {
-    cachedAgentThreads?.canvasLinksChanged();
+  const canvasNamed = (scope?.paths ?? scope?.namedPaths)?.some((path) =>
+    path.endsWith("/canvas.dohc.json"),
+  );
+  if (canvasNamed) cachedAgentThreads?.canvasLinksChanged();
+  // Activity that names no paths, as after a large pull, may have brought a canvas back.
+  if (canvasNamed || (scope && !scope.paths && activityAffectsFiles(scope)))
     void cachedThreadWaits?.resume();
-  }
   broadcastWorkspaceActivity({
     windows: BrowserWindow.getAllWindows(),
     activeWorkspaceIdOf: (webContentsId) => {

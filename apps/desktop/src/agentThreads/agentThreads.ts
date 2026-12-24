@@ -366,11 +366,14 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
         complete: followed?.every((row) => row.heard) ?? false,
       };
     },
-    /** The threads with a message from any workspace's chats in hand, and the questions that have a Notice from here. */
+    /** The threads with a message from any workspace's chats in hand, with when the newest went there, and the questions that have a Notice from here. */
     async roomThreads(): Promise<RoomThreads> {
       const followed = (await states.followed()) ?? [];
+      const following = new Map<string, number>();
+      for (const { toolThreadId, forwardedAtMs } of followed)
+        following.set(toolThreadId, Math.max(forwardedAtMs, following.get(toolThreadId) ?? 0));
       return {
-        following: new Set(followed.map((row) => row.toolThreadId)),
+        following,
         telling: new Set(
           followed.flatMap(({ line }) => (line?.threadWaiting && line.questionId) || []),
         ),

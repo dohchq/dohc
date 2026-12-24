@@ -885,7 +885,6 @@ const ThreadRead = z.object({
     title: z.string(),
     activeRunId: z.string().nullable(),
     pendingRequestCount: z.number(),
-    waitingForInput: z.boolean().nullish(),
     archived: z.boolean(),
     settled: z.boolean(),
   }),
@@ -914,7 +913,7 @@ const ThreadRead = z.object({
 const ACTIVITY_READ = 20;
 
 // What waits on the person among a thread's activity.
-const ASKS = ["secret_request", "approval_request", "user_input_request", "link_request"];
+const ASKS = ["secret_request", "approval_request", "user_input_request"];
 
 // T3 Code's words for a run that is over, whatever way it ended.
 const ENDED = ["completed", "interrupted", "failed", "cancelled", "rolled_back"];
@@ -1142,21 +1141,22 @@ export async function readT3CodeThread(
     first.length <= MAX_ID_CHARS
       ? first
       : null;
-  const waitingItemId = items.find(
-    (item) =>
-      ASKS.includes(item.type) &&
-      item.status === "waiting" &&
-      // A request to link something can outlive its run.
-      (thread.activeRunId === null ||
-        item.runId === thread.activeRunId ||
-        item.type === "link_request"),
+  const waiting = items.filter((item) => item.status === "waiting");
+  const waitingItemId = (
+    waiting.find(
+      (item) =>
+        ASKS.includes(item.type) &&
+        (thread.activeRunId === null || item.runId === thread.activeRunId),
+    ) ??
+    // A card that asks to link something can outlive its run, and keeps this
+    // status after the thread went on without it.
+    waiting.find((item) => item.type === "link_request")
   )?.itemId;
   return {
     title: thread.title,
     working: thread.activeRunId !== null,
     activeRunId: thread.activeRunId,
-    waitingOnPerson:
-      thread.pendingRequestCount > 0 || privateBoxWaits || thread.waitingForInput === true,
+    waitingOnPerson: thread.pendingRequestCount > 0 || privateBoxWaits,
     questionId,
     ...(waitingItemId ? { waitingItemId } : {}),
     closed: thread.archived || thread.settled,

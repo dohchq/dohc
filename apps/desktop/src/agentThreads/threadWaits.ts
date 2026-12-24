@@ -12,7 +12,7 @@ import { each, unlessRefused } from "./threadWork";
 
 // What waits on the person in the threads linked to their canvases, whether or
 // not a window shows one. T3 Code sends dohc no signal, so dohc asks: one list
-// of every thread that isn't settled answers for all links together, and only a
+// of the threads that aren't settled answers for all links together, and only a
 // thread that list says is waiting is asked about by itself. A question can
 // outlive the run that asked it. Main alone knows which thread a link names.
 // Nothing here keeps what a question says.
@@ -25,6 +25,10 @@ const READ_MS = 15_000;
 const CHECK_MS = 30_000;
 // A Room that follows the thread has this long to tell of a question itself.
 const ROOM_FIRST_MS = 30_000;
+// T3 Code's clock can put two changes this far out of order.
+const SLACK_MS = 60_000;
+// How often dohc starts a list again that moved while it was read.
+const LIST_TRIES = 3;
 const PARENTS_MAX = 5_000;
 const ANSWERED_MAX = 500;
 
@@ -39,9 +43,9 @@ export interface RoomWaits {
   waiting: (WaitingAgentQuestion & { toolThreadId: string })[];
   complete: boolean;
 }
-/** The threads that have a Room's message in hand, in any home, and the questions a Room has a Notice of. */
+/** The threads that have a Room's message in hand, in any home, with when the newest went there, and the questions a Room has a Notice of. */
 export interface RoomThreads {
-  following: ReadonlySet<string>;
+  following: ReadonlyMap<string, number>;
   telling: ReadonlySet<string>;
 }
 interface Wait {
@@ -118,6 +122,10 @@ export function createThreadWaits(deps: {
   // How often the links or dohc's access changed. A look that began before a change tells nothing.
   let changes = 0;
   let looked = false;
+  // When the newest activity was that the last look heard about. Null when the
+  // next one has to go through every thread.
+  let newest: number | null = null;
+  let reading = new AbortController();
   // Every home a window asked about or that has a link.
   const homes = new Set<string>();
   // The Notices posted and still listed. One from before a restart is `old`
@@ -205,21 +213,44 @@ export function createThreadWaits(deps: {
     return [];
   }
 
-  /** Asks T3 Code. Gives the threads that may wait though it did not answer for them. */
-  async function read(signal: AbortSignal): Promise<Set<string>> {
-    const linked = new Set(links.map((link) => link.threadId));
-    if (parents.size > PARENTS_MAX) parents.clear();
-    const rows = new Map<string, T3CodeThreadActivity>();
-    let cursor: number | undefined;
-    do {
-      const page = await t3.activity({ projectId: null, cursor }, signal);
-      signal.throwIfAborted();
-      for (const row of page.threads) {
-        rows.set(row.threadId, row);
-        parents.set(row.threadId, row.subagentOf);
+  /**
+   * The threads that aren't settled. T3 Code lists the newest activity first,
+   * and anything that happens in a thread counts, so after a whole look only
+   * those that changed since are read. Null when the list kept moving.
+   */
+  async function list(signal: AbortSignal) {
+    const since = newest === null ? null : newest - SLACK_MS;
+    for (let tries = 0; tries < LIST_TRIES; tries++) {
+      const rows = new Map<string, T3CodeThreadActivity>();
+      let cursor: number | undefined;
+      let last: string | undefined;
+      for (;;) {
+        const page = await t3.activity({ projectId: null, cursor }, signal);
+        signal.throwIfAborted();
+        // Each page starts with the last thread of the one before. If it
+        // doesn't, the list moved and a thread may have slipped by.
+        if (last !== undefined && page.threads[0]?.threadId !== last) break;
+        for (const row of page.threads) rows.set(row.threadId, row);
+        const end = page.threads.at(-1);
+        if (page.nextCursor === null) return { rows, all: true };
+        if (end && since !== null && end.updatedAtMs < since) return { rows, all: false };
+        const next = page.nextCursor - 1;
+        if (!end || next <= (cursor ?? 0)) return null;
+        cursor = next;
+        last = end.threadId;
       }
-      cursor = page.nextCursor ?? undefined;
-    } while (cursor !== undefined);
+    }
+    return null;
+  }
+
+  /** Asks T3 Code. Gives the threads that may wait though it did not answer for them, or null when any may. */
+  async function read(signal: AbortSignal) {
+    const linked = new Set(links.map((link) => link.threadId));
+    const listed = await list(signal);
+    if (!listed) return null;
+    const { rows, all } = listed;
+    if (parents.size > PARENTS_MAX) parents.clear();
+    for (const row of rows.values()) parents.set(row.threadId, row.subagentOf);
 
     // An older T3 Code doesn't say what waits. Asking each thread would cost
     // too much, so dohc says that something may be missing.
@@ -228,9 +259,12 @@ export function createThreadWaits(deps: {
     );
     const ask = [...rows.values()].filter((row) => row.waiting);
     const asked = new Set(ask.map((row) => row.threadId));
-    // A wait that left the list is over only once its own thread says so. A
-    // thread can slip between two pages.
-    const left = [...checked].filter(([id, { wait }]) => wait && !asked.has(id));
+    // A wait the list doesn't name is over only once its own thread says so.
+    // One that wasn't reached has not changed, unless its thread was settled.
+    const left = [...checked].filter(
+      ([id, { wait, atMs }]) =>
+        wait && !asked.has(id) && (all || rows.has(id) || nowMs() - atMs >= CHECK_MS),
+    );
     const check = async (threadId: string, row: T3CodeThreadActivity | undefined) => {
       const above = await chain(threadId, linked, signal);
       signal.throwIfAborted();
@@ -263,8 +297,18 @@ export function createThreadWaits(deps: {
         else unsure.add(threadId);
         return;
       }
-      const waits =
-        is.waitingOnPerson && !is.closed && !(is.questionId && answered.has(is.questionId));
+      // Only the list tells a card that asks to link something from one the
+      // thread went on without. A thread it didn't reach is as it was.
+      const unreached = !all && !rows.has(threadId);
+      const asks =
+        is.waitingOnPerson || (is.waitingItemId !== undefined && (row !== undefined || unreached));
+      if (row && !asks && !is.closed) {
+        // It was answered just now, or something waits that dohc can't see.
+        checked.delete(threadId);
+        unsure.add(threadId);
+        return;
+      }
+      const waits = asks && !is.closed && !(is.questionId && answered.has(is.questionId));
       const key = is.questionId ?? is.waitingItemId ?? `run:${is.activeRunId}`;
       checked.set(threadId, {
         runId,
@@ -285,11 +329,18 @@ export function createThreadWaits(deps: {
     await each(left, ([threadId]) => check(threadId, undefined));
     for (const [threadId, { wait }] of checked)
       if (!wait && !asked.has(threadId)) checked.delete(threadId);
-    return unsure;
+    const newestMs = Math.max(...[...rows.values()].map((row) => row.updatedAtMs));
+    return { unsure, newest: rows.size ? newestMs : null };
   }
 
-  /** Posts and withdraws Notices to match what waits. `unsure` holds the threads that may still wait, or null for any of them. */
-  async function notice(unsure: ReadonlySet<string> | null) {
+  /**
+   * Withdraws the Notices of what no longer waits, and posts one for each new
+   * wait. `unsure` holds the threads that may still wait. It is null when T3
+   * Code wasn't just asked, so any may, and nothing is posted. A change of the
+   * links ends it, and the look that follows does the rest.
+   */
+  async function notice(unsure: ReadonlySet<string> | null, change: number) {
+    const over = () => stopped || change !== changes;
     posted ??= new Map(
       (await notices.list()).notices
         .filter(
@@ -304,18 +355,20 @@ export function createThreadWaits(deps: {
     for (const wait of placed()) {
       // A Room's own Notice tells of a question there, and names its agent. One
       // that can't be checked never does, so it only goes first.
+      const sent = following.get(wait.threadId);
       const room =
         wait.question !== null &&
         (telling.has(wait.question) ||
-          (following.has(wait.threadId) &&
+          (sent !== undefined &&
             !posted.has(wait.id) &&
-            nowMs() - wait.sinceMs < ROOM_FIRST_MS));
+            nowMs() - Math.max(wait.sinceMs, sent) < ROOM_FIRST_MS));
       // A thread linked in two homes is told of once.
       if (room || threads.has(wait.threadId)) continue;
       threads.add(wait.threadId);
       waits.set(wait.id, wait);
     }
     for (const [id, was] of posted) {
+      if (over()) return;
       const [linkId, thread] = partsOf(id);
       const mayWait =
         unknown.has(linkId) ||
@@ -328,7 +381,8 @@ export function createThreadWaits(deps: {
       }
     }
     for (const [id, wait] of waits) {
-      if (posted.has(id)) continue;
+      if (over() || !unsure) return;
+      if (posted.has(id) || unsure.has(wait.threadId)) continue;
       const { link } = wait;
       await notices.postNotice({
         workspaceId: link.workspaceId,
@@ -358,16 +412,22 @@ export function createThreadWaits(deps: {
         wait.link.workspaceId === workspaceId &&
         (wait.question === null || !told.has(wait.question)),
     );
-    const shown = new Set(widgets.map((wait) => wait.threadId));
-    const waiting = [...widgets, ...rooms.filter((wait) => !shown.has(wait.toolThreadId))].map(
-      ({ id, source, title, requestId, sinceMs }) => ({
-        id,
-        source,
-        title,
-        requestId,
-        sinceMs,
-      }),
+    // Two questions in one thread are both given, since either may be the newer one.
+    const others = rooms.filter(
+      (wait) =>
+        !widgets.some(
+          (shown) =>
+            shown.threadId === wait.toolThreadId &&
+            (shown.question === null || wait.requestId === null),
+        ),
     );
+    const waiting = [...widgets, ...others].map(({ id, source, title, requestId, sinceMs }) => ({
+      id,
+      source,
+      title,
+      requestId,
+      sinceMs,
+    }));
     waiting.sort((a, b) => a.sinceMs - b.sinceMs || a.id.localeCompare(b.id));
     return {
       workspaceId,
@@ -393,12 +453,14 @@ export function createThreadWaits(deps: {
   async function look(): Promise<number | null> {
     const change = changes;
     const settle = async (unsure: ReadonlySet<string> | null) => {
-      await inOrder(() => notice(unsure));
+      await inOrder(() => notice(unsure, change));
       await publishAll();
     };
     const { here, unsure } = await readLinks();
     // The look that follows a change tells.
     if (stopped || change !== changes) return null;
+    // A thread that is linked now may have waited for long.
+    if (idsOf(here) !== idsOf(links)) newest = null;
     links = here;
     unknown = unsure;
     // A link that went and comes back must be heard about again.
@@ -422,10 +484,15 @@ export function createThreadWaits(deps: {
     if (went) await settle(null);
     let whole = false;
     let maybe: ReadonlySet<string> | null = null;
+    let seen: number | null = null;
+    reading = new AbortController();
+    const superseded = reading.signal;
     try {
-      maybe = await bounded(read, READ_MS);
-      whole = !maybe.size;
+      const said = await bounded((late) => read(AbortSignal.any([late, superseded])), READ_MS);
+      if (said) ({ unsure: maybe, newest: seen } = said);
+      whole = !!said && !said.unsure.size;
     } catch (error) {
+      if (superseded.aborted) return null;
       if (error instanceof T3CodeError && error.problem === "not-allowed") {
         // The person took dohc's access away or it ran out, so dohc can't tell when a wait ends.
         checked.clear();
@@ -435,6 +502,7 @@ export function createThreadWaits(deps: {
     }
     heard = new Set(whole ? links.map((link) => link.id) : []);
     if (stopped || change !== changes) return null;
+    newest = whole ? seen : null;
     await settle(maybe);
     return whole ? (deps.pollMs ?? POLL_MS) : POLL_MS_AFTER_FAILURE;
   }
@@ -468,6 +536,8 @@ export function createThreadWaits(deps: {
   /** Looks now, then keeps looking while anything is linked. Call it when the links or dohc's access change. */
   function lookNow(): Promise<void> {
     changes += 1;
+    // What T3 Code is still asked for the links as they were tells nothing now.
+    reading.abort();
     return run();
   }
   /** Looks if other links count now, as when a home opens or a canvas comes back. Costs T3 Code nothing otherwise. */
@@ -489,7 +559,7 @@ export function createThreadWaits(deps: {
     /** A home's Room lines changed, so a Room may tell now of what a widget's Notice told. */
     roomChanged(workspaceId: string): void {
       inOrder(async () => {
-        if (looked && !stopped) await notice(null);
+        if (looked) await notice(null, changes);
       })
         .then(() => publish(workspaceId))
         .catch((error: unknown) => deps.onError?.(error));
@@ -506,6 +576,7 @@ export function createThreadWaits(deps: {
     },
     stop(): void {
       stopped = true;
+      reading.abort();
       clearTimeout(timer);
     },
   };

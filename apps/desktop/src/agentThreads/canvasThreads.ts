@@ -99,8 +99,11 @@ export function createCanvasThreads(deps: {
     // A child id is a selection, never authority to read an unrelated thread.
     const { thread } = await t3.conversation(link.threadId, op.signal);
     const page = await t3.children(thread.projectId, link.threadId, op.signal);
-    if (!page.children.some((c) => c.id === target.childId))
-      throw new Error("This child thread is no longer listed. Return to the main thread.");
+    // T3 Code's page may be too short for it, though its question reached the person.
+    const mine =
+      page.children.some((c) => c.id === target.childId) ||
+      (page.more && (await t3.look(target.childId, op.signal)).subagentOf === link.threadId);
+    if (!mine) throw new Error("This child thread is no longer listed. Return to the main thread.");
     await current(target, op);
     return target.childId;
   }
