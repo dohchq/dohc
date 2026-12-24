@@ -604,14 +604,6 @@ pub(crate) fn is_built_to_send(
                AND r.op_kind='moment.append' AND r.apply_disposition='applied' \
                AND json_extract(r.payload_json,'$.momentId')=+m.before_latest_moment_id \
                AND json_extract(r.payload_json,'$.versionId') IS +m.version_id) \
-             AND NOT EXISTS(SELECT 1 FROM replication_log r \
-                 JOIN json_each(r.payload_json,'$.forkSnapshots') f \
-               WHERE r.workspace_id=m.workspace_id AND r.op_kind='version.create' \
-                 AND r.apply_disposition='applied' \
-                 AND json_extract(r.payload_json,'$.versionId') IS +m.version_id \
-                 AND json_extract(f.value,'$.objectId') IS +m.object_id \
-                 AND json_extract(f.value,'$.latestMomentId') IS +m.before_latest_moment_id \
-                 AND json_extract(f.value,'$.forkBaseOnly') IS NOT 1) \
              OR EXISTS(SELECT 1 FROM moments n JOIN replication_log r \
                ON r.workspace_id=n.workspace_id AND r.op_kind='moment.append' \
                  AND r.apply_disposition='applied' \
