@@ -350,7 +350,7 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     await expect(entry("Plan")).toContainText("shared if synced");
     // Files kept outside the canvas stay out until the owner moves each one in, by name.
     const outside = sheet.getByRole("region", { name: "Files outside this canvas" });
-    await expect(outside).toContainText("They won’t see Menu or Supplier.");
+    await expect(outside).toContainText("They won’t see Supplier or Menu.");
     await expect(outside.getByRole("button", { name: "Move Supplier here" })).toBeVisible({
       timeout: 30_000,
     });
