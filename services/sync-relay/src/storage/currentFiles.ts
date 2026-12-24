@@ -537,13 +537,24 @@ export function applyCurrentFileOp(
   if (!hasNoBefore && !before) return noEffect;
   if (!optionalPathAliasMatches(payload.beforePath, before?.path ?? null)) return noEffect;
 
+  // A file moved to a path the relay doesn't track, such as .env, is gone from where it was.
+  const movedOut =
+    operation === "rename" &&
+    before &&
+    typeof payload.payloadAfterPath === "string" &&
+    classifyEngineFilePath(payload.payloadAfterPath).kind !== "tracked" &&
+    statements.get.get(workspaceId, versionId, before.path)?.blob_sha256 === before.blobSha256
+      ? { ...noEffect, ...taken({ left: before.path }) }
+      : null;
+
   if (isTracked) {
-    // No computer can take a change without these, and none could be found again.
-    if (!objectMomentFromMomentValue(payload)) return noEffect;
     const here = currentFileOf(statements, workspaceId, objectId, versionId, largeFiles);
     // Another file at the name it starts from is not the file it is about.
     if (!here && before && statements.get.get(workspaceId, versionId, before.path)) return noEffect;
-    if (here && (before?.path !== here.path || before?.blobSha256 !== here.blob_sha256)) {
+    const startsHere = before?.path === here?.path && before?.blobSha256 === here?.blob_sha256;
+    // No computer can take a change without these, and none could be found again.
+    if (!objectMomentFromMomentValue(payload)) return (startsHere && movedOut) || noEffect;
+    if (here && !startsHere) {
       if (!comesAfter(statements, { workspaceId, objectId, versionId, payload, here }))
         return noEffect;
       const replaced = { path: String(here.path), sha256: String(here.blob_sha256) };
@@ -582,15 +593,7 @@ export function applyCurrentFileOp(
   }
 
   const afterPath = trackedPath(payload.payloadAfterPath);
-  // A file moved to a path the relay doesn't track, such as .env, is gone from where it was.
-  if (
-    operation === "rename" &&
-    before &&
-    typeof payload.payloadAfterPath === "string" &&
-    classifyEngineFilePath(payload.payloadAfterPath).kind !== "tracked" &&
-    statements.get.get(workspaceId, versionId, before.path)?.blob_sha256 === before.blobSha256
-  )
-    return { ...noEffect, ...taken({ left: before.path }) };
+  if (movedOut) return movedOut;
   const afterBlobSha256 = digest(payload.payloadAfterBlobSha256);
   if (!afterPath || !afterBlobSha256) return noEffect;
   if (!optionalPathAliasMatches(payload.path, afterPath)) return noEffect;

@@ -989,6 +989,23 @@ describe("access", () => {
     expect(place()).toBeNull();
   });
 
+  // No dohc app sends one without its time.
+  it("stops sharing the comments of a large file that moved to a path the server doesn't track", async () => {
+    for (const time of [{}, { recordedAtMs: undefined }]) {
+      const { storage, write } = await shared();
+      const clip = "docs/clip.mov";
+      const { sha256 } = file;
+      await write(clip, sha256Hex("first"), sha256);
+      expect(storage.objectCurrentPath(HOME, "clip")).toBe(clip);
+      // Another large file says it was the one there.
+      await write("docs/other.mov", sha256Hex("first"), sha256, "other");
+      await write(".env", sha256, sha256, "other", clip, time);
+      expect(storage.objectCurrentPath(HOME, "clip")).toBe(clip);
+      await write(".env", sha256, sha256, "clip", clip, time);
+      expect(storage.objectCurrentPath(HOME, "clip")).toBeNull();
+    }
+  });
+
   it("records no outdated edit between small files, which shares show as before", async () => {
     const { storage, write } = await shared();
     const [first, last] = ["first", "last"].map(sha256Hex) as [string, string];
