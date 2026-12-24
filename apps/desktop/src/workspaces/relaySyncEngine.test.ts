@@ -945,6 +945,45 @@ describe("relaySyncEngine", () => {
       await sync.stop();
     });
 
+    it.each(["sync", "a move"])(
+      "fetches no more once %s stopped during an upload that then failed",
+      async (what) => {
+        const operations = mockOperations();
+        const move = new AbortController();
+        const uploading = Promise.withResolvers<void>();
+        const failed = Promise.withResolvers<never>();
+        let started = false;
+        let arriving = false;
+        const sync = engine({
+          capture: capture(),
+          operations: {
+            ...operations,
+            push: async () => {
+              if (!arriving) return await operations.push();
+              uploading.resolve();
+              return await failed.promise;
+            },
+            pull: async (runBatch, filesArriving) => {
+              arriving = started;
+              if (arriving) await filesArriving();
+              return await operations.pull(runBatch, filesArriving);
+            },
+          },
+        });
+        await sync.start();
+        pullMock.mockClear();
+        started = true;
+        const pass = sync.catchUp({ signal: move.signal }).catch(() => undefined);
+        await uploading.promise;
+        const stopped = what === "sync" ? sync.stop() : move.abort();
+        failed.reject(new Error("The upload took too long."));
+        await Promise.all([pass, stopped]);
+        expect(pullMock).not.toHaveBeenCalled();
+        expect(sync.snapshot().syncFailure === null).toBe(what === "sync");
+        await sync.stop();
+      },
+    );
+
     it("ends at the next fetch once sync stopped, and reports no failure", async () => {
       const operations = mockOperations();
       const between = Promise.withResolvers<void>();

@@ -681,6 +681,10 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     const passSharingDeclined: PushWorkspaceToRelayResult["sharingDeclined"] = [];
     let pageWritten = false;
     const stoppedWaiting = new Error("The move stopped waiting while large files arrived.");
+    const endIfStopped = () => {
+      if (stopped) throw new EngineWorkspaceShuttingDownError();
+      if (guard?.signal.aborted) throw stoppedWaiting;
+    };
     // Undefined when a move stopped waiting before everything had arrived.
     const pull = async (): Promise<PullWorkspaceFromRelayResult | undefined> => {
       const ended = options.pullStarting?.();
@@ -700,9 +704,10 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
           // Large files can take many minutes. Edits made meanwhile don't wait for them,
           // unless an upload failed. That one waits for its next try.
           async () => {
-            if (stopped) throw new EngineWorkspaceShuttingDownError();
-            if (guard?.signal.aborted) throw stoppedWaiting;
-            if (!bootstrapPass && uploadRefused === null) await push();
+            endIfStopped();
+            if (bootstrapPass || uploadRefused !== null) return;
+            await push();
+            endIfStopped();
           },
         );
       } catch (error) {
