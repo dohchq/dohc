@@ -14,7 +14,7 @@ Copy that file's link, which holds the release's tag, and install it:
 npm install --global --allow-remote=root https://github.com/dohchq/dohc/releases/download/<tag>/dohc-dev.tgz
 ```
 
-npm 12 installs from a link only with `--allow-remote=root`.
+npm 12 installs from a link only with `--allow-remote=root`. npm 11 may warn that it doesn't know the setting, and installs it anyway.
 To update, run the same command with a newer release's link. To remove it, run `npm uninstall --global dohc-dev`.
 
 To give everyone on a project the same version, add the line `allow-remote=root` to the project's `.npmrc`. Then install it there:
@@ -23,7 +23,7 @@ To give everyone on a project the same version, add the line `allow-remote=root`
 npm install --save-dev https://github.com/dohchq/dohc/releases/download/<tag>/dohc-dev.tgz
 ```
 
-Commit `.npmrc`, `package.json` and `package-lock.json`. Everyone else runs `npm ci`, then `npx --no -- dohc-dev`.
+Commit `.npmrc`, `package.json` and `package-lock.json`. Everyone else runs `npm ci`, then `npx --no -- dohc-dev my-app`.
 Keep the `--no`. dohc doesn't publish dohc-dev on npm, and without it npx can fetch and run someone else's package of that name.
 
 ## Run an app
