@@ -280,6 +280,23 @@ pub fn policy_glob_matches(pattern: &str, path: &str) -> bool {
     })
 }
 
+/// The rest of a validated policy glob below `folder`, if it can match anything
+/// there.
+fn glob_within<'a>(pattern: &'a str, folder: &str) -> Option<&'a str> {
+    let mut rest = pattern;
+    for name in folder.split('/') {
+        if rest == "**" {
+            break;
+        }
+        let (segment, below) = rest.split_once('/')?;
+        if !segment_matches(segment, name) {
+            return None;
+        }
+        rest = below;
+    }
+    Some(rest)
+}
+
 // ------------------------------------------------------------------ toml parse
 
 /// The key order the oracle reports one unknown-key error per key in.
@@ -619,6 +636,34 @@ impl SearchPolicySnapshot {
         })
     }
 
+    /// Whether the rules could treat something in `folder` otherwise once the
+    /// folder is at `renamed`, which is as deep. Rules that can't be read could.
+    pub fn tells_apart(&self, folder: &str, renamed: &str) -> bool {
+        self.is_degraded() || self.within(folder) != self.within(renamed)
+    }
+
+    /// The rules that can match something in `folder`, with their globs from
+    /// there on.
+    fn within(&self, folder: &str) -> SearchPolicySnapshot {
+        let files = self.files_policy.iter().flatten().filter_map(|rule| {
+            Some(FilesPolicyRule {
+                path: glob_within(&rule.path, folder)?.to_owned(),
+                ..rule.clone()
+            })
+        });
+        let visibility = self.visibility_policy.iter().flatten().filter_map(|rule| {
+            Some(VisibilityPolicyRule {
+                path: glob_within(&rule.path, folder)?.to_owned(),
+                ..rule.clone()
+            })
+        });
+        SearchPolicySnapshot {
+            files_policy: Some(files.collect()),
+            visibility_policy: Some(visibility.collect()),
+            diagnostics: Vec::new(),
+        }
+    }
+
     /// Whether FILE search must fail closed (a policy file is broken).
     pub fn is_degraded(&self) -> bool {
         !self.diagnostics.is_empty()
@@ -806,6 +851,58 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_can_tell_a_folder_from_its_new_name() {
+        let policies = |glob: &str| {
+            let rule = format!("[[rule]]\npath = \"{glob}\"\n");
+            [
+                SearchPolicySnapshot {
+                    files_policy: Some(parse_files_policy(&rule).expect("files rule")),
+                    ..SearchPolicySnapshot::default()
+                },
+                SearchPolicySnapshot {
+                    visibility_policy: Some(parse_visibility_policy(&rule).expect("rule")),
+                    ..SearchPolicySnapshot::default()
+                },
+            ]
+        };
+        for (glob, folder, renamed, apart) in [
+            ("docs/**", "docs", "Docs", true),
+            ("Docs/**", "docs", "Docs", true),
+            ("docs/a.md", "docs", "Docs", true),
+            ("d*/sub/**", "docs", "Docs", true),
+            ("*/private/**", "docs/private", "docs/Private", true),
+            ("*/private/**", "docs", "Docs", false),
+            ("*ocs/**", "docs", "Docs", false),
+            ("*/*.md", "docs", "Docs", false),
+            ("**", "docs", "Docs", false),
+            ("other/**", "docs", "Docs", false),
+            // The folder's own name, which holds no file.
+            ("docs", "docs", "Docs", false),
+        ] {
+            for policy in policies(glob) {
+                assert_eq!(
+                    policy.tells_apart(folder, renamed),
+                    apart,
+                    "{glob}: {folder}"
+                );
+            }
+        }
+        assert!(!SearchPolicySnapshot::default().tells_apart("docs", "Docs"));
+        // Rules for both names, which have to say the same.
+        for (other, apart) in [("tracked = false", false), ("searchable = false", true)] {
+            let rules = format!(
+                "[[rule]]\npath = \"docs/private/**\"\ntracked = false\n\
+                 [[rule]]\npath = \"Docs/private/**\"\n{other}\n"
+            );
+            let policy = SearchPolicySnapshot {
+                files_policy: Some(parse_files_policy(&rules).expect("files rules")),
+                ..SearchPolicySnapshot::default()
+            };
+            assert_eq!(policy.tells_apart("docs", "Docs"), apart, "{other}");
+        }
+    }
+
+    #[test]
     fn degraded_policy_fails_closed() {
         let snapshot = SearchPolicySnapshot {
             files_policy: None,
@@ -818,5 +915,6 @@ mod tests {
         };
         // Even a plainly-tracked path is not indexed while degraded.
         assert!(!path_is_search_indexed(&snapshot, "notes/plan.md"));
+        assert!(snapshot.tells_apart("docs", "Docs"));
     }
 }

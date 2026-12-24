@@ -49,6 +49,7 @@ import {
   UPDATE_REQUIRED_LABEL,
 } from "../workbench/WorkspaceSyncStatus";
 import { CloudAccountRow } from "./CloudAccountRow";
+import { AccountDevicesRow } from "./AccountDevicesRow";
 import { CloudUsageRow } from "./CloudUsageRow";
 import { PhoneConnectRow } from "./PhoneConnectRow";
 import { SettingRow, SwitchControl } from "./SettingRow";
@@ -659,6 +660,9 @@ export function CloudSyncSettings(props: {
               : null
           }
         />
+      ) : null}
+      {status.connected && status.sessionKey ? (
+        <AccountDevicesRow sessionKey={status.sessionKey} serverUrl={status.serverUrl ?? ""} />
       ) : null}
       {/* Main refuses to enroll a shared view: it syncs through its share. */}
       {props.sharedView ? null : (

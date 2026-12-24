@@ -1050,6 +1050,10 @@ const LISTED_CAPABILITIES = {
   "account.usage.read": capability(
     "Read what the connected server account stores against its plan's limits.",
   ),
+  "account.devices.list": capability("List where the connected server account is signed in."),
+  "account.devices.remove": capability(
+    "End one of the connected server account's sign-ins, such as a lost phone's.",
+  ),
   "account.homes.list": capability(
     "List the homes the connected server account owns that this computer hasn't opened.",
   ),

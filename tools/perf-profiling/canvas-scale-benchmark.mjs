@@ -2217,6 +2217,7 @@ async function main() {
           await page.mouse.down();
           await page.mouse.move(x + 160, y + 60, { steps: 40 });
           await page.mouse.move(x, y, { steps: 40 });
+          await sleep(80); // Held still, so it isn't thrown.
           await page.mouse.up();
         });
       }
