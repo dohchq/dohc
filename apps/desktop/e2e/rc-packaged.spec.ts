@@ -1752,6 +1752,10 @@ async function signInAgain(
     }
     await delay(1_500);
   }
+  if (!((await row.innerText().catch(() => "")) || "").includes(who.email)) {
+    screenshotDesktop(`not-signed-in-${who.name}`);
+    await shoot(web, `not-signed-in-${who.name}-browser`);
+  }
   await expect(row).toContainText(who.email, { timeout: 5_000 });
   await shoot(desk, `signed-in-${who.name}`);
   await closeCanvasSyncSettings(desk);
@@ -1791,7 +1795,7 @@ end tell`,
         `Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type 'using System; using System.Runtime.InteropServices; public static class Box { [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string t); }'
 $h=[IntPtr]::Zero
-while (($h=[Box]::FindWindowEx([IntPtr]::Zero,$h,'#32770',$null)) -ne [IntPtr]::Zero) {
+while (($h=[Box]::FindWindowEx([IntPtr]::Zero,$h,'#32770',[NullString]::Value)) -ne [IntPtr]::Zero) {
   $e=[Windows.Automation.AutomationElement]::FromHandle($h)
   foreach ($n in '${names.join("','")}') {
     $c=New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty,$n)
