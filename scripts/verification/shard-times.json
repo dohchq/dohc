@@ -1404,7 +1404,7 @@
   "packages/workspace-engine-client/src/relay/ordinarySyncWireContract.test.ts": 0.288,
   "packages/workspace-engine-client/src/relay/releasedLineageBinding.test.ts": 0.081,
   "packages/workspace-engine-client/src/testing/conformance/engineConformance.test.ts": 5.903,
-  "packages/workspace-engine-client/src/testing/versionedLoopbackEngine.test.ts": 0.287,
+  "packages/workspace-engine-client/src/versioned/mergeMarkdown.test.ts": 0.287,
   "packages/workspace-engine-client/src/versioned/engineTextLimits.test.ts": 0.05,
   "packages/workspace-engine-client/src/versioned/sourceCapture.test.ts": 0.338,
   "packages/workspace-engine-client/src/versioned/versionedLiveAdapter.test.ts": 1.557,

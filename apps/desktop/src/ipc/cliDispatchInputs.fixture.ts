@@ -221,6 +221,13 @@ export const CLI_DISPATCH_ARGUMENTS: Readonly<Record<string, readonly string[]>>
   "ended-copy preview": ["ws-7f3a"],
   "ended-copy trash": ["ws-7f3a", "--preview-token", "preview"],
   "ended-copy keep": ["ws-7f3a", "--preview-token", "preview"],
+  "copy create": ["faster-checkout"],
+  "copy list": [],
+  "copy update": ["faster-checkout"],
+  "copy review": ["faster-checkout"],
+  "copy resolve": ["notes/plan.md", "--keep", "copy", "--copy", "faster-checkout"],
+  "copy merge": ["faster-checkout"],
+  "copy finish": ["faster-checkout"],
   // JSON verb parsers declare their socket dispatch after validating these request fields.
   ...Object.fromEntries(
     Object.entries(CLI_COMMANDS).flatMap(([group, command]) =>

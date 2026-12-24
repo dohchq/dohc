@@ -2,6 +2,7 @@ import type {
   WorkspaceEngineCapture,
   WorkspaceVersionConflictResolution,
 } from "../workspaces/workspaceEngineCapture";
+import { MergeStoppedError, type ApprovedFiles } from "../workspaces/privateCopyFiles";
 import type { createVersionRounds, VersionChange } from "../versionRounds";
 import { VersionFilesError } from "@dohc/workspace-engine-client";
 
@@ -14,6 +15,7 @@ type VersionCapture = Pick<
   | "updateVersionFromMain"
   | "setVersionArchived"
   | "resolveConflict"
+  | "writeApprovedFiles"
 >;
 
 export type VersionOperation = { workspace: { workspaceId: string }; assertCurrent(): void };
@@ -62,10 +64,12 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
         if (result !== null) deps.notifyRenderer({ workspaceId });
         return result;
       } catch (error) {
-        // Files can stop a change after it made or switched the version.
+        // Files can stop a change after it made or switched the version, and a
+        // private copy's merge after some of its files.
         if (
-          error instanceof VersionFilesError &&
-          (error.versionMade || error.outcome.kind === "unwritten")
+          (error instanceof VersionFilesError &&
+            (error.versionMade || error.outcome.kind === "unwritten")) ||
+          (error instanceof MergeStoppedError && error.written > 0)
         )
           deps.notifyRenderer({ workspaceId });
         throw error;
@@ -123,6 +127,20 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
         (capture) => capture.updateVersionFromMain(input.versionId),
         UNCHANGED,
       ),
+    // Files a person approved from a private copy. It asks the windows to save
+    // first, as a merge does, whoever asked for it.
+    mergeCopy: async (operation: VersionOperation, approved: ApprovedFiles): Promise<void> => {
+      try {
+        await change(
+          operation,
+          "agent",
+          (capture) => capture.writeApprovedFiles(approved),
+          UNCHANGED,
+        );
+      } finally {
+        deps.queueCloudSync(operation.workspace.workspaceId);
+      }
+    },
     archive: (
       operation: VersionOperation,
       input: { versionId: string; archived: boolean },

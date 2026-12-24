@@ -122,6 +122,97 @@ function renderEndedCopyPreview(
   ].join("\n");
 }
 
+type CopyAnswer<
+  Verb extends
+    | "privateCopyCreate"
+    | "privateCopyList"
+    | "privateCopyUpdate"
+    | "privateCopyReview"
+    | "privateCopyResolve"
+    | "privateCopyMerge"
+    | "privateCopyFinish",
+> = Extract<CliResultByVerb[Verb], { ok: true }>;
+
+function listOf(paths: readonly string[], total = paths.length): string[] {
+  return [
+    ...paths.map((path) => `  ${lineSafe(path)}`),
+    ...(total > paths.length ? [`  and ${total - paths.length} more`] : []),
+  ];
+}
+
+function copyChanges({
+  changes,
+  changesTotal,
+}: Pick<CopyAnswer<"privateCopyReview">, "changes" | "changesTotal">): string[] {
+  return listOf(
+    changes.map(({ change, path, from }) =>
+      from === undefined ? `${change} ${path}` : `${change} ${from} to ${path}`,
+    ),
+    changesTotal,
+  );
+}
+
+const copyConflicts = (conflicts: readonly string[]): string[] =>
+  conflicts.length === 0
+    ? []
+    : [
+        `${counted(conflicts.length, "file", "files")} changed in both. The copy keeps its own until you choose:`,
+        ...listOf(conflicts),
+        "  Settle each with dohc copy resolve <path> --keep copy or --keep workspace.",
+      ];
+
+function renderCopyCreate(made: CopyAnswer<"privateCopyCreate">): string {
+  return [
+    `Copied ${counted(made.files, "file", "files")} from ${lineSafe(made.workspace)} to:`,
+    `  ${lineSafe(made.folder)}`,
+    ...(made.recordsLeftOut.length > 0
+      ? [
+          "These Collections came without their records, which stay in the workspace:",
+          ...listOf(made.recordsLeftOut),
+        ]
+      : []),
+    ...(made.leftOutTotal > 0
+      ? ["These stay out of the copy and its merges:", ...listOf(made.leftOut, made.leftOutTotal)]
+      : []),
+    "Work in that folder. Then run dohc copy merge there to ask for approval.",
+  ].join("\n");
+}
+
+const COPY_STATES = {
+  ready: "",
+  incomplete: ". dohc stopped while making it. Finish it and create it again",
+  missing: ". Its folder is gone. Finish it to take it off this list",
+} as const;
+
+function renderCopyList({ copies }: CopyAnswer<"privateCopyList">): string {
+  if (copies.length === 0) return "No private copies. Make one with dohc copy create <name>.";
+  return copies
+    .flatMap((copy) => [
+      `${lineSafe(copy.name)}, from ${lineSafe(copy.workspace)}, made ${dateTime(copy.createdAtMs)}${COPY_STATES[copy.state]}`,
+      `  ${lineSafe(copy.folder)}`,
+      ...(copy.mergeStopped ? ["  Its last merge stopped partway. Merge again to finish it."] : []),
+    ])
+    .join("\n");
+}
+
+function renderCopyReview(review: CopyAnswer<"privateCopyReview">): string {
+  return [
+    ...(review.mergeStopped ? ["The last merge stopped partway. Merge again to finish it."] : []),
+    ...(review.changesTotal === 0
+      ? [`${lineSafe(review.name)} changed nothing since its last update.`]
+      : [
+          `${lineSafe(review.name)} changed ${counted(review.changesTotal, "file", "files")} since its last update:`,
+          ...copyChanges(review),
+        ]),
+    ...copyConflicts(review.conflicts),
+    ...(review.notMerged.length > 0
+      ? ["A merge leaves these files in the copy:", ...listOf(review.notMerged)]
+      : []),
+    `The copy:      ${lineSafe(review.folder)}`,
+    `The workspace: ${lineSafe(review.workspaceFolder)}`,
+  ].join("\n");
+}
+
 function dateTime(atMs: number): string {
   return new Date(atMs).toISOString();
 }
@@ -624,6 +715,43 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
           : `The files in ${lineSafe(done.folder)} are yours now. To use them in dohc, choose that folder in Open folder.`,
         ...(done.warning ? [lineSafe(done.warning)] : []),
       ].join("\n");
+    }
+    case "privateCopyCreate":
+      return renderCopyCreate(result as CopyAnswer<"privateCopyCreate">);
+    case "privateCopyList":
+      return renderCopyList(result as CopyAnswer<"privateCopyList">);
+    case "privateCopyUpdate": {
+      const done = result as CopyAnswer<"privateCopyUpdate">;
+      return [
+        done.updated === 0
+          ? `${lineSafe(done.name)} already has the workspace's ${done.conflicts.length > 0 ? "other " : ""}changes.`
+          : `Brought ${counted(done.updated, "changed file", "changed files")} into ${lineSafe(done.name)}.`,
+        ...copyConflicts(done.conflicts),
+      ].join("\n");
+    }
+    case "privateCopyReview":
+      return renderCopyReview(result as CopyAnswer<"privateCopyReview">);
+    case "privateCopyResolve": {
+      const done = result as CopyAnswer<"privateCopyResolve">;
+      return [
+        `Settled ${lineSafe(done.path)}.`,
+        ...(done.conflicts.length > 0 ? copyConflicts(done.conflicts) : ["No conflicts left."]),
+      ].join("\n");
+    }
+    case "privateCopyMerge": {
+      const done = result as CopyAnswer<"privateCopyMerge">;
+      return done.changesTotal === 0
+        ? `${lineSafe(done.workspace)} already has everything in ${lineSafe(done.name)}.`
+        : [
+            `Merged ${counted(done.changesTotal, "file", "files")} into ${lineSafe(done.workspace)}:`,
+            ...copyChanges(done),
+          ].join("\n");
+    }
+    case "privateCopyFinish": {
+      const done = result as CopyAnswer<"privateCopyFinish">;
+      return done.trashed
+        ? `Finished ${lineSafe(done.name)}. Its folder is in the trash: ${lineSafe(done.folder)}`
+        : `Took ${lineSafe(done.name)} off the list. dohc left ${lineSafe(done.folder)} alone.`;
     }
     case "updateCheck":
     case "updateDownload":

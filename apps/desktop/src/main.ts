@@ -360,6 +360,8 @@ import {
   createWorkspaceRootApproval,
   registerWorkspaceRegistryIpcHandlers,
   registerOpenWorkspaceIpcHandler,
+  folderSegment,
+  freeFolder,
 } from "./ipc/workspaceRegistryIpc";
 import { createAppLifecycle } from "./appLifecycle";
 import { captureOpenPathFailureTarget } from "./window/openPathFailureTarget";
@@ -389,6 +391,8 @@ import { createCanvasShareActions } from "./ipc/canvasShareActions";
 import { createMessageDeleteAction } from "./ipc/messageDeleteAction";
 import { removeDirectCache } from "./workspaces/directCacheCleanup";
 import { createEndedCopies, type ShareStanding } from "./workspaces/endedCopy";
+import { WorkspaceCopyStoppedError } from "./workspaces/copyWorkspaceFiles";
+import { createPrivateCopies, mergeQuestionBox } from "./workspaces/privateCopies";
 import { isInsideOrUnknown } from "./security/pathContainment";
 import { readSharedViewProjectionDebt } from "./workspaces/sharedView";
 import {
@@ -3365,6 +3369,101 @@ const endedCopies = createEndedCopies({
     notifyRenderer();
   },
   logError: (message, error) => console.warn(message, error),
+});
+
+// Private copies of this computer's workspaces. dohc copy runs them. A person
+// approves each merge here.
+const privateCopies = createPrivateCopies({
+  file: () => join(stateDir(), "private-copies.json"),
+  workspaceRoots: () => listWorkspaces().map((entry) => entry.rootPath),
+  workspace: async (workspaceId) => {
+    const entry = findWorkspace(workspaceId);
+    if (!entry)
+      throw new WorkspaceCopyStoppedError(
+        "This copy's workspace isn't on dohc's list. Open its folder in dohc, then try again.",
+      );
+    if (shareViewIsPresent(entry.shareView))
+      throw new WorkspaceCopyStoppedError("Only the owner of this workspace can copy it.");
+    if (entry.joinBootstrapPending)
+      throw new WorkspaceCopyStoppedError(
+        "This workspace hasn't finished its first sync, so it isn't all here to copy.",
+      );
+    const { workspace } = await requireEngineCapture(entry, "Versions");
+    const read = async <T>(work: (engine: VersionedLiveAdapter) => Promise<T>): Promise<T> => {
+      const answer = await withEngineAdapter(workspace, async (adapter) => ({
+        value: await work(adapter),
+      }));
+      if (!answer) throw new Error("dohc could not read this workspace. Restart dohc.");
+      return answer.value;
+    };
+    const active = await read((adapter) => adapter.getActiveVersion({ workspaceId }));
+    if (active && active.id !== "main")
+      throw new WorkspaceCopyStoppedError(
+        "Private copies work with Main. Run dohc version switch main in the workspace, then try again.",
+      );
+    return {
+      workspaceId,
+      name: basename(workspace.rootPath),
+      rootPath: workspace.rootPath,
+      read,
+      write: (approved) =>
+        withPhysicalWorkspaceOperation(workspaceId, (operation) =>
+          workspaceVersions.mergeCopy(operation, approved),
+        ),
+    };
+  },
+  // Beside dohc's own folder, never in it: that folder can be a workspace.
+  freeFolder: async (workspaceName, name) => {
+    const segment = folderSegment(name);
+    return segment === null
+      ? null
+      : freeFolder(
+          join(effectiveHome(), "dohc-copies", folderSegment(workspaceName) ?? "Workspace"),
+          segment,
+        );
+  },
+  createFolder: async (rootPath) =>
+    (
+      await createWorkspaceFolderWithFreshness({
+        rootPath,
+        homeDir: effectiveHome(),
+        stateDir: stateDir(),
+        computer: thisComputer(),
+        kind: "personal",
+        newFolderOnly: true,
+      })
+    ).workspace,
+  isCopyFolder: async (copy) =>
+    (await movableWorkspaceFolder({ ...copy, homeDir: effectiveHome(), stateDir: stateDir() })) !==
+    null,
+  openFolder: async ({ workspaceId, rootPath }, work) => {
+    await desktopEngine.startup;
+    const sessions = desktopEngine.sessions;
+    if (!sessions) throw new Error("dohc could not open the copy. Restart dohc.");
+    const folder = { workspaceId, rootPath, attachmentId: Symbol(workspaceId) };
+    try {
+      return await sessions.run(folder, (binding) =>
+        work(new VersionedLiveAdapter(binding.client, binding.workspace, { workspaceId })),
+      );
+    } finally {
+      await sessions.closeWorkspace(folder);
+    }
+  },
+  askToMerge: async (question) => {
+    const window =
+      desktopWindows.workspaceWindows
+        .answering()
+        .find(
+          ({ webContents }) =>
+            rendererWorkspaceSessions.current(webContents)?.workspaceId ===
+            question.workspace.workspaceId,
+        ) ?? liveWorkspaceWindow();
+    const { response } = await showMessageBox(mergeQuestionBox(question), window);
+    return response === 0;
+  },
+  person: localPerson,
+  trashItem: (path) => shell.trashItem(path),
+  now: Date.now,
 });
 
 // The files of an ended copy its share may not hold: deliveries the server
@@ -8980,6 +9079,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
   },
   serverAccount: serverAccountDeletion,
   endedCopies,
+  privateCopies,
   dataset: doors.dataset,
   ownerAppPublication: doors.ownerAppPublication,
   ownerAppResponses: doors.ownerAppResponses,
@@ -10655,6 +10755,7 @@ const openPathOpener = createOpenPathOpener<WorkspaceSummary, BrowserWindow>({
     return confirmed;
   },
   register: async (rootPath) => {
+    await privateCopies.refuseOpening(rootPath);
     const created = await createWorkspaceFolder({
       rootPath,
       homeDir: effectiveHome(),
@@ -11284,6 +11385,7 @@ function registerIpcHandlers(): AgentDoors {
     rootPath: string,
     event?: IpcMainInvokeEvent,
   ): Promise<boolean> => {
+    await privateCopies.refuseOpening(rootPath);
     if (
       await matchesRegisteredWorkspaceRoot(
         rootPath,

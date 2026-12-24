@@ -2,6 +2,11 @@ import { VersionFilesError } from "@dohc/workspace-engine-client";
 import { describe, expect, it } from "vitest";
 import type { VersionChange } from "../versionRounds";
 import {
+  ApprovedFilesChangedError,
+  MergeStoppedError,
+  type ApprovedFiles,
+} from "../workspaces/privateCopyFiles";
+import {
   createWorkspaceVersionActions,
   type WorkspaceVersionActionDependencies,
 } from "./workspaceVersionActions";
@@ -34,6 +39,7 @@ function setup(options: { fails?: Error; current?: () => void } = {}) {
     mergeVersionIntoMain: write("merge", MERGED),
     updateVersionFromMain: write("update", MERGED),
     setVersionArchived: write("archive", undefined),
+    writeApprovedFiles: write("merge copy", {}),
     resolveConflict: write("resolve", {
       conflict: {} as never,
       remaining: { conflicts: [], nextAfterConflictId: null },
@@ -132,6 +138,23 @@ describe("workspace version actions", () => {
       const h = setup({ fails });
       await expect(h.actions.create(h.operation, { name: "Draft" }, "agent")).rejects.toBe(fails);
       expect(h.steps.includes("repaint ws-1")).toBe(repaints);
+    }
+  });
+
+  it("asks the windows to save before a private copy's merge, and syncs what it wrote", async () => {
+    const approved = {} as ApprovedFiles;
+    const h = setup();
+    await h.actions.mergeCopy(h.operation, approved);
+    expect(h.steps.slice(0, 3)).toEqual(["round", "merge copy", "repaint ws-1"]);
+    expect(h.steps).toContain("sync ws-1");
+    for (const [fails, repaints] of [
+      [new MergeStoppedError(2, new Error("The disk is full.")), true],
+      [new MergeStoppedError(0, new Error("The disk is full.")), false],
+      [new ApprovedFilesChangedError(["a.md"]), false],
+    ] as const) {
+      const stopped = setup({ fails });
+      await expect(stopped.actions.mergeCopy(stopped.operation, approved)).rejects.toBe(fails);
+      expect(stopped.steps.includes("repaint ws-1")).toBe(repaints);
     }
   });
 });

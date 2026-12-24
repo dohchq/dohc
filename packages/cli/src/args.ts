@@ -2023,6 +2023,12 @@ function endedCopyAction(input: VerbInput, name: "trash" | "keep") {
   return { copyId: workspaceId, previewToken };
 }
 
+function copyName({ operands }: VerbInput, verb: string): { name?: string } {
+  const [name, ...extra] = operands;
+  noExtraArgs(extra, `copy ${verb}`);
+  return name === undefined ? {} : { name };
+}
+
 const ACCOUNT_DELETE_STRAY =
   "account delete takes only --server and --preview-token; dohc reads the password from stdin or asks for it";
 
@@ -3065,6 +3071,44 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
       }),
       trash: declaredWrite("endedCopyTrash", (input) => endedCopyAction(input, "trash")),
       keep: declaredWrite("endedCopyKeep", (input) => endedCopyAction(input, "keep")),
+    },
+  },
+  copy: {
+    summary: "Work on a private copy of a workspace, then ask a person to merge it.",
+    notes: [
+      "A copy is a folder with the workspace's files. The workspace changes only when a person approves a merge in dohc.",
+      "In a copy's folder you can leave its name out.",
+      "For code in git, use a git worktree instead.",
+      "For you and agents you run only.",
+    ],
+    verbs: {
+      create: declaredWrite("privateCopyCreate", ({ operands }) => {
+        const [name, ...extra] = operands;
+        if (!name) fail("copy create requires a name, such as faster-checkout");
+        noExtraArgs(extra, "copy create");
+        return { name };
+      }),
+      list: declaredWrite("privateCopyList", ({ operands }) => {
+        noExtraArgs(operands, "copy list");
+        return {};
+      }),
+      update: declaredWrite("privateCopyUpdate", (input) => copyName(input, "update")),
+      review: declaredWrite("privateCopyReview", (input) => copyName(input, "review")),
+      resolve: declaredWrite("privateCopyResolve", (input) => {
+        const [file, ...extra] = input.operands;
+        if (!file) fail("copy resolve requires a path from dohc copy update");
+        noExtraArgs(extra, "copy resolve");
+        const keep = lastValue(input, "--keep");
+        if (keep !== "copy" && keep !== "workspace")
+          fail("copy resolve requires --keep copy or --keep workspace");
+        const name = lastValue(input, "--copy");
+        return { file, keep, ...(name === undefined ? {} : { name }) };
+      }),
+      merge: declaredWrite("privateCopyMerge", (input) => copyName(input, "merge")),
+      finish: declaredWrite("privateCopyFinish", (input) => ({
+        ...copyName(input, "finish"),
+        ...(input.flags.has("--discard") ? { discard: true } : {}),
+      })),
     },
   },
   update: {
