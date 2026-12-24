@@ -58,6 +58,9 @@ interface Review extends WaitingMerge {
   id: string;
   /** For each step, the first of the steps it can only merge together with. */
   together: readonly number[];
+  /** Until dohc saved that it asked, the last answer could pass for this one's, so nobody can answer. */
+  saved: boolean;
+  open: Promise<boolean>;
   /** The merge that writes the person's choice, once they made it. */
   settling?: Promise<PrivateCopyMergeAnswer>;
   answer: PromiseWithResolvers<PrivateCopyMergeAnswer>;
@@ -111,7 +114,7 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
 
   function find(workspaceId: string, reviewId: string): Review {
     const review = waiting.get(reviewId);
-    if (review?.workspace.workspaceId !== workspaceId)
+    if (!review?.saved || review.workspace.workspaceId !== workspaceId)
       throw new Error("This merge isn't waiting for an answer any more.");
     return review;
   }
@@ -134,6 +137,18 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
     }
     return isOpen(review);
   }
+  async function start(review: Review): Promise<boolean> {
+    if (!(await show(review))) return false;
+    try {
+      await review.asked();
+    } catch (error) {
+      fail(review, `dohc could not save its question, so nothing was merged: ${why(error)}`);
+    }
+    if (!isOpen(review)) return false;
+    review.saved = true;
+    dependencies.changed(review.workspace.workspaceId);
+    return true;
+  }
   function endUnanswered(reason: string, workspaceId?: string): void {
     for (const review of waiting.values())
       if (
@@ -152,7 +167,8 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
       const review = about(copyId);
       if (!review) return null;
       const { steps, notMerged, answer } = review;
-      return { steps, notMerged, open: show(review), answer: answer.promise };
+      const open = review.open.then(() => show(review));
+      return { steps, notMerged, open, answer: answer.promise };
     },
 
     /** Asks a person, who can take their time. */
@@ -163,30 +179,20 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
         ...merge,
         id: randomUUID(),
         together: stepsTogether(merge.steps),
+        saved: false,
+        open: Promise.resolve(false),
         answer: Promise.withResolvers(),
       };
       waiting.set(review.id, review);
-      dependencies.changed(merge.workspace.workspaceId);
-      const open = show(review).then(async (shown) => {
-        // Without this, the last answer could pass for the one to this question.
-        if (shown)
-          await merge
-            .asked()
-            .catch((error: unknown) =>
-              fail(
-                review,
-                `dohc could not save its question, so nothing was merged: ${why(error)}`,
-              ),
-            );
-        return isOpen(review);
-      });
-      return { open, answer: review.answer.promise };
+      review.open = start(review);
+      return { open: review.open, answer: review.answer.promise };
     },
 
     /** The ones a person can still answer. */
     list: (workspaceId: string): ListPrivateCopyReviewsResult => ({
       reviews: [...waiting.values()]
-        .filter(({ workspace, settling }) => workspace.workspaceId === workspaceId && !settling)
+        .filter((review) => review.workspace.workspaceId === workspaceId)
+        .filter(({ saved, settling }) => saved && !settling)
         .map(({ id, copy, steps, askedAtMs }) => ({
           reviewId: id,
           name: copy.name,

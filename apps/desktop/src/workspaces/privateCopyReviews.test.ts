@@ -60,19 +60,23 @@ async function asked(show = async (): Promise<void> => {}, more: CopyStep[] = []
     ...{ steps, notMerged: [".env"], askedAtMs: 1, asked: seen, merge, answered },
   };
   const { open, answer } = reviews.ask(question);
-  const reviewId = reviews.list("trip").reviews[0]!.reviewId;
   return {
-    ...{ reviews, reviewId, question, open, answer, merge, answered, seen, report },
-    ...{ steps, copyRoot },
+    ...{ reviews, question, open, answer, merge, answered, seen, report, steps, copyRoot },
+    // As a window finds it, once a person can answer.
+    listed: async () => {
+      expect(await open).toBe(true);
+      return reviews.list("trip").reviews[0]!.reviewId;
+    },
   };
 }
 
 it("shows each file as the merge would write it, and writes only what a person keeps", async () => {
-  const { reviews, reviewId, answer, merge, answered, steps, copyRoot } = await asked(undefined, [
+  const { reviews, listed, answer, merge, answered, steps, copyRoot } = await asked(undefined, [
     { path: "seats.md", change: "deleted", before: picture },
     edited("a.json", "{}\n", "{ a }\n"),
     { path: "b.json", change: "added", after: text("{}\n") },
   ]);
+  const reviewId = await listed();
   // Another workspace's window can't see it.
   expect(reviews.list("other")).toEqual({ reviews: [] });
   await expect(reviews.read("other", reviewId)).rejects.toThrow("isn't waiting");
@@ -122,11 +126,21 @@ it("answers whoever asked when no window can, or when dohc closes", async () => 
   expect(await again.answer).toBe(await unseen.answer);
   // The copy keeps what a person said before.
   expect(unseen.seen).not.toHaveBeenCalled();
-  // A question dohc can't keep is over, or that answer could pass for this one's.
-  const shown = Promise.withResolvers<void>();
+  // Until dohc saved that it asked, that answer could pass for this question's. So
+  // nobody can answer, whoever asks again waits, and a failed save ends it.
+  const [shown, saved] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()];
   const unsaved = await asked(() => shown.promise);
-  unsaved.seen.mockRejectedValue(new Error("The disk is full."));
+  unsaved.seen.mockReturnValue(saved.promise);
   shown.resolve();
+  const early = vi.fn();
+  const retry = unsaved.reviews.remind("copy")!.open.then(early);
+  await vi.waitFor(() => expect(unsaved.seen).toHaveBeenCalledOnce());
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(unsaved.reviews.list("trip")).toEqual({ reviews: [] });
+  expect(early).not.toHaveBeenCalled();
+  saved.reject(new Error("The disk is full."));
+  await retry;
+  expect(early).toHaveBeenCalledWith(false);
   expect(await unsaved.open).toBe(false);
   expect(await unsaved.answer).toMatchObject({
     code: "failed",
@@ -152,8 +166,8 @@ it("answers whoever asked when no window can, or when dohc closes", async () => 
 
 it("finishes a merge a person approved before dohc closes", async () => {
   const show = vi.fn(async () => {});
-  const { reviews, reviewId, open, answer, merge, answered, seen, report } = await asked(show);
-  expect(await open).toBe(true);
+  const { reviews, listed, answer, merge, answered, seen, report } = await asked(show);
+  const reviewId = await listed();
   expect(seen).toHaveBeenCalledOnce();
   // Asking again shows the question again.
   expect(await reviews.remind("copy")!.open).toBe(true);
@@ -186,7 +200,8 @@ it("lets a person leave out files past the ones it lists", async () => {
   const many = Array.from({ length: PRIVATE_COPY_REVIEW_FILES }, (_, i): CopyStep => ({
     ...{ path: i === 0 ? "app/last.ts" : `${i}.png`, change: "added", after: picture },
   })).reverse();
-  const { reviews, reviewId, merge, steps } = await asked(undefined, many);
+  const { reviews, listed, merge, steps } = await asked(undefined, many);
+  const reviewId = await listed();
   const { files, unlisted } = await reviews.read("trip", reviewId);
   expect(files).toHaveLength(PRIVATE_COPY_REVIEW_FILES);
   // The last one goes with the file in its folder's place.

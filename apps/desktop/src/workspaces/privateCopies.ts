@@ -471,7 +471,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
           author: await dependencies.person(),
         });
       } catch (error) {
-        if (error instanceof MergeStoppedError && error.done.length > 0) {
+        if (error instanceof MergeStoppedError) {
           await record(error.done);
           throw refuse(
             "stopped",
@@ -480,12 +480,10 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
         }
         // This one wrote nothing. An earlier one may still be unfinished.
         if (!row.merging) await patch(row.id, { merging: undefined });
+        const nothing = `Nothing was merged: ${reason(error)}`;
         if (error instanceof ApprovedFilesChangedError)
-          throw refuse("changed", `${error.message} Merge again to review it.`, error.paths);
-        throw refuse(
-          "failed",
-          `Nothing was merged: ${reason(error instanceof MergeStoppedError ? error.cause : error)}`,
-        );
+          throw refuse("changed", `${nothing} Merge again to review it.`, error.paths);
+        throw refuse("failed", nothing);
       }
       await record(chosen);
       return merged(row, now, asked.steps, chosen);

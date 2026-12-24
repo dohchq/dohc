@@ -896,7 +896,7 @@ it("names a private copy only outside its folder, and prints what needs a decisi
     ...{ changesTotal: 5, conflicts: ["d.md"], notMerged: [".env"], mergeStopped: true },
   } as const);
   for (const part of [
-    "The last merge stopped partway.",
+    "A merge stopped partway.",
     "checkout changed 5 files since its last update:\n  moved and edited a.md to b.md\n  edited c.md\n  and 3 more",
     "1 file changed in both. The copy keeps its own until you choose:\n  d.md",
     "A merge leaves these behind:\n  .env",

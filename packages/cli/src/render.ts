@@ -240,7 +240,7 @@ function renderCopyList({ copies }: CopyAnswer<"privateCopyList">): string {
     .flatMap((copy) => [
       `${lineSafe(copy.name)}, from ${lineSafe(copy.workspace)}, made ${dateTime(copy.createdAtMs)}${COPY_STATES[copy.state]}`,
       `  ${lineSafe(copy.folder)}`,
-      ...(copy.mergeStopped ? ["  Its last merge stopped partway. Merge again to finish it."] : []),
+      ...(copy.mergeStopped ? ["  A merge stopped partway. Merge again to finish it."] : []),
       ...lastMergeLine(copy).map((line) => `  ${line}`),
     ])
     .join("\n");
@@ -248,7 +248,7 @@ function renderCopyList({ copies }: CopyAnswer<"privateCopyList">): string {
 
 function renderCopyReview(review: CopyAnswer<"privateCopyReview">): string {
   return [
-    ...(review.mergeStopped ? ["The last merge stopped partway. Merge again to finish it."] : []),
+    ...(review.mergeStopped ? ["A merge stopped partway. Merge again to finish it."] : []),
     ...lastMergeLine(review),
     ...(review.changesTotal === 0
       ? [`${lineSafe(review.name)} changed nothing since its last update.`]

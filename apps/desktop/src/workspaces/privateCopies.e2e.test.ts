@@ -400,6 +400,9 @@ it.skipIf(engine.missing)("tells a run that dohc asked, and later what a person 
     expect(await w.create("work?")).toMatchObject({ root: copy.root });
     const both = await w.copies.forRun(shop, { eachUpTo: 2 });
     expect(both?.copies.sort()).toEqual(["draft", "work"]);
+    // A long name's rule could make the command too long to start.
+    await rename(join(folder, "draft"), join(folder, "d".repeat(65)));
+    expect(await w.copies.forRun(shop, { eachUpTo: 2 })).toBeNull();
     w.world.roots = [dirname(folder)];
     expect(await w.copies.forRun(shop, {})).toBeNull();
   } finally {
@@ -926,19 +929,23 @@ it.skipIf(engine.missing)("stops at a file that changes while it merges", async 
   const w = await open({ "a.txt": "a\n", "b.txt": "b\n", "c.txt": "c\n" }, approve);
   try {
     const copy = await w.create("work");
-    await rename(join(copy.root, "b.txt"), join(copy.root, "moved.txt"));
     await copy.put({ "a.txt": "a2\n" });
-    expect(await copy.changes()).toEqual(["edited a.txt", "moved b.txt moved.txt"]);
     const { write } = w.world;
-    // Someone saves the file after dohc checked them all, before it moves this one.
-    w.world.write = (approved) =>
+    // Someone saves the file after dohc checked them all, before it writes this one.
+    const whenTyped = (path: string) => (approved: ApprovedFiles) =>
       write({
         ...approved,
         read: async (file) => {
-          await put(w.real.root, { "b.txt": "typed\n" });
+          await put(w.real.root, { [path]: "typed\n" });
           return approved.read(file);
         },
       });
+    w.world.write = whenTyped("a.txt");
+    expect(await copy.merge()).toMatchObject({ ok: false, code: "changed", paths: ["a.txt"] });
+    await put(w.real.root, { "a.txt": "a\n" });
+    await rename(join(copy.root, "b.txt"), join(copy.root, "moved.txt"));
+    expect(await copy.changes()).toEqual(["edited a.txt", "moved b.txt moved.txt"]);
+    w.world.write = whenTyped("b.txt");
     expect(await copy.merge()).toMatchObject({
       ok: false,
       code: "stopped",

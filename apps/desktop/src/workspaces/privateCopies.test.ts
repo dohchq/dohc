@@ -36,6 +36,8 @@ const move = (rootPath: string, path: string) => {
   );
 };
 
+const CHANGED = { name: "ApprovedFilesChangedError", paths: ["readme.md"] };
+
 it("changes only a name's capitals where the engine says the new name is taken", async () => {
   const rootPath = await createTestScratch("dohc-capitals-");
   await writeFile(join(rootPath, "readme.md"), "# Shop\n");
@@ -52,7 +54,12 @@ it.skipIf(process.platform === "win32")("never moves a link that took a file's p
   const rootPath = await createTestScratch("dohc-link-");
   await writeFile(join(rootPath, "elsewhere.md"), "# Shop\n");
   await symlink("elsewhere.md", join(rootPath, "readme.md"));
-  await expect(move(rootPath, "new.md")).rejects.toMatchObject({
-    cause: { message: "readme.md changed after you approved the merge." },
-  });
+  await expect(move(rootPath, "new.md")).rejects.toMatchObject(CHANGED);
+});
+
+it("never moves a file that changed after dohc checked it", async () => {
+  const rootPath = await createTestScratch("dohc-changed-");
+  await writeFile(join(rootPath, "readme.md"), "# Shop, typed just now\n");
+  await expect(move(rootPath, "new.md")).rejects.toMatchObject(CHANGED);
+  expect(await readdir(rootPath)).toEqual(["readme.md"]);
 });

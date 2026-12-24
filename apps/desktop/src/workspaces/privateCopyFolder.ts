@@ -7,8 +7,10 @@ import { folderSegment } from "../ipc/workspaceRegistryIpc";
 // A run dohc starts may work in its workspace's folder, so no two workspaces
 // share one, and the names hold nothing an agent tool's rules read as a pattern.
 
-// Short enough that the rules for many copies still fit a Windows command.
+// Short enough that the rules for many copies still fit a Windows command. A
+// person can rename a folder, so the rules check the second.
 const LONGEST_NAME = 40;
+const LONGEST_IN_RULES = 64;
 
 function safeName(name: string): string | null {
   const safe = name.normalize("NFC").replace(/[^\p{L}\p{M}\p{N}._ -]+/gu, " ");
@@ -58,8 +60,9 @@ export async function isAt(made: string, chosen: string): Promise<boolean> {
   return name.normalize("NFC") === basename(chosen);
 }
 
-/** Whether every agent tool reads this folder's path in a rule as it is, never as a pattern. */
+/** Whether every agent tool takes this folder's path in a rule, and reads it as it is, never as a pattern. */
 export function fitsToolRules(folder: string): boolean {
+  if (basename(folder).length > LONGEST_IN_RULES) return false;
   const windows = process.platform === "win32";
   if (windows ? !/^[a-z]:\\/iu.test(folder) : folder.includes("\\")) return false;
   const path = windows ? folder.slice(2).replaceAll("\\", "/") : folder;
