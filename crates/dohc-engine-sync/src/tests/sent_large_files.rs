@@ -244,6 +244,9 @@ fn film_sha(film_number: u8) -> &'static str {
         [usize::from(film_number)]
 }
 
+/// Something someone does on a computer.
+type Act<'a> = &'a dyn Fn(&mut Computer);
+
 struct Computer {
     engine: EngineStore,
     name: &'static str,
@@ -1124,7 +1127,7 @@ fn a_film_that_is_large_again_is_sent() {
 /// when the film was large still can't go as they were made.
 #[test]
 fn a_film_that_is_ordinary_again_sends_none_of_its_large_changes() {
-    let then: [&dyn Fn(&mut Computer); 4] = [
+    let then: [Act<'_>; 4] = [
         &|desk| desk.rename("film.mov", "cut.mov"),
         &|desk| {
             desk.save("film.mov", 2);
@@ -1187,11 +1190,13 @@ fn a_film_that_was_large_for_a_while_sends_nothing() {
     let relay = Relay::default();
     let mut desk = Computer::new("desk", &relay);
     let mut laptop = Computer::new("laptop", &relay);
+    desk.save("film.mov", 1);
     desk.save("film.mov", 0);
     settle(&relay, &mut [&mut desk, &mut laptop]);
     desk.syncs = false;
-    desk.save("film.mov", 1);
+    desk.roll_back("film.mov");
     desk.save("film.mov", 0);
+    assert_eq!(desk.tracks("main", "film.mov"), Some(false));
     desk.journal_all();
     settle(&relay, &mut [&mut desk, &mut laptop]);
     assert_everywhere(&[&mut desk, &mut laptop], "film.mov 0");
@@ -1202,7 +1207,7 @@ fn a_film_that_was_large_for_a_while_sends_nothing() {
 /// from the main version, but nobody was told that the draft had it.
 #[test]
 fn a_draft_does_not_delete_a_film_nobody_was_told_it_had() {
-    let then: [&dyn Fn(&mut Computer); 3] = [
+    let then: [Act<'_>; 3] = [
         &|desk| desk.delete_and("draft", "film.mov", ""),
         &|desk| {
             desk.rename_in("draft", "film.mov", "cut.mov");
@@ -1500,7 +1505,7 @@ fn a_draft_is_not_given_a_film_it_lost_before_that_was_sent() {
 }
 
 /// The film changes on two computers at once, and one or both people answer.
-fn an_edit_on_each_side(first: &dyn Fn(&mut Computer), second: &dyn Fn(&mut Computer)) {
+fn an_edit_on_each_side(first: Act<'_>, second: Act<'_>) {
     use ResolveConflictKind::{ApplyIncoming, KeepCurrent};
     let answers = [KeepCurrent, ApplyIncoming];
     let mut third_syncs_first = false;
@@ -1746,7 +1751,7 @@ fn a_question_that_shows_another_film_is_another_question() {
 #[test]
 fn a_question_that_shows_another_incoming_film_is_another_question() {
     use ResolveConflictKind::{ApplyIncoming, KeepCurrent};
-    let then: [(&dyn Fn(&mut Computer), &str); 3] = [
+    let then: [(Act<'_>, &str); 3] = [
         (&|laptop| laptop.save("film.mov", 4), "film.mov 4"),
         (&|laptop| laptop.rename("film.mov", "cut.mov"), "cut.mov 3"),
         (&|laptop| laptop.delete("film.mov"), ""),
