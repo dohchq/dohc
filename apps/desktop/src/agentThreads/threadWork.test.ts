@@ -104,16 +104,35 @@ test("a subagent's work counts for the thread above it, through one that has end
 test("a thread that waits on the person isn't at work, and its end still counts", async () => {
   put("a", { status: "running", runId: "r1", prompt: true });
   const { read } = reader();
-  expect((await read("a")).get("a")).toEqual({ working: false, runIds: [] });
+  const waits = { working: false, runIds: [], waiting: true };
+  expect((await read("a")).get("a")).toEqual(waits);
   wait(15_000);
   put("a", { prompt: false });
   expect((await read("a")).get("a")).toEqual({ working: true, runIds: ["r1"] });
   wait();
   put("a", { status: "waiting", updatedAtMs: now });
-  expect((await read("a")).get("a")).toEqual({ working: false, runIds: [] });
+  expect((await read("a")).get("a")).toEqual(waits);
+  // It moved long before the next read, which does not list it.
+  put("a", { updatedAtMs: 1 });
+  wait();
+  expect((await read("a")).get("a")).toEqual(waits);
   wait();
   ends("a");
-  expect((await read("a")).get("a")).toMatchObject({ lastRun: { id: "r1", finished: true } });
+  expect((await read("a")).get("a")).toEqual({
+    working: false,
+    runIds: [],
+    lastRun: { id: "r1", finished: true, endedAtMs: now },
+  });
+});
+
+test("a thread that waited before dohc began to look, or whose subagent does, waits", async () => {
+  put("a", { status: "waiting", runId: "r1", updatedAtMs: 1 });
+  put("b", { status: "running", runId: "r2" });
+  put("sub", { subagentOf: "b", status: "running", runId: "r3", prompt: true });
+  const { read } = reader();
+  const work = await read("a", "b");
+  expect(work.get("a")).toEqual({ working: false, runIds: [], waiting: true });
+  expect(work.get("b")).toEqual({ working: true, runIds: ["r2"], waiting: true });
 });
 
 test("a busy project is read until the pages reach the last read, and no further", async () => {

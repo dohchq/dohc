@@ -133,8 +133,9 @@ export function createCanvasThreads(deps: {
       const threads = (of: LocalLink[]) => [...new Set(of.map((row) => row.threadId))].sort();
       const work = await threadWork.read(threads(mine), threads(rows), fresh);
       if (!(await owns())) return [];
-      return mine.map(({ id, threadId }) => ({
+      return mine.map(({ id, canvasId, threadId }) => ({
         linkId: id,
+        canvasId,
         ...(work.get(threadId) ?? { working: false, runIds: [] }),
       }));
     },

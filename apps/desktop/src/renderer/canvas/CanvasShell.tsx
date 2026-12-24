@@ -19,6 +19,7 @@ import {
 import { flushSync } from "react-dom";
 import {
   Archive,
+  ArchiveRestore,
   ArrowUpRight,
   Check,
   ChevronDown,
@@ -115,7 +116,7 @@ import {
   useSourcesOpening,
   widgetHeading,
 } from "./canvasReport";
-import { type ChatThreadReads, useChatThreadReads } from "../workbench/chatThreadView";
+import { agentAsks, type ChatThreadReads, useChatThreadReads } from "../workbench/chatThreadView";
 import { PendingSendNotices } from "../workbench/pendingSends";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession, WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -289,6 +290,14 @@ const widgetCount = ({ cards }: Layout) =>
   cards.length === 1 ? "1 widget" : cards.length + " widgets";
 const toggle = (ids: string[], id: string) =>
   ids.includes(id) ? ids.filter((i) => i !== id) : [id, ...ids];
+// Settling stops no agent, so it says what goes on out of sight.
+function settledWords({ working, waiting }: { working: boolean; waiting: boolean }) {
+  if (working && waiting)
+    return "Canvas settled. Agents are still working there, and one is waiting for you.";
+  if (working) return "Canvas settled. An agent is still working there.";
+  if (waiting) return "Canvas settled. An agent there is waiting for you.";
+  return "Canvas settled.";
+}
 const blankCamera = { x: 0, y: 0, zoom: 1 };
 function starterLayout(records: CanvasRecord[], source?: Layout): Layout {
   const title = starterTitle(
@@ -806,10 +815,12 @@ function Desk({
   );
   const settledSet = new Set(prefs.settled);
   const pinnedSet = new Set(prefs.pinned);
+  // A settled canvas opens only when the person asks for it.
   const current =
-    records.find((r) => r.layout.id === prefs.current && !settledSet.has(r.layout.id)) ??
+    records.find((r) => r.layout.id === prefs.current) ??
     records.find((r) => !settledSet.has(r.layout.id));
   const id = current?.layout.id;
+  const lookingAtSettled = !!id && settledSet.has(id);
   const t3 = useWorkspaceQuery(session, {
     key: "t3-code-available",
     load: () => bridge().readT3CodeConnection({}),
@@ -1913,16 +1924,20 @@ function Desk({
     if (roomReveal.canvas === id && card) stage.current?.reveal(card.bounds);
   }, [roomReveal, id, current]);
 
+  // Only `reopen` takes a canvas out of Settled. Looking at one, or editing it, leaves it there.
   function select(canvas: string) {
     if (!live.current) return;
     if (selected.current && selected.current !== canvas) previous.current = selected.current;
-    setPrefs((p) => ({ ...p, current: canvas, settled: p.settled.filter((i) => i !== canvas) }));
+    setPrefs((p) => ({ ...p, current: canvas }));
     setActive(null);
     setFocusFile(undefined);
     setLanding(null);
     setFocusRoom(undefined);
     setExpanded(null);
     close();
+  }
+  function reopen(canvas: string) {
+    setPrefs((p) => ({ ...p, settled: p.settled.filter((i) => i !== canvas) }));
   }
   async function create(source?: Layout) {
     if (inFlight.current || !live.current) return;
@@ -1988,6 +2003,9 @@ function Desk({
   }
   function settle(record: CanvasRecord) {
     const canvas = record.layout.id;
+    const { working, waiting } = agentWatch.doing(canvas, record.channel.id);
+    // Only the Room in front is read as it changes. An older read can hold a question answered since.
+    const asks = id === canvas && agentAsks(roomReads, record.channel.id);
     setRunning((all) => all.filter((v) => v.canvas !== canvas));
     const next = deskCallbackRef.current.replacementFor(canvas);
     setPrefs((p) => ({
@@ -2000,9 +2018,9 @@ function Desk({
       setExpanded(null);
     }
     close();
-    notice("Canvas settled.", () => {
+    notice(settledWords({ working, waiting: waiting || asks }), () => {
+      reopen(canvas);
       if (id === canvas) select(canvas);
-      else setPrefs((p) => ({ ...p, settled: p.settled.filter((i) => i !== canvas) }));
     });
   }
   async function changeDeletion(record: CanvasRecord, deleting: boolean) {
@@ -2108,6 +2126,7 @@ function Desk({
   function canvasActions(record: CanvasRecord): MenuEntry[] {
     const canvas = record.layout.id;
     const pinned = pinnedSet.has(canvas);
+    const settled = settledSet.has(canvas);
     return [
       {
         id: "pin",
@@ -2167,12 +2186,22 @@ function Desk({
         },
       },
       "separator",
-      {
-        id: "settle",
-        label: "Settle canvas",
-        icon: <Archive size={15} />,
-        onSelect: () => settle(record),
-      },
+      settled
+        ? {
+            id: "reopen",
+            label: "Reopen canvas",
+            icon: <ArchiveRestore size={15} />,
+            onSelect: () => {
+              close();
+              reopen(canvas);
+            },
+          }
+        : {
+            id: "settle",
+            label: "Settle canvas",
+            icon: <Archive size={15} />,
+            onSelect: () => settle(record),
+          },
       {
         id: "delete",
         label: "Delete canvas",
@@ -2707,7 +2736,8 @@ function Desk({
       onSelect: () => show("settings"),
     },
   ];
-  if (current && !multiple)
+  // A settled canvas has no tab to hold its menu.
+  if (current && (!multiple || lookingAtSettled))
     workspaceActions.push(
       "separator",
       { section: current.layout.title },
@@ -3120,6 +3150,20 @@ function Desk({
               onClick={runtime.openVersion.backToMain}
             >
               Back to Main
+            </button>
+          </div>
+        )}
+        {lookingAtSettled && current && (
+          <div
+            className="cv-version"
+            role="status"
+            aria-label="Settled canvas"
+            title={current.layout.title}
+          >
+            <Archive size={15} aria-hidden />
+            <span>Settled: {current.layout.title}</span>
+            <button className="cv-btn" onClick={() => reopen(current.layout.id)}>
+              Reopen
             </button>
           </div>
         )}

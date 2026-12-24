@@ -161,6 +161,17 @@ export interface ChatThreadReads {
 
 export const emptyChatThreadReads = (): ChatThreadReads => ({ lanes: new Map(), version: 0 });
 
+/** Whether an agent's question in a channel still has no answer, as its conversation last showed. */
+export function agentAsks({ lanes }: ChatThreadReads, channelId: string): boolean {
+  for (const [key, { messages, decisions }] of lanes) {
+    if (!key.includes(`:lane:${channelId}:`)) continue;
+    const open = new Set(decisions.flatMap((d) => (d.state === "open" ? [d.messageId] : [])));
+    if (messages.some((m) => m.authorKind === "agent" && !m.deletedAtMs && open.has(m.id)))
+      return true;
+  }
+  return false;
+}
+
 // `linked`: the workspace has a server, which names its people.
 export function useChatThreadReads(linked: boolean): ChatThreadReads {
   const [reads] = useState(emptyChatThreadReads);

@@ -41,6 +41,7 @@ export function lightOf(
 }
 
 type Run = { id: string; finished: boolean; endedAtMs: number };
+type Doing = { working: boolean; waiting: boolean };
 
 /**
  * Watches one home for agents at work, and lights the widgets they work in.
@@ -135,6 +136,10 @@ export function createAgentWatch(deps: {
     };
   }
 
+  // What the last reads said, for a canvas that is about to go out of sight.
+  let inRooms = new Map<string, Doing>();
+  let inThreads: readonly (Doing & { canvasId: string })[] = [];
+
   const roomRuns = runs(true);
   let forwarded = new Set<string>();
   let posts: Map<string, { id: string; atMs: number }> | undefined;
@@ -151,6 +156,12 @@ export function createAgentWatch(deps: {
     const byRoom = new Map<string, ListChatUnreadResult["chats"][number]>();
     for (const chat of chats) if (!byRoom.has(chat.channelId)) byRoom.set(chat.channelId, chat);
     const rows = [...byRoom].map(([id, chat]) => ({ key: "room:" + id, chat }));
+    inRooms = new Map(
+      [...byRoom].map(([id, { activeRun, agentWork }]) => [
+        id,
+        { working: !!activeRun || !!agentWork?.forwarded, waiting: !!agentWork?.waiting },
+      ]),
+    );
     const known = posts;
     posts = new Map(known);
     for (const { key, chat } of rows) {
@@ -176,6 +187,7 @@ export function createAgentWatch(deps: {
     if (roomFailures > 1) {
       roomRuns.lose();
       forward(new Set());
+      inRooms = new Map();
     }
     clearTimeout(roomTimer);
     if (started) roomTimer = setTimeout(() => deps.readRooms(), retryIn(roomFailures));
@@ -197,11 +209,15 @@ export function createAgentWatch(deps: {
     if (work) {
       threadFailures = 0;
       threadRuns.read(work.map(({ linkId, ...of }) => ({ key: "thread:" + linkId, ...of })));
+      inThreads = work.map(({ waiting, ...of }) => ({ ...of, waiting: !!waiting }));
       // With no thread linked there is nothing to watch until one is.
       if (work.length) next = THREADS_MS;
     } else {
       threadFailures += 1;
-      if (threadFailures > 1) threadRuns.lose();
+      if (threadFailures > 1) {
+        threadRuns.lose();
+        inThreads = [];
+      }
       next = retryIn(threadFailures);
     }
     if (next !== undefined) threadTimer = setTimeout(() => void readThreads(), next);
@@ -211,6 +227,13 @@ export function createAgentWatch(deps: {
     lights,
     rooms,
     roomsFailed,
+    /** What agents do on one canvas, in its Room and its threads, as last read. */
+    doing(canvasId: string, channelId: string): Doing {
+      const all: Doing[] = inThreads.filter((thread) => thread.canvasId === canvasId);
+      const room = inRooms.get(channelId);
+      if (room) all.push(room);
+      return { working: all.some((d) => d.working), waiting: all.some((d) => d.waiting) };
+    },
     /** The canvas shown, or what is on it, changed. */
     placed(): void {
       changes.placed();

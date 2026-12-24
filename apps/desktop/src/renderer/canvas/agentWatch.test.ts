@@ -352,3 +352,26 @@ it.each([
   watch.rooms(row(false, old));
   expect(room().lit).toBe(false);
 });
+
+it("says what agents do on one canvas, until it can no longer read them", async () => {
+  readCanvasThreadWork.mockResolvedValue([
+    { linkId: "t", canvasId: "c", working: true, runIds: ["1"] },
+    { linkId: "u", canvasId: "c", working: false, runIds: [], waiting: true },
+    { linkId: "v", canvasId: "other", working: true, runIds: ["2"] },
+  ]);
+  expect(watch.doing("c", "r")).toEqual({ working: false, waiting: false });
+  show(true);
+  await wait(0);
+  expect(watch.doing("c", "r")).toEqual({ working: true, waiting: true });
+  expect(watch.doing("other", "s")).toEqual({ working: true, waiting: false });
+
+  readCanvasThreadWork.mockRejectedValue(new Error("no T3 Code"));
+  await wait(60_000);
+  expect(watch.doing("c", "r")).toEqual({ working: false, waiting: false });
+  watch.rooms(row(false, { waiting: true }));
+  expect(watch.doing("c", "r")).toEqual({ working: false, waiting: true });
+  watch.rooms(row(true));
+  expect(watch.doing("c", "r")).toEqual({ working: true, waiting: false });
+  watch.rooms(row(false));
+  expect(watch.doing("c", "r")).toEqual({ working: false, waiting: false });
+});

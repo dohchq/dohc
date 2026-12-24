@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { Card } from "@dohc/workspace-contracts/canvas";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type {
   VersionRoundMessage,
@@ -14,6 +14,7 @@ import {
   type WorkspaceActivityScope,
 } from "../../ipc/workspaceActivityBroadcast";
 import { createDesktopWorkspaceCallbacks } from "../../workspaces/desktopWorkspaceCallbacks";
+import type { NoticeTarget } from "../../notices/noticeTarget";
 import type { RegistryEntry } from "../../workspaces/registryStore";
 import { createWorkspaceAuthorityOwner } from "../../workspaces/workspaceAuthorityOwner";
 import { WorkspaceFileListingCache } from "../../workspaces/workspaceFileListingCache";
@@ -87,7 +88,14 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
   const appOpens: string[] = [];
   const writes: { relativePath: string; text: string; expectedVersionId?: string }[] = [];
   let round: ((message: VersionRoundMessage) => void) | undefined;
-  const held: { lookup?: Promise<void>; activeRun?: boolean; lastRun?: object } = {};
+  const held: {
+    lookup?: Promise<void>;
+    activeRun?: boolean;
+    lastRun?: object;
+    // By Room, what an agent's own thread does with a message forwarded from it.
+    rooms?: Record<string, { forwarded: boolean; waiting?: true }>;
+    threads?: { canvasId: string; working: boolean; waiting?: true }[];
+  } = {};
   let finished = (_event: { workspaceId: string; channelId: string }) => {};
   const cache = new WorkspaceFileListingCache();
   const attachment = Symbol("home");
@@ -202,10 +210,12 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
           kind: "channel",
           unreadCount: 0,
           activeRun,
-          agentWork: { forwarded: false, lastRun },
+          agentWork: { forwarded: false, lastRun, ...held.rooms?.[roomId] },
         })),
       };
     },
+    readCanvasThreadWork: async () =>
+      (held.threads ?? []).map((thread) => ({ linkId: thread.canvasId, runIds: [], ...thread })),
   };
   vi.stubGlobal(
     "dohcDesktop",
@@ -258,7 +268,7 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
     chatDispatchService: { scanWorkspace: async () => undefined },
     collectionAutomationsOf: () => ({ handleWatcherEvents: () => undefined }),
   });
-  render(
+  const shell = (activation?: { id: number; target: NoticeTarget }) => (
     <PendingSendsProvider workspaceId={HOME.workspaceId}>
       <ReactionStoreProvider workspaceId={HOME.workspaceId}>
         <CanvasShell
@@ -267,10 +277,12 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
           settings={null}
           accountDeletion={{ attach: () => () => undefined, reviewing: () => false } as never}
           refreshWorkspaceRegistry={async () => [HOME]}
+          {...(activation ? { activation } : {})}
         />
       </ReactionStoreProvider>
-    </PendingSendsProvider>,
+    </PendingSendsProvider>
   );
+  let view = render(shell());
   const settle = () => act(async () => void (await vi.advanceTimersByTimeAsync(3_000)));
   await waitFor(() => expect(reads.layouts).toBeGreaterThanOrEqual(layouts.length));
   // The desk reconciles every canvas once after it opens.
@@ -305,6 +317,17 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
     clearCanvases,
     texts,
     folders: layouts.map((layout) => canvasFolder(layout.id)),
+    ids: layouts.map((layout) => layout.id),
+    /** Follows a Notice's link. */
+    follow: async (target: NoticeTarget) => {
+      view.rerender(shell({ id: 1, target }));
+      await settle();
+    },
+    restart: async () => {
+      view.unmount();
+      view = render(shell());
+      await settle();
+    },
     after,
     apps,
     open,
@@ -630,4 +653,116 @@ it("offers a canvas whose creation was interrupted only in the version it was st
   await home.changeVersion("main");
   expect(resume()).toEqual([]);
   expect(localStorage.getItem("dohc:canvas:home:pending:v1")).toBe(plan);
+});
+
+const tabs = () => [...document.querySelectorAll("[data-cv-tab]")].map((tab) => tab.textContent);
+const shownCanvas = () =>
+  document.querySelector("[data-current-canvas]")?.getAttribute("aria-label");
+const settledSign = () => screen.queryByRole("status", { name: "Settled canvas" });
+async function settleCanvas(title: string) {
+  fireEvent.contextMenu(screen.getByRole("button", { name: title }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Settle canvas", hidden: true }));
+}
+async function openSettled(title: string) {
+  fireEvent.click(screen.getByRole("button", { name: "All canvases" }));
+  fireEvent.click(screen.getByRole("button", { name: /^Settled \d/ }));
+  fireEvent.click(screen.getByRole("button", { name: title }));
+  await waitFor(() => expect(shownCanvas()).toBe(title));
+}
+
+it("shows a settled canvas without bringing it back, until the person reopens it", async () => {
+  const home = await openHome([card]);
+  await settleCanvas("Fair");
+  expect(tabs()).not.toContain("Fair");
+  expect(settledSign()).toBeNull();
+
+  await openSettled("Fair");
+  expect(settledSign()?.textContent).toContain("Settled: Fair");
+  expect(tabs()).not.toContain("Fair");
+
+  // An edit saves and leaves it settled.
+  const widget = document.querySelector<HTMLElement>(
+    `[data-current-canvas] [data-cv-id="${card.id}"]`,
+  )!;
+  act(() => widget.querySelector<HTMLElement>(".cv-grip")!.focus());
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowRight", code: "ArrowRight" });
+  await home.settle();
+  expect(home.writes.map((write) => write.relativePath)).toEqual([
+    `${home.folders[0]}/canvas.dohc.json`,
+  ]);
+  expect(settledSign()).not.toBeNull();
+
+  await home.restart();
+  expect(shownCanvas()).toBe("Fair");
+  expect(settledSign()).not.toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Shop" }));
+  await waitFor(() => expect(shownCanvas()).toBe("Shop"));
+  expect(settledSign()).toBeNull();
+  expect(tabs()).not.toContain("Fair");
+
+  await openSettled("Fair");
+  fireEvent.click(screen.getByRole("button", { name: "Reopen" }));
+  expect(shownCanvas()).toBe("Fair");
+  expect(settledSign()).toBeNull();
+  expect(tabs()).toContain("Fair");
+});
+
+it("leaves a canvas settled when a Notice about its Room opens it", async () => {
+  const home = await openHome([{ ...card, reference: "room" }]);
+  await settleCanvas("Fair");
+  await home.follow({ to: "chat-channel", channel: "room-0" });
+  expect(shownCanvas()).toBe("Fair");
+  expect(settledSign()).not.toBeNull();
+  expect(tabs()).not.toContain("Fair");
+});
+
+it("brings a canvas back with Undo right after settling it", async () => {
+  await openHome();
+  fireEvent.click(screen.getByRole("button", { name: "Fair" }));
+  await waitFor(() => expect(shownCanvas()).toBe("Fair"));
+  await settleCanvas("Fair");
+  expect(shownCanvas()).not.toBe("Fair");
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  expect(shownCanvas()).toBe("Fair");
+  expect(settledSign()).toBeNull();
+  expect(tabs()).toContain("Fair");
+});
+
+it("says when agents go on, or wait for the person, on the canvas being settled", async () => {
+  const home = await openHome();
+  const [fair, shop, notes] = home.ids as [string, string, string];
+  home.held.rooms = {
+    "room-0": { forwarded: true },
+    "room-1": { forwarded: false, waiting: true },
+  };
+  home.held.threads = [
+    { canvasId: fair, working: false, waiting: true },
+    { canvasId: shop, working: false },
+    { canvasId: notes, working: true },
+  ];
+  await home.after(() => {
+    home.statusChanged(home.entry);
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  for (const [title, words] of [
+    ["Fair", "Canvas settled. Agents are still working there, and one is waiting for you."],
+    ["Shop", "Canvas settled. An agent there is waiting for you."],
+    ["Notes", "Canvas settled. An agent is still working there."],
+  ] as const) {
+    await settleCanvas(title);
+    const said = await screen.findByText(words);
+    const notice = said.closest<HTMLElement>('[data-testid="workspace-shell-notice"]')!;
+    expect(within(notice).getByRole("button", { name: "Undo" })).toBeTruthy();
+    // Nothing asks first.
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+  }
+});
+
+it("says only that the canvas is settled when no agent is at work there", async () => {
+  const home = await openHome();
+  home.held.rooms = { "room-1": { forwarded: true } };
+  await home.after(() => home.statusChanged(home.entry));
+  await settleCanvas("Fair");
+  expect(await screen.findByText("Canvas settled.")).toBeTruthy();
 });

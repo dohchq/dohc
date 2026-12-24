@@ -3244,11 +3244,13 @@ export const ListChatUnreadResult = z.object({
       folderPath: PATH_STRING.optional(),
       activeRun: z.boolean().optional(),
       // What agents did in it in the last minute, and whether a thread the
-      // person linked is working on its message. Absent in a received share.
+      // person linked is working on its message or waits on them. Absent in a
+      // received share.
       agentWork: z
         .object({
           runId: z.string().min(1).optional(),
           forwarded: z.boolean(),
+          waiting: z.literal(true).optional(),
           lastRun: z
             .object({ id: z.string().min(1), finished: z.boolean(), endedAtMs: z.number() })
             .optional(),
@@ -8865,7 +8867,10 @@ export type CanvasThreadView = z.infer<typeof CanvasThreadView>;
 // What agents do in a linked thread, and in the subagents under it.
 export const CanvasThreadWork = z.strictObject({
   linkId: z.uuid(),
+  canvasId: z.uuid(),
   working: z.boolean(),
+  // One of them waits on the person, for an answer or an approval.
+  waiting: z.literal(true).optional(),
   runIds: z.array(z.string()),
   // The newest run seen to end since dohc began to look.
   lastRun: z

@@ -10,6 +10,8 @@ export interface ThreadWork {
   working: boolean;
   // The runs at work, so a run's end can be matched with the run that was seen.
   runIds: string[];
+  // One of them waits on the person, for an answer or an approval.
+  waiting?: true;
   // The newest run seen to end since dohc began to look.
   lastRun?: { id: string; finished: boolean; endedAtMs: number };
 }
@@ -39,8 +41,10 @@ interface Known {
   runId: string | null;
   open: boolean;
   atWork: boolean;
+  waits: boolean;
   askedAtMs: number;
 }
+type Now = { working: Map<string, string[]>; waiting: Set<string> };
 type Row = Omit<T3CodeThreadActivity, "updatedAtMs"> & { endedAtMs: number | null };
 
 // The refusal itself when it is about one thread or project, which must not hide the others.
@@ -72,7 +76,7 @@ export function createThreadWork(
   // The same, for a linked thread whose project isn't known yet.
   const homeless = new Map<string, number>();
   const readAt = new Map<string, number>();
-  const answers = new Map<string, { working: Map<string, string[]>; failed: boolean }>();
+  const answers = new Map<string, Now & { failed: boolean }>();
   let last: { key: string; atMs: number; work: Promise<Map<string, ThreadWork>> } | null = null;
   let reads: Promise<unknown> = Promise.resolve();
 
@@ -119,7 +123,11 @@ export function createThreadWork(
     return waiting;
   }
 
-  async function readProject(projectId: string, linked: Set<string>, signal: AbortSignal) {
+  async function readProject(
+    projectId: string,
+    linked: Set<string>,
+    signal: AbortSignal,
+  ): Promise<Now> {
     const startedAtMs = nowMs();
     const before = readAt.get(projectId);
     const rows = new Map<string, Row & { updatedAtMs?: number }>();
@@ -164,9 +172,9 @@ export function createThreadWork(
     });
 
     const working = new Map<string, string[]>();
-    const asked: { row: Row; above: string[] }[] = [];
+    const asked: { row: Row; above: string[]; now: Known }[] = [];
     for (const row of rows.values()) {
-      const { threadId, runId, status } = row;
+      const { threadId, runId, status, waiting } = row;
       const above = await linkedAbove(threadId, linked, signal);
       if (!above) {
         askAgain(threadId);
@@ -179,11 +187,12 @@ export function createThreadWork(
       const was = known.get(threadId);
       const open = OPEN.includes(status);
       const atWork = AT_WORK.includes(status);
-      const now = { projectId, runId, open, atWork, askedAtMs: startedAtMs };
+      const waits = open && (waiting || status === "waiting");
+      const now = { projectId, runId, open, atWork, waits, askedAtMs: startedAtMs };
       if (open) {
         known.set(threadId, now);
         unsure.delete(threadId);
-        if (atWork) asked.push({ row, above });
+        if (atWork) asked.push({ row, above, now });
         continue;
       }
       prompts.delete(threadId);
@@ -209,14 +218,20 @@ export function createThreadWork(
       known.set(threadId, now);
       unsure.delete(threadId);
     }
-    await each(asked, async ({ row, above }) => {
-      if (await waitsOnPerson(row, signal)) return;
+    await each(asked, async ({ row, above, now }) => {
+      now.waits = await waitsOnPerson(row, signal);
+      if (now.waits) return;
       for (const id of above)
         working.set(id, [...(working.get(id) ?? []), ...(row.runId === null ? [] : [row.runId])]);
     });
+    // One that waits is not in every read, so this goes by what is known of it.
+    const waiting = new Set<string>();
+    for (const [id, is] of known)
+      if (is.projectId === projectId && is.waits)
+        for (const above of (await linkedAbove(id, linked, signal)) ?? []) waiting.add(above);
     if (parents.size > PARENTS_MAX) parents.clear();
     readAt.set(projectId, startedAtMs);
-    return working;
+    return { working, waiting };
   }
 
   async function lookAll(wanted: string[], all: string[], fresh: boolean, signal: AbortSignal) {
@@ -229,9 +244,14 @@ export function createThreadWork(
           if (sinceMs === undefined) homeless.set(id, nowMs());
           return;
         }
-        const { projectId } = is;
+        const { projectId, runId, status } = is;
         projects.set(id, projectId);
         homeless.delete(id);
+        // It waited before dohc began to look, and the first read lists only threads at work.
+        if (status === "waiting" && !known.has(id)) {
+          const askedAtMs = nowMs();
+          known.set(id, { projectId, runId, open: true, atWork: false, waits: true, askedAtMs });
+        }
         // Reads of the project went on without it, so its own cutoff is older than theirs.
         if (sinceMs !== undefined && !known.has(id) && !unsure.has(id))
           unsure.set(id, {
@@ -245,21 +265,23 @@ export function createThreadWork(
     for (const projectId of new Set(wanted.map((id) => projects.get(id)))) {
       if (projectId === undefined) continue;
       const linked = all.filter((id) => projects.get(id) === projectId);
-      const working = await unlessRefused(readProject(projectId, new Set(linked), signal));
+      const read = await unlessRefused(readProject(projectId, new Set(linked), signal));
       const was = answers.get(projectId);
-      if (working instanceof T3CodeError) {
+      if (read instanceof T3CodeError) {
         // The project may be gone, or its threads elsewhere. One refusal ends no light,
         // except for a window that asks what is true now.
         for (const id of linked) projects.delete(id);
-        const kept = was && !was.failed && !fresh ? was.working : new Map<string, string[]>();
-        answers.set(projectId, { working: kept, failed: true });
-      } else answers.set(projectId, { working, failed: false });
-      const now = answers.get(projectId)!.working;
+        const kept: Now =
+          was && !was.failed && !fresh ? was : { working: new Map(), waiting: new Set() };
+        answers.set(projectId, { ...kept, failed: true });
+      } else answers.set(projectId, { ...read, failed: false });
+      const { working, waiting } = answers.get(projectId)!;
       for (const id of linked) {
         const lastRun = ends.get(id);
         work.set(id, {
-          working: now.has(id),
-          runIds: now.get(id) ?? [],
+          working: working.has(id),
+          runIds: working.get(id) ?? [],
+          ...(waiting.has(id) ? { waiting: true as const } : {}),
           ...(lastRun ? { lastRun } : {}),
         });
       }
