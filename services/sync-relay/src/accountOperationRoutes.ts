@@ -49,9 +49,11 @@ import {
   runPhoneDocumentCollectionWrite,
 } from "./phoneDocumentCollections";
 import { bearerAccountSession } from "./accountWorkspaceRoutes";
+import type { ActiveRuns } from "./activeRuns";
 import type { ChatWakeWaits } from "./chatWakeRoutes";
 import { badRequest, isServerBusy, notFound, RelayError, relayError } from "./errors";
 import type { PhonePages } from "./phonePages";
+import { runDeletedFiles } from "./deletedFiles";
 import { runPhoneSearch, SearchNeedsTextError } from "./phoneSearch";
 import {
   isPhoneSketchOperation,
@@ -115,6 +117,8 @@ export function accountOperationMaxBodyBytes(operation: string): number {
         ? SAVE_SKETCH_MAX_BODY_BYTES
         : ACCOUNT_OPERATION_MAX_BODY_BYTES;
 }
+// How long a browser's search waits for a copy still being filled before it says so. The browser asks again.
+const FILLING_WAIT_MS = 5_000;
 // How long the arguments take to arrive.
 const BODY_RECEIPT_MS = 10_000;
 const SAVE_SKETCH_BODY_RECEIPT_MS = 30_000;
@@ -147,6 +151,7 @@ const COMPRESSIBLE_READ_OPS: ReadonlySet<string> = new Set([
   "documentRead",
   "chatContext",
   "searchWorkspace",
+  "deletedFiles",
   "apps",
   "appReview",
   "appSource",
@@ -219,7 +224,7 @@ export function parseAccountOperationRoute(parts: readonly string[]): AccountOpe
  * workspace it owns, through this server's copy of it, while it shows on the
  * phone; its published apps (phoneApps.ts); its transactional Collections
  * (phoneCollections.ts); its change feed, at `GET .../ops/changes?since=&hold=`;
- * and its wake changes there, at `GET .../ops/wakeChanges?since=&hold=`. Only
+ * and its wake changes there, at `GET .../ops/wakeChanges?since=&hold=&runs=`. Only
  * a Bearer session reaches them, except a page open or a search share-web forwards for the
  * owner's browser.
  * The route checks the operation and the owner before it
@@ -243,6 +248,8 @@ export function createAccountOperationRoute(options: {
   feedWaits: AccountFeedWaits;
   /** The account's wake reads, which wake changes park in. */
   wakeWaits: Pick<ChatWakeWaits, "wait">;
+  /** The agents the account's computers say are running, which wake changes answer when asked. */
+  runs: Pick<ActiveRuns, "read">;
   /** The account's name, which a write's author takes. */
   lookupUserDisplayName?: LookupUserDisplayName;
   refreshMentionAccountNames?: RefreshMentionAccountNames;
@@ -364,6 +371,7 @@ export function createAccountOperationRoute(options: {
     const docCollectionRead = isPhoneDocumentCollectionReadOperation(route.operation);
     const docCollectionWrite = isPhoneDocumentCollectionWriteOperation(route.operation);
     const write = isPhoneWriteOperation(route.operation);
+    const deletedFiles = route.operation === "deletedFiles";
     const workReferences = route.operation === PHONE_WORK_REFERENCES;
     const shareFileLink =
       options.phoneShareLinks !== undefined && route.operation === PHONE_SHARE_FILE_LINK;
@@ -408,6 +416,7 @@ export function createAccountOperationRoute(options: {
         fileWrite ||
         write ||
         search ||
+        deletedFiles ||
         workReferences ||
         shareFileLink ||
         sketch ||
@@ -456,12 +465,16 @@ export function createAccountOperationRoute(options: {
     if (wakeFeed) {
       const url = new URL(request.url);
       const hold = url.searchParams.get("hold");
+      // Only the account's phone reads which agents run. Its other sign-ins read wakes as before.
+      const runs = url.searchParams.get("runs");
+      if (runs !== null && caller.clientKind !== "phone") throw notFound();
       // It checks access last, then judges the threads it answers, with nothing awaited between.
-      const answer = await readWakeChanges(storage, options.wakeWaits, {
+      const answer = await readWakeChanges(storage, options.wakeWaits, options.runs, {
         workspaceId: route.workspaceId,
         accountId: caller.userId,
         sessionId: caller.sessionId,
         since: url.searchParams.get("since"),
+        runs,
         holdMs: hold === null ? 0 : parseLogHold(hold),
         signal: request.signal,
         authorize,
@@ -597,7 +610,7 @@ export function createAccountOperationRoute(options: {
     if (workReferences)
       return jsonResponse({
         ok: true,
-        result: await runPhoneWorkReferences(storage, {
+        ...(await runPhoneWorkReferences(storage, {
           workspaceId: route.workspaceId,
           userId: caller.userId,
           ownerPhone: caller.clientKind === "phone",
@@ -605,7 +618,7 @@ export function createAccountOperationRoute(options: {
           collections: options.phoneCollections,
           args,
           authorize,
-        }),
+        })),
       });
     if (shareFileLink) {
       const result = runPhoneShareFileLink(storage, options.phoneShareLinks!, {
@@ -782,13 +795,24 @@ export function createAccountOperationRoute(options: {
       return jsonResponse({ ok: true, result, cursor });
     }
     if (browser) {
+      const filling = new AbortController();
+      const timer = setTimeout(() => {
+        if (!copies.filling(route.workspaceId)) return;
+        // The copy stays for the page's next try, a second later.
+        copies.hold(caller.userId, route.workspaceId, true);
+        filling.abort();
+      }, FILLING_WAIT_MS);
       const found = await runPhoneSearch(
         { storage, copies },
         {
           owner,
           workspaceId: route.workspaceId,
           args,
-          visitor,
+          visitor: {
+            ...visitor,
+            signal: AbortSignal.any([visitor.signal, filling.signal]),
+            filled: true,
+          },
           authorize,
           opens: () => {
             const shown = fileSideOf({
@@ -810,12 +834,16 @@ export function createAccountOperationRoute(options: {
             };
           },
         },
-      ).catch((error: unknown) => {
-        if (error instanceof SearchNeedsTextError) return null;
-        throw error;
-      });
-      if (!found)
-        return browserSearchAnswer(caller.userId, route.workspaceId, { status: "needs-text" });
+      )
+        .catch(async (error: unknown) => {
+          if (error instanceof SearchNeedsTextError) return "needs-text" as const;
+          if (error !== filling.signal.reason || visitor.signal.aborted) throw error;
+          await authorize();
+          return "preparing" as const;
+        })
+        .finally(() => clearTimeout(timer));
+      if (typeof found === "string")
+        return browserSearchAnswer(caller.userId, route.workspaceId, { status: found });
       const { results, indexBuilding, truncated, complete } = found.result;
       return browserSearchAnswer(caller.userId, route.workspaceId, {
         status: "ready",
@@ -835,6 +863,13 @@ export function createAccountOperationRoute(options: {
           visitor,
           authorize,
         },
+      );
+      return jsonResponse({ ok: true, result, cursor });
+    }
+    if (deletedFiles) {
+      const { result, cursor } = await runDeletedFiles(
+        { storage, copies },
+        { owner, workspaceId: route.workspaceId, args, visitor, authorize },
       );
       return jsonResponse({ ok: true, result, cursor });
     }
@@ -863,6 +898,7 @@ export function createAccountOperationRoute(options: {
         request.method === "POST" &&
         (isAccountOperation(route.operation) ||
           route.operation === "searchWorkspace" ||
+          route.operation === "deletedFiles" ||
           route.operation === PHONE_WORK_REFERENCES)
       )
         return await withAccountReadDeadline(request.signal, (signal) =>

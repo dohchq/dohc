@@ -490,9 +490,8 @@ export function objectCurrentPath(
 }
 
 /**
- * The path the object's latest moment named, in any version, from the log
- * the relay accepted; a delete names none, so this is where the object last
- * was. undefined when the relay holds no moment of the object.
+ * Where the object is on main, or last was, or was in another version when main never had it. A
+ * delete names no path. undefined when the relay holds no moment of the object.
  */
 export function objectLastKnownPath(
   storage: StorageContext,
@@ -501,9 +500,14 @@ export function objectLastKnownPath(
 ): string | undefined {
   const row = storage.db
     .prepare(
-      `SELECT path FROM sync_relay_object_moments
-         WHERE workspace_id = ? AND object_id = ? AND path IS NOT NULL
-         ORDER BY relay_seq DESC LIMIT 1`,
+      `SELECT COALESCE(
+         (SELECT path FROM sync_relay_object_paths WHERE workspace_id = ?1 AND object_id = ?2),
+         (SELECT path FROM sync_relay_object_moments INDEXED BY idx_sync_relay_object_moments_latest
+           WHERE workspace_id = ?1 AND version_id = 'main' AND object_id = ?2 AND path IS NOT NULL
+           ORDER BY relay_seq DESC LIMIT 1),
+         (SELECT path FROM sync_relay_object_moments
+           WHERE workspace_id = ?1 AND object_id = ?2 AND path IS NOT NULL
+           ORDER BY relay_seq DESC LIMIT 1)) AS path`,
     )
     .get(workspaceId, objectId);
   return typeof row?.path === "string" ? row.path : undefined;
@@ -564,6 +568,38 @@ export function objectMoment(
     )
     .get(...params);
   return row ? rowToObjectMomentRow(row) : null;
+}
+
+/**
+ * The object's latest moment in main, with the authors its log row records. `admitted` says they are the relay's own
+ * record of who wrote it, not what the row's writer sent.
+ */
+export function latestMainMoment(
+  storage: StorageContext,
+  workspaceId: string,
+  objectId: string,
+): { momentId: string; path: string | null; authors: unknown; admitted: boolean } | null {
+  const row = storage.db
+    .prepare(
+      `SELECT m.moment_id, m.path, COALESCE(l.admitted_author_snapshot_json,
+           CASE WHEN json_valid(l.payload_json) THEN json_extract(l.payload_json, '$.authors') END) AS authors,
+           l.admitted_author_snapshot_json IS NOT NULL AS admitted
+         FROM sync_relay_object_moments m LEFT JOIN sync_relay_log l ON l.relay_seq = m.relay_seq
+         WHERE m.workspace_id = ? AND m.object_id = ? AND m.version_id = 'main'
+         ORDER BY m.relay_seq DESC LIMIT 1`,
+    )
+    .get(workspaceId, objectId);
+  if (!row) return null;
+  let authors: unknown = null;
+  try {
+    authors = typeof row.authors === "string" ? JSON.parse(row.authors) : null;
+  } catch {}
+  return {
+    momentId: String(row.moment_id),
+    path: typeof row.path === "string" ? row.path : null,
+    authors,
+    admitted: row.admitted === 1,
+  };
 }
 
 export function hostedSeedSource(

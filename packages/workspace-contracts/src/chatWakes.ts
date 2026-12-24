@@ -228,17 +228,81 @@ export const PhoneChatContext = z.strictObject({
 export type PhoneChatContext = z.infer<typeof PhoneChatContext>;
 
 /**
- * `GET /sync/:workspaceId/ops/wakeChanges?since=&hold=`: the workspace's threads whose wakes changed after `since`,
+ * How long one report of a running agent holds, in ms. The computer reports again about every 10 s, so a run it stops
+ * reporting, as when it sleeps, quits or loses its network, is no longer known to run after this.
+ */
+export const AGENT_RUN_LEASE_MS = 30_000;
+
+/**
+ * `PUT /sync/workspaces/:workspaceId/runs`: an owner's computer says an agent it started is running now. The relay keeps
+ * it in memory for AGENT_RUN_LEASE_MS, and only while that computer declares the agent there. Nothing reports an end:
+ * the run's `agent-run` Notice ends it, and a run that ends without one, such as an automation's with nothing to
+ * report, lapses with its lease.
+ */
+export interface AgentRunReport {
+  installId: string;
+  agentId: string;
+  runId: string;
+  threadId: string;
+  /** The message that started it. */
+  messageId: string;
+  /** By the computer's clock. It only orders that computer's own runs, so an earlier run's late report changes nothing. */
+  startedAtMs: number;
+}
+
+export const AgentRunReply = z.strictObject({ ok: z.literal(true) });
+
+/** An agent a computer of the account reports running now, in a thread the phone shows. */
+const PhoneAgentRun = z.strictObject({
+  runId: Id,
+  threadId: Id,
+  messageId: Id,
+  agentId: z.string().refine(isChatRunnerAgentId),
+  /** The agent's name as the computer that runs it declared it. */
+  agentName: Name,
+  /** How long this stays true without another report, from when the relay answered. After it, the phone knows nothing. */
+  leaseMs: z.number().int().min(1).max(AGENT_RUN_LEASE_MS),
+});
+
+export type PhoneAgentRun = z.infer<typeof PhoneAgentRun>;
+
+/**
+ * Every run the relay knows of in the workspace that the phone may see. An absent run isn't proof that an agent is idle:
+ * dohc can't see agents it didn't start, an older desktop reports none, and a paused workspace keeps its runs on the
+ * computer. `digest` names this set, whatever its leases; `runs` takes it back.
+ */
+export const PhoneAgentRuns = z.strictObject({
+  digest: z.string().regex(/^[0-9a-f]{32}$/u),
+  active: z.array(PhoneAgentRun),
+});
+export type PhoneAgentRuns = z.infer<typeof PhoneAgentRuns>;
+
+/**
+ * `GET /sync/:workspaceId/ops/wakeChanges?since=&hold=&runs=`: the workspace's threads whose wakes changed after `since`,
  * after waiting up to `hold` ms when none has. An empty list moves the cursor only. `replace` asks the phone to read
  * every context again: for a `since` past the head, or a change in a thread whose place the relay can't judge, which it
  * never names.
+ *
+ * `runs`, the last answer's digest or empty for the first read, asks for the running agents too, and ends the wait when
+ * they differ from it. Only a phone's sign-in may ask. Such a read may leave out `since`, which then starts at the head.
+ * An earlier relay ignores `runs` beside a `since` and answers none, but refuses a read without `since` with a 400.
+ * Without `runs` the answer has none, which earlier phones need.
+ *
+ * A renewed lease doesn't end the wait, so a phone showing a run asks again before the shortest `leaseMs` it was given
+ * runs out, rather than holding the full time.
  */
 export const PhoneWakeChanges = z.union([
-  z.strictObject({ ok: z.literal(true), cursor: Cursor, replace: z.literal(true) }),
+  z.strictObject({
+    ok: z.literal(true),
+    cursor: Cursor,
+    replace: z.literal(true),
+    runs: PhoneAgentRuns.optional(),
+  }),
   z.strictObject({
     ok: z.literal(true),
     cursor: Cursor,
     threads: z.array(Id).max(PHONE_WAKE_CHANGES_MAX),
+    runs: PhoneAgentRuns.optional(),
   }),
 ]);
 export type PhoneWakeChanges = z.infer<typeof PhoneWakeChanges>;

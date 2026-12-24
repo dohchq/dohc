@@ -18,6 +18,8 @@ import {
   NOTICE_BODY_MAX_CHARS,
   NOTICE_TITLE_MAX_CHARS,
   SKIPPED_AGENT_WAKE,
+  type AgentRunOutcome,
+  type AgentRunResult,
 } from "@dohc/workspace-contracts/relay";
 import { OWNER_WAKE_PREFIX } from "@dohc/automation-executor/automation-chat";
 import type { ReachRoster } from "@dohc/automation-executor/automation-reach";
@@ -70,15 +72,7 @@ import { buildRunnerThreadContext } from "./runnerThreadContext";
 import { signalChatWrite } from "../workspaces/chatWriteSignals";
 import { handleForName } from "@dohc/workspace-contracts/chat-mentions";
 
-type RunOutcome =
-  | "finished"
-  | "no-reply"
-  | "timed-out"
-  | "failed"
-  | "not-started"
-  | "restarted"
-  | "quit"
-  | "stopped";
+type RunOutcome = AgentRunOutcome;
 
 const RUNNER_START_FAILURE = "runner failed to start";
 const UNVERIFIED_WAKE = "cannot-verify-automation-wake";
@@ -339,6 +333,17 @@ interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
   ): void | Promise<void>;
   runSlotOccupied?(workspace: ChatDispatchWorkspace): boolean;
   publishPresence?(input: ChatDispatchPresenceInput): Promise<void>;
+  // Tells the owner's server the run is going now. Called at its start and
+  // on each presence heartbeat until it ends; nothing waits for it. What it
+  // returns calls off a report still on its way.
+  reportRun?(run: {
+    workspaceId: string;
+    agentId: string;
+    runId: string;
+    threadId: string;
+    messageId: string;
+    startedAtMs: number;
+  }): () => void;
   requeueFailedTrigger?(input: {
     workspaceId: string;
     attachmentId?: symbol;
@@ -403,6 +408,10 @@ interface LiveRun {
   timeoutMinutes: number;
   timeout: ReturnType<typeof setTimeout>;
   presenceHeartbeat: ReturnType<typeof setInterval> | null;
+  // Whether heartbeats still report the run as going, and what calls off the
+  // last report.
+  reported: boolean;
+  cancelReport: (() => void) | null;
   killEscalation: ReturnType<typeof setTimeout> | null;
   releaseWorkspace: (() => Promise<void>) | null;
   finalized: boolean;
@@ -741,6 +750,18 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     };
   }
 
+  // From here the run isn't going, whatever is left to save. A report still on
+  // its way would hold it as running for one more lease.
+  function endReports(live: LiveRun): void {
+    live.reported = false;
+    live.cancelReport?.();
+  }
+
+  function finalize(live: LiveRun): void {
+    live.finalized = true;
+    endReports(live);
+  }
+
   function finishPresence(live: LiveRun): void {
     if (live.presenceHeartbeat) clearInterval(live.presenceHeartbeat);
     live.presenceHeartbeat = null;
@@ -807,7 +828,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       return false;
     }
     if (!live.finalized) {
-      live.finalized = true;
+      finalize(live);
       clearTimeout(live.timeout);
       if (live.killEscalation) clearTimeout(live.killEscalation);
       live.killEscalation = null;
@@ -1007,7 +1028,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
 
   async function timeOutLiveRun(live: LiveRun): Promise<void> {
     if (live.finalized) return;
-    live.finalized = true;
+    finalize(live);
     live.terminalIntent = {
       kind: "fail",
       exitCode: 124,
@@ -1056,6 +1077,9 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         const saved = savedRunOutcome(run);
         let outcome: RunOutcome;
         let reply: string | undefined;
+        // A run can also post elsewhere, as on a file. Only a message in the
+        // thread it was asked in says it replied there.
+        let repliedHere = false;
         if (saved !== "exited") {
           outcome = saved;
         } else if (run.failureHandled) {
@@ -1067,12 +1091,14 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         } else {
           const linked = await dispatch.listRunMessages(workspaceId, runId, durableDispatchRequest);
           outcome = linked.length === 0 ? "no-reply" : "finished";
-          reply = linked.at(-1);
+          const here = await replyInThread(workspace, run, linked);
+          repliedHere = here !== undefined;
+          reply = here ?? linked.at(-1);
           // After a restart, no in-memory check is left to mark it failed.
           if (outcome === "no-reply") await markRunFailureHandled(workspace, run);
         }
         reportRunEnd(workspace, run, outcome === "finished", run.endedAtMs);
-        await noticeRun(workspace, run, outcome, reply);
+        await noticeRun(workspace, run, outcome, reply, repliedHere);
       }
       await notices.owed.remove(workspaceId, runId);
     } catch (error) {
@@ -1107,7 +1133,8 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     workspace: ChatDispatchWorkspace,
     run: AgentRunRecord,
     outcome: RunOutcome,
-    reply?: string,
+    reply: string | undefined,
+    repliedHere: boolean,
   ): Promise<void> {
     if (!options.runNotices) return;
     const { workspaceId } = workspace;
@@ -1145,10 +1172,49 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         run: run.runId,
         ...(reply !== undefined ? { message: reply } : {}),
       },
+      ...(outcome === "finished" && !repliedHere
+        ? {}
+        : { runResult: { outcome, ...(await askerOf(workspace, run)) } }),
       // While sync is paused, a run's notice and its reply's words stay on
       // this computer.
       ...(options.runNotices.syncing(workspaceId) ? {} : { onlyHere: true as const }),
     });
+  }
+
+  // One of the run's messages in the thread it was asked in, or nothing when
+  // it has none there. A failed read throws, so the notice stays owed: a
+  // notice is posted once, and one without its result could never gain it.
+  async function replyInThread(
+    workspace: ChatDispatchWorkspace,
+    run: AgentRunRecord,
+    messageIds: readonly string[],
+  ): Promise<string | undefined> {
+    const { workspaceId } = workspace;
+    const store = options.chatStoreFor(workspace);
+    for (const messageId of [...messageIds].reverse()) {
+      const { threadId } = await store.getMessage({ workspaceId, messageId });
+      if (threadId === run.threadId) return messageId;
+    }
+    return undefined;
+  }
+
+  // Who asked for a run, by the message that started it. Of people's messages,
+  // only one the owner sent themselves wakes an agent. Nothing for a message
+  // an app sent, or one that can't be read.
+  async function askerOf(
+    workspace: ChatDispatchWorkspace,
+    run: AgentRunRecord,
+  ): Promise<Pick<AgentRunResult, "askedBy">> {
+    try {
+      const { author, origin, automation } = await options
+        .chatStoreFor(workspace)
+        .getMessage({ workspaceId: workspace.workspaceId, messageId: run.triggerMessageId });
+      if (automation !== undefined) return { askedBy: "automation" };
+      return author.kind === "human" && origin === undefined ? { askedBy: "owner" } : {};
+    } catch (error) {
+      reportError(error);
+      return {};
+    }
   }
 
   // How a run without its reply reads: "Nova didn't reply", or "Nova
@@ -1520,6 +1586,8 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         timeoutMinutes: agent.timeoutMinutes,
         timeout,
         presenceHeartbeat: null,
+        reported: true,
+        cancelReport: null,
         killEscalation: null,
         releaseWorkspace,
         finalized: false,
@@ -1538,6 +1606,8 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           memoryEnds.add(ended);
         });
       child.onExit((code, signal) => {
+        // At once: finishing it can wait behind the workspace's other work.
+        endReports(live);
         endProcessGroup(child);
         void enqueue(workspace.workspaceId, async () => {
           if (await finishLiveRun(live, code, signal)) {
@@ -1546,6 +1616,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         });
       });
       child.onError((error) => {
+        endReports(live);
         reportError(error);
         void enqueue(workspace.workspaceId, async () => {
           if (await finishLiveRun(live, 1, null)) {
@@ -1554,8 +1625,25 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         });
       });
       notifyRunUpdated(workspace);
-      const publishWorking = () =>
-        presence(workingPresenceInput(workspace, claim.run.threadId, agent.name));
+      const publishWorking = () => {
+        // From here its Notice says how it went. Its end can still take a while to save.
+        if (live.reported) {
+          try {
+            live.cancelReport =
+              options.reportRun?.({
+                workspaceId,
+                agentId: agent.id,
+                runId: claim.run.runId,
+                threadId: claim.run.threadId,
+                messageId: claim.run.triggerMessageId,
+                startedAtMs: claim.run.startedAtMs,
+              }) ?? null;
+          } catch (error) {
+            reportError(error);
+          }
+        }
+        return presence(workingPresenceInput(workspace, claim.run.threadId, agent.name));
+      };
       void publishWorking();
       live.presenceHeartbeat = setInterval(() => {
         void publishWorking();
@@ -2052,7 +2140,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         return;
       }
       stoppedRun = true;
-      live.finalized = true;
+      finalize(live);
       live.terminalIntent = {
         kind: "fail",
         exitCode: APP_QUIT_EXIT_CODE,
@@ -2566,7 +2654,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       if (live.killEscalation) clearTimeout(live.killEscalation);
       live.killEscalation = null;
       if (!live.finalized) {
-        live.finalized = true;
+        finalize(live);
         clearTimeout(live.timeout);
         if (live.presenceHeartbeat) clearInterval(live.presenceHeartbeat);
         appQuitRuns.push(live);

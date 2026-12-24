@@ -78,7 +78,8 @@ it("stages HexClash, enforces server-side fog of war, runs turns, and replays a 
     prepareMigrationCandidate: (input) => host.prepareMigrationCandidate(input),
     approveMigrationCandidate: (input) => host.approveMigrationCandidate(input),
     discardMigrationCandidate: (input) => host.discardMigrationCandidate(input),
-    activateApp: (prepared, signal, agent) => host.apps.activate(prepared, signal, agent),
+    admitApp: async () => ({ window: true }),
+    activateApp: (prepared, signal, by) => host.apps.activate(prepared, signal, by),
     withExclusiveDatasets: (datasetIds, signal, work) =>
       host.withExclusiveDatasets(datasetIds, signal, (exclusive) =>
         work({
@@ -98,6 +99,7 @@ it("stages HexClash, enforces server-side fog of war, runs turns, and replays a 
   const approved = await staged.approve({
     stageId: summary.stageId,
     reviewDigest: summary.reviewDigest,
+    fromWindow: true,
     signal,
   });
 

@@ -309,6 +309,7 @@ export function CollectionRecordFieldWrite({
       // The field is already gone, so no save follows: the write is done here.
       applied.current = true;
       appliedDoc.current = doc;
+      onApplied?.(undefined);
       onSettled();
       return;
     }
@@ -861,6 +862,7 @@ function failCollectionFieldWrite(id: number, message: string | null, recoveryOn
   const current = statuses.get(key) ?? EMPTY_STATUS;
   if (head.undo && message === CHANGED_SELECTION_MESSAGE) {
     statuses.set(key, { ...current, error: UNDO_CHANGED_MESSAGE, waiting: null });
+    head.onRetained?.();
     notify();
     return;
   }

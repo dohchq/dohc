@@ -16,7 +16,7 @@ const PAGES: Record<string, string> = {
 
 /** A copy of the home whose engine finds pages by plain text, and a way to make the server busy. */
 function searchableCopy() {
-  const state = { busy: false };
+  const state = { busy: false, preparing: false };
   const sendRequest = async (request: {
     id: number;
     method: string;
@@ -52,12 +52,22 @@ function searchableCopy() {
   };
   const copies = {
     hold: () => {},
+    filling: () => state.preparing,
     withServerCopy: async (
       _owner: string,
       _workspaceId: string,
-      _visitor: unknown,
+      visitor: { signal: AbortSignal },
       work: (replica: unknown) => Promise<unknown>,
-    ) => work({ client: { sendRequest }, workspace: "copy", sync: async () => {} }),
+    ) => {
+      // While the server makes its copy, a visit waits until it gives up.
+      if (state.preparing)
+        await new Promise((_resolve, reject) =>
+          visitor.signal.addEventListener("abort", () => reject(visitor.signal.reason), {
+            once: true,
+          }),
+        );
+      return await work({ client: { sendRequest }, workspace: "copy", sync: async () => {} });
+    },
   } as unknown as ServerCopies;
   return { state, copies: () => (state.busy ? undefined : copies) };
 }
@@ -170,6 +180,16 @@ test("an owner finds a page from their canvas with the keyboard", async ({ brows
     copy.state.busy = false;
     await dialog.getByRole("button", { name: "Try again" }).click();
     await expect(dialog.getByRole("link", { name: /Packing/ })).toBeVisible();
+    copy.state.preparing = true;
+    await field.fill("land");
+    await expect(note).toContainText("still getting this home ready to search", {
+      timeout: 15_000,
+    });
+    await expect(dialog.getByRole("button", { name: "Try again" })).toHaveCount(0);
+    await shoot(page, "search-preparing");
+    // Nobody presses anything: the page finds it by itself once the copy is there.
+    copy.state.preparing = false;
+    await expect(dialog.getByRole("link", { name: /Lisbon/ })).toBeVisible({ timeout: 15_000 });
     storage.setShowOnPhone({ workspaceId, userId: "owner", showOnPhone: false });
     await field.fill("metro");
     await expect(note).toContainText("Show on phone is off");
@@ -207,6 +227,16 @@ test("an owner finds a page at phone width", async ({ browser }, testInfo) => {
     ])
       expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(40);
     await shoot(page, "search-phone");
+    home.copy.state.preparing = true;
+    await dialog.getByRole("textbox").fill("shoes");
+    await expect(dialog.getByRole("status")).toContainText("still getting this home ready", {
+      timeout: 15_000,
+    });
+    await shoot(page, "search-preparing-phone");
+    home.copy.state.preparing = false;
+    await expect(dialog.getByRole("link", { name: /Packing/ })).toBeVisible({ timeout: 15_000 });
+    await dialog.getByRole("textbox").fill("metro");
+    await expect(dialog.getByRole("link")).toHaveCount(2);
     // The screen below the results is still search.
     await page.touchscreen.tap(195, 700);
     await expect(dialog.getByRole("link")).toHaveCount(2);

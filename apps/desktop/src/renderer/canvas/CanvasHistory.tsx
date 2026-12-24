@@ -1,3 +1,4 @@
+import { isCanvasBackground } from "@dohc/workspace-contracts/canvas";
 import {
   ArrowRight,
   ArrowUpRight,
@@ -242,10 +243,17 @@ function Timeline(props: Props) {
         )}
         {changes.map((m, i) => {
           const layout = m.path === folder + "/canvas.dohc.json";
+          const background = isCanvasBackground(m.path);
           const deleted = m.operation === "delete";
           const Icon = m.protected ? Lock : layout ? LayoutDashboard : deleted ? Trash2 : File;
-          const name = m.protected ? "Protected file" : layout ? "Layout" : basenameOf(m.path);
-          const open = !m.protected && !layout && !deleted && files.has(m.path);
+          const name = m.protected
+            ? "Protected file"
+            : layout
+              ? "Layout"
+              : background
+                ? "Background"
+                : basenameOf(m.path);
+          const open = !m.protected && !layout && !background && !deleted && files.has(m.path);
           const row = (
             <>
               <Icon size={18} aria-hidden />

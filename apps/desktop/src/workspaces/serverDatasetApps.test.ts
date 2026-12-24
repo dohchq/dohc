@@ -21,7 +21,11 @@ import {
   LocalAppUnavailableError,
 } from "./localAppLaunch";
 import { prepareLocalAppPublication } from "./ownerAppPublication";
-import { createServerCollectionsTransport, type ServerOwnerDatasetCopy } from "./serverDatasetApps";
+import {
+  localDatasetAppId,
+  createServerCollectionsTransport,
+  type ServerOwnerDatasetCopy,
+} from "./serverDatasetApps";
 import {
   sealWorkspaceSecret,
   workspaceSecretKeyring,
@@ -166,7 +170,7 @@ async function computerWithApp(latencyMs = 0) {
       },
     );
   const app = await prepareApp();
-  const published = await host.apps.activate(app, new AbortController().signal);
+  const published = await host.apps.activate(app, new AbortController().signal, { window: true });
   const submit = (name: string, authorityRevision = published.authorityRevision) => ({
     authorityRevision,
     operation: "add",
@@ -333,6 +337,7 @@ it("previews a non-Main version's app through the owner's reads, never approving
   const preview = await f.host.apps.activate(
     await f.prepareApp("feature"),
     new AbortController().signal,
+    { window: true },
   );
   expect(f.host.apps.list("app", "feature")).toMatchObject([{ versionId: "feature" }]);
   expect(
@@ -542,7 +547,7 @@ it("sends a synced workspace's outside call through its server, which adds the s
       resolveDatasetRevision: async () => revision,
     },
   );
-  const published = await host.apps.activate(app, new AbortController().signal);
+  const published = await host.apps.activate(app, new AbortController().signal, { window: true });
   const call = (approved = published) =>
     host.apps.external!(
       approved.publicationId,
@@ -606,6 +611,7 @@ it("sends a synced workspace's outside call through its server, which adds the s
       },
     ),
     new AbortController().signal,
+    { window: true },
   );
   await onServer(published.publicationId).toBe("");
   expect(await call(updated)).toEqual({ status: 200, data: { events: 3 } });
@@ -623,9 +629,9 @@ it("restores an archived local app on a synced workspace, rejects stale root rev
       )
       .get(publicationId)?.candidate;
 
-  const v1 = await f.host.apps.activate(await f.prepareApp(), signal);
+  const v1 = await f.host.apps.activate(await f.prepareApp(), signal, { window: true });
   f.files.set("app/frontend.js", `${f.files.get("app/frontend.js") ?? ""}\ndocument.title = "v2";`);
-  await f.host.apps.activate(await f.prepareApp(), signal);
+  await f.host.apps.activate(await f.prepareApp(), signal, { window: true });
   await expect.poll(() => onServer(v1.publicationId)).toBe("");
   expect(f.host.apps.history("app", "main").map((h) => h.publicationId)).toEqual([
     v1.publicationId,
@@ -633,10 +639,10 @@ it("restores an archived local app on a synced workspace, rejects stale root rev
 
   const staleStored = f.host.apps.readHistory(v1.publicationId)!;
   f.files.set("app/frontend.js", `${f.files.get("app/frontend.js") ?? ""}\ndocument.title = "v3";`);
-  const v3 = await f.host.apps.activate(await f.prepareApp(), signal);
+  const v3 = await f.host.apps.activate(await f.prepareApp(), signal, { window: true });
   const tripsBefore = f.trips.length;
   await expect(
-    f.host.apps.activate(staleStored.prepared, signal, null, staleStored.rootRevision),
+    f.host.apps.activate(staleStored.prepared, signal, { window: true }, staleStored.rootRevision),
   ).rejects.toThrow("This app approval changed. Prepare the app again.");
   expect(f.trips.length).toBe(tripsBefore);
   expect(onServer(v1.publicationId)).toBe("");
@@ -660,12 +666,12 @@ it("restores an archived local app on a synced workspace, rejects stale root rev
   const racingRestore = f.host.apps.activate(
     racingStored.prepared,
     signal,
-    null,
+    { window: true },
     racingStored.rootRevision,
   );
   await raceWaiting;
   f.files.set("app/frontend.js", `${f.files.get("app/frontend.js") ?? ""}\ndocument.title = "v4";`);
-  const v4 = await f.host.apps.activate(await f.prepareApp(), signal);
+  const v4 = await f.host.apps.activate(await f.prepareApp(), signal, { window: true });
   f.gate.before = undefined;
   releaseRace();
   await expect(racingRestore).rejects.toThrow("This app approval changed. Prepare the app again.");
@@ -676,7 +682,7 @@ it("restores an archived local app on a synced workspace, rejects stale root rev
   const restored = await f.host.apps.activate(
     freshStored.prepared,
     signal,
-    null,
+    { window: true },
     freshStored.rootRevision,
   );
   expect(restored.publicationId).toBe(v1.publicationId);
@@ -900,7 +906,7 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
     },
   });
   cleanups.push(() => host.close());
-  const published = await host.apps.activate(app, new AbortController().signal);
+  const published = await host.apps.activate(app, new AbortController().signal, { window: true });
   const visitorA = {
     sessionId: "sess-1",
     user: { appUserId: "preview-a", email: "visitor-a@example.com" },
@@ -1272,4 +1278,40 @@ it("runs synced Visitor Preview completely locally in memory with zero relay tra
       dataset: "orders",
     }),
   ).toMatchObject({ result: [] });
+});
+
+it("tells the server nothing about an app an agent may not open, and takes back one whose approval ended meanwhile", async () => {
+  const f = await computerWithApp();
+  const signal = new AbortController().signal;
+  const agent = { kind: "agent", label: "Scout", labelSource: "agent-declared" } as const;
+  const save = (operationIds: string[]) => {
+    const manifest = JSON.parse(f.files.get("app/app.publish.json")!);
+    manifest.dataset.operationIds = operationIds;
+    f.files.set("app/app.publish.json", JSON.stringify(manifest));
+    f.files.set("app/frontend.js", `${f.files.get("app/frontend.js") ?? ""}\n// saved`);
+  };
+  save([id(5), id(6)]);
+  f.trips.length = 0;
+  await expect(f.host.apps.activate(await f.prepareApp(), signal, { agent })).rejects.toThrow(
+    'This app asks to run "read"',
+  );
+  expect(f.trips).toEqual([]);
+
+  // The person removes the approval while the server answers an agent's update within it.
+  save([id(5)]);
+  const update = await f.prepareApp();
+  const { held, release } = f.hold("before", "binding");
+  const opening = f.host.apps.activate(update, signal, { agent });
+  await held;
+  await f.host.apps.withdraw(f.published.publicationId, f.published.authorityRevision);
+  release();
+  await expect(opening).rejects.toThrow("approval was removed");
+  expect(f.host.apps.list("app", "main").filter((row) => row.approved)).toEqual([]);
+  const kept = () =>
+    f.relay.storage.db
+      .prepare(
+        "SELECT candidate FROM sync_relay_local_dataset_apps WHERE workspace_id='w' AND app_id=?",
+      )
+      .get(localDatasetAppId("w", update.candidate))?.candidate;
+  await expect.poll(kept).toBe("");
 });

@@ -192,7 +192,13 @@ export async function startTestRelay(
       ),
     /** One of the owner's computers, with its own kept copies and saved list. */
     async computer(
-      options: { latencyMs?: number; retryMs?: number; slowMs?: number; firstOpenMs?: number } = {},
+      options: {
+        latencyMs?: number;
+        retryMs?: number;
+        slowMs?: number;
+        firstOpenMs?: number;
+        anotherListens?: () => boolean;
+      } = {},
     ) {
       const home = await mkdtemp(join(directory, "computer-"));
       const trips: string[] = [];
@@ -249,7 +255,8 @@ export async function startTestRelay(
         },
       }) as OwnerDatasetData;
       const copies = new Map<string, ReturnType<typeof keptCopy>>(),
-        open: Array<{ close(): Promise<void> }> = [];
+        open: Array<{ close(): Promise<void> }> = [],
+        copiesOpen: Array<{ stir(): void }> = [];
       const keptCopy = async (datasetId: string) => {
         const copyDirectory = join(home, `copy-${datasetId}`);
         await mkdir(copyDirectory, { recursive: true });
@@ -260,12 +267,14 @@ export async function startTestRelay(
           origin,
           assertOwner() {},
           onChanged: () => changed(datasetId),
+          ...(options.anotherListens ? { anotherListens: options.anotherListens } : {}),
           ...(options.retryMs ? { retryMs: options.retryMs } : {}),
           ...(options.slowMs ? { slowMs: options.slowMs } : {}),
           ...(options.firstOpenMs ? { firstOpenMs: options.firstOpenMs } : {}),
         });
         computers.push(() => copy.close());
         open.push(copy);
+        copiesOpen.push(copy);
         const source = createRemoteDatasetReplicaSource({
           workspaceId: "w",
           datasetId,
@@ -389,6 +398,8 @@ export async function startTestRelay(
             input,
             idempotencyKey: `change-${crypto.randomUUID()}`,
           } as never),
+        /** Something else in the workspace changed. */
+        stir: () => copiesOpen.forEach((copy) => copy.stir()),
         /** Opens the Collection, as its page does. */
         open: () => data.inspect!(id(1)),
         read: () =>

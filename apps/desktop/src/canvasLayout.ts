@@ -16,8 +16,13 @@ export {
 } from "@dohc/workspace-contracts/canvas";
 export type CanvasView = Pick<CollectionTableView, "kind"> &
   Partial<Pick<CollectionTableView, "search" | "filters" | "sort">> & { field?: string };
+/** Whether an app's version is Main's. Only Main's app is published, summarized or opened in one click. */
+export const isMain = (versionId: string | undefined) =>
+  versionId === undefined || versionId === "main";
+
 export type Source =
-  | { kind: "app"; path: string }
+  // `versionId` names the open version when it is not Main.
+  | { kind: "app"; path: string; versionId?: string }
   | {
       kind: "table";
       path: string;
@@ -45,8 +50,13 @@ export const sharedSource = (open: WorkReferenceOpen | null): Source | SharedLis
 export type Point = { x: number; y: number };
 export type Bounds = Point & { width: number; height: number };
 
-export function widgetSource(open: WorkReferenceOpen | null): Source | undefined {
-  if (open?.to === "file" || open?.to === "app") return { kind: open.to, path: open.path };
+export function widgetSource(
+  open: WorkReferenceOpen | null,
+  versionId?: string,
+): Source | undefined {
+  if (open?.to === "file") return { kind: "file", path: open.path };
+  if (open?.to === "app")
+    return { kind: "app", path: open.path, ...(isMain(versionId) ? {} : { versionId }) };
   if (open?.to === "data" && open.datasetPath !== undefined && open.recordId === undefined)
     return {
       kind: "table",

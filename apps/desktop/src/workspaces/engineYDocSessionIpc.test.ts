@@ -625,6 +625,40 @@ describe("engine Y.Doc IPC adapter", () => {
     expect(edit(2)).toEqual({ accepted: true });
   });
 
+  it("lets an agent edit a page a version change released after its tab failed to close", async () => {
+    const sender = new FakeSender(7);
+    const h = harness();
+    await h.ipc.open(sender, openPayload);
+    vi.mocked(h.session.close).mockRejectedValue(new Error("conflict-stale-target"));
+    await h.ipc.close(sender, { sessionId: openPayload.sessionId });
+    const edit = () =>
+      h.ipc.editLiveDocument({ ...DOCUMENT, kind: "richdoc" }, async () => "edited");
+    await expect(edit()).rejects.toThrow("opened in an editor");
+    h.capturedOpen()?.onReleased?.();
+    vi.mocked(h.session.close).mockResolvedValue(undefined);
+    await expect(edit()).resolves.toMatchObject({ result: "edited" });
+  });
+
+  it("does not count an edit the session refused as received", async () => {
+    const sender = new FakeSender(7);
+    const h = harness();
+    await h.ipc.open(sender, openPayload);
+    vi.mocked(h.session.applyLocalUpdate).mockImplementationOnce(() => {
+      throw new YDocSessionClosedError(openPayload.path);
+    });
+    const refused = h.ipc.applyUpdate(sender, {
+      sessionId: openPayload.sessionId,
+      update: new Uint8Array([1]),
+      lineageGeneration: 1,
+      requestId: "11111111-1111-4111-8111-111111111111",
+      seq: 1,
+    });
+    expect(refused).toEqual({ accepted: false, reason: "session-unavailable" });
+    // Nothing is unsaved here, so the page reads as deleted, not as a failed save.
+    h.ipc.noteDeletedOutside(AUTHORITY_ID, openPayload.path);
+    expect(sender.sent.at(-1)?.payload).toMatchObject(engineSaveState("deleted"));
+  });
+
   it("lets go of a page moved outside dohc only when nothing is unsaved", async () => {
     const edit = (h: ReturnType<typeof harness>, sender: FakeSender) =>
       h.ipc.applyUpdate(sender, {

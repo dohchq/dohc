@@ -1,7 +1,9 @@
+use crate::NoteCheck;
 use dohc_engine_collab::DocKey;
 use dohc_engine_collab::live_update_application::ReleasedTails;
-use dohc_engine_collab::reader_resolver::ReaderResolver;
+use dohc_engine_domain::MAX_CAPTURE_BINARY_FILE_BYTES;
 use dohc_engine_domain::collections::{COLLECTION_SCHEMA_FILENAME, is_collection_markdown_path};
+use dohc_engine_files::media::{is_text_media_type, media_type_for_path};
 use dohc_engine_files::{
     PathClassification, classify_engine_file_path_normalized, search_policy::SearchPolicySnapshot,
 };
@@ -82,7 +84,7 @@ pub(crate) struct ConflictEffectOwner {
 /// holds for a released lineage, so it carries none.
 #[derive(Clone, Copy)]
 enum MomentApplyMode<'a> {
-    Ordinary(&'a ReleasedTails, Option<&'a ReaderResolver>),
+    Ordinary(&'a ReleasedTails, NoteCheck<'a>),
     ConflictParent,
 }
 
@@ -91,10 +93,10 @@ impl<'a> MomentApplyMode<'a> {
         matches!(self, Self::Ordinary(..))
     }
 
-    fn resolver(self) -> Option<&'a ReaderResolver> {
+    fn note_check(self) -> NoteCheck<'a> {
         match self {
-            Self::Ordinary(_, resolver) => resolver,
-            Self::ConflictParent => None,
+            Self::Ordinary(_, check) => check,
+            Self::ConflictParent => NoteCheck::reporting(None),
         }
     }
 }
@@ -406,7 +408,15 @@ pub fn apply_moment_envelope_detailed(
     tails: &ReleasedTails,
 ) -> Result<ApplyOutcome<MomentApplyResult>, SyncError> {
     let tails = tails.bound_to(store);
-    apply_moment_envelope_in_batch(store, envelope, faults, leases, None, &tails, None)
+    apply_moment_envelope_in_batch(
+        store,
+        envelope,
+        faults,
+        leases,
+        None,
+        &tails,
+        NoteCheck::reporting(None),
+    )
 }
 
 /// `relay_namespace` names the feed a pull read `envelope` from, when the
@@ -419,7 +429,7 @@ pub(crate) fn apply_moment_envelope_in_batch(
     leases: &dyn LeaseProbe,
     relay_namespace: Option<&str>,
     tails: &ReleasedTails,
-    resolver: Option<&ReaderResolver>,
+    check: NoteCheck<'_>,
 ) -> Result<ApplyOutcome<MomentApplyResult>, SyncError> {
     if envelope.op_kind != "moment.append" {
         return Err(SyncError::UnsupportedOperation);
@@ -507,7 +517,7 @@ pub(crate) fn apply_moment_envelope_in_batch(
             envelope,
             &payload,
             search_policy.as_ref(),
-            MomentApplyMode::Ordinary(tails, resolver),
+            MomentApplyMode::Ordinary(tails, check),
             content_held,
             content_held
                 .then(|| leases.bound_claim(&key))
@@ -1026,7 +1036,7 @@ fn apply_moment_append(
         }
     }
 
-    if mode.ordinary() && payload.operation == "delete" && local.is_none() {
+    if mode.ordinary() && payload.operation == "delete" {
         let key = DocKey::new(
             &envelope.workspace_id,
             &payload.version_id,
@@ -1035,7 +1045,25 @@ fn apply_moment_append(
         .map_err(|_| SyncError::InvalidInput {
             reason: "moment.append Y.Doc coordinates are invalid",
         })?;
-        if crate::ydoc_apply::ydoc_lineage_blocks_absent_delete_in_tx(tx, &key)? {
+        // An edit held back from the file is text the file never showed, so
+        // the delete can come from a computer that never saw it. Keep it as a
+        // recovery copy and let the delete go on. A delete that ends in a
+        // question asks about the file, so the edit would not be shown there.
+        let applies = local.is_none() || head_fast_forward;
+        let kept = crate::ydoc_apply::keep_held_edit_before_delete_in_tx(
+            tx,
+            &key,
+            local
+                .as_ref()
+                .map_or(payload.path.as_str(), |snapshot| snapshot.path.as_str()),
+            payload.payload_before_blob_sha256.as_deref(),
+            applies,
+            envelope.recorded_at_ms,
+        )?;
+        if !kept
+            && local.is_none()
+            && crate::ydoc_apply::ydoc_lineage_blocks_absent_delete_in_tx(tx, &key)?
+        {
             return Err(SyncError::RetryableState {
                 reason: "ydoc-lineage-unsettled",
             });
@@ -1081,7 +1109,7 @@ fn apply_moment_append(
             text,
             Some(&snapshot.digest),
             continues_head,
-            mode.resolver(),
+            mode.note_check(),
         );
         // A diverged file can open a conflict without changing the active binding.
         match decision {
@@ -3164,6 +3192,20 @@ fn require_blob_text(tx: &Transaction<'_>, sha: &str) -> Result<String, SyncErro
 }
 
 fn require_binary_blob(tx: &Transaction<'_>, sha: &str) -> Result<i64, SyncError> {
+    // The pull that brought this content read every part of it. Reading a file
+    // over the ordinary limit again here would hold it all in memory.
+    if dohc_engine_storage::is_stored_in_parts(tx, sha)? {
+        let byte_length: i64 = tx
+            .query_row(
+                "SELECT byte_length FROM binary_blobs WHERE sha256=?1",
+                [sha],
+                |row| row.get(0),
+            )
+            .map_err(SyncError::corrupt)?;
+        if byte_length > MAX_CAPTURE_BINARY_FILE_BYTES as i64 {
+            return Ok(byte_length);
+        }
+    }
     get_binary_blob(tx, sha)?
         .map(|bytes| bytes.len() as i64)
         .ok_or(SyncError::BlobInvalid)
@@ -3330,7 +3372,56 @@ fn ensure_file_object(
         ],
     )
     .map_err(SyncError::persist)?;
+    if ContentKind::from_wire(payload.payload_after_content_kind.as_deref()) == ContentKind::Binary
+    {
+        track_received_large_file(
+            tx,
+            workspace_id,
+            &payload.object_id,
+            &payload.payload_after_blob_sha256,
+            (payload.operation != "delete").then_some(payload.payload_after_path.as_str()),
+        )?;
+    }
     Ok(())
+}
+
+/// Track a file another computer sent when it [`is_received_large_file`], so
+/// this computer reads and writes it at that size too.
+pub(crate) fn track_received_large_file(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    object_id: &str,
+    sha256: &str,
+    path: Option<&str>,
+) -> Result<(), SyncError> {
+    if !is_received_large_file(tx, sha256, path)? {
+        return Ok(());
+    }
+    // Content that was here in one row brought no parts, and so no tables.
+    dohc_engine_storage::enable_large_files_in_tx(tx, crate::relay::now_ms())?;
+    dohc_engine_storage::track_large_file(tx, workspace_id, object_id)?;
+    Ok(())
+}
+
+/// Whether `sha256` is past the size every other file stops at. Refuse such a
+/// file at a text file's `path`: text keeps its limit, so capture would record
+/// a deletion there. dohc itself never puts one there.
+pub(crate) fn is_received_large_file(
+    tx: &Transaction<'_>,
+    sha256: &str,
+    path: Option<&str>,
+) -> Result<bool, SyncError> {
+    if !dohc_engine_storage::is_large_content(tx, sha256)?
+        || require_binary_blob(tx, sha256)? <= MAX_CAPTURE_BINARY_FILE_BYTES as i64
+    {
+        return Ok(false);
+    }
+    if path.is_some_and(|path| is_text_media_type(media_type_for_path(path), path)) {
+        return Err(SyncError::InvalidInput {
+            reason: "a large file cannot take the name of a text file",
+        });
+    }
+    Ok(true)
 }
 
 fn insert_moment(

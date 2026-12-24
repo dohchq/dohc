@@ -5,7 +5,9 @@ import {
   type NoticeTarget,
 } from "@dohc/workspace-contracts/relay";
 import { sampleScope } from "../conversation/sample";
+import type { WriteOutbox } from "../conversation/conversationWrites";
 import type { NoticeRecord } from "../server/notices";
+import type { OpenQuestionList, OpenQuestionStore } from "../server/openQuestions";
 import { applyMark, type NoticeListState, type NoticeStore } from "../server/noticeStore";
 
 // Sample Notices for design review only, as the relay sends them to the phone, in a store in memory that the server's
@@ -183,6 +185,7 @@ export function createSampleNoticeStore(demo: string | null): NoticeStore {
   }));
   const shown = (): NoticeListState => ({
     notices: rows.filter((row) => row.dismissedAtMs === null),
+    agentRuns: rows.filter((row) => row.kind === "agent-run"),
     confirmed: true,
     reads: NONE,
     marks: NONE,
@@ -214,5 +217,67 @@ export function createSampleNoticeStore(demo: string | null): NoticeStore {
       return Promise.resolve(true);
     },
     markAllRead: () => apply("read", null),
+  };
+}
+
+/**
+ * The questions notices-answer's agents asked, less each one the sample's outbox saved an answer to, as the relay lists
+ * them. Any other sample has none.
+ */
+export function createSampleQuestions(
+  demo: string | null,
+  outbox: Pick<WriteOutbox, "state">,
+): OpenQuestionStore {
+  const asked = demo === "notices-answer" ? ["q-return", "q-album"] : [];
+  const askedAtMs = Date.now() - 60_000;
+  let read = 1;
+  const list = (asOf: number): OpenQuestionList => {
+    const answered = new Set(
+      outbox
+        .state()
+        .records.flatMap(({ stage, write }) =>
+          stage === "saved" && write.operation === "reply" && write.args.resolves
+            ? [write.args.resolves.messageId]
+            : [],
+        ),
+    );
+    return {
+      questions: asked
+        .filter((messageId) => !answered.has(messageId))
+        .map((messageId) => ({
+          workspaceId: sampleScope.workspaceId,
+          threadId: "t-planning",
+          messageId,
+          askedAtMs,
+        })),
+      truncated: false,
+      confirmed: true,
+      asOf,
+      problem: null,
+      unsupported: false,
+    };
+  };
+  let state = list(read);
+  const listeners = new Set<() => void>();
+  return {
+    state: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
+    },
+    want: () => nothing,
+    // It answers a moment later, as a server would.
+    reread() {
+      const id = (read += 1);
+      setTimeout(() => {
+        if (id !== read) return;
+        state = list(id);
+        for (const listener of listeners) listener();
+      }, 300);
+      return id;
+    },
+    pause: nothing,
+    resume: nothing,
+    stop: nothing,
   };
 }

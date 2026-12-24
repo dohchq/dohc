@@ -17,6 +17,7 @@ import {
   APP_PREVIEW_VISITORS,
   APP_VIEW_LIMIT,
   appViewLimitError,
+  type AppData,
   type AppViewEvent,
   type AppViewRequest,
   type AppViewResult,
@@ -244,6 +245,8 @@ interface Entry {
   temporary?: boolean;
   autoUpdate?: boolean;
   interacted?: boolean;
+  // The session a live reload last moved the tab to. Only its reads and writes are on screen.
+  session?: symbol;
   initial?: Live;
   visitorSessionId?: string;
   launch?: LocalAppLaunchSession;
@@ -386,7 +389,9 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     appRoot: string,
   ): Promise<{
     digest: string;
-    launch(actions: Pick<AppLaunchActions, "onCrash" | "onNotice">): Promise<LocalAppLaunchSession>;
+    launch(
+      actions: Pick<AppLaunchActions, "onCrash" | "onNotice" | "onData">,
+    ): Promise<LocalAppLaunchSession>;
   } | null>;
   activePublication(
     operation: AppViewOperation<Workspace>,
@@ -855,11 +860,20 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       return;
     }
     const inputs = new Set<string>();
+    // What the new session reads is not on screen until the tab moves to it, which may never happen.
+    let early: AppData[] | null = [];
+    // An older session can still end a read after the tab has moved on.
+    const session = Symbol();
+    const onData = (data: AppData) => {
+      if (early) early.push(data);
+      else if (entry.session === session)
+        emit(entry, { kind: "app-data", viewId: entry.viewId, data });
+    };
     const result = await dependencies.liveLaunch!({
       workspaceId: entry.workspaceId,
       appRoot: entry.appRoot,
       publicationId: entry.publicationId,
-      actions: entry.actions!,
+      actions: { ...entry.actions!, onData },
       build,
       automatic: !!entry.autoUpdate,
       after: live.revision,
@@ -905,8 +919,12 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
     const previous = entry.launch;
     entry.interacted = false;
     entry.launch = next;
+    entry.session = session;
     live.revision = result.sourceRevision;
     watchEnd(entry, next);
+    const reads = early;
+    early = null;
+    reads.forEach(onData);
     entry.lastPress = entry.lastAskPress = undefined;
     // The old origin is gone, so Back has nowhere to go.
     void guest.loadURL(url).then(
@@ -1178,6 +1196,9 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
       };
       operation.signal.addEventListener("abort", retire, { once: true });
       entry.removeLifetime = () => operation.signal.removeEventListener("abort", retire);
+      const onData = (data: AppData) => {
+        if (!entry.session) emit(entry, { kind: "app-data", viewId: entry.viewId, data });
+      };
       const opened = async (
         launch: LocalAppLaunchSession,
         publicationId: string,
@@ -1229,12 +1250,14 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           await guardPartition(entry.partition);
           operation.assertCurrent();
           if (entry.closed) throw Error("This app closed.");
-          const launched = await received.launch(() =>
-            emit(entry, {
-              kind: "app-crashed",
-              viewId: entry.viewId,
-              message: RECEIVED_APP_CRASHED,
-            }),
+          const launched = await received.launch(
+            () =>
+              emit(entry, {
+                kind: "app-crashed",
+                viewId: entry.viewId,
+                message: RECEIVED_APP_CRASHED,
+              }),
+            onData,
           );
           return await opened(launched, received.publicationId, false, false);
         }
@@ -1275,6 +1298,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           const launched = await page.launch({
             onNotice: (notice) => emit(entry, { kind: "app-notice", viewId, ...notice }),
             onCrash: (message) => emit(entry, { kind: "app-crashed", viewId, message }),
+            onData,
           });
           if (pendingByView.get(key) !== pending) {
             await launched.stop();
@@ -1326,6 +1350,7 @@ export function registerAppViews<Workspace extends { workspaceId: string }>(depe
           onNotice: (notice) =>
             emit(entry, { kind: "app-notice", viewId: entry.viewId, ...notice }),
           onCrash: (message) => emit(entry, { kind: "app-crashed", viewId: entry.viewId, message }),
+          onData,
           ...(visitor && {
             visitor: {
               user: visitor === "signedOut" ? null : APP_PREVIEW_VISITORS[visitor],

@@ -41,8 +41,9 @@ Opening or publishing an app that uses them requires Windows x64, an Apple silic
 
 ## Approve and open the local app
 
-In the desktop app, choose **Review app**, then **Approve and open**.
-The CLI does the same:
+In the desktop app, open the app and choose **App access**, then **Approve and open**.
+Only you can give an app access, and only in the desktop app.
+Once it has access, the CLI and your agents can update it within that access:
 
 ```sh
 dohc app prepareLocal '{"workspaceId":"WORKSPACE_ID","appRoot":"fundraiser"}'
@@ -314,7 +315,7 @@ They cannot send emails or payments. See [runtime limits and isolation](../../pa
 ## Connect a custom app
 
 Put `app.publish.json` in the app folder. Declare the frontend entry, source inputs, and a `dataset` binding.
-Include `"version": 5`, the current app level. See [app level](../reference/workspace-file-versions.md#app-level) for what it means.
+Include `"version": 6`, the current app level. See [app level](../reference/workspace-file-versions.md#app-level) for what it means.
 Write entryPath, inputs, and packageMap paths relative to the app folder. Start a path with `../` to include a file beside it.
 After moving or renaming a dataset folder, update its path in commands and app manifests.
 An old path reports a broken reference. dohc does not rewrite app source when files move.
@@ -409,7 +410,7 @@ After the first record is saved, the change can no longer be undone this way. **
 An undo leaves workspace rule files as they are.
 
 To undo an app update that migrated its Collection, undo the Collection change first. Then, in the app's **Earlier versions**, choose **Review** on the version saved before the update and approve it.
-It runs on the restored records. Through the CLI, prepare the undo with `dataset prepareHistoryRestore`, approve it with `dataset approveMigration`, then run `app reviewReactivation` and `app approve` for the earlier version.
+It runs on the restored records. Through the CLI, prepare the undo with `dataset prepareHistoryRestore`, approve it with `dataset approveMigration`, then restore the earlier version in dohc. The CLI restores a version only when it reaches no more than the current approval, and an undone change gives the list different rules.
 
 ### Restore one field after saving more records
 

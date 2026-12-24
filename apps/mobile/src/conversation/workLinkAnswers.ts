@@ -81,7 +81,8 @@ export function createWorkLinks(
     if (queued.size > 0) timer = setTimeout(flush, GATHER_MS);
     let found: Readonly<Record<string, WorkDestination>>;
     try {
-      found = await readWorkReferences(signIn.client, data.workspaceId, batch, controller.signal);
+      found = (await readWorkReferences(signIn.client, data.workspaceId, batch, controller.signal))
+        .references;
     } catch (error) {
       const problem = shownProblem(error);
       if (!live() || !problem) return;

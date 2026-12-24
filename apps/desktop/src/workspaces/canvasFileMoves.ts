@@ -2,7 +2,7 @@ import { lstat, readdir, readFile } from "node:fs/promises";
 import { basename, dirname, join, posix } from "node:path";
 import type { RosterListing } from "@dohc/automation-executor/roster-listing";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
-import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
+import { policyHidesFile } from "@dohc/security-contract/effective-policy";
 import {
   canvasFolder,
   inkPath,
@@ -30,6 +30,7 @@ import { ShareChangePending } from "./shareChangeGate";
 import { sourceForFile } from "./sitePackage";
 import {
   historyPathAdmission,
+  policyAdmitsNewPath,
   readWorkspaceEnginePolicy,
   type WorkspaceEnginePolicySnapshot,
 } from "./workspaceEnginePolicyFile";
@@ -97,8 +98,9 @@ async function placeStays(
   if (isSharedWithMePath(path)) return "another-persons";
   if (
     !isShareablePath(path) ||
-    prepareVisibilityPolicy(policy.visibilityPolicy ?? [])(path).visibility === "hidden" ||
-    !historyPathAdmission(policy)(path)
+    !historyPathAdmission(policy)(path) ||
+    !policyAdmitsNewPath(policy, path) ||
+    policyHidesFile({ ...policy, path, ignoresCase: policy.ignoresCase === true })
   )
     return "kept-out";
   if (await isPartOf(root, path, canvas)) return "part-of";

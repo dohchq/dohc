@@ -2,7 +2,7 @@ import { chatWords } from "@dohc/interface-words/notices";
 import { useEffect, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { sampleCanvasOps } from "../canvas/sample";
+import { changingCanvasOps, sampleCanvasOps } from "../canvas/sample";
 import {
   createSampleOutbox,
   createSampleWakes,
@@ -12,8 +12,11 @@ import {
 import { createDraftStore } from "../conversation/drafts";
 import { createUnsentCaptures } from "../home/unsentCapture";
 import { demoMode } from "../demo";
-import { createSampleNoticeStore } from "../notices/sample";
+import { createAgentStates } from "../agents/agentState";
+import { createSampleNoticeStore, createSampleQuestions } from "../notices/sample";
 import type { PageDrafts } from "../pages/pageDrafts";
+import { SharedText } from "../../modules/capture-shortcut";
+import { createSharedText } from "../home/sharedText";
 import { createScopedEnds } from "../pages/pageLive";
 import { createSampleRelay, samplePageOps } from "../pages/sample";
 import type { SignIn } from "../server/account";
@@ -45,14 +48,15 @@ const nothing = () => undefined;
 
 const data = createSampleWorkspace(demoMode);
 
+const canvasOps = demoMode === "canvas-changes" ? changingCanvasOps(Date.now) : sampleCanvasOps;
+
 const signIn: SignIn = {
   origin: sampleScope.origin,
   userId: sampleScope.accountId,
   email: "you@sample.dohc.invalid",
   client: createSampleClient(
     sampleScope.origin,
-    (name, args) =>
-      data.ops(name, args) ?? samplePageOps(name, args) ?? sampleCanvasOps(name, args),
+    (name, args) => data.ops(name, args) ?? samplePageOps(name, args) ?? canvasOps(name, args),
     createSampleRelay(sampleScope.workspaceId),
   ),
   accountName: () => Promise.resolve(chatWords.you),
@@ -79,16 +83,31 @@ const status: AccountStatus = {
   choosingWorkspace: false,
 };
 
-const sampleStores = (): AccountStores => ({
+const sampleStores = (
+  sampleOutbox = createSampleOutbox(demoMode),
+  notices = createSampleNoticeStore(demoMode),
+  questions = createSampleQuestions(demoMode, sampleOutbox),
+  wakes = createSampleWakes(demoMode),
+): AccountStores => ({
   account: inert("account"),
   signIn,
   // A read never shows the sample outbox's messages, so there's nothing to hand off.
-  outbox: inert<Outbox>("outbox", { ...createSampleOutbox(demoMode), handoff: nothing }),
+  outbox: inert<Outbox>("outbox", { ...sampleOutbox, handoff: nothing }),
   // The phone's own queue and kept.db, so the sample's UI tests keep and send a capture as a person's phone does.
   captureQueue: createCaptureQueue({ store: createKeptDatabase() }),
+  sharedText: createSharedText(SharedText),
   data,
-  notices: createSampleNoticeStore(demoMode),
-  wakes: createSampleWakes(demoMode),
+  notices,
+  questions,
+  wakes,
+  agents: createAgentStates({
+    workspaceId: sampleScope.workspaceId,
+    scope: sampleScope,
+    wakes,
+    questions,
+    notices,
+    outbox: sampleOutbox,
+  }),
   runner: inert("app runner"),
   apps: null,
   collections: null,
@@ -101,6 +120,8 @@ const sampleStores = (): AccountStores => ({
   sketchDrafts: inert<SketchDrafts>("unsaved sketches", {
     read: () => Promise.resolve(null),
     write: nothing,
+    current: (_signIn, _workspaceId, _objectId, kept) => kept,
+    onServer: nothing,
   }),
   pageDrafts: inert<PageDrafts>("unsaved page edits", {
     open: () => ({
@@ -120,12 +141,14 @@ const sampleStores = (): AccountStores => ({
 });
 
 export function SampleAccount({ children }: { children: ReactNode }) {
-  const [stores] = useState(sampleStores);
-  const { captureQueue } = stores;
-  useEffect(
-    () => captureQueue.follow({ state: () => status.state, subscribe: () => nothing }),
-    [captureQueue],
-  );
+  const [stores] = useState(() => sampleStores());
+  useEffect(() => stores.agents?.start(), [stores]);
+  const { captureQueue, sharedText } = stores;
+  useEffect(() => {
+    const account = { state: () => status.state, subscribe: () => nothing };
+    const stops = [captureQueue.follow(account), sharedText.follow(account)];
+    return () => stops.forEach((stop) => stop());
+  }, [captureQueue, sharedText]);
   const { bottom } = useSafeAreaInsets();
   return (
     <AccountContexts stores={stores} status={status}>

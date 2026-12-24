@@ -43,6 +43,7 @@ import {
   inspectDatabase,
   json,
   jsonBody,
+  logOp,
   moment,
   putBlob,
   RELAY_EXCHANGE_KEY,
@@ -1123,6 +1124,43 @@ describe("a personal agent's Collection writes", () => {
 });
 
 describe("a personal agent's tools", () => {
+  it("reads a file's comments where Main has it, whatever a version did with it", async () => {
+    const f = await fixture();
+    const agent = await signIn(f, { reach: [{ workspaceId: WS_A, level: "comment" }] });
+    await putBlob(f.h, OWNER, WS_A, "a page");
+    const page = (path: string, versionId: string, beforePath?: string) =>
+      moment(path, "a page", {
+        objectId: "page",
+        versionId,
+        ...(beforePath ? { operation: "rename", beforePath, beforeContent: "a page" } : {}),
+      });
+    const ops = [
+      page("docs/page.md", "main"),
+      logOp("chat.thread.create", {
+        threadId: "t",
+        title: "",
+        createdAtMs: 1,
+        linkedAtMs: 1,
+        linkedObjectId: "page",
+      }),
+      logOp(
+        "chat.message.append",
+        chatMessageAppend("m", "t", "hi", { authorUserId: OWNER }).payload,
+      ),
+      page("docs/page.md", "draft"),
+      page(".env", "draft", "docs/page.md"),
+      moment("docs/page.md", "a page", { objectId: "other", versionId: "draft" }),
+    ].map((op, originSeq) => ({ ...op, originSeq }));
+    await appendLog(f.h, OWNER, WS_A, ops, { originId: "comments-computer" });
+
+    for (const target of [{ filePath: "docs/page.md" }, { threadId: "t" }]) {
+      const read = await ok(await tool(f, agent, "discussion", { workspaceId: WS_A, ...target }));
+      expect(read).toMatchObject({ filePath: "docs/page.md", messages: [{ messageId: "m" }] });
+    }
+    const posted = await ok(await post(f, agent, { threadId: "t" }));
+    expect(posted.message).toMatchObject({ threadId: "t", filePath: "docs/page.md" });
+  });
+
   it("serve only a personal agent's token at its address, with the relay exchange key, by POST", async () => {
     const f = await fixture();
     const agent = await signIn(f);

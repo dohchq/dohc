@@ -117,6 +117,8 @@ export interface AccountWorkspace {
   readonly showOnPhone: boolean;
   /** Whether the server supports owner file lifecycle writes for this workspace. */
   readonly fileWritesAvailable?: boolean;
+  /** Whether the server lists this workspace's deleted pages. An older one doesn't say. */
+  readonly deletedFilesAvailable?: boolean;
 }
 
 export function selectOpenWorkspace(
@@ -135,7 +137,8 @@ export const accountWorkspace = (item: unknown): AccountWorkspace | null =>
   typeof item.canOpen === "boolean" &&
   typeof item.showOnPhone === "boolean" &&
   (item.role === undefined || item.role === "owner") &&
-  (item.fileWritesAvailable === undefined || typeof item.fileWritesAvailable === "boolean")
+  (item.fileWritesAvailable === undefined || typeof item.fileWritesAvailable === "boolean") &&
+  (item.deletedFilesAvailable === undefined || typeof item.deletedFilesAvailable === "boolean")
     ? {
         workspaceId: item.workspaceId,
         name: item.name,
@@ -144,13 +147,19 @@ export const accountWorkspace = (item: unknown): AccountWorkspace | null =>
         ...(item.fileWritesAvailable !== undefined
           ? { fileWritesAvailable: item.fileWritesAvailable }
           : {}),
+        ...(item.deletedFilesAvailable !== undefined
+          ? { deletedFilesAvailable: item.deletedFilesAvailable }
+          : {}),
       }
     : null;
 
 const parseWorkspaces = (body: unknown) => each(okAnswer(body)?.workspaces, accountWorkspace);
 
-export const listWorkspaces = (client: ServerClient): Promise<AccountWorkspace[]> =>
-  client.send("GET", "/sync/account/workspaces", parseWorkspaces);
+export const listWorkspaces = (
+  client: ServerClient,
+  signal?: AbortSignal,
+): Promise<AccountWorkspace[]> =>
+  client.send("GET", "/sync/account/workspaces", parseWorkspaces, undefined, { signal });
 
 export const listWorkspacesConditional = (client: ServerClient, ifNoneMatch?: string | null) =>
   client.getConditional("/sync/account/workspaces", parseWorkspaces, { ifNoneMatch });

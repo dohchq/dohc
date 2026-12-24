@@ -2,7 +2,11 @@
 import type { Card } from "@dohc/workspace-contracts/canvas";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { WorkspaceActivityEvent, WorkspaceSummary } from "../../ipc/bridgeContract";
+import type {
+  VersionRoundMessage,
+  WorkspaceActivityEvent,
+  WorkspaceSummary,
+} from "../../ipc/bridgeContract";
 import {
   broadcastWorkspaceActivity,
   coalesceWorkspaceActivity,
@@ -52,8 +56,10 @@ afterEach(() => {
   localStorage.clear();
 });
 
+const reference = "a".repeat(43);
+
 /** A home of three canvases behind main's real activity path: callbacks, listing cache, batching and payload. */
-async function openHome(cards: Card[] = [], firstLookupError?: Error) {
+async function openHome(cards: Card[] = [], firstLookupError?: Error, versionName?: string) {
   const layouts = ["Fair", "Shop", "Notes"].map((title, index) => ({
     ...newCanvas(title),
     roomId: `room-${index}`,
@@ -68,6 +74,16 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
   const reads = { layouts: 0, listings: 0, walks: 0, runs: 0, links: 0 };
   const known = new Map<string, string>();
   const failing = new Set<string>();
+  // The app at each reference, as the version open now has it.
+  const apps = new Map<string, string>();
+  const versions = [
+    { id: "main", name: "Main", kind: "main", createdAtMs: 1 },
+    { id: "v1", name: versionName ?? "Draft", kind: "named", createdAtMs: 1 },
+  ];
+  const open = { version: versionName ? "v1" : "main", lookups: true, home: true };
+  const appOpens: string[] = [];
+  const writes: { relativePath: string; text: string; expectedVersionId?: string }[] = [];
+  let round: ((message: VersionRoundMessage) => void) | undefined;
   const held: { lookup?: Promise<void>; activeRun?: boolean; lastRun?: object } = {};
   const cache = new WorkspaceFileListingCache();
   const attachment = Symbol("home");
@@ -79,16 +95,19 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    listChatChannels: async () => ({
-      channels: layouts.map((layout, index) => ({
-        id: layout.roomId,
-        name: layout.channelName,
-        folderPath: canvasFolder(layout.id),
-        kind: "channel",
-        type: "chat",
-        createdAtMs: index,
-      })),
-    }),
+    listChatChannels: async () => {
+      if (!open.home) throw new Error("The workspace engine is not running.");
+      return {
+        channels: layouts.map((layout, index) => ({
+          id: layout.roomId,
+          name: layout.channelName,
+          folderPath: canvasFolder(layout.id),
+          kind: "channel",
+          type: "chat",
+          createdAtMs: index,
+        })),
+      };
+    },
     listWorkspaceFiles: async () => {
       reads.listings += 1;
       const listing = await cache.list({
@@ -108,14 +127,29 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
       reads.layouts += 1;
       return { text, contentHash: text, truncated: false };
     },
+    writeWorkspaceText: async (write: { relativePath: string; text: string }) => {
+      writes.push(write);
+      texts.set(write.relativePath, write.text);
+      return { status: "written", contentHash: write.text };
+    },
     describeWorkReferences: async ({ references }: { references: string[] }) => {
       reads.links += 1;
       if (firstLookupError && known.size === 0) throw firstLookupError;
       await held.lookup;
+      if (!open.lookups) throw new Error("The workspace engine is not running.");
       if (references.length === 1 && failing.has(references[0]!)) throw new Error("restarting");
       return {
         links: references.map((reference) => {
           const path = failing.has(reference) ? undefined : known.get(reference);
+          const app = apps.get(reference);
+          if (app)
+            return {
+              reference,
+              kind: "app",
+              label: app,
+              open: { to: "app", path: app },
+              versionId: open.version,
+            };
           return {
             reference,
             kind: path ? "file" : null,
@@ -124,6 +158,32 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
           };
         }),
       };
+    },
+    listWorkspaceVersions: async () => ({ versions, activeVersionId: open.version }),
+    onVersionRound: (listener: typeof round) => {
+      round = listener;
+      return () => undefined;
+    },
+    answerVersionRound: async () => undefined,
+    keptAppViews: 4,
+    listCanvasThreads: async () => [],
+    listSites: async () => ({
+      sites: [
+        {
+          root: "garden",
+          title: "Garden",
+          authority: { kind: "workspace" },
+          sourceFiles: ["garden/index.html"],
+        },
+      ],
+    }),
+    makeWorkReference: async ({ target }: { target: { path: string } }) => {
+      apps.set(reference, target.path);
+      return reference;
+    },
+    appView: async (input: { action: string; viewId: string; versionId: string }) => {
+      if (input.action === "open") appOpens.push(input.versionId);
+      return { kind: "unapproved", viewId: input.viewId };
     },
     listChatUnread: async () => {
       reads.runs += 1;
@@ -219,8 +279,30 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
       links: reads.links - before.links,
     };
   };
+  // An agent's version change, as main tells the window about it.
+  const changeVersion = async (activeVersionId: string) => {
+    act(() => round!({ kind: "begin", roundId: 1, workspaceId: HOME.workspaceId }));
+    await settle();
+    open.version = activeVersionId;
+    act(() => round!({ kind: "end", roundId: 1, changed: true, activeVersionId }));
+    await settle();
+  };
+  // Another version's canvases, with no widgets on them.
+  const clearCanvases = () => {
+    for (const [path, text] of texts)
+      texts.set(path, JSON.stringify({ ...JSON.parse(text), cards: [] }));
+  };
   return {
+    writes,
+    clearCanvases,
+    texts,
+    folders: layouts.map((layout) => canvasFolder(layout.id)),
     after,
+    apps,
+    open,
+    appOpens,
+    changeVersion,
+    settle,
     known,
     failing,
     held,
@@ -238,7 +320,6 @@ it("rereads run status, and no layout or file listing, when only a message, a ru
   expect(await home.after(() => home.sync({ files: false }))).toEqual(quiet);
 });
 
-const reference = "a".repeat(43);
 const card = {
   id: "00000000-0000-4000-8000-000000000001",
   reference,
@@ -256,6 +337,47 @@ it("looks again for a widget's missing file on a status change, until it is foun
   home.known.set(reference, "Notes/late.md");
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject(looked);
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
+});
+
+it("says a widget's missing page is not in the open version", async () => {
+  await openHome([card], undefined, "Cheaper trip");
+  expect(await screen.findByText("Not in the version “Cheaper trip”.")).toBeTruthy();
+  expect(screen.queryByText(/A file over 10 MB/)).toBeNull();
+});
+
+it("opens an app placed in a version as that version's, never as Main's, even when lookups fail", async () => {
+  const home = await openHome([], undefined, "Cheaper trip");
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  // One click opens only Main's app.
+  const garden = await screen.findByRole("button", { name: "Add Garden, app, garden" });
+  home.open.lookups = false;
+  fireEvent.click(garden);
+  await home.settle();
+  // Nothing offers to start it before its version is known.
+  for (const start of screen.queryAllByRole("button", { name: "Open" })) fireEvent.click(start);
+  await home.settle();
+  expect(home.appOpens).toEqual([]);
+  home.open.lookups = true;
+  await home.after(() => home.sync({ files: false }));
+  await waitFor(() => expect(home.appOpens.length).toBeGreaterThan(0));
+  expect(new Set(home.appOpens)).toEqual(new Set(["v1"]));
+});
+
+it("drops what Main's widgets showed when a version opens and nothing can be read again", async () => {
+  const other = { ...card, id: "00000000-0000-4000-8000-000000000002", reference: "b".repeat(43) };
+  const home = await openHome([card, other]);
+  home.known.set(other.reference, "Plan.md");
+  home.apps.set(reference, "garden");
+  await home.after(() => home.sync({ files: false }));
+  await waitFor(() => expect(home.appOpens).toEqual(["main"]));
+  expect(screen.getByRole("article", { name: "Plan" })).toBeTruthy();
+  home.open.lookups = false;
+  home.open.home = false;
+  await home.changeVersion("v1");
+  // Another file can be at the same path here, so the widget must not show or edit it.
+  expect(screen.queryByRole("article", { name: "Plan" })).toBeNull();
+  expect(screen.queryByTestId("app-view-unapproved")).toBeNull();
+  expect(screen.getAllByText(/Couldn’t check this widget’s source/).length).toBe(2);
 });
 
 it("looks again for a widget's missing file when a save elsewhere shares the status change's batch", async () => {
@@ -352,6 +474,42 @@ it("keeps a file change broad when a status change shares its batch", async () =
   expect(reads).toMatchObject({ layouts: 3, walks: 1 });
 });
 
+it("shows a background an agent writes, reloads it when the file changes and lets the person put a style over it", async () => {
+  const home = await openHome();
+  const shown = () =>
+    document.querySelector("[data-current-canvas] .cv-backdrop img")?.getAttribute("src");
+  const current = document.querySelector<HTMLElement>("[data-current-canvas]")!;
+  const picture = `canvas-${current.dataset.currentCanvas}/canvas.background.svg`;
+  expect(shown()).toBeUndefined();
+  home.texts.set(picture, "<svg/>");
+  const saved = (pathSetChanged: boolean) => () =>
+    home.notifyRenderer({ workspaceId: HOME.workspaceId, paths: [picture], pathSetChanged });
+  await home.after(saved(true));
+  const first = shown();
+  expect(first).toContain(`dohc-file://home/${picture}?v=`);
+  await home.after(saved(false));
+  const second = shown();
+  expect(second).toContain(picture);
+  expect(second).not.toBe(first);
+  await home.after(() => home.statusChanged(home.entry));
+  expect(shown()).toBe(second);
+  await home.after(() => home.notifyRenderer({ workspaceId: HOME.workspaceId }));
+  expect(shown()).not.toBe(second);
+
+  const title = current.getAttribute("aria-label")!;
+  const choose = async (style: string) => {
+    fireEvent.contextMenu(screen.getByRole("button", { name: title }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Canvas style", hidden: true }));
+    fireEvent.click(await screen.findByRole("button", { name: style, hidden: true }));
+  };
+  await choose("Dusk");
+  expect(shown()).toBeUndefined();
+  expect(current.dataset.paper).toBe("Dusk");
+  await choose("Custom");
+  expect(shown()).toContain(picture);
+  expect(current.dataset.paper).toBe("Dusk");
+});
+
 it("takes back a widget's move and removal with the Undo key, but not while a text field has focus", async () => {
   await openHome([card]);
   const canvas = document.querySelector<HTMLElement>("[data-current-canvas]")!;
@@ -389,4 +547,63 @@ it("takes back a widget's move and removal with the Undo key, but not while a te
   expect(at()).toBe(moved);
   // Its notice's Undo is used up.
   expect(screen.queryByText("Removed from canvas.")).toBeNull();
+});
+
+it("keeps the Undo key to the version its steps were made in", async () => {
+  const home = await openHome([card], undefined, "Cheaper trip");
+  const widget = () => document.querySelector(`[data-current-canvas] [data-cv-id="${card.id}"]`);
+  const undo = async () => {
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    fireEvent.keyDown(document.body, { key: "z", code: "KeyZ", ctrlKey: true });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(300)));
+  };
+  const remove = async () => {
+    fireEvent.click(widget()!.querySelector('[aria-label="Widget settings"]')!);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove from canvas", hidden: true }));
+    await waitFor(() => expect(widget()).toBeNull());
+  };
+  await remove();
+  await undo();
+  expect(widget()).not.toBeNull();
+  await remove();
+  home.clearCanvases();
+  await home.changeVersion("main");
+  expect(screen.queryByText("Removed from canvas.")).toBeNull();
+  await undo();
+  expect(widget()).toBeNull();
+});
+
+it("saves several widgets moved or removed together into the open version", async () => {
+  const other = {
+    ...card,
+    id: "00000000-0000-4000-8000-000000000002",
+    bounds: { ...card.bounds, x: 500 },
+  };
+  const home = await openHome([card, other], undefined, "Cheaper trip");
+  const press = async (key: string, more: KeyboardEventInit = {}) => {
+    fireEvent.keyDown(document.activeElement!, { key, code: key, ...more });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(300)));
+  };
+  const last = () => home.writes.at(-1)!;
+  const canvas = document.querySelector<HTMLElement>("[data-current-canvas]")!;
+  act(() => canvas.querySelector<HTMLElement>(".cv-grip")!.focus());
+  await press("a", { code: "KeyA", ctrlKey: true });
+  await press("ArrowRight");
+  await waitFor(() => expect(home.writes.length).toBeGreaterThan(0));
+  const moved = JSON.parse(last().text).cards as Card[];
+  expect(moved.every(({ id, bounds }) => bounds.x > (id === other.id ? 500 : 0))).toBe(true);
+  await press("Delete");
+  await waitFor(() => expect(JSON.parse(last().text).cards).toEqual([]));
+  expect(home.writes.every(({ expectedVersionId }) => expectedVersionId === "v1")).toBe(true);
+});
+
+it("offers a canvas whose creation was interrupted only in the version it was started in", async () => {
+  const plan = JSON.stringify(newCanvas("Copy of Fair"));
+  localStorage.setItem("dohc:canvas:home:pending:v1", plan);
+  const home = await openHome([], undefined, "Cheaper trip");
+  const resume = () => screen.queryAllByRole("button", { name: "Resume creating Copy of Fair" });
+  expect(resume().length).toBeGreaterThan(0);
+  await home.changeVersion("main");
+  expect(resume()).toEqual([]);
+  expect(localStorage.getItem("dohc:canvas:home:pending:v1")).toBe(plan);
 });

@@ -77,6 +77,9 @@ export const workspaceWords = {
   captureAddDetails: "Add a title or link",
   captureTo: (home: string) => `To Incoming in ${home}`,
   captureOpen: "Open",
+  captureChooseHome: "Choose where it goes",
+  captureSavedIn: (home: string) => `Saved to Incoming in ${home}`,
+  captureQueuedIn: (home: string) => `Waiting to send to Incoming in ${home}`,
   captureEmptyError: "Enter a title, note, or link.",
   captureInvalidLink: "Enter a link starting with http:// or https://.",
   captureTooLarge: "This note is too large to send. Shorten it and try again.",
@@ -211,6 +214,18 @@ export const canvasWords = {
   invalid: "dohc could not read this canvas. It may need a newer version of dohc.",
   roomUnavailable: "This canvas’s Room is unavailable.",
   changedRoom: "This Room is no longer available. Go back to the canvas to check what changed.",
+  /** On a widget whose file changed since this person last looked. Names an author only when one was recorded. */
+  changedSince: (by?: {
+    readonly kind: "you" | "person" | "agent" | "automation" | "link";
+    readonly name?: string;
+    readonly yours?: true;
+  }) => {
+    if (by?.name) return `Changed by ${by.name}`;
+    if (by?.kind === "agent") return by.yours ? "Changed by your agent" : "Changed by an agent";
+    if (by?.kind === "automation") return "Changed by an automation";
+    if (by?.kind === "link") return "Changed through a link";
+    return "Changed";
+  },
   page: "Page",
   file: "File",
   app: "App",

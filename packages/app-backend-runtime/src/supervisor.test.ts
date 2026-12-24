@@ -9,6 +9,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { createDatasetJournal, type DatasetCursor, type DatasetJournal } from "./journal.ts";
 import {
   createDatasetSupervisor,
+  DatasetStorageFullError,
   type DatasetInvocation,
   type DatasetInvocationBatch,
   type DatasetMigration,
@@ -987,6 +988,64 @@ it(
   },
 );
 
+it("says storage is full only when that is why a Collection can't reopen", workerWait, async () => {
+  let now = 0,
+    refuse: (() => Error) | undefined;
+  const asked: { bytes: number; needed?: boolean }[] = [],
+    logged: string[] = [];
+  const f = await fixture({
+    maxWorkers: 1,
+    // Every replayed event with more left to replay needs a saved copy.
+    replayCacheMs: 0,
+    nowMs: () => now,
+    onMaintenanceError: (_scope, error) => logged.push((error as Error).message),
+    maintenanceStorage: {
+      authorize() {},
+      account({ scope, bytes, needed }) {
+        if (scope.workspaceId !== "workspace" || bytes <= 0) return;
+        asked.push({ bytes, needed });
+        if (refuse) throw refuse();
+      },
+    },
+  });
+  f.initialize("other", "elsewhere");
+  await f.invoke({ id: "one", value: "saved" }, { idempotencyKey: "one" });
+  await f.invoke({ id: "two", value: "saved" }, { idempotencyKey: "two" });
+  await f.invoke({}, { scope: { workspaceId: "elsewhere", datasetId: "other" }, readOnly: true });
+
+  refuse = () => new DatasetStorageFullError("There is no room.");
+  await expect(f.items()).rejects.toMatchObject({
+    code: "replay_not_saved",
+    message: "There is no room. Try again later.",
+  });
+  await expect(f.items()).rejects.toThrow("There is no room. Try again in 5 seconds.");
+  // The reservation is what the copy can hold, not the Collection's 128 MiB limit.
+  expect(asked).toHaveLength(1);
+  expect(asked[0]!.needed).toBe(true);
+  expect(asked[0]!.bytes).toBeLessThan(1024 * 1024);
+
+  now = 5_000;
+  refuse = () => new Error("C:/private/path broke");
+  await expect(f.items()).rejects.toThrow(
+    "dohc could not save this Collection's records. Try again.",
+  );
+  await expect(f.items()).rejects.toThrow(
+    "This Collection is waiting to reopen. Try again in 10 seconds.",
+  );
+
+  // The log names each new reason once, so whoever runs the host can find the current one.
+  now = 15_000;
+  refuse = () => new DatasetStorageFullError("The disk is full.");
+  await expect(f.items()).rejects.toThrow("The disk is full. Try again later.");
+  now = 35_000;
+  await expect(f.items()).rejects.toThrow("The disk is full. Try again later.");
+  expect(logged).toEqual(["There is no room.", "C:/private/path broke", "The disk is full."]);
+
+  now = 75_000;
+  refuse = undefined;
+  expect(await f.items()).toHaveLength(2);
+});
+
 it("keeps a Collection's place when it replaces its own worker", workerWait, async () => {
   const hold = holdFirstAction();
   const f = await fixture({
@@ -1082,6 +1141,50 @@ it("keeps room for other accounts' large requests", workerWait, async () => {
   for (const request of waiting) await expect(request).rejects.toThrow("The import stopped.");
   hold.release();
   await first;
+});
+
+it("saves a small Collection's copy in little room, and gives a refused one's room back", async () => {
+  let limit = 1024 * 1024,
+    used = 0;
+  const refusedAt: number[] = [],
+    errors: unknown[] = [];
+  const f = await fixture({
+    materializationEvents: 1,
+    maintenanceStorage: {
+      authorize() {},
+      account({ bytes, needed }) {
+        expect(needed).toBe(false);
+        if (bytes > 0 && used + bytes > limit) {
+          refusedAt.push(used);
+          throw new Error("Storage is full.");
+        }
+        used += bytes;
+      },
+    },
+    onMaintenanceError: (_scope, error) => errors.push(error),
+  });
+  const saved = () =>
+    f.journal.materialization({ scope: f.scope, authorize: f.authorize })?.cursor.revision;
+  const stages = () =>
+    f.journal.checkpointStages({ workspaceId: f.scope.workspaceId, authorize: f.authorize });
+  await f.invoke({ id: "one", value: "saved" }, { idempotencyKey: "one" });
+  await f.invoke({}, { readOnly: true });
+  await vi.waitFor(() => expect(saved()).toBe(1), workerWait);
+  await vi.waitFor(() => expect(stages()).toEqual([]), workerWait);
+  const kept = used;
+  expect(errors).toEqual([]);
+
+  // Room for the file but not for the rows made from it.
+  limit = used + 40 * 1024;
+  await f.invoke({ id: "two", value: "saved" }, { idempotencyKey: "two" });
+  await f.invoke({}, { readOnly: true });
+  await vi.waitFor(() => expect(errors).toHaveLength(1), workerWait);
+  await vi.waitFor(() => expect(used).toBe(kept), workerWait);
+  expect(refusedAt).toEqual([expect.any(Number)]);
+  expect(refusedAt[0]).toBeGreaterThan(kept);
+  expect(stages()).toEqual([]);
+  expect(saved()).toBe(1);
+  expect(await f.items()).toHaveLength(2);
 });
 
 it.each(["full hash", "schema"])(

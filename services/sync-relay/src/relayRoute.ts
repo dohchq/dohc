@@ -271,7 +271,10 @@ export function parseRoute(request: Pick<Request, "url">): SyncRelayRoute {
   if (parts[1] === "workspaces") {
     if (parts.length === 4 && parts[3] === "name")
       return { route: "workspace-name", workspaceId: parseWorkspaceId(parts[2]) };
-    if (parts.length === 4 && parts[3] === "runners") return parseChatRunnersRoute(parts[2]);
+    if (parts.length === 4 && parts[3] === "runners")
+      return parseChatRunnersRoute("chat-runners", parts[2]);
+    if (parts.length === 4 && parts[3] === "runs")
+      return parseChatRunnersRoute("chat-runs", parts[2]);
     throw notFound();
   }
   if (parts[1] === "wakes") return parseChatWakeRoute(parts);

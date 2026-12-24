@@ -6,6 +6,7 @@ import {
 } from "@dohc/workspace-contracts/canvas";
 import {
   isBrowserCard,
+  isMain,
   isWorkCard,
   type Bounds,
   type CanvasView,
@@ -21,6 +22,8 @@ export { sameWidget, nextZ, widgetSize };
 export type Placement = Pick<Card, "id" | "bounds" | "z"> & {
   source: Source | null;
   privateThread?: boolean;
+  // What its change light is kept under, where that isn't its id.
+  seenAs?: string;
 };
 
 export function placement(card: Card, source: Source | undefined): Placement & Card {
@@ -28,6 +31,17 @@ export function placement(card: Card, source: Source | undefined): Placement & C
   const view = source.kind === "table" && isWorkCard(card) ? card.view : undefined;
   return { ...card, source: source.kind === "table" ? { ...source, view } : source };
 }
+
+/** What App access reviews: a version's copy of an app, named once the open version's name is known, or Main's. */
+export const appVersion = (
+  versionId: string | undefined,
+  open: { id: string; name?: string } | null | undefined,
+) =>
+  versionId === undefined || isMain(versionId)
+    ? undefined
+    : open?.id === versionId
+      ? open
+      : { id: versionId };
 
 /** The key a running App is kept under. Card ids are unique only within one canvas. */
 export const appKey = (canvas: string, cardId: string) => canvas + "/" + cardId;

@@ -4,7 +4,7 @@ import { act, cleanup, renderHook, screen, waitFor } from "@testing-library/reac
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { deferred } from "../testing/deferred";
-import { documentVersionKey } from "./documentVersionKey";
+import { advanceReopenKey, documentVersionKey, noteOpenVersion } from "./documentVersionKey";
 import { resetOrphanedDrafts, useOrphanedDrafts } from "./orphanedDrafts";
 import { loadStoredDrafts } from "./orphanedDraftStorage";
 import { draftFilesForTests } from "./orphanedDraftFiles.testHarness";
@@ -13,6 +13,7 @@ import {
   resetSharedLocalDocumentsForTests,
 } from "./sharedLocalDocument";
 import { useAutosavedTextDraft } from "./useAutosavedTextDraft";
+import { SeenWidgetContext, type SeenWidget } from "./canvas/seen";
 import { editorHoldsDraft, saveShareDrafts } from "./pendingEditorDrafts";
 import { RecoveryCloseGuard, resetGuardedExits } from "./RecoveryCloseGuard";
 
@@ -60,6 +61,25 @@ afterEach(() => {
 });
 
 describe("useAutosavedTextDraft", () => {
+  it("tells the widget it is in which file a change from elsewhere came with", () => {
+    const edited = vi.fn();
+    const widget = { edited, editing: () => () => {} } as unknown as SeenWidget;
+    const props = documentProps("workspace", "notes.txt", "before");
+    const editor = renderHook(useAutosavedTextDraft, {
+      initialProps: props,
+      wrapper: ({ children }) => <SeenWidgetContext value={widget}>{children}</SeenWidgetContext>,
+    });
+    editor.rerender({
+      ...props,
+      body: "theirs",
+      contentHash: "their-hash",
+      contentReadTicket: props.localBuffer.beginRead(),
+      contentRequestId: 2,
+      latestContentRequestId: 2,
+    });
+    expect(editor.result.current.draft).toBe("theirs");
+    expect(edited.mock.calls).toEqual([[false, "their-hash"]]);
+  });
   it.each(["notes.txt", ".env", "storage-refused.txt"])(
     "captures a stalled exit for %s and fences late completion",
     async (path) => {
@@ -128,6 +148,40 @@ describe("useAutosavedTextDraft", () => {
       }
     },
   );
+  it("never saves text into a version that opened meanwhile, and keeps it for its own", async () => {
+    const id = "switching";
+    noteOpenVersion(id, "draft");
+    const writeWorkspaceText = vi.fn(async () => ({ status: "version-changed" as const }));
+    vi.stubGlobal("dohcDesktop", { ...disk.calls, platform: "linux", writeWorkspaceText });
+    const editor = renderHook(
+      (props: Parameters<typeof useAutosavedTextDraft>[0]) => ({
+        ...useAutosavedTextDraft(props),
+        offered: useOrphanedDrafts(id, "notes.txt"),
+      }),
+      { initialProps: documentProps(id, "notes.txt", "before") },
+    );
+    act(() => editor.result.current.setDraft("typed in the draft"));
+    await act(async () =>
+      expect(saveShareDrafts(id)).rejects.toThrow("The version changed before this was saved."),
+    );
+    expect(writeWorkspaceText).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ text: "typed in the draft", expectedVersionId: "draft" }),
+    );
+    const kept = expect.objectContaining({ text: "typed in the draft", versionId: "draft" });
+    expect(editor.result.current.offered).toEqual([kept]);
+    act(() => {
+      noteOpenVersion(id, "main");
+      advanceReopenKey(id);
+    });
+    expect(editor.result.current.offered).toEqual([]);
+    expect(loadStoredDrafts(Date.now())).toEqual([kept]);
+    act(() => {
+      noteOpenVersion(id, "draft");
+      advanceReopenKey(id);
+    });
+    expect(editor.result.current.offered).toEqual([kept]);
+  });
+
   it("saves a file's text at once when main is about to move it, and says when it can't", async () => {
     const writeWorkspaceText = vi.fn(async (): Promise<WriteResult> => {
       return { status: "written", contentHash: "saved" };

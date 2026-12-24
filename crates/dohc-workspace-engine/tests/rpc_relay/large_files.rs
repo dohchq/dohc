@@ -250,6 +250,53 @@ async fn a_large_file_moves_beside_another_devices_folder() {
 
 const BESIDE: &str = "film (this computer).mov";
 
+/// The same in a version that both devices have. The other device's copy of it
+/// came without the film.
+async fn another_device_takes_the_name_in_a_version(theirs: &str) {
+    let relay = FakeRelay::start(RelayState::default());
+    let mut here = device(&relay).await;
+    let there = device(&relay).await;
+    claim(&here).await;
+    claim(&there).await;
+    track_film(&mut here).await;
+    let draft = here.create_version("Draft").await;
+    push(&here, &relay).await;
+    pull(&there).await;
+    there.switch(&draft).await.unwrap();
+    assert_eq!(there.listing(), Vec::<String>::new());
+
+    if let Some((folder, _)) = theirs.split_once('/') {
+        std::fs::create_dir(there.root().join(folder)).unwrap();
+    }
+    save(&there, theirs, b"theirs").await;
+    push(&there, &relay).await;
+    pull(&here).await;
+
+    let mut names = vec![BESIDE, theirs.split('/').next().unwrap()];
+    names.sort_unstable();
+    assert_eq!(here.listing(), names);
+    assert_eq!(here.disk(theirs), Some(b"theirs".to_vec()));
+    assert_eq!(head(&here, &draft, theirs), Some(sha(b"theirs")));
+    assert_eq!(here.disk(BESIDE), Some(content(1)));
+    assert_eq!(head(&here, &draft, BESIDE), Some(sha(&content(1))));
+    assert_eq!(head(&here, "main", FILM), Some(sha(&content(1))));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_file_in_a_version_moves_beside_another_devices_file() {
+    another_device_takes_the_name_in_a_version(FILM).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_file_in_a_version_moves_beside_a_name_in_another_case() {
+    another_device_takes_the_name_in_a_version("Film.MOV").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_large_file_in_a_version_moves_beside_another_devices_folder() {
+    another_device_takes_the_name_in_a_version("film.mov/scene.txt").await;
+}
+
 /// This device has the film, and another has sent files with these names.
 async fn film_and_their_files(relay: &FakeRelay, theirs: &[&str]) -> Home {
     let mut here = device(relay).await;

@@ -97,6 +97,10 @@ const REQUEST_DEADLINE_MS = 30_000;
 // A pass pushes and pulls each copy at most this many rounds, so one busy
 // workspace cannot hold the pass; the next pass carries on where it stopped.
 const ROUNDS_PER_PASS = 4;
+// A copy that failed this many times in a row, with no page of the workspace kept between, is not filling.
+const FAILURES_WHILE_FILLING = 5;
+// Failures older than this say nothing about a fill that runs now.
+const FAILURES_FORGOTTEN_MS = 2 * 60_000;
 const RETRY_FIRST_MS = 2_000;
 const RETRY_MAX_MS = 60_000;
 // A busy engine asks a copy to try again after a backoff, as when every copy
@@ -148,6 +152,8 @@ export async function startAutomationReplicas(options: {
   nowMs?(): number;
   /** A replica opened or closed, or the reasons its row keeps it for changed. */
   onChanged?(workspaceId: string): void;
+  /** A replica caught up with the relay for the first time since it opened. */
+  onFilled?(workspaceId: string): void;
   /** The engine announced something, such as an automation claim, for a workspace it names. */
   onEngineEvent?(event: Event): void;
   /** A pull wrote these paths into a replica. */
@@ -171,6 +177,8 @@ export async function startAutomationReplicas(options: {
     AutomationReplica & {
       close(): Promise<void>;
       pulledHead: number;
+      /** It caught up with the relay since it opened. An empty workspace's pulledHead stays 0. */
+      filled: boolean;
       holdsWork: boolean;
       reasons: readonly CopyReason[];
       /**
@@ -194,10 +202,25 @@ export async function startAutomationReplicas(options: {
   const idle = Latch.makeUnsafe(false);
   let retryMs = RETRY_FIRST_MS;
   let reconciled = false;
+  // The last try to start the engine failed, or the passes stopped.
+  let engineFailed = false;
   // The workspaces whose part of the last pass failed, with why.
   const failedSyncs = new Map<string, unknown>();
   // How many busy answers in a row each workspace in failedSyncs got.
   const busyRefusals = new Map<string, number>();
+  // How many times in a row each workspace's copy failed since it last kept a page. A busy engine is no failure here.
+  const failuresSincePage = new Map<string, { count: number; at: number }>();
+  const recentFailures = (workspaceId: string) => {
+    const failures = failuresSincePage.get(workspaceId);
+    return failures && performance.now() - failures.at < FAILURES_FORGOTTEN_MS ? failures.count : 0;
+  };
+  const failedToFill = (workspaceId: string, error: unknown) => {
+    if (!isBusy(error))
+      failuresSincePage.set(workspaceId, {
+        count: recentFailures(workspaceId) + 1,
+        at: performance.now(),
+      });
+  };
   // Sync failures wait on elapsed time, independently of retention's nowMs clock.
   const syncRetries = new Map<string, { at: number; delay: number; incarnation: number }>();
   let relayAnswered = options.relayAnswers === undefined;
@@ -642,6 +665,7 @@ export async function startAutomationReplicas(options: {
           pullMore = (
             await replication.pull(callerSignal, (page) => {
               replica.holdsWork = page.holdsWork;
+              failuresSincePage.delete(row.workspaceId);
               applied += page.applied;
               options.onPulled?.(row.workspaceId, page.changedPaths);
             })
@@ -661,6 +685,10 @@ export async function startAutomationReplicas(options: {
           return false;
         }
         replica.pulledHead = Math.max(replica.pulledHead, head);
+        if (!replica.filled) {
+          replica.filled = true;
+          options.onFilled?.(row.workspaceId);
+        }
         // The first sync that catches a registered copy up since it fell behind, such as a request's, asks for the pass
         // that replays its writes. A replay that fails after that waits for the pass's own retry.
         if (!replayed && !replayAsked && replicas.get(row.workspaceId) === replica) {
@@ -692,6 +720,7 @@ export async function startAutomationReplicas(options: {
         // A caller that gave up, as at a request's deadline, leaves the copy's sync as it was.
         if (!replicaSignal.aborted && !callerSignal?.aborted) {
           failedSyncs.set(row.workspaceId, error);
+          failedToFill(row.workspaceId, error);
           const previous = syncRetries.get(row.workspaceId);
           const delay = previous ? Math.min(previous.delay * 2, RETRY_MAX_MS) : RETRY_FIRST_MS;
           syncRetries.set(row.workspaceId, {
@@ -718,6 +747,7 @@ export async function startAutomationReplicas(options: {
       signal: replicaSignal,
       nextRequestId,
       pulledHead: 0,
+      filled: false,
       holdsWork: true,
       withRecordWork,
       withSyncPaused,
@@ -775,8 +805,13 @@ export async function startAutomationReplicas(options: {
    * alone: it is kept in failedSyncs and reported, a busy answer only once it
    * repeats, and the pass goes on to the others, so one tenant cannot stop
    * another's copy, or keep a copy past its time. Answers whether it succeeded.
+   * With `opens`, a failure leaves the copy unfilled. A sync that failed was counted as it did.
    */
-  async function each(workspaceId: string, work: () => Promise<void>): Promise<boolean> {
+  async function each(
+    workspaceId: string,
+    work: () => Promise<void>,
+    opens = false,
+  ): Promise<boolean> {
     signal.throwIfAborted();
     try {
       await work();
@@ -792,8 +827,9 @@ export async function startAutomationReplicas(options: {
         retry.delay = Math.min(retry.delay * 2, RETRY_MAX_MS);
         retry.at = now + retry.delay;
       }
+      if (opens && failedSyncs.get(workspaceId) !== error) failedToFill(workspaceId, error);
       failedSyncs.set(workspaceId, error);
-      const busy = error instanceof EngineRequestError && error.wireError?.retry === "afterBackoff";
+      const busy = isBusy(error);
       const refusals = busy ? (busyRefusals.get(workspaceId) ?? 0) + 1 : 0;
       busyRefusals.set(workspaceId, refusals);
       if (!busy || refusals >= BUSY_REFUSALS_REPORTED)
@@ -801,6 +837,9 @@ export async function startAutomationReplicas(options: {
       return false;
     }
   }
+
+  const eachOpened = (workspaceId: string, work: () => Promise<void>) =>
+    each(workspaceId, work, true);
 
   // onError and onReconciled only observe: one that throws is logged, and the passes go on.
   function observe(callback: () => void): void {
@@ -820,7 +859,13 @@ export async function startAutomationReplicas(options: {
   async function reconcile(): Promise<boolean> {
     let ok = true;
     let passFailure: unknown = null;
-    await engine();
+    try {
+      await engine();
+      engineFailed = false;
+    } catch (error) {
+      engineFailed = true;
+      throw error;
+    }
     // A phone write whose outcome stayed unknown this long past its active time ends with its copy's folder:
     // the copy closes and the folder settles, so nothing in it publishes again, and its unfinished writes are
     // refused. The marked folder then goes, as retirement or the next open removes a settled one, and a later
@@ -856,7 +901,7 @@ export async function startAutomationReplicas(options: {
     );
     for (const [workspaceId, reasons] of wanted) {
       ok =
-        (await each(workspaceId, async () => {
+        (await eachOpened(workspaceId, async () => {
           const row = storage.joinAutomationWorkspace({ workspaceId, nowMs: nowMs(), reasons });
           const retry = syncRetries.get(workspaceId);
           if (row === null || (retry && retry.incarnation !== row.incarnation))
@@ -1000,6 +1045,8 @@ export async function startAutomationReplicas(options: {
         busyRefusals.delete(workspaceId);
         syncRetries.delete(workspaceId);
       }
+    for (const workspaceId of failuresSincePage.keys())
+      if (recentFailures(workspaceId) === 0) failuresSincePage.delete(workspaceId);
     // A folder no row names may still hold phone writes to settle.
     const unsettled = new Map(
       storage
@@ -1237,6 +1284,7 @@ export async function startAutomationReplicas(options: {
       Effect.tapCause((cause) =>
         Effect.sync(() => {
           reconciled = false;
+          engineFailed = true;
           if (!Cause.hasInterruptsOnly(cause))
             console.error(
               "[automation-replicas] Passes stopped.",
@@ -1316,6 +1364,7 @@ export async function startAutomationReplicas(options: {
         await replicas.get(id)?.close();
         failedSyncs.delete(id);
         busyRefusals.delete(id);
+        failuresSincePage.delete(id);
         syncRetries.delete(id);
         publicationRetries.delete(id);
         try {
@@ -1348,6 +1397,19 @@ export async function startAutomationReplicas(options: {
     },
     replica(workspaceId: string): AutomationReplica | undefined {
       return replicas.get(workspaceId);
+    },
+    /**
+     * Whether a copy someone waits for has yet to catch up with the relay since it opened, as a workspace's first
+     * copy has, and still gets somewhere. A copy that keeps failing is not filling.
+     */
+    filling(workspaceId: string): boolean {
+      const copy = replicas.get(workspaceId);
+      return (
+        !signal.aborted &&
+        !engineFailed &&
+        !copy?.filled &&
+        recentFailures(workspaceId) < FAILURES_WHILE_FILLING
+      );
     },
     /** Ask for a pass; an owner's action can retry its workspace immediately. */
     reconcile(workspaceId?: string): void {
@@ -1404,6 +1466,10 @@ async function writeEngineConfig(root: string): Promise<string> {
   });
   return configPath;
 }
+
+// The engine asks for another try after a backoff.
+const isBusy = (error: unknown) =>
+  error instanceof EngineRequestError && error.wireError?.retry === "afterBackoff";
 
 // The work's answer, or its caller's abort reason as soon as the caller gives up.
 function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {

@@ -1,6 +1,10 @@
 import { ArrowLeft, ArrowUp, ExternalLink, LockKeyhole, UserPlus } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CanvasThreadLink, T3CodeModelChoice } from "../../ipc/bridgeContract";
+import type {
+  CanvasThreadLink,
+  CanvasThreadView,
+  T3CodeModelChoice,
+} from "../../ipc/bridgeContract";
 import { withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import {
@@ -11,10 +15,12 @@ import {
 } from "../settings/T3CodeThread";
 import type { MenuEntry } from "../ui/Menu";
 import { animate } from "../reducedMotion";
+import { textHash } from "../textHash";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { AgentThreadAnswerDialog } from "../workbench/AgentThreadAnswerDialog";
+import { useSeenWidget, type Items } from "./seen";
 import type { Bounds } from "./types";
 import { WidgetMenuItems } from "./WidgetSettings";
 import "./threads.css";
@@ -169,6 +175,19 @@ const statusOf = (thread: { status: string; waiting: boolean; readOnly?: boolean
         ? undefined
         : thread.status;
 
+const WORKING = new Set(["queued", "starting", "running", "waiting"]);
+// A fingerprint of each thing a thread shows. A finished thread is compared, and so is one that needs
+// this person. While it runs it changes all the time, which is its agent's work.
+function itemsOf(view: CanvasThreadView): Items | undefined {
+  if (!view.waiting && WORKING.has(view.status)) return undefined;
+  // A question stands for itself, so the next one is news and the last one's answer is not.
+  const items: Record<string, string> = { status: view.questionId ? "" : (statusOf(view) ?? "") };
+  if (view.questionId) items["question/" + view.questionId] = "";
+  for (const { id, text } of view.messages) items[id] = print(text);
+  return items;
+}
+const print = (text: string) => textHash(text.trim()).toString(36);
+
 // Session-only drafts survive a canvas switch. Never put thread text in the layout.
 export type ThreadDrafts = Map<string, { message: string; requestId: string }>;
 export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: ThreadDrafts }) {
@@ -190,6 +209,17 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
   if (!pending || shown.current.key !== key) shown.current = { key, error: read.error };
   const readError = shown.current.error;
   const failed = readError !== null || !!accessProblem;
+  const widget = useSeenWidget();
+  useEffect(() => {
+    if (!view || !widget) return;
+    const part = "thread:" + (childId ?? "");
+    const needs = view.children.filter((c) => c.waiting && c.id !== childId);
+    widget.items(part + ":needs", Object.fromEntries(needs.map((c) => ["needs/" + c.id, ""])));
+    const items = itemsOf(view);
+    // T3 Code gives the newest messages only.
+    if (items) widget.items(part, items, true);
+    else widget.begin(part);
+  }, [widget, view, childId]);
   const [guest, share] = useState(false);
   const [question, answer] = useState<string>();
   const [error, setError] = useState("");
@@ -253,8 +283,10 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
     const token = sends.next();
     setBusy(true);
     setError("");
+    const end = widget?.writing();
     try {
       await bridge().sendCanvasThread({ ...target, ...draft });
+      widget?.mine(print(draft.message));
       if (props.drafts.get(draftKey) === draft) props.drafts.delete(draftKey);
       if (!sends.isCurrent(token)) return;
       setDraftVersion((v) => v + 1);
@@ -264,6 +296,7 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
       if (sends.isCurrent(token))
         setError(withErrorWords("Check T3 Code before retrying this message.", cause));
     } finally {
+      end?.([]);
       if (sends.isCurrent(token)) setBusy(false);
     }
   }
@@ -471,6 +504,14 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
           requestId={question}
           asked={question === view?.questionId}
           onOpenInTool={() => void open()}
+          onAnswering={() => {
+            const written = widget?.writing();
+            return (answered) => {
+              if (answered)
+                widget?.mine("question/" + question, ...(childId ? ["needs/" + childId] : []));
+              written?.([]);
+            };
+          }}
           onClose={() => {
             answer(undefined);
             void retry();

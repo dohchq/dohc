@@ -74,6 +74,17 @@
   }
 }
 
+/* Lights once when a widget shows something new that was not done in it. */
+.cv-glow {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border: 2px solid var(--cv-accent);
+  border-radius: inherit;
+  opacity: 0;
+  pointer-events: none;
+}
+
 .cv-card:is([data-cv-kind="table"], [data-cv-kind="room"]),
 .cv-card:not([data-cv-expanded]) .cv-file[data-cv-markdown],
 .cv-shared .cv-card:not([data-cv-expanded]) .cv-file:has([data-testid=view-markdown]) {
@@ -278,6 +289,18 @@
   }
 }
 
+/* On its way from a widget to a canvas tab, above both. */
+.cv-flight {
+  position: fixed;
+  z-index: 9;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 2px solid var(--cv-accent);
+  border-radius: 13px;
+}
+
 .cv-guide {
   position: absolute;
   top: 0;
@@ -373,7 +396,7 @@
   &:is(:hover,:focus-within,[data-cv-lift]) .cv-grip::before {opacity:.52}
 }
 
-:is([data-paper=Lakeside],[data-cv-focus]) .cv-card:not([data-cv-expanded]) > .cv-head {
+:is([data-paper=Lakeside],[data-cv-backdrop],[data-cv-focus]) .cv-card:not([data-cv-expanded]) > .cv-head {
   align-self:flex-start;
   max-width:100%;
   padding-inline:12px 5px;
@@ -428,11 +451,19 @@
   background-image:url("../../../../site/public/night.png");
 }
 [data-paper=Lakeside] .cv-stage::before {content:"";position:absolute;inset:0;pointer-events:none}
+.cv-backdrop {
+  position:absolute;inset:0;pointer-events:none;
+  & > * {position:absolute;inset:0;width:100%;height:100%;border:0;object-fit:cover}
+}
 .cv-palette {display:grid;grid-template-columns:repeat(2,1fr);gap:16px}
 .cv-palette button {
   display:flex;align-items:center;gap:6px;flex-wrap:wrap;cursor:pointer;font-weight:550;
   & span {flex-basis:100%;border-radius:13px;border:1px solid var(--cv-line);height:92px;
     background:var(--cv-dots) 0 0 / 12px 12px, var(--cv-paper)}
+  &[data-paper=Custom] span {
+    overflow:hidden;background:linear-gradient(146deg,#ffd3e2 43%,#e07aa6 44% 66%,#7a4fc2 67%);
+    & > * {width:100%;height:100%;object-fit:cover}
+  }
   &:hover span,&[aria-pressed=true] span {outline:2px solid var(--cv-accent);outline-offset:2px}
 }
 .cv-related {display:grid;gap:12px}

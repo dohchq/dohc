@@ -159,6 +159,8 @@ export class ShareViewLoopbackTransport implements EngineDaemonClient {
         };
       case "sync.commitCursor":
         return { id: request.id, result: this.commitCursor(request, params) };
+      case "automations.makeDurable":
+        return { id: request.id, result: {} };
       default:
         return await this.loopback.sendRequest(request);
     }

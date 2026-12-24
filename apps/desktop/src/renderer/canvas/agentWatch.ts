@@ -54,8 +54,6 @@ export function createAgentWatch(deps: {
   sources(): Iterable<Source>;
   /** Reads the Rooms again. The answer comes to `rooms`. */
   readRooms(): void;
-  /** An agent worked in the widgets with this key while the window was out of sight. */
-  missed?(key: string): void;
 }) {
   const { api, workspaceId } = deps;
   const lights = createAgentLights();
@@ -72,13 +70,12 @@ export function createAgentWatch(deps: {
   let started = false;
   const openedAtMs = Date.now();
   let shownAtMs = openedAtMs;
-  // Nobody could see it, so it gets no light once the window is back.
+  // Nobody could see it, so it gets no light once the window is back. What it left to see does
+  // (ChangeGlow).
   const unseen = (atMs: number) => document.hidden || atMs < shownAtMs;
   function mark(key: string, atMs: number): void {
-    // Its report came late. What was done before the home opened is not replayed.
-    if (atMs < openedAtMs) return;
-    if (unseen(atMs)) deps.missed?.(key);
-    else if (isFresh(atMs, Date.now())) lights.hold(key);
+    // Its report can come late. What was done before the home opened is not replayed.
+    if (atMs >= openedAtMs && !unseen(atMs) && isFresh(atMs, Date.now())) lights.hold(key);
   }
 
   // Lights the runs in one kind of place, and marks one that ended while its light was out.
@@ -94,7 +91,7 @@ export function createAgentWatch(deps: {
     const isNew = (key: string, run: Run) => {
       const was = ended.get(key);
       if (was) return was.id !== run.id && was.endedAtMs <= run.endedAtMs;
-      return places.has(key) || (run.endedAtMs >= readAtMs && isFresh(run.endedAtMs, Date.now()));
+      return places.has(key) || run.endedAtMs >= readAtMs;
     };
     let places = new Set<string>();
     return {
@@ -117,8 +114,7 @@ export function createAgentWatch(deps: {
           if (on) {
             working.add(key);
             watched.set(key, runIds);
-          } else if (over && (unseen(over.endedAtMs) || (!live.has(key) && !(endsLate && seen))))
-            mark(key, over.endedAtMs);
+          } else if (over && !live.has(key) && !(endsLate && seen)) mark(key, over.endedAtMs);
           // Only the end of a run this window watched, as it happens, is a success to show.
           const succeeded =
             seen && over.finished && !unseen(over.endedAtMs) && isFresh(over.endedAtMs, Date.now());

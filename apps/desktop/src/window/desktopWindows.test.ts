@@ -164,6 +164,7 @@ function fixture(
       return window.native;
     }),
     preloadArguments: ["--dohc-dev-tools"],
+    versionRounds: { join: vi.fn() },
     get rendererWorkspaceSessions() {
       return currentSessions;
     },
@@ -334,4 +335,20 @@ it("sends agent hues only to each window's currently admitted workspace", async 
   first.webContents.send.mockClear();
   f.windows.broadcastAgentColor(event);
   expect(first.webContents.send).not.toHaveBeenCalled();
+});
+
+it("holds no version change back once a window closes, crashes or loads another page", () => {
+  const { windows, dependencies } = fixture();
+  const { join } = dependencies.versionRounds!;
+  const window = new Window();
+  windows.trackWorkspaceWindow(window.native);
+  const { id } = window.native.webContents;
+  expect(join).not.toHaveBeenCalled();
+  for (const [step, event] of ["render-process-gone", "did-navigate"].entries()) {
+    window.webContents.emit(event);
+    expect(join).toHaveBeenCalledTimes(step + 1);
+  }
+  window.destroy();
+  expect(join).toHaveBeenCalledTimes(3);
+  expect(join).toHaveBeenLastCalledWith(id, null);
 });

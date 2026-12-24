@@ -203,6 +203,7 @@ import {
   createLocalDatasetHost,
   localDatasetStoreExists,
   localDatasetStoreId,
+  readLocalAppApproval,
   readLocalAppApprovals,
   reconcileExistingLocalCollectionApps,
   type LocalDatasetHost,
@@ -344,7 +345,7 @@ import { canvasFileMoveOperations } from "./ipc/canvasFileMoveOperations";
 import { createCanvasFileMoves } from "./workspaces/canvasFileMoves";
 import { createShareChangeGate } from "./workspaces/shareChangeGate";
 import { createEditorDraftAsks } from "./window/editorDraftAsks";
-import { createWorkspaceFilesIpc } from "./ipc/workspaceFilesIpc";
+import { atOneVersion, createWorkspaceFilesIpc } from "./ipc/workspaceFilesIpc";
 import {
   removeEarlierMarkedCopies,
   removeMarkedCopies,
@@ -677,6 +678,7 @@ import {
   liveBuildIntervalIsClean,
   syncedLiveReloadRoster,
 } from "./workspaces/liveReloadPolicy";
+import { checkKeptRules } from "./workspaces/appApproval";
 import {
   CollectionAutomations,
   type CollectionAutomationsOptions,
@@ -752,6 +754,7 @@ import {
   createAutomationWakeIntents,
 } from "./automations/automationWakeIntents";
 import { currentChatWakeAgent } from "./chatWakes/chatWakeAgent";
+import { createAgentRunReports } from "./chatWakes/agentRunReports";
 import { createChatWakeClient } from "./chatWakes/chatWakeClient";
 import {
   chatWakeThreadVisibility,
@@ -1522,6 +1525,13 @@ function notifyCollectionCopyChanged(
   phoneAppSender?.datasetsChanged(workspaceId);
 }
 
+// Whether another of the owner's computers is connected to this workspace's server.
+const anotherComputerListens = (workspaceId: string): boolean =>
+  withWorkspaceAttachment(
+    { workspaceId },
+    (lease) => workspaceActivity.syncSnapshot(lease.state.activity)?.anotherListens,
+  ) === true;
+
 const shareDirectWriteDelivery = createShareDirectWriteDelivery<WebContents>({
   targets: () => BrowserWindow.getAllWindows().map((window) => window.webContents),
   currentSession: (sender) =>
@@ -1770,6 +1780,9 @@ const desktopWindows = createDesktopWindows({
   get exitRounds() {
     return exitRounds;
   },
+  get versionRounds() {
+    return versionRounds;
+  },
 });
 const {
   workspaceWindows,
@@ -1894,6 +1907,13 @@ const chatRunners = createChatRunnerRoster({
   ledgerUnreadable: () => chatWakeNotices.ledgerUnreadable(),
   clearLedgerUnreadable: () => chatWakeNotices.clearLedgerUnreadable(),
   log: (error) => console.error("[desktop] chat runners:", error),
+});
+// The run this computer has going, for the owner's phone.
+const agentRunReports = createAgentRunReports({
+  session: () => chatWakeSession(cachedCredentials, credentialCacheGeneration),
+  workspaces: () => chatWakeWorkspaceIds(cachedCredentials),
+  client: (wakeSession) => createChatWakeClient({ relay: wakeSession.relay }),
+  log: (error) => console.error("[desktop] agent run report:", error),
 });
 const chatWakes = createChatWakeLifetime({
   intents: createChatWakeIntents(chatWakeIntentsFile()),
@@ -3735,35 +3755,37 @@ function engineForWorkspace(
       push: () => daemonRelay.push(),
       // Each page's files, once written, go to the Collection automation
       // executor: a pull need not leave a watcher batch.
-      pull: async (runBatch) => {
+      pull: async (runBatch, filesArriving) => {
         try {
-          const pulled = await daemonRelay.pull((apply) =>
-            runBatch((materializePage) =>
-              apply(async (changed) => {
-                await materializePage(changed);
-                if (downloaded) {
-                  for (const { path, operation } of changed) {
-                    if (operation === "delete") downloaded.delete(path);
-                    else downloaded.add(path);
+          const pulled = await daemonRelay.pull(
+            (apply) =>
+              runBatch((materializePage) =>
+                apply(async (changed) => {
+                  await materializePage(changed);
+                  if (downloaded) {
+                    for (const { path, operation } of changed) {
+                      if (operation === "delete") downloaded.delete(path);
+                      else downloaded.add(path);
+                    }
+                    windowEmit.homeDownloadProgress({
+                      workspaceId: workspace.workspaceId,
+                      files: downloaded.size,
+                    });
                   }
-                  windowEmit.homeDownloadProgress({
-                    workspaceId: workspace.workspaceId,
-                    files: downloaded.size,
-                  });
-                }
-                await withWorkspaceAttachmentAsync(workspace, (lease) =>
-                  workspaceActivity.handlePulledPaths(
-                    lease.state.activity,
-                    changed.map((change) => change.path),
-                  ),
-                ).catch((error) =>
-                  console.error(
-                    `[desktop] reload pulled file consumers for ${workspace.workspaceId}:`,
-                    error,
-                  ),
-                );
-              }),
-            ),
+                  await withWorkspaceAttachmentAsync(workspace, (lease) =>
+                    workspaceActivity.handlePulledPaths(
+                      lease.state.activity,
+                      changed.map((change) => change.path),
+                    ),
+                  ).catch((error) =>
+                    console.error(
+                      `[desktop] reload pulled file consumers for ${workspace.workspaceId}:`,
+                      error,
+                    ),
+                  );
+                }),
+              ),
+            filesArriving,
           );
           downloaded = null;
           return pulled;
@@ -3835,7 +3857,10 @@ function engineForWorkspace(
     // the periodic worker remains only a crash/retry backstop.
     afterSuccessfulPull: ({ recovered, applied, uploadRefused }) => {
       void roomRosters.pulled(workspace.workspaceId, recovered, applied);
-      if (applied) notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true });
+      if (applied) {
+        notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true });
+        ownerDatasetCopies.stir(workspace.workspaceId);
+      }
       // Work that uploads waits for room on the server. Trying it now would
       // start another pass, and that pass would end here again.
       if (!uploadRefused) backgroundLiveStart.retry(workspace.workspaceId);
@@ -4054,6 +4079,8 @@ const workspaceActivity = createWorkspaceActivity(notifyRenderer, {
           ownerLive.ownerEditLanded(workspace.workspaceId);
           ownerLive.retryOwnerDelivery(workspace.workspaceId);
         },
+        onTextKept: (kept) =>
+          windowEmit.liveDraftRecoveryChanged({ workspaceId: workspace.workspaceId, kept }),
         waitForTypingRecovery: async () => {
           await testCaptureSeams().typingSessionRegistered?.();
           await recoverOutageTyping(workspace);
@@ -5437,6 +5464,7 @@ const chatDispatchService = createChatDispatchService({
     withWorkspaceAttachment(workspace, () => activity.hasAgentRun(workspace.workspaceId)) ?? false,
   hasPendingRunMessageLink: hasPendingCliRunMessageLink,
   publishPresence: publishAgentPresence,
+  reportRun: (run) => agentRunReports.report(run),
   requeueFailedTrigger: (input) => {
     const workspace = workspaceForDispatch(input.workspaceId);
     return workspace &&
@@ -8019,6 +8047,7 @@ async function openOwnerCopy(
       runtime: datasetCopyRuntime(),
       onChanged: (change) =>
         notifyCollectionCopyChanged(workspace.workspaceId, datasetId, change?.revision),
+      anotherListens: () => anotherComputerListens(workspace.workspaceId),
     }),
   ).catch((error: unknown) => {
     if (error instanceof LocalStateUnavailableError) return null;
@@ -8430,7 +8459,8 @@ function linkedRoomRelay(
 ): LinkedRoomRelay {
   const view = workspace.shareView;
   return {
-    resolve: async () => (view ? await roomOf(workspace.workspaceId, view, relay) : null),
+    resolve: async (signal) =>
+      view ? await roomOf(workspace.workspaceId, view, relay, undefined, signal) : null,
     client: receivedRelayClient(workspace, relay),
   };
 }
@@ -8441,11 +8471,12 @@ function roomOf(
   shareView: NonNullable<RegistryEntry["shareView"]>,
   relay: { baseUrl: string; token: string },
   ask?: { signal?: AbortSignal },
+  signal = ask?.signal,
 ): Promise<LinkedRoom | null> {
   return resolveLinkedRoom(
     { workspaceId, shareView, forPrivateAsk: !!ask },
     { ...relay, fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS) },
-    ask?.signal,
+    signal,
   );
 }
 
@@ -8501,6 +8532,11 @@ const linkedRoomSync = createLinkedRoomSync({
   reach: (workspaceId, push) =>
     withReceivedRelay(workspaceId, (workspace, relay) => push(linkedRoomRelay(workspace, relay))),
 });
+
+const readLinkedRoom = (workspaceId: string, signal?: AbortSignal) =>
+  withReceivedRelay(workspaceId, (workspace, relay) =>
+    linkedRoomSync.read(workspaceId, linkedRoomRelay(workspace, relay), signal),
+  );
 
 // A post checks the live Room. A private question also holds its canvas grant.
 async function linkedRoomFor(
@@ -8717,7 +8753,7 @@ const agentRunUndo = createAgentRunUndoActions<WebContents>({
 const workspaceVersions = createWorkspaceVersionActions({
   requireEngineCapture,
   // Created after the windows, so read when a version change runs.
-  versionRound: (workspaceId, change, announce) => versionRounds.run(workspaceId, change, announce),
+  versionRound: (...round) => versionRounds.run(...round),
   notifyRenderer,
   refreshPendingShare: (workspaceId) => ownerPendingShare.refresh(workspaceId),
   queueCloudSync: (workspaceId) => activity.queueCloudSync(workspaceId),
@@ -9455,8 +9491,10 @@ const backgroundLiveStart = createBackgroundLiveStart({
   },
   showsOnPhone: (workspaceId) => showOnPhone.shows(workspaceId),
   catchUp: async (workspaceId, signal) => {
-    // A full server refuses the note too. It waits for the next upload that gets through.
-    if (activity.syncSnapshot(workspaceId)?.syncFailure?.cause === "limit-reached") return false;
+    // While sync fails, a catch-up does nothing. The note is set aside at once
+    // and waits for the next upload that gets through. One still waiting for
+    // its catch-up would keep the others from that retry.
+    if (activity.syncSnapshot(workspaceId)?.syncFailure) return false;
     await activity.catchUpCloudSync(workspaceId, signal);
     return !signal.aborted && !activity.cloudSyncOffline(workspaceId);
   },
@@ -11480,7 +11518,7 @@ function registerIpcHandlers(): AgentDoors {
 
   const withWorkspaceVersionLock = async <T>(
     workspace: Pick<CreatedWorkspace, "workspaceId" | "rootPath">,
-    work: () => Promise<T>,
+    work: (changes?: number) => Promise<T>,
   ): Promise<T> => {
     const capture = activity.engineCaptureFor(workspace.workspaceId, workspace.rootPath);
     return capture ? await capture.withVersionLock(work) : await work();
@@ -11489,15 +11527,16 @@ function registerIpcHandlers(): AgentDoors {
     workspace: CreatedWorkspace,
     work: (activeVersionId: string | null) => Promise<T>,
   ): Promise<T> =>
-    withWorkspaceVersionLock(workspace, async () => {
-      const activeVersionId =
-        (
-          await withEngineAdapter(workspace, (adapter) =>
+    atOneVersion(
+      () =>
+        withWorkspaceVersionLock(workspace, async (changes) => {
+          const active = await withEngineAdapter(workspace, (adapter) =>
             adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
-          )
-        )?.id ?? null;
-      return await work(activeVersionId);
-    });
+          );
+          return { versionId: active?.id ?? null, changes };
+        }),
+      work,
+    );
 
   const captureNow = (workspace: RegistryEntry) =>
     withEngineAdapter(workspace, async (adapter) => {
@@ -12244,6 +12283,8 @@ function registerIpcHandlers(): AgentDoors {
             relayResponse: (credentials, path, init) =>
               relayShareResponseWithCredentials(credentials, path, init, true),
             cache,
+            onAccessChanged: () =>
+              windowEmit.collectionCopyChanged({ workspaceId: workspace.workspaceId }),
           },
         });
       } catch (error) {
@@ -12572,6 +12613,7 @@ function registerIpcHandlers(): AgentDoors {
         runtime: datasetCopyRuntime(),
         onChanged: (change) =>
           notifyCollectionCopyChanged(workspace.workspaceId, datasetId, change?.revision),
+        anotherListens: () => anotherComputerListens(workspace.workspaceId),
       }),
     );
   };
@@ -12810,6 +12852,20 @@ function registerIpcHandlers(): AgentDoors {
     ...dryRunRuntime(),
     runBrowser: runAppFrontendBrowserVerification,
   });
+  // On this computer or the workspace's server, whichever keeps the Collections.
+  const listRulesOf = async (
+    workspace: DesktopRendererWorkspaceOperation["workspace"],
+    signal: AbortSignal,
+  ) => {
+    const data = await datasetDependencies.dataForWorkspace(workspace, signal);
+    return {
+      current: async (datasetId: string) => data.approvedArtifacts(datasetId),
+      saved: async (datasetId: string, revisionSha256: string) => {
+        if (!data.historyRevision) throw new Error("Collection history is unavailable.");
+        return data.historyRevision({ datasetId, revisionSha256 });
+      },
+    };
+  };
   const localPublication = createLocalOwnerAppPublicationHandler<
     DesktopRendererWorkspaceOperation["workspace"],
     {
@@ -12824,6 +12880,7 @@ function registerIpcHandlers(): AgentDoors {
     datasetForWorkspace: localDatasetHostFor,
     approvedArtifacts: async (workspace, datasetId, signal) =>
       (await datasetDependencies.dataForWorkspace(workspace, signal)).approvedArtifacts(datasetId),
+    listRules: listRulesOf,
     migrationAuthority: async (workspace, signal) => {
       const data = await datasetDependencies.dataForWorkspace(workspace, signal);
       return {
@@ -13674,14 +13731,11 @@ function registerIpcHandlers(): AgentDoors {
         work(operation.workspace, operation.signal, credentials),
       );
     },
-    reviewed: async (workspace, { appRoot, sourceRevision, sourcePaths }) =>
-      (await liveReloadAllowed(workspace.workspaceId, [appRoot, ...sourcePaths])) ||
-      (await readLocalAppApprovals(workspace.rootPath)).some(
-        (approval) =>
-          approval.appRoot === appRoot &&
-          approval.versionId === "main" &&
-          approval.sourceRevision === sourceRevision,
-      ),
+    approval: (workspace, appRoot) => readLocalAppApproval(workspace.rootPath, appRoot),
+    soleAuthor: (workspace, { appRoot, sourcePaths }) =>
+      liveReloadAllowed(workspace.workspaceId, [appRoot, ...sourcePaths]),
+    keptRules: (workspace, held, next, signal) =>
+      checkKeptRules(held, next, () => listRulesOf(workspace, signal)),
     admitted: async (workspace, credentials) => {
       if (credentials !== cachedCredentials || !(await sendsToPhones())) return false;
       const active = await withEngineAdapter(workspace, (adapter) =>
@@ -14310,10 +14364,10 @@ function registerIpcHandlers(): AgentDoors {
     engineDaemonStartup: () => desktopEngine.startup,
     fetchShareViewInfo,
     fetchShareViewAccess,
-    readLinkedRoom: (workspaceId) =>
-      withReceivedRelay(workspaceId, (workspace, relay) =>
-        linkedRoomSync.read(workspaceId, linkedRoomRelay(workspace, relay)),
-      ),
+    readLinkedRoom,
+    followLinkedRoom: (workspaceId, wait, signal) =>
+      linkedRoomSync.follow(workspaceId, wait, (end) => readLinkedRoom(workspaceId, end), signal),
+    currentCredentialLifetime: () => ownerDeliveryCredentialLifetime.signal,
     sendLinkedRoomPosts: linkedRoomSync.send,
     moveReceivedWidgets: moveWidgetsInShare,
     fetchShareViewReach,
@@ -14567,6 +14621,7 @@ function registerIpcHandlers(): AgentDoors {
       authorNames: (workspaceId, event: IpcMainInvokeEvent) =>
         workspaceEngineIpc.authorNames(workspaceId, event.sender, () => []),
       onRefusalsChanged: notifyNoticesChanged,
+      windowOf: ({ sender }: IpcMainInvokeEvent) => sender.id,
       versions: workspaceVersions,
     }),
     rendererUsage.version,
