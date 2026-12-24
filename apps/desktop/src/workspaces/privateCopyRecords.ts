@@ -23,7 +23,8 @@ const FOLDER = "records";
 const RULES = "rules.json";
 
 // A database, what SQLite puts beside it, and new rules not yet in place.
-const OWN_FILE = /^(?:records-[0-9a-f]{8}\.sqlite|rules\.json\.tmp-)/u;
+const OWN_FILE =
+  /^(?:records-[0-9a-f]{8}\.sqlite(?:-journal|-wal|-shm)?|rules\.json\.tmp-\d+-[0-9a-f-]{36})$/u;
 
 const Rules = z.object({
   version: z.literal(1),
@@ -94,11 +95,24 @@ async function store(folder: string, { start, savedAtMs }: Read): Promise<void> 
   const file = `records-${randomUUID().slice(0, 8)}.sqlite`;
   const { name } = rules.revision.definition;
   await mkdir(folder, { recursive: true, mode: 0o700 });
-  await writeFile(join(folder, file), records, { mode: 0o600, flush: true });
-  await atomicWriteFile(
-    join(folder, RULES),
-    `${JSON.stringify({ version: 1, name, file, savedAtMs, ...rules } satisfies z.input<typeof Rules>)}\n`,
-  );
+  const database = join(folder, file);
+  try {
+    await writeFile(database, records, { mode: 0o600, flush: true });
+    await atomicWriteFile(
+      join(folder, RULES),
+      `${JSON.stringify({ version: 1, name, file, savedAtMs, ...rules } satisfies z.input<typeof Rules>)}\n`,
+    );
+  } catch (error) {
+    const named = await readRules(folder).then(
+      (now) => now.file,
+      ({ code }: NodeJS.ErrnoException) => (code === "ENOENT" ? null : undefined),
+    );
+    // The switch happened, but the disk didn't confirm it. The old database
+    // stays until an update that does, since a power cut can bring its rules back.
+    if (named === file) return;
+    if (named !== undefined) await rm(database, { force: true }).catch(() => undefined);
+    throw error;
+  }
   // Only what dohc made here. Windows keeps a database that something has open,
   // and an update that stopped leaves its own, so the next one removes those.
   for (const old of await readdir(folder))

@@ -2,7 +2,7 @@ import { mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { initializeAppDatabase } from "@dohc/app-backend-runtime";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { collectionFiles } from "../testing/collectionFiles";
 import { unguardedCollections } from "../testing/collectionsHolder";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
@@ -11,6 +11,18 @@ import type { KeptCollection } from "./copyWorkspaceCollections";
 import { createLocalDatasetHost } from "./localDatasetHost";
 import { copiedRecords, takeRecords, type WorkspaceCollections } from "./privateCopyRecords";
 import { createTestScratch } from "./testTemp";
+
+const disk = vi.hoisted(() => ({ confirms: true }));
+vi.mock("../atomicReplaceFile", async (original) => {
+  const real = await original<typeof import("../atomicReplaceFile")>();
+  return {
+    ...real,
+    atomicWriteFile: async (...args: Parameters<typeof real.atomicWriteFile>) => {
+      await real.atomicWriteFile(...args);
+      if (!disk.confirms) throw new Error("The disk didn't confirm the new file.");
+    },
+  };
+});
 
 const compile = createDatasetFixtureCompiler();
 const orders = collectionFiles("Orders", 1);
@@ -128,7 +140,8 @@ it("switches to new records whole, also while something reads the old ones", asy
   const { file } = (await take(paths, { local: shop.host })).records[0]!;
   // What an update that never finished leaves changes nothing.
   await writeFile(folder(datasetId, "records-00000000.sqlite"), "half");
-  await writeFile(folder(datasetId, "by-month.csv"), "someone's own");
+  const own = ["by-month.csv", `${basename(file)}.bak`];
+  for (const name of own) await writeFile(folder(datasetId, name), "someone's own");
   expect(await copiedRecords(copy.rootPath, datasetId)).toMatchObject({ savedAtMs: 7 });
 
   await shop.add("Tea");
@@ -141,12 +154,16 @@ it("switches to new records whole, also while something reads the old ones", asy
   } finally {
     open.close();
   }
-  const last = (await take(paths, { local: shop.host }, 9)).records[0]!.file;
-  expect((await readdir(folder(datasetId))).sort()).toEqual([
-    "by-month.csv",
-    basename(last),
-    "rules.json",
-  ]);
+  // New rules can be in place without the disk confirming it.
+  disk.confirms = false;
+  const unconfirmed = await take(paths, { local: shop.host }, 9).finally(() => {
+    disk.confirms = true;
+  });
+  expect(unconfirmed).toMatchObject({ records: [{ savedAtMs: 9 }], recordsLeftOut: [] });
+  const last = (await take(paths, { local: shop.host }, 10)).records[0]!.file;
+  expect((await readdir(folder(datasetId))).sort()).toEqual(
+    [...own, basename(last), "rules.json"].sort(),
+  );
 });
 
 it("says why records didn't come, and keeps the ones the copy has", async () => {

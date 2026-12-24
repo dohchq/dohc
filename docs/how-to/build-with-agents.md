@@ -57,7 +57,7 @@ For a change that touches many files, give your agent a private copy. It's a fol
 
 If your workspace and the copy changed the same lines, dohc lists the file and waits for you to choose with `dohc copy resolve`. Secrets, files over 10 MB and files dohc doesn't track never merge. `dohc copy review` lists the ones a merge leaves behind. To undo a merged file, restore it from History.
 
-Each Collection's records come as a SQLite database in the copy's `.dohc/local/records` folder. They are your real records, and an agent in that folder can read them. To leave them out, run `dohc copy create faster-checkout --empty`. A merge never brings records back. `dohc copy update` replaces the copy's records with today's.
+Each Collection's records come as a SQLite database in the copy's `.dohc/local/records` folder. They are your real records, and an agent in that folder can read them. To leave them out, run `dohc copy create faster-checkout --empty`. A merge never brings records back. `dohc copy update` replaces the copy's records with today's. If a Collection's records can't come, or it's gone from your workspace, the copy keeps the ones it had until you finish the copy.
 
 dohc lists a Collection whose records it can't copy and says why. For a Collection on a server, the copy gets what this computer last received, without changes that are still waiting to be sent. Files attached to records, canvas layouts, automations and secrets such as `.env` stay in your workspace.
 
