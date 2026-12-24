@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { access, mkdir, readdir, rename as renameOnDisk } from "node:fs/promises";
+import { readdir, rename as renameOnDisk } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
@@ -88,16 +88,6 @@ async function renameOutside(device: Device, fromPath: string, toPath: string) {
   await expect.poll(recorded, { timeout: 20_000 }).toBe(true);
 }
 
-/** Whether the disk takes `docs` and `Docs` for one folder, as Windows and macOS do. */
-async function diskIgnoresCase() {
-  const root = await createTestScratch("dohc-folder-rename-probe-");
-  await mkdir(join(root, "docs"));
-  return access(join(root, "Docs")).then(
-    () => true,
-    () => false,
-  );
-}
-
 async function sync(first: Device, second: Device) {
   for (let round = 0; round < 2; round += 1) {
     for (const [from, to] of [
@@ -146,17 +136,17 @@ const renamed = (files: Record<string, string>, name: string) =>
     Object.entries(files).map(([path, id]) => [path.replace(/^docs\//u, `${name}/`), id]),
   );
 
+const renames: [string, (device: Device, from: string, to: string) => Promise<unknown>][] = [
+  ["by hand", renameByHand],
+  ["by an agent", renameByAgent],
+];
+// Linux tells the two names apart, so there an outside rename deletes the files and adds others.
+if (process.platform !== "linux") renames.push(["outside dohc", renameOutside]);
+
 describe.skipIf(engine.missing)("a folder renamed only in case on one of two devices", () => {
-  it.for([
-    ["by hand", renameByHand],
-    ["by an agent", renameByAgent],
-    ["outside dohc", renameOutside],
-  ] as const)(
+  it.each(renames)(
     "has its new name in History and on both disks after a rename %s",
-    async ([, rename], { skip }) => {
-      // Elsewhere an outside rename deletes the old files and adds new ones.
-      if (rename === renameOutside && !(await diskIgnoresCase()))
-        skip("this disk tells the two names apart");
+    async (_by, rename) => {
       await twoDevices(async (here, there) => {
         const before = await inHistory(here);
         expect(Object.keys(before).sort()).toEqual(["docs/a.md", "docs/b.md", "docs/sub/c.md"]);
