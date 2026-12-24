@@ -2366,16 +2366,17 @@ fn materialize_cross_volume(
 fn seen_at(
     target: &Path,
 ) -> Result<Option<(same_file::Handle, u64, std::time::SystemTime)>, MaterializeError> {
-    let seen = || {
-        let file = same_file::Handle::from_path(target)?;
-        let metadata = file.as_file().metadata()?;
-        Ok::<_, std::io::Error>((file, metadata.len(), metadata.modified()?))
+    let Ok(file) = open_current_no_follow(target)? else {
+        return Ok(None);
     };
-    match seen() {
-        Ok(seen) => Ok(Some(seen)),
-        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(terminal_lock_classification(err, target)),
-    }
+    let seen = || {
+        let metadata = file.metadata()?;
+        let (length, time) = (metadata.len(), metadata.modified()?);
+        Ok::<_, std::io::Error>((same_file::Handle::from_file(file)?, length, time))
+    };
+    seen()
+        .map(Some)
+        .map_err(|err| terminal_lock_classification(err, target))
 }
 
 /// Whether the file at `target` is still the one `preimage` names, and History
@@ -2407,8 +2408,10 @@ fn may_replace(
     }
     // Reading a large copy back takes long enough for another save, and so does
     // reading the file here again.
-    let seen = seen_at(target)?;
-    Ok(preimage_matches(preimage, &read(target)?) && seen == seen_at(target)?)
+    let Some(seen) = seen_at(target)? else {
+        return Ok(false);
+    };
+    Ok(preimage_matches(preimage, &read(target)?) && Some(seen) == seen_at(target)?)
 }
 
 /// A staged file whose row is not yet resolved, with what its row expects.
@@ -4772,6 +4775,17 @@ enum CurrentTarget {
 }
 
 fn read_current_no_follow(target: &Path) -> Result<CurrentTarget, MaterializeError> {
+    match open_current_no_follow(target)? {
+        Ok(file) => read_current_file(file, target),
+        Err(current) => Ok(current),
+    }
+}
+
+/// Open a target as [`read_current_no_follow`] reads it, or say what is there
+/// instead. A pipe opens at once and is no file to its readers.
+fn open_current_no_follow(
+    target: &Path,
+) -> Result<Result<std::fs::File, CurrentTarget>, MaterializeError> {
     #[cfg(unix)]
     let file = {
         use rustix::fs::{Mode, OFlags};
@@ -4788,7 +4802,8 @@ fn read_current_no_follow(target: &Path) -> Result<CurrentTarget, MaterializeErr
                     target.as_os_str(),
                     target,
                     err,
-                );
+                )
+                .map(Err);
             }
         }
     };
@@ -4804,7 +4819,7 @@ fn read_current_no_follow(target: &Path) -> Result<CurrentTarget, MaterializeErr
             .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
         match options.open(target) {
             Ok(file) => file,
-            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(CurrentTarget::Absent),
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Err(CurrentTarget::Absent)),
             // A handle held without read sharing fails the preimage read
             // before the replace loop can classify it. Name the lock here
             // too: the job stays pending either way, and callers key
@@ -4816,11 +4831,11 @@ fn read_current_no_follow(target: &Path) -> Result<CurrentTarget, MaterializeErr
     #[cfg(not(any(unix, windows)))]
     let file = match std::fs::File::open(target) {
         Ok(file) => file,
-        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(CurrentTarget::Absent),
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(Err(CurrentTarget::Absent)),
         Err(err) => return Err(MaterializeError::io(target, &err)),
     };
 
-    read_current_file(file, target)
+    Ok(Ok(file))
 }
 
 fn read_current_file(

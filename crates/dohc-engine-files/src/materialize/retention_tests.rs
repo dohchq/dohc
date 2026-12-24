@@ -276,6 +276,28 @@ fn a_large_file_saved_while_it_is_checked_again_is_not_replaced() {
     }
 }
 
+/// Opening a pipe the usual way waits until something writes to it.
+#[cfg(unix)]
+#[test]
+fn a_pipe_in_place_of_a_large_file_does_not_hold_up_the_check() {
+    let scratch = ScratchDir::new_named("large-pipe-in-check").unwrap();
+    let target = scratch.path().join("film.mov");
+    let film = vec![7; MAX_ORDINARY_FILE_BYTES + 1];
+    std::fs::write(&target, &film).unwrap();
+    let may = may_replace(
+        &target,
+        &Preimage::Present(hex_sha256(&film)),
+        read_current_no_follow,
+        |_, _| {
+            std::fs::remove_file(&target).unwrap();
+            let made = std::process::Command::new("mkfifo").arg(&target).status();
+            assert!(made.unwrap().success());
+            Ok(true)
+        },
+    );
+    assert!(!may.unwrap());
+}
+
 #[cfg(feature = "fault-injection")]
 #[test]
 fn p0_sibling_staging_crash_recovers_pending_job() {
