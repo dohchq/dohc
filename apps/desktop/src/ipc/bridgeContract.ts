@@ -8386,11 +8386,13 @@ export type UsageRecordResult = z.infer<typeof UsageRecordResult>;
 export const UsageRecordStoppedEvent = z.undefined();
 
 // Disconnect removed this sign-in from this computer, but its server did not
-// confirm that it ended there.
-export const SignInNotEndedEvent = z.object({
-  serverUrl: z.string().min(1).max(2048),
-  email: z.string().min(1).max(320),
-});
+// confirm that it ended there. Null when dohc could not read whose it was.
+export const SignInNotEndedEvent = z
+  .object({
+    serverUrl: z.string().min(1).max(2048),
+    email: z.string().min(1).max(320),
+  })
+  .nullable();
 export type SignInNotEndedEvent = z.infer<typeof SignInNotEndedEvent>;
 
 export const usageRecordOperations = {

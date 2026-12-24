@@ -61,6 +61,26 @@ async function submitWithoutScript(
   await page.unroute(SCRIPT);
 }
 
+test("opening the password form moves the cursor to its first field, but never out of another one", async ({
+  page,
+}) => {
+  await page.goto(`${server.origin}/account/sign-up`);
+  await usePassword(page);
+  await expect(page.locator("#name")).toBeFocused();
+
+  await page.reload();
+  // The browser reports the opening a moment later. Someone quick is in another field by then.
+  await page.locator("details.password").evaluate(
+    (fold: HTMLDetailsElement) =>
+      new Promise<void>((resolve) => {
+        fold.addEventListener("toggle", () => resolve(), { once: true });
+        fold.open = true;
+        fold.querySelector<HTMLInputElement>("#password")!.focus();
+      }),
+  );
+  await expect(page.locator("#password")).toBeFocused();
+});
+
 test("sign-in and link requests keep what was typed out of the address", async ({ page }) => {
   const email = `forms-${Date.now()}@example.test`;
   const next = encodeURIComponent("/device?user_code=ABCD-EFGH");

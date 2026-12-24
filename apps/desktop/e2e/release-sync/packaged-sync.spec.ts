@@ -292,17 +292,27 @@ test.afterEach(async ({}, info) => {
     }
     // Only the home itself: the other pages hold sign-in codes and addresses with keys in them.
     for (const page of chrome.contexts().flatMap((context) => context.pages()))
-      if (await page.locator(".cv-root").count())
+      if (
+        await page
+          .locator(".cv-root")
+          .count()
+          .catch(() => 0)
+      )
         await page
           .screenshot({ path: join(folder, "evidence", "browser.png"), timeout: 15_000 })
           .catch(() => say("no screenshot of the browser"));
     say(`server output, without requests that worked:\n${server?.output()}`);
   }
-  await Promise.all(chrome.contexts().map((context) => context.close()));
-  for (const pc of running.splice(0)) {
-    if (pc.errors.length) say(`${pc.name}: page errors: ${pc.errors.join(" | ").slice(0, 600)}`);
-    await stop(pc);
-  }
+  // Each one closes even if another can't, so no app is left running for the next test.
+  const closed = await Promise.allSettled([
+    ...chrome.contexts().map((context) => context.close()),
+    ...running.splice(0).map((pc) => {
+      if (pc.errors.length) say(`${pc.name}: page errors: ${pc.errors.join(" | ").slice(0, 600)}`);
+      return stop(pc);
+    }),
+  ]);
+  const failed = closed.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
 });
 test.afterAll(async () => {
   test.setTimeout(2 * 60_000);
@@ -344,6 +354,13 @@ async function signInOf(bearer: string): Promise<string> {
   const { sessions } = JSON.parse(body) as { sessions: { sessionId: string; current: boolean }[] };
   return sessions.find((session) => session.current)!.sessionId;
 }
+/** Every credential the server has seen since `earlier`. Each belongs to one computer's sign-in. */
+const credentialsSince = (earlier: Set<string>) =>
+  Promise.all(
+    server.bearers
+      .filter((bearer) => !earlier.has(bearer))
+      .map(async (bearer) => ({ bearer, signIn: await signInOf(bearer) })),
+  );
 
 /** Fills in the server's address and opens its approval page in the person's browser. */
 async function askToConnect(pc: Computer, browserPage: Page) {
@@ -360,8 +377,8 @@ async function askToConnect(pc: Computer, browserPage: Page) {
 }
 
 /**
- * Unfolds the password form. The page then moves the cursor to the form's first field, and text
- * typed before that lands in the wrong one.
+ * Unfolds the password form. The page then moves the cursor to the form's first field, unless
+ * someone is already typing.
  */
 async function openPasswordForm(page: Page) {
   const fold = page.locator("details.password:not([open]) > summary");
@@ -372,14 +389,6 @@ async function openPasswordForm(page: Page) {
 
 async function signUp(page: Page, account: { email: string; password: string }) {
   const before = server.mail.length;
-  // Said after a failure: the page itself shows only that it did not move on.
-  const asked: string[] = [];
-  const path = (url: string) => new URL(url).pathname;
-  page.on("request", (sent) => asked.push(`${sent.method()} ${path(sent.url())} sent`));
-  page.on("response", (answer) => asked.push(`${path(answer.url())} ${answer.status()}`));
-  page.on("requestfailed", (sent) =>
-    asked.push(`${path(sent.url())} failed: ${sent.failure()?.errorText}`),
-  );
   await page.getByRole("link", { name: /create (an )?account|sign up/i }).click();
   await expect(page).toHaveURL(/\/account\/sign-up/);
   // The form does nothing until the page's script has loaded.
@@ -397,9 +406,8 @@ async function signUp(page: Page, account: { email: string; password: string }) 
         .textContent({ timeout: 2_000 })
         .catch(() => "");
       say(
-        `sign-up stayed on ${path(page.url())}, which says "${status}". Mail: ${server.mail.length - before}`,
+        `sign-up stayed on ${new URL(page.url()).pathname}, which says "${status}". Mail: ${server.mail.length - before}`,
       );
-      say(`Chrome: ${asked.join(", ")}`);
       throw error;
     });
   await expect.poll(() => server.mail.length).toBeGreaterThan(before);
@@ -502,6 +510,7 @@ async function syncFromPrevious(
 
 test("a home synced by the previous release still syncs after the update", async () => {
   test.setTimeout(10 * 60_000);
+  const earlier = new Set(server.bearers);
   const account = newAccount();
   const updated = computer("updated", appPrevious, folder);
   const two = computer("beside-updated", appTwo, folder);
@@ -509,6 +518,7 @@ test("a home synced by the previous release still syncs after the update", async
 
   const home = await test.step("the previous release syncs a home", async () => {
     const home = await syncFromPrevious(updated, person, account);
+    const firstBearers = new Set(server.bearers);
     // The new release on another computer shows the work reached the server before the update.
     const joined = await joinHome(two, person, account);
     expect(joined.workspaceId).toBe(home.workspaceId);
@@ -517,7 +527,7 @@ test("a home synced by the previous release still syncs after the update", async
         [home.rootPath, joined.rootPath].every((root) => read(join(root, name)) === text),
       ),
     );
-    return { ...home, other: joined.rootPath };
+    return { ...home, other: joined.rootPath, firstBearers };
   });
   const files = await settledFiles(home.rootPath);
   expect(await stop(updated), "how the previous release quit").toBe("clean");
@@ -559,11 +569,23 @@ test("a home synced by the previous release still syncs after the update", async
     "Trip",
     "Written after the update.",
   );
-  // Disconnect makes this computer forget its credential, so nothing travels to or from it.
+  // Disconnect ends this computer's sign-in on the server too, so a copy of its credential is worth nothing.
+  const credentials = await credentialsSince(earlier);
+  const kept = credentials.find(({ bearer }) => home.firstBearers.has(bearer))!;
+  const ended = credentials.filter(({ signIn }) => signIn !== kept.signIn);
+  expect(new Set(ended.map(({ signIn }) => signIn)).size).toBe(1);
+  const answer = async (bearer: string) =>
+    (await ask(`${server.origin}/sync/account/sessions`, "GET", bearer)).status;
   await openCanvasSyncSettings(two.page);
   await two.page.getByTestId("cloud-disconnect").click();
   await expect(two.page.getByTestId("settings-cloud-connect")).toBeVisible({ timeout: 60_000 });
   await closeCanvasSyncSettings(two.page);
+  await within("the server refuses the disconnected computer's credentials", 60, async () =>
+    (await Promise.all(ended.map(({ bearer }) => answer(bearer)))).every(
+      (status) => status === 401,
+    ),
+  );
+  expect(await answer(kept.bearer), "the updated computer's credential").toBe(200);
   writeFileSync(join(home.other, "After disconnect.md"), "Never sent.\n");
   await typeAtEnd(page, "Trip.md", " Still syncing.");
   await closeHomeFile(page);
@@ -792,12 +814,8 @@ test("a home with work syncs, survives an outage, and stops on a removed compute
         (await ask(block(added), "PUT", bearer, added)).status,
       ];
     };
-    // Every credential belongs to one computer's sign-in, and works until that sign-in is removed.
-    const bearers = await Promise.all(
-      server.bearers
-        .filter((bearer) => !earlier.has(bearer))
-        .map(async (bearer) => ({ bearer, signIn: await signInOf(bearer) })),
-    );
+    // Every credential works until its sign-in is removed.
+    const bearers = await credentialsSince(earlier);
     const kept = bearers.find(({ bearer }) => firstBearers.has(bearer))!;
     const removed = bearers.filter(({ signIn }) => signIn !== kept.signIn);
     expect(new Set(removed.map(({ signIn }) => signIn)).size).toBe(1);
