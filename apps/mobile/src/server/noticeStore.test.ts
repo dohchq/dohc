@@ -255,7 +255,7 @@ describe("the account's Notices", () => {
     expect((await server.marks()).path).toBe("/sync/notices/marks?scope=phone");
   });
 
-  it("keeps each thread's newest agent run apart from the list, dismissed or not", async () => {
+  it("keeps every agent run apart from the list, dismissed or not", async () => {
     const { server, store, ids } = setup();
     const ended = (id: string, createdAtMs: number, thread: string) => ({
       ...relayRow(id),
@@ -272,18 +272,31 @@ describe("the account's Notices", () => {
       [ended("old", 1, "t-1"), ended("new", 2, "t-1"), ended("other", 1, "t-2")],
       { replace: true, nextCursor: "5" },
     );
-    const runs = () => store.state().latestRuns.map((row) => [row.noticeId, row.dismissedAtMs]);
+    const runs = () => store.state().agentRuns.map((row) => [row.noticeId, row.dismissedAtMs]);
     expect(runs()).toEqual([
       ["new", null],
+      ["old", null],
       ["other", null],
     ]);
     await store.mark("new", "dismissed");
     expect(ids()).not.toContain("new");
-    expect(ids()).toContain("old");
-    expect(runs()).toEqual([
-      ["new", expect.any(Number)],
-      ["other", null],
-    ]);
+    expect(runs()[0]).toEqual(["new", expect.any(Number)]);
+  });
+
+  it("isn't current from the background until a read catches up again, though its list stays confirmed", async () => {
+    const { server, store } = setup();
+    const is = () => [store.state().confirmed, store.state().current];
+    store.resume();
+    expect(is()).toEqual([false, false]);
+    await reply(server, await server.read(), [relayRow("a")], { replace: true, nextCursor: "5" });
+    expect(is()).toEqual([true, true]);
+    store.pause();
+    expect(is()).toEqual([true, false]);
+    store.resume();
+    const again = await server.read();
+    expect(is()).toEqual([true, false]);
+    await reply(server, again, [relayRow("a")], { replace: true, nextCursor: "5" });
+    expect(is()).toEqual([true, true]);
   });
 
   it("restarts from no cursor after a relaunch, never taking a part-read list as whole", async () => {

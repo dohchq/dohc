@@ -1,4 +1,5 @@
 import { agentStateWords } from "@dohc/interface-words/notices";
+import { agentIdForChannelWireId } from "@dohc/security-contract/chat-wire-ids";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { LegendList } from "@legendapp/list/react-native";
 import { haptics } from "../haptics";
@@ -250,8 +251,12 @@ export function ServerChats() {
 }
 
 /** An agent's own chat already names it, so its row says "Working" while only that agent works there. */
-function rowAgents(group: ChatGroup, { kind, name, text }: AgentState) {
-  if (group.kind === "agent" && name !== undefined && name === group.name)
+function rowAgents(group: ChatGroup, { kind, name, agentId, text }: AgentState) {
+  if (
+    agentId !== undefined &&
+    group.channelWireId !== undefined &&
+    agentIdForChannelWireId(group.channelWireId) === agentId
+  )
     return { agentKind: kind, agentText: agentStateWords.workingHere };
   return { agentKind: kind, agentText: text, ...(name !== undefined && { agentName: name }) };
 }

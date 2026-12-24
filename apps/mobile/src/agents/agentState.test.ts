@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { PhoneAgentRun } from "@dohc/workspace-contracts/chat-wakes";
 import type { AgentRunResult } from "@dohc/workspace-contracts/relay";
-import { latestRuns } from "../server/noticeStore";
 import { noticeRecord, type NoticeRecord } from "../server/notices";
 import { NO_QUESTIONS, type OpenQuestionList } from "../server/openQuestions";
 import type { OutboxState } from "../server/outbox";
@@ -16,11 +15,16 @@ import {
 const NOW = 1_000_000_000;
 const finished: AgentRunResult = { outcome: "finished", askedBy: "owner" };
 
-const run = (runId: string, threadId = "t-1", agentName = "Nova"): PhoneAgentRun => ({
+const run = (
+  runId: string,
+  threadId = "t-1",
+  agentName = "Nova",
+  agentId = agentName.toLowerCase(),
+): PhoneAgentRun => ({
   runId,
   threadId,
   messageId: "m-1",
-  agentId: "nova",
+  agentId,
   agentName,
   leaseMs: 30_000,
 });
@@ -68,22 +72,30 @@ function world() {
     for (const listener of [...listeners]) listener();
   };
   let runs: readonly PhoneAgentRun[] = [];
+  let heard: readonly PhoneAgentRun[] = [];
   let known = true;
   let list: OpenQuestionList = { ...NO_QUESTIONS, confirmed: true, asOf: 1 };
   let rows: readonly NoticeRecord[] = [];
-  let confirmed = true;
+  let current = true;
   let answers: OutboxState["records"] = [];
   let reads = 1;
   const states: AgentStates = createAgentStates({
     workspaceId: "w1",
     scope: { origin: "https://dohc.test", accountId: "ana" },
-    wakes: { wantRuns: () => () => undefined, runs: () => runs, runsKnown: () => known, subscribe },
+    wakes: {
+      wantRuns: () => () => undefined,
+      runs: () => runs,
+      runsHeard: () => heard,
+      runsKnown: () => known,
+      subscribe,
+    },
     questions: { state: () => list, subscribe, want: () => () => undefined, reread: () => ++reads },
     notices: {
       state: () => ({
         notices: rows.filter((row) => row.dismissedAtMs === null),
-        latestRuns: latestRuns([...rows].sort((a, b) => b.createdAtMs - a.createdAtMs)),
-        confirmed,
+        agentRuns: [...rows].sort((a, b) => b.createdAtMs - a.createdAtMs),
+        confirmed: current,
+        current,
         reads: { problem: null, failures: 0 },
         marks: { problem: null, failures: 0 },
       }),
@@ -107,7 +119,12 @@ function world() {
       return state && spokenState(state);
     },
     runs(...next: PhoneAgentRun[]) {
-      runs = next;
+      runs = heard = next;
+      publish();
+    },
+    /** An answer named these, too late to say they still run. */
+    heard(...next: PhoneAgentRun[]) {
+      heard = next;
       publish();
     },
     known(next: boolean) {
@@ -122,8 +139,8 @@ function world() {
       rows = next;
       publish();
     },
-    confirmed(next: boolean) {
-      confirmed = next;
+    current(next: boolean) {
+      current = next;
       publish();
     },
     /** This phone's answer to `messageId`, at a stage of the outbox, or none. */
@@ -190,7 +207,12 @@ it("never shows an older run's end for a newer run that went without one", () =>
   expect(w.says()).toBeNull();
   w.states.want();
   expect(w.says()).toBeNull();
-  // Its own end, or a later run's, counts again.
+  // A late Notice of the run before it, and one of a run nobody heard of, can't say which came last.
+  w.notices(ended("r-1", NOW + 1));
+  expect(w.says()).toBeNull();
+  w.notices(ended("r-9", NOW + 1));
+  expect(w.says()).toBeNull();
+  // Its own end counts again.
   w.notices(ended("r-1", NOW - 10), ended("r-2", NOW + 1, { outcome: "failed" }));
   expect(w.says("t-1", "t-2")).toBe("Didn't finish");
 });
@@ -200,6 +222,62 @@ it("ends a run the moment its Notice comes, before the server's next word on run
   w.runs(run("r-1"));
   w.notices(ended("r-1", NOW, { outcome: "stopped", askedBy: "owner" }));
   expect(w.says()).toBe("Stopped");
+});
+
+it("remembers a run it could only hear of, and which one came last of two", () => {
+  const w = world();
+  w.notices(ended("r-0", NOW - 10));
+  w.heard(run("r-1"));
+  w.heard();
+  expect(w.says(), "r-1 began after r-0").toBeNull();
+  w.runs(run("r-2"));
+  w.runs();
+  w.notices(
+    ended("r-2", NOW, { outcome: "failed" }),
+    ended("r-1", NOW + 5),
+    ended("r-0", NOW - 10),
+  );
+  expect(w.says(), "r-1's Notice came last, not its run").toBe("Didn't finish");
+  w.notices(ended("r-3", NOW + 9), ended("r-2", NOW, { outcome: "failed" }));
+  expect(w.says(), "a whole run while the phone was away").toBe("Replied");
+});
+
+it("never sets an ended run working again, whatever becomes of its Notice", () => {
+  const w = world();
+  w.runs(run("r-1"));
+  w.notices(ended("r-1", NOW));
+  expect(w.says()).toBe("Replied");
+  w.current(false);
+  expect(w.says(), "a failed read").toBeNull();
+  w.current(true);
+  w.notices(ended("r-1", NOW), ended("r-2", NOW + 1, { outcome: "failed" }));
+  expect(w.says(), "a newer Notice in its thread").toBe("Didn't finish");
+  // Both ended before the answer about runs caught up, and nothing is hidden for good.
+  w.runs();
+  expect(w.says()).toBe("Didn't finish");
+});
+
+it("tells two agents with one name apart, and counts one agent on two computers once", () => {
+  const w = world();
+  w.runs(run("r-1", "t-1", "Nova", "nova"), run("r-2", "t-2", "Nova", "nova-2"));
+  expect(w.says("t-1", "t-2")).toBe("2 agents working");
+  expect(agentState(w.states.facts(), ["t-2"])).toMatchObject({ agentId: "nova-2" });
+  w.runs(run("r-1", "t-1"), run("r-2", "t-2"));
+  expect(w.says("t-1", "t-2")).toBe("Nova is working");
+});
+
+it("knows of an answer sent before any list named its question, and with no screen asking", () => {
+  const w = world();
+  w.leave();
+  w.answer("q-1", "queued");
+  w.answer("q-1", "saved");
+  w.answer("q-1", null);
+  w.states.want();
+  // A read already on its way when the answer was saved.
+  w.asks([question("q-1")], { asOf: 1 });
+  expect(w.says()).toBeNull();
+  w.asks([question("q-1")]);
+  expect(w.says(), "a list from after it").toBe("Needs you");
 });
 
 it("keeps to the newest run when its Notice is read, dismissed, old, or says nothing", () => {
@@ -224,9 +302,9 @@ it("says an end only from Notices the server confirmed, once it has said what ru
   expect(w.says(), "a run could be going").toBeNull();
   w.known(true);
   expect(w.says()).toBe("Replied");
-  w.confirmed(false);
+  w.current(false);
   expect(w.says()).toBeNull();
-  w.confirmed(true);
+  w.current(true);
   await vi.advanceTimersByTimeAsync(ENDED_SHOWN_MS - 1);
   expect(w.says()).toBe("Replied");
   await vi.advanceTimersByTimeAsync(1);

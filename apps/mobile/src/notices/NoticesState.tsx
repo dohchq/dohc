@@ -105,7 +105,8 @@ function useLocalNotices() {
 
 const NO_NOTICES: NoticeListState = {
   notices: [],
-  latestRuns: [],
+  agentRuns: [],
+  current: false,
   confirmed: false,
   reads: { problem: null, failures: 0 },
   marks: { problem: null, failures: 0 },

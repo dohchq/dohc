@@ -237,3 +237,47 @@ it("knows what runs only once the server says, and gives up on one without this 
   await vi.advanceTimersByTimeAsync(120_000);
   expect([older.waits.length, older.wakes.runsKnown("w1")]).toEqual([1, true]);
 });
+
+it("counts a wait a wake change ended early from when it was sent, though the runs are the same", async () => {
+  const { wakes, waits, ids } = setup();
+  wakes.wantRuns("w1");
+  await settle();
+  await waits[0]!.answer(answered("7", "b", run("r-1", 30_000)));
+  expect(waits[1]!.query.hold).toBe("25000");
+  // The server answered after a second, with 20 s left, and the answer took 22 s to come.
+  await vi.advanceTimersByTimeAsync(23_000);
+  await waits[1]!.answer({ ...answered("8", "b", run("r-1", 20_000)), threads: ["thread-9"] });
+  expect(ids(), "its first lease still holds").toEqual(["r-1"]);
+  await vi.advanceTimersByTimeAsync(6_999);
+  expect(ids()).toEqual(["r-1"]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(ids()).toEqual([]);
+});
+
+it("keeps a run whose lease already proved longer when another run's end answers a wait", async () => {
+  const { wakes, waits, ids } = setup();
+  wakes.wantRuns("w1");
+  await settle();
+  await waits[0]!.answer(answered("7", "b", run("r-1"), run("r-2")));
+  await vi.advanceTimersByTimeAsync(24_000);
+  await waits[1]!.answer(answered("7", "c", run("r-1", 21_000)));
+  expect(ids()).toEqual(["r-1"]);
+});
+
+it("says nothing is known, once, of an answer whose runs may have lapsed on the way", async () => {
+  const { wakes, waits, ids } = setup();
+  wakes.wantRuns("w1");
+  await settle();
+  const told: [boolean, number, number][] = [];
+  wakes.subscribe(() =>
+    told.push([wakes.runsKnown("w1"), ids().length, wakes.runsHeard("w1").length]),
+  );
+  await vi.advanceTimersByTimeAsync(12_000);
+  await waits[0]!.answer(answered("7", "b", run("r-1", 10_000)));
+  expect(told).toEqual([[false, 0, 1]]);
+  await waits[1]!.answer(answered("7", "b", run("r-1", 10_000)));
+  expect(told, "known and shown together").toEqual([
+    [false, 0, 1],
+    [true, 1, 1],
+  ]);
+});

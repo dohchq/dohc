@@ -116,12 +116,14 @@ export interface NoticeListState {
   /** The Notices this phone shows, newest first, with its waiting marks applied. */
   readonly notices: readonly NoticeRecord[];
   /**
-   * Each thread's newest agent-run Notice, one that was dismissed among them, so dismissing how a run ended never makes
-   * the run before it the last one.
+   * Every agent-run Notice, newest first, those dismissed among them: a run is over whatever became of its Notice, and
+   * dismissing how it ended never makes the run before it the last one.
    */
-  readonly latestRuns: readonly NoticeRecord[];
+  readonly agentRuns: readonly NoticeRecord[];
   /** The latest read from the server, this run, caught up with the list: an empty one means there are none. */
   readonly confirmed: boolean;
+  /** `confirmed` since the app last came forward, too: nothing changed on another device while it was away. */
+  readonly current: boolean;
   readonly reads: NoticeFailure;
   readonly marks: NoticeFailure;
 }
@@ -154,21 +156,12 @@ export interface NoticeStore {
 const NONE: NoticeFailure = { problem: null, failures: 0 };
 const EMPTY: NoticeListState = {
   notices: [],
-  latestRuns: [],
+  agentRuns: [],
   confirmed: false,
+  current: false,
   reads: NONE,
   marks: NONE,
 };
-
-/** Each thread's first agent-run Notice of a list, newest first. */
-export function latestRuns(newestFirst: readonly NoticeRecord[]): readonly NoticeRecord[] {
-  const threads = new Set<string>();
-  return newestFirst.filter(({ kind, workspaceId, target }) => {
-    if (kind !== "agent-run" || workspaceId === null || target?.thread === undefined) return false;
-    const thread = JSON.stringify([workspaceId, target.thread]);
-    return !threads.has(thread) && threads.add(thread) !== undefined;
-  });
-}
 
 /** The row as `mark` leaves it, at `atMs`. */
 export function applyMark(row: NoticeRecord, mark: NoticeMark, atMs: number): NoticeRecord {
@@ -321,6 +314,8 @@ export function createNoticeStore(options: {
   const acked = new Map<string, { readonly seq: number; readonly result: MarkResult }>();
   let known = false;
   let confirmed = false;
+  // The app went to the background, and no read has caught up since.
+  let away = false;
   const refreshes: (() => void)[] = [];
   const settleRefreshes = () => {
     for (const settle of refreshes.splice(0)) settle();
@@ -415,7 +410,14 @@ export function createNoticeStore(options: {
     }
     all.sort((a, b) => b.createdAtMs - a.createdAtMs || (a.noticeId < b.noticeId ? -1 : 1));
     const notices = all.filter((row) => row.dismissedAtMs === null);
-    state = { notices, latestRuns: latestRuns(all), confirmed, reads, marks: markFailure };
+    state = {
+      notices,
+      agentRuns: all.filter((row) => row.kind === "agent-run"),
+      confirmed,
+      current: confirmed && !away,
+      reads,
+      marks: markFailure,
+    };
     for (const listener of listeners) listener();
     armExpiry();
   }
@@ -637,6 +639,7 @@ export function createNoticeStore(options: {
         fullEtag = { etag: answer.etag ?? sentEtag.etag, cursor: sentEtag.cursor };
         cursor = sentEtag.cursor;
         caughtUp = confirmed = true;
+        away = false;
         publish();
         settleRefreshes();
         continue;
@@ -662,6 +665,7 @@ export function createNoticeStore(options: {
       cursor = page.nextCursor;
       caughtUp = !page.hasMore;
       confirmed = caughtUp;
+      if (caughtUp) away = false;
       publish();
       if (caughtUp) settleRefreshes();
       // A held read that answers at once with nothing new, as over the relay's limit on held reads, backs off.
@@ -924,6 +928,8 @@ export function createNoticeStore(options: {
     },
     pause() {
       running = false;
+      away = true;
+      publish();
       armExpiry();
       nudge();
       pull?.abort();

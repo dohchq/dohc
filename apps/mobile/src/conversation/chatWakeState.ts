@@ -111,6 +111,8 @@ export interface ChatWakes {
   wantRuns(workspaceId: string): () => void;
   /** The agents known to run in the workspace now. The same object until they change. None isn't proof that none does. */
   runs(workspaceId: string): readonly PhoneAgentRun[];
+  /** The runs the server's last answer named, ones the phone can't say still run among them: each began. */
+  runsHeard(workspaceId: string): readonly PhoneAgentRun[];
   /** The server has answered which run since a screen began to want them, or never will. */
   runsKnown(workspaceId: string): boolean;
   /** The conversation's lines' Try again states, by wake ID. The same object until one changes. */
@@ -253,6 +255,8 @@ interface WorkspaceRuns {
   /** The digest of the last answer still in force, or empty. */
   digest: string;
   active: readonly PhoneAgentRun[];
+  /** The runs of the last answer, ones that may have lapsed on its way among them. */
+  heard: readonly PhoneAgentRun[];
   /** When each shown run's lease ends, by its ID, on a clock nobody can set. */
   until: ReadonlyMap<string, number>;
   /** Where a wait with no context to follow goes on from. */
@@ -262,6 +266,9 @@ interface WorkspaceRuns {
   retry: ReturnType<typeof setTimeout> | null;
   leaving: ReturnType<typeof setTimeout> | null;
 }
+
+const sameRuns = (a: readonly PhoneAgentRun[], b: readonly PhoneAgentRun[]) =>
+  a.length === b.length && a.every((run, index) => sameRun(run, b[index]!));
 
 const sameRun = (a: PhoneAgentRun, b: PhoneAgentRun) =>
   a.runId === b.runId &&
@@ -355,6 +362,7 @@ export function createChatWakes(options: {
           known: false,
           digest: "",
           active: NO_RUNS,
+          heard: NO_RUNS,
           until: new Map(),
           cursor: null,
           failures: 0,
@@ -482,11 +490,7 @@ export function createChatWakes(options: {
   }
 
   const showRuns = (runs: WorkspaceRuns, active: readonly PhoneAgentRun[]) => {
-    if (
-      active.length === runs.active.length &&
-      active.every((run, index) => sameRun(run, runs.active[index]!))
-    )
-      return;
+    if (sameRuns(active, runs.active)) return;
     runs.active = active;
     notify();
   };
@@ -504,11 +508,10 @@ export function createChatWakes(options: {
     runs.until = new Map();
     runs.cursor = null;
     runs.failures = 0;
-    if (runs.known) {
-      runs.known = false;
-      notify();
-    }
-    showRuns(runs, NO_RUNS);
+    const changed = runs.known || runs.active.length > 0 || runs.heard.length > 0;
+    runs.known = false;
+    runs.active = runs.heard = NO_RUNS;
+    if (changed) notify();
   };
 
   /** The server doesn't say which agents run: nothing asks it again. */
@@ -541,20 +544,33 @@ export function createChatWakes(options: {
 
   /**
    * Takes an answer's runs. A lease counts from when the server answered, which the phone can't see, so the time since
-   * the earliest that could be comes off it: a wait with nothing new lasts as long as it asked, and any other may have
-   * been answered at once. A run that may already be past its lease waits for the next answer, asked for at once.
+   * the earliest that could be comes off it: `heldMs` for a wait that nothing ended early, and none for any other. A
+   * lease already proven to last longer stands. A run that may be past its lease is heard of, not shown, and the next
+   * answer, asked for at once, decides.
    */
   function takeRuns(runs: WorkspaceRuns, answer: PhoneAgentRuns, sentAt: number, heldMs: number) {
     const now = performance.now();
-    const late = Math.max(0, now - sentAt - (answer.digest === runs.digest ? heldMs : 0));
-    const active = answer.active.filter((run) => run.leaseMs > late);
-    runs.digest = active.length === answer.active.length ? answer.digest : "";
-    runs.until = new Map(active.map((run) => [run.runId, now + run.leaseMs - late]));
-    if (!runs.known) {
-      runs.known = true;
-      notify();
-    }
-    showRuns(runs, active);
+    const late = Math.max(0, now - sentAt - heldMs);
+    const until = new Map(
+      answer.active.map((run) => [
+        run.runId,
+        Math.max(runs.until.get(run.runId) ?? 0, now + run.leaseMs - late),
+      ]),
+    );
+    const active = answer.active.filter((run) => until.get(run.runId)! > now);
+    const whole = active.length === answer.active.length;
+    runs.digest = whole ? answer.digest : "";
+    runs.until = until;
+    const known = runs.known || whole;
+    const changed =
+      known !== runs.known ||
+      !sameRuns(answer.active, runs.heard) ||
+      !sameRuns(active, runs.active);
+    // Together: known without the runs would pass for none.
+    runs.known = known;
+    if (!sameRuns(answer.active, runs.heard)) runs.heard = answer.active;
+    if (!sameRuns(active, runs.active)) runs.active = active;
+    if (changed) notify();
     lapse(runs);
   }
 
@@ -600,8 +616,15 @@ export function createChatWakes(options: {
         if (withRuns) {
           runs.failures = 0;
           runs.cursor = answer.cursor;
-          if (answer.runs) takeRuns(runs, answer.runs, sentAt, heldMs);
-          else noRuns(runs);
+          if (answer.runs) {
+            // Only a wait nothing ended early was held for the time it asked.
+            const heldOut =
+              answer.runs.digest === runs.digest &&
+              !answer.replace &&
+              answer.threads.length === 0 &&
+              answer.cursor === place.since;
+            takeRuns(runs, answer.runs, sentAt, heldOut ? heldMs : 0);
+          } else noRuns(runs);
         }
         changed(workspaceId, answer);
       },
@@ -757,7 +780,7 @@ export function createChatWakes(options: {
         drop(wanted);
         if (
           ![...place.entries.values()].some((each) => each.wanted > 0) &&
-          place.runs.wanted === 0
+          (place.runs.wanted === 0 || place.runs.unsupported)
         ) {
           place.hold?.abort();
           place.hold = null;
@@ -787,6 +810,7 @@ export function createChatWakes(options: {
       };
     },
     runs: (workspaceId) => workspaces.get(workspaceId)?.runs.active ?? NO_RUNS,
+    runsHeard: (workspaceId) => workspaces.get(workspaceId)?.runs.heard ?? NO_RUNS,
     runsKnown(workspaceId) {
       const runs = workspaces.get(workspaceId)?.runs;
       return runs !== undefined && (runs.known || runs.unsupported);
