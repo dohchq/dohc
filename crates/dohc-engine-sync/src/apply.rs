@@ -723,12 +723,52 @@ fn redelivered<T>(
         if row.0 != envelope.op_kind {
             record_tombstone_in_tx(tx, envelope, decode(&envelope.payload)?)?;
         }
+        keep_relay_place(tx, envelope)?;
     }
     if let Some(refusal) = crate::settlement_publication::refresh_in_tx(tx, envelope)? {
         return Ok(Admission::Refused(refusal));
     }
     crate::live_audit::refresh_confirmed_application_in_tx(tx, envelope)?;
     Ok(Admission::Skipped)
+}
+
+/// Give the parked record or the stored message of a chat record the relay's
+/// place for it. A page that stopped partway may have applied it before dohc
+/// kept one, and a message written here has none until the relay hands it back.
+fn keep_relay_place(tx: &Transaction<'_>, envelope: &ReplicationEnvelope) -> Result<(), SyncError> {
+    if envelope.relay_seq.is_none() || !envelope.op_kind.starts_with("chat.") {
+        return Ok(());
+    }
+    tx.prepare_cached(
+        "UPDATE chat_pending_replication SET relay_seq = ?4 \
+         WHERE workspace_id = ?1 AND origin_id = ?2 AND origin_seq = ?3",
+    )
+    .map_err(SyncError::persist)?
+    .execute(params![
+        envelope.workspace_id,
+        envelope.origin_id,
+        envelope.origin_seq,
+        envelope.relay_seq
+    ])
+    .map_err(SyncError::persist)?;
+    if envelope.op_kind == "chat.message.append" {
+        let field = |name: &str| envelope.payload[name].as_str();
+        tx.prepare_cached(
+            "UPDATE chat_messages SET relay_seq = ?5 \
+             WHERE workspace_id = ?1 AND message_id = ?2 AND thread_id = ?3 \
+               AND created_at_ms = ?4 AND relay_seq IS NULL",
+        )
+        .map_err(SyncError::persist)?
+        .execute(params![
+            envelope.workspace_id,
+            field("messageId"),
+            field("threadId"),
+            envelope.payload["createdAtMs"].as_i64(),
+            envelope.relay_seq
+        ])
+        .map_err(SyncError::persist)?;
+    }
+    Ok(())
 }
 
 fn coordinate_matches(

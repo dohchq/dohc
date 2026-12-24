@@ -818,7 +818,7 @@ impl Waiting {
     }
 
     /// D's nth record after its save.
-    fn from_d(&self, nth: i64, mut op: ReplicationEnvelope) -> ReplicationEnvelope {
+    fn d_record(&self, nth: i64, mut op: ReplicationEnvelope) -> ReplicationEnvelope {
         op.origin_id.clone_from(&self.save.origin_id);
         op.origin_seq = self.save.origin_seq + nth;
         op
@@ -828,16 +828,37 @@ impl Waiting {
     /// which is the order the page applies in. Answers whether work waits.
     fn pull(&mut self, page: Vec<(i64, ReplicationEnvelope)>) -> bool {
         let from = self.next - 1;
-        let ops: Vec<_> = (self.next..)
+        let ops = self.in_relay_order(page);
+        self.next += i64::try_from(ops.len()).unwrap();
+        pull(&mut self.b, from, &ops, &[&self.saved])
+    }
+
+    /// Applies a page as a dohc that keeps no relay places did, and stops
+    /// before it commits its cursor, so the relay hands the page again.
+    fn pull_before_the_update(&mut self, page: Vec<(i64, ReplicationEnvelope)>) {
+        let ops = self.in_relay_order(page);
+        let leases = LeaseRegistry::new();
+        let _ = pull_leased(&mut self.b, self.next - 1, &ops, &[&self.saved], &leases);
+        self.b
+            .write_with(&NoFaults, |tx| {
+                tx.execute_batch(
+                    "UPDATE chat_pending_replication SET relay_seq = NULL; \
+                     UPDATE chat_messages SET relay_seq = NULL;",
+                )
+                .map_err(SyncError::persist)
+            })
+            .expect("forget the relay's places");
+    }
+
+    fn in_relay_order(&self, page: Vec<(i64, ReplicationEnvelope)>) -> Vec<ReplicationEnvelope> {
+        (self.next..)
             .zip(page)
             .map(|(relay_seq, (made_at_ms, mut op))| {
                 op.relay_seq = Some(relay_seq);
                 op.recorded_at_ms = made_at_ms;
                 op
             })
-            .collect();
-        self.next += i64::try_from(ops.len()).unwrap();
-        pull(&mut self.b, from, &ops, &[&self.saved])
+            .collect()
     }
 
     /// Resolves Apollo, so what D recorded applies with the next page.
@@ -851,14 +872,14 @@ impl Waiting {
 /// not seen that one.
 #[test]
 fn a_read_that_waited_leaves_a_later_message_unread() {
-    for read_waits_itself in [true, false] {
+    for (read_waits_itself, updates) in [(true, false), (false, false), (false, true)] {
         let mut home = Waiting::new();
         let newer = post("ana-phone", 0, "newer", 2_000);
         let mark = read("my-laptop", 0, (2_000, "newer"), &[]);
         let (newer, mark) = if read_waits_itself {
-            (newer, home.from_d(1, mark))
+            (newer, home.d_record(1, mark))
         } else {
-            (home.from_d(1, newer), mark)
+            (home.d_record(1, newer), mark)
         };
         let page = vec![
             (50, home.save.clone()),
@@ -868,6 +889,9 @@ fn a_read_that_waited_leaves_a_later_message_unread() {
             // Written offline, so its record is the oldest of the page.
             (1, post("cy-laptop", 0, "late", 1_000)),
         ];
+        if updates {
+            home.pull_before_the_update(page.clone());
+        }
         assert!(home.pull(page), "D's work waits");
         assert_eq!(account_thread_mark(&home.b, "thread-imported"), None);
 
@@ -885,28 +909,48 @@ fn a_read_that_waited_leaves_a_later_message_unread() {
 /// with D's save. The read arrives once nothing holds it.
 #[test]
 fn a_read_through_a_message_that_waited_leaves_a_later_one_unread() {
-    let mut home = Waiting::new();
-    let thread = home.from_d(1, second_thread());
-    let page = vec![
-        (50, home.save.clone()),
-        (51, thread),
-        (60, in_thread(post("ana-laptop", 0, "seen", 2_000))),
-        (61, read("my-laptop", 0, (20, "message-imported"), &[])),
-    ];
-    assert!(home.pull(page), "D's work waits");
-    assert_eq!(unread(&mut home.b).0, 0);
+    let seen = in_thread(post("ana-laptop", 0, "seen", 2_000));
+    let mut deleted = seen.clone();
+    deleted.op_kind = "chat.message.tombstone".to_owned();
+    deleted.payload["deletedAtMs"] = json!(2_500);
+    let deleted_payload = deleted.payload.as_object_mut().unwrap();
+    deleted_payload.remove("body");
+    // A field this dohc doesn't know, with a name a read record uses.
+    let mut odd = seen.clone();
+    odd.payload["lastReadMessageId"] = json!("other");
+    for (what, seen, updates) in [
+        ("a message", seen.clone(), false),
+        ("one pulled before the update", seen, true),
+        ("a deleted one", deleted, false),
+        ("one with an unknown field", odd, false),
+    ] {
+        let mut home = Waiting::new();
+        let thread = home.d_record(1, second_thread());
+        let page = vec![
+            (50, home.save.clone()),
+            (51, thread),
+            (60, seen),
+            (61, read("my-laptop", 0, (20, "message-imported"), &[])),
+        ];
+        if updates {
+            home.pull_before_the_update(page.clone());
+        }
+        assert!(home.pull(page), "D's work waits");
+        assert_eq!(unread(&mut home.b).0, 0, "{what}");
 
-    home.resolve();
-    let page = vec![
-        (80, in_thread(read("my-laptop", 1, (2_000, "seen"), &[]))),
-        (70, in_thread(post("cy-laptop", 0, "late", 1_000))),
-    ];
-    assert!(!home.pull(page), "nothing waits");
-    assert_eq!(
-        account_thread_mark(&home.b, "thread-2"),
-        Some((2_000, "seen".to_owned()))
-    );
-    assert_eq!(unread(&mut home.b).0, 1, "only the later message");
+        home.resolve();
+        let page = vec![
+            (80, in_thread(read("my-laptop", 1, (2_000, "seen"), &[]))),
+            (70, in_thread(post("cy-laptop", 0, "late", 1_000))),
+        ];
+        assert!(!home.pull(page), "nothing waits");
+        assert_eq!(
+            account_thread_mark(&home.b, "thread-2"),
+            Some((2_000, "seen".to_owned())),
+            "{what}"
+        );
+        assert_eq!(unread(&mut home.b).0, 1, "only the later message: {what}");
+    }
 }
 
 /// The owner posts after a late message they had not seen. Their post reads
@@ -916,7 +960,7 @@ fn a_read_through_a_message_that_waited_leaves_a_later_one_unread() {
 fn a_post_after_a_read_that_waits_leaves_a_late_message_unread() {
     for (pages, resolves_first) in [(1, true), (1, false), (2, true), (2, false)] {
         let mut home = Waiting::new();
-        let seen = home.from_d(1, post("ana-laptop", 0, "seen", 2_000));
+        let seen = home.d_record(1, post("ana-laptop", 0, "seen", 2_000));
         let page = vec![
             (50, home.save.clone()),
             (60, seen),

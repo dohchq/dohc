@@ -21,6 +21,7 @@ use std::sync::Arc;
 
 const READ_SET: &str = "chat.thread.read.set";
 const APPEND: &str = "chat.message.append";
+const TOMBSTONE: &str = "chat.message.tombstone";
 
 /// Many marks can read one message, so they share its id.
 type Place = (i64, Arc<str>);
@@ -94,19 +95,13 @@ pub(crate) fn of(
         if waiting.is_empty() && !ops.iter().any(|op| op.op_kind == READ_SET) {
             return Ok(reads);
         }
-        // The first waiting mark's place in each thread.
-        let mut waits_from: HashMap<String, i64> = HashMap::new();
-        for op in &waiting {
-            if let (Some(relay_seq), Some(thread_id)) =
-                (op.relay_seq, op.payload["threadId"].as_str())
-            {
-                waits_from
-                    .entry(thread_id.to_owned())
-                    .and_modify(|first| *first = relay_seq.min(*first))
-                    .or_insert(relay_seq);
-            }
+        let waits: HashSet<(String, i64)> = waiting
+            .iter()
+            .map(|op| (op.origin_id.clone(), op.origin_seq))
+            .collect();
+        for kind in [APPEND, TOMBSTONE] {
+            waiting.extend(self::waiting(conn, workspace_id, kind)?);
         }
-        waiting.extend(self::waiting(conn, workspace_id, APPEND)?);
         let fetched: Coordinates<'_> = ops
             .iter()
             .map(|op| (op.origin_id.as_str(), op.origin_seq))
@@ -121,7 +116,7 @@ pub(crate) fn of(
             .filter(|op| op.op_kind == READ_SET && op.origin_id != local_origin)
             .map(|op| (op.origin_id.as_str(), op.origin_seq))
             .collect();
-        for (thread_id, events) in threads(conn, workspace_id, &page, &ops, &waits_from)? {
+        for (thread_id, events) in threads(conn, workspace_id, &page, &ops, &waits)? {
             let accounts: BTreeSet<&str> = events
                 .iter()
                 .filter_map(|(_, event)| match event {
@@ -157,8 +152,8 @@ fn waiting(
                AND log.origin_id = pending.origin_id AND log.origin_seq = pending.origin_seq \
              WHERE pending.workspace_id = ?1 AND pending.relay_seq IS NOT NULL \
                AND log.op_kind = ?2 \
-               AND pending.dependency_id IS COALESCE( \
-                 json_extract(log.payload_json, '$.lastReadMessageId'), pending.dependency_id)",
+               AND (log.op_kind <> 'chat.thread.read.set' OR pending.dependency_id = \
+                 json_extract(log.payload_json, '$.lastReadMessageId'))",
         )
         .map_err(SyncError::corrupt)?;
     let parked = statement
@@ -191,14 +186,14 @@ fn waiting(
 }
 
 /// Each thread's messages and marks that this copy can take, in relay order.
-/// `waits_from` is where each thread's first waiting mark is: messages stored
-/// here that the relay took after it take part too.
+/// Messages stored here that the relay took after one of the marks that
+/// `waits`, and that it would pass, take part too.
 fn threads<'a>(
     conn: &Connection,
     workspace_id: &str,
     page: &Coordinates<'_>,
     ops: &[&'a ReplicationEnvelope],
-    waits_from: &'a HashMap<String, i64>,
+    waits: &HashSet<(String, i64)>,
 ) -> Result<BTreeMap<&'a str, Events<'a>>, SyncError> {
     let mut threads: BTreeMap<&str, Events<'_>> = BTreeMap::new();
     let mut messages: HashMap<&str, Vec<MessageRecord<'_>>> = HashMap::new();
@@ -252,14 +247,8 @@ fn threads<'a>(
             }
         }
     }
-    for (thread_id, relay_seq) in waits_from {
-        let events = threads.entry(thread_id).or_default();
-        for (relay_seq, message) in stored_after(conn, workspace_id, thread_id, *relay_seq)? {
-            if !taken.contains(&*message.id) {
-                events.push((relay_seq, Event::Message(message)));
-            }
-        }
-    }
+    // Each thread's first waiting mark, and the furthest place one reaches.
+    let mut waits_from: BTreeMap<&str, (i64, Place)> = BTreeMap::new();
     for &op in ops {
         let (Some(relay_seq), Some(thread_id)) = (op.relay_seq, op.payload["threadId"].as_str())
         else {
@@ -284,10 +273,31 @@ fn threads<'a>(
                 })
             });
         if arrives || names_a_message(conn, workspace_id, &mark)? {
+            if waits.contains(&(op.origin_id.clone(), op.origin_seq)) {
+                let place: Place = (
+                    mark.last_read_created_at_ms,
+                    Arc::from(mark.last_read_message_id.as_str()),
+                );
+                let (first, reach) = waits_from
+                    .entry(thread_id)
+                    .or_insert_with(|| (relay_seq, place.clone()));
+                *first = relay_seq.min(*first);
+                if place > *reach {
+                    *reach = place;
+                }
+            }
             threads
                 .entry(thread_id)
                 .or_default()
                 .push((relay_seq, Event::Mark(op, mark)));
+        }
+    }
+    for (thread_id, (first, reach)) in &waits_from {
+        let events = threads.entry(thread_id).or_default();
+        for (relay_seq, message) in stored_after(conn, workspace_id, thread_id, *first, reach)? {
+            if !taken.contains(&*message.id) {
+                events.push((relay_seq, Event::Message(message)));
+            }
         }
     }
     for events in threads.values_mut() {
@@ -296,33 +306,38 @@ fn threads<'a>(
     Ok(threads)
 }
 
-/// A thread's messages stored here that the relay took after `relay_seq`.
+/// A thread's messages stored here at or before a place that the relay took
+/// after `relay_seq`.
 fn stored_after(
     conn: &Connection,
     workspace_id: &str,
     thread_id: &str,
     relay_seq: i64,
+    (at_ms, id): &Place,
 ) -> Result<Vec<(i64, Message)>, SyncError> {
     let mut statement = conn
         .prepare_cached(
             "SELECT relay_seq, message_id, created_at_ms FROM chat_messages \
              WHERE workspace_id = ?1 AND thread_id = ?2 AND relay_seq > ?3 \
-               AND deleted_at_ms IS NULL",
+               AND (created_at_ms, message_id) <= (?4, ?5) AND deleted_at_ms IS NULL",
         )
         .map_err(SyncError::corrupt)?;
     statement
-        .query_map(params![workspace_id, thread_id, relay_seq], |row| {
-            let created_at_ms = row.get(2)?;
-            Ok((
-                row.get(0)?,
-                Message {
-                    id: Arc::from(row.get::<_, String>(1)?),
-                    earliest_at_ms: created_at_ms,
-                    latest_at_ms: created_at_ms,
-                    stored: true,
-                },
-            ))
-        })
+        .query_map(
+            params![workspace_id, thread_id, relay_seq, at_ms, id],
+            |row| {
+                let created_at_ms = row.get(2)?;
+                Ok((
+                    row.get(0)?,
+                    Message {
+                        id: Arc::from(row.get::<_, String>(1)?),
+                        earliest_at_ms: created_at_ms,
+                        latest_at_ms: created_at_ms,
+                        stored: true,
+                    },
+                ))
+            },
+        )
         .map_err(SyncError::corrupt)?
         .collect::<Result<_, _>>()
         .map_err(SyncError::corrupt)
