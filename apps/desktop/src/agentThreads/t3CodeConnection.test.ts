@@ -170,6 +170,28 @@ describe("dohc's connection to T3 Code", () => {
     expect(ended()).toBe(1);
   });
 
+  it("opens a session anew after one failed to open for a read that was stopped meanwhile", async () => {
+    let open = false;
+    let refuse = () => {};
+    const { connection, forward } = await setup({
+      fetch: (input, init) =>
+        open
+          ? fetch(input, init)
+          : new Promise((_, reject) => (refuse = () => reject(new TypeError("fetch failed")))),
+    });
+    open = true;
+    await connection.signIn({ open: browser });
+    open = false;
+    const stop = new AbortController();
+    const read = problemOf(connection.activity({ projectId: null }, stop.signal));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    stop.abort();
+    refuse();
+    expect(await read).toBe("not-running");
+    open = true;
+    await forward("f1");
+  });
+
   it("drops a sign-in T3 Code no longer takes", async () => {
     const { t3, store, connection, forward } = await setup();
     await store.save({

@@ -161,12 +161,15 @@ export function createT3CodeConnection(dependencies: {
   ): Promise<T> {
     const made = changes;
     const current = (opening ??= open());
+    let opened = false;
     try {
-      return await call(await current);
+      const session = await current;
+      opened = true;
+      return await call(session);
     } catch (error) {
       // Other calls may be using the session, so it ends only when it may be at fault.
       // A read its caller no longer needs says nothing of the session. One stopped for being late may.
-      const unneeded = signal?.aborted && !(signal.reason instanceof T3CodeError);
+      const unneeded = opened && signal?.aborted && !(signal.reason instanceof T3CodeError);
       const fine =
         unneeded || (error instanceof T3CodeError && ABOUT_ONE_THREAD.includes(error.problem));
       if (opening === current && !fine) drop();
