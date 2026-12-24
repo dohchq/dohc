@@ -609,6 +609,9 @@ function useMemberFiles(
       } catch (error) {
         if (!refusedStatus(error)) return "failed";
       }
+      return await whoIsHere();
+    };
+    const whoIsHere = async (): Promise<Exclude<Confirmed, { open: ViewMeta }>> => {
       try {
         const user = accountUser(await namedRequest("/api/account/session", signal));
         if (user === null) return "signed-out";
@@ -626,6 +629,14 @@ function useMemberFiles(
       else setView({ status: "other-account", name: confirmed.other });
       return true;
     };
+    // Nothing reads the files from here, so a recheck only asks who is signed in.
+    const tooLarge = () => {
+      setView({ status: "too-large" });
+      interrupt.current = () =>
+        void whoIsHere().then((found) => {
+          if (!signal.aborted && found !== "ended") refused(found, "refused");
+        });
+    };
     setView({ status: "loading" });
     setFailures(0);
     void (async () => {
@@ -634,7 +645,7 @@ function useMemberFiles(
         files = await current(signal);
       } catch (error) {
         if (signal.aborted) return;
-        if (error instanceof TooManyFilesError) setView({ status: "too-large" });
+        if (error instanceof TooManyFilesError) tooLarge();
         else if (error instanceof VersionMismatchError) setView({ status: "version-mismatch" });
         else if (!refusedStatus(error)) setView({ status: "load-failed" });
         else {
@@ -713,7 +724,7 @@ function useMemberFiles(
             return;
           }
           if (error instanceof TooManyFilesError) {
-            setView({ status: "too-large" });
+            tooLarge();
             return;
           }
           let granted: ViewMeta | undefined;
@@ -753,7 +764,10 @@ function useMemberFiles(
         }
       }
     })();
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      interrupt.current = null;
+    };
   }, [session, accountId, attempt]);
   return {
     view,
@@ -874,9 +888,12 @@ function MemberWorkspace({
       setMissing(path);
   }, [files]);
   const [searching, setSearching] = useState(false);
-  useSearchShortcut(owner && (view.status === "ready" || view.status === "too-large"), () =>
-    setSearching(true),
-  );
+  const searchable = owner && (view.status === "ready" || view.status === "too-large");
+  useSearchShortcut(searchable, () => setSearching(true));
+  // Search closes with the workspace, and does not come back by itself.
+  useEffect(() => {
+    if (!searchable) setSearching(false);
+  }, [searchable]);
   const listing = useMemberListing(view.status === "ready" ? place : null, account.id, (reason) =>
       placeGone(reason),
     ),

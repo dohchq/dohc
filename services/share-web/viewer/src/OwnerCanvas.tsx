@@ -281,7 +281,12 @@ export default function OwnerCanvas({
     [latest],
   );
   const [searching, setSearching] = useState(false);
-  useSearchShortcut(view.status === "ready", () => setSearching(true));
+  const ready = view.status === "ready";
+  useSearchShortcut(ready, () => setSearching(true));
+  // Search closes with the canvas, and does not come back by itself.
+  useEffect(() => {
+    if (!ready) setSearching(false);
+  }, [ready]);
   const openFile = (path: string) => {
     const card = canvas?.layout.cards.find((item) => {
       const to = canvas.references[item.reference];
@@ -403,6 +408,7 @@ export default function OwnerCanvas({
             aria-label="Search"
             aria-keyshortcuts="Control+K Meta+K"
             title="Search pages (Ctrl+K)"
+            disabled={!ready}
             onClick={() => setSearching(true)}
           >
             <Icon name="search" />
@@ -503,7 +509,7 @@ export default function OwnerCanvas({
           ))}
         </nav>
       )}
-      {searching && (
+      {searching && ready && (
         <HomeSearch
           accountId={account.id}
           workspaceId={workspaceId}

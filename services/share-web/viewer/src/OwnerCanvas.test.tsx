@@ -830,6 +830,32 @@ it("hides text kept from the Files page while another account may be signed in",
   await settle(() => text() !== null);
 });
 
+it("closes search and what it found while another account may be signed in", async () => {
+  canvases = { [TRIP]: trip([]) };
+  await open(TRIP);
+  await shows("This canvas has no widgets yet.");
+  await find("far");
+  user = { id: "lee", name: "Lee" };
+  failing = 404;
+  let release: (() => void) | undefined;
+  holdAccount = (done) => (release = done);
+  await returns();
+  await settle(() => release !== undefined);
+  expect(host.querySelector("dialog.home-search")).toBeNull();
+  expect(host.querySelector<HTMLButtonElement>('button[aria-label="Search"]')!.disabled).toBe(true);
+  // It stays closed once the same person is back.
+  user = { id: "ana", name: "Ana" };
+  holdAccount = null;
+  accountFails = true;
+  await act(async () => release!());
+  await shows("dohc could not open this canvas.");
+  failing = null;
+  accountFails = false;
+  await press("Try again");
+  await shows("This canvas has no widgets yet.");
+  expect(host.querySelector("dialog.home-search")).toBeNull();
+});
+
 it.each([
   ["answers for the other account", null, "This canvas has no widgets yet."],
   ["refuses it", 404, "dohc could not open this workspace with this account."],

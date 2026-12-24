@@ -120,7 +120,7 @@ export async function searchWorkspacePages(
     limit: number;
     signal: AbortSignal;
     nowMs?: () => number;
-    /** Filled with the object each result's path named when it was indexed. */
+    /** Filled with the object each result's passage came from. */
     objectIds?: Map<string, string>;
     /** Throws `SearchNeedsTextError` where the phone gets an empty answer. */
     refuseTextless?: boolean;
@@ -179,9 +179,14 @@ export async function searchWorkspacePages(
         rank,
       };
       const prev = byPath.get(hit.path);
-      if (!prev || next.terms > prev.terms || (next.terms === prev.terms && next.rank < prev.rank))
-        byPath.set(hit.path, next);
+      if (
+        prev &&
+        (next.terms < prev.terms || (next.terms === prev.terms && next.rank >= prev.rank))
+      )
+        continue;
+      byPath.set(path, next);
       if (hit.objectId) input.objectIds?.set(path, hit.objectId);
+      else input.objectIds?.delete(path);
     }
   };
   const runScoped = async (allPaths: readonly string[], visible: readonly string[]) => {

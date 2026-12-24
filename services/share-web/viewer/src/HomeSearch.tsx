@@ -17,7 +17,8 @@ const REQUEST_MS = 20_000;
 const MAX_QUERY = 512;
 
 type Found = BrowserSearch["result"];
-type State = { status: "idle" | "loading" | "failed" | "mismatch" } | Found;
+type Answer = { status: "failed" | "mismatch" } | Found;
+type State = { status: "idle" | "loading" } | Answer;
 
 class RefusedError extends Error {}
 class SignedOutError extends Error {}
@@ -93,11 +94,19 @@ export function HomeSearch({
     input = useRef<HTMLInputElement>(null);
   const [typed, setTyped] = useState(""),
     [attempt, setAttempt] = useState(0),
-    [state, setState] = useState<State>({ status: "idle" });
+    [answered, setAnswered] = useState<{ query: string; answer: Answer } | null>(null);
   const lastSent = useRef(-Infinity);
   const callbacks = useRef({ onSignedOut, onRefused });
   callbacks.current = { onSignedOut, onRefused };
   const query = typed.trim();
+  // An answer shows only beside the query it is for, from the first render with a new one.
+  const state: State = !query
+    ? { status: "idle" }
+    : answered?.query === query
+      ? answered.answer
+      : { status: "loading" };
+  // Selecting text can end outside the dialog, which must not close it.
+  const pressedOutside = useRef(false);
 
   // Closing before the element leaves gives focus back to what opened it.
   useLayoutEffect(() => {
@@ -107,8 +116,9 @@ export function HomeSearch({
   }, []);
 
   useEffect(() => {
-    if (!query) return setState({ status: "idle" });
-    setState({ status: "loading" });
+    setAnswered(null);
+    if (!query) return;
+    const show = (answer: Answer) => setAnswered({ query, answer });
     const controller = new AbortController(),
       { signal } = controller;
     let timer: ReturnType<typeof setTimeout>;
@@ -122,15 +132,15 @@ export function HomeSearch({
         timer = setTimeout(() => void send(retries - 1), BUSY_RETRY_MS);
         return;
       }
-      if (answer === "busy") return setState({ status: "failed" });
-      if (answer === "mismatch") return setState({ status: "mismatch" });
+      if (answer === "busy") return show({ status: "failed" });
+      if (answer === "mismatch") return show({ status: "mismatch" });
       if (answer instanceof Error) {
-        setState({ status: "failed" });
+        show({ status: "failed" });
         if (answer instanceof SignedOutError) callbacks.current.onSignedOut();
         else callbacks.current.onRefused();
         return;
       }
-      setState(answer);
+      show(answer);
     };
     timer = setTimeout(
       () => void send(1),
@@ -152,6 +162,7 @@ export function HomeSearch({
 
   const move = (event: KeyboardEvent) => {
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+    if (event.nativeEvent.isComposing) return;
     const links = [...(results.current?.querySelectorAll("a") ?? [])];
     if (!links.length) return;
     event.preventDefault();
@@ -171,8 +182,11 @@ export function HomeSearch({
           event.preventDefault();
           onClose();
         }}
+        onMouseDown={(event) => {
+          pressedOutside.current = event.target === event.currentTarget;
+        }}
         onClick={(event) => {
-          if (event.target === event.currentTarget) onClose();
+          if (pressedOutside.current && event.target === event.currentTarget) onClose();
         }}
         onKeyDown={move}
       >
@@ -195,8 +209,12 @@ export function HomeSearch({
             <Icon name="x" />
           </button>
         </div>
-        <div className="home-search-body" aria-busy={state.status === "loading"}>
-          <div className="home-search-note" hidden={!note}>
+        <div
+          className="home-search-body"
+          data-idle={!note || undefined}
+          aria-busy={state.status === "loading"}
+        >
+          <div className="home-search-note">
             <span role="status">{note}</span>
             {retry && (
               <button

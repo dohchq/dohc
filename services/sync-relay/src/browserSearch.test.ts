@@ -238,3 +238,27 @@ it("says a query without a letter or number has nothing to look for", async () =
   );
   expect(await f.ask({}, "???")).toEqual(says({ status: "needs-text" }));
 });
+
+it("never shows a replaced page's passage under the page that took its place", async () => {
+  const f = await home();
+  vi.spyOn(VersionedLiveAdapter.prototype, "getActiveVersion").mockResolvedValue({
+    id: "main",
+  } as never);
+  vi.spyOn(VersionedLiveAdapter.prototype, "listTextFileMetadata").mockResolvedValue([
+    { path: "docs/plan.md" },
+    { path: "mixed/0.excalidraw" },
+  ] as never);
+  // Drawings crowd the first search, so it searches the folder again after the page was replaced.
+  const older = { ...hit("docs/plan.md", "object-older"), matchedTerms: ["plan", "trip"] };
+  const drawings = Array.from({ length: 49 }, (_, index) =>
+    hit(`mixed/${index}.excalidraw`, `drawing-${index}`),
+  );
+  f.search
+    .mockResolvedValueOnce(answer([older, ...drawings]))
+    .mockResolvedValueOnce(answer([hit("docs/plan.md", "object-plan")]));
+  expect(await f.ask()).toEqual(found([], false));
+  expect(f.search).toHaveBeenCalledTimes(2);
+  // A passage that names no page can't be checked.
+  f.search.mockResolvedValue(answer([hit("docs/plan.md")]));
+  expect(await f.ask()).toEqual(found([], false));
+});

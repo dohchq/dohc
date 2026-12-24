@@ -4,8 +4,8 @@
 .home-search-field input { min-width: 0; height: 40px; flex: 1; border: 0; outline: 0; background: none; color: var(--viewer-ink); font: inherit; font-size: 16px; }
 .home-search-field:focus-within { box-shadow: inset 0 0 0 2px var(--viewer-ink); border-radius: 12px 12px 0 0; }
 .home-search-body { min-height: 0; overflow-y: auto; padding: 8px; }
-.home-search-body:empty { display: none; }
 .link-page dialog .home-search-note { margin: 0; padding: 8px; }
+.home-search-body[data-idle], .link-page dialog [data-idle] > .home-search-note { padding: 0; }
 .link-page dialog .home-search-note .handoff-button { margin: 0 0 0 8px; }
 .home-search ul { margin: 0; padding: 0; list-style: none; }
 .home-search-hit { display: block; border-radius: 8px; padding: 8px; color: var(--viewer-ink); text-decoration: none; }
@@ -16,5 +16,6 @@ a.home-search-hit:is(:hover, :focus-visible) { background: var(--viewer-hover); 
 @media (max-width: 760px) {
   .link-page dialog.home-search { width: 100%; max-width: none; height: 100dvh; max-height: none; margin: 0; border: 0; border-radius: 0; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
   .home-search-field:focus-within { border-radius: 0; }
+  .home-search-body { flex: 1; }
   .home-search-hit { min-height: 44px; }
 }

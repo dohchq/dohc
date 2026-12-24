@@ -220,7 +220,8 @@ export function parseAccountOperationRoute(parts: readonly string[]): AccountOpe
  * phone; its published apps (phoneApps.ts); its transactional Collections
  * (phoneCollections.ts); its change feed, at `GET .../ops/changes?since=&hold=`;
  * and its wake changes there, at `GET .../ops/wakeChanges?since=&hold=`. Only
- * a Bearer session reaches them, except a page open share-web forwards for the owner's browser.
+ * a Bearer session reaches them, except a page open or a search share-web forwards for the
+ * owner's browser.
  * The route checks the operation and the owner before it
  * reads the arguments or the cursor. The sign-in, its fence, the owner and
  * "Show on phone" are checked again once the arguments arrive, after the
@@ -259,7 +260,7 @@ export function createAccountOperationRoute(options: {
   liveHost?: () => AccountFileWriteLiveHost | undefined;
   /** Live rooms, so rename/delete saves buffered live edits before retiring idle enrollments. */
   liveRooms?: () => Pick<LiveRooms, "saveFirst"> | undefined;
-  /** share-web's origin and its exchange key check, with which it forwards the owner's browser to open a page. */
+  /** share-web's origin and its exchange key check, with which it forwards the owner's browser to open a page or search. */
   browser?: { origin: string; hasExchangeKey(request: Request): boolean };
   /** Admits bytes for an in-flight binary file stream, bounded per caller. */
   admitBlobBytes?(callerKey: string, byteLength: number): (() => void) | null;
@@ -802,7 +803,7 @@ export function createAccountOperationRoute(options: {
               });
               return (
                 now !== undefined &&
-                (objectId === undefined || objectId === now) &&
+                objectId === now &&
                 shown !== null &&
                 visibleSharePath(shown, path) === path
               );

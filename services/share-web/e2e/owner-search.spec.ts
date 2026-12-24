@@ -207,6 +207,9 @@ test("an owner finds a page at phone width", async ({ browser }, testInfo) => {
     ])
       expect((await target.boundingBox())!.height).toBeGreaterThanOrEqual(40);
     await shoot(page, "search-phone");
+    // The screen below the results is still search.
+    await page.touchscreen.tap(195, 700);
+    await expect(dialog.getByRole("link")).toHaveCount(2);
     await dialog.getByRole("link", { name: /Getting around/ }).tap();
     await expect(page.getByText("The metro closes at one.").last()).toBeVisible();
     await shoot(page, "files-phone");

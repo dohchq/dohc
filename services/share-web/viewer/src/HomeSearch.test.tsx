@@ -216,6 +216,54 @@ it("moves between the field and the results with the arrow keys", async () => {
   expect(document.activeElement).toBe(input);
 });
 
+it("leaves the arrow keys to an input method that is composing", async () => {
+  await open();
+  await type("plan");
+  const input = host.querySelector("input")!;
+  input.focus();
+  const down = new KeyboardEvent("keydown", {
+    key: "ArrowDown",
+    isComposing: true,
+    bubbles: true,
+    cancelable: true,
+  });
+  await act(async () => void input.dispatchEvent(down));
+  expect(down.defaultPrevented).toBe(false);
+  expect(document.activeElement).toBe(input);
+});
+
+it("closes on a press outside, not on a drag that ends there", async () => {
+  await open();
+  const dialog = host.querySelector("dialog")!;
+  const send = (target: Element, kind: string) =>
+    act(async () => void target.dispatchEvent(new MouseEvent(kind, { bubbles: true })));
+  await send(host.querySelector("input")!, "mousedown");
+  await send(dialog, "click");
+  expect(calls.onClose).not.toHaveBeenCalled();
+  await send(dialog, "mousedown");
+  await send(dialog, "click");
+  expect(calls.onClose).toHaveBeenCalledTimes(1);
+});
+
+it("never says a new query found nothing before searching for it", async () => {
+  reply = () => found(ready({ results: [] }));
+  await open();
+  const live = host.querySelector('[role="status"]')!;
+  // The live region is there, unhidden, before it has anything to say.
+  expect(live.closest("[hidden]")).toBeNull();
+  await type("zzzz");
+  expect(status()).toBe('No pages match "zzzz".');
+  const said: Array<string | null> = [];
+  const watch = new MutationObserver((records) =>
+    said.push(...records.map(({ oldValue }) => oldValue)),
+  );
+  watch.observe(live, { characterData: true, characterDataOldValue: true, subtree: true });
+  await type("lisbon", 0);
+  watch.disconnect();
+  expect(said).toEqual(['No pages match "zzzz".']);
+  expect(status()).toBe("Searching…");
+});
+
 it("opens with the shortcut only while enabled and no dialog is open", async () => {
   const shown = vi.fn();
   function Page({ enabled }: { enabled: boolean }) {
