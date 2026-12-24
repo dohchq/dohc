@@ -8646,6 +8646,10 @@ export const phoneAppOperations = {
 // wait while it is paused. The pause lasts until it is resumed or dohc quits.
 export const ChatDispatchPausedEvent = z.strictObject({ paused: z.boolean() });
 export type ChatDispatchPausedEvent = z.infer<typeof ChatDispatchPausedEvent>;
+const AgentRunFinishedEvent = z.strictObject({
+  workspaceId: z.string().min(1),
+  channelId: z.string().min(1),
+});
 export const chatDispatchPauseOperations = {
   readChatDispatchPaused: {
     capabilityId: "chat.dispatch.pause.read",
@@ -8844,6 +8848,8 @@ export const CanvasThreadView = z.strictObject({
     z.strictObject({ id: z.string(), title: z.string(), status: z.string(), waiting: z.boolean() }),
   ),
   more: z.boolean(),
+  // When each recent run of the main thread, and of the child shown, did what it was asked.
+  finishedAtMs: z.strictObject({ main: z.array(z.number()), child: z.array(z.number()) }),
 });
 export type CanvasThreadView = z.infer<typeof CanvasThreadView>;
 export const canvasThreadOperations = {
@@ -10187,6 +10193,12 @@ export const windowEvents = {
     channel: "desktop:chat-dispatch-paused",
     payload: ChatDispatchPausedEvent,
     audience: "every-window",
+  },
+  // An agent's run in this chat did its work and replied.
+  agentRunFinished: {
+    channel: "desktop:agent-run-finished",
+    payload: AgentRunFinishedEvent,
+    audience: "workspace",
   },
   // An agent you run started or stopped waiting for messages on this computer.
   agentsListening: {

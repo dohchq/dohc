@@ -2624,6 +2624,62 @@ describe("chatDispatchService", () => {
     });
   });
 
+  it.each([
+    ["replies and exits cleanly", { reply: true, exit: 0 }, 1],
+    ["replies and then fails", { reply: true, exit: 1 }, 0],
+    ["replies and is then stopped", { reply: true, exit: null }, 0],
+    ["exits without a reply", { reply: false, exit: 0 }, 0],
+  ])("tells of a finished run %s: %o", async (_name, { reply, exit }, times) => {
+    const fixture = await createFixture({ noticeFailures: [new Error("notice store busy")] });
+    const finished = vi.fn();
+    fixture.serviceOptions.onRunFinished = (workspace, channelId) =>
+      finished(workspace.workspaceId, channelId);
+    const { threadId } = await createAgentThread(fixture, {
+      body: "Plan the fair.",
+      authorUserId: "user_local",
+    });
+    await activate(fixture);
+    const { runId } = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!.run;
+    if (reply) await linkAgentReply(fixture, threadId, runId);
+    expect(finished).not.toHaveBeenCalled();
+    if (exit === null) await fixture.service.stopAgentRun(WORKSPACE_ID, runId);
+    fixture.spawnCalls[0]!.process.emitExit(exit ?? 143);
+    // Its notice failed once, so the run's end is judged a second time.
+    await vi.waitFor(async () => {
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      expect(fixture.notices).toHaveLength(1);
+    });
+    const channel = await fixture.chat.ensureGeneralChannel({ workspaceId: WORKSPACE_ID });
+    expect(finished.mock.calls).toEqual(times ? [[WORKSPACE_ID, channel.id]] : []);
+  });
+
+  it("does not tell of a run that finished before this start", async () => {
+    // Its notice stays owed until dohc starts again.
+    const noticeFailures = Array.from({ length: 20 }, () => new Error("notice store busy"));
+    const fixture = await createFixture({ noticeFailures });
+    const { threadId } = await createAgentThread(fixture, {
+      body: "Plan the fair.",
+      authorUserId: "user_local",
+    });
+    await activate(fixture);
+    const { runId } = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!.run;
+    await linkAgentReply(fixture, threadId, runId);
+    fixture.spawnCalls[0]!.process.emitExit(0);
+    await vi.waitFor(() => expect(fixture.errors).not.toEqual([]));
+    await fixture.service.stop();
+    expect(await owedRuns(fixture)).toEqual([runId]);
+
+    noticeFailures.length = 0;
+    fixture.now.value += 1;
+    const finished = vi.fn();
+    const next = createChatDispatchService({ ...fixture.serviceOptions, onRunFinished: finished });
+    next.start();
+    await next.scanWorkspace(WORKSPACE_ID);
+    expect(fixture.notices).toHaveLength(1);
+    expect(finished).not.toHaveBeenCalled();
+    await next.stop();
+  });
+
   it("fails an interrupted startup run without running its request again", async () => {
     const fixture = await createFixture();
     const trigger = await createAgentThread(fixture, {

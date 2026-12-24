@@ -5,6 +5,9 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { CanvasStage } from "./CanvasStage";
 import { holdTypeAhead } from "./typeAhead";
 import type { Bounds, Placement } from "./types";
+import { playSound } from "../sound";
+
+vi.mock("../sound", () => ({ playSound: vi.fn() }));
 
 type Props = ComponentProps<typeof CanvasStage>;
 const at = (x: number, y: number): Bounds => ({ x, y, width: 200, height: 100 });
@@ -346,4 +349,16 @@ it("selects only widgets that can move, and none on a canvas that only shows", (
   drag(stage, [50, 50], [900, 700], shift).drop();
   expect(selected()).toEqual([]);
   expect(props.onCamera).toHaveBeenCalled();
+});
+
+it("sounds one drop for a whole selection, and none for making it", () => {
+  const { stage, drag, grip, click, selected } = setup();
+  const played = vi.mocked(playSound);
+  played.mockClear();
+  drag(stage, [50, 50], [450, 150], shift).drop();
+  click(grip("c"), shift);
+  expect(selected()).toEqual(["a", "b", "c"]);
+  expect(played).not.toHaveBeenCalled();
+  drag(grip("a"), [150, 110], [190, 170], { ctrlKey: true }).drop();
+  expect(played.mock.calls).toEqual([["drop"]]);
 });

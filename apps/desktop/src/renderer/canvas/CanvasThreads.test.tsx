@@ -7,6 +7,16 @@ import { CanvasThread, CanvasThreadPicker } from "./CanvasThreads";
 import { SeenWidgetProvider } from "./ChangeGlow";
 import { SeenCanvas } from "./seen";
 import { WidgetFrame } from "./WidgetSettings";
+import { playSound } from "../sound";
+import { initWindowFocus } from "../windowFocus";
+
+vi.mock("../sound", () => ({ playSound: vi.fn() }));
+let tellFocus = (_event: { focused: boolean }) => {};
+vi.stubGlobal("dohcDesktop", {
+  onWindowFocused: (listener: typeof tellFocus) => void (tellFocus = listener),
+});
+initWindowFocus();
+tellFocus({ focused: true });
 
 const canvasId = "22222222-2222-4222-8222-222222222222";
 const link = {
@@ -27,6 +37,7 @@ const main: CanvasThreadView = {
   ],
   children: [],
   more: false,
+  finishedAtMs: { main: [], child: [] },
 };
 const views: { main: CanvasThreadView; child: CanvasThreadView } = { main, child: main };
 const bridgeMock = {
@@ -44,6 +55,7 @@ const bridgeMock = {
     access: null,
     canAllowHere: false,
   })),
+  allowDohcInT3Code: vi.fn(() => new Promise(() => {})),
   cancelAllowDohcInT3Code: vi.fn(async () => undefined),
   listT3CodeProjects: vi.fn(async () => ({ projects: [{ id: "shop", title: "Shop" }] })),
   listT3CodeModels: vi.fn(async () => ({
@@ -117,18 +129,158 @@ it("reads the thread again when someone comes back to dohc", async () => {
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
 });
 
+const reads = async (view: CanvasThreadView, childView = view) => {
+  views.main = view;
+  views.child = childView;
+  const before = bridgeMock.readCanvasThread.mock.calls.length;
+  fireEvent.focus(window);
+  await waitFor(() =>
+    expect(bridgeMock.readCanvasThread.mock.calls.length).toBeGreaterThan(before),
+  );
+  await act(async () => undefined);
+};
+
+const finishes = (at: number[], childAt: number[] = []): CanvasThreadView => ({
+  ...main,
+  children: [{ id: "research", title: "Check shipping", status: "idle", waiting: false }],
+  finishedAtMs: { main: at, child: childAt },
+});
+const heard = () => {
+  const calls = vi.mocked(playSound).mock.calls.map(([name]) => name);
+  vi.mocked(playSound).mockClear();
+  return calls;
+};
+
+it("sounds every finish of the linked thread and the child shown, however short its run was", async () => {
+  const start = Date.now() + 1_000;
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  try {
+    // What finished before this thread was opened is old news.
+    views.main = finishes([start - 1]);
+    thread();
+    await screen.findByText("The shop is ready.");
+    await reads({ ...finishes([start - 1]), title: "Renamed" });
+    expect(heard()).toEqual([]);
+
+    // Nobody saw this run at work, and it left no new reply.
+    await reads({ ...finishes([start + 1, start - 1]), messages: [] });
+    expect(heard()).toEqual(["done"]);
+    // One that failed or was stopped leaves no later finish.
+    for (const status of ["running", "failed", "interrupted"])
+      await reads({ ...finishes([start + 1]), status });
+    expect(heard()).toEqual([]);
+    // Another can be at work already.
+    await reads({ ...finishes([start + 2, start + 1]), status: "running" });
+    expect(heard()).toEqual(["done"]);
+
+    // Opening a child replays nothing. Then either of the two sounds.
+    clock.mockReturnValue(start + 10);
+    views.child = finishes([start + 2], [start + 5]);
+    pick("menuitemradio", "Check shipping");
+    await screen.findByLabelText("Message Review the launch");
+    expect(heard()).toEqual([]);
+    await reads(main, finishes([start + 2], [start + 11, start + 5]));
+    expect(heard()).toEqual(["done"]);
+    await reads(main, finishes([start + 12], [start + 11]));
+    expect(heard()).toEqual(["done"]);
+    cleanup();
+
+    // Even the first read can bring one, when it took a while.
+    views.main = finishes([start + 13]);
+    thread();
+    await screen.findByText("The shop is ready.");
+    expect(heard()).toEqual(["done"]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("sounds what finished with dohc in focus, and never what finished while it was away", async () => {
+  const start = Date.now();
+  const clock = vi.spyOn(Date, "now").mockReturnValue(start);
+  const turn = (focused: boolean, after: number) => {
+    clock.mockReturnValue(start + after);
+    tellFocus({ focused });
+  };
+  const after = (...ms: number[]) => finishes(ms.map((at) => start + at));
+  try {
+    thread();
+    await screen.findByText("The shop is ready.");
+    // This one ended just before someone left, and is read only once nobody can hear it.
+    turn(false, 100);
+    await reads(after(50));
+    expect(heard()).toEqual([]);
+    turn(true, 200);
+    await reads(after(50));
+    expect(heard()).toEqual(["done"]);
+
+    // One ends while away, and someone looks in and leaves again before it is read.
+    turn(false, 300);
+    turn(true, 400);
+    turn(false, 500);
+    turn(true, 600);
+    await reads(after(350, 50));
+    expect(heard()).toEqual([]);
+
+    // One ends before someone leaves, and the next while they are away.
+    turn(false, 700);
+    turn(true, 800);
+    await reads(after(750, 650));
+    expect(heard()).toEqual(["done"]);
+
+    // Being told twice that dohc has focus is no time away.
+    turn(true, 900);
+    await reads(after(850));
+    expect(heard()).toEqual(["done"]);
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+it("goes on reading after a failure, which stays on show, and after losing access", async () => {
+  vi.useFakeTimers();
+  try {
+    thread();
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    bridgeMock.readCanvasThread.mockRejectedValueOnce(new Error("gone"));
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    const alert = screen.getByRole("alert");
+    let answer = (_view: CanvasThreadView) => {};
+    bridgeMock.readCanvasThread.mockReturnValueOnce(
+      new Promise((resolve) => (answer = resolve)) as Promise<CanvasThreadView>,
+    );
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(bridgeMock.readCanvasThread).toHaveBeenCalledTimes(3);
+    expect(screen.getByRole("alert")).toBe(alert);
+    await act(async () => answer(finishes([Date.now() - 1_000])));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(heard()).toEqual(["done"]);
+
+    bridgeMock.readCanvasThread.mockResolvedValueOnce({
+      accessProblem: "T3 Code no longer allows this.",
+    } as unknown as CanvasThreadView);
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(screen.getByRole("alert").textContent).toContain("no longer allows this");
+    // A read that fails while someone is asking for access leaves their ask alone.
+    fireEvent.click(screen.getByRole("button", { name: "Allow again" }));
+    expect(bridgeMock.allowDohcInT3Code).toHaveBeenCalledTimes(1);
+    bridgeMock.readCanvasThread.mockRejectedValueOnce(new Error("gone"));
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(screen.getByRole("alert").textContent).toContain("no longer allows this");
+    expect(bridgeMock.cancelAllowDohcInT3Code).not.toHaveBeenCalled();
+    // Then access comes back elsewhere in dohc.
+    views.main = finishes([Date.now() + 1_000]);
+    await act(() => vi.advanceTimersByTimeAsync(15_000));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(heard()).toEqual(["done"]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it("settles the last reply once when a run seen here finishes, and at no other time", async () => {
   const settle = vi.fn(() => ({}) as Animation);
   Element.prototype.animate = settle;
-  const reads = async (view: CanvasThreadView) => {
-    views.main = view;
-    const before = bridgeMock.readCanvasThread.mock.calls.length;
-    fireEvent.focus(window);
-    await waitFor(() =>
-      expect(bridgeMock.readCanvasThread.mock.calls.length).toBeGreaterThan(before),
-    );
-    await act(async () => undefined);
-  };
   try {
     thread();
     await screen.findByText("The shop is ready.");
