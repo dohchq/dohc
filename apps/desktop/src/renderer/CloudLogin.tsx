@@ -156,6 +156,8 @@ export function CloudLogin(
     // Open on the address field, for a host whose own button was "Use your own
     // server".
     ownServer?: boolean;
+    // The work this opens lives on initialServerUrl, so no other server can stand in for it.
+    onlyThere?: boolean;
     // What signing in here does, above the choice.
     note?: ReactNode;
     // Nested inside another elevated card (join/open-shared/handoff signed-out
@@ -438,8 +440,7 @@ export function CloudLogin(
 
   const connecting = phase.kind === "connecting";
   const driveFailed = phase.kind === "disconnected" && phase.driveFailed === true;
-  // A host that names Drive needs an account there, so another server can't stand in for it.
-  const ownInstead = driveFailed && !props.initialServerUrl && renewOrigin === null;
+  const ownInstead = driveFailed && !props.onlyThere && renewOrigin === null;
 
   // In its own dialog the first step takes focus when it appears. A host that
   // embeds the panel decides its own focus.
@@ -667,13 +668,15 @@ export function CloudLogin(
                     </PrimaryButton>
                     {driveFailed ? null : <DriveInfoLink />}
                   </div>
-                  <ChoiceButton
-                    testId="cloud-own-server"
-                    disabled={connecting}
-                    onClick={() => choose(true)}
-                  >
-                    Use your own server
-                  </ChoiceButton>
+                  {driveFailed ? null : (
+                    <ChoiceButton
+                      testId="cloud-own-server"
+                      disabled={connecting}
+                      onClick={() => choose(true)}
+                    >
+                      Use your own server
+                    </ChoiceButton>
+                  )}
                 </>
               )}
             </div>
