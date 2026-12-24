@@ -95,7 +95,7 @@ export const PRIVATE_COPY_WRITE_DECLARATIONS = {
       operands: name,
       notes: [
         "Changes to different lines combine. Where both sides changed the same lines, the copy keeps its file and dohc lists a conflict. Settle it with dohc copy resolve.",
-        "The workspace's records replace the copy's. A copy made with --empty stays without them.",
+        "The workspace's records replace the copy's. Where the answer says they didn't come, the copy keeps the ones it had. A copy made with --empty stays without them.",
       ],
       example: [sample],
     },

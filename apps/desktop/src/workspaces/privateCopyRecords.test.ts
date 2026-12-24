@@ -128,6 +128,7 @@ it("switches to new records whole, also while something reads the old ones", asy
   const { file } = (await take(paths, { local: shop.host })).records[0]!;
   // What an update that never finished leaves changes nothing.
   await writeFile(folder(datasetId, "records-00000000.sqlite"), "half");
+  await writeFile(folder(datasetId, "by-month.csv"), "someone's own");
   expect(await copiedRecords(copy.rootPath, datasetId)).toMatchObject({ savedAtMs: 7 });
 
   await shop.add("Tea");
@@ -141,19 +142,11 @@ it("switches to new records whole, also while something reads the old ones", asy
     open.close();
   }
   const last = (await take(paths, { local: shop.host }, 9)).records[0]!.file;
-  expect((await readdir(folder(datasetId))).sort()).toEqual([basename(last), "rules.json"]);
-
-  // The workspace has no such Collection anymore.
-  const reading = new DatabaseSync(last, { readOnly: true });
-  try {
-    reading.prepare("SELECT count(*) FROM items").get();
-    expect(await take([], { local: shop.host })).toEqual({ records: [], recordsLeftOut: [] });
-    expect(await copiedRecords(copy.rootPath, datasetId)).toBeNull();
-  } finally {
-    reading.close();
-  }
-  await take([], { local: shop.host });
-  expect(await readdir(folder())).toEqual([]);
+  expect((await readdir(folder(datasetId))).sort()).toEqual([
+    "by-month.csv",
+    basename(last),
+    "rules.json",
+  ]);
 });
 
 it("says why records didn't come, and keeps the ones the copy has", async () => {
@@ -205,8 +198,17 @@ it("says why records didn't come, and keeps the ones the copy has", async () => 
   // Its approved operations are only in the files, which say something else now.
   await put({ "Orders/operations.js": `${orders.operationSource} ` });
   expect(await reason(from(kept))).toBe("Its files have changes nobody approved yet.");
+  // These may be the last records anyone has, so none of this removes them.
+  const none = "dohc found no records for it in the workspace now.";
+  await put(orders.files);
+  expect(await reason({})).toBe(none);
+  await put({ "Orders/dataset.json": edited.replace(datasetId, "typo") });
+  expect(await reason(from(kept))).toBe(none);
   await put({ "Orders/dataset.json": "{" });
-  expect(await reason(from(kept))).toBe("Its dataset.json can't be read.");
+  expect((await take(paths, from(kept))).recordsLeftOut.map(({ reason }) => reason)).toEqual([
+    "Its dataset.json can't be read.",
+    none,
+  ]);
   // Once it went to the server, the old store's records are out of date. That
   // can be before the workspace itself has a server.
   await put(orders.files);

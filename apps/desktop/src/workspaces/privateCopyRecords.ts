@@ -22,6 +22,9 @@ import { localStateFolder, type LocalStateWorkspace } from "./workspaceLocalStat
 const FOLDER = "records";
 const RULES = "rules.json";
 
+// A database, what SQLite puts beside it, and new rules not yet in place.
+const OWN_FILE = /^(?:records-[0-9a-f]{8}\.sqlite|rules\.json\.tmp-)/u;
+
 const Rules = z.object({
   version: z.literal(1),
   name: z.string().min(1),
@@ -91,23 +94,22 @@ async function store(folder: string, { start, savedAtMs }: Read): Promise<void> 
   const file = `records-${randomUUID().slice(0, 8)}.sqlite`;
   const { name } = rules.revision.definition;
   await mkdir(folder, { recursive: true, mode: 0o700 });
-  try {
-    await writeFile(join(folder, file), records, { mode: 0o600, flush: true });
-    await atomicWriteFile(
-      join(folder, RULES),
-      `${JSON.stringify({ version: 1, name, file, savedAtMs, ...rules } satisfies z.input<typeof Rules>)}\n`,
-    );
-  } catch (error) {
-    await rm(join(folder, file), { force: true }).catch(() => undefined);
-    throw error;
-  }
-  // Windows keeps a database that something has open. The next update removes it.
+  await writeFile(join(folder, file), records, { mode: 0o600, flush: true });
+  await atomicWriteFile(
+    join(folder, RULES),
+    `${JSON.stringify({ version: 1, name, file, savedAtMs, ...rules } satisfies z.input<typeof Rules>)}\n`,
+  );
+  // Only what dohc made here. Windows keeps a database that something has open,
+  // and an update that stopped leaves its own, so the next one removes those.
   for (const old of await readdir(folder))
-    if (old !== RULES && old !== file)
-      await rm(join(folder, old), { recursive: true, force: true }).catch(() => undefined);
+    if (OWN_FILE.test(old) && !old.startsWith(file))
+      await rm(join(folder, old), { force: true }).catch(() => undefined);
 }
 
-/** Takes the workspace's records as they are now. One the copy can't take keeps what it had. */
+/**
+ * Takes the workspace's records as they are now. The copy keeps the ones it had
+ * for a Collection that brings none, since they may be the last, and says so.
+ */
 export async function takeRecords(
   copy: LocalStateWorkspace,
   workspace: {
@@ -121,15 +123,13 @@ export async function takeRecords(
     path: `.dohc/local/${FOLDER}`,
     lead: "dohc could not copy this workspace's records.",
   });
-  const gone = new Set(await readdir(folder));
   const recordsLeftOut: PrivateCopyRecords["recordsLeftOut"] = [];
   const seen = new Set<string>();
+  const absent = new Set<string>();
   let collections: Promise<WorkspaceCollections> | undefined;
   const named = await namedCollections(workspace.rootPath, workspace.paths);
   for (const { datasetId, name } of named) {
     if (datasetId === null) {
-      // Any records the copy has may be this one's.
-      gone.clear();
       recordsLeftOut.push({ name, reason: "Its dataset.json can't be read." });
       continue;
     }
@@ -143,20 +143,14 @@ export async function takeRecords(
         await (collections ??= workspace.collections()),
         nowMs,
       );
-      if (!found) continue;
-      await store(join(folder, datasetId), found);
+      if (found) await store(join(folder, datasetId), found);
+      else absent.add(datasetId);
     } catch (error) {
       recordsLeftOut.push({
         name,
         reason: error instanceof Error ? error.message : String(error),
       });
     }
-    gone.delete(datasetId);
-  }
-  for (const name of gone) {
-    // Without its rules, a database that Windows won't let go of counts as gone.
-    await rm(join(folder, name, RULES), { force: true }).catch(() => undefined);
-    await rm(join(folder, name), { recursive: true, force: true }).catch(() => undefined);
   }
   const records: PrivateCopyRecords["records"] = [];
   for (const datasetId of await readdir(folder)) {
@@ -164,6 +158,8 @@ export async function takeRecords(
     if (!rules) continue;
     const { name, savedAtMs } = rules;
     records.push({ name, file: join(folder, datasetId, rules.file), savedAtMs });
+    if (!seen.has(datasetId) || absent.has(datasetId))
+      recordsLeftOut.push({ name, reason: "dohc found no records for it in the workspace now." });
   }
   return {
     records: records.sort((a, b) => a.name.localeCompare(b.name)),

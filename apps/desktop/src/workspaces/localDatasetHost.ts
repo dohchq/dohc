@@ -881,7 +881,9 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       await (copying ??= (async () => {
         for (const name of await readdir(directory))
           if (name.startsWith("records-"))
-            await rm(join(directory, name), { recursive: true, force: true });
+            await rm(join(directory, name), { recursive: true, force: true }).catch(
+              () => undefined,
+            );
       })().catch(() => undefined));
       return realpath(await mkdtemp(join(directory, "records-")));
     };

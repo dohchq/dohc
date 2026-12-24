@@ -211,6 +211,7 @@ import {
 import { finalizeWorkSummary } from "./workspaces/workSummary";
 import { localCollectionAuthor } from "./workspaces/localCollectionApps";
 import {
+  admitCollectionsStore,
   collectionsHolderRequired,
   canOpenWithoutStore,
   CollectionsRefusalError,
@@ -3385,11 +3386,18 @@ const privateCopies = createPrivateCopies({
       read,
       collections: async () => {
         const { signal } = new AbortController();
+        const stored = await localDatasetStoreExists(workspace.rootPath);
+        const synced = collectionsServer(entry) !== null;
+        // Says when records should be here, such as after their store was lost.
+        if (!stored && !synced)
+          await admitCollectionsStore(
+            workspace.rootPath,
+            workspaceId,
+            collectionsHolderCheck(workspaceId),
+          );
         return {
-          local: (await localDatasetStoreExists(workspace.rootPath))
-            ? await localDatasetHostFor(workspace, signal)
-            : null,
-          synced: collectionsServer(entry) !== null,
+          local: stored ? await localDatasetHostFor(workspace, signal) : null,
+          synced,
           server: (datasetId) => keptServerCollection(entry, datasetId, signal),
         };
       },

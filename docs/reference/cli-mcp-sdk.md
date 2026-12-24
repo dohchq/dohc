@@ -1795,7 +1795,7 @@ dohc copy update [name] [options]
 
 Bring the workspace's changes and today's records into the copy.
 
-Changes to different lines combine. Where both sides changed the same lines, the copy keeps its file and dohc lists a conflict. Settle it with dohc copy resolve. The workspace's records replace the copy's. A copy made with --empty stays without them.
+Changes to different lines combine. Where both sides changed the same lines, the copy keeps its file and dohc lists a conflict. Settle it with dohc copy resolve. The workspace's records replace the copy's. Where the answer says they didn't come, the copy keeps the ones it had. A copy made with --empty stays without them.
 
 With `--json`, prints `{ schemaVersion, ok: true, name, updated, conflicts, notUpdated, records: { name, file, savedAtMs }[], recordsLeftOut: { name, reason }[] }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
 
