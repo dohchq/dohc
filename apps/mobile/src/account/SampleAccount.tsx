@@ -12,6 +12,7 @@ import {
 import { createDraftStore } from "../conversation/drafts";
 import { createUnsentCaptures } from "../home/unsentCapture";
 import { demoMode } from "../demo";
+import { createAgentStates } from "../agents/agentState";
 import { createSampleNoticeStore, createSampleQuestions } from "../notices/sample";
 import type { PageDrafts } from "../pages/pageDrafts";
 import { SharedText } from "../../modules/capture-shortcut";
@@ -82,7 +83,12 @@ const status: AccountStatus = {
   choosingWorkspace: false,
 };
 
-const sampleStores = (sampleOutbox = createSampleOutbox(demoMode)): AccountStores => ({
+const sampleStores = (
+  sampleOutbox = createSampleOutbox(demoMode),
+  notices = createSampleNoticeStore(demoMode),
+  questions = createSampleQuestions(demoMode, sampleOutbox),
+  wakes = createSampleWakes(demoMode),
+): AccountStores => ({
   account: inert("account"),
   signIn,
   // A read never shows the sample outbox's messages, so there's nothing to hand off.
@@ -91,9 +97,17 @@ const sampleStores = (sampleOutbox = createSampleOutbox(demoMode)): AccountStore
   captureQueue: createCaptureQueue({ store: createKeptDatabase() }),
   sharedText: createSharedText(SharedText),
   data,
-  notices: createSampleNoticeStore(demoMode),
-  questions: createSampleQuestions(demoMode, sampleOutbox),
-  wakes: createSampleWakes(demoMode),
+  notices,
+  questions,
+  wakes,
+  agents: createAgentStates({
+    workspaceId: sampleScope.workspaceId,
+    scope: sampleScope,
+    wakes,
+    questions,
+    notices,
+    outbox: sampleOutbox,
+  }),
   runner: inert("app runner"),
   apps: null,
   collections: null,
@@ -128,6 +142,7 @@ const sampleStores = (sampleOutbox = createSampleOutbox(demoMode)): AccountStore
 
 export function SampleAccount({ children }: { children: ReactNode }) {
   const [stores] = useState(() => sampleStores());
+  useEffect(() => stores.agents?.start(), [stores]);
   const { captureQueue, sharedText } = stores;
   useEffect(() => {
     const account = { state: () => status.state, subscribe: () => nothing };

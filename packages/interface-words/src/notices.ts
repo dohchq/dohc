@@ -114,6 +114,19 @@ export const phoneSyncBody: Record<keyof typeof syncProblemSentence, string> = {
   serverNeedsUpdate: `${syncProblemSentence.serverNeedsUpdate} Messages wait on this phone until then.`,
 };
 
+/**
+ * The phone's: what a chat's row and a canvas's Room card say of the agents in it. Working is said only of an agent the
+ * server says runs now.
+ */
+export const agentStateWords = {
+  /** After the agent's name, which is cut short before this is. */
+  isWorking: "is working",
+  manyWorking: (count: number) => `${count} agents working`,
+  /** On an agent's own chat, whose name is already there. */
+  workingHere: "Working",
+  needsYou: "Needs you",
+} as const;
+
 /** A wake's agent: its current name, or "An agent" when no computer declares it now. Never an older name. */
 const wakeAgent = (name: string | null) => name ?? "An agent";
 

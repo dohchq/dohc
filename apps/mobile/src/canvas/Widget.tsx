@@ -11,6 +11,8 @@ import {
   PenTool,
   Table2,
 } from "../icons";
+import { AgentStateLabel } from "../agents/AgentStateLabel";
+import { spokenState, type AgentState } from "../agents/agentState";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import type { WidgetChange } from "./sources/changes";
@@ -68,12 +70,15 @@ export function Widget({
   source,
   sticky,
   compact,
+  agents,
   change,
   onPress,
 }: {
   source: Source;
   sticky?: boolean;
   compact?: boolean;
+  /** What the agents in a Room are doing, where other cards name their kind. */
+  agents?: AgentState | null;
   /** Its file changed since this person last looked. It takes the kind's place, so the widget keeps its height. */
   change?: WidgetChange | null;
   onPress(): void;
@@ -100,7 +105,9 @@ export function Widget({
     <SpringPressable
       give={compact ? 0 : WIDE_GIVE}
       accessibilityRole="button"
-      accessibilityLabel={[name, caption, changed].filter(Boolean).join(", ")}
+      accessibilityLabel={[name, caption, changed, agents && spokenState(agents)]
+        .filter(Boolean)
+        .join(", ")}
       accessibilityHint={kind === "unavailable" ? canvasWords.retryWidget : (type ?? undefined)}
       disabled={disabled}
       accessibilityState={{ busy: kind === "loading", disabled }}
@@ -131,6 +138,7 @@ export function Widget({
         ) : !compact && type ? (
           <Text style={[styles.kind, { color: theme.muted }]}>{type}</Text>
         ) : null}
+        {agents ? <AgentStateLabel {...agents} /> : null}
       </View>
       <View style={{ flexShrink: 1 }}>
         <Text style={[styles.name, { color: kind === "unavailable" ? theme.muted : theme.ink }]}>
