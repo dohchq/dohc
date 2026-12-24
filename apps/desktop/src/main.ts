@@ -1522,6 +1522,13 @@ function notifyCollectionCopyChanged(
   phoneAppSender?.datasetsChanged(workspaceId);
 }
 
+// Whether another of the owner's computers is connected to this workspace's server.
+const anotherComputerListens = (workspaceId: string): boolean =>
+  withWorkspaceAttachment(
+    { workspaceId },
+    (lease) => workspaceActivity.syncSnapshot(lease.state.activity)?.anotherListens,
+  ) === true;
+
 const shareDirectWriteDelivery = createShareDirectWriteDelivery<WebContents>({
   targets: () => BrowserWindow.getAllWindows().map((window) => window.webContents),
   currentSession: (sender) =>
@@ -3842,7 +3849,10 @@ function engineForWorkspace(
     // the periodic worker remains only a crash/retry backstop.
     afterSuccessfulPull: ({ recovered, applied, uploadRefused }) => {
       void roomRosters.pulled(workspace.workspaceId, recovered, applied);
-      if (applied) notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true });
+      if (applied) {
+        notifyRenderer({ workspaceId: workspace.workspaceId, chatChanged: true });
+        ownerDatasetCopies.stir(workspace.workspaceId);
+      }
       // Work that uploads waits for room on the server. Trying it now would
       // start another pass, and that pass would end here again.
       if (!uploadRefused) backgroundLiveStart.retry(workspace.workspaceId);
@@ -8026,6 +8036,7 @@ async function openOwnerCopy(
       runtime: datasetCopyRuntime(),
       onChanged: (change) =>
         notifyCollectionCopyChanged(workspace.workspaceId, datasetId, change?.revision),
+      anotherListens: () => anotherComputerListens(workspace.workspaceId),
     }),
   ).catch((error: unknown) => {
     if (error instanceof LocalStateUnavailableError) return null;
@@ -8437,7 +8448,8 @@ function linkedRoomRelay(
 ): LinkedRoomRelay {
   const view = workspace.shareView;
   return {
-    resolve: async () => (view ? await roomOf(workspace.workspaceId, view, relay) : null),
+    resolve: async (signal) =>
+      view ? await roomOf(workspace.workspaceId, view, relay, undefined, signal) : null,
     client: receivedRelayClient(workspace, relay),
   };
 }
@@ -8448,11 +8460,12 @@ function roomOf(
   shareView: NonNullable<RegistryEntry["shareView"]>,
   relay: { baseUrl: string; token: string },
   ask?: { signal?: AbortSignal },
+  signal = ask?.signal,
 ): Promise<LinkedRoom | null> {
   return resolveLinkedRoom(
     { workspaceId, shareView, forPrivateAsk: !!ask },
     { ...relay, fetch: relayFetchWithTimeout(RELAY_FETCH_TIMEOUT_MS) },
-    ask?.signal,
+    signal,
   );
 }
 
@@ -8508,6 +8521,11 @@ const linkedRoomSync = createLinkedRoomSync({
   reach: (workspaceId, push) =>
     withReceivedRelay(workspaceId, (workspace, relay) => push(linkedRoomRelay(workspace, relay))),
 });
+
+const readLinkedRoom = (workspaceId: string, signal?: AbortSignal) =>
+  withReceivedRelay(workspaceId, (workspace, relay) =>
+    linkedRoomSync.read(workspaceId, linkedRoomRelay(workspace, relay), signal),
+  );
 
 // A post checks the live Room. A private question also holds its canvas grant.
 async function linkedRoomFor(
@@ -12243,6 +12261,8 @@ function registerIpcHandlers(): AgentDoors {
             relayResponse: (credentials, path, init) =>
               relayShareResponseWithCredentials(credentials, path, init, true),
             cache,
+            onAccessChanged: () =>
+              windowEmit.collectionCopyChanged({ workspaceId: workspace.workspaceId }),
           },
         });
       } catch (error) {
@@ -12571,6 +12591,7 @@ function registerIpcHandlers(): AgentDoors {
         runtime: datasetCopyRuntime(),
         onChanged: (change) =>
           notifyCollectionCopyChanged(workspace.workspaceId, datasetId, change?.revision),
+        anotherListens: () => anotherComputerListens(workspace.workspaceId),
       }),
     );
   };
@@ -14309,10 +14330,10 @@ function registerIpcHandlers(): AgentDoors {
     engineDaemonStartup: () => desktopEngine.startup,
     fetchShareViewInfo,
     fetchShareViewAccess,
-    readLinkedRoom: (workspaceId) =>
-      withReceivedRelay(workspaceId, (workspace, relay) =>
-        linkedRoomSync.read(workspaceId, linkedRoomRelay(workspace, relay)),
-      ),
+    readLinkedRoom,
+    followLinkedRoom: (workspaceId, wait, signal) =>
+      linkedRoomSync.follow(workspaceId, wait, (end) => readLinkedRoom(workspaceId, end), signal),
+    currentCredentialLifetime: () => ownerDeliveryCredentialLifetime.signal,
     sendLinkedRoomPosts: linkedRoomSync.send,
     moveReceivedWidgets: moveWidgetsInShare,
     fetchShareViewReach,
