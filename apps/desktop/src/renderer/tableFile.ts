@@ -45,6 +45,16 @@ type Note = {
 /** Whether the file holds this, and nothing that is still out can replace it. */
 const holds = (note: Note, json: string): boolean =>
   note.saved === json && [...note.pending.values()].every((out) => out === json);
+/** Whether the file has this change as it was sent. After a restart that waits for the person, so it is as safe. */
+const hasSent = ({ saved }: Note, json: string): boolean => {
+  const {
+    sent: _sent,
+    uncertain: _,
+    sentRequest,
+    ...rest
+  } = JSON.parse(saved!) as PersistedOfflineWrite;
+  return sentRequest !== undefined && JSON.stringify(rest) === json;
+};
 /** Whether something else asked for since the last answer may still replace it. Main saves in the order it was asked. */
 const replaceable = (note: Note, json: string): boolean =>
   [...note.pending].some(([call, out]) => out !== json && call > (note.answered ?? 0));
@@ -159,7 +169,7 @@ export class TableFile {
       this.syncNow();
     });
   }
-  syncNow(): void {
+  syncNow(cause?: unknown): void {
     const { account, expired } = listAccount();
     for (const queue of this.users()) {
       queue.dropSettled();
@@ -187,7 +197,7 @@ export class TableFile {
           at === 0 ? remove.slice(0, MAX_REMOVALS) : [],
         );
     }
-    this.report();
+    this.report(cause);
   }
 
   private ask(
@@ -248,8 +258,7 @@ export class TableFile {
     { notKept, gone }: OfflineCollectionWritesSaved,
   ): void {
     const full = new Set(notKept.map(({ key }) => key));
-    let removed = false,
-      fits = false;
+    let removed = false;
     for (const [key, json] of sent) {
       const note = notes.get(key);
       // Main writes nothing more of it, whatever an older save still carries.
@@ -265,12 +274,7 @@ export class TableFile {
         if (full.has(key)) note.unfit = json;
         else {
           note.saved = json;
-          if (note.unfit !== undefined) {
-            fits = true;
-            if (!note.out && note.trouble === undefined && note.unfit !== json)
-              note.trouble = note.unfit;
-            delete note.unfit;
-          }
+          delete note.unfit;
           // Unless something still out may replace it, and no newer save that goes well follows.
           if (note.trouble === json && (holds(note, json) || (note.out && !note.out.slow)))
             delete note.trouble;
@@ -289,10 +293,8 @@ export class TableFile {
         delete note.unfit;
       }
     }
-    if (removed || fits || [...notes.values()].some(({ trouble }) => trouble !== undefined))
-      this.sync();
     letGoElsewhere(gone);
-    this.report(notKept[0] && new Error(notKept[0].reason));
+    this.syncNow(notKept[0] && new Error(notKept[0].reason));
   }
 
   /** What a change that is about to go waits for: the save of what it is now, for a while. */
@@ -309,15 +311,21 @@ export class TableFile {
 
   /** Whether a change that should be in the file can't be put there. */
   private lacks(): boolean {
-    return this.desks().some((queue) =>
-      [...queue.wanted()].some(([key, entry]) => {
+    return this.desks().some((queue) => {
+      const asksFor = queue.rules && !queue.waitsForAccount ? queue.toSave() : null;
+      return [...queue.wanted()].some(([key, entry]) => {
         const note = this.notes.get(key);
         if (!note || settledKeys.has(key)) return false;
-        // No room for one form is no room for any, until another is on its way.
-        const wrong = note.trouble !== undefined || (note.unfit !== undefined && !note.out);
-        return wrong && !holds(note, JSON.stringify(entry));
-      }),
-    );
+        const json = JSON.stringify(entry);
+        if (holds(note, json)) return false;
+        if (note.trouble !== undefined || note.out) return note.trouble !== undefined;
+        // It is asked for next, unless there was no room.
+        if (asksFor?.has(key)) return note.unfit === json;
+        // Nothing asks for it now, so what counts is what the file has.
+        if (note.saved === json) return replaceable(note, json);
+        return note.saved === undefined || note.unfit !== undefined || !hasSent(note, json);
+      });
+    });
   }
   private words(): string | null {
     const list = this.rules?.tableName ?? "a Data Collection";
@@ -339,10 +347,7 @@ export class TableFile {
     }
     const words = this.words();
     if (words === this.said) return;
-    if (words === null) {
-      this.quiet();
-      return tellTableChanges();
-    }
+    if (words === null) return this.quiet();
     const workspaceId = this.rules!.workspaceId,
       shell = collectionChangeShell(workspaceId),
       reports =
@@ -359,8 +364,10 @@ export class TableFile {
     tellTableChanges();
   }
   quiet(): void {
+    if (this.said === null) return;
     this.unsay?.();
     this.said = this.unsay = null;
+    tellTableChanges();
   }
   /** Asks for everything again as if nothing had gone wrong. One that hangs may never answer, so what it carries goes too. */
   private tryAgain(): void {
@@ -469,8 +476,9 @@ export function renewTableFiles(reopened: boolean): void {
     const now = tableFile(file.scope, file.owner ?? account);
     if (now === file) continue;
     now.take(file);
-    if (was !== null && file.owner !== null) continue;
+    // Before the other one says anything, as both have one row in Notices.
     file.quiet();
+    if (was !== null && file.owner !== null) continue;
     files.delete(file.id);
   }
   for (const file of [...files.values()]) {
