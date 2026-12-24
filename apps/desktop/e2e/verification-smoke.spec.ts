@@ -121,11 +121,11 @@ test("@verification-smoke a canvas can start a list and note without losing its 
 
 test("@verification-smoke a first canvas starts a note, a new table starts its first record, and every folder opens", async () => {
   const workspace = await createTempWorkspace();
-  const folders = Array.from({ length: 14 }, (_, i) => `Folder ${String(i + 10)}`);
-  await writeWorkspaceFiles(
-    workspace,
-    folders.map((folder) => ({ path: `${folder}/About.md`, contents: `# ${folder}\n` })),
-  );
+  const folders = Array.from({ length: 8 }, (_, i) => `Folder ${String(i + 1)}`);
+  await writeWorkspaceFiles(workspace, [
+    ...folders.map((folder) => ({ path: `${folder}/About.md`, contents: `# ${folder}\n` })),
+    ...Array.from({ length: 5 }, (_, i) => ({ path: `Note ${String(i + 1)}.md`, contents: "" })),
+  ]);
   const desktop = await launchDesktopApp({ workspace });
   try {
     const { page } = desktop;
@@ -155,7 +155,21 @@ test("@verification-smoke a first canvas starts a note, a new table starts its f
 
     await button("Add").click();
     await button("Files").click();
-    // Rows that overlap would send this press to the row below.
+    await expect(page.locator(".cv-add-results .cv-add-entry").first()).toBeVisible();
+    const covered = await page.locator(".cv-add-results .cv-add-entry").evaluateAll((tiles) => {
+      const boxes = tiles.map((tile) => tile.getBoundingClientRect());
+      return boxes.filter((a, i) =>
+        boxes.some(
+          (b, j) =>
+            j > i &&
+            a.left < b.right - 1 &&
+            b.left < a.right - 1 &&
+            a.top < b.bottom - 1 &&
+            b.top < a.bottom - 1,
+        ),
+      ).length;
+    });
+    expect(covered).toBe(0);
     for (const folder of [folders[0]!, folders.at(-1)!]) {
       await page.getByRole("button", { name: folder }).first().click();
       await expect(page.getByRole("button", { name: /About\.md/ }).first()).toBeVisible();
