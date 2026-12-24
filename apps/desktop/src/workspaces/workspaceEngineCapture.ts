@@ -151,7 +151,6 @@ import {
 } from "./protectedWriteCopies";
 import { assertResolvedWorkspacePath } from "./workspaceRealPath";
 import { createFile } from "./workspaceFiles";
-import { DRAWING_PICTURE_PATH, drawingPictureFolder } from "./drawingPictures";
 import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "./workspaceTextLimits";
 import { type ActiveAgentRun } from "../agents/activeAgentRun";
 import { combineLayouts } from "@dohc/workspace-contracts/canvas";
@@ -1353,8 +1352,9 @@ export type HistoryBehindDiskReason =
   | "untracked"
   | "refused";
 
-const KEPT_DRAWING_DETAIL =
-  "Removing a drawing can also remove linked assets. Delete it individually from History instead.";
+/** Where the engine keeps a drawing's pictures (`scene_asset_ref_is_owned` in Rust). */
+const DRAWING_PICTURE_PATH =
+  /^assets\/excalidraw\/[0-9a-f]{64}\/[0-9a-f]{64}\.(?:svg|png|jpg|gif|webp|bmp|ico|avif|jfif|bin)$/u;
 
 const HISTORY_BEHIND_DISK = "history-behind-disk";
 
@@ -6948,9 +6948,17 @@ export function createWorkspaceEngineCapture(
         );
         continue;
       }
-      // A drawing is a `.excalidraw` path: every surface keeps scenes at that extension.
-      if (earliest.payload.before === null && liveDocumentKindForPath(path) === "scene") {
-        pushSkipped(path, "drawing", KEPT_DRAWING_DETAIL);
+      // A drawing is a `.excalidraw` path: every surface keeps scenes at that extension. Undo
+      // never removes one, so it leaves the pictures kept for drawings too.
+      if (
+        earliest.payload.before === null &&
+        (liveDocumentKindForPath(path) === "scene" || DRAWING_PICTURE_PATH.test(path))
+      ) {
+        pushSkipped(
+          path,
+          "drawing",
+          "Removing a drawing can also remove linked assets. Delete it individually from History instead.",
+        );
         continue;
       }
 
@@ -6977,23 +6985,6 @@ export function createWorkspaceEngineCapture(
       const detail = `At most ${MAX_AGENT_RUN_UNDO_FILES.toLocaleString()} files can be undone at once (${totalRestorable.toLocaleString()} files can be undone in ${isRestoreBatch ? "this undo" : "this run"}). Undo this batch, then run Undo again for the rest.`;
       for (const item of overflow) {
         pushSkipped(item.path, "batch-limit", detail);
-      }
-    }
-    // A picture goes only with its drawing's own undo: a drawing left as it is still shows it.
-    const undonePictureFolders = new Set(
-      restorable
-        .filter((item) => liveDocumentKindForPath(item.path) === "scene")
-        .map((item) => drawingPictureFolder(workspaceId, activeVersionId, item.objectId)),
-    );
-    for (const item of restorable.splice(0)) {
-      if (
-        item.action === "delete" &&
-        DRAWING_PICTURE_PATH.test(item.path) &&
-        !undonePictureFolders.has(dirname(item.path))
-      ) {
-        pushSkipped(item.path, "drawing", KEPT_DRAWING_DETAIL);
-      } else {
-        restorable.push(item);
       }
     }
     skipped.sort((a, b) => compareEnginePaths(a.path, b.path));

@@ -14,7 +14,6 @@ import {
   createWorkspaceEngineCapture,
   type WorkspaceEngineCapture,
 } from "./workspaceEngineCapture";
-import { drawingPictureFolder } from "./drawingPictures";
 import { createTestScratch } from "./testTemp";
 import { RESTORE_REFUSAL_WORDS } from "../ipc/errorWords";
 
@@ -203,7 +202,7 @@ describe("planUndoAgentRun and undoAgentRun", () => {
     }
   });
 
-  it("skips only drawings by their path, not other files that hold a drawing's JSON", async () => {
+  it("skips only drawings and their pictures by path, not other files like them", async () => {
     const root = await createTestScratch("dohc-agent-run-undo-drawing-");
     const loopback = new VersionedLoopbackEngine();
     const engine = createCapture(root, loopback);
@@ -213,55 +212,20 @@ describe("planUndoAgentRun and undoAgentRun", () => {
       const scene = '{"type":"excalidraw","version":2,"elements":[]}';
       await engine.writeAuthoredFile(join(root, "notes/sketch.excalidraw"), scene, run);
       await engine.writeAuthoredFile(join(root, "notes/export.json"), scene, run);
+      const folder = `assets/excalidraw/${"b".repeat(64)}`;
+      const picture = `${folder}/${"a".repeat(64)}.png`;
+      await engine.writeAuthoredFile(join(root, picture), new Uint8Array([0, 1]), run);
+      await engine.writeAuthoredFile(join(root, `${folder}/notes.txt`), "Notes\n", run);
 
       const plan = await engine.planUndoAgentRun("run-drawing");
       expect(plan.skipped.map((item) => [item.path, item.reason])).toEqual([
+        [picture, "drawing"],
         ["notes/sketch.excalidraw", "drawing"],
       ]);
       expect(plan.restorable.map((item) => [item.path, item.action])).toEqual([
+        [`${folder}/notes.txt`, "delete"],
         ["notes/export.json", "delete"],
       ]);
-    } finally {
-      await engine.stop();
-    }
-  });
-
-  it("deletes a drawing's added pictures only when the drawing is undone too", async () => {
-    const root = await createTestScratch("dohc-agent-run-undo-pictures-");
-    const loopback = new VersionedLoopbackEngine();
-    const engine = createCapture(root, loopback);
-    try {
-      const scene = (name: string) =>
-        JSON.stringify({ type: "excalidraw", version: 2, elements: [], source: name });
-      await writeDisk(root, "edited.excalidraw", scene("before"));
-      await writeDisk(root, "later.excalidraw", scene("before"));
-      await engine.flush();
-      const run = agentAuthor("run-pictures");
-      const pictures = new Map<string, string>();
-      for (const path of ["edited.excalidraw", "later.excalidraw", "new.excalidraw"]) {
-        await engine.writeAuthoredFile(join(root, path), scene("agent"), run);
-        const drawing = (await engine.listMoments({ limit: 50 })).moments.find(
-          (moment) => moment.path === path,
-        );
-        const folder = drawingPictureFolder("agent-run-undo-test", "main", drawing!.objectId!);
-        // The mock engine records an authored image twice, so text stands in for the picture.
-        pictures.set(path, `${folder}/picture.txt`);
-        await engine.writeAuthoredFile(join(root, pictures.get(path)!), `Picture in ${path}`, run);
-      }
-      await writeDisk(root, "later.excalidraw", scene("person"));
-      await engine.flush();
-
-      const plan = await engine.planUndoAgentRun("run-pictures");
-      expect(Object.fromEntries(plan.restorable.map((item) => [item.path, item.action]))).toEqual({
-        "edited.excalidraw": "restore",
-        [pictures.get("edited.excalidraw")!]: "delete",
-      });
-      expect(Object.fromEntries(plan.skipped.map((item) => [item.path, item.reason]))).toEqual({
-        "later.excalidraw": "later-edits",
-        [pictures.get("later.excalidraw")!]: "drawing",
-        "new.excalidraw": "drawing",
-        [pictures.get("new.excalidraw")!]: "drawing",
-      });
     } finally {
       await engine.stop();
     }

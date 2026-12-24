@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { insertElementRevision, type ElementSnapshot } from "@dohc/excalidraw-scene";
 import {
   openEngineYdocProviderSession,
@@ -15,7 +15,6 @@ import {
   createRealDaemonLifecycle,
   createRealDaemonWorkspaceSessions,
 } from "../testing/realDaemonWorkspaceSessions";
-import { drawingPictureFolder } from "./drawingPictures";
 import { createTestScratch } from "./testTemp";
 import { waitForPathMoments } from "./waitForPathMoments";
 import { createWorkspaceEngineCapture } from "./workspaceEngineCapture";
@@ -125,15 +124,10 @@ it.skipIf(engine.missing)(
         await provider.close({ settle: false });
       });
       await capture.flush();
-      const sketch = (await capture.listMoments({ limit: 20 })).moments.find(
-        (moment) => moment.path === path,
-      );
       const picture = (await capture.listMoments({ limit: 20 })).moments
         .map((moment) => moment.path)
         .find((candidate) => candidate.endsWith(".png"));
-      expect(dirname(picture!)).toBe(
-        drawingPictureFolder(workspace.workspaceId, "main", sketch!.objectId!),
-      );
+      expect(picture).toMatch(/^assets\//u);
       expect(existsSync(join(rootPath, picture!))).toBe(true);
 
       await sessions.run(workspace, async (binding) => {
