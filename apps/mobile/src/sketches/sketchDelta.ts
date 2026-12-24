@@ -2,11 +2,17 @@ import { revisionKey, type ElementSnapshot } from "@dohc/excalidraw-scene";
 
 // What a sketch's canvas holds that its server copy doesn't. The web page (sketch/canvas.tsx) and the screen share it.
 
-/** A sketch's unsaved changes, and the server revision each element was changed from: null for one drawn here. */
+/**
+ * A sketch's unsaved changes, and the server revision each element was changed from: null for one drawn here, and
+ * `SAVED_UNHEARD` once the server has had that one.
+ */
 export interface SketchDraft {
   readonly elements: readonly ElementSnapshot[];
   readonly base: Readonly<Record<string, string | null>>;
 }
+
+/** The server had an element drawn here, though no answer to a Save said so. If it's gone later, someone deleted it. */
+const SAVED_UNHEARD = "";
 
 export function snapshot(elements: readonly ElementSnapshot[]) {
   const base = new Map<string, string>();
@@ -51,8 +57,11 @@ export function draftOf(
   kept: SketchDraft | null,
 ): SketchDraft {
   const base: Record<string, string | null> = {};
-  for (const { id } of elements)
-    base[id] = kept?.base[id] === undefined ? (server.get(id) ?? null) : kept.base[id];
+  for (const { id } of elements) {
+    const from = kept?.base[id];
+    if (from === undefined) base[id] = server.get(id) ?? null;
+    else base[id] = from === null && server.has(id) ? SAVED_UNHEARD : from;
+  }
   return { elements, base };
 }
 

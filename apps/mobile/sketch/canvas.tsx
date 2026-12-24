@@ -116,7 +116,7 @@ function prepare(payload: SketchPayload) {
   if (!payload.fresh)
     for (const e of kept?.elements ?? []) {
       const from = kept?.base[e.id];
-      if (e.isDeleted && from && !base.has(e.id)) base.set(e.id, from);
+      if (e.isDeleted && typeof from === "string" && !base.has(e.id)) base.set(e.id, from);
     }
   const elements = withDraft(scene.elements, kept);
   // Only what still isn't saved: a later edit to the rest starts from this server copy.

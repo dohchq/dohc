@@ -71,6 +71,16 @@ describe("a sketch's unsaved changes", () => {
     expect(changedElsewhere(edited, serverRevisions([]))).toEqual(["a"]);
   });
 
+  it("count a new one that the server had and then lost, though no answer said it was saved", () => {
+    const seen = draftOf(mine.elements, serverRevisions([...server, element("c", 2)]), mine);
+    expect(changedElsewhere(seen, serverRevisions(server))).toEqual(["c"]);
+    // Shown over a scene without it, it is still one the server had.
+    const again = draftOf(mine.elements, serverRevisions(server), seen);
+    expect(changedElsewhere(again, serverRevisions(server))).toEqual(["c"]);
+    // One that never got there was deleted by nobody.
+    expect(changedElsewhere(mine, serverRevisions(server))).toEqual([]);
+  });
+
   it("keep where a change started once they are shown over newer work", () => {
     const newer = [server[0]!, element("b", 5)];
     const again = draftOf(mine.elements, serverRevisions(newer), mine);
