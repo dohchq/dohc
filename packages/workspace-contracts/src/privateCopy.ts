@@ -131,9 +131,11 @@ export type PrivateCopyCreateResult = z.infer<typeof PrivateCopyCreateResult>;
 const lastMerge = z
   .object({
     askedAtMs: z.number().int().nonnegative(),
-    // "not-merged": reason says why, such as a person who chose Don't merge.
-    // "unanswered": the question ended first, as when dohc closed.
-    state: z.enum(["waiting", "merged", "not-merged", "unanswered"]),
+    // "declined": a person chose Don't merge. "stopped": only some files merged.
+    // "failed": they approved, but nothing merged. reason says why for each.
+    // "unknown": the question ended without an answer dohc could keep, as when
+    // it closed.
+    state: z.enum(["waiting", "merged", "declined", "stopped", "failed", "unknown"]),
     files: Total.optional(),
     // Files the person left out of the merge.
     leftOut: Total.optional(),
@@ -212,6 +214,16 @@ const PrivateCopyMerged = z
     notMerged: Paths,
   })
   .strict();
+// The workspace already has it all, so dohc asked nobody.
+const PrivateCopyNothingToMerge = z
+  .object({
+    ok: z.literal(true),
+    outcome: z.literal("nothing"),
+    name: z.string().min(1),
+    workspace: z.string().min(1),
+    notMerged: Paths,
+  })
+  .strict();
 // An agent dohc started has a time limit, and a person takes the time they
 // need, so its merge answers once dohc has asked.
 const PrivateCopyMergeAsked = z
@@ -233,7 +245,11 @@ export const PrivateCopyMergeAnswer = z.discriminatedUnion("ok", [
 ]);
 export type PrivateCopyMergeAnswer = z.infer<typeof PrivateCopyMergeAnswer>;
 export const PrivateCopyMergeResult = z.discriminatedUnion("ok", [
-  z.discriminatedUnion("outcome", [PrivateCopyMerged, PrivateCopyMergeAsked]),
+  z.discriminatedUnion("outcome", [
+    PrivateCopyMerged,
+    PrivateCopyNothingToMerge,
+    PrivateCopyMergeAsked,
+  ]),
   PrivateCopyRefusal,
 ]);
 export type PrivateCopyMergeResult = z.infer<typeof PrivateCopyMergeResult>;

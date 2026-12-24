@@ -442,16 +442,15 @@ function writableRootEntries(
   return [...kept.values()].map((real) => `${tomlKey(real)}='write'`);
 }
 
-// A Windows command line has room for this many, and few people keep more.
-const PROTECTED_COPIES = 40;
+// A Windows command line has room for this many, and few people keep more. With
+// more, a run gets none, so no copy goes unprotected.
+export const CODEX_COPIES = 40;
 
 // Codex can't refuse a pattern on every system, so each copy that is there gets
 // its own rule. A run can still write in the .dohc of a copy it makes, which
 // can only damage that copy: a merge writes what a person saw, by its hash.
 function copiesEntry({ folder, copies }: RunCopies): string {
-  const rules = copies
-    .slice(0, PROTECTED_COPIES)
-    .map((name) => `,${tomlKey(`${name}/.dohc`)}='read'`);
+  const rules = copies.map((name) => `,${tomlKey(`${name}/.dohc`)}='read'`);
   return `${tomlKey(folder)}={'.'='write'${rules.join("")}}`;
 }
 

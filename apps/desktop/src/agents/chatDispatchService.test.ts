@@ -1060,6 +1060,24 @@ describe("chatDispatchService", () => {
     }
   });
 
+  it("starts a run without private copies when dohc can't look for them", async () => {
+    const unreadable = new Error("no list");
+    const fixture = await createFixture({
+      privateCopiesFor: async () => {
+        throw unreadable;
+      },
+      runner: {
+        command: "",
+        profile: { tool: "claude", executable: resolve("test-claude.exe") },
+      },
+    });
+    await createAgentThread(fixture, { body: "Build it.", authorUserId: "user_local" });
+    await activate(fixture);
+    await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
+    expect(fixture.errors).toContain(unreadable);
+    expect(fixture.spawnCalls[0]!.process.stdinText).not.toContain("dohc_merge_private_copy");
+  });
+
   describe("memory", () => {
     const MEMORY_ID = "0b7f9c1e-3c55-4b8e-9a51-2f0d8f3b6a10";
     const sessionFlags = (call: SpawnCall) => {
@@ -1132,7 +1150,7 @@ describe("chatDispatchService", () => {
     }
 
     it.each(["codex", "claude"] as const)(
-      "leaves the person's own dohc server out of a Room's %s run",
+      "leaves the person's own dohc server and private copies out of a Room's %s run",
       async (tool) => {
         const home = await createTestScratch("dohc-tool-home-");
         await writeFile(join(home, "config.toml"), "[mcp_servers.mine]\ncommand = 'dohc-mcp'\n");
@@ -1148,10 +1166,13 @@ describe("chatDispatchService", () => {
         vi.stubEnv("CLAUDE_CONFIG_DIR", home);
         const fixture = await memoryFixture({ codexConfig: join(home, "config.toml") }, tool);
         fixture.runner.profile = { ...fixture.runner.profile!, arguments: ["-p", "work"] };
+        const copies = resolve("dohc-copies", "Shop-1a2b3c4d");
+        fixture.serviceOptions.privateCopiesFor = async () => ({ folder: copies, copies: [] });
         await activate(fixture);
         await askGroup(fixture, "Shop", shopFolder);
         await fixture.service.scanWorkspace(WORKSPACE_ID);
         await vi.waitFor(() => expect(fixture.spawnCalls).toHaveLength(1));
+        expect(fixture.spawnCalls[0]!.args.join(" ")).not.toContain("Shop-1a2b3c4d");
         expect(fixture.spawnCalls[0]!.args).toContain(
           tool === "codex" ? "mcp_servers.mine.enabled=false" : "mcp__mine",
         );

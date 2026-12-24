@@ -197,8 +197,9 @@ start in.
 - Each program's own rules keep the run's edits in those folders. If the path has a character those
   rules could read as a pattern, the run starts without the copies.
 - Claude Code and OpenCode can't edit any copy's `.dohc` folder. Codex can't write in the
-  `.dohc` of the newest 40 copies there when it starts, but it can in one made during the run.
-  That can break that copy, and changes nothing in the workspace.
+  `.dohc` of a copy that is there when it starts, but it can in one made during the run.
+  That can break that copy, and changes nothing in the workspace. A Codex run of a workspace
+  with more than 40 copies starts without them.
 - With Commands on, Claude Code and OpenCode run commands as the person, in any folder.
 
 ## Agents act with their link's access

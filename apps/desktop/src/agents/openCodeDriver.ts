@@ -146,7 +146,9 @@ function openCodeRunEnvironment(
           read: { "*": "allow", "mcp:*": "deny" },
           glob: "allow",
           grep: "allow",
-          ...(copies ? { external_directory: { "*": "deny", ...inCopies(copies) } } : {}),
+          ...(copies && !readOnly
+            ? { external_directory: { "*": "deny", ...inCopies(copies) } }
+            : {}),
           ...(readOnly ? {} : { todowrite: "allow", edit, bash: shell ? "allow" : "deny" }),
           [`${name}_*`]: "allow",
         },

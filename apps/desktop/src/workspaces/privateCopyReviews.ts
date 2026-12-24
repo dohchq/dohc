@@ -25,6 +25,9 @@ export interface WaitingMerge {
   /** In the order the merge writes them. */
   steps: readonly CopyStep[];
   notMerged: readonly string[];
+  askedAtMs: number;
+  /** Notes that a window shows the question. */
+  asked(): Promise<void>;
   /** Writes the files the person chose, once each is still what they saw. */
   merge(chosen: readonly CopyStep[]): Promise<PrivateCopyMergeAnswer>;
   /** Keeps what a person's answer came to, for whoever asks later. */
@@ -36,12 +39,23 @@ export interface PrivateCopyReviewsDependencies {
   changed(workspaceId: string): void;
   /** Makes sure a window shows the workspace, so there is somewhere to answer. */
   show(workspaceId: string): Promise<void>;
-  now(): number;
+  /** A copy's row couldn't be written. The merge itself goes on. */
+  report(error: unknown): void;
+}
+
+/** A question for a person, as whoever asked follows it. */
+export interface AskedMerge {
+  /**
+   * Resolves once a window shows it: true while a person has yet to answer,
+   * false when `answer` is there or on its way.
+   */
+  open: Promise<boolean>;
+  /** Resolves after the merge. */
+  answer: Promise<PrivateCopyMergeAnswer>;
 }
 
 interface Review extends WaitingMerge {
   id: string;
-  askedAtMs: number;
   /** For each step, the first of the steps it can only merge together with. */
   together: readonly number[];
   /** The merge that writes the person's choice, once they made it. */
@@ -91,6 +105,9 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
   const waiting = new Map<string, Review>();
   let closed = false;
 
+  const about = (copyId: string) => [...waiting.values()].find(({ copy }) => copy.id === copyId);
+  const isOpen = (review: Review) => waiting.has(review.id) && !review.settling;
+
   function find(workspaceId: string, reviewId: string): Review {
     const review = waiting.get(reviewId);
     if (review?.workspace.workspaceId !== workspaceId)
@@ -103,16 +120,20 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
     dependencies.changed(review.workspace.workspaceId);
     return answer;
   }
-  function show(review: Review): Promise<void> {
+  async function show(review: Review): Promise<boolean> {
     const { workspaceId, name } = review.workspace;
-    return dependencies.show(workspaceId).catch(() => {
-      if (!waiting.has(review.id) || review.settling) return;
-      end(review, {
-        ok: false,
-        code: "failed",
-        reason: `dohc could not open a window to ask. Open ${name} in dohc, then merge again.`,
-      });
-    });
+    if (!isOpen(review)) return false;
+    try {
+      await dependencies.show(workspaceId);
+    } catch {
+      if (isOpen(review))
+        end(review, {
+          ok: false,
+          code: "failed",
+          reason: `dohc could not open a window to ask. Open ${name} in dohc, then merge again.`,
+        });
+    }
+    return isOpen(review);
   }
   function endUnanswered(reason: string, workspaceId?: string): void {
     for (const review of waiting.values())
@@ -124,32 +145,34 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
   }
 
   return {
-    isWaiting: (copyId: string): boolean =>
-      [...waiting.values()].some(({ copy }) => copy.id === copyId),
+    /** When dohc asked about a copy, until the answer is settled. Null when it isn't asking. */
+    waitingSince: (copyId: string): number | null => about(copyId)?.askedAtMs ?? null,
 
-    /** Shows a copy's question again, and returns what it asks. Null when it has none. */
-    remind(copyId: string): Pick<WaitingMerge, "steps" | "notMerged"> | null {
-      const review = [...waiting.values()].find(({ copy }) => copy.id === copyId);
-      if (review && !review.settling) void show(review);
-      return review ?? null;
+    /** Shows a copy's question again. Null when it has none. */
+    remind(copyId: string): (Pick<WaitingMerge, "steps" | "notMerged"> & AskedMerge) | null {
+      const review = about(copyId);
+      if (!review) return null;
+      const { steps, notMerged, answer } = review;
+      return { steps, notMerged, open: show(review), answer: answer.promise };
     },
 
-    /**
-     * Asks a person, who can take their time. `shown` resolves once a window can
-     * show the question, and `answer` after the merge.
-     */
-    ask(merge: WaitingMerge): { shown: Promise<void>; answer: Promise<PrivateCopyMergeAnswer> } {
-      if (closed) return { shown: Promise.resolve(), answer: Promise.resolve(declined(CLOSED)) };
+    /** Asks a person, who can take their time. */
+    ask(merge: WaitingMerge): AskedMerge {
+      if (closed)
+        return { open: Promise.resolve(false), answer: Promise.resolve(declined(CLOSED)) };
       const review: Review = {
         ...merge,
         id: randomUUID(),
-        askedAtMs: dependencies.now(),
         together: stepsTogether(merge.steps),
         answer: Promise.withResolvers(),
       };
       waiting.set(review.id, review);
       dependencies.changed(merge.workspace.workspaceId);
-      return { shown: show(review), answer: review.answer.promise };
+      const open = show(review).then(async (shown) => {
+        if (shown) await merge.asked().catch(dependencies.report);
+        return isOpen(review);
+      });
+      return { open, answer: review.answer.promise };
     },
 
     /** The ones a person can still answer. */
@@ -258,7 +281,7 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
               reason: `The merge failed: ${error instanceof Error ? error.message : String(error)}`,
             }));
       review.settling = answer.then(async (settled) => {
-        await review.answered(settled).catch(() => undefined);
+        await review.answered(settled).catch(dependencies.report);
         return settled;
       });
       dependencies.changed(workspaceId);

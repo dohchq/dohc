@@ -51,15 +51,20 @@ async function asked(show = async (): Promise<void> => {}, more: CopyStep[] = []
     ...{ changes: [], changesTotal: 0, notApproved: [], notApprovedTotal: 0, notMerged: [] },
   }));
   const answered = vi.fn<WaitingMerge["answered"]>(async () => {});
-  const reviews = createPrivateCopyReviews({ changed: () => {}, show, now: () => 1 });
+  const seen = vi.fn<WaitingMerge["asked"]>(async () => {});
+  const report = vi.fn();
+  const reviews = createPrivateCopyReviews({ changed: () => {}, show, report });
   const question: WaitingMerge = {
     copy: { id: "copy", name: "work", rootPath: copyRoot },
     workspace: { workspaceId: "trip", name: "Trip", rootPath: workspaceRoot },
-    ...{ steps, notMerged: [".env"], merge, answered },
+    ...{ steps, notMerged: [".env"], askedAtMs: 1, asked: seen, merge, answered },
   };
-  const { answer } = reviews.ask(question);
+  const { open, answer } = reviews.ask(question);
   const reviewId = reviews.list("trip").reviews[0]!.reviewId;
-  return { reviews, reviewId, question, answer, merge, answered, steps, copyRoot };
+  return {
+    ...{ reviews, reviewId, question, open, answer, merge, answered, seen, report },
+    ...{ steps, copyRoot },
+  };
 }
 
 it("shows each file as the merge would write it, and writes only what a person keeps", async () => {
@@ -103,14 +108,20 @@ it("shows each file as the merge would write it, and writes only what a person k
   expect(merge).toHaveBeenCalledWith([steps[1], steps[2], steps[4], steps[5], steps[7]]);
   expect(await answer).toMatchObject({ ok: true });
   expect(answered).toHaveBeenCalledExactlyOnceWith(await answer);
-  expect(reviews.isWaiting("copy")).toBe(false);
+  expect(reviews.waitingSince("copy")).toBeNull();
 });
 
 it("answers whoever asked when no window can, or when dohc closes", async () => {
-  const unseen = await asked(async () => {
-    throw new Error("no window");
-  });
+  const window = Promise.withResolvers<void>();
+  const unseen = await asked(() => window.promise);
+  // Someone who asks meanwhile hears that too, not that a person was asked.
+  const again = unseen.reviews.remind("copy")!;
+  window.reject(new Error("no window"));
+  expect(await Promise.all([unseen.open, again.open])).toEqual([false, false]);
   expect(await unseen.answer).toMatchObject({ ok: false, code: "failed" });
+  expect(await again.answer).toBe(await unseen.answer);
+  // The copy keeps what a person said before.
+  expect(unseen.seen).not.toHaveBeenCalled();
   const open = await asked();
   await open.reviews.close();
   expect(await open.answer).toMatchObject({
@@ -124,24 +135,29 @@ it("answers whoever asked when no window can, or when dohc closes", async () => 
   expect(await open.reviews.ask(open.question).answer).toMatchObject({ code: "declined" });
   const removed = await asked();
   removed.reviews.forget("other");
-  expect(removed.reviews.isWaiting("copy")).toBe(true);
+  expect(removed.reviews.waitingSince("copy")).toBe(1);
   removed.reviews.forget("trip");
   expect(await removed.answer).toMatchObject({ code: "declined" });
 });
 
 it("finishes a merge a person approved before dohc closes", async () => {
   const show = vi.fn(async () => {});
-  const { reviews, reviewId, merge } = await asked(show);
+  const { reviews, reviewId, open, answer, merge, answered, seen, report } = await asked(show);
+  expect(await open).toBe(true);
+  expect(seen).toHaveBeenCalledOnce();
   // Asking again shows the question again.
-  expect(reviews.remind("copy")).toMatchObject({ notMerged: [".env"] });
+  expect(await reviews.remind("copy")!.open).toBe(true);
   expect(show).toHaveBeenCalledTimes(2);
   const written = Promise.withResolvers<never>();
   merge.mockReturnValue(written.promise);
   const settled = reviews.settle({ workspaceId: "trip", reviewId, decision: "merge" });
   // Nobody can answer it twice, and its copy stays busy.
   expect(reviews.list("trip")).toEqual({ reviews: [] });
-  expect(reviews.remind("copy")).toMatchObject({ notMerged: [".env"] });
+  // Whoever asks now waits for the answer a person already gave.
+  const late = reviews.remind("copy")!;
+  expect(await late.open).toBe(false);
   expect(show).toHaveBeenCalledTimes(2);
+  answered.mockRejectedValue(new Error("no room"));
   let closed = false;
   const closing = reviews.close().then(() => (closed = true));
   await new Promise((resolve) => setImmediate(resolve));
@@ -152,6 +168,8 @@ it("finishes a merge a person approved before dohc closes", async () => {
     code: "failed",
     reason: "The merge failed: The disk is full.",
   });
+  expect(await late.answer).toBe(await answer);
+  expect(report).toHaveBeenCalledWith(new Error("no room"));
 });
 
 it("lets a person leave out files past the ones it lists", async () => {

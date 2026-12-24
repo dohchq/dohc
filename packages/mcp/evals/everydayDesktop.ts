@@ -2591,13 +2591,16 @@ export async function createEverydayDesktop(
     privateCopyMerge: async (args: Args) => {
       const found = await copyChanges(args);
       if (!found.ok) return found;
+      const { name } = found.copy;
+      if (found.changes.length === 0)
+        return { ok: true, outcome: "nothing", name, workspace: "Everyday", notMerged: [] };
       for (const { path, change } of found.changes)
         if (change === "deleted") await rm(join(root, path));
         else await writeWorkspaceText(root, path, found.after.get(path)!, onWrite);
       return {
         ok: true,
         outcome: "merged",
-        name: found.copy.name,
+        name,
         workspace: "Everyday",
         changes: found.changes,
         changesTotal: found.changes.length,

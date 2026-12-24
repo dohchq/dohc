@@ -53,7 +53,9 @@ export async function newCopyFolder(folder: string, name: string): Promise<strin
 
 /** Whether the folder dohc made is the one it chose, not where a link led. */
 export async function isAt(made: string, chosen: string): Promise<boolean> {
-  return relative(await realPlace(dirname(chosen)), await realpath(made)) === basename(chosen);
+  const name = relative(await realPlace(dirname(chosen)), await realpath(made));
+  // Some disks spell an accent their own way.
+  return name.normalize("NFC") === basename(chosen);
 }
 
 /** Whether every agent tool reads this folder's path in a rule as it is, never as a pattern. */

@@ -175,13 +175,15 @@ function lastMergeLine({ lastMerge }: { lastMerge?: PrivateCopyLastMerge }): str
   switch (state) {
     case "waiting":
       return [`${asked} waiting for a person in dohc.`];
-    case "unanswered":
-      return [`${asked} the question ended before anyone answered.`];
+    case "unknown":
+      return [`${asked} the question ended, and dohc kept no answer.`];
     case "merged":
       return [
         `${asked} merged ${counted(files, "file", "files")}${leftOut > 0 ? `, left ${leftOut} out` : ""}.`,
       ];
-    case "not-merged":
+    case "declined":
+    case "stopped":
+    case "failed":
       return [`${asked} ${lineSafe(reason ?? "not merged.")}`];
   }
 }
@@ -800,15 +802,14 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
           ...copyChanges({ changes: done.asked, changesTotal: done.askedTotal }),
           ...notMerged(done.notMerged, "A merge leaves these behind:"),
         ].join("\n");
+      if (done.outcome === "nothing")
+        return [
+          `${lineSafe(done.workspace)} already has every${done.notMerged.length > 0 ? " other" : ""} change in ${lineSafe(done.name)}.`,
+          ...notMerged(done.notMerged, "A merge leaves these behind:"),
+        ].join("\n");
       return [
-        ...(done.changesTotal === 0
-          ? [
-              `${lineSafe(done.workspace)} already has every${done.notMerged.length > 0 ? " other" : ""} change in ${lineSafe(done.name)}.`,
-            ]
-          : [
-              `Merged ${counted(done.changesTotal, "file", "files")} into ${lineSafe(done.workspace)}:`,
-              ...copyChanges(done),
-            ]),
+        `Merged ${counted(done.changesTotal, "file", "files")} into ${lineSafe(done.workspace)}:`,
+        ...copyChanges(done),
         ...notMerged(
           done.notApproved,
           "The person left these out, so they stay in the copy:",

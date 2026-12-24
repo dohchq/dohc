@@ -74,7 +74,8 @@ import {
 } from "./awaitableAgentDispatchStore";
 import { buildRunnerThreadContext } from "./runnerThreadContext";
 import { signalChatWrite } from "../workspaces/chatWriteSignals";
-import type { RunCopies } from "../workspaces/privateCopies";
+import { CODEX_COPIES } from "./codexRunConfig";
+import type { RunCopies, RunCopiesOptions } from "../workspaces/privateCopies";
 import { handleForName } from "@dohc/workspace-contracts/chat-mentions";
 
 type RunOutcome = AgentRunOutcome;
@@ -303,11 +304,10 @@ interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
   readDispatchAgents(): Promise<Agent[]>;
   readRunLogKeepDays?(): Promise<AgentRunLogsSettings["keepDays"]>;
   agentMemory?: AgentMemory;
-  // Where a run may work in the workspace's private copies, or null. Codex
-  // takes only a folder that is there, so `make` makes it.
+  // Where a run may work in the workspace's private copies, or null.
   privateCopiesFor?(
     workspace: ChatDispatchWorkspace,
-    options: { make: boolean },
+    options: RunCopiesOptions,
   ): Promise<RunCopies | null>;
   // The model the person picked on this computer for the message that starts a run (runModels.ts).
   runModelFor?(
@@ -1595,7 +1595,10 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
       const copies =
         profile && dohcTools === "all" && !room
           ? ((await options
-              .privateCopiesFor?.(workspace, { make: profile.tool === "codex" })
+              .privateCopiesFor?.(
+                workspace,
+                profile.tool === "codex" ? { make: true, most: CODEX_COPIES } : { make: false },
+              )
               // Without it the run still starts, and works in the workspace.
               .catch((error: unknown) => {
                 reportError(error);

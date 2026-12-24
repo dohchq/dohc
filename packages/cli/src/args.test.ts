@@ -930,11 +930,10 @@ it("names a private copy only outside its folder, and prints what needs a decisi
   );
   expect(
     renderCliResult("privateCopyMerge", {
-      ...{ ok: true, outcome: "merged", name: "checkout", workspace: "Shop" },
-      ...{ changes: [], changesTotal: 0, notMerged: [".env"] },
-      ...{ notApproved: [], notApprovedTotal: 0 },
+      ...{ ok: true, outcome: "nothing", name: "checkout", workspace: "Shop" },
+      notMerged: [".env"],
     } as const),
-  ).toBe("Shop already has every other change in checkout.\nThe merge left these behind:\n  .env");
+  ).toBe("Shop already has every other change in checkout.\nA merge leaves these behind:\n  .env");
   expect(
     renderCliResult("privateCopyMerge", {
       ...{ ok: true, outcome: "asked", name: "checkout", workspace: "Shop", notMerged: [] },

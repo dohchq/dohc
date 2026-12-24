@@ -3370,7 +3370,7 @@ const privateCopyReviews = createPrivateCopyReviews({
     if (!entry) throw new Error("This workspace isn't on dohc's list.");
     await desktopWindows.openWorkspaceInWindow(workspaceSummaryFor(entry), shows);
   },
-  now: Date.now,
+  report: (error) => console.error("[desktop] private copy merge:", error),
 });
 
 // Private copies of this computer's workspaces. dohc copy runs them.

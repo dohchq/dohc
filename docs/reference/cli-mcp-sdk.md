@@ -1170,13 +1170,13 @@ Returns `{ ok: true, name, path, conflicts } | { ok: false, code, reason, paths?
 
 ### `dohc_merge_private_copy`
 
-Ask the person at this computer to merge the private copy called name into the workspace. Only they can approve, in dohc. This call is how you ask, so say what changed and make it without a yes in chat first. It updates the copy first, then waits for their answer. outcome merged means they approved, and notApproved lists the files they left out, which stay in the copy. outcome asked means nothing is merged yet: dohc started your run, so it doesn't wait. Say that the merge waits for them in dohc, leave the copy's files alone and finish. If your client stops waiting, the question stays open. lastMerge in dohc_list_private_copies tells the answer later. A Data Collection's records never merge. Owner workspace only.
+Ask the person at this computer to merge the private copy called name into the workspace. Only they can approve, in dohc. This call is how you ask, so say what changed and make it without a yes in chat first. It updates the copy first, then waits for their answer. outcome merged means they approved, and notApproved lists the files they left out, which stay in the copy. outcome nothing means the copy had nothing to merge, so dohc asked nobody. outcome asked means nothing is merged yet: dohc started your run, so it doesn't wait. Say that the merge waits for them in dohc, leave the copy's files alone and finish. If your client stops waiting, the question stays open. lastMerge in dohc_list_private_copies tells the answer later. A Data Collection's records never merge. Owner workspace only.
 
 Private copies are the workspace owner's, so a shared view does not offer this tool.
 
 - `name`: `string`. Required.
 
-Returns `{ ok: true, outcome: "merged", name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notApproved, notApprovedTotal, notMerged } | { ok: true, outcome: "asked", message, name, workspace, asked: { path, change, from?, edited?: true }[], askedTotal, notMerged } | { ok: false, code, reason, paths? }`.
+Returns `{ ok: true, outcome: "merged", name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notApproved, notApprovedTotal, notMerged } | { ok: true, outcome: "nothing", name, workspace, notMerged } | { ok: true, outcome: "asked", message, name, workspace, asked: { path, change, from?, edited?: true }[], askedTotal, notMerged } | { ok: false, code, reason, paths? }`.
 
 ### `dohc_finish_private_copy`
 
@@ -1902,7 +1902,7 @@ Ask to merge the copy's changes into the workspace.
 
 It updates the copy, then dohc shows the person at this computer each change. They can leave files out. No command can answer for them. If you stop this command, the question stays open. In a run dohc started, the command ends with exit code 1 once dohc has asked. If a file changes after they approve, dohc merges nothing, or stops at that file if it had already started. Merge again to review what's left. To undo a merged file, restore it from History.
 
-With `--json`, prints `{ schemaVersion, ok: true, outcome: "merged", name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notApproved, notApprovedTotal, notMerged } | { ok: true, outcome: "asked", message, name, workspace, asked: { path, change, from?, edited?: true }[], askedTotal, notMerged }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+With `--json`, prints `{ schemaVersion, ok: true, outcome: "merged", name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notApproved, notApprovedTotal, notMerged } | { ok: true, outcome: "nothing", name, workspace, notMerged } | { ok: true, outcome: "asked", message, name, workspace, asked: { path, change, from?, edited?: true }[], askedTotal, notMerged }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
 
 #### `dohc copy finish`
 
