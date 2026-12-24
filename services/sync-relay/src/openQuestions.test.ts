@@ -421,6 +421,35 @@ it("lists a question by the first of its messages a copy takes", async () => {
     });
   append("trip", [said(2 ** 53), said(4), decision("trip-room", "q-twice", "open", 3)]);
   expect(await listed()).toEqual(["q-twice"]);
+  // One with no words is refused too, so nothing here is a question.
+  const wordless = chatMessageAppend("q-wordless", "trip-room", " ", {
+    authorUserId: "ana",
+    authorKind: "agent",
+    createdAtMs: 4,
+  });
+  const late = chatMessageAppend("q-wordless", "trip-room", "?", {
+    authorUserId: "ana",
+    authorKind: "agent",
+    createdAtMs: 2 ** 53,
+  });
+  append("trip", [late, wordless, decision("trip-room", "q-wordless", "open", 3)]);
+  expect(await listed()).toEqual(["q-twice"]);
+});
+
+it("says its list is cut short when it runs out among messages no copy takes", async () => {
+  const { append, phone } = await relay();
+  const by = (authorKind: string, createdAtMs: number) =>
+    chatMessageAppend("q-buried", "trip-room", "?", {
+      authorUserId: "ana",
+      authorKind,
+      createdAtMs,
+    });
+  append("trip", [
+    ...Array.from({ length: OPEN_QUESTION_LOOKUPS }, () => by("human", 2 ** 53)),
+    by("agent", 4),
+    decision("trip-room", "q-buried", "open", 3),
+  ]);
+  expect(await phone()).toEqual({ questions: [], truncated: true });
 });
 
 it("isn't kept from another workspace's questions by a Room full of other people's", async () => {

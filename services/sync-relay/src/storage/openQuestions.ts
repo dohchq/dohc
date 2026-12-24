@@ -49,6 +49,19 @@ function parsed(json: unknown): Record<string, unknown> | null {
   }
 }
 
+/**
+ * Whether a copy takes a message with this payload, by its time and its body alone. The engine checks more
+ * (`apply_message` in dohc-engine-sync's apply.rs): one it refuses for another reason can still be listed, and the
+ * phone's read of its thread then doesn't show it.
+ */
+const copyTakes = (
+  message: Record<string, unknown> | null,
+): message is Record<string, unknown> & { createdAtMs: number } =>
+  message !== null &&
+  Number.isSafeInteger(message.createdAtMs) &&
+  typeof message.body === "string" &&
+  message.body.trim() !== "";
+
 /** Whether `a` stands over `b`, by the order `apply_decision` compares (dohc-engine-sync's apply.rs). */
 export const standsOver = (a: Decision, b: Decision) =>
   (a.atMs - b.atMs ||
@@ -134,12 +147,17 @@ export function listOpenQuestions(storage: StorageContext, userId: string): Open
         let row = earliestAppend(storage, workspaceId, threadId, messageId, floor);
         used += cost(row?.payload_json, MESSAGE_BYTES);
         let message = parsed(row?.payload_json);
-        while (row && used < share && !Number.isSafeInteger(message?.createdAtMs)) {
+        while (row && used < share && !copyTakes(message)) {
           row = earliestAppend(storage, workspaceId, threadId, messageId, Number(row.relay_seq));
           used += cost(row?.payload_json, MESSAGE_BYTES);
           message = parsed(row?.payload_json);
         }
-        if (!row || !message) continue;
+        if (!row) continue;
+        // It ran out before it found the message, whoever wrote the ones it read.
+        if (!copyTakes(message)) {
+          truncated = true;
+          break;
+        }
         const { authorKind, authorUserId, createdAtMs: askedAtMs } = message;
         if (
           typeof authorKind !== "string" ||
@@ -147,10 +165,6 @@ export function listOpenQuestions(storage: StorageContext, userId: string): Open
           !isOwnAgentMessage({ authorKind, authorUserId }, userId)
         )
           continue;
-        if (!Number.isSafeInteger(askedAtMs)) {
-          truncated = true;
-          break;
-        }
         let shown = threads.get(threadId);
         if (shown === undefined) {
           shown = shownThreadPaths(threadPathsInTransaction(storage, workspaceId, threadId, floor));
