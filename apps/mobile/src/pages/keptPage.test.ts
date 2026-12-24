@@ -1,4 +1,4 @@
-import { yDocToMarkdown } from "@dohc/ydoc-projection";
+import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { patchFrontmatter } from "@dohc/ydoc-projection/frontmatter-map";
 import { beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -12,8 +12,7 @@ import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
 import { createKeptPage, type KeptPageEdits } from "./keptPage";
 import { createPageDrafts, type KeptPage, type PageDrafts } from "./pageDrafts";
 import { createPageLive, type PageLive } from "./pageLive";
-import { fromBase64 } from "./liveBridge";
-import { createSampleRelay, LIVE_PAGE, PACKING_DOC, samplePageOps } from "./sample";
+import { createSampleRelay, LIVE_PAGE, samplePageOps } from "./sample";
 
 // A page's unconfirmed edits through everything but the web view: the editor's provider, the page session, a relay that
 // keeps the document, and a real kept.db.
@@ -150,11 +149,21 @@ const cut = (doc: Y.Doc, text: string) =>
   doc.getText("sequence").delete(body(doc).indexOf(text), text.length);
 const put = (doc: Y.Doc, after: string, text: string, before = "") =>
   doc.getText("sequence").insert(body(doc).indexOf(after + before) + after.length, text);
-/** Presses Enter there, and types on the new line. */
-const enter = (doc: Y.Doc, at: number, text = "") => {
-  const line = new Y.XmlElement<{ type: string; path: string[] }>("block");
+type Line = Y.XmlElement<{ type: string; path: string[] }>;
+/** The lines, each with the lists, items and table cells it's in, outermost first. */
+const lines = (doc: Y.Doc) =>
+  (doc.getText("sequence").toDelta() as { insert: unknown }[]).flatMap(({ insert }) =>
+    insert instanceof Y.XmlElement ? [insert as Line] : [],
+  );
+const paths = (doc: Y.Doc) => lines(doc).map((line) => line.getAttribute("path") ?? []);
+/** Presses Enter there, and types on the new line. New lists and items are named by their type. */
+const enter = (doc: Y.Doc, at: number, text = "", path: string[] = []) => {
+  const line: Line = new Y.XmlElement("block");
   line.setAttribute("type", "paragraph");
-  line.setAttribute("path", []);
+  line.setAttribute("path", path);
+  const containers = doc.getMap("containers");
+  for (const id of path)
+    if (!containers.has(id)) containers.set(id, id.startsWith("list") ? "bulletList" : "listItem");
   doc.getText("sequence").insertEmbed(at, line);
   doc.getText("sequence").insert(at + 1, text);
 };
@@ -353,6 +362,19 @@ it.each<[string, (doc: Y.Doc) => void, (doc: Y.Doc) => void]>([
     (doc) => (cut(doc, " for"), put(doc, "Passports", " Mine")),
     (doc) => cut(doc, "for "),
   ],
+  [
+    "on a new item after one someone put an item under since",
+    (doc) => enter(doc, endOf(doc, LINE), "Mine", ["0", "itemMine"]),
+    (doc) => enter(doc, endOf(doc, LINE), "theirs", ["0", "3", "listTheirs", "itemTheirs"]),
+  ],
+  [
+    "on a new item before one someone moved under another since",
+    (doc) => enter(doc, endOf(doc, "by the river"), "Mine", ["0", "itemMine"]),
+    (doc) => {
+      doc.getMap("containers").set("listTheirs", "bulletList");
+      lines(doc)[4]!.setAttribute("path", ["0", "2", "listTheirs", "3"]);
+    },
+  ],
 ])("shows an edit made %s, and leaves the page alone", async (_, mine, theirs) => {
   const page = await open();
   page.line.up = false;
@@ -372,32 +394,75 @@ it.each<[string, (doc: Y.Doc) => void, (doc: Y.Doc) => void]>([
   expect(rows()).toBe(1);
 });
 
-it("puts a new line back beside one someone else added in the same place", async () => {
+it("puts a new item back when someone else added one to another list", async () => {
   const page = await open();
   page.line.up = false;
-  enter(page.doc, endOf(page.doc, LINE), "Mine first");
+  enter(page.doc, endOf(page.doc, LINE), "Mine first", ["0", "itemMine"]);
   await saved("Mine first");
   relaunch();
   const other = await open(account("b"));
-  enter(other.doc, endOf(other.doc, LINE), "Theirs too");
+  enter(other.doc, endOf(other.doc, "Take out the bins"), "Theirs too", ["d", "itemTheirs"]);
   await confirmed(other);
   await other.close();
 
   const again = await open();
-  await vi.waitFor(() => expect(body(again.doc)).toContain("\nMine first\n"));
-  expect(body(again.doc)).toContain("\nTheirs too\n");
+  await vi.waitFor(() => expect(again.text()).toContain("- Mine first\n"));
+  expect(again.text()).toContain("- Theirs too\n");
   expect(asked).toEqual([]);
 });
 
-it("puts edits back only where they make no new words and join no lines, over many edits by two people", () => {
+it("puts edits back only where words, lines, lists and tables stay whole, over many edits by two people", () => {
   let seed = 7;
   const random = (below: number) => (seed = (seed * 48271) % 2147483647) % below;
-  const start = fromBase64(PACKING_DOC);
-  const kinds = 9;
+  const start = Y.encodeStateAsUpdate(
+    markdownToYDoc(`Pack light this time
+
+- bread and butter
+- oat milk
+  - two large ones
+  - from the corner shop
+- eggs
+
+Bring the adapter
+
+Portugal uses type F
+
+| what | how many |
+| --- | --- |
+| red apples | big bag |
+| dried figs | small box |
+
+## Before leaving
+
+1. Water the plants
+2. Take out bins
+
+The last line`),
+  );
+  /** Lists, items, rows and cells that a line outside them splits, or that sit in two places. */
+  const split = (doc: Y.Doc) => {
+    const all = paths(doc);
+    return [...new Set(all.flat())].filter((id) => {
+      const at = all.flatMap((path, line) => (path.includes(id) ? [line] : []));
+      const to = (line: number) => all[line]!.slice(0, all[line]!.indexOf(id)).join("/");
+      return at.at(-1)! - at[0]! >= at.length || at.some((line) => to(line) !== to(at[0]!));
+    });
+  };
+  /** How many cells each row of the table has. */
+  const rowSizes = (doc: Y.Doc) => {
+    const sizes = new Map<string, Set<string>>();
+    const tableId = tableOf(doc);
+    for (const path of paths(doc))
+      if (path[0] === tableId)
+        sizes.set(path[1]!, (sizes.get(path[1]!) ?? new Set()).add(path[2]!));
+    return new Set([...sizes.values()].map((cells) => cells.size));
+  };
+  const tableOf = (doc: Y.Doc) =>
+    [...doc.getMap("containers").entries()].find(([, type]) => type === "table")![0];
   let back = 0;
   let shown = 0;
   let apart = 0;
-  for (let round = 0; round < 400; round += 1) {
+  for (let round = 0; round < 1000; round += 1) {
     const [phone, server] = [new Y.Doc(), new Y.Doc()];
     // Where both type in one place, Yjs puts the lower number first.
     phone.clientID = 1 + random(1_000_000);
@@ -410,43 +475,111 @@ it("puts edits back only where they make no new words and join no lines, over ma
     /** One to three edits. Answers the lines changed, and each word typed with the one it was typed beside. */
     const change = (doc: Y.Doc, name: string) => {
       const typed: [word: string, beside: string][] = [];
-      const lines = new Set<number>();
+      const changed = new Set<number>();
       const steps = 1 + random(3);
       for (let step = 0; step < steps; step += 1) {
+        const text = doc.getText("sequence");
         const rows = body(doc).split("\n").slice(1);
+        const all = paths(doc);
         const line = random(rows.length);
         const words = [...rows[line]!.matchAll(/\S+/g)];
         if (words.length === 0) continue;
         const { 0: word, index } = words[random(words.length)]!;
-        const from = rows.slice(0, line).reduce((sum, row) => sum + row.length + 1, 0);
+        const start = (row: number) =>
+          rows.slice(0, row).reduce((sum, row) => sum + row.length + 1, 0);
+        const from = start(line);
         const at = from + 1 + index;
         const end = at + word.length;
-        const text = doc.getText("sequence");
         const added = `${name}${step}`;
-        lines.add(line);
+        const path = all[line]!;
+        const above = all[line - 1] ?? [];
+        const below = all[line + 1] ?? [];
+        const cell = path[0] === tableOf(doc);
+        const type = (where: number, what: string, beside: string) => {
+          text.insert(where, what);
+          typed.push([added, beside]);
+        };
+        const newLine = (where: string[]) => {
+          enter(doc, end, added, where);
+          typed.push([added, ""]);
+        };
+        changed.add(line);
         [
           () => text.delete(at, word.length),
           () => text.delete(at - 1, word.length + 1),
           () => text.delete(at, Math.min(word.length + 1, text.length - at)),
-          () => text.delete(from, rows[line]!.length + 1),
+          () => !cell && text.delete(from, rows[line]!.length + 1),
           // Joins the line to the one above.
-          () => line > 0 && text.delete(from, 1),
-          () => (text.delete(at, word.length), text.insert(at, added), typed.push([added, ""])),
-          () => (text.insert(end, added), typed.push([added, word])),
-          () => (text.insert(end, ` ${added}${random(2) ? " " : ""}`), typed.push([added, word])),
-          () => (enter(doc, end, added), typed.push([added, ""])),
-        ][random(kinds)]!();
+          () => line > 0 && !cell && text.delete(from, 1),
+          () => (text.delete(at, word.length), type(at, added, "")),
+          () => type(end, added, word),
+          () => type(end, ` ${added}${random(2) ? " " : ""}`, word),
+          // A new line in the same cell or paragraph's place, a new item, or one under this item.
+          () => {
+            if (cell || path.length === 0) newLine(path);
+            else if (below.length <= path.length) newLine([...path.slice(0, -1), `item${added}`]);
+          },
+          () =>
+            !cell &&
+            path.length > 0 &&
+            below.length <= path.length &&
+            newLine([...path, `list${added}`, `item${added}`]),
+          // Moves the item under the one above.
+          () => {
+            const depth = path.length;
+            if (cell || depth === 0 || above[depth - 2] !== path[depth - 2]) return;
+            if (below.length > depth) return;
+            const list = above[depth] ?? `list${added}`;
+            lines(doc)[line]!.setAttribute("path", [
+              ...above.slice(0, depth),
+              list,
+              path[depth - 1]!,
+            ]);
+          },
+          // A row below this one, and a column after this one or without it.
+          () => {
+            if (!cell || below[1] === path[1]) return;
+            const cells = [
+              ...new Set(all.filter((row) => row[1] === path[1]).map((row) => row[2]!)),
+            ];
+            for (const [column] of cells.entries())
+              enter(doc, start(line + 1) + column, "", [
+                path[0]!,
+                `row${added}`,
+                `cell${added}${column}`,
+              ]);
+          },
+          () => {
+            if (!cell) return;
+            const column = [
+              ...new Set(all.filter((row) => row[1] === path[1]).map((row) => row[2]!)),
+            ];
+            const which = column.indexOf(path[2]!);
+            const remove = random(2) === 1 && column.length > 1;
+            for (const row of [
+              ...new Set(all.filter((row) => row[0] === path[0]).map((row) => row[1]!)),
+            ].reverse()) {
+              const own = all.flatMap((path, line) => (path[1] === row ? [line] : []));
+              const ids = [...new Set(own.map((line) => all[line]![2]!))];
+              const there = own.filter((line) => all[line]![2] === ids[which]);
+              const next = there.at(-1)! + 1;
+              if (remove) text.delete(start(there[0]!), start(next) - start(there[0]!));
+              else enter(doc, start(next), "", [path[0]!, row, `cell${added}${row}`]);
+            }
+          },
+        ][random(13)]!();
       }
-      return { typed, lines };
+      return { typed, changed };
     };
     const mine = change(phone, "Mine");
     const theirs = change(server, "Theirs");
-    if (updates.length === 0) continue;
+    // Rarely, one person's own edits already split something.
+    if (updates.length === 0 || split(phone).length + split(server).length > 0) continue;
     const whole = fits(server, updates, Y.encodeSnapshot(Y.snapshot(phone)));
-    if (mine.lines.size === 1 && theirs.lines.size === 1) {
-      const [a, b] = [[...mine.lines][0]!, [...theirs.lines][0]!];
-      // An edit moves the lines below it, so the next one on the same number is up to two lines on.
-      if (Math.abs(a - b) > 4) {
+    if (mine.changed.size === 1 && theirs.changed.size === 1) {
+      const [a, b] = [[...mine.changed][0]!, [...theirs.changed][0]!];
+      // The first list and what is above it are far from the numbered list and the last line.
+      if (Math.min(a, b) <= 5 && Math.max(a, b) >= 16) {
         apart += 1;
         expect(whole, `round ${round}`).toBe(true);
       }
@@ -457,6 +590,7 @@ it("puts edits back only where they make no new words and join no lines, over ma
     }
     back += 1;
     const pages = [body(phone), body(server)];
+    const square = rowSizes(phone).size === 1 && rowSizes(server).size === 1;
     for (const update of updates) Y.applyUpdate(server, update);
     const merged = body(server);
     const known = new Set(pages.flatMap((page) => page.split(/\s/)));
@@ -464,6 +598,8 @@ it("puts edits back only where they make no new words and join no lines, over ma
       merged.split(/\s/).filter((word) => !known.has(word)),
       `round ${round}: words nobody wrote`,
     ).toEqual([]);
+    expect(split(server), `round ${round}: split`).toEqual([]);
+    if (square) expect(rowSizes(server).size, `round ${round}: table`).toBe(1);
     for (const [side, { typed }] of [mine, theirs].entries())
       for (const [added, word] of typed) {
         const at = (page: string) => page.split("\n").find((row) => row.includes(added));
@@ -478,7 +614,7 @@ it("puts edits back only where they make no new words and join no lines, over ma
   }
   expect(back).toBeGreaterThan(50);
   expect(shown).toBeGreaterThan(20);
-  expect(apart).toBeGreaterThan(20);
+  expect(apart).toBeGreaterThan(5);
 });
 
 it("puts back a property removed on the server before the phone set it again", async () => {

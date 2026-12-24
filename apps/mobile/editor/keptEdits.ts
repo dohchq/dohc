@@ -30,12 +30,14 @@ const REFUSALS: readonly (string | null)[] = [
  * Whether the kept updates go into `doc` whole and nobody changed since what they changed. `seen` is the page's snapshot
  * with them in it. What this refuses, the person is asked about, so it refuses too much rather than too little:
  * - a property or block setting that was also set or removed since, as it holds one value;
- * - text in a place the others changed too, as the two would run together or end up on the wrong line.
+ * - text in a place the others changed too, as the two would run together or end up on the wrong line;
+ * - lines added, deleted or moved in a list or table where the others did that too, as one could split the other.
  */
 export function fits(doc: Y.Doc, updates: readonly Uint8Array[], seen: Uint8Array): boolean {
   const copy = new Y.Doc({ gc: false });
   try {
     declareBodySequence(copy);
+    const sequence = copy.getText(BODY_SEQUENCE_FIELD);
     Y.applyUpdate(copy, Y.encodeStateAsUpdate(doc));
     const kept = Y.mergeUpdates([...updates]);
     const { ds } = Y.decodeUpdate(kept);
@@ -82,7 +84,8 @@ export function fits(doc: Y.Doc, updates: readonly Uint8Array[], seen: Uint8Arra
                 named(struct.id.client, struct.id.clock, struct.length)),
           ),
         ) &&
-        !changesMeet(copy.getText(BODY_SEQUENCE_FIELD), then, before);
+        !wordsMeet(sequence, then, before) &&
+        !linesMeet(sequence, then, before);
     });
     return whole;
   } catch {
@@ -92,46 +95,73 @@ export function fits(doc: Y.Doc, updates: readonly Uint8Array[], seen: Uint8Arra
   }
 }
 
-/**
- * Whether the phone and the others both changed one place: what lies between two spaces or line starts that both pages
- * still have. Only whole new lines from both can stay there together, one after the other.
- */
-function changesMeet(sequence: Y.Text, then: Y.Snapshot, before: Y.Snapshot): boolean {
-  let phone = false;
-  let others = false;
-  /** Something there was deleted, or one side's text goes on from the other's, or from what was there. */
-  let mixed = false;
-  let last: "both" | "phone" | "others" = "both";
+type Side = "phone" | "others";
+/** Which sides did something. */
+const sides = () => ({ phone: false, others: false });
+
+/** Who added or deleted a character or a line start since the other last saw the page, if anyone. Not what neither has. */
+function* changes(sequence: Y.Text, then: Y.Snapshot, before: Y.Snapshot) {
   for (let item = sequence._start; item; item = item.right) {
     if (!item.countable && !item.deleted) continue;
-    const { content } = item;
-    const { client, clock } = item.id;
-    const thenHad = then.sv.get(client) ?? 0;
-    const beforeHad = before.sv.get(client) ?? 0;
-    const lineStart =
-      content instanceof Y.ContentType &&
-      content.type instanceof Y.XmlElement &&
-      content.type.nodeName === BLOCK_ELEMENT;
-    for (let at = clock; at < clock + item.length; at += 1) {
-      const id = Y.createID(client, at);
-      const onPhone = at < thenHad && !Y.isDeleted(then.ds, id);
-      const onTheirs = at < beforeHad && !Y.isDeleted(before.ds, id);
+    const thenHad = then.sv.get(item.id.client) ?? 0;
+    const beforeHad = before.sv.get(item.id.client) ?? 0;
+    for (let at = 0; at < item.length; at += 1) {
+      const id = Y.createID(item.id.client, item.id.clock + at);
+      const onPhone = id.clock < thenHad && !Y.isDeleted(then.ds, id);
+      const onTheirs = id.clock < beforeHad && !Y.isDeleted(before.ds, id);
       if (!onPhone && !onTheirs) continue;
-      if (onPhone && !onTheirs && at < beforeHad) others = mixed = true;
-      else if (onTheirs && !onPhone && at < thenHad) phone = mixed = true;
-      else {
-        const by = onPhone && onTheirs ? "both" : onPhone ? "phone" : "others";
-        if (by !== last && !lineStart) mixed = true;
-        phone ||= by === "phone";
-        others ||= by === "others";
-        last = by;
-      }
-      if (phone && others && mixed) return true;
-      const edge = !(content instanceof Y.ContentString) || /\s/.test(content.str[at - clock]!);
-      if (onPhone && onTheirs && edge) phone = others = mixed = false;
+      const deleted = onPhone !== onTheirs && id.clock < thenHad && id.clock < beforeHad;
+      const by: Side | null = onPhone && onTheirs ? null : onPhone === deleted ? "others" : "phone";
+      yield { content: item.content, at, by, deleted };
     }
   }
+}
+
+/** Whether both sides changed the text between two spaces or line starts that both pages still have. */
+function wordsMeet(...page: Parameters<typeof changes>): boolean {
+  let changed = sides();
+  for (const { content, at, by } of changes(...page)) {
+    if (by) changed[by] = true;
+    else if (!(content instanceof Y.ContentString) || /\s/.test(content.str[at]!))
+      changed = sides();
+    if (changed.phone && changed.others) return true;
+  }
   return false;
+}
+
+/**
+ * Whether both sides added, deleted or moved lines next to each other, or in one list, table or quote: a line there
+ * belongs with the ones around it. What the others deleted may be a line or only text, as Yjs no longer says.
+ */
+function linesMeet(sequence: Y.Text, then: Y.Snapshot, before: Y.Snapshot): boolean {
+  const within = { phone: new Set<string | null>(), others: new Set<string | null>() };
+  /** Since the last line neither side added, deleted or moved, which was in `last`. */
+  let changed = sides();
+  let last: string | null = null;
+  const reach = (container: string | null) => {
+    for (const side of ["phone", "others"] as const)
+      if (changed[side]) within[side].add(last).add(container);
+    changed = sides();
+    last = container;
+  };
+  for (const { content, by, deleted } of changes(sequence, then, before)) {
+    const type = content instanceof Y.ContentType ? content.type : null;
+    if (type instanceof Y.XmlElement && type.nodeName === BLOCK_ELEMENT) {
+      const path: unknown = type.getAttribute("path");
+      const outermost = Array.isArray(path) && typeof path[0] === "string" ? path[0] : null;
+      const placed = type._map.get("path")?.id;
+      const isNew = ({ sv }: Y.Snapshot) =>
+        !!placed && placed.clock >= (sv.get(placed.client) ?? 0);
+      const side = by ?? (isNew(before) ? "phone" : isNew(then) ? "others" : null);
+      if (side) {
+        changed[side] = true;
+        within[side].add(outermost);
+      } else reach(outermost);
+    } else if (deleted && by === "others") changed.others = true;
+    if (changed.phone && changed.others) return true;
+  }
+  reach(null);
+  return [...within.phone].some((container) => container !== null && within.others.has(container));
 }
 
 export function createKeptEdits(
