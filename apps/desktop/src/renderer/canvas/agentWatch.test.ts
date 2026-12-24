@@ -234,7 +234,9 @@ it.each(["onCollectionRecordsChanged", "onCollectionRulesChanged", "onCollection
         : {
             kind: "history",
             headRevision: 1,
-            entries: [{ revision: 1, recordedAtMs: Date.now(), by: { kind: "agent" } }],
+            entries: [
+              { revision: 1, recordedAtMs: Date.now(), changesetBytes: 100, by: { kind: "agent" } },
+            ],
             nextBeforeRevision: null,
           },
     );

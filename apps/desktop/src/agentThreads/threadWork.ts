@@ -22,6 +22,8 @@ const GAP_MS = 120_000;
 const PROMPT_CHECK_MS = 15_000;
 const SILENT_MS = 15_000;
 const GONE_MS = 300_000;
+// A run that ended longer ago than this is no news in any window.
+const UNSURE_MS = 120_000;
 // Windows that ask together share one read.
 const SHARED_MS = 3_000;
 const READ_MS = 15_000;
@@ -66,7 +68,9 @@ export function createThreadWork(
   const prompts = new Map<string, { runId: string | null; atMs: number; waiting: boolean }>();
   const silentUntil = new Map<string, number>();
   // Threads T3 Code gave no answer about, and since when a run's end there is news.
-  const unsure = new Map<string, { projectId: string; sinceMs: number }>();
+  const unsure = new Map<string, { projectId: string; sinceMs: number; fromMs: number }>();
+  // The same, for a linked thread whose project isn't known yet.
+  const homeless = new Map<string, number>();
   const readAt = new Map<string, number>();
   const answers = new Map<string, { working: Map<string, string[]>; failed: boolean }>();
   let last: { key: string; atMs: number; work: Promise<Map<string, ThreadWork>> } | null = null;
@@ -120,7 +124,8 @@ export function createThreadWork(
     const before = readAt.get(projectId);
     const rows = new Map<string, Row & { updatedAtMs?: number }>();
     const askAgain = (id: string) => {
-      if (before !== undefined && !unsure.has(id)) unsure.set(id, { projectId, sinceMs: before });
+      if (before !== undefined && !unsure.has(id))
+        unsure.set(id, { projectId, sinceMs: before, fromMs: startedAtMs });
     };
     const page = async (atWork: boolean, until: number) => {
       let cursor: number | undefined;
@@ -147,8 +152,11 @@ export function createThreadWork(
       if (!was.open) known.delete(id);
       else if (gap || was.atWork || startedAtMs - was.askedAtMs >= PROMPT_CHECK_MS) missing.add(id);
     }
-    for (const [id, was] of unsure)
-      if (was.projectId === projectId && !rows.has(id)) missing.add(id);
+    for (const [id, was] of unsure) {
+      if (was.projectId !== projectId) continue;
+      if (startedAtMs - was.fromMs > UNSURE_MS) unsure.delete(id);
+      else if (!rows.has(id)) missing.add(id);
+    }
     await each(missing, async (id) => {
       const is = await look(id, signal);
       if (is) rows.set(id, is);
@@ -211,12 +219,26 @@ export function createThreadWork(
     return working;
   }
 
-  async function lookAll(wanted: string[], all: string[], signal: AbortSignal) {
+  async function lookAll(wanted: string[], all: string[], fresh: boolean, signal: AbortSignal) {
     await each(
       all.filter((id) => !projects.has(id)),
       async (id) => {
         const is = await look(id, signal);
-        if (is) projects.set(id, is.projectId);
+        const sinceMs = homeless.get(id);
+        if (!is) {
+          if (sinceMs === undefined) homeless.set(id, nowMs());
+          return;
+        }
+        const { projectId } = is;
+        projects.set(id, projectId);
+        homeless.delete(id);
+        // Reads of the project went on without it, so its own cutoff is older than theirs.
+        if (sinceMs !== undefined && !known.has(id) && !unsure.has(id))
+          unsure.set(id, {
+            projectId,
+            sinceMs: Math.min(sinceMs, readAt.get(projectId) ?? sinceMs),
+            fromMs: nowMs(),
+          });
       },
     );
     const work = new Map<string, ThreadWork>();
@@ -226,9 +248,10 @@ export function createThreadWork(
       const working = await unlessRefused(readProject(projectId, new Set(linked), signal));
       const was = answers.get(projectId);
       if (working instanceof T3CodeError) {
-        // The project may be gone, or its threads elsewhere. One refusal ends no light.
+        // The project may be gone, or its threads elsewhere. One refusal ends no light,
+        // except for a window that asks what is true now.
         for (const id of linked) projects.delete(id);
-        const kept = was && !was.failed ? was.working : new Map<string, string[]>();
+        const kept = was && !was.failed && !fresh ? was.working : new Map<string, string[]>();
         answers.set(projectId, { working: kept, failed: true });
       } else answers.set(projectId, { working, failed: false });
       const now = answers.get(projectId)!.working;
@@ -253,7 +276,7 @@ export function createThreadWork(
     read(wanted: string[], all: string[], fresh = false): Promise<Map<string, ThreadWork>> {
       const key = JSON.stringify([wanted, all]);
       if (!fresh && last?.key === key && nowMs() - last.atMs < SHARED_MS) return last.work;
-      const work = reads.then(() => lookAll(wanted, all, AbortSignal.timeout(READ_MS)));
+      const work = reads.then(() => lookAll(wanted, all, fresh, AbortSignal.timeout(READ_MS)));
       reads = work.catch(() => undefined);
       const mine = { key, atMs: nowMs(), work };
       last = mine;

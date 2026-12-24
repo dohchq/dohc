@@ -476,6 +476,25 @@ it("lights a page while an agent controls it, and not once it crashes or closes"
   expect(lit()).toBe(false);
 });
 
+it("marks a page once an agent has worked in it, and not when a person takes it over", async () => {
+  const seen = { show: vi.fn(), markUnseen: vi.fn() };
+  render(
+    <SeenWidgetProvider seen={seen as never} id="p">
+      {browser(context(), { running: true })}
+    </SeenWidgetProvider>,
+  );
+  await act(async () => {});
+  const url = "https://example.com/";
+  act(() => state(url, { control: "human" }));
+  act(() => state(url, { control: "none" }));
+  act(() => state(url, { control: "agent" }));
+  act(() => state(url, { control: "human" }));
+  expect(seen.markUnseen).not.toHaveBeenCalled();
+  act(() => state(url, { control: "agent" }));
+  act(() => state(url, { control: "none" }));
+  expect(seen.markUnseen.mock.calls).toEqual([["p"]]);
+});
+
 it("asks only the person to sign in, and shows when an agent is using the page", async () => {
   render(browser(context(), { running: true }));
   await act(async () => {});

@@ -46,6 +46,8 @@
     animation: cv-light-turn 12s steps(240) infinite;
   }
 }
+/* Nor does it turn while the canvas moves, which needs every frame. */
+.cv-desk[data-cv-moving] .cv-light-path::before,
 .cv-card[inert] .cv-light-path::before {
   animation-play-state: paused;
 }

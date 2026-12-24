@@ -234,6 +234,56 @@ test("a fresh read shares no answer from before it", async () => {
   expect((await readOf(["a"], ["a"], true)).get("a")).toMatchObject({ working: false });
 });
 
+test("a short run is found when T3 Code could not say yet which project its thread is in", async () => {
+  put("a", { updatedAtMs: 1 });
+  put("b", { updatedAtMs: 1 });
+  const { read, look } = reader();
+  const answer = look.getMockImplementation()!;
+  look.mockImplementation(async (id) => {
+    if (id === "b") throw new T3CodeError("refused", "Not now.");
+    return answer(id);
+  });
+  await read("a", "b");
+  look.mockImplementation(answer);
+  wait(2_000);
+  put("b", { runId: "quick" });
+  ends("b");
+  wait(3_000);
+  for (let reads = 0; reads < 2; reads += 1) {
+    expect((await read("a", "b")).has("b")).toBe(false);
+    wait();
+  }
+  expect((await read("a", "b")).get("b")).toMatchObject({ lastRun: { id: "quick" } });
+});
+
+test("a thread T3 Code never answers about is asked for a while, and not for ever", async () => {
+  put("a", { updatedAtMs: 1 });
+  const { read, look } = reader();
+  const answer = look.getMockImplementation()!;
+  look.mockImplementation(async (id) => {
+    if (id === "hidden") throw new T3CodeError("refused", "Not now.");
+    return answer(id);
+  });
+  await read("a");
+  wait();
+  put("sub", { subagentOf: "hidden", runId: "quick" });
+  ends("sub");
+  await read("a");
+  put("sub", { hidden: true });
+  wait();
+  look.mockClear();
+  await read("a");
+  expect(look).toHaveBeenCalledWith("sub", expect.anything());
+  for (let reads = 0; reads < 40; reads += 1) {
+    wait();
+    await read("a");
+  }
+  look.mockClear();
+  wait();
+  await read("a");
+  expect(look).not.toHaveBeenCalledWith("sub", expect.anything());
+});
+
 test("a thread that is gone hides no other, after a gap or before one", async () => {
   put("a", { status: "running", runId: "r1" });
   put("b", { status: "running", runId: "r2" });
@@ -268,6 +318,16 @@ test("a project that can't be read hides no other, and its light lasts one refus
   activity.mockImplementation(list);
   wait();
   expect((await read("a", "b")).get("a")).toMatchObject({ working: true });
+});
+
+test("a fresh read takes no older answer for a project that can't be read", async () => {
+  put("a", { status: "running", runId: "r1" });
+  const { readOf, activity } = reader();
+  await readOf(["a"], ["a"]);
+  ends("a");
+  wait();
+  activity.mockRejectedValueOnce(new T3CodeError("refused", "Not now."));
+  expect((await readOf(["a"], ["a"], true)).get("a")).toMatchObject({ working: false });
 });
 
 test("a run whose thread leaves the lists as it ends says itself how it went", async () => {

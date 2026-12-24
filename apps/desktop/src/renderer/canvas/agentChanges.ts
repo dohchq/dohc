@@ -109,7 +109,11 @@ export function createAgentChanges(deps: {
 
   async function readList(datasetId: string): Promise<boolean> {
     const datasetPath = deps.listPath(datasetId);
-    if (datasetPath === undefined) return true;
+    if (datasetPath === undefined) {
+      // It left its canvas first.
+      if (!unplaced.has(datasetId)) unplaced.set(datasetId, changedAt.get(datasetId)!);
+      return true;
+    }
     const last = revisions.get(datasetId) ?? 0;
     const since = listSince.get(datasetId) ?? 0;
     let head: number | undefined;
@@ -141,7 +145,7 @@ export function createAgentChanges(deps: {
           (entry.by?.kind === "agent" || entry.approvalAgent)
         ) {
           if (entry.tableIds) for (const id of entry.tableIds) tableIds.add(id);
-          else untold = true;
+          else if (entry.changesetBytes > 0 || entry.approvalAgent) untold = true;
         }
       const oldest = page.entries.at(-1);
       // Revisions are in order and times are not, so a list read before goes back to where that read ended.
@@ -156,6 +160,7 @@ export function createAgentChanges(deps: {
     return true;
   }
   const lists = new Map<string, () => void>();
+  const changedAt = new Map<string, number>();
   // Changed lists that were on no canvas. An agent can fill a new list just before it places it.
   const unplaced = new Map<string, number>();
 
@@ -166,6 +171,7 @@ export function createAgentChanges(deps: {
       return;
     }
     if (unplaced.delete(datasetId)) listSince.set(datasetId, Date.now() - HOLD_MS);
+    changedAt.set(datasetId, Date.now());
     const read = lists.get(datasetId) ?? reader(() => readList(datasetId));
     lists.set(datasetId, read);
     read();

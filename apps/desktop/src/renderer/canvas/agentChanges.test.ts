@@ -22,6 +22,7 @@ const entry = (revision: number, by: object = agent, rest = {}) => ({
   revision,
   recordedAtMs: Date.now(),
   by,
+  changesetBytes: 100,
   ...rest,
 });
 function lists(entries: { revision: number }[], tables = ["t1"]) {
@@ -221,6 +222,30 @@ it("reports no table when the list has several and it can't be told, and asks ag
   changes.listChanged("l", true);
   await vi.advanceTimersByTimeAsync(SOON);
   expect(onList.mock.calls).toEqual([["l", "t1"]]);
+});
+
+it("lights no list for a server's write that changed nothing", async () => {
+  lists([entry(1, agent, { changesetBytes: 0 })]);
+  changes.listChanged("l");
+  await vi.advanceTimersByTimeAsync(SOON);
+  expect(reads()).toBe(1);
+  expect(onList).not.toHaveBeenCalled();
+});
+
+it("replays no older change of a list that left its canvas before it was read", async () => {
+  const old = entry(1);
+  lists([old]);
+  placed.add("moved");
+  changes.listChanged("moved");
+  placed.delete("moved");
+  await vi.advanceTimersByTimeAsync(30_000);
+  placed.add("moved");
+  changes.placed();
+  lists([entry(2, human), old]);
+  changes.listChanged("moved");
+  await vi.advanceTimersByTimeAsync(SOON);
+  expect(reads()).toBe(1);
+  expect(onList).not.toHaveBeenCalled();
 });
 
 it("reads a list's change again when it could not be read, and no list that is on no canvas", async () => {
