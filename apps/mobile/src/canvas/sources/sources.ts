@@ -28,7 +28,7 @@ import {
   type WorkDestination,
 } from "../../server/workspaceReads";
 import { sketchTitle } from "../../sketches/sketchList";
-import type { WidgetChanges } from "./changes";
+import type { WidgetChange, WidgetChanges } from "./changes";
 
 type Web = Pick<Model<typeof BrowserCard>, "id" | "reference" | "browser">;
 type Card = Pick<Model<typeof WorkCard>, "id" | "reference" | "view"> | Web;
@@ -380,8 +380,6 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       });
       if (host.changes.saw(refs)) changed();
     },
-    browsing: () => host.changes.browsing(),
-    sheetClosed: () => host.changes.sheetClosed(),
     target(reference: string) {
       return live() ? (targets.get(reference) ?? null) : null;
     },
@@ -413,3 +411,27 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     },
   };
 }
+
+type Actions = ReturnType<typeof canvasSources>;
+const inactive = {
+  target: (_ref: string): ReturnType<Actions["target"]> => null,
+  source: (_id: string): Source => ({ kind: "unavailable" }),
+  open: (_id: string) => {},
+  refresh: () => {},
+  change: (_id: string): WidgetChange | null => null,
+  saw: (_ids: readonly string[]) => {},
+};
+export type ShownSources = typeof inactive & Pick<WidgetChanges, "browsing" | "sheetClosed">;
+
+/**
+ * What the canvas screen reads, with or without a canvas drawn. A web page can stay open over one that locks, so what
+ * covers the screen comes from the changes, which last as long as the workspace is open.
+ */
+export const shownSources = (
+  actions: Actions | null,
+  changes: WidgetChanges | null,
+): ShownSources => ({
+  ...(actions ?? inactive),
+  browsing: () => changes?.browsing() ?? false,
+  sheetClosed: () => changes?.sheetClosed(),
+});

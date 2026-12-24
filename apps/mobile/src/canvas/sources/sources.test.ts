@@ -11,7 +11,7 @@ import { A, answerLaunch, signedIn, version } from "../../server/testApps";
 import { deferred, testServer, type Answer } from "../../server/testServer";
 import { createReadCache, type View, type ViewState } from "../../server/workspaceData";
 import { widgetChanges } from "./changes";
-import { canvasSources, type Canvas } from "./sources";
+import { canvasSources, shownSources, type Canvas } from "./sources";
 
 const path = "/sync/ws-1/ops/workReferences";
 const ref = (n: number) => String(n).padStart(43, "r");
@@ -772,14 +772,46 @@ it.each(["", " though the app left and came back", " though its layout changed"]
     }
     await vi.waitFor(() => expect(now.change("one")).not.toBeNull());
     now.saw(["one"]);
-    expect(now.browsing()).toBe(true);
+    expect(s.changes.browsing()).toBe(true);
     expect(now.change("one")).toMatchObject({ landed: false });
     expect(s.held.get("widgetsSeen")).toEqual({ [ref(1)]: "m1" });
     closed.resolve();
     await visit;
-    expect(now.browsing()).toBe(false);
+    expect(s.changes.browsing()).toBe(false);
     now.saw(["one"]);
     expect(now.change("one")).toMatchObject({ landed: true });
     close();
   },
 );
+
+it("hears the sheet under a web page close while the canvas is locked, and counts changes once it is back", async () => {
+  const s = setup([
+    { id: "one", reference: ref(1) },
+    { id: "web", reference: "browser", browser: { url: "https://example.org/", title: "Shop" } },
+  ]);
+  s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+  s.server.on("POST", path, () => reply({ [ref(1)]: at(note, "m2") }, "0.1.0"));
+  // iOS never says that a page closed when its sheet takes it along.
+  s.browser.openBrowserAsync.mockImplementation(() => new Promise(() => {}));
+  let close = s.start();
+  void s.open("web");
+  await vi.waitFor(() => expect(s.browser.openBrowserAsync).toHaveBeenCalledOnce());
+  close();
+  // Locked: no canvas is drawn, and the page is still over the screen until its sheet closes.
+  const locked = shownSources(null, s.changes);
+  expect(locked.browsing()).toBe(true);
+  locked.sheetClosed();
+  expect(locked.browsing()).toBe(false);
+  const back = canvasSources(
+    { workspaceId: "ws-1", instance: 4, cards: [{ id: "one", reference: ref(1) }] },
+    s.host,
+    s.changed,
+  );
+  close = back.start();
+  void back.refresh();
+  await vi.waitFor(() => expect(back.change("one")).not.toBeNull());
+  back.saw(["one"]);
+  expect(back.change("one")).toMatchObject({ landed: true });
+  expect(s.held.get("widgetsSeen")).toEqual({ [ref(1)]: "m2" });
+  close();
+});

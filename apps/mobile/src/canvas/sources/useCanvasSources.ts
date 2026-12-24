@@ -8,19 +8,9 @@ import { useVisible } from "../../conversation/useVisible";
 import { views } from "../../server/workspaceData";
 import { useExpectSketch } from "../../sketches/useExpectSketch";
 import { useFailureReport, useFeed, useView } from "../../workspace/useView";
-import { widgetChanges, type WidgetChange } from "./changes";
-import { canvasSources, type Canvas, type Source } from "./sources";
+import { widgetChanges } from "./changes";
+import { canvasSources, shownSources, type Canvas, type ShownSources } from "./sources";
 
-const inactive = {
-  target: (_ref: string): ReturnType<ReturnType<typeof canvasSources>["target"]> => null,
-  source: (_id: string): Source => ({ kind: "unavailable" }),
-  open: (_id: string) => {},
-  refresh: () => {},
-  change: (_id: string): WidgetChange | null => null,
-  saw: (_ids: readonly string[]) => {},
-  browsing: () => false,
-  sheetClosed: () => {},
-};
 /**
  * Pass null unless an owner canvas is drawn. Keep the input stable while the same layout is drawn. Behind an alert or
  * another screen it asks the server nothing, and its widgets keep the names they last had.
@@ -28,7 +18,7 @@ const inactive = {
 export function useCanvasSources(
   canvas: Canvas | null,
   setSheet: (value: null) => void,
-): typeof inactive {
+): ShownSources {
   const { data, signIn, apps, collections } = useAccountStores();
   const { push } = useRouter();
   const { openList } = useCanvasSession();
@@ -86,5 +76,5 @@ export function useCanvasSources(
   // Read only for a canvas that shows one: its cards draw again with the names.
   useView(actions?.placesDocumentCollection() ? views.documentCollections : null);
   useExpectSketch(actions?.placesSketch() ?? false);
-  return actions ?? inactive;
+  return useMemo(() => shownSources(actions, changes), [actions, changes]);
 }
