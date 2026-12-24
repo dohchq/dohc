@@ -551,6 +551,40 @@ it("takes a large file once from a version that names it twice", () => {
   }
 });
 
+it("counts only the first name a version gives a large file, free or not", () => {
+  const home = largeFileHome();
+  try {
+    home.change("n1", null, { path: "used.mov", sha: sha("b") }, { ...copy, objectId: "other" });
+    const forkSnapshots = [forkRow("film", "used.mov"), forkRow("film", "film.mov")];
+    home.append("version.create", { ...copy, forkSnapshots });
+    expect(home.files("copy")).toEqual(["used.mov=b"]);
+    home.change("m1", null, { path: "end.mov", sha: sha("c") }, copy);
+    expect(home.files("copy")).toEqual(["end.mov=c", "used.mov=b"]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("keeps the file it took of two at one name when the other became large since", () => {
+  const home = largeFileHome();
+  try {
+    const clip = { ...copy, objectId: "clip" };
+    const start = { id: "clip-0", path: "film.mov", sha: sha("a") };
+    const begin = (...ids: string[]) => {
+      const forkSnapshots = ids.map((id) => forkRow(id, "film.mov"));
+      home.append("version.create", { ...copy, forkSnapshots });
+    };
+    begin("clip");
+    home.change("m1", start, null, clip);
+    begin("other", "clip");
+    home.db.exec("INSERT INTO sync_relay_large_file_objects VALUES ('ws','clip')");
+    home.change("m2", start, null, { ...clip, answersMomentId: "m1" });
+    expect(home.files("copy")).toEqual(["film.mov=a"]);
+  } finally {
+    home.db.close();
+  }
+});
+
 it("does not take another file for the one a version began with", () => {
   const home = largeFileHome();
   try {

@@ -395,18 +395,17 @@ function currentFileOf(
   const changed = statements.ofObject.get(workspaceId, objectId, versionId);
   if (changed) return changed;
   const row = statements.begunWith.get(workspaceId, objectId, versionId);
-  const payload = row && asRecord(JSON.parse(String(row.payload_json)));
+  if (!row) return undefined;
+  const payload = asRecord(JSON.parse(String(row.payload_json)));
   const files = Array.isArray(payload?.forkSnapshots) ? payload.forkSnapshots : [];
+  // The first file at a name is the one that is there.
   const begunWith = largeFiles
-    .takenSnapshots(Number(row?.begun_seq), files)
+    .takenSnapshots(Number(row.begun_seq), files)
     .map(asRecord)
-    .find(
-      (file) =>
-        file?.objectId === objectId &&
-        file.path === row?.path &&
-        file.blobSha256 === row?.blob_sha256,
-    );
-  return begunWith ? { ...row, moment_id: begunWith.latestMomentId } : undefined;
+    .find((file) => file !== null && file.path === row.path && file.blobSha256 === row.blob_sha256);
+  return begunWith?.objectId === objectId
+    ? { ...row, moment_id: begunWith.latestMomentId }
+    : undefined;
 }
 
 /** How far back a change to a large file may start from the file that is here. */
@@ -475,7 +474,7 @@ export function applyCurrentFileOp(
     if (!versionId) return;
     const forkSnapshots = Array.isArray(payload.forkSnapshots) ? payload.forkSnapshots : [];
     const leftOut: number[] = [];
-    const taken = new Set<string>();
+    const named = new Set<string>();
     for (const [ordinal, rawSnapshot] of forkSnapshots.entries()) {
       const snapshot = asRecord(rawSnapshot);
       if (!snapshot || snapshot.forkBaseOnly === true) continue;
@@ -488,11 +487,13 @@ export function applyCurrentFileOp(
       const objectId = readableString(snapshot.objectId);
       if (objectId !== null && largeFiles.wasLarge(workspaceId, objectId)) {
         const file = { workspaceId, versionId, objectId, path: path ?? "", relaySeq };
-        if (!isFree || taken.has(objectId) || largeFiles.hadBefore(file)) {
+        // The index of what a version began with keeps the first name as well.
+        const isNamedAgain = named.has(objectId);
+        named.add(objectId);
+        if (!isFree || isNamedAgain || largeFiles.hadBefore(file)) {
           leftOut.push(ordinal);
           continue;
         }
-        taken.add(objectId);
       }
       if (!isFree) continue;
       putCurrentFile(statements, {
