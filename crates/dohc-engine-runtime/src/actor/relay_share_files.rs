@@ -1,8 +1,14 @@
 //! The files of a received share's page, which go on arriving when the pull that
 //! waits for them has to answer. The next pull takes them from here.
-use super::relay_file_downloads::{UNCLAIMED_FOR, ends_access};
+use super::relay_file_downloads::ends_access;
 use super::*;
+use dohc_engine_sync::ShareRefusals;
+use std::time::Duration;
 use tokio::time::Instant;
+
+/// How long they stay with no pull coming for them. The shares added to one home
+/// are pulled in turn, and each may wait half a minute for its files.
+const UNCLAIMED_FOR: Duration = Duration::from_secs(600);
 
 type SharedFile = Result<BlobDownloadResponse, RelayError>;
 
@@ -31,9 +37,17 @@ struct Arriving {
 
 /// The files that the pulls of one received share wait for, one batch at a time.
 #[derive(Clone, Default)]
-pub(super) struct ShareFiles(Arc<tokio::sync::Mutex<Arriving>>);
+pub(super) struct ShareFiles {
+    arriving: Arc<tokio::sync::Mutex<Arriving>>,
+    /// What the pulls of the page have refused so far.
+    refused: ShareRefusals,
+}
 
 impl ShareFiles {
+    pub(super) fn refused(&self) -> &ShareRefusals {
+        &self.refused
+    }
+
     /// The first files of `asked`, once at least one is here. None if none is by
     /// `answer_by`. Whatever is on its way goes on until `stop`.
     pub(super) async fn receive<F, Fut>(
@@ -42,6 +56,7 @@ impl ShareFiles {
         account: Option<&RelayConfiguration>,
         answer_by: Instant,
         stop: &CancellationToken,
+        closed: &CancellationToken,
         execute_io: &F,
     ) -> Option<Result<Vec<SharedFile>, RelayError>>
     where
@@ -49,14 +64,14 @@ impl ShareFiles {
         Fut: Future<Output = Result<RelayIoResponse, RelayError>> + Send + 'static,
     {
         // Another pull of this share may be waiting.
-        let mut arriving = tokio::time::timeout_at(answer_by, self.0.lock())
+        let mut arriving = tokio::time::timeout_at(answer_by, self.arriving.lock())
             .await
             .ok()?;
         if arriving.account.as_ref() != account {
             arriving.clear();
             arriving.account = account.cloned();
         }
-        self.watch(&mut arriving, stop);
+        self.watch(&mut arriving, closed);
         loop {
             arriving.asked_at = Some(Instant::now());
             let files = arriving.take(asked);
@@ -105,23 +120,24 @@ impl ShareFiles {
             Err(error) => ends_access(error),
         };
         // Another pull that waits here still wants them.
-        if done && let Ok(mut arriving) = self.0.try_lock() {
+        if done && let Ok(mut arriving) = self.arriving.try_lock() {
             arriving.clear();
+            self.refused.clear();
         }
     }
 
-    /// Drops everything once no pull comes for it any more, or on `stop`.
-    fn watch(&self, arriving: &mut Arriving, stop: &CancellationToken) {
+    /// Drops everything once no pull comes for it any more, or the store closes.
+    fn watch(&self, arriving: &mut Arriving, closed: &CancellationToken) {
         if std::mem::replace(&mut arriving.watched, true) {
             return;
         }
         let mut until = Instant::now() + UNCLAIMED_FOR;
-        let held = Arc::downgrade(&self.0);
-        let stop = stop.clone();
+        let held = Arc::downgrade(&self.arriving);
+        let closed = closed.clone();
         tokio::spawn(async move {
             loop {
                 tokio::select! {
-                    () = stop.cancelled() => {}
+                    () = closed.cancelled() => {}
                     () = tokio::time::sleep_until(until) => {}
                 }
                 let Some(held) = held.upgrade() else {
@@ -131,7 +147,7 @@ impl ShareFiles {
                 until = arriving
                     .asked_at
                     .map_or(until, |asked_at| asked_at + UNCLAIMED_FOR);
-                if stop.is_cancelled() || until <= Instant::now() {
+                if closed.is_cancelled() || until <= Instant::now() {
                     arriving.clear();
                     arriving.watched = false;
                     return;

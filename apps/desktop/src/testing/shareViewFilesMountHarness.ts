@@ -206,6 +206,7 @@ function mountMutationOwner(input: {
   target: PreparedShareViewFilesMount;
   initiallyRegistered: boolean;
   pull?: Parameters<typeof createShareViewFiles>[0]["pull"];
+  signedIn?: () => boolean;
 }) {
   let registered = input.initiallyRegistered;
   const requested = {
@@ -224,7 +225,9 @@ function mountMutationOwner(input: {
         : null,
     openStore: () => emptyMountStore(),
     resolveRelay: async () =>
-      input.pull ? { baseUrl: input.target.relayUrl!, token: "token" } : null,
+      input.pull && input.signedIn?.() !== false
+        ? { baseUrl: input.target.relayUrl!, token: "token" }
+        : null,
     pull:
       input.pull ??
       (async () => {
@@ -262,12 +265,14 @@ export async function createShareMountDirectoryThroughOwnerForTest(
   hostRoot: string,
   label: string,
   pull?: Parameters<typeof createShareViewFiles>[0]["pull"],
+  signedIn?: () => boolean,
 ): Promise<void> {
   const target = preparedMount(hostRoot, label);
   const { files } = mountMutationOwner({
     target,
     initiallyRegistered: false,
     ...(pull ? { pull } : {}),
+    ...(signedIn ? { signedIn } : {}),
   });
   await withExclusiveWorkspaceOperation(hostRoot, (_changed, lease) => files.mount(lease, target));
 }

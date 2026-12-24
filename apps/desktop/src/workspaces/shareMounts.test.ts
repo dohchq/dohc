@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile, rm, symlink, writeFile, mkdir } from "node:fs/promises";
+import { readdir, readFile, rm, symlink, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -347,6 +347,22 @@ describe("adding a share with a large file", () => {
     expect(shareRefreshSummary([row])).toBe(
       "Shares refreshed. 0 files updated. A large file is still downloading in alex.",
     );
+  });
+
+  it("is not added without its files once the person signs out", async () => {
+    const host = await tempHostRoot();
+    let signedIn = true;
+    const added = createShareMountDirectoryThroughOwnerForTest(
+      host,
+      "alex",
+      async () => {
+        signedIn = false;
+        throw new SharedFileArrivingError();
+      },
+      () => signedIn,
+    );
+    await expect(added).rejects.toBeInstanceOf(SharedFileArrivingError);
+    await expect(readdir(join(host, SHARED_WITH_ME_FOLDER))).resolves.toEqual([]);
   });
 });
 

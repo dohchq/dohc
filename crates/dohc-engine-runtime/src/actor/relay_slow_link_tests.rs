@@ -23,6 +23,8 @@ struct SlowLink {
     carried: Mutex<usize>,
     /// Refuses this file once.
     refused: Mutex<Option<usize>>,
+    /// The share's log calls this file text, which it is not.
+    called_text: Mutex<Option<usize>>,
     /// The next file fails once its bytes are here.
     fails_at_end: Mutex<bool>,
     /// How many files download now, and the most that ever did.
@@ -50,6 +52,7 @@ impl SlowLink {
             link: tokio::sync::Mutex::default(),
             carried: Mutex::default(),
             refused: Mutex::default(),
+            called_text: Mutex::default(),
             fails_at_end: Mutex::default(),
             at_once: Mutex::default(),
             log_takes: Mutex::default(),
@@ -111,6 +114,9 @@ impl SlowLink {
             let path = format!("notes/photo-{}.jpg", op.origin_seq);
             op.payload["path"] = path.clone().into();
             op.payload["payloadAfterPath"] = path.into();
+            if *self.called_text.lock().unwrap() == Some(op.origin_seq as usize) {
+                op.payload["payloadAfterContentKind"] = "text".into();
+            }
             dohc_engine_sync::ShareReplicationEnvelope {
                 origin_id: op.origin_id,
                 origin_seq: op.origin_seq,

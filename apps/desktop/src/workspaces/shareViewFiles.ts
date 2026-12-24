@@ -1261,12 +1261,16 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
             assertSameTarget(prepared, registered);
             assertActiveTarget(registered);
             const refresh = (): Promise<ShareViewReconcileOutcome> =>
-              reconcileWithOwner(lease, registered, "refresh", owner).catch((error: unknown) => {
-                const failure = error instanceof SetAsideRefreshError ? error.failure : error;
-                // A share is added with every file it has.
-                if (failure instanceof SharedFileArrivingError) return refresh();
-                throw error;
-              });
+              reconcileWithOwner(lease, registered, "refresh", owner).catch(
+                async (error: unknown) => {
+                  const failure = error instanceof SetAsideRefreshError ? error.failure : error;
+                  if (!(failure instanceof SharedFileArrivingError)) throw error;
+                  // A share is added with every file it has. Without its account a
+                  // refresh would find nothing new.
+                  if ((await dependencies.resolveRelay(registered)) === null) throw error;
+                  return refresh();
+                },
+              );
             const reconciled = await refresh();
             if (reconciled.kind !== "refresh" || "ok" in reconciled.outcome) {
               throw new Error("Share mount refresh returned an invalid result.");

@@ -662,6 +662,27 @@ describe("registered received-view handlers", () => {
     expect(h.reconcile).toHaveBeenCalledTimes(4);
   });
 
+  it("does not open a share as complete once another account signs in during its download", async () => {
+    const h = await harness();
+    h.reconcile.mockClear();
+    h.reconcile.mockImplementationOnce(async () => {
+      h.cache.set({ ...credentials, userId: "someone-else" });
+      return {
+        kind: "refresh" as const,
+        outcome: {
+          ok: false as const,
+          changedPaths: 0,
+          errorKind: "file-arriving" as const,
+          errorMessage: "still downloading",
+        },
+      };
+    });
+    await expect(
+      h.invoke(sharedViewAccessOperations.openSharedView.channel, h.openPayload),
+    ).rejects.toThrow("could not open the share");
+    expect(h.reconcile).toHaveBeenCalledOnce();
+  });
+
   it("registers open before refresh and rejects untrusted or malformed inputs before work", async () => {
     const h = await harness();
     expect([...h.handlers.keys()]).toEqual([

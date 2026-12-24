@@ -140,7 +140,7 @@ pub use relay::{
     SHARE_COMMENT_LEVEL_LOWERED, SMALL_BLOB_BYTES, SettlementPublicationRefusal, ShareBlobRequest,
     ShareBlobUploadRequest, ShareCollectionWriteRequest, ShareCollectionWriteResponse,
     ShareLogPushRequest, ShareProposalChange, ShareProposalSubmitOutcome,
-    ShareProposalSubmitRequest, ShareProposalSubmitResponse, ShareReachSignatures,
+    ShareProposalSubmitRequest, ShareProposalSubmitResponse, ShareReachSignatures, ShareRefusals,
     ShareReplicationEnvelope, ShareViewChangedPath, ShareViewPullOutcome, ShareViewRefusal,
     ShareViewRequest, ShareViewResponse, SharedChannelPullOutcome, SharedChannelPush,
     SharedChannelPushOutcome, SharedChannelRejection, SharedChannelRequest, SharedChannelResponse,

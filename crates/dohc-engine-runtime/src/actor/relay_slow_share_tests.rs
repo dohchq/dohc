@@ -1,6 +1,7 @@
 //! Files of a received share that cross a link too slow for one pull, asked for
 //! the way the app does: 30 seconds a pull.
 use super::super::relay_share_blob_tests::{pull_the_share, receiving_workspace};
+use super::super::relay_share_files::ShareFiles;
 use super::*;
 
 struct Receiver {
@@ -141,11 +142,12 @@ async fn shared_files_that_need_many_pulls_arrive_once_each() {
 #[tokio::test(start_paused = true)]
 async fn a_shared_file_stops_once_no_pull_comes_for_it() {
     let _held = hold_clock();
-    let receiver = receiver(SlowLink::new(1, 10 * KIB * KIB, 32 * KIB));
+    let receiver = receiver(SlowLink::new(1, 10 * KIB * KIB, 8 * KIB));
     assert!(arriving(&receiver.pull().await));
-    receiver.wait(Duration::from_secs(60)).await;
+    // Many shares can come before this one is asked about again.
+    receiver.wait(Duration::from_secs(500)).await;
     assert!(receiver.receives().await);
-    receiver.wait(Duration::from_secs(90)).await;
+    receiver.wait(Duration::from_secs(100)).await;
     assert!(!receiver.receives().await);
     // The next pull starts it over.
     assert!(arriving(&receiver.pull().await));
@@ -181,4 +183,61 @@ async fn a_shared_file_that_fails_between_two_pulls_fails_the_next_and_starts_ov
     );
     assert!(arriving(&receiver.pull().await));
     receiver.close();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_shared_file_arrives_behind_one_that_is_refused() {
+    let _held = hold_clock();
+    // The large file is asked for after the eight before it.
+    let mut files: Vec<_> = (0..8).map(|file| vec![200 + file; KIB]).collect();
+    files.push(vec![208; 2 * KIB * KIB]);
+    let link = SlowLink::with(files, 64 * KIB);
+    *link.called_text.lock().unwrap() = Some(0);
+    let within = link.needs() * 3 / 2;
+    let receiver = receiver(link);
+    let began = Instant::now();
+    let pulled = loop {
+        match receiver.pull().await {
+            Ok(RelayOperationOutcome::ShareViewPulled(pulled)) => break pulled,
+            other => assert!(arriving(&other), "{other:?}"),
+        }
+        assert!(began.elapsed() < within, "not here after {within:?}");
+    };
+    assert_eq!((pulled.changed_paths.len(), pulled.skipped), (8, 1));
+    // Every file crossed the link once.
+    let carried = *receiver.link.carried.lock().unwrap();
+    assert_eq!(carried, receiver.link.bytes());
+    receiver.close();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_sign_in_refused_earlier_does_not_stop_a_shared_file() {
+    let link = SlowLink::new(1, 2 * KIB * KIB, 64 * KIB);
+    let asked = [ShareBlobRequest {
+        share_id: "share".into(),
+        sha256: hex_sha256(&link.files[0]),
+    }];
+    let files = ShareFiles::default();
+    let closed = CancellationToken::new();
+    let receive = async |stop: &CancellationToken| {
+        let link = Arc::clone(&link);
+        let answer_by = Instant::now() + Duration::from_secs(15);
+        let answer = move |request, _token| {
+            let link = Arc::clone(&link);
+            async move { link.answer(request).await }
+        };
+        files
+            .receive(&asked, None, answer_by, stop, &closed, &answer)
+            .await
+    };
+    let refused = CancellationToken::new();
+    assert!(receive(&refused).await.is_none());
+    let carried = *link.carried.lock().unwrap();
+    // The next pull comes before anything else hears of it.
+    refused.cancel();
+    let stop = CancellationToken::new();
+    assert!(receive(&stop).await.is_none());
+    assert!(receive(&stop).await.is_none());
+    assert!(receive(&stop).await.is_some_and(|files| files.is_ok()));
+    assert!(*link.carried.lock().unwrap() <= carried + link.bytes() + KIB * KIB / 16);
 }

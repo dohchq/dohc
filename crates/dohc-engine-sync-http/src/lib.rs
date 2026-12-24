@@ -918,6 +918,9 @@ impl HttpRelayTransport {
         limit: Duration,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<BlobDownloadResponse, RelayError> {
+        if cancelled() {
+            return Err(cancelled_relay_request());
+        }
         let url = self.share_url(
             &req.share_id,
             &format!("/blobs/{}", encode_segment(&req.sha256)),

@@ -1562,7 +1562,10 @@ impl ActorHandle {
     {
         let transport = DeferredRelayTransport {
             native_settlements: relay.native_settlements,
-            continuation: dohc_engine_sync::PullContinuation::after(&self.pulls.whole_files),
+            continuation: dohc_engine_sync::PullContinuation::after(
+                &self.pulls.whole_files,
+                self.pulls.share_files.refused(),
+            ),
             ..DeferredRelayTransport::default()
         };
         let mut pull = match &operation {
@@ -1708,7 +1711,7 @@ impl ActorHandle {
                                 biased;
                                 () = token.cancelled() => return Err(RuntimeError::Cancelled),
                                 () = self.pulls.closed.cancelled() => return Err(RuntimeError::ActorUnavailable),
-                                received = self.pulls.share_files.receive(files, account, answer_by, &stop, &execute_io) => received,
+                                received = self.pulls.share_files.receive(files, account, answer_by, &stop, &self.pulls.closed, &execute_io) => received,
                             };
                             let Some(received) = received else {
                                 return Ok(RelayOperationOutcome::FilesArriving);
