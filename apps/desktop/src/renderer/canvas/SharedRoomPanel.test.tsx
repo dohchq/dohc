@@ -118,6 +118,25 @@ it("lets no one at View answer a poll or question, act on a Collection change, o
     expect((add as HTMLButtonElement).disabled).toBe(true);
 });
 
+it("shows no unsent answer at View, and drops it once the question is answered", async () => {
+  chat.ask("earlier", "m1", ["Ship it", "Hold"]);
+  const first = render(panel(atComment));
+  fireEvent.click(await screen.findByRole("button", { name: /Hold/ }));
+  expect(Object.keys(localStorage)).toHaveLength(1);
+  first.unmount();
+
+  const second = render(panel(atView));
+  const hold = await screen.findByRole("button", { name: /Hold/ });
+  expect(hold.dataset.chosen).not.toBe("true");
+  expect(Object.keys(localStorage)).toHaveLength(1);
+  second.unmount();
+
+  chat.settle("earlier", "m1", "elsewhere", "Ship it");
+  render(panel(atView));
+  await screen.findByTestId("chats-lane-decision-resolved");
+  await waitFor(() => expect(localStorage).toHaveLength(0));
+});
+
 it("shows this person's own posts as waiting to send or not sent, and sends them on Try again", async () => {
   const mine = (id: string, delivery: ChatMessageRecord["delivery"]) =>
     Object.assign(chat.post("earlier", id, `Post ${id}`), { delivery });

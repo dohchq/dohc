@@ -1,6 +1,15 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import { ChevronDown, ChevronLeft, ChevronRight, CircleHelp } from "lucide-react";
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { z } from "zod";
 import {
   CHAT_RESOLVES_MAX,
   type ChatDecisionRecord,
@@ -16,6 +25,7 @@ import {
 } from "../ui/controls";
 import { isComposingKey } from "../ui/keys";
 import { PollChoiceRow, PollOptions } from "./ChatPosts";
+import type { TextDraft } from "./textDraft";
 import { useToastsAbove } from "./toastClearance";
 
 export interface BatchPollItem {
@@ -27,6 +37,51 @@ export interface BatchPollDraft {
   mode: "option" | "other";
   option?: string;
   text: string;
+}
+
+// Unsent answers as their store keeps them, by question: the person's words,
+// and a marked choice by its place, so none of the question's text is kept.
+const UnsentAnswers = z.record(
+  z.string(),
+  z.object({ text: z.string(), choice: z.number().optional() }),
+);
+function readAnswers(saved: string): z.infer<typeof UnsentAnswers> {
+  try {
+    return UnsentAnswers.parse(JSON.parse(saved));
+  } catch {
+    return {};
+  }
+}
+const saveAnswers = (answers: TextDraft, next: z.infer<typeof UnsentAnswers>) =>
+  answers.set(Object.keys(next).length > 0 ? JSON.stringify(next) : "");
+
+function openDrafts(
+  saved: string,
+  decisionsByMessage: ReadonlyMap<string, ChatDecisionRecord>,
+): Map<string, BatchPollDraft> {
+  const open = new Map<string, BatchPollDraft>();
+  for (const [messageId, { text, choice }] of Object.entries(readAnswers(saved))) {
+    const decision = decisionsByMessage.get(messageId);
+    if (decision?.state !== "open") continue;
+    const option = choice === undefined ? undefined : decision.options?.[choice];
+    open.set(
+      messageId,
+      option === undefined ? { mode: "other", text } : { mode: "option", option, text },
+    );
+  }
+  return open;
+}
+
+// Clears the answers a send took, once it saved. The Room may have closed and
+// opened again by then, so one written since stays.
+export function takeAnswers(answers: TextDraft, messageIds: readonly string[]): () => void {
+  const sent = readAnswers(answers.get());
+  return () => {
+    const next = readAnswers(answers.get());
+    for (const id of messageIds)
+      if (JSON.stringify(next[id]) === JSON.stringify(sent[id])) delete next[id];
+    saveAnswers(answers, next);
+  };
 }
 
 export interface FormattedBatchPollReply {
@@ -263,28 +318,34 @@ export function formatBatchPollReply(
 
 export function useBatchPolls(input: {
   resetKey: string;
+  // Holds the unsent answers, so they outlast the view.
+  answers: TextDraft;
   locked?: boolean;
   messages: readonly ChatMessageRecord[];
   decisionsByMessage: ReadonlyMap<string, ChatDecisionRecord>;
   isExcluded?: (message: ChatMessageRecord) => boolean;
 }) {
-  const { resetKey, locked, messages, decisionsByMessage, isExcluded } = input;
+  const { resetKey, answers, locked, messages, decisionsByMessage, isExcluded } = input;
   const [sticky, setSticky] = useState<StickyBatchAnchor | null>(null);
-  const [drafts, setDrafts] = useState<ReadonlyMap<string, BatchPollDraft>>(new Map());
-  const draftsRef = useRef(drafts);
-  draftsRef.current = drafts;
+  const saved = useSyncExternalStore(answers.subscribe, answers.get, answers.get);
+  const drafts = useMemo(() => openDrafts(saved, decisionsByMessage), [decisionsByMessage, saved]);
+  // Two changes can come before the next render.
+  const latestDrafts = useCallback(
+    () => openDrafts(answers.get(), decisionsByMessage),
+    [answers, decisionsByMessage],
+  );
   const [activeId, setActiveId] = useState<string | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const prevIdsRef = useRef<readonly string[]>([]);
 
-  const { polls, stickyMatched } = useMemo(() => {
-    if (locked) return { polls: [] as BatchPollItem[], stickyMatched: false };
+  const { open, polls, stickyMatched } = useMemo(() => {
+    if (locked) return { open: [], polls: [] as BatchPollItem[], stickyMatched: false };
     const open = openTopLevelPolls(messages, decisionsByMessage, isExcluded);
     if (sticky) {
       const kept = stickyBatchPolls(messages, open, sticky);
-      if (kept.length > 0) return { polls: kept, stickyMatched: true };
+      if (kept.length > 0) return { open, polls: kept, stickyMatched: true };
     }
-    return { polls: latestBatchPolls(messages, open), stickyMatched: false };
+    return { open, polls: latestBatchPolls(messages, open), stickyMatched: false };
   }, [decisionsByMessage, isExcluded, locked, messages, sticky]);
   const active = polls.length >= 2 || stickyMatched;
   const pollIds = useMemo(
@@ -292,24 +353,53 @@ export function useBatchPolls(input: {
     [active, polls],
   );
 
-  const writeDrafts = useCallback((next: ReadonlyMap<string, BatchPollDraft>) => {
-    draftsRef.current = next;
-    setDrafts(next);
+  // A closed view's late write would undo what the next one saved.
+  const closed = useRef(false);
+  useEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
+    };
   }, []);
+  const writeDraft = useCallback(
+    (messageId: string, draft: BatchPollDraft | undefined) => {
+      if (closed.current) return;
+      const { [messageId]: _, ...next } = readAnswers(answers.get());
+      if (draft) {
+        const choice =
+          draft.option === undefined
+            ? -1
+            : (decisionsByMessage.get(messageId)?.options?.indexOf(draft.option) ?? -1);
+        next[messageId] = { text: draft.text, ...(choice >= 0 ? { choice } : {}) };
+      }
+      saveAnswers(answers, next);
+    },
+    [answers, decisionsByMessage],
+  );
+  useEffect(() => {
+    for (const messageId of Object.keys(readAnswers(saved)))
+      if (decisionsByMessage.get(messageId)?.state === "resolved") writeDraft(messageId, undefined);
+  }, [decisionsByMessage, saved, writeDraft]);
 
   useEffect(() => {
     setSticky(null);
-    writeDrafts(new Map());
     setActiveId(null);
     setCollapsed(false);
     prevIdsRef.current = [];
-  }, [resetKey, writeDrafts]);
+  }, [resetKey]);
 
   useEffect(() => {
     const ids = polls.map((poll) => poll.message.id);
-    const first = polls[0]?.message;
     if (!stickyMatched) {
-      if (ids.length >= 2 && first) {
+      // Only the dock shows a note beside a choice, so one that comes back
+      // with a note opens it for a lone question too.
+      const noted = open.find(({ item }) => {
+        const draft = drafts.get(item.message.id);
+        return draft?.mode === "option" && draft.text;
+      })?.item.message;
+      const first =
+        noted && !ids.includes(noted.id) ? noted : ids.length >= 2 ? polls[0]?.message : noted;
+      if (first) {
         setSticky({
           threadId: first.threadId,
           anchorId: first.id,
@@ -318,17 +408,6 @@ export function useBatchPolls(input: {
       } else if (sticky !== null) {
         setSticky(null);
       }
-    }
-    const existing = draftsRef.current;
-    if (
-      [...existing.keys()].some((key) => {
-        const decision = decisionsByMessage.get(key);
-        return !decision || decision.state !== "open";
-      })
-    ) {
-      writeDrafts(
-        new Map([...existing].filter(([key]) => decisionsByMessage.get(key)?.state === "open")),
-      );
     }
     if (ids.length === 0) {
       setActiveId(null);
@@ -346,93 +425,67 @@ export function useBatchPolls(input: {
         : (ids[0] ?? null);
     });
     prevIdsRef.current = ids;
-  }, [decisionsByMessage, polls, sticky, stickyMatched, writeDrafts]);
+  }, [drafts, open, polls, sticky, stickyMatched]);
 
   const pickOption = useCallback(
     (messageId: string, option: string) => {
-      const existing = draftsRef.current;
-      const previous = existing.get(messageId);
+      const drafts = latestDrafts();
+      const previous = drafts.get(messageId);
       const wasAnswered = isBatchDraftAnswered(previous);
-      const next = new Map(existing).set(messageId, {
-        mode: "option",
-        option,
-        text: previous?.text ?? "",
-      });
-      writeDrafts(next);
+      const draft: BatchPollDraft = { mode: "option", option, text: previous?.text ?? "" };
+      const next = drafts.set(messageId, draft);
+      writeDraft(messageId, draft);
       setCollapsed(false);
       setActiveId(
         !wasAnswered ? (nextUnansweredPollId(polls, next, messageId) ?? messageId) : messageId,
       );
     },
-    [polls, writeDrafts],
+    [latestDrafts, polls, writeDraft],
   );
 
   const selectOther = useCallback(
     (messageId: string) => {
-      const existing = draftsRef.current;
-      const previous = existing.get(messageId);
-      const next = new Map(existing);
-      if (previous?.mode === "other" && previous.text.trim().length === 0) {
-        next.delete(messageId);
-      } else {
-        next.set(messageId, { mode: "other", text: previous?.text ?? "" });
-      }
-      writeDrafts(next);
+      const previous = latestDrafts().get(messageId);
+      const off = previous?.mode === "other" && previous.text.trim().length === 0;
+      writeDraft(messageId, off ? undefined : { mode: "other", text: previous?.text ?? "" });
       setCollapsed(false);
       setActiveId(messageId);
     },
-    [writeDrafts],
+    [latestDrafts, writeDraft],
   );
 
   const changeText = useCallback(
     (messageId: string, text: string) => {
-      const existing = draftsRef.current;
-      const previous = existing.get(messageId);
-      const next = new Map(existing).set(
-        messageId,
-        previous ? { ...previous, text } : { mode: "other", text },
-      );
-      writeDrafts(next);
+      writeDraft(messageId, { mode: "other", ...latestDrafts().get(messageId), text });
     },
-    [writeDrafts],
+    [latestDrafts, writeDraft],
   );
 
   const selectSingleOption = useCallback(
     (messageId: string, option: string | undefined) => {
-      const existing = draftsRef.current;
-      const previous = existing.get(messageId);
-      const next = new Map(existing);
-      if (option === undefined) {
-        if (previous?.mode === "option") next.delete(messageId);
-      } else {
-        next.set(messageId, { mode: "option", option, text: "" });
-      }
-      writeDrafts(next);
+      if (option !== undefined) writeDraft(messageId, { mode: "option", option, text: "" });
+      else if (latestDrafts().get(messageId)?.mode === "option") writeDraft(messageId, undefined);
     },
-    [writeDrafts],
+    [latestDrafts, writeDraft],
   );
 
   const changeSingleOtherText = useCallback(
     (messageId: string, text: string) => {
-      const next = new Map(draftsRef.current);
-      if (text.length === 0) next.delete(messageId);
-      else next.set(messageId, { mode: "other", text });
-      writeDrafts(next);
+      writeDraft(messageId, text.length === 0 ? undefined : { mode: "other", text });
     },
-    [writeDrafts],
+    [writeDraft],
   );
 
-  const clear = useCallback(
-    (resolvedIds: ReadonlySet<string>) => {
-      writeDrafts(new Map([...draftsRef.current].filter(([key]) => !resolvedIds.has(key))));
-      setSticky(null);
-      setCollapsed(false);
-      setActiveId(null);
-    },
-    [writeDrafts],
-  );
+  const clear = useCallback(() => {
+    setSticky(null);
+    setCollapsed(false);
+    setActiveId(null);
+  }, []);
 
-  const format = useCallback(() => formatBatchPollReply(polls, draftsRef.current), [polls]);
+  const format = useCallback(
+    () => formatBatchPollReply(polls, latestDrafts()),
+    [latestDrafts, polls],
+  );
 
   return {
     polls,

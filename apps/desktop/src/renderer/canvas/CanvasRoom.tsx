@@ -354,6 +354,7 @@ const Room = memo(function Room({
     ctx.versionEpoch,
   );
   const [text] = useState(() => roomDraft(scope, report));
+  const [answers] = useState(() => roomDraft(scope + ":answers", report));
   const replyDraft = useRoomReplyDraft(scope, report);
   const { undoAgentRun } = ctx;
   const undoRun = useMemo(
@@ -488,7 +489,7 @@ const Room = memo(function Room({
           // The lane hears the workspace's activity itself. The desk's revision
           // counts the same activity, and passing it read each message twice.
           revision={0}
-          draft={{ text, poll, onPollChange }}
+          draft={{ text, answers, poll, onPollChange }}
           agents={agents}
           selectedAgent={selected}
           dispatchPaused={paused}

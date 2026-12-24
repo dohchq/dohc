@@ -64,6 +64,7 @@ export function SharedRoomPanel(props: {
   useEffect(() => void readAgain.current?.(), [room]);
   const scope = scopeOf(viewWorkspaceId, room);
   const draft = useSharedRoomDraft(viewWorkspaceId, room);
+  const answers = useMemo(() => roomDraft(scope + ":answers", keepQuiet), [scope]);
   const [poll, setPoll] = useState<ComposerPollDraft | null>(null);
   const replyDraft = useRoomReplyDraft(scope, keepQuiet);
   const [sending, setSending] = useState(false);
@@ -166,7 +167,12 @@ export function SharedRoomPanel(props: {
         channel={channel.value}
         revision={0}
         mentionCandidates={NO_CANDIDATES}
-        draft={{ text: draft ?? IDLE, poll, onPollChange: setPoll }}
+        draft={{
+          text: draft ?? IDLE,
+          answers,
+          poll,
+          onPollChange: setPoll,
+        }}
         {...(draft ? {} : { readOnly: unchecked ?? READ_ONLY })}
         messageFooter={delivery}
         onAskAgent={askAgent}
