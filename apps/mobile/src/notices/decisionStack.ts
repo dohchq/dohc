@@ -195,8 +195,10 @@ export function createDecisionStack(options: {
     const body = answers(question)
       .flatMap(({ write }) => (write.operation === "reply" ? [write.args.body] : []))
       .at(-1);
-    if (draft && (draft.selection?.kind === "option" || draft.otherText.trim() === body?.trim()))
-      drafts.clear(question.id);
+    if (!draft) return;
+    const { selection, otherText } = draft;
+    const held = selection?.kind === "option" ? selection.option : otherText;
+    if (held.trim() === body?.trim()) drafts.clear(question.id);
   };
   const written = (id: string) => (drafts.get(id)?.otherText.trim() ?? "") !== "";
   const meet = (target: MessageTarget, askedAtMs: number | null) => {

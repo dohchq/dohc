@@ -519,6 +519,21 @@ it("keeps what's written while an answer goes, and drops only what it sent", asy
   }
 });
 
+it("keeps a choice picked since the one its answer took", async () => {
+  for (const [later, left] of [
+    ["19:52", undefined],
+    ["21:07", "21:07"],
+  ] as const) {
+    const h = harness([1]);
+    await h.lists([1]);
+    await h.answer("19:52");
+    h.drafts.set(id(1), { selection: { kind: "option", option: later }, otherText: "" });
+    await h.lands();
+    const selection = h.drafts.get(id(1))?.selection;
+    expect(selection?.kind === "option" ? selection.option : undefined).toBe(left);
+  }
+});
+
 it("keeps a skip when the list lands before the workspaces do", async () => {
   const h = harness([1]);
   await h.lists([1]);
