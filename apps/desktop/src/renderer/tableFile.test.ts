@@ -1789,6 +1789,25 @@ describe("the warning says what is so, whoever can act on it", () => {
     expect(pc.entries()).toEqual([...a.queue.wanted().values()]);
   });
 
+  it("still once the session ran out, when what is wanted again had no room", async () => {
+    const { a, slowly, words } = await opened();
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    const file = slowly();
+    a.sent[0]!.answer.reject(refused("offline"));
+    await pass();
+    a.page.sync({ ...a, offline: true });
+    await pass();
+    const [save] = file.puts("Lisbon");
+    await save!.answers({
+      notKept: [{ key: save!.change.put[0]!.key, reason: "full" }],
+      gone: [],
+    });
+    expect([words(), tableDelivery("w")]).toEqual([[notKept], "attention"]);
+    await turn(stay("A", { expired: true }));
+    expect([words(), tableDelivery("w")]).toEqual([[notKept], "attention"]);
+  });
+
   // Main names a new address and a session that ran out in one answer, or in two before anything is asked for.
   it.each(["at once", "before the save"])(
     "when the server's address changes and the session runs out %s, there and at the first address again",

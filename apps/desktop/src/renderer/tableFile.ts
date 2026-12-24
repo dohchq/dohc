@@ -45,15 +45,10 @@ type Note = {
 /** Whether the file holds this, and nothing that is still out can replace it. */
 const holds = (note: Note, json: string): boolean =>
   note.saved === json && [...note.pending.values()].every((out) => out === json);
-/** Whether the file has this change as it was sent. After a restart that waits for the person, so it is as safe. */
-const hasSent = ({ saved }: Note, json: string): boolean => {
-  const {
-    sent: _sent,
-    uncertain: _,
-    sentRequest,
-    ...rest
-  } = JSON.parse(saved!) as PersistedOfflineWrite;
-  return sentRequest !== undefined && JSON.stringify(rest) === json;
+/** Whether after a restart a change goes again by itself from what the file has, instead of waiting for the person. */
+const goesByItself = (saved: string): boolean => {
+  const { uncertain, sentRequest } = JSON.parse(saved) as PersistedOfflineWrite;
+  return !uncertain && sentRequest === undefined;
 };
 /** Whether something else asked for since the last answer may still replace it. Main saves in the order it was asked. */
 const replaceable = (note: Note, json: string): boolean =>
@@ -287,11 +282,7 @@ export class TableFile {
     // Main answers again, so what still hangs from before goes again. What was forgotten may have made room.
     for (const note of notes.values()) {
       if (note.out?.slow && note.out.call < call) delete note.out;
-      if (removed && note.unfit !== undefined) {
-        // It is still not in the file, so the warning stays until it is, or a newer form is on its way.
-        if (!note.out && note.trouble === undefined) note.trouble = note.unfit;
-        delete note.unfit;
-      }
+      if (removed) delete note.unfit;
     }
     letGoElsewhere(gone);
     this.syncNow(notKept[0] && new Error(notKept[0].reason));
@@ -322,8 +313,8 @@ export class TableFile {
         // It is asked for next, unless there was no room.
         if (asksFor?.has(key)) return note.unfit === json;
         // Nothing asks for it now, so what counts is what the file has.
-        if (note.saved === json) return replaceable(note, json);
-        return note.saved === undefined || note.unfit !== undefined || !hasSent(note, json);
+        if (note.saved === undefined || note.unfit !== undefined) return true;
+        return note.saved !== json && goesByItself(note.saved);
       });
     });
   }
