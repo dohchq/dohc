@@ -98,7 +98,7 @@ export function sharedAccessRefusal(
   const share =
     audience === "canvas"
       ? "Only a person can include it, in dohc: open the canvas, choose Share, then Manage apps in that person’s menu."
-      : "Only a person can share it, in dohc: open the app, choose App access, then Share links.";
+      : "Only a person can publish it, in dohc: open the app’s widget menu and choose Publish app.";
   if (ended) return `This app was unpublished from this link. ${share}`;
   const added = addedAppAccess(
     live ?? { capabilities: [] },

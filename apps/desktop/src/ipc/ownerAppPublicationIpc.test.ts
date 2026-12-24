@@ -597,7 +597,7 @@ describe("owner app publication", () => {
     );
     expect(h.upload).not.toHaveBeenCalled();
     await expect(h.cli("w", prepareInput)).rejects.toThrow(
-      "This app calls outside services with a workspace secret. Share it in the dohc window: open the app, choose App access, then Share links.",
+      "This app calls outside services with a workspace secret. Publish it in the dohc window: open the app’s widget menu and choose Publish app.",
     );
     await h.approve(await h.prepare());
     const published = () =>

@@ -488,7 +488,7 @@ describe("deploy", () => {
     );
   };
   const ONLY_A_PERSON =
-    "Only a person can share it, in dohc: open the app, choose App access, then Share links.";
+    "Only a person can publish it, in dohc: open the app’s widget menu and choose Publish app.";
   /** The other door: a link, then prepare and approve. */
   const approveDirectly = async (h: ReturnType<typeof harness>) => {
     const { shareId, grantId } = h.server.links[0]!;
@@ -597,7 +597,7 @@ describe("deploy", () => {
         },
       }),
     );
-    await expect(h.deploy()).rejects.toThrow("Share it in the dohc window");
+    await expect(h.deploy()).rejects.toThrow("Publish it in the dohc window");
     expect(h.server.mutations()).toEqual([]);
   });
 
@@ -696,7 +696,7 @@ describe("rollback to an earlier version", () => {
     expect(await h.confirm(less)).toMatchObject({ kind: "deployed" });
     const before = h.server.mutations().length;
     await expect(h.call({ action: "rollback", appRoot: "app" })).rejects.toThrow(
-      "which the version people have now can't. Only a person can share it",
+      "which the version people have now can't. Only a person can publish it",
     );
     expect(h.server.mutations()).toHaveLength(before);
   });
@@ -1020,7 +1020,7 @@ describe("Room agents", () => {
     );
     const before = room.server.mutations().length;
     await expect(room.deploy()).rejects.toThrow(
-      "which the version people have now can't. Only a person can share it",
+      "which the version people have now can't. Only a person can publish it",
     );
     await expect(
       room.deploy({ approvalId: randomUUID(), candidateDigest: "a".repeat(64) }),

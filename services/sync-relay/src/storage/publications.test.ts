@@ -1028,7 +1028,7 @@ it("shares and reactivates an app that calls outside services only from the owne
     expect(response.status).toBe(409);
     expect(await response.json()).toMatchObject({
       error:
-        "This app calls outside services with a workspace secret. Share it in the dohc window: open the app, choose App access, then Share links.",
+        "This app calls outside services with a workspace secret. Publish it in the dohc window: open the app’s widget menu and choose Publish app.",
     });
   };
   await refused(await f.http("w/app-publications", link));

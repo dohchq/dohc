@@ -758,7 +758,7 @@ export async function createEverydayDesktop(
     );
     const active = locals.find((pub) => pub.active);
     const share =
-      "Only a person can share it, in dohc: open the app, choose App access, then Share links.";
+      "Only a person can publish it, in dohc: open the app’s widget menu and choose Publish app.";
     if (!active && locals.length)
       throw new Error(
         !pending.local

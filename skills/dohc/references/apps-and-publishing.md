@@ -223,7 +223,7 @@ A share link URL is a bearer credential at its stated access level: anyone holdi
 
 ### One-step deploy and rollback (`dohc_publish_app` `deploy`, `rollback`)
 
-A person shares an app that uses data for the first time, and any version that asks for more than the live one: in dohc, open the app, choose **App access**, then **Share links**. `deploy`, `rollback` and `approve` refuse it and say what it asks for. Tell the owner, then stop. The live version keeps running.
+A person shares an app that uses data for the first time, and any version that asks for more than the live one: in dohc, open the app’s widget menu and choose **Publish app**. `deploy`, `rollback` and `approve` refuse it and say what it asks for. Tell the owner, then stop. The live version keeps running.
 
 For an update whose access is unchanged, `deploy` does verify + prepare + approve in one call. A first `deploy` also creates the link once the owner confirms the review; it returns the bearer `appUrl` only on that first publish. Later updates and `rollback` never return the bearer URL.
 

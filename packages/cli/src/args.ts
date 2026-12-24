@@ -2179,7 +2179,7 @@ const workspaceNote =
 const widerAccessNote =
   "A new app that uses data, one that asks for more than its active approval allows, or one whose approval was removed waits for a person, who approves it in dohc under App access. approve and approveStaged refuse it from the CLI and MCP. Say what is waiting, then stop.";
 const sharedAccessNote =
-  "Outside dohc's window, people get only what the version they have now may use. A first version that uses data, one that asks for more, or a link whose app was unpublished waits for a person, who shares it in dohc. Say what is waiting, then stop.";
+  "Outside dohc's window, people get only what the version they have now may use. A first version that uses data, one that asks for more, or a link whose app was unpublished waits for a person, who chooses Publish app in the app’s widget menu. Say what is waiting, then stop.";
 const migrationApproval = "Review the result, then approve it with approveMigration.";
 const agentLabelNote =
   "agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.";
@@ -2576,7 +2576,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     notes: [
       "Defaults to the newest version the live one replaced, skipping versions the server operator disabled. Pass publicationId from list to choose another.",
       "Always returns deployReview for owner confirmation, because the stored bundle was never scanned for likely secrets on this computer. Confirm it with rollback, the approvalId, and the candidateDigest. Unavailable to Room agents.",
-      "An earlier version that uses more than the live one waits for a person, who republishes it in dohc under App access.",
+      "An earlier version that uses more than the live one waits for a person, who publishes it from the app’s widget menu in dohc.",
       "Refused while the server operator holds your app publishing, and when another device or agent changed the live version first.",
       agentLabelNote,
     ],

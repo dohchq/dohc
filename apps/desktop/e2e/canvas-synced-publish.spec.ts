@@ -1,10 +1,11 @@
 import { expect, test } from "@playwright/test";
 import { randomBytes, randomUUID } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { datasetDefinitionFromDrafts } from "../src/renderer/collections/datasetDefinitionFromDrafts";
 import { fieldCells } from "./helpers/dataCollection";
 import { launchDesktopApp, type LaunchedDesktopApp } from "./helpers/desktopApp";
-import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
+import { runDohcCli, waitForCliEndpoint, type DohcCliFailure } from "./helpers/dohcCli";
 import {
   copyAppLink,
   openAppLink,
@@ -134,6 +135,24 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
       await placeCanvasApp(page, APP);
     });
 
+    const deploy = () =>
+      cli<{ kind: string; first: boolean; unchanged?: true }>("app", "deploy", {
+        appRoot: APP,
+        operationId: randomUUID(),
+      });
+    const refused = () =>
+      deploy().then(
+        ({ kind }) => kind,
+        (error: DohcCliFailure) => error.stdout + error.stderr,
+      );
+    const PUBLISH_APP = "open the app’s widget menu and choose Publish app";
+    await test.step("An agent can't open the app's list to a link, and makes no link for it", async () => {
+      const refusal = await refused();
+      expect(refusal).toContain(`asks to use ${LIST}, and no one has shared that yet`);
+      expect(refusal).toContain(PUBLISH_APP);
+      expect(await cli("app", "list", { appRoot: APP })).toMatchObject({ publications: [] });
+    });
+
     const appUrl =
       await test.step("Publish from the widget menu with readable link labels", async () => {
         await page.getByRole("button", { name: "Fit to canvas" }).click();
@@ -178,6 +197,30 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
         return url;
       });
 
+    await test.step("An agent updates the published app within its access, and no further", async () => {
+      const file = (path: string) => join(workspace.rootPath, APP, path);
+      const saved = await readFile(file("app.publish.json"), "utf8");
+      const manifest = JSON.parse(saved);
+      const binding = manifest.dataset ?? Object.values(manifest.datasets)[0];
+      const { dataset } = await cli<{
+        dataset: { operations: Array<{ operationId: string; name: string }> };
+      }>("dataset", "describe", { datasetPath: `${LIST}/dataset.json` });
+      const list = dataset.operations.find((entry) => entry.name === "records.list")!;
+      if (binding.operations) binding.operations.push(list.name);
+      else binding.operationIds.push(list.operationId);
+      await writeFile(file("app.publish.json"), JSON.stringify(manifest, null, 2));
+      await expect
+        .poll(refused, { timeout: 60_000 })
+        .toContain(`asks to run "records.list" in ${LIST}`);
+      await writeFile(file("app.publish.json"), saved);
+      const html = await readFile(file("index.html"), "utf8");
+      await writeFile(file("index.html"), html.replaceAll("Orders form", "Orders form 2"));
+      await expect
+        .poll(async () => (await deploy()).unchanged ?? false, { timeout: 60_000 })
+        .toBe(false);
+      expect(await deploy()).toMatchObject({ kind: "deployed", first: false, unchanged: true });
+    });
+
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
     await desktop.close();
     desktop = null;
@@ -186,6 +229,7 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
       guest.on("pageerror", (error) => shared!.failures.push(error.message));
       await openAppLink(guest, appUrl);
       const form = guest.frameLocator("iframe");
+      await expect(form.getByText("Orders form 2").first()).toBeVisible();
       await form.getByLabel("Name", { exact: false }).fill("Synced Canvas Visitor");
       await form.getByRole("button", { name: "Submit", exact: true }).click();
       await expect(form.getByRole("status")).toHaveText("Response received.");

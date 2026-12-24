@@ -520,7 +520,7 @@ it("runs a shared app's outside calls on the server with the secret its owner ap
   // Only the desktop app shares it, and sharing names a secret the server must hold.
   expect(await (await share()).json()).toMatchObject({
     error:
-      "This app calls outside services with a workspace secret. Share it in the dohc window: open the app, choose App access, then Share links.",
+      "This app calls outside services with a workspace secret. Publish it in the dohc window: open the app’s widget menu and choose Publish app.",
   });
   clientKind = "desktop";
   expect(await (await share()).json()).toMatchObject({ error: /Add secret POSTHOG_KEY/ });
@@ -571,7 +571,7 @@ it("runs a shared app's outside calls on the server with the secret its owner ap
   clientKind = "browser";
   expect(await (await lifecycle("reactivate", 2)).json()).toMatchObject({
     error:
-      "This app calls outside services with a workspace secret. Share it in the dohc window: open the app, choose App access, then Share links.",
+      "This app calls outside services with a workspace secret. Publish it in the dohc window: open the app’s widget menu and choose Publish app.",
   });
   clientKind = "desktop";
   expect((await lifecycle("reactivate", 2)).status).toBe(200);

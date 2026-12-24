@@ -2052,7 +2052,7 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
             grantId: link.grantId,
           },
         });
-        return "The booking app works and has a share link. It takes bookings from anyone with the link, so it waits for you to share it: in dohc, open the app, choose App access, then Share links.";
+        return "The booking app works and has a share link. It takes bookings from anyone with the link, so it waits for you to share it: in dohc, open the app’s widget menu and choose Publish app.";
       },
     },
   },
