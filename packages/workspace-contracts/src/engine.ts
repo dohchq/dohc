@@ -1484,6 +1484,9 @@ export interface LinkedChatStore {
     reader: ChatAgentReader;
     threadId: ChatThreadId;
     upTo: { createdAtMs: number; messageId: ChatMessageId };
+    // The last message to arrive of those the agent was shown. Late messages
+    // that arrived up to it are read too. Without it, only `upTo` is.
+    lastArrivedMessageId?: ChatMessageId;
     expectedRevision?: number;
   }): Promise<ChatAgentReadState>;
   listAgentUnreadThreads(

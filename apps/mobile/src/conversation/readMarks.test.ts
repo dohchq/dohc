@@ -46,6 +46,20 @@ describe("a screen's read marks", () => {
   });
 });
 
+describe("a mark", () => {
+  it("says how many of the thread's messages the screen shows, so one that arrives late is marked too", () => {
+    const shown: number[] = [];
+    const data = {
+      markRead: (_thread: string, _message: string, _clears: boolean, count = 1) =>
+        void shown.push(count),
+    };
+    const before = [message("message-2", "thread-a", 2), message("message-3", "thread-b", 3)];
+    markShown(data, before, true, true);
+    markShown(data, [message("message-1", "thread-a", 1), ...before], true, true);
+    expect(shown).toEqual([1, 1, 2, 1]);
+  });
+});
+
 describe("a stream's chat lane", () => {
   const stream = (...messages: [threadId: string, at: number][]): GroupStream => ({
     kind: "stream",

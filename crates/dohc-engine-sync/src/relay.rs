@@ -3752,9 +3752,11 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 .map_err(local)?;
             let local_head =
                 local_max_origin_seq(store, workspace_id, &identity.origin_id).map_err(local)?;
-            Ok::<_, RelayError>((unadmitted, complete, local_head))
+            let page_reads =
+                crate::page_reads::PageReads::of(store, workspace_id, &held_ops).map_err(local)?;
+            Ok::<_, RelayError>((unadmitted, complete, local_head, page_reads))
         })();
-        let (unadmitted, bootstrap_complete, local_head) = match prepared_state {
+        let (unadmitted, bootstrap_complete, local_head, page_reads) = match prepared_state {
             Ok(state) => state,
             Err(error) => {
                 held_ops.truncate(fetched);
@@ -3766,12 +3768,13 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         drop(held_ops);
         let pull_token = prepared.pull_token().to_owned();
         let ordered = merge_by_origin(ops);
-        let progress = Self::begin_apply(
+        let mut progress = Self::begin_apply(
             ordered.len(),
             durable_origins,
             Holding::ByOrigin,
             unadmitted,
         );
+        progress.page_reads = page_reads;
         Ok((
             Box::new(OrdinaryFetch {
                 local_head,
@@ -4508,6 +4511,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             settlements: Default::default(),
             archived_protected: Vec::new(),
             unadmitted_bases,
+            page_reads: Default::default(),
             reader: Default::default(),
             check_failed: false,
         }
@@ -4990,6 +4994,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     true,
                     relay_namespace,
                     &p.unadmitted_bases,
+                    &p.page_reads,
                 ),
             }
         };
@@ -8358,6 +8363,8 @@ struct ApplyProgress {
     /// The documents whose waiting local base the relay can admit only
     /// after every base this pass holds, as its empty push showed.
     unadmitted_bases: crate::ydoc_apply::UnadmittedBases,
+    /// What the page's relay order says about its read marks.
+    page_reads: crate::page_reads::PageReads,
     /// What the pass's recoveries learned from the reader.
     reader: crate::moment_apply::open_artifacts::ReaderWait,
     /// Whether the reader failed a check of a note this pass applied.

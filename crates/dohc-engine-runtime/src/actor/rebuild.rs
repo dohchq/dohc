@@ -83,9 +83,15 @@ pub struct RebuildCarried {
 /// row whose thread, message, channel or bookmark the new store holds. The
 /// rest name what the new reach hides. A follow of a person or an agent and
 /// the feed's read position name nothing a reach hides.
-const CARRIED: [(&str, &str); 6] = [
+const CARRIED: [(&str, &str); 7] = [
     ("chat_thread_read_state", HELD_THREAD),
     ("chat_agent_read_state", HELD_THREAD),
+    // An agent's place comes with the late messages it has not seen.
+    (
+        "chat_late_messages",
+        "c.reader_kind = 'agent' AND EXISTS (SELECT 1 FROM main.chat_messages m \
+         WHERE m.workspace_id = c.workspace_id AND m.thread_id = c.thread_id AND m.message_id = c.message_id)",
+    ),
     (
         "chat_bookmarks",
         "EXISTS (SELECT 1 FROM main.chat_threads t WHERE t.workspace_id = c.workspace_id \

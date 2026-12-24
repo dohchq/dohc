@@ -235,6 +235,7 @@ fn each_agent_sees_a_message_that_named_it_until_that_agent_reads_it() {
                 30,
                 "asks-both",
                 None,
+                None,
                 40,
                 &NO_FAULTS,
             )
@@ -300,6 +301,86 @@ fn each_agent_sees_a_message_that_named_it_until_that_agent_reads_it() {
         unread(&mut store, "no-such-run", None).unwrap_err().code(),
         "run-not-found"
     );
+}
+
+/// A message from a computer whose clock is behind wakes the agent after it
+/// read newer ones. Its run is given the message, and the run's reply reads
+/// what it was given, and no other late message.
+#[test]
+fn a_run_is_given_a_message_that_arrived_behind_its_agents_place() {
+    let (_scratch, mut store) = store();
+    seed_channel(&mut store);
+    LinkedChatStore::new(&mut store)
+        .ensure_agent_channel(WS, "research", "Research", 11, &NO_FAULTS)
+        .expect("agent chat");
+    start_message(
+        &mut store,
+        "channel",
+        "group-thread",
+        "opening",
+        ChatActorKind::Human,
+        None,
+        None,
+        "Opening",
+        21,
+    );
+    let send = |store: &mut EngineStore, id: &str, at_ms: i64| {
+        send_waking(
+            store,
+            "group-thread",
+            id,
+            ChatActorKind::Human,
+            None,
+            &["research"],
+            "Can you look?",
+            at_ms,
+            &NO_FAULTS,
+        )
+        .expect("send");
+    };
+    let claim = |store: &mut EngineStore, run_id: &str| {
+        LinkedChatStore::new(store)
+            .claim_next_pending(WS, "research", run_id, "", None, 50, &NO_FAULTS)
+            .expect("claim")
+            .expect("a run");
+    };
+    let reads = |store: &mut EngineStore, run_id: &str, at_ms: i64, id: &str| {
+        LinkedChatStore::new(store)
+            .mark_thread_read_by_agent(
+                WS,
+                &run(run_id),
+                "group-thread",
+                at_ms,
+                id,
+                None,
+                None,
+                60,
+                &NO_FAULTS,
+            )
+            .expect("read");
+    };
+    let unread = |store: &mut EngineStore, run_id: &str| {
+        LinkedChatStore::new(store)
+            .list_agent_unread_requests(WS, &run(run_id), None, 10)
+            .expect("requests")
+            .into_iter()
+            .map(|request| request.message_id)
+            .collect::<Vec<_>>()
+    };
+
+    send(&mut store, "newer", 40);
+    claim(&mut store, "run-1");
+    reads(&mut store, "run-1", 40, "newer");
+    LinkedChatStore::new(&mut store)
+        .complete_dispatch(WS, "run-1", 0, 60, &NO_FAULTS)
+        .expect("complete");
+
+    send(&mut store, "late", 30);
+    claim(&mut store, "run-2");
+    assert_eq!(unread(&mut store, "run-2"), ["late"]);
+    send(&mut store, "later-still", 35);
+    reads(&mut store, "run-2", 40, "newer");
+    assert_eq!(unread(&mut store, "run-2"), ["later-still"]);
 }
 
 #[test]

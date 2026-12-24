@@ -1,12 +1,12 @@
 use super::{
-    AccountThreadReadCell, DeletedMessageLine, FeedCoordinateResolution, FollowTargetKind,
-    FollowTargetResolution, PENDING_CHAT_WORKSPACE_EXISTS_SQL, PendingChatRefusal,
-    PendingChatReplay, ReplicatedMessageAuthor, ThreadMessageResolution, ThreadReadResolution,
-    bump_chat_conversation_revision, deleted_message, erase_deleted_message,
-    index_replicated_chat_message_search_rows, insert_deleted_message, is_agent_id,
-    mark_live_bookmarks_pending, merge_account_thread_read, normalize_agent_owner_name,
+    AccountThreadReadCell, ArrivedMessage, DeletedMessageLine, FeedCoordinateResolution,
+    FollowTargetKind, FollowTargetResolution, PENDING_CHAT_WORKSPACE_EXISTS_SQL,
+    PendingChatRefusal, PendingChatReplay, ReplicatedMessageAuthor, ThreadMessageResolution,
+    ThreadReadResolution, apply_account_thread_read, bump_chat_conversation_revision,
+    deleted_message, erase_deleted_message, index_replicated_chat_message_search_rows,
+    insert_deleted_message, is_agent_id, mark_live_bookmarks_pending, normalize_agent_owner_name,
     normalize_author_user_id, normalize_body, normalize_display_name, normalize_reported_agent,
-    normalize_work_report, parse_mention_handles, personal_agent_may_post_in,
+    normalize_work_report, parse_mention_handles, personal_agent_may_post_in, record_late_message,
     record_message_delete, reported_agent_json, resolve_feed_coordinate, resolve_follow_target,
     resolve_thread_message, resolve_thread_read_coordinate, validate_replicated_link_author,
     work_report_json,
@@ -43,6 +43,8 @@ struct PendingThreadReadSet {
     last_read_created_at_ms: i64,
     last_read_message_id: String,
     at_ms: i64,
+    #[serde(default)]
+    late_message_ids: Option<Vec<String>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -508,7 +510,7 @@ fn replay_pending_chat_operation(
                     "chat thread read coordinate is not in its thread",
                 )),
                 ThreadReadResolution::Visible => {
-                    merge_account_thread_read(
+                    let missing = apply_account_thread_read(
                         tx,
                         &AccountThreadReadCell {
                             workspace_id,
@@ -520,8 +522,20 @@ fn replay_pending_chat_operation(
                             origin_id: &operation.origin_id,
                             origin_seq: operation.origin_seq,
                         },
+                        payload.late_message_ids.as_deref(),
+                        &[],
                     )?;
-                    Ok(PendingReplayOutcome::Applied)
+                    let Some(missing) = missing else {
+                        return Ok(PendingReplayOutcome::Applied);
+                    };
+                    park_pending_chat_operation(
+                        tx,
+                        workspace_id,
+                        operation,
+                        "thread-read-message",
+                        &missing,
+                    )?;
+                    Ok(PendingReplayOutcome::Deferred)
                 }
             }
         }
@@ -995,6 +1009,18 @@ fn apply_pending_message(
         &body,
     )?;
     bump_chat_conversation_revision(tx, workspace_id, &payload.thread_id)?;
+    record_late_message(
+        tx,
+        &ArrivedMessage {
+            workspace_id,
+            thread_id: &payload.thread_id,
+            message_id: &payload.message_id,
+            created_at_ms: payload.created_at_ms,
+            author_kind: &payload.author_kind,
+            author_user_id: author_user_id.as_deref(),
+            written_here: false,
+        },
+    )?;
     super::read_own_replicated_message(
         tx,
         workspace_id,

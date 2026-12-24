@@ -245,6 +245,27 @@ describe("a Room run's chat reads", () => {
     },
   );
 
+  it("counts a Room thread's late message alone when the messages after it are read", async () => {
+    const { raw, store } = fixture();
+    const own = messages.shop![1]!;
+    raw.listMessages = async () => [
+      { ...own, id: "late" },
+      { ...own, id: "read-1" },
+      { ...own, id: "read-2" },
+    ];
+    raw.listChannelThreads = async () => [
+      {
+        thread: thread("shop"),
+        messageCount: 3,
+        lastReadSequence: 0,
+        unreadCount: 1,
+        openDecisionCount: 0,
+      },
+    ];
+    const [summary] = await store.listChannelThreads({ workspaceId: W, channelId: "c-shop" });
+    expect(summary).toMatchObject({ messageCount: 3, lastReadSequence: 0, unreadCount: 1 });
+  });
+
   it("keeps a Room post's decision without another person's answer to it", async () => {
     const { raw, store } = fixture();
     raw.listGroupStream = async () =>

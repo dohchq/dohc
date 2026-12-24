@@ -1,0 +1,406 @@
+//! Messages that arrived behind a read place. A place is one point in time,
+//! so a message written offline, or on a computer whose clock is behind, can
+//! arrive with an earlier time than the place. `chat_late_messages` holds one
+//! row for each such message and each reader who has not seen it. A message is
+//! unread when it sorts after the place, or has a row with `read_here = 0`.
+//!
+//! A row's message is always at or before its reader's place: a row is made
+//! only there, and places move forward. So the two counts never overlap.
+
+use super::{AccountThreadReadCell, merge_account_thread_read};
+use crate::error::DomainError;
+use rusqlite::{OptionalExtension, Transaction, params};
+
+/// The most late messages one read record names. A read that covers more
+/// writes further records.
+pub const MAX_LATE_MESSAGE_IDS: usize = 100;
+
+/// A message just stored in its thread.
+#[derive(Debug, Clone, Copy)]
+pub struct ArrivedMessage<'a> {
+    pub workspace_id: &'a str,
+    pub thread_id: &'a str,
+    pub message_id: &'a str,
+    pub created_at_ms: i64,
+    pub author_kind: &'a str,
+    pub author_user_id: Option<&'a str>,
+    /// This copy wrote it, so a person's message with no account is the
+    /// person's own.
+    pub written_here: bool,
+}
+
+/// Keep a message that arrived behind a read place unread: for each account
+/// whose mark is past it, unless the message is the account's own, and, for a
+/// person's message, for each agent whose place is past it.
+pub fn record_late_message(
+    tx: &Transaction<'_>,
+    message: &ArrivedMessage<'_>,
+) -> Result<(), DomainError> {
+    let human = message.author_kind == "human";
+    tx.prepare_cached(
+        "INSERT OR IGNORE INTO chat_late_messages \
+         (workspace_id, reader_kind, reader_id, thread_id, message_id, created_at_ms) \
+         SELECT a.workspace_id, 'account', a.account_user_id, a.thread_id, ?3, ?4 \
+         FROM chat_account_thread_read_state a \
+         WHERE a.workspace_id = ?1 AND a.thread_id = ?2 AND a.keeps_late = 1 \
+           AND (a.last_read_created_at_ms, a.last_read_message_id) >= (?4, ?3) \
+           AND NOT (?5 AND (a.account_user_id IS ?6 OR (?7 AND ?6 IS NULL)))",
+    )
+    .map_err(DomainError::sql_persist)?
+    .execute(params![
+        message.workspace_id,
+        message.thread_id,
+        message.message_id,
+        message.created_at_ms,
+        human,
+        message.author_user_id,
+        message.written_here
+    ])
+    .map_err(DomainError::sql_persist)?;
+    if human {
+        tx.prepare_cached(
+            "INSERT OR IGNORE INTO chat_late_messages \
+             (workspace_id, reader_kind, reader_id, thread_id, message_id, created_at_ms) \
+             SELECT r.workspace_id, 'agent', r.agent_id, r.thread_id, ?3, ?4 \
+             FROM chat_agent_read_state r \
+             WHERE r.workspace_id = ?1 AND r.thread_id = ?2 \
+               AND (r.last_read_created_at_ms, r.last_read_message_id) >= (?4, ?3)",
+        )
+        .map_err(DomainError::sql_persist)?
+        .execute(params![
+            message.workspace_id,
+            message.thread_id,
+            message.message_id,
+            message.created_at_ms
+        ])
+        .map_err(DomainError::sql_persist)?;
+    }
+    Ok(())
+}
+
+/// A deleted message is unread for nobody.
+pub(super) fn forget_late_message(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    message_id: &str,
+) -> Result<(), DomainError> {
+    tx.execute(
+        "DELETE FROM chat_late_messages WHERE workspace_id = ?1 AND message_id = ?2",
+        params![workspace_id, message_id],
+    )
+    .map_err(DomainError::sql_persist)?;
+    Ok(())
+}
+
+/// Drop one account's row for a message, if it has one.
+pub fn read_late_message(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    account_user_id: &str,
+    thread_id: &str,
+    message_id: &str,
+) -> Result<(), DomainError> {
+    tx.execute(
+        "DELETE FROM chat_late_messages \
+         WHERE workspace_id = ?1 AND reader_kind = 'account' AND reader_id = ?2 \
+           AND thread_id = ?3 AND message_id = ?4",
+        params![workspace_id, account_user_id, thread_id, message_id],
+    )
+    .map_err(DomainError::sql_persist)?;
+    Ok(())
+}
+
+/// Which late messages a person's read on this copy covers.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum LateCover<'a> {
+    /// None: the person posted, which shows them nothing.
+    Nothing,
+    /// The first so many messages to arrive, as a thread lists them.
+    Arrived(i64),
+    /// Those at or before a message, as a phone lists them.
+    Through(i64, &'a str),
+}
+
+/// Take the late messages a read covers, with those read here earlier that no
+/// record names yet, and answer the ids a record must name. Without `journal`
+/// they stay as read here, for the next read that may publish. A message that
+/// never leaves this copy is read but not named, since another copy would
+/// wait for it.
+pub(super) fn take_covered_late_messages(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    account_user_id: &str,
+    thread_id: &str,
+    cover: LateCover<'_>,
+    journal: bool,
+) -> Result<Vec<String>, DomainError> {
+    let (first, through_at_ms, through_id) = match cover {
+        LateCover::Nothing => return Ok(Vec::new()),
+        LateCover::Arrived(count) => (Some(count), None, None),
+        LateCover::Through(created_at_ms, message_id) => {
+            (None, Some(created_at_ms), Some(message_id))
+        }
+    };
+    let covered: Vec<(String, bool)> = tx
+        .prepare_cached(
+            "SELECT l.message_id, m.author_user_id IS NOT NULL OR m.link_grant_id IS NOT NULL \
+               OR m.personal_agent_connection_id IS NOT NULL \
+             FROM chat_late_messages l \
+             JOIN chat_messages m ON m.workspace_id = l.workspace_id \
+               AND m.message_id = l.message_id \
+             WHERE l.workspace_id = ?1 AND l.reader_kind = 'account' AND l.reader_id = ?2 \
+               AND l.thread_id = ?3 \
+               AND (l.read_here = 1 OR m.message_order < ?4 \
+                 OR (l.created_at_ms, l.message_id) <= (?5, ?6)) \
+             ORDER BY l.created_at_ms, l.message_id",
+        )
+        .map_err(DomainError::sql_corrupt)?
+        .query_map(
+            params![
+                workspace_id,
+                account_user_id,
+                thread_id,
+                first,
+                through_at_ms,
+                through_id
+            ],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .map_err(DomainError::sql_corrupt)?
+        .collect::<Result<_, _>>()
+        .map_err(DomainError::sql_corrupt)?;
+    for (message_id, _) in &covered {
+        if journal {
+            read_late_message(tx, workspace_id, account_user_id, thread_id, message_id)?;
+        } else {
+            tx.execute(
+                "UPDATE chat_late_messages SET read_here = 1 \
+                 WHERE workspace_id = ?1 AND reader_kind = 'account' AND reader_id = ?2 \
+                   AND thread_id = ?3 AND message_id = ?4",
+                params![workspace_id, account_user_id, thread_id, message_id],
+            )
+            .map_err(DomainError::sql_persist)?;
+        }
+    }
+    Ok(if journal {
+        covered
+            .into_iter()
+            .filter_map(|(message_id, leaves)| leaves.then_some(message_id))
+            .collect()
+    } else {
+        Vec::new()
+    })
+}
+
+/// Apply an account's read record from another copy. The mark merges, and the
+/// late messages the record names are read, whether or not its mark wins. A
+/// record without the names comes from a dohc that keeps no late messages: when
+/// it moves the mark forward, everything at or before it is read, as that dohc
+/// shows it.
+///
+/// `arrived_later` holds messages already stored here that the relay took
+/// after the record, so whoever made the mark had not seen them.
+///
+/// Answers the first named message this copy does not hold yet. The caller
+/// parks the record on it and applies the record again when it arrives.
+pub fn apply_account_thread_read(
+    tx: &Transaction<'_>,
+    cell: &AccountThreadReadCell<'_>,
+    late_message_ids: Option<&[String]>,
+    arrived_later: &[String],
+) -> Result<Option<String>, DomainError> {
+    let before: Option<(i64, String)> = tx
+        .query_row(
+            "SELECT last_read_created_at_ms, last_read_message_id \
+             FROM chat_account_thread_read_state \
+             WHERE workspace_id = ?1 AND account_user_id = ?2 AND thread_id = ?3",
+            params![cell.workspace_id, cell.account_user_id, cell.thread_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(DomainError::sql_corrupt)?;
+    merge_account_thread_read(tx, cell, late_message_ids.is_some())?;
+    let moved = before
+        .as_ref()
+        .is_none_or(|(at_ms, id)| (*at_ms, id.as_str()) < (cell.created_at_ms, cell.message_id));
+    let Some(late_message_ids) = late_message_ids else {
+        if moved {
+            tx.execute(
+                "DELETE FROM chat_late_messages \
+                 WHERE workspace_id = ?1 AND reader_kind = 'account' AND reader_id = ?2 \
+                   AND thread_id = ?3",
+                params![cell.workspace_id, cell.account_user_id, cell.thread_id],
+            )
+            .map_err(DomainError::sql_persist)?;
+        }
+        return Ok(None);
+    };
+    if moved {
+        // One at or before the earlier mark already has its row, or was read.
+        let (after_at_ms, after_id) = before.unzip();
+        for message_id in arrived_later {
+            tx.prepare_cached(
+                "INSERT OR IGNORE INTO chat_late_messages \
+                 (workspace_id, reader_kind, reader_id, thread_id, message_id, created_at_ms) \
+                 SELECT workspace_id, 'account', ?2, thread_id, message_id, created_at_ms \
+                 FROM chat_messages \
+                 WHERE workspace_id = ?1 AND thread_id = ?3 AND message_id = ?4 \
+                   AND deleted_at_ms IS NULL AND (created_at_ms, message_id) <= (?5, ?6) \
+                   AND (?7 IS NULL OR (created_at_ms, message_id) > (?7, ?8)) \
+                   AND NOT (author_kind = 'human' AND author_user_id IS ?2)",
+            )
+            .map_err(DomainError::sql_persist)?
+            .execute(params![
+                cell.workspace_id,
+                cell.account_user_id,
+                cell.thread_id,
+                message_id,
+                cell.created_at_ms,
+                cell.message_id,
+                after_at_ms,
+                after_id
+            ])
+            .map_err(DomainError::sql_persist)?;
+        }
+    }
+    let mut missing = None;
+    for message_id in late_message_ids {
+        read_late_message(
+            tx,
+            cell.workspace_id,
+            cell.account_user_id,
+            cell.thread_id,
+            message_id,
+        )?;
+        if missing.is_none() && !message_stored(tx, cell.workspace_id, message_id)? {
+            missing = Some(message_id.clone());
+        }
+    }
+    Ok(missing)
+}
+
+fn message_stored(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    message_id: &str,
+) -> Result<bool, DomainError> {
+    tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM chat_messages WHERE workspace_id = ?1 AND message_id = ?2)",
+        params![workspace_id, message_id],
+        |row| row.get(0),
+    )
+    .map_err(DomainError::sql_corrupt)
+}
+
+/// Before an agent's place moves from `from` to `to`, keep each person's
+/// message between them unread when a newer message the place covers had
+/// already arrived before it: nothing says the agent saw it. The mark then
+/// clears those it names or showed.
+pub(super) fn keep_passed_messages_for_agent(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    reader: &str,
+    thread_id: &str,
+    from: (i64, &str),
+    to: (i64, &str),
+) -> Result<(), DomainError> {
+    // One walk from the newest message down, so a long thread stays linear.
+    tx.prepare_cached(
+        "INSERT OR IGNORE INTO chat_late_messages \
+         (workspace_id, reader_kind, reader_id, thread_id, message_id, created_at_ms) \
+         SELECT ?1, 'agent', ?2, ?3, message_id, created_at_ms FROM ( \
+           SELECT message_id, created_at_ms, message_order, author_kind, deleted_at_ms, \
+             MIN(message_order) OVER (ORDER BY created_at_ms DESC, message_id DESC \
+               ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS first_newer \
+           FROM chat_messages \
+           WHERE workspace_id = ?1 AND thread_id = ?3 \
+             AND (created_at_ms, message_id) > (?4, ?5) \
+             AND (created_at_ms, message_id) <= (?6, ?7)) \
+         WHERE author_kind = 'human' AND deleted_at_ms IS NULL AND message_order > first_newer",
+    )
+    .map_err(DomainError::sql_persist)?
+    .execute(params![
+        workspace_id,
+        reader,
+        thread_id,
+        from.0,
+        from.1,
+        to.0,
+        to.1
+    ])
+    .map_err(DomainError::sql_persist)?;
+    Ok(())
+}
+
+/// Drop an agent's rows for the message its mark names, those that arrived up
+/// to the last message it was shown, and the requests its run was given.
+pub(super) fn read_late_messages_by_agent(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    reader: &str,
+    thread_id: &str,
+    named_message_id: &str,
+    last_arrived_message_id: Option<&str>,
+    run_id: Option<&str>,
+) -> Result<(), DomainError> {
+    let shown_through: Option<i64> = match last_arrived_message_id {
+        None => None,
+        Some(message_id) => Some(
+            tx.query_row(
+                "SELECT message_order FROM chat_messages \
+                 WHERE workspace_id = ?1 AND thread_id = ?2 AND message_id = ?3",
+                params![workspace_id, thread_id, message_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(DomainError::sql_corrupt)?
+            .ok_or_else(|| DomainError::chat("message-not-found", "Chat message was not found."))?,
+        ),
+    };
+    tx.execute(
+        "DELETE FROM chat_late_messages \
+         WHERE workspace_id = ?1 AND reader_kind = 'agent' AND reader_id = ?2 \
+           AND thread_id = ?3 \
+           AND (message_id = ?4 \
+             OR message_id IN (SELECT m.message_id FROM chat_messages m \
+               WHERE m.workspace_id = ?1 AND m.thread_id = ?3 AND m.message_order <= ?5) \
+             OR message_id IN (SELECT d.trigger_message_id FROM chat_dispatch_ledger d \
+               WHERE d.workspace_id = ?1 AND d.agent_id = ?2 AND d.run_id = ?6))",
+        params![
+            workspace_id,
+            reader,
+            thread_id,
+            named_message_id,
+            shown_through,
+            run_id
+        ],
+    )
+    .map_err(DomainError::sql_persist)?;
+    Ok(())
+}
+
+/// How many late messages the account mark in alias `a` still has unread.
+pub(super) const LATE_UNREAD_COUNT: &str = "(SELECT COUNT(*) FROM chat_late_messages late \
+     WHERE late.workspace_id = a.workspace_id AND late.reader_kind = 'account' \
+       AND late.reader_id = a.account_user_id AND late.thread_id = a.thread_id \
+       AND late.read_here = 0)";
+
+/// The arrival position of the earliest late message the account mark in
+/// alias `a` still has unread. It comes before every message after the mark.
+pub(super) const FIRST_LATE_ORDER: &str = "(SELECT lm.message_order FROM chat_late_messages late \
+     JOIN chat_messages lm ON lm.workspace_id = late.workspace_id \
+       AND lm.message_id = late.message_id \
+     WHERE late.workspace_id = a.workspace_id AND late.reader_kind = 'account' \
+       AND late.reader_id = a.account_user_id AND late.thread_id = a.thread_id \
+       AND late.read_here = 0 \
+     ORDER BY late.created_at_ms, late.message_id LIMIT 1)";
+
+/// The message `alias` names is late and unread for the agent reader `?2` of
+/// workspace `?1`.
+pub(super) fn late_for_agent(alias: &str) -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM chat_late_messages late \
+           WHERE late.workspace_id = ?1 AND late.reader_kind = 'agent' AND late.reader_id = ?2 \
+             AND late.thread_id = {alias}.thread_id AND late.message_id = {alias}.message_id)"
+    )
+}

@@ -155,6 +155,7 @@ struct ChatAgentReadMarkParams {
     reader: ChatAgentReaderParams,
     thread_id: String,
     up_to: ChatAgentReadCoordinateParams,
+    last_arrived_message_id: Option<String>,
     expected_revision: Option<i64>,
 }
 
@@ -558,6 +559,7 @@ impl EngineService {
                 params.thread_id,
                 params.up_to.created_at_ms,
                 params.up_to.message_id,
+                params.last_arrived_message_id,
                 params.expected_revision,
                 now_ms()?,
                 cancellation.token(),

@@ -32,6 +32,7 @@ mod model;
 mod moment_apply;
 mod outbound;
 mod owner_private;
+mod page_reads;
 pub use owner_private::replay_retained_owner_private;
 mod owner_publication;
 mod settlement_publication;

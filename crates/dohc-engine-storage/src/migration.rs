@@ -3905,7 +3905,41 @@ pub(crate) static BASELINE_MIGRATIONS: &[Migration] = &[
         sql: V2_HISTORY_REFERENCE_INDEXES_DDL,
         sets_user_version: None,
     },
+    // A read place is one point in time, so a message that arrives later with
+    // an earlier time sits behind it. Each such message gets a row for every
+    // reader who has not seen it. The table starts empty and every stored mark
+    // keeps late messages, so an upgrade changes no count. A mark set by a
+    // record that names no late messages sets keeps_late to 0.
+    Migration {
+        ordinal: 124,
+        id: "v2-chat-late-messages",
+        sql: V2_CHAT_LATE_MESSAGES_DDL,
+        sets_user_version: None,
+    },
 ];
+
+// `read_here` is 1 once the person read the message while signed out, until a
+// mark that may publish tells their other copies.
+const V2_CHAT_LATE_MESSAGES_DDL: &str = "\
+CREATE TABLE chat_late_messages (
+    workspace_id  TEXT    NOT NULL,
+    reader_kind   TEXT    NOT NULL CHECK (reader_kind IN ('account', 'agent')),
+    reader_id     TEXT    NOT NULL,
+    thread_id     TEXT    NOT NULL,
+    message_id    TEXT    NOT NULL,
+    created_at_ms INTEGER NOT NULL,
+    read_here     INTEGER NOT NULL DEFAULT 0 CHECK (read_here IN (0, 1)),
+    PRIMARY KEY (workspace_id, reader_kind, reader_id, thread_id, message_id)
+) STRICT;
+CREATE INDEX chat_late_messages_by_message
+    ON chat_late_messages(workspace_id, message_id);
+ALTER TABLE chat_account_thread_read_state
+    ADD COLUMN keeps_late INTEGER NOT NULL DEFAULT 1 CHECK (keeps_late IN (0, 1));
+CREATE INDEX chat_account_thread_read_state_by_thread
+    ON chat_account_thread_read_state(workspace_id, thread_id);
+CREATE INDEX chat_agent_read_state_by_thread
+    ON chat_agent_read_state(workspace_id, thread_id);
+";
 
 const V2_HISTORY_REFERENCE_INDEXES_DDL: &str = "\
 CREATE INDEX moments_after_blob
@@ -6398,6 +6432,10 @@ mod tests {
                 "v2-history-reference-indexes",
                 "a3f98a7b9aa45556c9b1a230e86c76df0122af7c8fccb238febf20b187bec3f3",
             ),
+            (
+                "v2-chat-late-messages",
+                "3ad923e81bbb8858a1320f8a93e6b82ebb2e543546fb9b01f3bc7efdfb74c0ca",
+            ),
         ];
         assert_eq!(BASELINE_MIGRATIONS.len(), pinned.len());
         for (migration, (id, checksum)) in BASELINE_MIGRATIONS.iter().zip(pinned) {
@@ -7333,6 +7371,70 @@ mod tests {
             })
             .unwrap();
         assert_eq!(documents, 0, "documents leave with their replica");
+    }
+
+    /// Late messages start with none: a message that came late before the
+    /// upgrade stays read for each person and agent, and a rerun applies
+    /// nothing.
+    #[test]
+    fn late_messages_upgrade_leaves_every_read_place_as_it_was() {
+        let ctx = MigrationContext::current(1);
+        let dir = tempdir();
+        let path = dir.join("late-messages.db");
+        let mut conn = open_bare(&path);
+        let before = migration_index("v2-chat-late-messages");
+        assert_eq!(BASELINE_MIGRATIONS[before].ordinal, 124);
+        run_migrations(&mut conn, &BASELINE_MIGRATIONS[..before], &ctx, &NoFaults).unwrap();
+        conn.execute_batch(
+            "INSERT INTO chat_account_thread_read_state \
+               (workspace_id,account_user_id,thread_id,last_read_created_at_ms, \
+                last_read_message_id,updated_at_ms,origin_id,origin_seq) \
+             VALUES ('ws','owner','t-1',20,'m-2',30,'peer',1);",
+        )
+        .unwrap();
+        assert_eq!(
+            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap(),
+            MigrationOutcome::Applied { newly_applied: 1 }
+        );
+        let mark: (i64, String, i64) = conn
+            .query_row(
+                "SELECT last_read_created_at_ms,last_read_message_id,keeps_late \
+                 FROM chat_account_thread_read_state",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(mark, (20, "m-2".to_owned(), 1));
+        let late: i64 = conn
+            .query_row("SELECT COUNT(*) FROM chat_late_messages", [], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(late, 0);
+        // Each message that arrives looks for the places it is behind.
+        for (table, index) in [
+            (
+                "chat_account_thread_read_state",
+                "chat_account_thread_read_state_by_thread",
+            ),
+            ("chat_agent_read_state", "chat_agent_read_state_by_thread"),
+        ] {
+            let plan: String = conn
+                .query_row(
+                    &format!(
+                        "EXPLAIN QUERY PLAN SELECT last_read_message_id FROM {table} \
+                         WHERE workspace_id='ws' AND thread_id='t-1'"
+                    ),
+                    [],
+                    |row| row.get(3),
+                )
+                .unwrap();
+            assert!(plan.contains(index), "{table}: {plan}");
+        }
+        assert_eq!(
+            run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap(),
+            MigrationOutcome::Applied { newly_applied: 0 }
+        );
     }
 
     /// Account thread reads add their tables and let a mark park for its

@@ -10,10 +10,10 @@ import type { AgentRooms } from "../workspaces/sharedRoomRequests";
 // reaches an agent under the conditions that reach it today. A message is read
 // once the tool took it, so what is unread is what still waits.
 //
-// An agent's read place in a chat thread is one point in time, as it is for
-// `dohc chat show` and a reply. A message that reaches this computer later
-// with an earlier time than one already forwarded in its chat thread is read
-// already, and is not forwarded.
+// An agent's read place in a chat thread is one point in time. A message that
+// reaches this computer later with an earlier time than that place stays
+// unread until it is marked by name, so it is forwarded too. Each mark names
+// the one message it is for.
 
 /** How dohc gives a message to a tool that holds agent threads. */
 export interface AgentThreadTool {
@@ -380,12 +380,13 @@ export function createForwarding(dependencies: ForwardingDependencies) {
      * forwards for the agent while it runs.
      */
     async setAside(workspaceId: string, agent: ServedAgent): Promise<void> {
-      const last = new Map<string, Request>();
+      // Marking the last of a thread would leave a late message before it unread.
+      const met: Request[] = [];
       await eachUnread(workspaceId, agent, async (request) => {
-        last.set(request.threadId, request);
+        met.push(request);
         return true;
       });
-      for (const request of last.values()) await markRead(workspaceId, agent, request);
+      for (const request of met) await markRead(workspaceId, agent, request);
     },
     /**
      * Ends a workspace's work and its wait to try again, and takes back its

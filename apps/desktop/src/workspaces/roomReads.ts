@@ -186,7 +186,8 @@ export function roomRunReads(
       thread: await renamed(found.thread),
       messageCount: kept.length,
       lastReadSequence: read,
-      unreadCount: kept.length - read,
+      // Messages after the first unread one can be read, when that one came late.
+      unreadCount: Math.min(kept.length - read, found.unreadCount),
       openDecisionCount,
       ...(openingMessage && keep(openingMessage)
         ? {

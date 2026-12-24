@@ -136,12 +136,14 @@ pub fn apply_replication_envelope(
         false,
         None,
         &Default::default(),
+        &Default::default(),
     )
 }
 
 /// `relay_namespace` names the feed a pull read `envelope` from, when the
 /// pull's trusted configuration names one. `unadmitted` holds the pull's
-/// documents whose base the relay can admit only after `envelope`.
+/// documents whose base the relay can admit only after `envelope`, and
+/// `page_reads` what the pulled page's order says about its read marks.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_replication_envelope_in_batch(
     store: &mut EngineStore,
@@ -152,6 +154,7 @@ pub(crate) fn apply_replication_envelope_in_batch(
     batch_inactive: bool,
     relay_namespace: Option<&str>,
     unadmitted: &crate::ydoc_apply::UnadmittedBases,
+    page_reads: &crate::page_reads::PageReads,
 ) -> Result<ApplyOutcome<RoutedApply>, SyncError> {
     if envelope
         .origin_id
@@ -265,7 +268,7 @@ pub(crate) fn apply_replication_envelope_in_batch(
     }
     let result = match route {
         OwnedRoute::Chat => map_applied(
-            crate::apply_chat_envelope(store, envelope, faults),
+            crate::apply::apply_chat_envelope_in_page(store, envelope, faults, page_reads),
             |automation_claims| RoutedApply {
                 automation_claims,
                 ..RoutedApply::default()

@@ -583,6 +583,22 @@ describe("a thread's deleted message", () => {
   });
 });
 
+describe("a workspace's read marks", () => {
+  it("sends a mark at the same message again when the screen shows more of the thread, as when one arrives late", async () => {
+    const server = testServer();
+    const path = "/sync/ws-a/ops/markRead";
+    server.on("POST", path, ops({ ok: true }, "0.1.1"), ops({ ok: true }, "0.1.1"));
+    const { data } = open(server);
+    await data.markRead("thread-1", "message-2", false, 1);
+    await data.markRead("thread-1", "message-2", false, 1);
+    expect(count(server, path)).toBe(1);
+    await data.markRead("thread-1", "message-2", false, 2);
+    await data.markRead("thread-1", "message-2", false, 2);
+    expect(count(server, path)).toBe(2);
+    data.stop();
+  });
+});
+
 describe("narrow file invalidation", () => {
   it("conservatively invalidates file-dependent views on path takeover when views.files has no subscriber", async () => {
     const server = testServer();
