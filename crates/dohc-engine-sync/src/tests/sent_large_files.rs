@@ -1077,7 +1077,8 @@ fn a_film_that_is_large_again_is_sent() {
 /// when the film was large still can't go as they were made.
 #[test]
 fn a_film_that_is_ordinary_again_sends_none_of_its_large_changes() {
-    let then: [&dyn Fn(&mut Computer); 3] = [
+    let then: [&dyn Fn(&mut Computer); 4] = [
+        &|desk| desk.rename("film.mov", "cut.mov"),
         &|desk| {
             desk.save("film.mov", 2);
             desk.save("film.mov", 0);

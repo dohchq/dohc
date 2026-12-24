@@ -584,7 +584,7 @@ pub(crate) fn send_in_tx(
 /// Whether the change `moment_id` can't be sent as it was made, because it
 /// belongs to a large file, or to one that was large before it was first sent.
 /// Such a file's earlier changes were never sent, and its first one is built.
-/// Neither is one that a later change already went without.
+/// Neither is one that was sent, or that a later change already went without.
 pub(crate) fn is_built_to_send(
     conn: &Connection,
     file: &LargeFile,
@@ -605,7 +605,7 @@ pub(crate) fn is_built_to_send(
                  AND r.apply_disposition='applied' \
                  AND json_extract(r.payload_json,'$.momentId')=+n.moment_id \
                WHERE n.workspace_id=m.workspace_id AND n.version_id=m.version_id \
-                 AND n.object_id=m.object_id AND n.moment_order>m.moment_order \
+                 AND n.object_id=m.object_id AND n.moment_order>=m.moment_order \
                  AND COALESCE(n.sync_record_only,0)=0)) \
          FROM moments m WHERE m.workspace_id=?1 AND m.moment_id=?2"
     ))
