@@ -8,7 +8,7 @@ import {
   type PushMessage,
 } from "../chatMessageInterest";
 import type { StorageContext } from "./context";
-import { alertsOwnQuestion } from "./openQuestions";
+import { alertsOwnQuestion, questionIsOpen } from "./openQuestions";
 import {
   phoneAlertAllowed,
   phoneAlertCategory,
@@ -172,27 +172,28 @@ function senderKey(storage: StorageContext, message: PushMessage): string {
   return `link:${String(grant ?? message.linkPrincipalId)}`;
 }
 
-/**
- * Of a chat's waiting alerts, a phone gets the latest one, and each question its owner's own agent asked. An agent's new
- * message isn't known for a question yet, since its decision comes after it, so `unsettled` leaves it out.
- */
+/** Of a chat's waiting alerts, a phone gets the latest one, and each question its owner's own agent asked. */
 function dropOlderPhoneAlerts(
   storage: StorageContext,
   row: { generation: number; workspaceId: string; threadId: string },
   nowMs: number,
-  unsettled: number | null = null,
-): boolean {
+): void {
   const thread = [row.generation, row.workspaceId, row.threadId] as const;
-  const { changes } = storage.db
+  storage.db
     .prepare(`UPDATE ${TABLE} AS d SET state = 'dropped' WHERE generation = ? AND workspace_id = ?
       AND thread_id = ? AND state = 'pending' AND (lease_until_ms IS NULL OR lease_until_ms <= ?)
       AND relay_seq < (SELECT max(n.relay_seq) FROM ${TABLE} n WHERE n.generation = ? AND n.workspace_id = ?
-        AND n.thread_id = ? AND n.state = 'pending' AND n.expires_at_ms > ? AND n.relay_seq IS NOT ?
+        AND n.thread_id = ? AND n.state = 'pending' AND n.expires_at_ms > ?
         AND NOT ${alertsOwnQuestion("n")})
       AND NOT ${alertsOwnQuestion("d")}`)
-    .run(...thread, nowMs, ...thread, nowMs, unsettled);
-  return Number(changes) > 0;
+    .run(...thread, nowMs, ...thread, nowMs);
 }
+
+/** Whether the message is a question the account's own agent asked, answered by now. Its alert would say nothing new. */
+const answered = (storage: StorageContext, message: PushMessage | null, userId: string) =>
+  message !== null &&
+  isOwnAgentMessage(message, userId) &&
+  questionIsOpen(storage, message) === false;
 
 interface DeliveryRow {
   workspaceId: string;
@@ -249,12 +250,7 @@ function insertDelivery(storage: StorageContext, row: DeliveryRow, nowMs: number
     return;
   }
   if (row.installationId === null && row.relaySeq !== null)
-    dropOlderPhoneAlerts(
-      storage,
-      row,
-      nowMs,
-      row.senderKey === `user:${row.userId}` ? row.relaySeq : null,
-    );
+    dropOlderPhoneAlerts(storage, row, nowMs);
 }
 
 /**
@@ -299,6 +295,7 @@ export function recordPushArrival(
       !isOwnAgentMessage(message, userId) ||
       !pushMessageAccess(storage, message, userId) ||
       !phoneCanShow(storage, userId, workspaceId, threadId) ||
+      answered(storage, message, userId) ||
       !phoneAlertAllowed(readPushNotificationPreferences(storage, userId, nowMs), {
         workspaceId,
         category: "agent",
@@ -315,7 +312,6 @@ export function recordPushArrival(
       storage,
       { generation: Number(row.generation), workspaceId, threadId },
       nowMs,
-      relaySeq,
     );
   }
 }
@@ -338,6 +334,7 @@ export function recordPushDeliveries(
   const native =
     apnsConfigured &&
     phoneCanShow(storage, userId, workspaceId, threadId) &&
+    !answered(storage, message, userId) &&
     phoneAlertAllowed(readPushNotificationPreferences(storage, userId, nowMs), {
       workspaceId,
       category: phoneAlertCategory(message, userId, reason),
@@ -410,7 +407,8 @@ export function recordNoticePushDeliveries(
       expiresAtMs <= nowMs ||
       !message ||
       !isOwnAgentMessage(message, userId) ||
-      !pushMessageAccess(storage, message, userId)
+      !pushMessageAccess(storage, message, userId) ||
+      answered(storage, message, userId)
     )
       return;
     relaySeq = message.relaySeq;
@@ -503,20 +501,20 @@ export function claimPushDelivery(
         PUSH_SENDER_ATTEMPTS_PER_MINUTE,
       );
     let row = next();
-    // Its chat's questions are known by now, so the alerts a newer one replaces go before any is sent.
+    // One answered while it waited takes none of its sender's attempts.
     while (
       row?.installation_id === null &&
-      dropOlderPhoneAlerts(
+      answered(
         storage,
-        {
-          generation: Number(row.generation),
-          workspaceId: String(row.workspace_id),
-          threadId: String(row.thread_id),
-        },
-        nowMs,
+        readPushMessage(storage, Number(row.relay_seq)),
+        String(row.account_user_id),
       )
-    )
+    ) {
+      db.prepare(`UPDATE ${TABLE} SET state = 'dropped' WHERE delivery_id = ?`).run(
+        String(row.delivery_id),
+      );
       row = next();
+    }
     if (!row) return null;
     const userId = String(row.account_user_id);
     db.prepare(

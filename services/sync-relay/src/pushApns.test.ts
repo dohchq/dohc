@@ -382,7 +382,8 @@ it("sends no alert for a question already answered, also when the answer comes a
   await second.runOnce();
   await second.close();
   expect(f.apple.requests).toEqual([]);
-  expect(f.rows().map((row) => row.state)).toEqual(["dropped", "dropped"]);
+  // The first was never queued.
+  expect(f.rows().map((row) => [row.message_id, row.state])).toEqual([["late", "dropped"]]);
 });
 
 it("tries an open question again behind a newer alert, until it is answered", async () => {
@@ -448,30 +449,83 @@ it("keeps an older alert that a question doesn't replace, and drops one an ordin
   expect(await sent()).toEqual(["second", "newer"]);
 });
 
+it.each([
+  ["with its answers in the same batch", 110, true],
+  ["with its answers after it", 90, false],
+] as const)(
+  "lets a backlog of answered questions hold up no other alert, %s",
+  async (_, count, together) => {
+    const f = await relay();
+    const ids = Array.from({ length: count }, (_each, n) => `q-${n}`);
+    const answers = ids.map((id) => decides(id, "resolved", 3));
+    f.append(
+      "w-owner",
+      [...ids.flatMap((id) => asks(id)), ...(together ? answers : []), ...asks("open")],
+      "owner-agent",
+    );
+    if (!together) f.append("w-owner", answers, "owner");
+    f.say("alice", "owner", "mention", "other-thread", "@Kim lunch?");
+    const nowMs = Date.now();
+    const sender = f.sender({ now: () => nowMs });
+    while (await sender.runOnce());
+    await sender.close();
+    expect(
+      f.apple.requests.map(({ body }) => (JSON.parse(body) as { messageId: string }).messageId),
+    ).toEqual(["open", "mention"]);
+  },
+);
+
+it("alerts for a question with more decisions than it reads as for any other message", async () => {
+  const f = await relay();
+  f.append("w-owner", asks("question"), "owner-agent");
+  for (let batch = 0; batch < 3; batch += 1)
+    f.append(
+      "w-owner",
+      Array.from({ length: 400 }, (_, n) => decides("question", "open", 3 + batch * 400 + n)),
+      "alice",
+    );
+  const from = Date.now();
+  const sender = f.sender();
+  await sender.runOnce();
+  await sender.close();
+  const expiration = Number(f.apple.requests[0]!.headers["apns-expiration"]);
+  expect(expiration).toBeLessThanOrEqual(Math.floor(from / 1000) + 65);
+});
+
 it("counts a decision only in the thread that holds the question", async () => {
   const f = await relay();
   const [message] = asks("question");
-  const elsewhere = { ...decides("question", "resolved", 3), opKind: "chat.decision.set" };
+  const elsewhere = decides("question", "resolved", 3);
   elsewhere.payload = { ...elsewhere.payload, threadId: "other-thread" };
   f.append("w-owner", [message!, elsewhere], "owner-agent");
   const from = Date.now();
   const sender = f.sender();
   await sender.runOnce();
-  await sender.close();
   expect(f.apple.requests).toHaveLength(1);
   const expiration = Number(f.apple.requests[0]!.headers["apns-expiration"]);
   expect(expiration).toBeLessThanOrEqual(Math.floor(from / 1000) + 65);
+
+  // So the chat's next message replaces it while it waits.
+  const [waiting] = asks("waiting");
+  const other = decides("waiting", "open", 3);
+  other.payload = { ...other.payload, threadId: "other-thread" };
+  f.append("w-owner", [waiting!, other], "owner-agent");
+  f.say("alice", "owner", "newer", "team-thread", "@Kim dinner?");
+  while (await sender.runOnce());
+  await sender.close();
+  expect(f.rows().map((row) => [row.message_id, row.state])).toEqual([
+    ["question", "sent"],
+    ["waiting", "dropped"],
+    ["newer", "sent"],
+  ]);
 });
 
 it.each(["answered", "open"])(
   "sends no alert for an %s question from before a restore",
   async (state) => {
     const f = await relay();
-    f.append(
-      "w-owner",
-      [...asks("question"), ...(state === "answered" ? [decides("question", "resolved", 3)] : [])],
-      "owner-agent",
-    );
+    f.append("w-owner", asks("question"), "owner-agent");
+    if (state === "answered") f.append("w-owner", [decides("question", "resolved", 3)], "owner");
     expect(
       f.storage.rotateWorkspaceIdentity({
         workspaceId: "w-owner",
