@@ -7,6 +7,7 @@
 use std::ffi::OsString;
 use std::fs::File;
 use std::io;
+use std::mem::offset_of;
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::AsRawHandle;
@@ -17,10 +18,11 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED,
-    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx,
-    GetFinalPathNameByHandleW, SYNCHRONIZE, VOLUME_NAME_DOS,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_BOTH_DIR_INFO, FILE_ID_EXTD_DIR_INFO,
+    FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_NAME_NORMALIZED, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdBothDirectoryInfo,
+    FileIdBothDirectoryRestartInfo, FileIdExtdDirectoryInfo, FileIdExtdDirectoryRestartInfo,
+    GetFileInformationByHandleEx, GetFinalPathNameByHandleW, SYNCHRONIZE, VOLUME_NAME_DOS,
 };
 
 const SHARE_ALL: u32 = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
@@ -122,25 +124,70 @@ pub struct Entry {
     pub link: bool,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    /// The 128-bit file ID, from [`list_with_ids`] only.
+    pub id: Option<[u8; 16]>,
 }
+
+/// The records Windows fills a buffer with. Both kinds hold their sizes, times
+/// and attributes at the same places, and these at their own.
+struct Records {
+    restart: FILE_INFO_BY_HANDLE_CLASS,
+    next: FILE_INFO_BY_HANDLE_CLASS,
+    /// A reparse point's tag.
+    tag: usize,
+    name: usize,
+    id: Option<usize>,
+}
+
+const EVERY_VOLUME: Records = Records {
+    restart: FileIdBothDirectoryRestartInfo,
+    next: FileIdBothDirectoryInfo,
+    // In place of its extended attributes' size.
+    tag: offset_of!(FILE_ID_BOTH_DIR_INFO, EaSize),
+    name: offset_of!(FILE_ID_BOTH_DIR_INFO, FileName),
+    id: None,
+};
+
+const WITH_IDS: Records = Records {
+    restart: FileIdExtdDirectoryRestartInfo,
+    next: FileIdExtdDirectoryInfo,
+    tag: offset_of!(FILE_ID_EXTD_DIR_INFO, ReparsePointTag),
+    name: offset_of!(FILE_ID_EXTD_DIR_INFO, FileName),
+    id: Some(offset_of!(FILE_ID_EXTD_DIR_INFO, FileId)),
+};
 
 /// The names in the folder at `path`, read from one handle opened there.
 /// The first batch is read here, so a path that opens but can't be listed,
 /// such as a file, fails like `read_dir` rather than on its first entry.
 pub fn list(path: &Path) -> io::Result<Listing> {
-    let mut listing = Listing {
-        folder: open_folder(path)?,
-        buffer: vec![0; 8 * 1024],
-        next: None,
-        restart: true,
-        done: false,
-    };
-    listing.fetch()?;
-    Ok(listing)
+    Listing::of(open_folder(path)?, &EVERY_VOLUME)
+}
+
+/// The names in the folder `path` names, through any links, as `read_dir`
+/// lists them, each with its file ID as [`crate::volume_and_file_id`] reads it
+/// from an open file. NTFS and ReFS list them; other volumes may refuse.
+pub fn list_with_ids(path: &Path) -> io::Result<Listing> {
+    Listing::of(folder(path)?, &WITH_IDS)
+}
+
+impl Listing {
+    fn of(folder: File, records: &'static Records) -> io::Result<Self> {
+        let mut listing = Self {
+            folder,
+            records,
+            buffer: vec![0; 8 * 1024],
+            next: None,
+            restart: true,
+            done: false,
+        };
+        listing.fetch()?;
+        Ok(listing)
+    }
 }
 
 pub struct Listing {
     folder: File,
+    records: &'static Records,
     /// `u64`s keep the records 8-byte aligned, as Windows writes them.
     buffer: Vec<u64>,
     next: Option<usize>,
@@ -179,9 +226,9 @@ impl Listing {
     fn fetch(&mut self) -> io::Result<()> {
         let first = std::mem::take(&mut self.restart);
         let class = if first {
-            FileIdBothDirectoryRestartInfo
+            self.records.restart
         } else {
-            FileIdBothDirectoryInfo
+            self.records.next
         };
         let bytes = u32::try_from(self.buffer.len() * 8).unwrap_or(u32::MAX);
         // SAFETY: The handle is open and the buffer holds `bytes` writable,
@@ -214,7 +261,6 @@ impl Listing {
 impl Listing {
     /// The record at `offset`, or `None` for `.` and `..`.
     fn entry_at(&mut self, offset: usize) -> io::Result<Option<Entry>> {
-        use std::mem::offset_of;
         // SAFETY: Any bytes are valid `u8`s, and the view lives no longer
         // than the borrow of the buffer it reads.
         #[allow(unsafe_code)]
@@ -237,12 +283,15 @@ impl Listing {
         };
         let next = u32_at(offset_of!(FILE_ID_BOTH_DIR_INFO, NextEntryOffset))? as usize;
         let attributes = u32_at(offset_of!(FILE_ID_BOTH_DIR_INFO, FileAttributes))?;
-        // A reparse point's tag takes the place of its extended attributes' size.
-        let tag = u32_at(offset_of!(FILE_ID_BOTH_DIR_INFO, EaSize))?;
+        let tag = u32_at(self.records.tag)?;
         let size = i64_at(offset_of!(FILE_ID_BOTH_DIR_INFO, EndOfFile))?;
         let modified = i64_at(offset_of!(FILE_ID_BOTH_DIR_INFO, LastWriteTime))?;
         let name_bytes = u32_at(offset_of!(FILE_ID_BOTH_DIR_INFO, FileNameLength))? as usize;
-        let name_at = offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
+        let name_at = self.records.name;
+        let id = match self.records.id {
+            Some(at) => record.get(at..at + 16).and_then(|id| id.try_into().ok()),
+            None => None,
+        };
         let name: Vec<u16> = record
             .get(name_at..name_at + name_bytes)
             .ok_or_else(malformed)?
@@ -269,6 +318,7 @@ impl Listing {
             link,
             size: u64::try_from(size).unwrap_or(0),
             modified: system_time(modified),
+            id,
         }))
     }
 }
@@ -321,6 +371,42 @@ mod tests {
             assert_eq!(entry.modified, metadata.modified().ok(), "{:?}", entry.name);
         }
         assert_eq!(entries[0].size, 4);
+    }
+
+    #[test]
+    fn a_listing_with_ids_names_the_file_an_open_handle_does() {
+        let scratch = ScratchDir::new_named("in-place-ids").unwrap();
+        let root = root(scratch.path()).unwrap();
+        std::fs::create_dir(root.join("folder")).unwrap();
+        for name in ["first.md", "second.md"] {
+            std::fs::write(root.join(name), name).unwrap();
+        }
+        junction(&scratch.path().join("link"), &scratch.path().join("folder"));
+        let plain: Vec<_> = list(&root).unwrap().map(Result::unwrap).collect();
+        let with_ids: Vec<_> = list_with_ids(&root).unwrap().map(Result::unwrap).collect();
+        assert_eq!(with_ids.len(), 4);
+        for (plain, entry) in plain.iter().zip(&with_ids) {
+            assert_eq!(plain.id, None);
+            assert_eq!(
+                (
+                    &plain.name,
+                    plain.folder,
+                    plain.link,
+                    plain.size,
+                    plain.modified
+                ),
+                (
+                    &entry.name,
+                    entry.folder,
+                    entry.link,
+                    entry.size,
+                    entry.modified
+                )
+            );
+            let (opened, _) = open_entry(&root.join(&entry.name)).unwrap();
+            let (_, id) = crate::volume_and_file_id(&opened).unwrap();
+            assert_eq!(entry.id, Some(id), "{:?}", entry.name);
+        }
     }
 
     #[test]

@@ -33,11 +33,7 @@ impl FileIdentity {
         #[cfg(windows)]
         {
             let (volume, file) = dohc_windows_files::volume_and_file_id(file).ok()?;
-            // All zeros or all ones is no file ID.
-            if file == [0; 16] || file == [u8::MAX; 16] {
-                return None;
-            }
-            Some(FileIdentity::Windows { volume, file })
+            Self::windows(volume, file)
         }
         #[cfg(unix)]
         {
@@ -80,6 +76,28 @@ impl FileIdentity {
         {
             let _ = path;
             None
+        }
+    }
+
+    /// Whether a path that named `self` now names another file on the same
+    /// volume, given the identity read there now. The device doesn't count:
+    /// a volume can get another number each time it mounts.
+    pub(crate) fn replaced_by(self, now: Self) -> bool {
+        match (self, now) {
+            (Self::Windows { file: old, .. }, Self::Windows { file: new, .. }) => old != new,
+            (
+                Self::Unix {
+                    inode: old,
+                    born_ns: old_born,
+                    ..
+                },
+                Self::Unix {
+                    inode: new,
+                    born_ns: new_born,
+                    ..
+                },
+            ) => (old, old_born) != (new, new_born),
+            _ => false,
         }
     }
 
@@ -132,6 +150,12 @@ impl FileIdentity {
         }
         #[cfg(any(windows, unix))]
         Some((identity, metadata.len(), crate::hash::mtime_ms(&metadata)))
+    }
+
+    /// All zeros or all ones is no file ID.
+    #[cfg(windows)]
+    pub(crate) fn windows(volume: u64, file: [u8; 16]) -> Option<Self> {
+        (file != [0; 16] && file != [u8::MAX; 16]).then_some(Self::Windows { volume, file })
     }
 
     /// The identity in a file's metadata, or `None` when it has no birth

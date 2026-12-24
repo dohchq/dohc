@@ -502,11 +502,13 @@ fn post_hash_identity_matches(
 /// "no observation": it never authorizes hash reuse, so the fallback fails
 /// safe toward hashing.
 pub(crate) fn mtime_ms(metadata: &std::fs::Metadata) -> i64 {
-    metadata
-        .modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
+    metadata.modified().map_or(0, unix_ms)
+}
+
+/// Milliseconds since the epoch, or zero before it.
+pub(crate) fn unix_ms(time: std::time::SystemTime) -> i64 {
+    time.duration_since(UNIX_EPOCH)
+        .map(|since| since.as_millis().min(i64::MAX as u128) as i64)
         .unwrap_or(0)
 }
 

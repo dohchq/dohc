@@ -32,6 +32,27 @@ pub struct ManifestEntry {
     pub file_identity: Option<crate::identity::FileIdentity>,
 }
 
+impl ManifestEntry {
+    /// Whether a file found at this entry's path with this size and mtime
+    /// still has the recorded hash, so its content need not be read. A file
+    /// moved over another can bring the same size and mtime, so a known
+    /// identity has to match as well.
+    pub(crate) fn still_describes(
+        &self,
+        size: u64,
+        mtime_ms: i64,
+        identity: Option<crate::identity::FileIdentity>,
+    ) -> bool {
+        mtime_ms != 0
+            && self.mtime_ms == mtime_ms
+            && self.size == size
+            && !self
+                .file_identity
+                .zip(identity)
+                .is_some_and(|(recorded, found)| recorded.replaced_by(found))
+    }
+}
+
 /// A prior scan generation as a path → (size, hash) manifest. `BTreeMap` keeps
 /// iteration deterministic (no `HashMap` in ordered output).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -100,16 +121,6 @@ impl ScanManifest {
 
     pub(crate) fn remove(&mut self, path: &str) {
         self.entries.remove(path);
-    }
-
-    /// Mutable access to every entry from `from` on, in path order, for the
-    /// reconcile controller's identity fill. As with [`Self::entry_mut`], an
-    /// entry's size and hash are never rewritten through this.
-    pub(crate) fn range_mut(
-        &mut self,
-        from: std::ops::Bound<String>,
-    ) -> impl Iterator<Item = (&String, &mut ManifestEntry)> {
-        self.entries.range_mut((from, std::ops::Bound::Unbounded))
     }
 
     /// Drop the paths the floor excludes. The scanner never lists them, so

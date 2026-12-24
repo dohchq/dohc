@@ -834,6 +834,21 @@ async fn open_and_count_hashed(
     (handle, probe.layer_start_hashed())
 }
 
+async fn flush_until_settled(
+    transport: &InProcessTransport<EngineService>,
+    handle: &WorkspaceHandle,
+    mut id: u64,
+) {
+    let deadline = tokio::time::Instant::now() + WAIT;
+    while call(transport, handle, id, "capture.flush", json!({})).await["settled"] != json!(true) {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "capture never settled"
+        );
+        id += 1;
+    }
+}
+
 fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack
         .windows(needle.len())
@@ -976,16 +991,7 @@ async fn file_ids_name_each_settled_file_across_reopens() {
     std::fs::remove_file(scratch.path().join(FILE_IDS)).expect("lose the file ids");
     let (handle, hashed) = open_and_count_hashed(&transport, &probe, &scratch, 400).await;
     assert_eq!(hashed, 2, "reopen without file ids");
-    let deadline = tokio::time::Instant::now() + WAIT;
-    let mut id = 500;
-    while call(&transport, &handle, id, "capture.flush", json!({})).await["settled"] != json!(true)
-    {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "capture never settled"
-        );
-        id += 1;
-    }
+    flush_until_settled(&transport, &handle, 500).await;
     close_workspace(&transport, handle, 600).await;
     assert_eq!(read_file_ids(), first);
 }
@@ -1030,8 +1036,8 @@ fn remembered_identity_bytes<'a>(file_ids: &'a [u8], path: &str) -> &'a [u8] {
 }
 
 /// A file moved away while dohc was closed and replaced by a copy with the
-/// same bytes and mtime is a different file. The copy reuses the old hash,
-/// but the record names the copy, not the file that moved.
+/// same bytes and mtime is a different file. The record names the copy, not
+/// the file that moved.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_file_replaced_while_closed_is_remembered_as_itself() {
     let scratch = ScratchDir::new().expect("scratch");
@@ -1066,16 +1072,7 @@ async fn a_file_replaced_while_closed_is_remembered_as_itself() {
     assert_ne!(copy, moved);
 
     let (handle, _) = open_and_count_hashed(&transport, &probe, &scratch, 200).await;
-    let deadline = tokio::time::Instant::now() + WAIT;
-    let mut id = 300;
-    while call(&transport, &handle, id, "capture.flush", json!({})).await["settled"] != json!(true)
-    {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "capture never settled"
-        );
-        id += 1;
-    }
+    flush_until_settled(&transport, &handle, 300).await;
     close_workspace(&transport, handle, 400).await;
     let file_ids = std::fs::read(scratch.path().join(FILE_IDS)).expect("file ids");
     assert_eq!(
@@ -1086,6 +1083,42 @@ async fn a_file_replaced_while_closed_is_remembered_as_itself() {
         remembered_identity_bytes(&file_ids, "notes/moved.md"),
         identity_bytes(moved).as_slice()
     );
+}
+
+/// Files of one size and mtime, as an unpacked archive leaves them. One moved
+/// over another is captured by the watch while the workspace is open, and by
+/// the opening scan when it moved while closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_file_moved_over_one_of_the_same_size_and_mtime_is_captured() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    let unpacked = std::time::SystemTime::now() - Duration::from_secs(3_600);
+    for (path, text) in [("a.md", "one\n"), ("b.md", "two\n"), ("c.md", "six\n")] {
+        write_file(scratch.path(), path, text.as_bytes());
+        std::fs::File::options()
+            .write(true)
+            .open(scratch.path().join(path))
+            .and_then(|file| file.set_modified(unpacked))
+            .expect("give each the same mtime");
+    }
+    let move_over_a =
+        |path| std::fs::rename(scratch.path().join(path), scratch.path().join("a.md"));
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+
+    let handle = open_workspace(&transport, &scratch, 1).await;
+    wait_for_text(&transport, &handle, "a.md", Some("one\n")).await;
+    wait_for_text(&transport, &handle, "c.md", Some("six\n")).await;
+    move_over_a("b.md").expect("move while open");
+    wait_for_text(&transport, &handle, "a.md", Some("two\n")).await;
+    wait_for_text(&transport, &handle, "b.md", None).await;
+    close_workspace(&transport, handle, 100).await;
+
+    move_over_a("c.md").expect("move while closed");
+    let handle = open_workspace(&transport, &scratch, 200).await;
+    flush_until_settled(&transport, &handle, 300).await;
+    let text = read_text(&transport, &handle, 400, "a.md").await;
+    close_workspace(&transport, handle, 500).await;
+    assert_eq!(text.as_deref(), Some("six\n"));
 }
 
 /// Untouched reopen time with and without the hints file, on a workspace big

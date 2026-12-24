@@ -771,17 +771,6 @@ pub struct ReconcileController {
     /// have changed, so a reader of [`Self::stat_hints`] can skip an unchanged
     /// manifest without copying it.
     manifest_revision: u64,
-    /// Where [`Self::fill_file_identities`] resumes.
-    identity_fill: IdentityFill,
-}
-
-/// Where the identity fill resumes in the manifest's path order.
-#[derive(Debug, Clone, Default)]
-enum IdentityFill {
-    #[default]
-    Start,
-    From(String),
-    Done,
 }
 
 /// One manifest entry a scan matched on disk. A later scan may reuse its hash
@@ -833,7 +822,6 @@ impl ReconcileController {
             unpaired_paths: BTreeMap::new(),
             pending_unpaired_deadlines: BTreeMap::new(),
             manifest_revision: 0,
-            identity_fill: IdentityFill::Start,
         }
     }
 
@@ -888,7 +876,6 @@ impl ReconcileController {
             unpaired_paths: BTreeMap::new(),
             pending_unpaired_deadlines: BTreeMap::new(),
             manifest_revision: 0,
-            identity_fill: IdentityFill::Start,
         };
         let seeded: Vec<(String, bool)> = controller
             .manifest
@@ -957,62 +944,6 @@ impl ReconcileController {
                 file_identity: entry.file_identity,
             })
             .collect()
-    }
-
-    /// Read the identity of each settled file the manifest names, at most
-    /// `limit` files per call, resuming in path order where the last call
-    /// stopped. Each read is of the file's metadata: [`FileIdentity::of_regular_file`]
-    /// follows no link to the file and opens no content. The identity is
-    /// recorded only while the file's size and mtime still equal the
-    /// entry's, so the four still describe one observation. One recorded
-    /// already is replaced when it names another file, such as a copy put
-    /// back where a moved file was. After one pass through the manifest,
-    /// later calls do nothing. Returns whether files remain.
-    ///
-    /// Windows needs this: its scan reads no file IDs from the folder
-    /// listing, so a file whose hash the opening scan reused from the stat
-    /// hints keeps the identity remembered with them, or none, until
-    /// something reads it.
-    pub fn fill_file_identities(&mut self, root: &Path, limit: usize) -> bool {
-        debug_assert!(limit > 0, "a fill that reads nothing never finishes");
-        if matches!(self.identity_fill, IdentityFill::Done) {
-            return false;
-        }
-        // A root that can't be opened now is tried again on the next call.
-        let Some(root) = FileIdentity::resolve_root(root) else {
-            return true;
-        };
-        let from = match std::mem::replace(&mut self.identity_fill, IdentityFill::Done) {
-            IdentityFill::Done => return false,
-            IdentityFill::Start => std::ops::Bound::Unbounded,
-            IdentityFill::From(path) => std::ops::Bound::Included(path),
-        };
-        let mut read = 0;
-        let mut filled = false;
-        for (path, entry) in self.manifest.range_mut(from) {
-            if entry.mtime_ms <= 0 {
-                continue;
-            }
-            if read == limit {
-                self.identity_fill = IdentityFill::From(path.clone());
-                break;
-            }
-            read += 1;
-            let mut file = root.to_path_buf();
-            file.extend(path.split('/'));
-            if let Some((identity, size, mtime_ms)) = FileIdentity::of_regular_file(&file)
-                && size == entry.size
-                && mtime_ms == entry.mtime_ms
-                && entry.file_identity != Some(identity)
-            {
-                entry.file_identity = Some(identity);
-                filled = true;
-            }
-        }
-        if filled {
-            self.manifest_revision = self.manifest_revision.wrapping_add(1);
-        }
-        !matches!(self.identity_fill, IdentityFill::Done)
     }
 
     /// Whether the committed manifest still tracks an exact normalized path.
@@ -2426,11 +2357,85 @@ mod file_identity_tests {
         assert_eq!(controller.manifest.get("note.md"), Some(&recorded));
     }
 
+    /// Two files of one size and mtime, as an unpacked archive leaves them.
+    /// One moved over the other is another file with other bytes.
+    fn twins_with_one_moved_over_the_other(root: &Path) -> ReconcileController {
+        let settled = SystemTime::now() - Duration::from_secs(60);
+        for (name, bytes) in [("note.md", b"note"), ("twin.md", b"twin")] {
+            std::fs::write(root.join(name), bytes).unwrap();
+            let file = std::fs::File::options()
+                .write(true)
+                .open(root.join(name))
+                .unwrap();
+            file.set_modified(settled).unwrap();
+        }
+        let mut controller = ReconcileController::new();
+        let plan = completed(&mut controller, root);
+        controller
+            .acknowledge_capture(&plan, &captured_as_planned(&plan))
+            .unwrap();
+        std::fs::rename(root.join("twin.md"), root.join("note.md")).unwrap();
+        controller
+    }
+
+    fn assert_captures_the_moved_file(plan: &ReconcilePlan) {
+        let moved = dohc_engine_storage::hex_sha256(b"twin");
+        assert!(
+            plan.ops.iter().any(|op| matches!(
+                op,
+                CaptureOp::Ingest { path, sha256, .. } if path == "note.md" && *sha256 == moved
+            )),
+            "{:?}",
+            plan.ops
+        );
+    }
+
+    /// The watcher names both paths of a move, and the emptied one asks for
+    /// a full scan.
+    #[test]
+    fn a_file_moved_over_one_of_the_same_size_and_mtime_is_read() {
+        let scratch = ScratchDir::new_named("moved-over-twin").unwrap();
+        let mut controller = twins_with_one_moved_over_the_other(scratch.path());
+        controller.mark_paths_dirty(["note.md".to_owned(), "twin.md".to_owned()]);
+        let scanner = Scanner::new(ScanBounds::default()).unwrap();
+        let ReconcileRun::Completed(plan) = controller
+            .reconcile_if_dirty(&scanner, scratch.path(), &CancellationToken::new())
+            .unwrap()
+        else {
+            panic!("expected a plan");
+        };
+        assert_eq!(controller.scoped_scan_count(), 0);
+        assert_captures_the_moved_file(&plan);
+    }
+
+    /// A scan of only the changed paths, as when the file came from outside
+    /// the workspace.
+    #[test]
+    fn a_scoped_scan_reads_a_file_moved_over_one_of_the_same_size_and_mtime() {
+        let scratch = ScratchDir::new_named("scoped-moved-over-twin").unwrap();
+        let mut controller = twins_with_one_moved_over_the_other(scratch.path());
+        controller.mark_paths_dirty(["note.md".to_owned()]);
+        let scanner = Scanner::new(ScanBounds::default()).unwrap();
+        let ReconcileRun::Completed(plan) = controller
+            .reconcile_if_dirty(&scanner, scratch.path(), &CancellationToken::new())
+            .unwrap()
+        else {
+            panic!("expected a plan");
+        };
+        assert_eq!(controller.scoped_scan_count(), 1);
+        assert_captures_the_moved_file(&plan);
+    }
+
+    /// No event names the path, as after a move while dohc was closed.
+    #[test]
+    fn a_full_scan_finds_a_moved_over_twin_that_no_event_named() {
+        let scratch = ScratchDir::new_named("unnamed-moved-over-twin").unwrap();
+        let mut controller = twins_with_one_moved_over_the_other(scratch.path());
+        assert_captures_the_moved_file(&completed(&mut controller, scratch.path()));
+    }
+
     /// A file with the same bytes and mtime that replaces the recorded one
-    /// keeps its hash, and the walk's stat records its own identity. Windows
-    /// lists no file IDs, so there the recorded identity stays until a scan
-    /// reads the file again.
-    #[cfg(unix)]
+    /// is read, and the plan stays empty while its own identity is recorded.
     #[test]
     fn a_replacement_with_the_same_bytes_and_mtime_records_its_own_identity() {
         let scratch = ScratchDir::new_named("replaced-file-identity").unwrap();
@@ -2467,147 +2472,6 @@ mod file_identity_tests {
             (after.mtime_ms, after.file_identity),
             (before.mtime_ms, replaced)
         );
-    }
-
-    /// The fill reads the identity of each settled file the manifest names
-    /// without one, a bounded batch per call in path order, and records it
-    /// only while the file's size and mtime still match. After one pass it
-    /// does nothing.
-    #[test]
-    fn the_fill_records_identities_a_batch_at_a_time_for_unchanged_files_only() {
-        let scratch = ScratchDir::new_named("identity-fill").unwrap();
-        let root = scratch.path();
-        std::fs::create_dir(root.join("notes")).unwrap();
-        let names = [
-            "a.md",
-            "b.md",
-            "edited.md",
-            "gone.md",
-            "notes/c.md",
-            "unpaired.md",
-        ];
-        for name in names {
-            write_backdated(root, name, name.as_bytes());
-        }
-        // The seed a reopen builds from the stat hints: settled mtimes and
-        // no identities.
-        let scanner = Scanner::new(ScanBounds::default()).unwrap();
-        let ScanOutcome::Completed(listing) =
-            scanner.scan(root, &CancellationToken::new()).unwrap()
-        else {
-            panic!("scan cancelled");
-        };
-        let seed = ScanManifest::from_entries(listing.files.iter().map(|file| {
-            (
-                file.path.clone(),
-                ManifestEntry {
-                    size: file.size,
-                    sha256: file.sha256.clone(),
-                    mtime_ms: if file.path == "unpaired.md" {
-                        0
-                    } else {
-                        file.mtime_ms
-                    },
-                    file_identity: None,
-                },
-            )
-        }));
-        let mut controller = ReconcileController::rehydrated(seed, ScanGeneration(1));
-        std::fs::write(root.join("edited.md"), b"edited since the scan").unwrap();
-        std::fs::remove_file(root.join("gone.md")).unwrap();
-        let identity = |controller: &ReconcileController, path: &str| {
-            controller.manifest.get(path).unwrap().file_identity
-        };
-
-        let revision = controller.manifest_revision();
-        assert!(controller.fill_file_identities(root, 2));
-        assert_ne!(controller.manifest_revision(), revision);
-        for path in ["a.md", "b.md"] {
-            assert_eq!(identity(&controller, path), identity_on_disk(root, path));
-            assert!(identity(&controller, path).is_some());
-        }
-        assert_eq!(identity(&controller, "notes/c.md"), None);
-
-        // The edited and the deleted file get none, so the revision stays.
-        let revision = controller.manifest_revision();
-        assert!(controller.fill_file_identities(root, 2));
-        assert_eq!(controller.manifest_revision(), revision);
-        assert_eq!(identity(&controller, "edited.md"), None);
-        assert_eq!(identity(&controller, "gone.md"), None);
-
-        // The last one; a file never paired with an mtime is skipped.
-        assert!(!controller.fill_file_identities(root, 2));
-        assert_eq!(
-            identity(&controller, "notes/c.md"),
-            identity_on_disk(root, "notes/c.md")
-        );
-        assert_eq!(identity(&controller, "unpaired.md"), None);
-        let revision = controller.manifest_revision();
-        assert!(!controller.fill_file_identities(root, 2));
-        assert_eq!(controller.manifest_revision(), revision);
-    }
-
-    /// A remembered identity is read again too. One that no longer names the
-    /// file at its path, such as a copy put back where a moved file was, is
-    /// replaced while the size and mtime still match; with nothing to
-    /// replace, the revision stays.
-    #[test]
-    fn the_fill_replaces_a_remembered_identity_that_names_another_file() {
-        let scratch = ScratchDir::new_named("identity-refill").unwrap();
-        let root = scratch.path();
-        for name in ["copy.md", "edited.md", "kept.md", "moved.md"] {
-            write_backdated(root, name, name.as_bytes());
-        }
-        let moved = identity_on_disk(root, "moved.md");
-        let scanner = Scanner::new(ScanBounds::default()).unwrap();
-        let ScanOutcome::Completed(listing) =
-            scanner.scan(root, &CancellationToken::new()).unwrap()
-        else {
-            panic!("scan cancelled");
-        };
-        let seed = |stale: bool| {
-            ScanManifest::from_entries(listing.files.iter().map(|file| {
-                let identity = identity_on_disk(root, &file.path);
-                (
-                    file.path.clone(),
-                    ManifestEntry {
-                        size: file.size,
-                        sha256: file.sha256.clone(),
-                        mtime_ms: file.mtime_ms,
-                        file_identity: match file.path.as_str() {
-                            "copy.md" | "edited.md" if stale => moved,
-                            _ => identity,
-                        },
-                    },
-                )
-            }))
-        };
-        let mut controller = ReconcileController::rehydrated(seed(true), ScanGeneration(1));
-        std::fs::write(root.join("edited.md"), b"edited since the scan").unwrap();
-        let identity = |controller: &ReconcileController, path: &str| {
-            controller.manifest.get(path).unwrap().file_identity
-        };
-
-        let revision = controller.manifest_revision();
-        assert!(!controller.fill_file_identities(root, 10));
-        assert_ne!(controller.manifest_revision(), revision);
-        assert_eq!(
-            identity(&controller, "copy.md"),
-            identity_on_disk(root, "copy.md")
-        );
-        assert_ne!(identity(&controller, "copy.md"), moved);
-        assert_eq!(
-            identity(&controller, "kept.md"),
-            identity_on_disk(root, "kept.md")
-        );
-        assert_eq!(identity(&controller, "moved.md"), moved);
-        // Edited since: left for the next scan, which reads it again.
-        assert_eq!(identity(&controller, "edited.md"), moved);
-
-        let mut controller = ReconcileController::rehydrated(seed(false), ScanGeneration(1));
-        let revision = controller.manifest_revision();
-        assert!(!controller.fill_file_identities(root, 10));
-        assert_eq!(controller.manifest_revision(), revision);
     }
 }
 
