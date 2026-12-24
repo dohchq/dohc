@@ -358,6 +358,13 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
     await expect(outside.getByRole("button", { name: "Move Menu back" })).toBeVisible({
       timeout: 30_000,
     });
+    // Nobody else can open it yet, so it can still go back.
+    await outside.getByRole("button", { name: "Move Menu back" }).click();
+    await expect(outside.getByRole("button", { name: "Move Menu here" })).toBeVisible();
+    await outside.getByRole("button", { name: "Move Menu here" }).click();
+    await expect(outside.getByRole("button", { name: "Move Menu back" })).toBeVisible({
+      timeout: 30_000,
+    });
     await expect(outside).toContainText("They won’t see Supplier.");
     await expect(entry("Menu")).toContainText("shared if synced");
     await expect(entry("Supplier")).toHaveCount(0);

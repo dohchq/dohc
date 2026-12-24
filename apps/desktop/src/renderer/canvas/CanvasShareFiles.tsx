@@ -33,11 +33,15 @@ const LEVEL: Record<ShareAccess, string> = {
 
 type Moved = { from: string; to: string };
 
+// Where a moved file is, and the folder it would go back to. The server can't say who opens a path
+// that holds nothing now. A share of the whole home reaches the canvas too, so the top needs no check.
+const placesOf = ({ from, to }: Moved) => [to, dirnameOf(from)].filter((path) => path !== "");
+
 /**
  * The files on a canvas that a share of it doesn't reach, each with one click that moves it into
- * the canvas's folder. A move shares nothing by itself: it's offered only while the server says
- * nobody can open the canvas or the file, and checked again on the click, so it changes nobody's
- * access. Share does that.
+ * the canvas's folder, and back. A move shares nothing by itself: it's offered only while the server
+ * says nobody can open the canvas, the file or the folder it goes back to, and checked again on the
+ * click, so it changes nobody's access. Share does that.
  */
 export function CanvasShareFiles(props: {
   workspaceId: string;
@@ -63,15 +67,16 @@ export function CanvasShareFiles(props: {
     ({ path }) => sharedCollectionOf(props.collections, path) === null,
   );
   const movable = outside.filter(({ stays }) => stays === null).map(({ path }) => path);
+  const checked = [...movable, ...moved.flatMap(placesOf)];
   const reach = useWorkspaceQuery(useWorkspaceSession(), {
-    key: JSON.stringify([folder, movable, props.revision]),
+    key: JSON.stringify([folder, checked, props.revision]),
     load: async () => {
-      if (!movable.length) return null;
+      if (!checked.length) return null;
       await refreshShares(workspaceId);
       const [canvas, ...files] = await Promise.all(
-        [layoutOf(folder), ...movable].map((path) => reachOf(workspaceId, path)),
+        [layoutOf(folder), ...checked].map((path) => reachOf(workspaceId, path)),
       );
-      return { canvas: canvas!, files: new Map(movable.map((path, i) => [path, files[i]!])) };
+      return { canvas: canvas!, files: new Map(checked.map((path, i) => [path, files[i]!])) };
     },
   });
   const canvas = reach.value?.canvas;
@@ -92,20 +97,21 @@ export function CanvasShareFiles(props: {
     props.onMoving(true);
     setFailed(null);
     try {
+      await refreshShares(workspaceId);
+      const reaches = await Promise.all(
+        [layoutOf(folder), ...(to === undefined ? [path] : placesOf({ from: path, to }))].map(
+          (at) => reachOf(workspaceId, at),
+        ),
+      );
+      if (reaches.some((who) => who !== "nobody")) {
+        void reach.retry();
+        throw new Error(
+          reaches.includes("unknown")
+            ? "dohc couldn’t check who can open this file. Try again."
+            : "Who can open this file or canvas changed, so it didn’t move.",
+        );
+      }
       if (to === undefined) {
-        await refreshShares(workspaceId);
-        const [here, there] = await Promise.all([
-          reachOf(workspaceId, layoutOf(folder)),
-          reachOf(workspaceId, path),
-        ]);
-        if (here !== "nobody" || there !== "nobody") {
-          void reach.retry();
-          throw new Error(
-            here === "unknown" || there === "unknown"
-              ? "dohc couldn’t check who can open this file. Try again."
-              : "Who can open this file or canvas changed, so it didn’t move.",
-          );
-        }
         const result = await bridge().moveWorkspacePath({
           workspaceId,
           fromPath: path,
@@ -160,7 +166,13 @@ export function CanvasShareFiles(props: {
           const name = fileDisplayName(path);
           const own = reach.value?.files.get(path);
           const offered =
-            to !== undefined || (stays === null && canvas === "nobody" && own === "nobody");
+            to === undefined
+              ? stays === null && canvas === "nobody" && own === "nobody"
+              : // Stays through a new check, so it keeps focus. The click checks again.
+                canvas !== "someone" &&
+                placesOf({ from: path, to }).every(
+                  (at) => reach.value?.files.get(at) !== "someone",
+                );
           const detail =
             to !== undefined
               ? LEVEL[access]

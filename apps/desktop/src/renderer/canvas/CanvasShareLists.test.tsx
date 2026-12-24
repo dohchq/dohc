@@ -560,6 +560,7 @@ describe("What this invitation includes", () => {
         files: at.map((path) => ({ path })),
         visibility: { status: "ready", rules: [{ path: "Home/Diary.md", visibility: "hidden" }] },
       }));
+      canOpen({});
       bridgeMock.moveWorkspacePath.mockImplementation(
         async ({ fromPath, toPath }: { fromPath: string; toPath: string }) => {
           at = at.map((path) => (path === fromPath ? toPath : path));
@@ -569,7 +570,13 @@ describe("What this invitation includes", () => {
     }
     const canOpen = (who: Record<string, ReturnType<typeof reached>>) =>
       bridgeMock.getObjectAccess.mockImplementation(
-        async ({ ref }: { ref: { path: string } }) => who[ref.path] ?? reached(0),
+        async ({ ref: { path } }: { ref: { path: string } }) => {
+          // Like the app, it can't say who opens a file that isn't there. A folder stays when it empties.
+          const holds = path === layout || path === "Trips" || at.includes(path);
+          return holds
+            ? (who[path] ?? reached(0))
+            : { ...reached(0), coverage: { kind: "unknown" } };
+        },
       );
 
     it("moves nothing and shares only the canvas's folder when the owner makes no choice", async () => {
@@ -663,6 +670,36 @@ describe("What this invitation includes", () => {
       );
       expect(bridgeMock.moveWorkspacePath).not.toHaveBeenCalled();
       await waitFor(() => expect(screen.queryByRole("button", { name: /^Move/ })).toBeNull());
+    });
+
+    it("moves nothing back once someone has the canvas", async () => {
+      const u = userEvent.setup();
+      place("Trips/Lisbon plan.md");
+      live();
+      await u.click(await screen.findByRole("button", { name: "Move Lisbon plan here" }));
+      const back = await screen.findByRole("button", { name: "Move Lisbon plan back" });
+      const moves = bridgeMock.moveWorkspacePath.mock.calls.length;
+      canOpen({ [layout]: reached(1) });
+      await u.click(back);
+      expect((await within(await section()).findByRole("alert")).textContent).toContain(
+        "it didn’t move",
+      );
+      expect(bridgeMock.moveWorkspacePath).toHaveBeenCalledTimes(moves);
+      await waitFor(() => expect(screen.queryByRole("button", { name: /^Move/ })).toBeNull());
+    });
+
+    it("moves nothing back into a folder someone else can open now", async () => {
+      const u = userEvent.setup();
+      place("Trips/Lisbon plan.md");
+      live();
+      await u.click(await screen.findByRole("button", { name: "Move Lisbon plan here" }));
+      const back = await screen.findByRole("button", { name: "Move Lisbon plan back" });
+      canOpen({ Trips: reached(1) });
+      await u.click(back);
+      expect((await within(await section()).findByRole("alert")).textContent).toContain(
+        "it didn’t move",
+      );
+      expect(at).toEqual([`${folder}/Lisbon plan.md`]);
     });
 
     it("holds Share while a file moves, and says why a move was refused", async () => {
