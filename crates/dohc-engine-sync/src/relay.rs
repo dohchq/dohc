@@ -3805,8 +3805,15 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             let local_head =
                 local_max_origin_seq(store, workspace_id, &identity.origin_id).map_err(local)?;
             let has_large_files = store
-                .read_with(dohc_engine_storage::holds_large_files)
-                .map_err(|error| local(error.into()))?;
+                .read_with(|conn| {
+                    Ok::<_, SyncError>(
+                        dohc_engine_storage::holds_large_files(conn)?
+                            || crate::moment_apply::large_files::bring_a_large_file(
+                                conn, &held_ops,
+                            )?,
+                    )
+                })
+                .map_err(local)?;
             Ok::<_, RelayError>((unadmitted, complete, local_head, has_large_files))
         })();
         let (unadmitted, bootstrap_complete, local_head, has_large_files) = match prepared_state {

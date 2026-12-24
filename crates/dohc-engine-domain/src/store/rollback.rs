@@ -383,8 +383,7 @@ impl<'a> VersionedTextStore<'a> {
                 upsert_snapshot(tx, before)?;
                 // It can have become an ordinary file since.
                 if let Some(sha256) = &before.binary_sha256
-                    && dohc_engine_storage::is_stored_in_parts(tx, sha256)
-                        .map_err(DomainError::Storage)?
+                    && super::capture_write::is_large_content(tx, sha256)?
                 {
                     dohc_engine_storage::track_large_file(tx, ws, &before.object_id)
                         .map_err(DomainError::Storage)?;

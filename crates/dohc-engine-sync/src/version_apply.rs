@@ -38,6 +38,10 @@ struct ForkSnapshot {
     /// compares with.
     #[serde(default)]
     fork_base_only: bool,
+    /// It was large when its version was sent, so it comes by itself. Any other
+    /// row that comes later is from a version too big for one op.
+    #[serde(default)]
+    comes_late: bool,
 }
 
 #[derive(Deserialize)]
@@ -176,16 +180,12 @@ fn apply_version_create(
     fork_snapshots.retain(|snapshot| !crate::path_policy::floor_ignores(&snapshot.path));
     validate_shipped_snapshots(&fork_snapshots)?;
     let mut applied = MomentApplyResult::default();
-    // A file that was not sent with its version travels alone. Any other row
-    // that comes later is from a version too big for one op.
-    let comes_late = existing && fork_snapshots.len() == 1;
     for snapshot in fork_snapshots {
         insert_shipped_snapshot(
             tx,
             op,
             &payload.version_id,
             payload.created_at_ms,
-            comes_late,
             snapshot,
             &mut applied,
         )?;
@@ -254,7 +254,6 @@ fn insert_shipped_snapshot(
     op: &ReplicationEnvelope,
     version_id: &str,
     version_created_at_ms: i64,
-    comes_late: bool,
     snapshot: ForkSnapshot,
     applied: &mut MomentApplyResult,
 ) -> Result<(), SyncError> {
@@ -310,7 +309,7 @@ fn insert_shipped_snapshot(
         large = dohc_engine_storage::is_large_file(tx, &op.workspace_id, &snapshot.object_id)?;
     }
     // One that was large on its computer can come late as an ordinary file.
-    if is_head && (large || is_binary && comes_late) {
+    if is_head && (large || is_binary && snapshot.comes_late) {
         is_head = begins_late_with(tx, op, version_id, &snapshot, applied)?;
     }
     let (content_kind, text_sha, binary_sha) = if is_binary {

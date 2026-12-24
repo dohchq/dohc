@@ -41,14 +41,17 @@ pub fn has_large_file_tables(conn: &Connection) -> Result<bool, StorageError> {
     .map_err(StorageError::corrupt)
 }
 
-/// Whether the store has content in parts.
+/// Whether the store has content in parts, or keeps track of a large file. The
+/// content of one can be in one row, if an app's file already had it.
 pub fn holds_large_files(conn: &Connection) -> Result<bool, StorageError> {
     if !has_large_file_tables(conn)? {
         return Ok(false);
     }
-    conn.prepare_cached("SELECT EXISTS(SELECT 1 FROM file_part_order)")
-        .and_then(|mut select| select.query_row([], |row| row.get(0)))
-        .map_err(StorageError::corrupt)
+    conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM file_part_order) OR EXISTS(SELECT 1 FROM large_files)",
+    )
+    .and_then(|mut select| select.query_row([], |row| row.get(0)))
+    .map_err(StorageError::corrupt)
 }
 
 /// The length of the content a `binary_blobs` row holds, for a metadata read

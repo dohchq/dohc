@@ -484,6 +484,36 @@ fn a_film_that_comes_late_asks_about_a_name_another_file_has() {
     assert_eq!(text(&engine, shown), "Film.mov edited");
 }
 
+/// A draft too big for one op comes in several, and the last can have one file.
+/// What was saved here at its name in between stays, as for any ordinary file.
+#[test]
+fn an_ordinary_file_is_only_asked_about_when_it_was_sent_late() {
+    let taken = file("taken", "film.mov", 1);
+    for comes_late in [false, true] {
+        let (_scratch, _path, mut engine) = home();
+        engine
+            .write_with(&NoFaults, |tx| {
+                dohc_engine_storage::put_binary_blob(tx, b"small").map(drop)
+            })
+            .unwrap();
+        receive(&mut engine, &draft("draft", None));
+        receive(
+            &mut engine,
+            &in_draft(change("other", "taken", None, Some(&taken))),
+        );
+        let mut last = draft("draft-film", Some((&file("first", "film.mov", 0), false)));
+        let row = &mut last.payload["forkSnapshots"][0];
+        row["blobSha256"] = json!(hex_sha256(b"small"));
+        row["byteLength"] = json!(5);
+        if comes_late {
+            row["comesLate"] = json!(true);
+        }
+        receive(&mut engine, &last);
+        assert_eq!(questions(&engine), i64::from(comes_late));
+        assert!(files(&engine, "draft").contains("film.mov 1 taken"));
+    }
+}
+
 #[test]
 fn a_film_a_version_keeps_for_merging_is_not_one_of_its_files() {
     let first = file("first", "film.mov", 0);

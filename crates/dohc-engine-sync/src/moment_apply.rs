@@ -1772,7 +1772,7 @@ fn show_this_name_in_tx(
         .collect::<Result<Vec<_>, _>>()
         .map_err(SyncError::corrupt)?;
     for conflict_id in asked {
-        coalesce_conflict_side(
+        large_files::show_side_in_tx(
             tx,
             workspace_id,
             &conflict_id,
@@ -3857,7 +3857,7 @@ pub(crate) fn open_or_coalesce(
             .map_err(SyncError::corrupt)?,
     };
     if let Some(conflict_id) = existing {
-        coalesce_conflict_side(
+        large_files::show_side_in_tx(
             tx,
             workspace_id,
             &conflict_id,

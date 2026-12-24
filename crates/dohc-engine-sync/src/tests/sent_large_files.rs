@@ -334,6 +334,20 @@ impl Computer {
         self.save_in("main", path, number);
     }
 
+    /// Keep a film in one row, as an app's file is. The home's own file then
+    /// has no parts either.
+    fn keep_whole(&mut self, number: u8) {
+        self.engine
+            .write_with(&NoFaults, |tx| {
+                dohc_engine_storage::put_binary_blob(tx, &film(number)).map(drop)
+            })
+            .unwrap();
+    }
+
+    fn has_parts(&self) -> bool {
+        self.text("SELECT CAST(count(*) AS TEXT) FROM file_part_order") != "0"
+    }
+
     fn rename(&mut self, from: &str, to: &str) {
         self.rename_in("main", from, to);
     }
@@ -438,8 +452,21 @@ impl Computer {
     }
 
     fn try_choose(&mut self, resolution: ResolveConflictKind) -> Result<(), DomainError> {
+        let conflict_id = self.asked();
+        self.try_answer(conflict_id, resolution)
+    }
+
+    /// An open question.
+    fn asked(&self) -> String {
+        self.text("SELECT conflict_id FROM conflicts WHERE status='open'")
+    }
+
+    fn try_answer(
+        &mut self,
+        conflict_id: String,
+        resolution: ResolveConflictKind,
+    ) -> Result<(), DomainError> {
         self.next += 1;
-        let conflict_id = self.text("SELECT conflict_id FROM conflicts WHERE status='open'");
         let id = format!("{}-{}", self.name, self.next);
         let input = ResolveTextConflict {
             workspace_id: "ws".into(),
@@ -1059,18 +1086,24 @@ fn a_film_that_shrank_goes_to_any_number_of_drafts() {
 /// The film shrank and became an ordinary file. Someone takes that back.
 #[test]
 fn a_film_that_is_large_again_is_sent() {
-    let relay = Relay::default();
-    let mut desk = Computer::new("desk", &relay);
-    let mut laptop = Computer::new("laptop", &relay);
-    desk.save("film.mov", 1);
-    desk.save("film.mov", 0);
-    settle(&relay, &mut [&mut desk, &mut laptop]);
-    assert_eq!(desk.tracks("main", "film.mov"), Some(false));
-    desk.roll_back("film.mov");
-    assert_eq!(desk.tracks("main", "film.mov"), Some(true));
-    desk.save("note.pdf", 0);
-    settle(&relay, &mut [&mut desk, &mut laptop]);
-    assert_everywhere(&[&mut desk, &mut laptop], "film.mov 1, note.pdf 0");
+    for is_whole in [false, true] {
+        let relay = Relay::default();
+        let mut desk = Computer::new("desk", &relay);
+        let mut laptop = Computer::new("laptop", &relay);
+        if is_whole {
+            desk.keep_whole(1);
+        }
+        desk.save("film.mov", 1);
+        assert_eq!(desk.has_parts(), !is_whole);
+        desk.save("film.mov", 0);
+        settle(&relay, &mut [&mut desk, &mut laptop]);
+        assert_eq!(desk.tracks("main", "film.mov"), Some(false));
+        desk.roll_back("film.mov");
+        assert_eq!(desk.tracks("main", "film.mov"), Some(true));
+        desk.save("note.pdf", 0);
+        settle(&relay, &mut [&mut desk, &mut laptop]);
+        assert_everywhere(&[&mut desk, &mut laptop], "film.mov 1, note.pdf 0");
+    }
 }
 
 /// A home that starts to sync again goes through all its changes. Those from
@@ -1094,11 +1127,16 @@ fn a_film_that_is_ordinary_again_sends_none_of_its_large_changes() {
             desk.rename("cut.mov", "end.mov");
         },
     ];
-    for then in then {
+    for (then, is_whole) in then.iter().flat_map(|then| [(then, false), (then, true)]) {
         let relay = Relay::default();
         let mut desk = Computer::new("desk", &relay);
+        if is_whole {
+            desk.keep_whole(1);
+            desk.keep_whole(2);
+        }
         desk.syncs = false;
         desk.save("film.mov", 1);
+        assert_eq!(desk.has_parts(), !is_whole);
         desk.save("film.mov", 0);
         desk.fork();
         then(&mut desk);
@@ -1126,6 +1164,46 @@ fn a_film_that_is_ordinary_again_sends_none_of_its_large_changes() {
             })
             .unwrap();
         assert_eq!(desk.text(sent), expected);
+    }
+}
+
+/// The draft deleted the film before the home synced. The film itself was sent
+/// from the main version, but nobody was told that the draft had it.
+#[test]
+fn a_draft_does_not_delete_a_film_nobody_was_told_it_had() {
+    let then: [&dyn Fn(&mut Computer); 3] = [
+        &|desk| desk.delete_and("draft", "film.mov", ""),
+        &|desk| {
+            desk.rename_in("draft", "film.mov", "cut.mov");
+            desk.delete_and("draft", "cut.mov", "");
+        },
+        &|_| (),
+    ];
+    for (index, then) in then.iter().enumerate() {
+        let relay = Relay::default();
+        let mut desk = Computer::new("desk", &relay);
+        let mut laptop = Computer::new("laptop", &relay);
+        desk.syncs = false;
+        desk.save("film.mov", 1);
+        desk.save("film.mov", 0);
+        desk.fork();
+        then(&mut desk);
+        let moments =
+            desk.text("SELECT group_concat(moment_id,',' ORDER BY moment_order) FROM moments");
+        desk.engine
+            .write_with(&NoFaults, |tx| {
+                for moment in moments.split(',') {
+                    journal_moment_append_in_tx(tx, "ws", moment).unwrap();
+                }
+                Ok::<_, DomainError>(())
+            })
+            .unwrap();
+        settle(&relay, &mut [&mut desk, &mut laptop]);
+        assert_everywhere(&[&mut desk, &mut laptop], "film.mov 0");
+        let draft = if index == 2 { "film.mov 0" } else { "" };
+        for computer in [&desk, &laptop] {
+            assert_eq!(computer.files_in("draft"), draft, "{}", computer.name);
+        }
     }
 }
 
@@ -1628,22 +1706,111 @@ fn a_question_that_shows_another_film_is_another_question() {
     laptop.save("film.mov", 3);
     laptop.sync();
     desk.sync();
-    let asked = |desk: &Computer| {
-        assert_eq!(desk.questions(), 1);
-        desk.text("SELECT conflict_id FROM conflicts WHERE status='open'")
-    };
-    let mut seen = vec![asked(desk)];
+    let mut seen = vec![desk.asked()];
     desk.sync();
-    assert_eq!(asked(desk), seen[0]);
+    assert_eq!(desk.asked(), seen[0]);
     for number in [4, 2] {
         desk.save("film.mov", number);
-        let now = asked(desk);
+        let now = desk.asked();
         assert!(!seen.contains(&now));
         seen.push(now);
     }
     desk.choose(ResolveConflictKind::KeepCurrent);
     settle(&relay, &mut [desk, laptop]);
     assert_everywhere(&[desk, laptop], "film.mov 2");
+}
+
+/// The other computer goes on while someone here looks at the question.
+#[test]
+fn a_question_that_shows_another_incoming_film_is_another_question() {
+    use ResolveConflictKind::{ApplyIncoming, KeepCurrent};
+    let then: [(&dyn Fn(&mut Computer), &str); 3] = [
+        (&|laptop| laptop.save("film.mov", 4), "film.mov 4"),
+        (&|laptop| laptop.rename("film.mov", "cut.mov"), "cut.mov 3"),
+        (&|laptop| laptop.delete("film.mov"), ""),
+    ];
+    for ((then, theirs), syncs) in then.iter().flat_map(|then| [(then, true), (then, false)]) {
+        for answer in [ApplyIncoming, KeepCurrent] {
+            let (relay, mut computers) = with_a_film(&["desk", "laptop"]);
+            let [desk, laptop] = &mut computers[..] else {
+                unreachable!()
+            };
+            desk.save("film.mov", 2);
+            laptop.save("film.mov", 3);
+            laptop.sync();
+            desk.sync();
+            let seen = desk.asked();
+            then(laptop);
+            laptop.sync();
+            // Another film here at the same moment changes nothing about that.
+            desk.syncs = syncs;
+            if !syncs {
+                desk.save("film.mov", 5);
+            }
+            desk.syncs = true;
+            desk.pull();
+            assert_ne!(desk.asked(), seen);
+            let before = desk.files();
+            desk.try_answer(seen, answer.clone()).unwrap_err();
+            assert_eq!((desk.files(), desk.questions()), (before.clone(), 1));
+            desk.choose(answer.clone());
+            settle(&relay, &mut [&mut *desk, &mut *laptop]);
+            let kept = match answer {
+                KeepCurrent => &before,
+                _ => *theirs,
+            };
+            assert_everywhere(&[desk, laptop], kept);
+        }
+    }
+}
+
+/// A note that is asked about can have become a large file. What was kept for
+/// the question then stays with it.
+#[test]
+fn what_was_kept_for_a_question_follows_it() {
+    let (_relay, mut computers) = with_a_film(&["desk", "laptop"]);
+    let [desk, laptop] = &mut computers[..] else {
+        unreachable!()
+    };
+    desk.save("film.mov", 2);
+    laptop.save("film.mov", 3);
+    laptop.sync();
+    desk.sync();
+    let kept = "SELECT open_conflict_id||' '||(SELECT group_concat(request_id||' '||payload_hash) \
+         FROM engine_requests WHERE kind='sync-ydoc-conflict-side') FROM ydoc_inactive_lineages";
+    let keeps = |id: &str| format!("{id} sync-ydoc-conflict-side:{id} {id}");
+    let asked = desk.asked();
+    desk.engine
+        .write_with(&NoFaults, |tx| {
+            for bytes in [&b"parent"[..], b"successor"] {
+                dohc_engine_storage::put_binary_blob(tx, bytes)?;
+            }
+            let (parent, successor) = (hex_sha256(b"parent"), hex_sha256(b"successor"));
+            tx.execute(
+                "INSERT INTO ydoc_inactive_lineages (workspace_id,version_id,object_id, \
+                   lineage_claim_id,parent_claim_id,disposition,content_kind,epoch_tag, \
+                   full_state_blob_sha256,state_vector_blob_sha256,open_conflict_id, \
+                   recorded_at_ms,updated_at_ms) \
+                 SELECT 'ws','main',current_object_id,?1,?2,'conflicting-successor','plaintext', \
+                   ?1,?1,?1,conflict_id,1,1 FROM conflicts WHERE conflict_id=?3",
+                [&successor, &parent, &asked],
+            )
+            .map_err(StorageError::persist_public)?;
+            crate::ydoc_apply::record_ydoc_current_side_in_tx(tx, &asked, 0, 1).unwrap();
+            Ok::<_, StorageError>(())
+        })
+        .unwrap();
+    assert_eq!(desk.text(kept), keeps(&asked));
+    desk.save("film.mov", 4);
+    let here = desk.asked();
+    assert_ne!(here, asked);
+    assert_eq!(desk.text(kept), keeps(&here));
+    laptop.save("film.mov", 5);
+    laptop.sync();
+    desk.pull();
+    let there = desk.asked();
+    assert_ne!(there, here);
+    assert_eq!(desk.text(kept), keeps(&there));
 }
 
 /// Nothing is left to ask about a name that the other film gave up.
@@ -1666,6 +1833,29 @@ fn a_question_about_a_name_closes_when_the_new_film_is_deleted() {
     desk.push();
     laptop.pull();
     assert_everywhere(&[&mut laptop], "cut.mov 3");
+}
+
+/// The file that had the name can be gone as well by then.
+#[test]
+fn a_question_about_a_name_closes_when_both_films_are_deleted() {
+    let relay = Relay::default();
+    let mut desk = Computer::new("desk", &relay);
+    let mut laptop = Computer::new("laptop", &relay);
+    laptop.save("cut.mov", 3);
+    laptop.send().unwrap();
+    laptop.push();
+    desk.save("film.mov", 1);
+    desk.rename("film.mov", "cut.mov");
+    desk.send().unwrap();
+    desk.push();
+    laptop.pull();
+    laptop.delete("cut.mov");
+    assert_eq!(laptop.questions(), 1);
+    desk.delete("cut.mov");
+    desk.send().unwrap();
+    desk.push();
+    laptop.pull();
+    assert_everywhere(&[&mut laptop], "");
 }
 
 /// The file that has the name is an ordinary one, deleted on a third computer.
@@ -1972,6 +2162,15 @@ fn a_film_deleted_by_a_slow_clock_stays_deleted() {
         laptop.sync();
         settle(&relay, &mut [&mut *studio, &mut *desk, &mut *laptop]);
         assert_everywhere(&[desk, laptop, studio], "film.mov 1");
+        // One that has the films in one row, from an app, gets all at once.
+        let mut attic = Computer::new("attic", &Relay::default());
+        for number in [1, 2] {
+            attic.keep_whole(number);
+        }
+        attic.relay = RelaySyncClient::new(relay.clone());
+        attic.pull();
+        assert!(!attic.has_parts());
+        assert_everywhere(&[&mut attic], "film.mov 1");
     }
 }
 

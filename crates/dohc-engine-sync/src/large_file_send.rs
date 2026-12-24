@@ -13,13 +13,13 @@ use crate::SyncError;
 use crate::moment_apply::large_files::{SentChange, last_sent_changes, waits_for_an_answer};
 use crate::outbound::PortableBefore;
 
-/// Whether a file that `$moment` changed has content here that is kept in parts.
-/// Only a file that was large in this store does.
+/// Whether a file that `$moment` changed was large here once. Its size says so,
+/// because an app's file can have had the same bytes in one row.
 macro_rules! was_large_here_sql {
     ($moment:literal) => {
         concat!(
-            "EXISTS(SELECT 1 FROM moments was JOIN file_part_order part \
-               ON part.file_sha256=was.after_binary_sha256 AND part.ordinal=0 \
+            "EXISTS(SELECT 1 FROM moments was JOIN binary_blobs large \
+               ON large.sha256=was.after_binary_sha256 AND large.byte_length>10485760 \
              WHERE was.workspace_id=",
             $moment,
             ".workspace_id AND was.object_id=",
@@ -29,6 +29,7 @@ macro_rules! was_large_here_sql {
     };
 }
 pub(crate) use was_large_here_sql;
+const _: () = assert!(MAX_ORDINARY_FILE_BYTES == 10_485_760);
 
 /// More than any file needs, so that a mistake here can't hang a save.
 const MAX_CHANGES_AT_ONCE: usize = 32;
@@ -583,7 +584,8 @@ pub(crate) fn send_in_tx(
 
 /// Whether the change `moment_id` can't be sent as it was made, because it
 /// belongs to a large file, or to one that was large before it was first sent.
-/// Such a file's earlier changes were never sent, and its first one is built.
+/// Such a file's earlier changes were never sent, and its first one in each
+/// version is built: others may not know that a version began with the file.
 /// Neither is one that was sent, or that a later change already went without.
 pub(crate) fn is_built_to_send(
     conn: &Connection,
@@ -596,10 +598,20 @@ pub(crate) fn is_built_to_send(
     conn.prepare_cached(concat!(
         "SELECT ",
         was_large_here_sql!("m"),
-        " AND (EXISTS(SELECT 1 FROM file_part_order p WHERE p.file_sha256=m.after_binary_sha256) \
+        " AND (EXISTS(SELECT 1 FROM binary_blobs large WHERE large.sha256=m.after_binary_sha256 \
+               AND large.byte_length>10485760) \
              OR NOT EXISTS(SELECT 1 FROM replication_log r WHERE r.workspace_id=m.workspace_id \
                AND r.op_kind='moment.append' AND r.apply_disposition='applied' \
-               AND json_extract(r.payload_json,'$.momentId')=+m.before_latest_moment_id) \
+               AND json_extract(r.payload_json,'$.momentId')=+m.before_latest_moment_id \
+               AND json_extract(r.payload_json,'$.versionId') IS +m.version_id) \
+             AND NOT EXISTS(SELECT 1 FROM replication_log r \
+                 JOIN json_each(r.payload_json,'$.forkSnapshots') f \
+               WHERE r.workspace_id=m.workspace_id AND r.op_kind='version.create' \
+                 AND r.apply_disposition='applied' \
+                 AND json_extract(r.payload_json,'$.versionId') IS +m.version_id \
+                 AND json_extract(f.value,'$.objectId') IS +m.object_id \
+                 AND json_extract(f.value,'$.latestMomentId') IS +m.before_latest_moment_id \
+                 AND json_extract(f.value,'$.forkBaseOnly') IS NOT 1) \
              OR EXISTS(SELECT 1 FROM moments n JOIN replication_log r \
                ON r.workspace_id=n.workspace_id AND r.op_kind='moment.append' \
                  AND r.apply_disposition='applied' \
