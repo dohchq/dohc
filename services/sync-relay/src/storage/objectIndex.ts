@@ -629,8 +629,7 @@ const FILE_CHANGES_SCAN = 1000;
  * answers one, newest first. Null when the object has no file on main.
  *
  * The relay refuses a save that started from something else than the file held, and the log keeps it without saying so.
- * `clashed` says one of these may have been refused: they don't each start from what the one before left, or another
- * file had the same name meanwhile. `before` is null when the moment isn't one of this object's since the last restore,
+ * `clashed` says one of these may have been refused, whenever `surelyTaken` can't rule it out. `before` is null when the moment isn't one of this object's since the last restore,
  * is newer than the save the file holds, or left no file. Then only the current save is answered.
  */
 export function mainFileChanges(
@@ -686,13 +685,7 @@ export function mainFileChanges(
     clashed:
       since !== undefined &&
       held !== null &&
-      (rows.length === FILE_CHANGES_SCAN ||
-        Number((rows[0] ?? since).relay_seq) !== currentSeq ||
-        !eachFollows(held, rows) ||
-        namedTheSame(storage, { workspaceId, objectId, since: Number(since.relay_seq) }, [
-          held.path,
-          ...rows.flatMap((row) => (typeof row.path === "string" ? [row.path] : [])),
-        ])),
+      !surelyTaken(storage, { workspaceId, objectId, currentSeq }, held, since, rows),
     before:
       since && held
         ? { ...held, byteLength: sizeOf(since), recordedAtMs: Number(since.recorded_at_ms) }
@@ -700,42 +693,34 @@ export function mainFileChanges(
   };
 }
 
-/** Whether each save, newest first, started from what the one before it left, and the oldest from this version. */
-function eachFollows(held: FileVersion, rows: readonly Record<string, unknown>[]): boolean {
+/**
+ * Whether the file took every one of these saves, newest first, since the one that left it at `held`. True only when
+ * nothing can have come between them: each starts from what the one before left, at the path the file had all along, and
+ * no other object has been at that path since. Then the file held just that each time, and the relay takes a save that
+ * starts from it. The newest can also move the file, as it's the one the file holds now.
+ */
+function surelyTaken(
+  storage: StorageContext,
+  input: { workspaceId: string; objectId: string; currentSeq: number },
+  held: FileVersion,
+  since: Record<string, unknown>,
+  rows: readonly Record<string, unknown>[],
+): boolean {
+  if (rows.length === FILE_CHANGES_SCAN) return false;
+  if (Number((rows[0] ?? since).relay_seq) !== input.currentSeq) return false;
   let at: FileVersion | null = held;
   for (const row of rows.toReversed()) {
     if (!sameVersion(versionOf(row.before_path, row.before_blob), at)) return false;
     at = versionOf(row.path, row.blob_sha256);
+    if (at?.path !== held.path && row !== rows[0]) return false;
   }
-  return true;
-}
-
-/**
- * Whether something else can have held one of these paths on main since a place in the log: another object that was
- * there then or came later, or this one, at a path it had before then and isn't known to have left.
- */
-function namedTheSame(
-  storage: StorageContext,
-  input: { workspaceId: string; objectId: string; since: number },
-  [held, ...paths]: readonly string[],
-): boolean {
-  const { workspaceId, objectId, since } = input;
-  const other = storage.db.prepare(
-    `SELECT 1 FROM sync_relay_object_moments m
-       WHERE m.workspace_id = ?1 AND m.version_id = 'main' AND m.path = ?2 AND m.object_id <> ?3
-         AND NOT EXISTS (SELECT 1 FROM sync_relay_object_moments later
-           WHERE later.workspace_id = ?1 AND later.version_id = 'main' AND later.object_id = m.object_id
-             AND later.relay_seq > m.relay_seq AND later.relay_seq <= ?4)
-       LIMIT 1`,
-  );
-  const itself = storage.db.prepare(
-    `SELECT 1 FROM sync_relay_object_moments
-       WHERE workspace_id = ? AND version_id = 'main' AND path = ? AND object_id = ? AND relay_seq <= ? LIMIT 1`,
-  );
-  return [...new Set([held!, ...paths])].some(
-    (path) =>
-      other.get(workspaceId, path, objectId, since) !== undefined ||
-      (path !== held && itself.get(workspaceId, path, objectId, since) !== undefined),
+  return (
+    storage.db
+      .prepare(
+        `SELECT 1 FROM sync_relay_object_moments
+           WHERE workspace_id = ? AND version_id = 'main' AND path = ? AND relay_seq > ? AND object_id <> ? LIMIT 1`,
+      )
+      .get(input.workspaceId, held.path, Number(since.relay_seq), input.objectId) === undefined
   );
 }
 const sizeOf = (row: Record<string, unknown> | undefined) =>

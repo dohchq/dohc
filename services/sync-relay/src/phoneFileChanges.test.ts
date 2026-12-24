@@ -242,6 +242,29 @@ describe("what changed in a file since the phone last showed it", () => {
     });
   });
 
+  it("warns of a refused save that the ones around it don't give away", async () => {
+    const { read, write } = await fixture();
+    // Y keeps its name when its stale move is refused, so X can't take that name until Y is gone.
+    await write("y", "y1", "Same\n", { path: "docs/b.txt" });
+    await write("y", "y2", "Older\n", { from: "Older\n", path: "docs/c.txt" });
+    await write("x", "x1", "Same\n", { path: "docs/a.txt" });
+    await write("x", "x2", "Same\n", { path: "docs/b.txt" });
+    await write("x", "x3", "New\n");
+    const moved = await read("x", "x1");
+    if (moved.ok) expect(moved.clashed).toBe(true);
+    // The relay doesn't take a file back from a name it doesn't track.
+    await write("key", "k1", "Text\n", { path: "docs/key.txt" });
+    await write("key", "k2", "Text\n", { path: "docs/.env" });
+    await write("key", "k3", "Text\n", { path: "docs/key.txt" });
+    await write("key", "k4", "More\n");
+    expect(await read("key", "k1")).toMatchObject({ clashed: true, more: true });
+    // One move that the file still shows was taken, and so was everything before it.
+    await write("plan", "p1", "One\n");
+    await write("plan", "p2", "Two\n");
+    await write("plan", "p3", "Two\n", { path: "docs/trip.md" });
+    expect(await read("plan", "p1")).toMatchObject({ clashed: false, more: false });
+  });
+
   it("never says that saves didn't clash when one was refused, whatever the order", async () => {
     const { h, storage } = await fixture();
     // A fixed sequence, so a failure repeats.
