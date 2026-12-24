@@ -57,6 +57,8 @@ export const CACHE_FILE = "cache.db";
  * `sketch_drafts`: each sketch's unsaved changes, as JSON.
  * `message_drafts`: each composer's unsent text, by the chat and the lane of it that the composer writes to.
  * `page_drafts`: each open page's edits its server hasn't confirmed, as JSON, under the ID of the session that made them.
+ * `list_changes`: each edit or new record of a Collection that the server hasn't confirmed, as JSON, by an ID the phone
+ * made for it. `refusal` is the server's, if it refused the change's first try.
  */
 export const KEPT_SCHEMA = `CREATE TABLE IF NOT EXISTS outbox (
   sequence INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -96,6 +98,15 @@ CREATE TABLE IF NOT EXISTS captures (
   payload TEXT NOT NULL,
   stage TEXT NOT NULL,
   reason TEXT
+) STRICT;
+CREATE TABLE IF NOT EXISTS list_changes (
+  entry_id TEXT PRIMARY KEY,
+  origin TEXT NOT NULL,
+  account_id TEXT NOT NULL,
+  workspace_id TEXT NOT NULL,
+  idempotency_key TEXT NOT NULL,
+  change TEXT NOT NULL,
+  refusal TEXT
 ) STRICT;
 CREATE TABLE IF NOT EXISTS sketch_drafts (
   origin TEXT NOT NULL,
@@ -173,6 +184,7 @@ export async function deleteAccountRows(sql: Sql, account: { origin: string; use
     "sketch_drafts",
     "message_drafts",
     "page_drafts",
+    "list_changes",
   ])
     await sql.run(`DELETE FROM ${table} WHERE origin = ? AND account_id = ?`, [
       account.origin,

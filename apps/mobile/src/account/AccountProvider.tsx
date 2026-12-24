@@ -55,6 +55,7 @@ import {
   type WorkspaceList,
   type WorkspaceListStore,
 } from "../server/workspaceList";
+import { createKeptChanges, type KeptChanges } from "../collections/keptChanges";
 import { createSketchDrafts, type SketchDrafts } from "../sketches/sketchDrafts";
 import { afterLaunch, launchTimings } from "../startup";
 import { useTheme } from "../theme";
@@ -101,6 +102,8 @@ export interface AccountStores {
   readonly sketchDrafts: SketchDrafts;
   /** Each page's edits the server hasn't confirmed, in kept.db; Sign out deletes them. */
   readonly pageDrafts: PageDrafts;
+  /** Edits and new records of Collections that haven't saved, in kept.db; Sign out deletes them. */
+  readonly keptChanges: KeptChanges;
   readonly chooseWorkspace: (workspaceId: string) => void;
   readonly preloadWorkspace: (workspaceId: string) => void;
   readonly reloadWorkspaces: () => void;
@@ -169,6 +172,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [unsentCaptures] = useState(createUnsentCaptures);
   const [sketchDrafts] = useState(() => createSketchDrafts({ store: kept, held: outbox.holding }));
   const [pageDrafts] = useState(() => createPageDrafts({ store: kept, held: outbox.holding }));
+  const [keptChanges] = useState(() => createKeptChanges({ store: kept, held: outbox.holding }));
   const openRef = useRef<ReturnType<typeof createOpenWorkspace> | null>(null);
   const [captureQueue] = useState(() =>
     createCaptureQueue({
@@ -194,6 +198,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
           await outbox.signOut(async () => {
             drafts.clear();
             unsentCaptures.clear();
+            keptChanges.forget(ending);
             await leave();
           }, ending);
         } finally {
@@ -292,9 +297,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const collections = useMemo(
     () =>
       signIn && data
-        ? createWorkspaceCollections(signIn, data.workspaceId, stores, data.isOpen)
+        ? createWorkspaceCollections(signIn, data.workspaceId, stores, data.isOpen, keptChanges)
         : null,
-    [signIn, data, stores],
+    [signIn, data, stores, keptChanges],
   );
   useEffect(() => () => collections?.stop(), [collections]);
   useEffect(() => clearNoticeListsOnSignInChange(account, kept), [account, kept]);
@@ -436,6 +441,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     unsentCaptures,
     sketchDrafts,
     pageDrafts,
+    keptChanges,
     chooseWorkspace,
     preloadWorkspace,
     reloadWorkspaces,

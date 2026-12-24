@@ -116,7 +116,7 @@ function Editor(props: {
     value: RecordValue,
     relationLabels?: Readonly<Record<string, string>>,
     fileNames?: Readonly<Record<string, string>>,
-  ): boolean;
+  ): boolean | Promise<boolean>;
 }) {
   const { store, datasetId, tableId, recordId, revision, revisionSha256, field, kind } = props;
   const theme = useTheme();
@@ -140,24 +140,28 @@ function Editor(props: {
     });
   });
   useEffect(() => leaving?.(), [leaving]);
-  const save = (next: Draft = draft) => {
+  const save = async (next: Draft = draft) => {
     if (sent.current || leaving || upload.uploadingField !== null) return;
     const result = valueOf(field, next);
     if (!result) {
       haptics.refused();
       return;
     }
-    if (
-      (props.unsaved || JSON.stringify(result.value) !== JSON.stringify(props.current)) &&
-      !props.onSave(
+    if (props.unsaved || JSON.stringify(result.value) !== JSON.stringify(props.current)) {
+      const taken = props.onSave(
         result.value,
         kind === "relation" ? labels : undefined,
         kind === "attachment" ? files : undefined,
-      )
-    ) {
-      haptics.refused();
-      Alert.alert(collectionWords.recordMissing);
-      return;
+      );
+      sent.current = true;
+      if (!(await taken)) {
+        sent.current = false;
+        haptics.refused();
+        Alert.alert(
+          taken === false ? collectionWords.recordMissing : collectionWords.correctionNotKept,
+        );
+        return;
+      }
     }
     sent.current = true;
     setLeaving(() => () => router.back());
@@ -185,7 +189,7 @@ function Editor(props: {
       headerRight: () => (
         <HeaderButton
           label={collectionWords.save}
-          onPress={() => headerActions.current.save()}
+          onPress={() => void headerActions.current.save()}
           disabled={uploading}
           strong
         />
@@ -244,11 +248,11 @@ function Editor(props: {
           field={field}
           draft={draft}
           onChange={setDraft}
-          onSubmit={() => save()}
+          onSubmit={() => void save()}
           inlineDate
           autoFocus
           error={upload.errors[field.fieldId] ?? null}
-          onClearDate={props.current === null || props.current === "" ? null : () => save("")}
+          onClearDate={props.current === null || props.current === "" ? null : () => void save("")}
           attachmentName={typeof draft === "string" && draft ? (files[draft] ?? null) : null}
           uploadingAttachment={upload.uploadingField === field.fieldId}
           onPickAttachment={

@@ -70,6 +70,8 @@ import {
   type TableTarget,
   type WorkspaceCollections,
 } from "./collectionStore";
+import type { KeptChange } from "./keptChanges";
+import { KeptChangeLine, tryAgain } from "./KeptChangeLine";
 import { NewRecordSheet } from "./NewRecordSheet";
 import { SpringPressable } from "../SpringPressable";
 import { RipplePressable } from "../RipplePressable";
@@ -171,6 +173,9 @@ function Records({
   const problemText = useProblemText();
   const state = useSyncExternalStore(collections.subscribe, collections.view);
   const actions = useSyncExternalStore(collections.subscribe, collections.actions);
+  const everyUnsent = useSyncExternalStore(collections.subscribe, collections.unsent);
+  const unsent = everyUnsent.filter(({ change }) => change.request.datasetId === datasetId);
+  const unread = useSyncExternalStore(collections.subscribe, collections.unsentUnread);
   const [searchInput, setSearchInput] = useState(target?.search ?? "");
   const [creating, setCreating] = useState(false);
   useEffect(() => {
@@ -227,8 +232,66 @@ function Records({
   const added = (opened: boolean) => {
     if (opened && navigation.isFocused()) router.push("/collection-record");
   };
+  const enterAgain = async ({ id, change, check }: KeptChange) => {
+    if (change.kind === "edit") return added(await collections.openUnsent(id));
+    if (collections.view()?.tableId !== change.request.tableId)
+      await collections.chooseTable(change.request.tableId);
+    const now = collections.view();
+    const into = now?.description?.tables.find((table) => table.tableId === now.tableId);
+    if (into?.tableId !== change.request.tableId || !into.canCreate) return;
+    if (into.createFields.length > 0) setCreating(true);
+    else added(await collections.create(undefined, { again: check }));
+  };
+  /** The changes that haven't saved, whether or not the list or their records can be read. */
+  const keptLines =
+    unsent.length > 0 || unread ? (
+      <View style={styles.problem}>
+        {unread ? (
+          <ProblemLine
+            text={collectionWords.keptUnread}
+            onRetry={() => void collections.reload()}
+          />
+        ) : null}
+        {unsent.map((entry) => {
+          const { change } = entry;
+          const reachable =
+            view?.description?.tables.some(
+              ({ tableId, canCreate }) =>
+                tableId === change.request.tableId &&
+                (change.kind === "edit" ||
+                  (canCreate && (!target?.kind || tableId === view.tableId))),
+            ) === true;
+          return (
+            <KeptChangeLine
+              key={entry.id}
+              entry={entry}
+              cause={problemText}
+              named
+              onRetry={() =>
+                void tryAgain(collections, entry.id).then((sent) => added(sent === "opened"))
+              }
+              onDiscard={() => void collections.discardUnsent(entry.id)}
+              enter={
+                reachable
+                  ? {
+                      label:
+                        change.kind === "edit"
+                          ? collectionWords.openRecordOf
+                          : entry.check
+                            ? collectionWords.addAgain
+                            : collectionWords.edit,
+                      run: () => void enterAgain(entry),
+                    }
+                  : undefined
+              }
+            />
+          );
+        })}
+      </View>
+    ) : null;
   const newKey = table ? newRecordKey(datasetId, table.tableId) : null;
   const adding = newKey ? actions.get(newKey) : undefined;
+  const addingKept = adding?.kind === "create" ? adding.kept : undefined;
   const sortable = table ? table.fields.filter(supportsDatasetSort) : [];
   const sortField =
     view?.sort && table ? table.fields.find((f) => f.fieldId === view.sort!.fieldId) : null;
@@ -356,6 +419,9 @@ function Records({
     return (
       <>
         {title}
+        {keptLines ? (
+          <ScrollView style={{ backgroundColor: theme.bg }}>{keptLines}</ScrollView>
+        ) : null}
         {view?.problem ? (
           <ScreenFailure
             text={collectionWords.collectionFailed}
@@ -464,20 +530,6 @@ function Records({
           />
         </View>
       ) : null}
-      {newKey && adding && !sheetOpen ? (
-        <View style={styles.problem}>
-          <ChangeLine
-            state={adding.state}
-            cause={problemText}
-            onRetry={() => void collections.retryAction(newKey).then(added)}
-            onReload={() => {
-              collections.discardAction(newKey);
-              void collections.reload();
-            }}
-            onDiscard={() => collections.discardAction(newKey)}
-          />
-        </View>
-      ) : null}
     </>
   );
   return (
@@ -488,6 +540,7 @@ function Records({
         style={styles.screen}
         contentContainerStyle={{ paddingBottom: insets.bottom + 16 }}
         keyboardShouldPersistTaps="handled"
+        ListHeaderComponent={keptLines ?? undefined}
         data={view.rows}
         keyExtractor={recordRowKey}
         renderItem={({ item }) =>
@@ -539,8 +592,19 @@ function Records({
           collections={collections}
           action={adding}
           actionKey={newKey}
-          renderAction={(p) =>
-            adding ? <ChangeLine state={adding.state} cause={problemText} {...p} /> : null
+          renderAction={({ onRetried }) =>
+            addingKept ? (
+              <KeptChangeLine
+                entry={addingKept}
+                cause={problemText}
+                onRetry={() =>
+                  void tryAgain(collections, addingKept.id).then((sent) => {
+                    if (sent === "saved" || sent === "opened") onRetried(sent === "opened");
+                  })
+                }
+                onDiscard={() => void collections.discardUnsent(addingKept.id)}
+              />
+            ) : null
           }
           onClose={() => setCreating(false)}
           onCreated={added}
@@ -658,16 +722,36 @@ export function RecordScreen() {
     if (collections.reopen(unsaved)) edit(unsaved.change.fieldId, unsaved.change.value);
   };
   const undo = !deleting && canUndo(last);
-  const changeLine = (change: RecordChange, onReload?: () => void) => (
-    <ChangeLine
-      state={change.state}
-      cause={(problem) => problemText(problem)}
-      onRetry={() => collections.retry(key)}
-      blocked={deleting}
-      onReload={onReload}
-      onDiscard={() => collections.discard(key)}
-    />
-  );
+  const changeLine = (change: RecordChange, onReload?: () => void) => {
+    const { kept } = change;
+    if (!kept)
+      return (
+        <ChangeLine
+          state={change.state}
+          cause={problemText}
+          onRetry={() => collections.retry(key)}
+          blocked={deleting}
+          onReload={onReload}
+          onDiscard={() => void collections.discard(key)}
+        />
+      );
+    // The field opens its editor on a refused change, unless the record has to be read again first.
+    const stale = kept.refusal?.code === "stale_record";
+    return (
+      <KeptChangeLine
+        entry={kept}
+        cause={problemText}
+        blocked={deleting}
+        onRetry={() => void tryAgain(collections, kept.id)}
+        onDiscard={() => void collections.discard(key)}
+        enter={
+          onReload && (kept.check || stale)
+            ? { label: collectionWords.reload, run: onReload }
+            : undefined
+        }
+      />
+    );
+  };
   const canDelete = table.canDelete && record.version !== null;
   return (
     <ScrollView
@@ -697,9 +781,11 @@ export function RecordScreen() {
           onRetry={() => void collections.retryAction(key)}
           blocked={last?.state.kind === "saving"}
           onReload={() =>
-            void collections.reloadRecord().then((read) => read && collections.discardAction(key))
+            void collections
+              .reloadRecord()
+              .then((read) => (read ? collections.discardAction(key) : false))
           }
-          onDiscard={() => collections.discardAction(key)}
+          onDiscard={() => void collections.discardAction(key)}
         />
       ) : null}
       {/* A field the rules dropped can't show its change, which still holds the other fields back. Reload has no editor
@@ -777,7 +863,7 @@ export function RecordScreen() {
 const NO_CHANGES: ReadonlyMap<string, RecordChange> = new Map();
 const NO_ACTIONS: ReadonlyMap<string, RecordAction> = new Map();
 
-export interface ChangeLineProps {
+interface ChangeLineProps {
   state: RecordChange["state"] | RecordAction["state"];
   cause(problem: ReadProblem): string;
   onRetry(): void;
@@ -786,7 +872,7 @@ export interface ChangeLineProps {
   onDiscard(): void;
 }
 
-/** Why a write didn't save, and what to do next. Try again waits while another write to the record saves. */
+/** Why an Undo or a deletion didn't save, and what to do next. Try again waits while another write to the record saves. */
 function ChangeLine(props: ChangeLineProps) {
   const theme = useTheme();
   const { state } = props;
@@ -794,12 +880,16 @@ function ChangeLine(props: ChangeLineProps) {
   const stale = state.kind === "refused" && state.code === "stale_record";
   const text =
     state.kind === "failed"
-      ? `${collectionWords.notConfirmed} ${props.cause(state.problem)}`
-      : state.kind === "rulesChanged"
-        ? collectionWords.rulesChanged
-        : stale
-          ? collectionWords.recordChanged
-          : collectionWords.refused(state.message);
+      ? [collectionWords.notConfirmed, state.problem && props.cause(state.problem)]
+          .filter(Boolean)
+          .join(" ")
+      : state.kind === "historyChanged"
+        ? collectionWords.historyChanged
+        : state.kind === "rulesChanged"
+          ? collectionWords.rulesChanged
+          : stale
+            ? collectionWords.recordChanged
+            : collectionWords.refused(state.message);
   return (
     <View style={styles.change}>
       <Text style={[styles.changeText, { color: theme.danger }]} accessibilityRole="alert">

@@ -28,7 +28,6 @@ import { draftOf, draftProblem, valueOf, type Draft } from "./collectionFields";
 import type { RecordAction, WorkspaceCollections } from "./collectionStore";
 import { FieldInput, useAttachmentUpload } from "./FieldInput";
 import { RelationPicker } from "./RelationPicker";
-import type { ChangeLineProps } from "./CollectionScreens";
 import { SpringPressable } from "../SpringPressable";
 
 const initialDrafts = (
@@ -62,7 +61,7 @@ export function NewRecordSheet(props: {
   readonly collections: WorkspaceCollections;
   readonly action: RecordAction | undefined;
   readonly actionKey: string;
-  readonly renderAction: (props: Omit<ChangeLineProps, "state" | "cause">) => React.ReactNode;
+  readonly renderAction: (props: { onRetried(opened: boolean): void }) => React.ReactNode;
   readonly onClose: () => void;
   readonly onCreated: (opened: boolean) => void;
 }) {
@@ -70,10 +69,12 @@ export function NewRecordSheet(props: {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const saving = action?.state.kind === "saving";
-  const failed = action?.state.kind === "failed";
+  const kept = action?.kind === "create" ? action.kept : undefined;
+  // One that may have saved holds the form until the person has checked the list for it.
+  const again = kept?.check === true;
+  const failed = action?.state.kind === "failed" && !again;
   const [fileNames, setFileNames] = useState<Record<string, string>>({});
-  const pendingValues =
-    (saving || failed) && action?.kind === "create" ? action.request.values : undefined;
+  const pendingValues = action?.kind === "create" ? action.request.values : undefined;
   const [drafts, setDrafts] = useState<Record<string, Draft>>(() =>
     initialDrafts(table.createFields, pendingValues),
   );
@@ -98,7 +99,7 @@ export function NewRecordSheet(props: {
     [setField],
   );
   const upload = useAttachmentUpload({ store: collections, tableId: table.tableId, onUploaded });
-  const locked = saving || failed || upload.uploadingField !== null;
+  const locked = saving || failed || kept?.waiting === true || upload.uploadingField !== null;
   const { pick: pickAttachment, clearField: clearAttachment } = upload;
   // One set of handlers per field, kept across renders, so typing in one field leaves the others' memoized inputs be.
   const handlers = useMemo(
@@ -128,10 +129,8 @@ export function NewRecordSheet(props: {
     openedDrafts.current = JSON.stringify(first);
     setDrafts(first);
     setErrors({});
-    if (!pendingValues) {
-      setLabels({});
-      setFileNames({});
-    }
+    setLabels({ ...kept?.change.relationLabels });
+    setFileNames({ ...kept?.change.fileNames });
     setPickingId(null);
   }, [open, table.tableId]);
 
@@ -160,9 +159,11 @@ export function NewRecordSheet(props: {
       haptics.refused();
       return;
     }
-    if (action && (action.state.kind === "refused" || action.state.kind === "rulesChanged"))
-      collections.discardAction(actionKey);
-    const opened = await collections.create(values);
+    const opened = await collections.create(values, {
+      relationLabels: labels,
+      fileNames,
+      again,
+    });
     if (!collections.actions().has(actionKey)) {
       onClose();
       onCreated(opened);
@@ -267,7 +268,7 @@ export function NewRecordSheet(props: {
                         { color: locked ? theme.subtle : theme.ink },
                       ]}
                     >
-                      {collectionWords.create}
+                      {again ? collectionWords.addAgain : collectionWords.create}
                     </Text>
                   </SpringPressable>
                 )}
@@ -303,18 +304,10 @@ export function NewRecordSheet(props: {
               >
                 {action
                   ? props.renderAction({
-                      onRetry: () =>
-                        void collections.retryAction(actionKey).then((opened) => {
-                          if (!collections.actions().has(actionKey)) {
-                            onClose();
-                            onCreated(opened);
-                          }
-                        }),
-                      onReload: () => {
-                        collections.discardAction(actionKey);
-                        void collections.reload();
+                      onRetried: (opened) => {
+                        onClose();
+                        onCreated(opened);
                       },
-                      onDiscard: () => collections.discardAction(actionKey),
                     })
                   : null}
                 {table.createFields.map((field) => {

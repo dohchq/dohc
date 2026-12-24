@@ -63,16 +63,24 @@ export const accountWords = {
   signOutTitle: (server: string) => `Sign out of ${server}?`,
   /**
    * Sign out's body: what it deletes from the phone, messages not sent and ones that may still send, notes for Incoming,
-   * unsaved sketches and unsaved page edits, or, when the phone can't read one of them, that it can't count them.
+   * unsaved sketches, unsaved page edits and changes to Collections that haven't been confirmed, or, when the phone can't
+   * read one of them, that it can't count them.
    */
   signOutBody: (
     counts: { readonly unsent: number; readonly maySend: number } | null,
     captures: number | null,
     sketches: number | null,
     pages: number | null,
+    listChanges: number | null,
   ): string => {
-    if (counts === null || captures === null || sketches === null || pages === null)
-      return "dohc could not check this phone for unsent messages, notes for Incoming, unsaved sketches or unsaved page edits. Signing out deletes any it has.";
+    if (
+      counts === null ||
+      captures === null ||
+      sketches === null ||
+      pages === null ||
+      listChanges === null
+    )
+      return "dohc could not check this phone for unsent messages, notes for Incoming, unsaved sketches, unsaved page edits or changes to Collections. Signing out deletes any it has.";
     const { unsent, maySend } = counts;
     const lines = [
       unsent === 1
@@ -99,6 +107,11 @@ export const accountWords = {
         ? "1 page has unsaved edits. Signing out deletes them."
         : pages > 1
           ? `${pages} pages have unsaved edits. Signing out deletes them.`
+          : null,
+      listChanges === 1
+        ? "1 change to a Collection hasn't been confirmed. Signing out deletes it from this phone."
+        : listChanges > 1
+          ? `${listChanges} changes to Collections haven't been confirmed. Signing out deletes them from this phone.`
           : null,
     ].filter((line) => line !== null);
     return lines.length > 0

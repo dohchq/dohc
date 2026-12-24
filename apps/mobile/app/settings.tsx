@@ -66,6 +66,7 @@ function SettingsScreen() {
     sketchDrafts,
     drafts,
     pageDrafts,
+    keptChanges,
     workspaces,
     reloadWorkspaces,
     setShowOnPhone,
@@ -106,10 +107,11 @@ function SettingsScreen() {
     });
   }, [account, signIn]);
   const signOut = useCallback(async () => {
-    const [sketches, unsent, pages] = await Promise.all([
+    const [sketches, unsent, pages, listChanges] = await Promise.all([
       sketchDrafts.count(signIn).catch(() => null),
       drafts.count(signIn).catch(() => null),
       pageDrafts.count(signIn).catch(() => null),
+      keptChanges.count(signIn).catch(() => null),
     ]);
     const counts = outbox.signOutCounts();
     const message = accountWords.signOutBody(
@@ -117,6 +119,7 @@ function SettingsScreen() {
       captureQueue.signOutCount(),
       sketches,
       pages,
+      listChanges,
     );
     if (
       await confirm({
@@ -127,7 +130,7 @@ function SettingsScreen() {
       })
     )
       leave();
-  }, [captureQueue, drafts, leave, outbox, pageDrafts, server, signIn, sketchDrafts]);
+  }, [captureQueue, drafts, keptChanges, leave, outbox, pageDrafts, server, signIn, sketchDrafts]);
 
   return (
     <ScrollView
