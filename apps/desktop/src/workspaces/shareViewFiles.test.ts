@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SharedFileReadOnlyError } from "@dohc/workspace-contracts/relay";
@@ -12,11 +12,55 @@ import {
   type ShareViewFilesStore,
 } from "./shareViewFiles";
 import { CredentialSessionCache } from "./credentialSessionCache";
+import type { ShareViewFilesOwnerCapability } from "./shareViewFilesOwner";
 import { withShareViewRefreshLifecycleLock } from "./sharedView";
 import { withStaleSensitiveWorkspaceOperation } from "./workspaceAssets";
 import { createTestScratch } from "./testTemp";
 import { JOINED_BY_ANOTHER_ACCOUNT } from "../ipc/joinedAccountWords";
 import { readLocalStateFrom } from "./workspaceLocalState";
+
+let sidecarRenameFailure: { path: string; error: Error } | null = null;
+let sidecarRemoveFailure: { path: string; error: Error } | null = null;
+let afterMaterializationWrite: { path: string; run: () => void } | null = null;
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs/promises")>();
+  return {
+    ...actual,
+    writeFile: (async (
+      path: Parameters<typeof writeFile>[0],
+      data: Parameters<typeof writeFile>[1],
+      options?: Parameters<typeof writeFile>[2],
+    ) => {
+      const result = await actual.writeFile(path, data, options);
+      const afterWrite = afterMaterializationWrite;
+      if (afterWrite !== null && String(path) === afterWrite.path) {
+        afterMaterializationWrite = null;
+        afterWrite.run();
+      }
+      return result;
+    }) as typeof writeFile,
+    rename: (async (
+      oldPath: Parameters<typeof rename>[0],
+      newPath: Parameters<typeof rename>[1],
+    ) => {
+      const failure = sidecarRenameFailure;
+      if (failure !== null && String(newPath) === failure.path) {
+        sidecarRenameFailure = null;
+        throw failure.error;
+      }
+      return actual.rename(oldPath, newPath);
+    }) as typeof rename,
+    rm: (async (path: Parameters<typeof rm>[0], options?: Parameters<typeof rm>[1]) => {
+      const failure = sidecarRemoveFailure;
+      if (failure !== null && String(path) === failure.path) {
+        sidecarRemoveFailure = null;
+        throw failure.error;
+      }
+      return actual.rm(path, options);
+    }) as typeof rm,
+  };
+});
 
 // Writers of `.dohc/local` ask the engine's open. Here every view counts as
 // opened once its `.dohc/local` exists.
@@ -104,7 +148,10 @@ function readStore(input: {
 
 function mutableTextStore(input?: {
   initial?: Array<{ path: string; text: string; pending?: boolean }>;
-  afterMetadataRead?: () => void;
+  afterWrite?: (path: string) => void;
+  beforeDelete?: (path: string) => void;
+  afterRename?: (fromPath: string, toPath: string) => void;
+  afterMetadataRead?: (read: number) => void | Promise<void>;
 }): ShareViewFilesStore {
   const rows = new Map<
     string,
@@ -116,6 +163,7 @@ function mutableTextStore(input?: {
     }
   >();
   let nextId = 1;
+  let metadataReads = 0;
   const moments = new Map<
     string,
     { payload: { before: null; after: { path: string; text: string } } }
@@ -151,7 +199,8 @@ function mutableTextStore(input?: {
     ensureMainVersion: vi.fn(async () => ({ id: "main" })),
     listTextFileMetadata: vi.fn(async () => {
       const rows = snapshots().map(({ text: _text, metadata: _metadata, ...row }) => row);
-      input?.afterMetadataRead?.();
+      metadataReads += 1;
+      await input?.afterMetadataRead?.(metadataReads);
       return rows;
     }),
     getMoment: vi.fn(
@@ -181,10 +230,12 @@ function mutableTextStore(input?: {
           latestMomentId: `moment-${id}`,
           accepted: metadata?.origin === "sync",
         });
+        input?.afterWrite?.(path);
         return {};
       },
     ),
     deleteTextFile: vi.fn(async ({ path }: { path: string }) => {
+      input?.beforeDelete?.(path);
       rows.delete(path);
       return {};
     }),
@@ -197,6 +248,7 @@ function mutableTextStore(input?: {
         latestMomentId: `moment-${nextId++}`,
         accepted: false,
       });
+      input?.afterRename?.(fromPath, toPath);
       return {};
     }),
   } as unknown as ShareViewFilesStore;
@@ -312,6 +364,41 @@ describe("ShareViewFiles", () => {
     expect(store.writeTextFile).not.toHaveBeenCalled();
   });
 
+  it("saves over a shared file stored as binary whose bytes are UTF-8", async () => {
+    const rootPath = await workspaceRoot();
+    const path = "notes/names.csv";
+    const text = "n\nJos\u00e9\n";
+    await mkdir(join(rootPath, "notes"), { recursive: true });
+    await writeFile(join(rootPath, path), text);
+    const contentHash = createHash("sha256").update(text).digest("hex");
+    const store = mutableTextStore({ initial: [{ path, text }] });
+    vi.mocked(store.readTextFile).mockResolvedValueOnce({
+      path,
+      contentKind: "binary",
+      text: "",
+      sha256: contentHash,
+    } as never);
+    vi.mocked(store.readBinaryFile).mockResolvedValue(Buffer.from(text));
+    const files = createShareViewFiles({
+      ...unusedReconcilePorts,
+      resolveTarget: () => ({
+        ...target(rootPath),
+        grantedSelector: { paths: ["notes"], access: "edit" as const, versionId: null },
+      }),
+      openStore: () => store,
+    });
+    await expect(
+      withStaleSensitiveWorkspaceOperation(rootPath, (lease) =>
+        files.change(
+          lease,
+          { kind: "standalone", workspaceId: "workspace-a" },
+          { kind: "save", path, text: `${text}Ana\n`, expectedContentHash: contentHash },
+        ),
+      ),
+    ).resolves.toMatchObject({ value: { status: "written" } });
+    expect(await readFile(join(rootPath, path), "utf8")).toBe(`${text}Ana\n`);
+  });
+
   it("refuses automation saves on mounted shares", async () => {
     const rootPath = await workspaceRoot();
     const initial = "version: 1\nautomations: []\n";
@@ -362,6 +449,94 @@ describe("ShareViewFiles", () => {
     expect(store.writeTextFile).not.toHaveBeenCalled();
   });
 
+  it("does not expose raw share-view mutations and rejects forged ownership", async () => {
+    const [sharedView, fileChanges, shareMounts] = await Promise.all([
+      import("./sharedView"),
+      import("./shareViewFileChanges"),
+      import("./shareMounts"),
+    ]);
+    for (const name of [
+      "materializeSharedViewPaths",
+      "writeDiskContentToStore",
+      "writePendingMaterializationPaths",
+      "clearPendingMaterializationPaths",
+      "clearPullInFlightMarker",
+      "recordCollisionPaths",
+      "clearCollisionRecordPaths",
+      "captureSharedViewLocalDivergence",
+      "captureStandaloneShareViewDivergence",
+      "refreshSharedViewOnce",
+      "refreshCapturedShareView",
+      "reconcileStandaloneShareView",
+      "readCollisionRecordPaths",
+    ]) {
+      expect(sharedView).not.toHaveProperty(name);
+    }
+    for (const name of [
+      "applyShareViewTextWrite",
+      "applyShareViewFileCreate",
+      "applyShareViewPathMove",
+      "applyShareViewPathDelete",
+      "applyShareViewFileImport",
+    ]) {
+      expect(fileChanges).not.toHaveProperty(name);
+    }
+    for (const name of [
+      "createMountDirectory",
+      "removeMountFolder",
+      "removeShareMountProjection",
+    ]) {
+      expect(shareMounts).not.toHaveProperty(name);
+    }
+
+    const forged = {} as ShareViewFilesOwnerCapability;
+    await expect(shareMounts.shareViewFilesMountProjection(forged).create()).rejects.toThrow(
+      "ownership admission is inactive",
+    );
+    const projection = sharedView.shareViewFilesProjection(forged);
+    const rootPath = await workspaceRoot();
+    expect(() => projection.markPending(rootPath, ["notes/forged.md"])).toThrow(
+      "ownership admission is inactive",
+    );
+    const forgedStore = readStore({ text: "" });
+    const lifecycle = sharedView.createShareViewLifecycle(forged);
+    expect(() =>
+      lifecycle.captureShared({
+        rootDir: "unused",
+        workspaceId: "unused",
+        store: forgedStore,
+        journalsAt: () => true,
+        shareId: "unused",
+      }),
+    ).toThrow("ownership admission is inactive");
+    expect(() =>
+      lifecycle.captureStandaloneRefresh({
+        rootDir: "unused",
+        workspaceId: "unused",
+        store: forgedStore,
+        pinnedSelector: { paths: [], versionId: "main", access: "edit" },
+        shareId: "unused",
+        ended: false,
+      }),
+    ).toThrow("ownership admission is inactive");
+    expect(forgedStore.ensureMainVersion).not.toHaveBeenCalled();
+
+    const forgedChanges = fileChanges.createShareViewFileChanges(forged);
+    const store = mutableTextStore({
+      initial: [{ path: "notes/existing.md", text: "canonical\n" }],
+    });
+    await expect(
+      forgedChanges.writeText({
+        relativePath: "notes/existing.md",
+        text: "forged\n",
+        expectedContentHash: "not-the-current-hash",
+        shareViewStore: () => store,
+        assertAdmitted: () => undefined,
+      }),
+    ).rejects.toThrow("ownership admission is inactive");
+    expect(store.ensureMainVersion).not.toHaveBeenCalled();
+  });
+
   it("keeps canonical reads and listings on the shared-file security floor", async () => {
     const rootPath = await workspaceRoot();
     const store = readStore({
@@ -397,6 +572,56 @@ describe("ShareViewFiles", () => {
     const view = { kind: "standalone", workspaceId: "workspace-a" } as const;
     expect((await files.list(view, { projectedOnly: true })).files).toEqual([]);
     expect((await files.list(view)).files).toHaveLength(1);
+  });
+
+  it("lists the same paths without reading a file when no icons are asked for", async () => {
+    const rootPath = await workspaceRoot();
+    const store = readStore({
+      text: "unused",
+      paths: [
+        { path: "canvas/a.md", text: "---\nicon: 📄\n---\nA\n" },
+        { path: "canvas/b.md", text: "---\nicon: 🧭\n---\nB\n" },
+        { path: "canvas/collided.md", text: "---\nicon: 🧨\n---\nC\n" },
+        { path: ".env", text: "SECRET=not-shared\n" },
+      ],
+    });
+    const records = join(rootPath, ".dohc", "local", "share-refresh");
+    await mkdir(records, { mode: 0o700 });
+    await writeFile(
+      join(records, "share-collision-record.json"),
+      JSON.stringify({ shareId: "share-a", paths: ["canvas/collided.md"] }),
+      { mode: 0o600 },
+    );
+    const files = createShareViewFiles({
+      ...unusedReconcilePorts,
+      resolveTarget: () => target(rootPath),
+      openStore: () => store,
+    });
+    const view = { kind: "standalone", workspaceId: "workspace-a" } as const;
+
+    const paths = await files.list(view, { projectedOnly: true, includeIcons: false });
+    expect(paths).toEqual({
+      files: [
+        { path: "canvas/a.md", kind: "file" },
+        { path: "canvas/b.md", kind: "file" },
+      ],
+      folders: ["canvas"],
+    });
+    expect(store.readTextFile).not.toHaveBeenCalled();
+
+    // The same listing with its icons reads each page it lists, once.
+    const withIcons = await files.list(view, { projectedOnly: true });
+    expect(withIcons).toEqual({
+      files: [
+        { path: "canvas/a.md", kind: "file", icon: "📄" },
+        { path: "canvas/b.md", kind: "file", icon: "🧭" },
+      ],
+      folders: ["canvas"],
+    });
+    expect(store.readTextFile).toHaveBeenCalledTimes(2);
+    // Icons a listing already read stay out of one that asks for none.
+    expect(await files.list(view, { projectedOnly: true, includeIcons: false })).toEqual(paths);
+    expect(store.readTextFile).toHaveBeenCalledTimes(2);
   });
 
   it("refuses a dynamically chosen import path outside the pinned grant", async () => {
@@ -436,35 +661,76 @@ describe("ShareViewFiles", () => {
   });
 
   // At startup the saved sign-in is not read yet. A change waits for that
-  // read, which needs no network.
-  it("waits at startup for the saved sign-in, then answers for another account", async () => {
+  // read, which needs no network, and a read that finds nobody keeps the
+  // change on this computer.
+  it.each([
+    ["the account that received it", "recipient-a", true],
+    ["another account", "someone-else", false],
+    ["nobody", null, true],
+  ] as const)(
+    "waits at startup for the saved sign-in, then answers for %s",
+    async (_who, userId, writes) => {
+      const rootPath = await workspaceRoot();
+      const relayUrl = "https://relay.example";
+      const cache = new CredentialSessionCache<ShareViewAccount>();
+      const saved = Promise.withResolvers<ShareViewAccount | null>();
+      const files = createShareViewFiles({
+        ...unusedReconcilePorts,
+        signedInAccount: signedInAccountFrom(cache, () => cache.warm(() => saved.promise)),
+        resolveTarget: () => ({
+          ...target(rootPath),
+          relayUrl,
+          grantedSelector: { paths: ["ideas"], versionId: null, access: "edit" },
+        }),
+        openStore: () => mutableTextStore({ initial: [] }),
+      });
+      let settled = false;
+      const change = withStaleSensitiveWorkspaceOperation(rootPath, (lease) =>
+        files.change(
+          lease,
+          { kind: "standalone", workspaceId: "workspace-a" },
+          { kind: "create", path: "ideas/new.md", initialText: "Idea\n" },
+        ),
+      ).finally(() => (settled = true));
+      change.catch(() => undefined);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(settled).toBe(false);
+      saved.resolve(userId === null ? null : { userId, relayUrl });
+      if (writes) await expect(change).resolves.toMatchObject({ status: "committed" });
+      else await expect(change).rejects.toThrow(JOINED_BY_ANOTHER_ACCOUNT);
+    },
+  );
+
+  it("writes nothing in a copy left from a membership, whoever is signed in", async () => {
     const rootPath = await workspaceRoot();
+    const store = mutableTextStore({ initial: [] });
     const relayUrl = "https://relay.example";
-    const cache = new CredentialSessionCache<ShareViewAccount>();
-    const saved = Promise.withResolvers<ShareViewAccount | null>();
-    const files = createShareViewFiles({
-      ...unusedReconcilePorts,
-      signedInAccount: signedInAccountFrom(cache, () => cache.warm(() => saved.promise)),
-      resolveTarget: () => ({
-        ...target(rootPath),
-        relayUrl,
-        grantedSelector: { paths: ["ideas"], versionId: null, access: "edit" },
-      }),
-      openStore: () => mutableTextStore({ initial: [] }),
-    });
-    let settled = false;
-    const change = withStaleSensitiveWorkspaceOperation(rootPath, (lease) =>
-      files.change(
-        lease,
-        { kind: "standalone", workspaceId: "workspace-a" },
-        { kind: "create", path: "ideas/new.md", initialText: "Idea\n" },
-      ),
-    ).finally(() => (settled = true));
-    change.catch(() => undefined);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(settled).toBe(false);
-    saved.resolve({ userId: "someone-else", relayUrl });
-    await expect(change).rejects.toThrow(JOINED_BY_ANOTHER_ACCOUNT);
+    for (const account of [
+      { userId: "recipient-a", relayUrl },
+      { userId: "someone-else", relayUrl },
+      null,
+    ]) {
+      const files = createShareViewFiles({
+        ...unusedReconcilePorts,
+        signedInAccount: { settle: async () => undefined, current: () => account },
+        resolveTarget: () => ({
+          ...target(rootPath),
+          relayUrl,
+          grantedSelector: { paths: [], versionId: null, access: "edit", wholeWorkspace: true },
+        }),
+        openStore: () => store,
+      });
+      await expect(
+        withStaleSensitiveWorkspaceOperation(rootPath, (lease) =>
+          files.change(
+            lease,
+            { kind: "standalone", workspaceId: "workspace-a" },
+            { kind: "create", path: "ideas/new.md", initialText: "Idea\n" },
+          ),
+        ),
+      ).rejects.toBeInstanceOf(SharedFileReadOnlyError);
+    }
+    expect(store.writeTextFile).not.toHaveBeenCalled();
   });
 });
 

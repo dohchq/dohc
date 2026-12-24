@@ -70,6 +70,19 @@ function holdGrant(server: ReturnType<typeof testServer>) {
 }
 
 describe("a launch", () => {
+  it("remounts for each launch, and a superseded launch never shows", async () => {
+    const { server, runner, apps } = setup();
+    const release = holdGrant(server);
+    const first = apps.open(app, still);
+    expect(await apps.open(app, still)).toBe(true);
+    const key = runner.state()!.key;
+    release();
+    expect(await first).toBe(false);
+    expect(runner.state()!.key).toBe(key);
+    expect(await apps.open(app, still)).toBe(true);
+    expect(runner.state()!.key).not.toBe(key);
+  });
+
   it("never shows once the review is left, the store stops, the phone signs out or the workspace changes", async () => {
     for (const end of ["review left", "store stopped", "sign-out", "workspace changed"] as const) {
       const { server, runner, apps } = setup();
@@ -128,6 +141,19 @@ describe("teardown", () => {
       expect(account.state().status, end).toBe("signed-out");
       expect(runner.state(), end).toBeNull();
     }
+  });
+
+  it("ends the app before Revoke is sent", async () => {
+    const { server, runner, apps } = await running();
+    let atRevoke: unknown = "unsent";
+    server.on("POST", "/sync/ws-1/ops/appRevoke", () => {
+      atRevoke = runner.state();
+      return { status: 200, body: { ok: true, result: { revoked: true } } };
+    });
+    server.on("POST", "/sync/ws-1/ops/apps", page([version(A)]));
+    await apps.revoke(version(A));
+    expect(atRevoke).toBeNull();
+    expect(apps.state().apps).toEqual([version(A)]);
   });
 
   it("revokes every approved version of the person's own app a fresh catalog lists", async () => {

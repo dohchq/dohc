@@ -23,16 +23,26 @@ function received(route: ReturnType<typeof fileRoute | typeof fieldEditorRoute>)
   return seen[0];
 }
 
-it("a page link names its workspace and its exact path", () => {
-  const path = "work/100%25 done.md";
-  expect(received(fileRoute("page", "ws-1", path))).toEqual({
+it.each([
+  ["page", "work/100%25 done.md", { t0: expect.stringMatching(/^\d+$/) }],
+  ["sketch", "work/My%20plan.excalidraw", {}],
+  ["file", "work/My%20Report.pdf", {}],
+  ["document-collection", "work/Clients 100%25", {}],
+] as const)("a %s link names its workspace and its exact path", (screen, path, also) => {
+  expect(received(fileRoute(screen, "ws-1", path))).toEqual({ workspace: "ws-1", path, ...also });
+});
+
+it("keeps the object, heading and store instance a link names", () => {
+  const to = { objectId: "obj%2D1", heading: "50%25 off", instance: 4 };
+  expect(received(fileRoute("page", "ws-1", "a.md", to))).toMatchObject({
     workspace: "ws-1",
-    path,
-    t0: expect.stringMatching(/^\d+$/),
+    path: "a.md",
+    ...to,
+    instance: "4",
   });
 });
 
-it.each(["Save 50%25 now", "100%"])(
+it.each(["Save 50%25 now", "100%", "%22", "%7B", ["a%20b"]])(
   "gives the field editor the value %j exactly as it was entered",
   (value) => {
     const { value: sent } = received(fieldEditorRoute("discount", value)) as { value: string };

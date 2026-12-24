@@ -33,6 +33,14 @@ it("gives a form back once, to the same account, with its home and a try the que
   expect(takeUnsent(forms, queue, ana)).toBeNull();
 });
 
+it("never brings back a try that All work has since saved or discarded", () => {
+  const forms = createUnsentCaptures();
+  const queue = queueOf("r-1");
+  keepUnsent(forms, queue, ana, typed, forms.epoch);
+  queue.ids.delete("r-1");
+  expect(takeUnsent(forms, queue, ana)).toBeNull();
+});
+
 it("keeps the text of a try that kept nothing, under a new request ID", () => {
   const forms = createUnsentCaptures();
   const queue = queueOf();

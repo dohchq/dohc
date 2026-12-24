@@ -66,6 +66,31 @@ function sealedRecord(): string {
 const packagedLinux = { isPackaged: true, platform: "linux" as const, env: {} };
 
 describe("cloud credential store", () => {
+  it("keeps deleted accounts across restart, apart from the session", async () => {
+    const deleted = [{ serverUrl: credentials.serverUrl, userId: credentials.userId }];
+    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
+    expect(await store.loadDeletedAccounts()).toEqual([]);
+    await store.save(credentials);
+    await store.saveDeletedAccounts(deleted);
+    await store.clear();
+    expect(
+      await createCloudCredentialStore({ dir, cipher: fakeCipher }).loadDeletedAccounts(),
+    ).toEqual(deleted);
+
+    await writeFile(join(dir, "dohc-cloud-deleted.json"), "{not json");
+    expect(await store.loadDeletedAccounts()).toEqual([]);
+  });
+
+  it("falls back to documented plaintext when the keychain is unavailable", async () => {
+    const unavailable: TokenCipher = { ...fakeCipher, isAvailable: () => false };
+    const store = createCloudCredentialStore({ dir, cipher: unavailable });
+    await store.save(credentials);
+
+    const onDisk = JSON.parse(await readFile(credentialFile(), "utf8"));
+    expect(onDisk.token).toBe(`plain:${credentials.token}`);
+    expect(await store.load()).toEqual(credentials);
+  });
+
   it("seals the token on Linux with a keyring, and on Windows and macOS", async () => {
     const linuxKeyring = systemKeyCipherFor(fakeSafeStorage("gnome_libsecret"), packagedLinux);
     expect(linuxKeyring?.isAvailable()).toBe(true);
@@ -112,6 +137,19 @@ describe("cloud credential store", () => {
     },
   );
 
+  it("reads an undecryptable token as logged-out", async () => {
+    await writeFile(
+      credentialFile(),
+      JSON.stringify({
+        ...credentials,
+        version: 1,
+        token: `enc:${Buffer.from("sealed-elsewhere").toString("base64")}`,
+      }),
+    );
+    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
+    expect(await store.load()).toBeNull();
+  });
+
   it("lets Disconnect name a sign-in whose token it can't read, and still removes it", async () => {
     const key = { locked: false };
     const cipher: TokenCipher = {
@@ -131,6 +169,13 @@ describe("cloud credential store", () => {
       email: credentials.email,
     });
     expect(await login.logout()).toBeNull();
+  });
+
+  it("writes atomically and leaves no temp file behind", async () => {
+    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
+    await store.save(credentials);
+    const { readdirSync } = await import("node:fs");
+    expect(readdirSync(dir).filter((f) => f.includes(".tmp-"))).toEqual([]);
   });
 
   it.skipIf(process.platform === "win32")(
