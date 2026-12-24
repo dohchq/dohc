@@ -630,6 +630,7 @@ describe("the automation replicas", () => {
       root?: string;
       onError?: (error: unknown, workspaceId?: string) => void;
       holdOnly?: (workspaceId: string) => boolean;
+      onFilled?: (workspaceId: string) => void;
     } = {},
   ) {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -652,6 +653,7 @@ describe("the automation replicas", () => {
       namespace,
       wanted,
       ...(options.holdOnly ? { holdOnly: options.holdOnly } : {}),
+      ...(options.onFilled ? { onFilled: options.onFilled } : {}),
       nowMs: () => clock.ms,
       onReconciled: () => {
         ended += 1;
@@ -804,6 +806,34 @@ describe("the automation replicas", () => {
     fakeEngine();
     const { running } = await stepped(storage, () => automation([WORKSPACE]));
     expect(running.replica(WORKSPACE)?.pulledHead).toBe(0);
+    expect(running.filling(WORKSPACE)).toBe(false);
+  });
+
+  it("says a copy filled as soon as a sync catches it up, not when a pass ends", async () => {
+    const { storage } = await relay();
+    // One page more than a pass takes.
+    fakeEngine().backlog(33);
+    const onFilled = vi.fn();
+    const { running, passes } = await stepped(storage, () => automation([WORKSPACE]), { onFilled });
+    expect(running.filling(WORKSPACE)).toBe(true);
+    expect(onFilled).not.toHaveBeenCalled();
+    const ended = passes();
+    await running.replica(WORKSPACE)!.sync();
+    expect(onFilled.mock.calls).toEqual([[WORKSPACE]]);
+    expect(running.filling(WORKSPACE)).toBe(false);
+    expect(passes()).toBe(ended);
+  });
+
+  it("does not call a home filling when the server keeps failing to join it", async () => {
+    const { storage } = await relay();
+    fakeEngine();
+    vi.spyOn(storage, "joinAutomationWorkspace").mockImplementation(() => {
+      throw new Error("the disk is full");
+    });
+    const { running, pass } = await stepped(storage, () => automation([WORKSPACE]), {
+      onError: () => {},
+    });
+    for (let tries = 0; tries < 5; tries++) await pass(WORKSPACE);
     expect(running.filling(WORKSPACE)).toBe(false);
   });
 

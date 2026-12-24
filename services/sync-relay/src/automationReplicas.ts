@@ -152,6 +152,8 @@ export async function startAutomationReplicas(options: {
   nowMs?(): number;
   /** A replica opened or closed, or the reasons its row keeps it for changed. */
   onChanged?(workspaceId: string): void;
+  /** A replica caught up with the relay for the first time since it opened. */
+  onFilled?(workspaceId: string): void;
   /** The engine announced something, such as an automation claim, for a workspace it names. */
   onEngineEvent?(event: Event): void;
   /** A pull wrote these paths into a replica. */
@@ -683,7 +685,10 @@ export async function startAutomationReplicas(options: {
           return false;
         }
         replica.pulledHead = Math.max(replica.pulledHead, head);
-        replica.filled = true;
+        if (!replica.filled) {
+          replica.filled = true;
+          options.onFilled?.(row.workspaceId);
+        }
         // The first sync that catches a registered copy up since it fell behind, such as a request's, asks for the pass
         // that replays its writes. A replay that fails after that waits for the pass's own retry.
         if (!replayed && !replayAsked && replicas.get(row.workspaceId) === replica) {
@@ -800,8 +805,13 @@ export async function startAutomationReplicas(options: {
    * alone: it is kept in failedSyncs and reported, a busy answer only once it
    * repeats, and the pass goes on to the others, so one tenant cannot stop
    * another's copy, or keep a copy past its time. Answers whether it succeeded.
+   * With `opens`, a failure leaves the copy unfilled. A sync that failed was counted as it did.
    */
-  async function each(workspaceId: string, work: () => Promise<void>): Promise<boolean> {
+  async function each(
+    workspaceId: string,
+    work: () => Promise<void>,
+    opens = false,
+  ): Promise<boolean> {
     signal.throwIfAborted();
     try {
       await work();
@@ -817,6 +827,7 @@ export async function startAutomationReplicas(options: {
         retry.delay = Math.min(retry.delay * 2, RETRY_MAX_MS);
         retry.at = now + retry.delay;
       }
+      if (opens && failedSyncs.get(workspaceId) !== error) failedToFill(workspaceId, error);
       failedSyncs.set(workspaceId, error);
       const busy = isBusy(error);
       const refusals = busy ? (busyRefusals.get(workspaceId) ?? 0) + 1 : 0;
@@ -826,6 +837,9 @@ export async function startAutomationReplicas(options: {
       return false;
     }
   }
+
+  const eachOpened = (workspaceId: string, work: () => Promise<void>) =>
+    each(workspaceId, work, true);
 
   // onError and onReconciled only observe: one that throws is logged, and the passes go on.
   function observe(callback: () => void): void {
@@ -887,7 +901,7 @@ export async function startAutomationReplicas(options: {
     );
     for (const [workspaceId, reasons] of wanted) {
       ok =
-        (await each(workspaceId, async () => {
+        (await eachOpened(workspaceId, async () => {
           const row = storage.joinAutomationWorkspace({ workspaceId, nowMs: nowMs(), reasons });
           const retry = syncRetries.get(workspaceId);
           if (row === null || (retry && retry.incarnation !== row.incarnation))
@@ -928,8 +942,6 @@ export async function startAutomationReplicas(options: {
               }
               if (opening !== null) await open(opening);
             } catch (error) {
-              // A sync that failed was counted as it did.
-              if (failedSyncs.get(workspaceId) !== error) failedToFill(workspaceId, error);
               const incarnation = (opening ?? row).incarnation;
               if (!syncRetries.has(workspaceId)) {
                 syncRetries.set(workspaceId, {

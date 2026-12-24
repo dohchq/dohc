@@ -73,7 +73,6 @@ async function copies(storage: SyncRelayStorage, automations?: CopyAutomations) 
         open.delete(workspaceId);
         hooks!.onChanged?.(workspaceId);
       }
-    hooks!.onReconciled?.();
   };
   const started = await startServerCopies({
     storage,
@@ -112,6 +111,11 @@ async function copies(storage: SyncRelayStorage, automations?: CopyAutomations) 
       opens = true;
     },
     filling,
+    /** A sync caught the copy up, while the pass may still be at another's. */
+    fill: (workspaceId: string) => {
+      filling.delete(workspaceId);
+      hooks!.onFilled?.(workspaceId);
+    },
   };
 }
 
@@ -185,9 +189,21 @@ describe("a browser's search of a copy that is still filling", () => {
     const second = run.copies.withServerCopy(OWNER, "trip", search(), work);
     await new Promise((resolve) => setTimeout(resolve));
     expect(work, "a search given up must not cancel the page being filled").not.toHaveBeenCalled();
-    run.filling.clear();
-    run.copies.reconcile("trip");
+    run.fill("trip");
     expect(await second).toBe("found");
+  });
+
+  it("keeps no reason for the account once Show on phone is off, even while the copy opens", async () => {
+    const storage = await relay();
+    const run = await copies(storage, {
+      wanted: () => ["trip"],
+      running: () => ["trip"],
+      ready: () => false,
+    });
+    run.copies.hold(OWNER, "trip", true);
+    expect(run.wanted().get("trip")).toEqual(["automation", "account"]);
+    storage.setShowOnPhone({ userId: OWNER, workspaceId: "trip", showOnPhone: false });
+    expect(run.wanted().get("trip")).toEqual(["automation"]);
   });
 });
 

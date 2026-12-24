@@ -155,11 +155,12 @@ export async function startServerCopies(options: ServerCopiesOptions) {
     for (const [key, { workspaceId, userId, opening }] of [...holds].reverse()) {
       const listed = ids.includes(workspaceId);
       const copy = replicas.replica(workspaceId);
-      if (copy === undefined && opening) continue;
+      const shown = storage.phoneRole(userId, workspaceId) !== null;
+      if (copy === undefined && opening && shown) continue;
       if (
         copy === undefined ||
         storage.currentAutomationWorkspace(workspaceId)?.incarnation !== copy.incarnation ||
-        storage.phoneRole(userId, workspaceId) === null ||
+        !shown ||
         (!listed && ids.length >= AUTOMATION_SERVER_MAX_WORKSPACES)
       )
         release(key);
@@ -191,11 +192,7 @@ export async function startServerCopies(options: ServerCopiesOptions) {
       options.onChanged?.(workspaceId);
       recheck();
     },
-    // A pass can finish filling a copy.
-    onReconciled: () => {
-      options.onReconciled?.();
-      recheck();
-    },
+    onFilled: recheck,
   });
 
   const isOpen = (workspaceId: string) => replicas.replica(workspaceId) !== undefined;
