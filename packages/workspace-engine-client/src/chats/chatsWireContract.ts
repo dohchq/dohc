@@ -39,6 +39,7 @@ export const CHATS_METHOD = {
   readStateListUnreadFileThreads: "chats.readState.listUnreadFileThreads",
   decisionResolve: "chats.decisions.resolve",
   decisionsListForThread: "chats.decisions.listForThread",
+  decisionsListOpen: "chats.decisions.listOpen",
   reactionSet: "chats.reactions.set",
   reactionsList: "chats.reactions.list",
   attachmentsListForThread: "chats.attachments.listForThread",
@@ -469,6 +470,8 @@ export type ChatsMethodParamsMap = {
   [CHATS_METHOD.readStateListUnreadFileThreads]: ChatUnreadFileThreadsParams;
   [CHATS_METHOD.decisionResolve]: ChatDecisionResolveParams;
   [CHATS_METHOD.decisionsListForThread]: ChatThreadPageParams;
+  // The account that owns the home, or null for one that never synced.
+  [CHATS_METHOD.decisionsListOpen]: ChatsJsonObject & { ownerUserId: string | null };
   [CHATS_METHOD.reactionSet]: ChatReactionSetParams;
   [CHATS_METHOD.reactionsList]: ChatThreadPageParams;
   [CHATS_METHOD.attachmentsListForThread]: ChatThreadPageParams;
@@ -1052,6 +1055,18 @@ const ChatsResultSchemas = {
   [CHATS_METHOD.decisionResolve]: ChatDecisionSchema,
   [CHATS_METHOD.decisionsListForThread]: pageSchema({
     decisions: Schema.mutable(Schema.Array(ChatDecisionSchema)),
+  }),
+  [CHATS_METHOD.decisionsListOpen]: mutableStruct({
+    questions: Schema.mutable(
+      Schema.Array(
+        mutableStruct({
+          threadId: Schema.String,
+          messageId: Schema.String,
+          askedAtMs: NonnegativeInt,
+        }),
+      ),
+    ),
+    truncated: Schema.Boolean,
   }),
   [CHATS_METHOD.reactionSet]: ChatReactionSchema,
   [CHATS_METHOD.reactionsList]: pageSchema({

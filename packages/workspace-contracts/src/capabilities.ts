@@ -465,6 +465,7 @@ const LISTED_CAPABILITIES = {
   "chat.bookmark.archive": capability("Archive a saved chat bookmark."),
   "chat.thread.revision.read": capability("Read a thread's revision without marking it read."),
   "chat.decisions.list": capability("List the decisions in a thread."),
+  "chat.questions.list": capability("List the open questions your agents asked in your home."),
   "chat.decision.resolve": capability("Resolve a question or poll in a thread."),
   "chat.attachments.list": capability("List file attachments in a thread."),
   "chat.navigation.list": capability("List Groups and file-linked threads for chat navigation."),

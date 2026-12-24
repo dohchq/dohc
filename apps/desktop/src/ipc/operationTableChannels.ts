@@ -125,6 +125,7 @@ export const OPERATION_TABLE_CHANNELS = {
   listLiveDraftRecovery: "desktop:list-live-draft-recovery",
   listMyShareChanges: "desktop:list-my-share-changes",
   listNotices: "desktop:list-notices",
+  listOpenQuestions: "desktop:list-open-questions",
   listOwnerLiveDocuments: "desktop:list-owner-live-documents",
   listOwnerLiveRecoveryPackages: "desktop:list-owner-live-recovery-packages",
   listOwnerLiveRefusals: "desktop:list-owner-live-refusals",

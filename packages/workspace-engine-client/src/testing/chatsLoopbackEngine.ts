@@ -11,6 +11,7 @@ import type { Event, JsonValue, Request, Response } from "../protocol";
 import type { EngineTransport } from "../ydoc/ydocLiveAdapter";
 import { asObject, optionalString } from "./json";
 import type { ChatReportedAgent } from "@dohc/workspace-contracts/engine";
+import { OPEN_QUESTIONS_MAX } from "@dohc/workspace-contracts/open-questions";
 import {
   isChatWorkStatus,
   isWorkUrl,
@@ -1080,6 +1081,8 @@ function allowedKeys(method: string): readonly string[] {
         "nowMs",
         "stageReceipt",
       ];
+    case CHATS_METHOD.decisionsListOpen:
+      return ["ownerUserId"];
     case CHATS_METHOD.decisionsListForThread:
     case CHATS_METHOD.reactionsList:
     case CHATS_METHOD.attachmentsListForThread:
@@ -1333,6 +1336,8 @@ export class ChatsLoopbackEngine implements EngineTransport {
         );
       case CHATS_METHOD.decisionsListForThread:
         return this.decisionsList(state, workspace, params);
+      case CHATS_METHOD.decisionsListOpen:
+        return this.openQuestions(state, params);
       case CHATS_METHOD.reactionSet:
         return this.replay(request, workspace, params, true, () => this.reactionSet(state, params));
       case CHATS_METHOD.reactionsList:
@@ -2459,6 +2464,33 @@ export class ChatsLoopbackEngine implements EngineTransport {
       );
     const result = page(rows, params, `${workspace}\0decisions\0${threadId}`);
     return jsonResult({ decisions: result.values, nextCursor: result.nextCursor });
+  }
+
+  // The loopback knows no hidden files, joined Groups or direct messages. The
+  // engine's own tests cover what it leaves out.
+  private openQuestions(state: WorkspaceState, params: ChatsJsonObject): JsonValue {
+    const owner = optionalString(params, "ownerUserId");
+    const asked = [...state.decisions.values()]
+      .flatMap((decision) => {
+        const message = state.messages.get(decision.messageId);
+        const own =
+          decision.state === "open" &&
+          message?.threadId === decision.threadId &&
+          message.author.kind === "agent" &&
+          (message.authorUserId === undefined || message.authorUserId === owner);
+        return own ? [message] : [];
+      })
+      .sort(
+        (left, right) => right.createdAtMs - left.createdAtMs || compareText(right.id, left.id),
+      );
+    return jsonResult({
+      questions: asked.slice(0, OPEN_QUESTIONS_MAX).map((message) => ({
+        threadId: message.threadId,
+        messageId: message.id,
+        askedAtMs: message.createdAtMs,
+      })),
+      truncated: asked.length > OPEN_QUESTIONS_MAX,
+    });
   }
 
   private reactionSet(state: WorkspaceState, params: ChatsJsonObject): JsonValue {

@@ -5,6 +5,7 @@ import { ChatFileMentionEntry } from "@dohc/workspace-contracts/chat-file-mentio
 import { WorkspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sync";
 import { OutsideChange } from "@dohc/workspace-contracts/outside-changes";
 import { LiveNoteRecord } from "@dohc/workspace-contracts/live-note";
+import { OpenQuestions } from "@dohc/workspace-contracts/open-questions";
 import { isSafeRelativePath } from "@dohc/workspace-contracts/workspace-paths";
 import { documentSearchTooLong } from "@dohc/workspace-contracts/document-views";
 import { SharedDocumentOpenState } from "./sharedDocumentOpenState";
@@ -3043,6 +3044,18 @@ export const ListChatThreadDecisionsResult = z.object({
   decisions: z.array(ChatDecisionRecord),
 });
 export type ListChatThreadDecisionsResult = z.infer<typeof ListChatThreadDecisionsResult>;
+
+// The open questions this person's own agents asked in their own home, newest
+// first. It works with no account and no network, and refuses a workspace
+// received from someone else. It holds ids and times only, so read each thread
+// before showing a question. Read it again on a WorkspaceActivityEvent for the
+// workspace with `chatChanged` or `pathSetChanged`, or on any event without
+// `paths`: a moved file can hide or show its threads.
+export const ListOpenQuestionsPayload = z.object({ workspaceId: WORKSPACE_ID });
+export type ListOpenQuestionsPayload = z.infer<typeof ListOpenQuestionsPayload>;
+
+export const ListOpenQuestionsResult = OpenQuestions;
+export type ListOpenQuestionsResult = z.infer<typeof ListOpenQuestionsResult>;
 
 export const ListChatThreadAttachmentsPayload = z.object({
   workspaceId: WORKSPACE_ID,

@@ -133,6 +133,7 @@
   "chat.message.link",
   "chat.navigation.list",
   "chat.post",
+  "chat.questions.list",
   "chat.react",
   "chat.reaction.set",
   "chat.reactions.list",

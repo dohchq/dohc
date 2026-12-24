@@ -9,6 +9,7 @@ import {
   type ChatFeedPage,
   type LinkedChatStore,
 } from "@dohc/workspace-contracts/engine";
+import type { OpenQuestions } from "@dohc/workspace-contracts/open-questions";
 import type {
   EngineWorkspace,
   EngineWorkspaceRunOptions,
@@ -23,6 +24,11 @@ export interface DesktopLinkedChatStore extends LinkedChatStore {
     workspaceId: string;
     limit: number;
   }): Promise<{ channels: ChatChannelSummary[]; nextCursor: string | null }>;
+  // Not part of LinkedChatStore, so an agent's run in a Room can't read it.
+  listOpenQuestions(input: {
+    workspaceId: string;
+    ownerUserId: string | null;
+  }): Promise<OpenQuestions>;
 }
 
 export interface DesktopLinkedChatStoreOptions {
@@ -197,6 +203,8 @@ export function createLiveLinkedChatStore(
       await invoke(async (adapter) => await adapter.resolveChatDecision(input)),
     listThreadDecisions: async (workspaceId, threadId) =>
       await invokeRead(async (adapter) => await adapter.listThreadDecisions(workspaceId, threadId)),
+    listOpenQuestions: async (input) =>
+      await invokeRead(async (adapter) => await adapter.listOpenQuestions(input)),
     listThreadAttachments: async (workspaceId, threadId) =>
       await invokeRead(
         async (adapter) => await adapter.listThreadAttachments(workspaceId, threadId),

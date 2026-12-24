@@ -67,6 +67,7 @@
     "./push-subscriptions": "./src/pushSubscriptions.ts",
     "./phone-connect": "./src/phoneConnect.ts",
     "./phone-reads": "./src/phoneReads.ts",
+    "./open-questions": "./src/openQuestions.ts",
     "./workspace-paths": "./src/workspacePaths.ts",
     "./dataset-path": "./src/datasetPath.ts",
     "./workspace-settings": "./src/workspaceSettings.ts",

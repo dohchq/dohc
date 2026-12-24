@@ -55,6 +55,7 @@
   "desktop:create-file-chat": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "file.chat.start" },
   "desktop:get-chat-thread-revision": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "chat.thread.revision.read" },
   "desktop:list-chat-thread-decisions": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "chat.decisions.list" },
+  "desktop:list-open-questions": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "chat.questions.list" },
   "desktop:list-chat-thread-attachments": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "chat.attachments.list" },
   "desktop:list-chat-channels": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "chat.navigation.list" },
   "desktop:list-chat-unread": { "guard": "active-workspace", "scope": "workspace", "handlerCheck": null, "capability": "chat.unread.list" },
