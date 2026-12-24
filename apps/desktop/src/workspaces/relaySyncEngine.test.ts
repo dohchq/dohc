@@ -8,6 +8,7 @@ import {
   type PullWorkspaceFromRelayResult,
   type RelayMaterializedPath,
 } from "@dohc/workspace-contracts/relay";
+import { DaemonRefusalError } from "@dohc/workspace-engine-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RelayLimitReachedError } from "./engineRelayClient";
 import { createRelaySyncEngine, type RelaySyncOperations } from "./relaySyncEngine";
@@ -509,7 +510,41 @@ describe("relaySyncEngine", () => {
       pushMock.mockRejectedValueOnce(new RelayUnreachableError());
       await sync.retryNow({ countsAsAttempt: true });
       expect(pullMock).toHaveBeenCalledTimes(1);
-      expect(sync.snapshot().syncFailure).toMatchObject({ cause: "server-unreachable" });
+      // The download got through, so nobody is told to check the connection.
+      expect(sync.snapshot().syncFailure).toMatchObject({ cause: "unknown" });
+      await sync.stop();
+    });
+
+    it("does not start a download once sync is stopped", async () => {
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      pullMock.mockClear();
+      const upload = Promise.withResolvers<never>();
+      pushMock.mockReturnValueOnce(upload.promise);
+      const pass = sync.retryNow({ countsAsAttempt: true });
+      await vi.waitFor(() => expect(pushMock).toHaveBeenCalledTimes(2));
+      const stopped = sync.stop();
+      upload.reject(timedOut());
+      await Promise.all([pass, stopped]);
+      expect(pullMock).not.toHaveBeenCalled();
+    });
+
+    it("does not take a pass that skipped its download for the server coming back", async () => {
+      const afterSuccessfulPull = vi.fn(async () => undefined);
+      const sync = engine({ capture: capture(), afterSuccessfulPull });
+      await sync.start();
+      pushMock.mockRejectedValue(timedOut());
+      await sync.retryNow({ countsAsAttempt: true });
+      const waiting = new AbortController();
+      pushMock.mockImplementationOnce(async () => {
+        waiting.abort();
+        throw timedOut();
+      });
+      await sync.catchUp({ signal: waiting.signal });
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(afterSuccessfulPull).toHaveBeenLastCalledWith(
+        expect.objectContaining({ uploadRefused: true, recovered: false }),
+      );
       await sync.stop();
     });
 
@@ -555,6 +590,24 @@ describe("relaySyncEngine", () => {
       expect(sync.snapshot().syncFailure).toMatchObject({ cause: "server-unreachable" });
       await sync.stop();
     });
+
+    it.each(["EPOCH_SUPERSEDED", "IDENTITY_NOT_RECOGNIZED", "STREAM_IDENTITY_MISMATCH"] as const)(
+      "does not download when the server refuses this copy's identity with %s",
+      async (code) => {
+        const sync = engine({ capture: capture() });
+        await sync.start();
+        pullMock.mockClear();
+        pushMock.mockRejectedValueOnce(
+          new DaemonRefusalError({ code, message: "refused", retry: "no" }, null),
+        );
+        await sync.retryNow({ countsAsAttempt: true });
+        expect(pullMock).not.toHaveBeenCalled();
+        expect(sync.snapshot().syncFailure).toMatchObject({
+          detail: "DaemonRefusalError: refused",
+        });
+        await sync.stop();
+      },
+    );
 
     it("does not download when the server turns this computer away", async () => {
       const sync = engine({ capture: capture() });
@@ -1232,6 +1285,28 @@ describe("relaySyncEngine", () => {
       expect(waits.sinces()).toHaveLength(reads);
       await vi.advanceTimersByTimeAsync(1);
       expect(waits.sinces()).toHaveLength(reads + 1);
+      await sync.stop();
+    });
+
+    it("listens again after an outage although an upload still fails", async () => {
+      const waits = relayWaits();
+      const sync = engine({ capture: capture(), waitForChange: waits.wait });
+      await sync.start();
+      await vi.advanceTimersByTimeAsync(0);
+      await outage(waits);
+      const reads = waits.sinces().length;
+      pushMock.mockRejectedValue(new Error("sync.push deadline elapsed"));
+      pullMock.mockRejectedValueOnce(new RelayUnreachableError());
+      await sync.retryNow({ countsAsAttempt: false });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waits.sinces()).toHaveLength(reads);
+
+      for (let retry = 0; retry < 2; retry += 1) {
+        await sync.retryNow({ countsAsAttempt: false });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(sync.snapshot().syncFailure).not.toBeNull();
+        expect(waits.sinces()).toHaveLength(reads + 1);
+      }
       await sync.stop();
     });
 

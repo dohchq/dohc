@@ -16,6 +16,7 @@ import {
   type OwnerAdmissionPending,
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
+import { DaemonRefusalError } from "@dohc/workspace-engine-client";
 import { EngineWorkspaceShuttingDownError } from "@dohc/workspace-engine-client/daemon";
 import { RelayBusyError, RelayLimitReachedError } from "./engineRelayClient";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
@@ -184,6 +185,13 @@ type PushOutcome = { ran?: boolean; hasMore: boolean; sent?: number; held?: numb
 // edits follow at this pace. Each upload makes that computer pull.
 const WATCHED_UPLOAD_INTERVAL_MS = 1_000;
 
+// The server checks the same identity on a download.
+const IDENTITY_REFUSALS: ReadonlySet<string> = new Set([
+  "EPOCH_SUPERSEDED",
+  "IDENTITY_NOT_RECOGNIZED",
+  "STREAM_IDENTITY_MISMATCH",
+]);
+
 // A failed upload doesn't stop the download, except when the download would
 // meet the same answer or must wait until the failure is settled.
 function endsPass(error: Error): boolean {
@@ -194,7 +202,8 @@ function endsPass(error: Error): boolean {
     error instanceof RelayIdentityMissingError ||
     error instanceof RelayClaimRefusedError ||
     error instanceof RelayWorkspaceUnavailableError ||
-    error instanceof EngineWorkspaceShuttingDownError
+    error instanceof EngineWorkspaceShuttingDownError ||
+    (error instanceof DaemonRefusalError && IDENTITY_REFUSALS.has(error.wireCode))
   );
 }
 
@@ -447,7 +456,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
             queuePull();
           } else {
             // Nothing was downloaded, so only a limit says the relay answers.
-            onlyUploadFailed = error instanceof RelayLimitReachedError;
+            if (error instanceof RelayLimitReachedError) onlyUploadFailed = true;
             handleFailure(error, undefined, true);
           }
         } finally {
@@ -579,7 +588,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     setSyncFailure({
       cause: claimRefused
         ? "claim-refused"
-        : error instanceof RelayUnreachableError
+        : error instanceof RelayUnreachableError && !onlyUploadFailed
           ? "server-unreachable"
           : error instanceof RelayBusyError
             ? "server-busy"
@@ -604,7 +613,6 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   }
 
   async function claim(): Promise<void> {
-    claimFailure = undefined;
     claimingIdentity = true;
     emitChange();
     try {
@@ -642,6 +650,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     let rebased = false;
     const push = async () => {
       uploadRefused = null;
+      claimFailure = undefined;
       if (retryClaim) {
         retryClaim = false;
         await claim();
@@ -698,15 +707,17 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         await push();
       }
     }
-    // A move that stopped waiting needs no pull. Unless it recovered the origin,
+    // A move that stopped waiting needs no pull, and neither does an engine
+    // stopped during an upload that failed. Unless it recovered the origin,
     // the pass then changes nothing a person sees. A bootstrap engine stays
     // pull-only, and the change it would have served waits for the next pull.
+    const pullUnneeded = () => guard?.signal.aborted || (stopped && uploadRefused !== null);
     const skipPull = () => {
       changeReported ??= servedChange;
       if (uploadRefused) throw uploadRefused;
       return rebased;
     };
-    if (guard?.signal.aborted) return skipPull();
+    if (pullUnneeded()) return skipPull();
     let pullResult: PullWorkspaceFromRelayResult;
     try {
       pullResult = await pull();
@@ -720,7 +731,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       if (!bootstrapPass) {
         await push();
       }
-      if (guard?.signal.aborted) return skipPull();
+      if (pullUnneeded()) return skipPull();
       pullResult = await pull();
     }
     // Only a fully successful pull (materialized + cursor committed inside
@@ -788,6 +799,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     // A bounded push that leaves changes behind has not synced them.
     if (!pushHasMore) lastSyncedAtMs = nowMs();
     nextBackoffMs = initialBackoffMs;
+    onlyUploadFailed = false;
     setSyncFailure(null);
     if (ownerAdmissionPending.length > 0 && !pushHasMore) scheduleBackoff();
     // A bounded push leaves the rest to another pass, and each pass releases
@@ -915,9 +927,10 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
           files = received || conflictCount !== conflictsBefore;
         } catch (error) {
           failed = !(error instanceof EngineWorkspaceShuttingDownError);
-          onlyUploadFailed =
-            error === uploadRefused &&
-            (pulled !== undefined || error instanceof RelayLimitReachedError);
+          // A pass that skipped its download learned nothing about the relay.
+          if (error !== uploadRefused) onlyUploadFailed = false;
+          else if (pulled !== undefined || error instanceof RelayLimitReachedError)
+            onlyUploadFailed = true;
           handleFailure(error, displacedDueAtMs, retry?.countsAsAttempt ?? true);
           // The status names a pull that failed after a failed upload, but
           // whoever waits here waits on the upload, and sync still retries.
@@ -943,8 +956,9 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         if (pulled !== undefined) {
           const { cursor, servedChange, recovered } = pulled;
           pulled = undefined;
-          // The pass can still fail after its pull, and then nothing recovered.
-          watchPast(cursor, servedChange, recovered && syncFailure === null);
+          // The pass can still fail after its pull, and then nothing recovered,
+          // unless only its upload failed.
+          watchPast(cursor, servedChange, recovered && (syncFailure === null || onlyUploadFailed));
         }
         scheduleIdlePull();
         scheduleWatchedUpload();
