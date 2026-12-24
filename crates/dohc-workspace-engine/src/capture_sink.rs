@@ -18,8 +18,8 @@ use dohc_engine_runtime::search::{
 };
 use dohc_engine_runtime::{
     ActorHandle, CaptureBatchReads, CaptureIngest, CaptureIngestBinary, CaptureMove,
-    CaptureMoveKind, CaptureMoveOutcome, CaptureMoveRefusal, CaptureRetire, CaptureSecret,
-    CaptureSecretRetire, CollectionReconciliation, MAX_CAPTURE_INGEST_BATCH_BYTES,
+    CaptureMoveKind, CaptureMoveOutcome, CaptureMoveRefusal, CaptureReader, CaptureRetire,
+    CaptureSecret, CaptureSecretRetire, CollectionReconciliation, MAX_CAPTURE_INGEST_BATCH_BYTES,
     MAX_CAPTURE_INGEST_BATCH_OPS, NoFaults, RuntimeError, WorkspaceRootGuard,
 };
 use dohc_engine_storage::hex_sha256;
@@ -383,6 +383,7 @@ impl CapturedRoot {
 pub struct StoreCaptureSink {
     batch_retry: CaptureBatchRetry,
     actor: ActorHandle,
+    reader: std::cell::RefCell<CaptureReader>,
     leases: LeaseRegistry,
     workspace_id: String,
     version_id: String,
@@ -539,6 +540,7 @@ impl StoreCaptureSink {
         StoreCaptureSink {
             batch_retry: CaptureBatchRetry::new(cancel, actor.checkpoint_cycle()),
             actor,
+            reader: std::cell::RefCell::default(),
             leases,
             workspace_id,
             version_id,
@@ -879,6 +881,7 @@ impl StoreCaptureSink {
                 self.leases.clone(),
                 Arc::new(NoFaults),
                 Arc::new(self.self_writes.clone()),
+                &mut self.reader.borrow_mut(),
             )
         });
         match result {
@@ -1793,7 +1796,8 @@ impl StoreCaptureSink {
         let roundtrip_phase =
             dohc_engine_storage::capture_phase::Measure::new("actor_roundtrip_including_retry");
         // A busy retry reuses the first attempt's reader folds.
-        let mut reads = CaptureBatchReads::default();
+        let mut reader = self.reader.borrow_mut();
+        let mut reads = CaptureBatchReads::new(&mut reader);
         let results = self.batch_retry.run(|| {
             self.actor.capture_ingest_batch_reusing_reads_blocking(
                 Arc::clone(&inputs),

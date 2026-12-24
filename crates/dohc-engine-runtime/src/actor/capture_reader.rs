@@ -216,15 +216,29 @@ fn fold_key_in(conn: &Connection, input: &CaptureIngest) -> Result<Option<DocKey
     Ok(Some(DocKey::new(&input.workspace_id, version, object)?))
 }
 
+/// The reader one capture pass prepares its notes with, opened at the first.
+/// Opening one reads and checks the whole schema, which takes longer than
+/// recording a small note, so a pass keeps it. It holds no transaction between
+/// notes, so each read sees the store as it is then and no checkpoint waits
+/// for it.
+#[derive(Default)]
+pub struct CaptureReader(Option<HeldReader>);
+
 fn prepare_native(
     actor: &ActorHandle,
     inputs: &[CaptureIngest],
     leases: &LeaseRegistry,
+    reader: &mut CaptureReader,
 ) -> Vec<PreparedNativeFold> {
-    let Ok(store) = HeldReader::open(actor.location()) else {
-        return Vec::new();
+    let store = match reader.0.take() {
+        Some(store) => store,
+        None => match HeldReader::open(actor.location()) {
+            Ok(store) => store,
+            Err(_) => return Vec::new(),
+        },
     };
-    inputs
+    let mut failed = false;
+    let folds = inputs
         .iter()
         .filter_map(|input| {
             let fold = store.read_with(|conn| {
@@ -240,9 +254,15 @@ fn prepare_native(
             });
             #[cfg(test)]
             tests::after_native_fold(actor);
+            failed |= fold.is_err();
             fold.ok().flatten()
         })
-        .collect()
+        .collect();
+    // After a failed read the next note opens a reader of its own.
+    if !failed {
+        reader.0 = Some(store);
+    }
+    folds
 }
 
 pub(super) async fn prepare(
@@ -341,9 +361,10 @@ pub(super) fn prepare_blocking(
     leases: &LeaseRegistry,
     root: &std::path::Path,
     deadline: &mut Option<std::time::Instant>,
+    reader: &mut CaptureReader,
 ) -> Arc<PreparedFolds> {
     Arc::new(PreparedFolds {
-        native: prepare_native(actor, &inputs, leases),
+        native: prepare_native(actor, &inputs, leases, reader),
         reader: prepare_reader_blocking(actor, &inputs, root, deadline),
     })
 }
