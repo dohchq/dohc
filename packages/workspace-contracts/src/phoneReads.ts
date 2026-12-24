@@ -161,6 +161,31 @@ const WorkDestination = z
   .catch(null);
 export type WorkDestination = z.output<typeof WorkDestination>;
 
+/** The most open questions one read lists. */
+export const PHONE_OPEN_QUESTIONS_MAX = 200;
+
+/**
+ * An open question one of the account's own agents asked. It names the question and holds none of its words: the
+ * phone shows it only once a read of its thread shows that exact message still open.
+ */
+export const OpenQuestion = z.object({
+  workspaceId: id,
+  /** A chat holds it when the chat list's entry has this thread. */
+  threadId: id,
+  messageId: id,
+  /** By the asking computer's clock, so for show only: the list's order is the server's. */
+  askedAtMs: z.int(),
+});
+export type OpenQuestion = z.output<typeof OpenQuestion>;
+
+/** `GET /sync/account/open-questions`, less its `ok`: across the workspaces that show on the phone, the last asked first. */
+export const OpenQuestions = z.object({
+  questions: z.array(OpenQuestion).max(PHONE_OPEN_QUESTIONS_MAX),
+  /** There are, or may be, more than it lists. A phone never says nothing needs the person from a list cut short. */
+  truncated: z.boolean(),
+});
+export type OpenQuestions = z.output<typeof OpenQuestions>;
+
 export const PHONE_READS = {
   listFiles: z.discriminatedUnion("ok", [
     z.object({

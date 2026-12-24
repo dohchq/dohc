@@ -5,6 +5,7 @@ import * as Y from "yjs";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ElementSnapshot } from "@dohc/excalidraw-scene";
 import { planDrawingEdit } from "@dohc/excalidraw-scene/agent";
+import { hasPendingEditorDrafts, settlePendingEditorDrafts } from "../pendingEditorDrafts";
 import { CanvasInk } from "./CanvasInkLayer";
 import { liveInk } from "./canvasInk";
 import { ArrowEnds } from "./drawingScene";
@@ -30,6 +31,7 @@ vi.mock("./drawingRender", () => ({
 }));
 const editor = vi.hoisted(() => ({
   props: null as unknown,
+  mounted: 0,
   flush: vi.fn(),
   selected: { ids: new Set<string>() } as ReturnType<DrawingEditorHandle["selected"]>,
 }));
@@ -41,7 +43,10 @@ vi.mock("./DrawingEditor", () => ({
       selected: () => editor.selected,
     }));
     const { onReady } = props;
-    useEffect(() => onReady(), []);
+    useEffect(() => {
+      editor.mounted += 1;
+      onReady();
+    }, []);
     return <div className="cv-draw" />;
   },
 }));
@@ -119,7 +124,8 @@ beforeEach(() => {
   engine.readAsset.mockReset();
   engine.refusal = null;
   engine.opening = false;
-  files.create.mockClear();
+  files.create.mockReset();
+  files.create.mockResolvedValue(undefined);
   editor.flush.mockClear();
   editor.selected = { ids: new Set() };
   vi.mocked(ctx.report).mockClear();
@@ -550,4 +556,154 @@ it("makes one file when someone tries again and leaves Draw at once", async () =
     await (editor.props as DrawingEditorProps).onFirst([box], true);
   });
   expect(files.create).toHaveBeenCalledOnce();
+});
+
+it("holds an exit while the first drawing can't be saved, and lets it go once it can", async () => {
+  files.create.mockRejectedValue(Error("The disk is full."));
+  render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  expect(hasPendingEditorDrafts()).toBe(false);
+  await act(async () => void (await (editor.props as DrawingEditorProps).onFirst([box], true)));
+  expect(hasPendingEditorDrafts()).toBe(true);
+  files.create.mockClear();
+  await act(async () => expect(await settlePendingEditorDrafts()).toBe(false));
+  // One more try, not a loop.
+  expect(files.create).toHaveBeenCalledOnce();
+  expect(hasPendingEditorDrafts()).toBe(true);
+  files.create.mockResolvedValue(undefined);
+  const settling = settlePendingEditorDrafts();
+  await act(async () => {});
+  expect(await settling).toBe(true);
+  expect(hasPendingEditorDrafts()).toBe(false);
+});
+
+it("holds an exit until the first drawing's file is made and open", async () => {
+  engine.opening = true;
+  const made = Promise.withResolvers<void>();
+  files.create.mockReturnValueOnce(made.promise);
+  const { rerender } = render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (editor.props as DrawingEditorProps).onFirst([box], true));
+  let settled: boolean | undefined;
+  const settling = settlePendingEditorDrafts().then((result) => (settled = result));
+  await act(async () => made.resolve());
+  expect(settled).toBeUndefined();
+  engine.opening = false;
+  rerender(<Stage placements={[stock]} exists={false} active />);
+  await act(async () => void (await settling));
+  expect(settled).toBe(true);
+  expect(files.create).toHaveBeenCalledOnce();
+});
+
+it("holds an exit when the first drawing's file can't open", async () => {
+  engine.refusal = "Another device is saving this file.";
+  render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (await (editor.props as DrawingEditorProps).onFirst([box], true)));
+  await act(async () => expect(await settlePendingEditorDrafts()).toBe(false));
+  engine.refusal = null;
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(hasPendingEditorDrafts()).toBe(false);
+});
+
+it("still holds an exit for a first drawing whose canvas closed before it was saved", async () => {
+  files.create.mockRejectedValue(Error("The disk is full."));
+  const { unmount } = render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (await (editor.props as DrawingEditorProps).onFirst([box], true)));
+  await act(async () => unmount());
+  expect(hasPendingEditorDrafts()).toBe(true);
+  expect(await settlePendingEditorDrafts()).toBe(false);
+  files.create.mockResolvedValue(undefined);
+  expect(await settlePendingEditorDrafts()).toBe(true);
+  expect(files.create.mock.lastCall![0].initialText).toContain(box.id);
+  expect(hasPendingEditorDrafts()).toBe(false);
+});
+
+it("lets an exit go once a closed canvas's first drawing has its file, though it couldn't open", async () => {
+  engine.refusal = "Another device is saving this file.";
+  const { unmount } = render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (await (editor.props as DrawingEditorProps).onFirst([box], true)));
+  expect(hasPendingEditorDrafts()).toBe(true);
+  await act(async () => unmount());
+  expect(hasPendingEditorDrafts()).toBe(false);
+  expect(files.create).toHaveBeenCalledOnce();
+});
+
+it("lets an exit go once a closed canvas has another drawing", async () => {
+  files.create.mockRejectedValue(Error("The disk is full."));
+  const { unmount } = render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (await (editor.props as DrawingEditorProps).onFirst([box], true)));
+  await act(async () => unmount());
+  expect(hasPendingEditorDrafts()).toBe(true);
+  vi.mocked(ctx.report).mockClear();
+  files.create.mockRejectedValue(
+    Object.assign(Error("EEXIST: file already exists"), { code: "EEXIST" }),
+  );
+  expect(await settlePendingEditorDrafts()).toBe(true);
+  expect(ctx.report).toHaveBeenCalledOnce();
+  expect(hasPendingEditorDrafts()).toBe(false);
+});
+
+it("says so when a canvas closes while another drawing takes its place", async () => {
+  const made = Promise.withResolvers<void>();
+  files.create.mockReturnValueOnce(made.promise);
+  const { unmount } = render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (editor.props as DrawingEditorProps).onFirst([box], true));
+  await act(async () => unmount());
+  await act(async () =>
+    made.reject(Object.assign(Error("EEXIST: file already exists"), { code: "EEXIST" })),
+  );
+  expect(ctx.report).toHaveBeenCalledOnce();
+  expect(hasPendingEditorDrafts()).toBe(false);
+});
+
+it("doesn't bring back a deleted drawing whose first save had failed", async () => {
+  files.create.mockRejectedValueOnce(Error("The disk is full."));
+  const { rerender, unmount } = render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (await (editor.props as DrawingEditorProps).onFirst([box], true)));
+  rerender(<Stage placements={[stock]} exists active />);
+  expect((editor.props as DrawingEditorProps).session).not.toBeNull();
+  rerender(<Stage placements={[stock]} exists={false} active />);
+  expect(hasPendingEditorDrafts()).toBe(false);
+  await act(async () => unmount());
+  expect(files.create).toHaveBeenCalledOnce();
+});
+
+it("holds an exit when a file found for the first marks can't open", async () => {
+  files.create.mockRejectedValue(Error("The disk is full."));
+  const { rerender } = render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (await (editor.props as DrawingEditorProps).onFirst([box], true)));
+  engine.refusal = "Another device is saving this file.";
+  rerender(<Stage placements={[stock]} exists active />);
+  await act(async () => expect(await settlePendingEditorDrafts()).toBe(false));
+  engine.refusal = null;
+  rerender(<Stage placements={[]} exists active />);
+  expect(hasPendingEditorDrafts()).toBe(false);
+});
+
+it("starts a new drawing after the one made here is deleted outside dohc", async () => {
+  const { rerender } = render(<Stage placements={[]} exists={false} active />);
+  await waitFor(() => expect(document.querySelector(".cv-draw")).not.toBeNull());
+  await act(async () => void (await (editor.props as DrawingEditorProps).onFirst([box], true)));
+  // The list of files hears of the new drawing late.
+  rerender(<Stage placements={[stock]} exists={false} active />);
+  expect(files.create).toHaveBeenCalledOnce();
+  rerender(<Stage placements={[stock]} exists active />);
+  const { mounted } = editor;
+  rerender(<Stage placements={[stock]} exists={false} active />);
+  // An empty editor, which stays for every mark made before the new file opens.
+  expect(editor.mounted).toBe(mounted + 1);
+  expect((editor.props as DrawingEditorProps).session).toBeNull();
+  expect((editor.props as DrawingEditorProps).writable).toBe(true);
+  expect(screen.queryByRole("status")).toBeNull();
+  await act(async () => void (await (editor.props as DrawingEditorProps).onFirst([arrow], true)));
+  expect(files.create).toHaveBeenCalledTimes(2);
+  expect((editor.props as DrawingEditorProps).session).not.toBeNull();
+  expect(editor.mounted).toBe(mounted + 1);
 });

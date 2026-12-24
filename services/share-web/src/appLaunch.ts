@@ -8,7 +8,7 @@ import {
   APP_PUBLICATION_MAX_FILES,
   APP_PUBLICATION_MAX_METADATA_BYTES,
 } from "@dohc/security-contract/app-publication";
-import { readBoundedJson, TokenBucketLimiter } from "@dohc/service-http";
+import { holdSource, readBoundedJson, TokenBucketLimiter } from "@dohc/service-http";
 import {
   APP_BUNDLE_CONTENT_TYPES,
   createAppDocument,
@@ -356,7 +356,11 @@ export function createAppLaunchHandler(options: {
         headers.set("origin", config.viewerOrigin);
         headers.set("x-dohc-relay-exchange-key", options.exchangeKey);
       }
-      return options.fetchRelay(new Request(streamed ? request : request.clone(), { headers }));
+      const rebuilt = new Request(streamed ? request : request.clone(), {
+        headers,
+        signal: request.signal,
+      });
+      return options.fetchRelay(holdSource(rebuilt, request));
     };
     try {
       const response = await send(capability);

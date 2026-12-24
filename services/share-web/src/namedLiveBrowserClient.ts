@@ -82,26 +82,31 @@ export function createNamedLiveBrowserClient(options: {
   let pending = 0;
   const refusal = () => Response.json({ ok: false, error: "not found" }, { status: 404 });
 
-  function exchange(request: Request): Promise<NamedLiveBrowserBootstrap | null>;
+  /** Null when the relay refuses, and "unavailable" when it is busy, unreachable or too slow. */
+  function exchange(request: Request): Promise<NamedLiveBrowserBootstrap | "unavailable" | null>;
   function exchange(
     request: Request,
     discriminator: string,
-  ): Promise<NamedLiveBrowserSessionContext | null>;
+  ): Promise<NamedLiveBrowserSessionContext | "unavailable" | null>;
   async function exchange(
     request: Request,
     discriminator?: string,
-  ): Promise<NamedLiveBrowserBootstrap | NamedLiveBrowserSessionContext | null> {
+  ): Promise<NamedLiveBrowserBootstrap | NamedLiveBrowserSessionContext | "unavailable" | null> {
     if (request.signal.aborted || pending >= limits.maxPendingRequests) return null;
     pending++;
     const controller = new AbortController();
     const abort = () => controller.abort();
     request.signal.addEventListener("abort", abort, { once: true });
     const timer = setTimeout(abort, limits.timeoutMs);
-    const cancelled = new Promise<null>((resolve) =>
-      controller.signal.addEventListener("abort", () => resolve(null), { once: true }),
+    const cancelled = new Promise<"unavailable" | null>((resolve) =>
+      controller.signal.addEventListener(
+        "abort",
+        () => resolve(request.signal.aborted ? null : "unavailable"),
+        { once: true },
+      ),
     );
     const work = (async (): Promise<
-      NamedLiveBrowserBootstrap | NamedLiveBrowserSessionContext | null
+      NamedLiveBrowserBootstrap | NamedLiveBrowserSessionContext | "unavailable" | null
     > => {
       let response: Response | undefined;
       try {
@@ -129,7 +134,7 @@ export function createNamedLiveBrowserClient(options: {
         }
         const body = JSON.stringify(input);
         if (Buffer.byteLength(body) > limits.maxRequestBytes) return null;
-        response = await options.fetchRelay(
+        const asked = options.fetchRelay(
           new Request(
             new URL(
               discriminator === undefined
@@ -154,11 +159,13 @@ export function createNamedLiveBrowserClient(options: {
             },
           ),
         );
+        response = await asked.catch(() => undefined);
         controller.signal.throwIfAborted();
+        if (!response) return "unavailable";
+        if (response.redirected || response.headers.has("location")) return null;
+        if (response.status >= 500 || response.status === 429) return "unavailable";
         if (
           response.status !== 200 ||
-          response.redirected ||
-          response.headers.has("location") ||
           response.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
             "application/json"
         )
@@ -216,13 +223,16 @@ export function createNamedLiveBrowserClient(options: {
       )
         return refusal();
       const result = await exchange(request);
+      if (result === "unavailable")
+        return Response.json({ ok: false, error: "unavailable" }, { status: 503 });
       return result ? Response.json(result) : refusal();
     },
     async resolve(
       request: Request,
       discriminator: string,
     ): Promise<NamedLiveBrowserSessionContext | null> {
-      return exchange(request, discriminator);
+      const context = await exchange(request, discriminator);
+      return context === "unavailable" ? null : context;
     },
   };
 }

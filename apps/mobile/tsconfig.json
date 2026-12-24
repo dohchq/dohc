@@ -12,6 +12,7 @@
     "src/**/*.tsx"
   ],
   "exclude": [
+    "src/pages/keptPage.test.ts",
     "src/pages/liveAdapter.test.ts",
     "src/pages/noteFormat.test.ts",
     "src/pages/sample.test.ts"

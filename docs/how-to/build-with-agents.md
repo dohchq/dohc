@@ -31,17 +31,17 @@ Send this to your agent in the new workspace.
 Build a trip planner in dohc. Make a Guests Collection with a name and a Paid checkbox. Add two sample guests. Let me mark deposits as paid in the app. Keep it local and show me what to review.
 ```
 
-Open **Review app** in dohc. Check the source and the actions the app requests. It needs to read and update guests. If everything looks right, choose **Approve and open**.
+Find the app's widget on your canvas and check what it asks to do. It needs to read and update guests. To read the source first, choose **… → App access** on the widget. If everything looks right, choose **Allow and open**.
 
 ## Check that it works
 
-Mark one guest as paid. Open **Guests** in dohc and look for the same checkmark. If the value didn't change, ask the agent to check which Collection the app writes to.
+Mark one guest as paid. Find the **Guests** list and look for the same checkmark. If the list isn't on your canvas, add it from **+ → Table**. If the value didn't change, ask the agent to check which Collection the app writes to.
 
 ### Hand off one guest
 
-Open one guest's record in your Data Collection. In the sidebar, right-click your agent's chat and choose **Open beside**. Use the **+** beside **Record in Guests**. Check the link in your draft. You can remove it before you send.
+Choose **+ → Room**, type **@** and pick your agent. Name the guest, ask for a spelling fix and say to keep your Paid choice. If two guests share a name, say which one you mean.
 
-Ask your agent to fix a spelling mistake and keep your Paid choice. The link points to that record even if two guests have the same name. It gives the agent no new access. Check the result in the Collection's **History**. Expand the edit to see what changed and choose **Undo edit** to reverse it.
+Check the result in **History** under **Guests**. Expand the edit to see what changed and choose **Undo edit** to reverse it.
 
 Try adding an arrival date next. Review the changes before you approve them.
 
@@ -70,7 +70,7 @@ Copy the whole `skills/dohc` folder into your tool's skills directory, such as `
 | --- | --- |
 | Find and edit a page | `dohc_search_workspace`, `dohc_read_document`, `dohc_edit_document` |
 | Follow a record or app link from chat | `dohc_links_work` |
-| Work with records | `dohc_query_collection`, `dohc_create_record`, `dohc_set_record_fields`, `dohc_dataset` |
+| Work with records | `dohc_call`, `dohc_query_collection`, `dohc_create_record`, `dohc_set_record_fields`, `dohc_dataset` |
 | Build and check an app | `dohc_create_app`, `dohc_test_app`, `dohc_publish_app` |
 | Compare changes | `dohc_create_version`, `dohc_compare_version`, `dohc_merge_version` |
 

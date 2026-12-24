@@ -625,6 +625,10 @@ export function createNamedLiveProvider(
   }
   doc.on("afterTransaction", noteDeletes);
   doc.on("update", localUpdate);
+  const unconfirmed = (): readonly Uint8Array[] => [
+    ...pending.map(({ bytes }) => bytes),
+    ...refused,
+  ];
 
   return {
     doc,
@@ -677,10 +681,12 @@ export function createNamedLiveProvider(
     /** The binding that replaced this provider's lineage; null unless it stopped with `lineage-replaced`. */
     replacement: () =>
       replacement && { ...replacement, selectorPaths: [...replacement.selectorPaths] },
+    /** The updates the host hasn't applied, in order: queued, then refused before the queue. Borrowed bytes. */
+    unconfirmed,
     /** What this page's unsaved changes typed that the note still shows; null with none. */
     unsentText(): UnsentText | null {
-      const unsent = [...pending.map(({ bytes }) => bytes), ...refused];
-      return unsent.length ? findUnsentText(doc, Y.mergeUpdates(unsent), deletedText) : null;
+      const unsent = unconfirmed();
+      return unsent.length ? findUnsentText(doc, Y.mergeUpdates([...unsent]), deletedText) : null;
     },
     /** This page's own text that someone else's change removed without having seen it. */
     onRemovedText(listener: (removed: RemovedText) => void) {

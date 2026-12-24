@@ -12,7 +12,7 @@ import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { createLiveValidationExecutor } from "../../sync-relay/src/liveValidation.js";
 import { createLiveMarkdownRegistrationValidator } from "../../../packages/ydoc-projection/src/liveDocumentValidation.js";
 import { createEngineClient } from "../../../packages/workspace-engine-client/src/daemon/engineClient.js";
-import { serveFetchHandler } from "@dohc/service-http";
+import { closeServer, serveFetchHandler } from "@dohc/service-http";
 import { UnauthorizedError } from "@dohc/workspace-auth/session";
 import {
   initializeRelayDeployment,
@@ -479,7 +479,7 @@ it("preserves native ACKs, accepted feed, and registration lifetime through the 
     });
     publicHttp.listen(0, "127.0.0.1");
     await once(publicHttp, "listening");
-    closes.push(() => new Promise<void>((done) => publicHttp.close(() => done())));
+    closes.push(() => closeServer(publicHttp, 0));
     closes.push(async () => gateway.close());
     const port = (publicHttp.address() as { port: number }).port;
     const bootstrap = await post(port, "/api/live/named-session", { grantId: "grant" });
