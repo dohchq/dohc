@@ -83,6 +83,7 @@ type Capture = NonNullable<ReturnType<Dependencies["activity"]["engineCaptureFor
     | "updateVersionFromMain"
     | "setVersionArchived"
     | "resolveConflict"
+    | "writeApprovedFiles"
   >;
 
 // A share view of some files, at View.
@@ -187,6 +188,7 @@ function fixture(
       skippedProtectedPaths: [".env"],
     })),
     setVersionArchived: vi.fn<Capture["setVersionArchived"]>(async () => undefined),
+    writeApprovedFiles: vi.fn<Capture["writeApprovedFiles"]>(async () => ({})),
     resolveConflict: vi.fn<Capture["resolveConflict"]>(),
     // Writes the file as the capture chain does, refusing one that exists.
     writeAuthoredFile: vi.fn<Capture["writeAuthoredFile"]>(

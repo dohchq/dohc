@@ -217,8 +217,10 @@ import {
   heldChangesUnavailable,
   isSecretPath,
   isEndedCopyRequest,
+  isPrivateCopyRequest,
   isUpdateRequest,
   type EndedCopyRequest,
+  type PrivateCopyRequest,
   keptCopiesUnavailable,
   keptEditsUnavailable,
   liveDocumentsUnavailable,
@@ -857,6 +859,8 @@ export interface CliServerOptions {
   >;
   // Copies of ended shares. Its verbs act on this computer's list and folders.
   endedCopies?: Pick<import("../workspaces/endedCopy").EndedCopies, "preview" | "trash" | "keep">;
+  // Private copies of this computer's workspaces.
+  privateCopies?: import("../workspaces/privateCopies").PrivateCopies;
   stateDir: string;
   listWorkspaces(): readonly CliRegistryWorkspace[];
   openWorkspace(
@@ -2433,13 +2437,16 @@ async function makeLink(
 
 type WorkspaceWriteVerb = Exclude<
   DeclaredWriteVerb,
-  UpdateRequest["verb"] | EndedCopyRequest["verb"]
+  UpdateRequest["verb"] | EndedCopyRequest["verb"] | PrivateCopyRequest["verb"]
 >;
 type DeclaredWriteRequest = Extract<CliRequest, { verb: WorkspaceWriteVerb }>;
 
 function isDeclaredWriteRequest(request: CliRequest): request is DeclaredWriteRequest {
   return (
-    isDeclaredWriteVerb(request.verb) && !isUpdateRequest(request) && !isEndedCopyRequest(request)
+    isDeclaredWriteVerb(request.verb) &&
+    !isUpdateRequest(request) &&
+    !isEndedCopyRequest(request) &&
+    !isPrivateCopyRequest(request)
   );
 }
 
@@ -2461,6 +2468,36 @@ async function dispatchEndedCopy(
   return request.verb === "endedCopyTrash"
     ? options.endedCopies.trash(input)
     : options.endedCopies.keep(input);
+}
+
+async function dispatchPrivateCopy(
+  request: PrivateCopyRequest,
+  workspace: CliRegistryWorkspace | null,
+  options: CliServerOptions,
+): Promise<unknown> {
+  const copies = options.privateCopies;
+  if (!copies) return { ok: false, code: "failed", reason: "Private copies are unavailable here." };
+  const caller = { cwd: request.args.cwd, workspaceId: workspace?.workspaceId ?? null };
+  switch (request.verb) {
+    case "privateCopyCreate":
+      return copies.create({ name: request.args.name }, caller);
+    case "privateCopyList":
+      return copies.list();
+    case "privateCopyUpdate":
+      return copies.update({ name: request.args.name }, caller);
+    case "privateCopyReview":
+      return copies.review({ name: request.args.name }, caller);
+    case "privateCopyResolve": {
+      const { name, file, keep } = request.args;
+      return copies.resolve({ name, file, keep }, caller);
+    }
+    case "privateCopyMerge":
+      return copies.merge({ name: request.args.name }, caller);
+    case "privateCopyFinish": {
+      const { name, discard } = request.args;
+      return copies.finish({ name, discard }, caller);
+    }
+  }
 }
 
 // `workspace` is the caller's registry entry, or null outside every workspace.
@@ -5533,6 +5570,8 @@ async function dispatchAdmitted(
         return dispatchUpdate(request, admitted.workspace, options, runSecret);
       if (isEndedCopyRequest(request))
         return dispatchEndedCopy(request, admitted.workspace, options);
+      if (isPrivateCopyRequest(request))
+        return dispatchPrivateCopy(request, admitted.workspace, options);
       if (request.verb === "workspaceStatus") return dispatchWorkspaceStatus(request, options);
       return dispatchAccount(request, options);
     }

@@ -37,6 +37,7 @@ Use these names on the desktop canvas. The [workspace terms](#workspace-and-serv
 | **Notice** | Item in Notices for a local error/finished task or a message sent to a person. Never lands in Incoming. | notification, alert, inbox |
 | **Incoming** | Workspace's private `Incoming/` Document Collection where agents and other tools leave notes, links, dropped files and webhook deliveries that have not been put anywhere yet. Workspaces from before the rename keep their old `Inbox/` as an ordinary folder. | Inbox, Notices, triage queue |
 | **Moment** | Recorded file change inside a workspace version (writes, renames, deletes, restores). | version, snapshot, checkpoint |
+| **Private copy** | A folder of its own with a workspace's files, where an agent or a person works without changing the workspace. A person approves each merge back in dohc. It never syncs. | branch, sandbox, fork, Version |
 | **Automation / Personal step** | Collection rule (trigger, conditions, steps). Personal steps run under one person's reach. | workflow, zap, private step |
 | **Group** | Named chat space in the workspace UI (posts, chat, or both). Distinct from an editor split group. | channel, space, calling every Group a Room |
 | **Posts** | Chats' feed of posts from the Groups, people, agents, and threads a person follows. | Home (for the feed), timeline, all posts |

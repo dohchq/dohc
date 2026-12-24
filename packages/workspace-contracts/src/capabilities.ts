@@ -1042,6 +1042,19 @@ const LISTED_CAPABILITIES = {
   "device.ended.copy.keep": capability(
     "Keep the files of a received copy whose share or membership ended as the person's own folder.",
   ),
+  "device.private.copy.create": capability(
+    "Copy a workspace's files into a private folder on this computer.",
+  ),
+  "device.private.copy.list": capability("List the private copies on this computer."),
+  "device.private.copy.update": capability("Bring a workspace's changes into its private copy."),
+  "device.private.copy.review": capability("List what a private copy changed."),
+  "device.private.copy.resolve": capability(
+    "Settle a file that a workspace and its private copy both changed.",
+  ),
+  "device.private.copy.merge": capability(
+    "Ask a person to approve a private copy's changes, then merge them into the workspace.",
+  ),
+  "device.private.copy.finish": capability("Move a private copy to this computer's trash."),
   "device.privacy.open": capability("Open macOS privacy settings at Files & Folders."),
   "account.delete.preview": capability(
     "Review what deleting the connected server account removes.",
