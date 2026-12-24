@@ -191,11 +191,11 @@ describe("share-level tool profiles", () => {
   it("starts an old config that names a retired tool, with only the named tools that remain", async () => {
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
-      const retired = "dohc_send_direct_message";
+      const retired = "dohc_create_version";
       const mixed = parseArgs(["--tool", retired, "--tool", "dohc_reply_to_chat"]);
       expect(mixed.tools).toEqual(new Set(["dohc_reply_to_chat"]));
       expect(stderr).toHaveBeenCalledWith(
-        `dohc-mcp: ignoring --tool ${retired}; account direct messages were removed from dohc.\n`,
+        `dohc-mcp: ignoring --tool ${retired}; dohc_create_private_copy replaced it.\n`,
       );
       expect((await connectedToolNames(mixed)).names).toEqual(["dohc_reply_to_chat"]);
       // Naming only retired tools refuses to start, never offers every tool.

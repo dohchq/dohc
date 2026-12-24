@@ -150,8 +150,6 @@ class Refused extends Error {
 const refuse = (code: PrivateCopyRefusal["code"], reason: string, paths?: string[]) =>
   new Refused({ ok: false, code, reason, ...(paths && { paths: listed(paths) }) });
 
-// A name as someone types it in a terminal.
-const typed = (name: string) => (/^[\w.-]+$/u.test(name) ? name : `"${name}"`);
 const pathsOf = (conflicts: readonly CopyConflict[] = []) =>
   conflicts.map(({ path }) => path).sort();
 const listed = <T>(values: readonly T[]) => values.slice(0, PRIVATE_COPY_LISTED_FILES);
@@ -257,8 +255,8 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
     return !!outer && !!inner && isInsideOrUnknown(outer, inner);
   };
 
-  // The copy a command means: the one it ran in, or one by name, first among
-  // the copies of the workspace it ran in.
+  // The copy a command means: the one it ran in, or one by name. In a workspace
+  // that is one of its own copies, never another workspace's of the same name.
   async function find(name: string | undefined, caller: CopyCaller): Promise<Row> {
     const here = await around(caller.cwd);
     if (name === undefined) {
@@ -267,11 +265,15 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
     }
     const matches = (await rows()).filter((row) => row.name.toLowerCase() === name.toLowerCase());
     const from = here?.workspaceId ?? caller.workspaceId;
-    const own = matches.filter((row) => row.workspaceId === from);
-    const found = own.length > 0 ? own : matches;
+    const found = from === null ? matches : matches.filter((row) => row.workspaceId === from);
     if (found.length === 1) return found[0]!;
+    if (found.length === 0 && matches.length > 0)
+      throw refuse(
+        "not-found",
+        `${name} is a private copy of another workspace, ${matches[0]!.workspaceName}. Run this in that workspace's folder or in the copy's.`,
+      );
     throw found.length === 0
-      ? refuse("not-found", `No private copy is named ${name}. Run dohc copy list.`)
+      ? refuse("not-found", `No private copy is named ${name}. List the copies to see their names.`)
       : refuse(
           "not-found",
           `More than one workspace has a copy named ${name}. Run this in the workspace's folder or in the copy's.`,
@@ -282,7 +284,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
     if (row.baseVersionId === null)
       throw refuse(
         "failed",
-        `dohc stopped while making ${row.name}. Run dohc copy finish ${typed(row.name)} --discard, then create it again.`,
+        `dohc stopped while making ${row.name}. Finish it with discard, then create it again.`,
       );
   }
 
@@ -336,7 +338,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
     if ((await copyFolder(folder)) === null)
       throw refuse(
         "failed",
-        `${row.rootPath} isn't the folder dohc made for ${row.name}. Put it back, or run dohc copy finish ${typed(row.name)} --discard.`,
+        `${row.rootPath} isn't the folder dohc made for ${row.name}. Put it back, or finish the copy with discard.`,
       );
     return dependencies.openFolder(folder, (engine, opened) =>
       work({ ...folder, engine, baseVersionId: row.baseVersionId }, opened),
@@ -564,7 +566,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
           if (settled === "changed")
             throw refuse(
               "changed",
-              `${path} changed again since the last update. Run dohc copy update, look at both files, then choose.`,
+              `${path} changed again since the last update. Update the copy, look at both files, then choose.`,
             );
           if (settled === "name-taken")
             throw refuse(
@@ -586,7 +588,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
           if (conflicts.length > 0)
             throw refuse(
               "conflicts",
-              `The workspace and ${row.name} both changed ${counted(conflicts.length)}. Choose one with dohc copy resolve, then merge again.`,
+              `The workspace and ${row.name} both changed ${counted(conflicts.length)}. Settle each conflict, then merge again.`,
               conflicts,
             );
           const work = await beside(row, (workspace) => changesIn(copy, workspace));
@@ -686,7 +688,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
           if (!input.discard)
             throw refuse(
               "failed",
-              `${row.rootPath} isn't the folder dohc made for ${row.name}. Use --discard to take the copy off the list and leave the folder.`,
+              `${row.rootPath} isn't the folder dohc made for ${row.name}. Finish it with discard to take the copy off the list and leave the folder.`,
             );
           await forget(row.id);
           return { ...answer, trashed: false };
@@ -700,14 +702,17 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
         if (row.baseVersionId === null && !input.discard)
           throw refuse(
             "unmerged",
-            `dohc stopped while making ${row.name}, so it can't tell whether the folder holds work. Look in ${row.rootPath}, then use --discard.`,
+            `dohc stopped while making ${row.name}, so it can't tell whether the folder holds work. Look in ${row.rootPath}, then finish it with discard.`,
           );
         if (!input.discard) {
           const before = await filesOnDisk(row.rootPath);
+          // A copy starts without one, and dohc ignores it, but commits are work too.
+          const repository = await stat(join(row.rootPath, ".git")).catch(() => null);
           await inFolder(row, async (copy) => {
             const { steps, mine } = await workIn(copy);
             const unmerged = [
               ...new Set([
+                ...(repository ? [".git"] : []),
                 ...steps.map(({ path }) => path),
                 ...mine.apart,
                 ...pathsOf(row.conflicts),
@@ -716,7 +721,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
             if (unmerged.length > 0)
               throw refuse(
                 "unmerged",
-                `${row.name} has ${counted(unmerged.length)} the workspace doesn't have. Merge them, or use --discard.`,
+                `${row.name} has ${counted(unmerged.length)} the workspace doesn't have. Merge them, or finish it with discard if the person says they can go.`,
                 unmerged,
               );
           });

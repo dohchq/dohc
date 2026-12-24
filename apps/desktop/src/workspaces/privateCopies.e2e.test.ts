@@ -514,6 +514,17 @@ it.skipIf(engine.missing)("ends or refuses a copy it can't use, and never opens 
     expect(await w.copies.update({ name: "other" }, w.inWorkspace)).toMatchObject({
       code: "not-found",
     });
+    // Another workspace's agent can't reach it by name.
+    expect(
+      await w.copies.finish(
+        { name: "Work", discard: true },
+        { cwd: dirname(w.real.root), workspaceId: "other" },
+      ),
+    ).toMatchObject({ code: "not-found", reason: expect.stringContaining("workspace, Shop.") });
+    // Commits made in the copy are work too, though dohc doesn't track them.
+    await copy.put({ ".git/HEAD": "ref: refs/heads/main\n" });
+    expect(await copy.finish()).toMatchObject({ code: "unmerged", paths: [".git"] });
+    await rm(join(copy.root, ".git"), { recursive: true });
     await expect(w.copies.refuseOpening(copy.root)).rejects.toThrow("a private copy of Shop");
     for (const at of [dirname(copy.root), join(copy.root, "not/made/yet")])
       await expect(w.copies.refuseOpening(at)).rejects.toThrow("a private copy of Shop");

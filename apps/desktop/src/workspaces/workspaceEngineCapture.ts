@@ -7905,12 +7905,7 @@ export function createWorkspaceEngineCapture(
           });
           // Create-and-switch: the fork is content-identical to the disk, so no
           // materialization is needed.
-          try {
-            await openVersion(engine, version.id);
-          } catch (error) {
-            if (error instanceof VersionFilesError) error.versionMade = true;
-            throw error;
-          }
+          await openVersion(engine, version.id);
           return versionsSnapshot(engine, true);
         });
       });

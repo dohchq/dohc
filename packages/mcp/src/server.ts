@@ -382,7 +382,7 @@ function buildInstructions(exposes: (name: McpToolName) => boolean): string {
   ).filter(exposes);
   const lines = [
     [
-      "dohc serves one workspace folder: files, live Markdown documents, Collections, apps, automations, chat, History, and private copies to try a change in.",
+      `dohc serves one workspace folder: files, live Markdown documents, Collections, apps, automations, chat${exposes("dohc_create_private_copy") ? ", History, and private copies to try a change in" : ", and History"}.`,
     ],
     [
       "- Markdown files are live documents.",
@@ -533,7 +533,7 @@ function registerWorkspaceResources(server: McpServer, ctx: ToolContext) {
 export function createDohcMcpServer(ctx: ToolContext): McpServer {
   const exposes = toolExposure(ctx);
   const server = new McpServer(
-    { name: "dohc", version: "0.4.0" },
+    { name: "dohc", version: "0.5.0" },
     {
       instructions: ctx.privateAsk
         ? "Work only with the pages and lists named in this private request. Use only describe and invoke for lists."

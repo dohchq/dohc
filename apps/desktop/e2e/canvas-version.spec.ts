@@ -67,7 +67,9 @@ test("@canvas-cutover-home a canvas shows the open version's work and goes back 
     await createCanvas(first);
     await createRecord(await createCanvasList(first, "Guests"), "Mara");
     await first.keyboard.press("Escape");
-    await placeCanvasApp(first, "garden");
+    // It uses no data, so placing it opens it, and it opens itself after a restart.
+    const placed = await placeCanvasApp(first, "garden");
+    await expect(placed.getByTestId("app-view-webview")).toBeVisible();
     await placeCanvasFile(first, "Packing.md");
     await expect(await placeCanvasFile(first, "Plan.md")).toContainText("Dinner at eight");
     ({ desktop } = await reopenWithVersions(desktop, temp, "Cheaper trip"));
@@ -77,7 +79,6 @@ test("@canvas-cutover-home a canvas shows the open version's work and goes back 
     const names = await fieldCells(list, "Name");
     await expect(names.filter({ hasText: "Mara" })).toHaveCount(1);
     const garden = page.locator('[data-cv-kind="app"]');
-    await garden.getByRole("button", { name: "Open app", exact: true }).click();
     const running = garden.getByTestId("app-view-webview");
     await expect(running).toBeVisible();
     const packing = canvasWidget(page, "Packing");
@@ -148,13 +149,13 @@ test("@canvas-cutover-home a widget never shows other work a version keeps at it
     const first = desktop.page;
     await openWorkspaceFromFirstRun(first, temp);
     await createCanvas(first);
-    await placeCanvasApp(first, "garden");
+    const placed = await placeCanvasApp(first, "garden");
+    await expect(placed.getByTestId("app-view-webview")).toBeVisible();
     await expect(await placeCanvasFile(first, "Plan.txt")).toContainText("Dinner at eight");
     ({ desktop } = await reopenWithVersions(desktop, temp, "Cheaper trip", "Seats", "Later"));
 
     const { page } = desktop;
     const garden = page.locator('[data-cv-kind="app"]');
-    await garden.getByRole("button", { name: "Open app", exact: true }).click();
     await expect(garden.getByTestId("app-view-webview")).toBeVisible();
     await expect(canvasWidget(page, "Plan.txt")).toContainText("Dinner at eight");
     const review = page.getByTestId("app-publication-dialog");
@@ -193,6 +194,7 @@ test("@canvas-cutover-home a widget never shows other work a version keeps at it
 
     // A merge brings a file made in the version to Main as the same file, so its widget shows it in both.
     await agent(temp, "switch", "Seats");
+    await expect(version).toContainText("Seats");
     await writeWorkspaceFiles(temp, [{ path: "Tickets.md", contents: "Two seats\n" }]);
     const tickets = await placeCanvasFile(page, "Tickets.md");
     await expect(tickets).toContainText("Two seats");

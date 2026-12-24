@@ -16,7 +16,7 @@ Agents and developers use this page to work with dohc from outside the app. It l
 
 Agent prompts and scripts depend on these names. During early alpha, a rename replaces the old name outright, with no alias.
 
-- The desktop MCP server reports its version as `0.4.0`. A rename or removal of a tool, argument, or result field raises it.
+- The desktop MCP server reports its version as `0.5.0`. A rename or removal of a tool, argument, or result field raises it.
 - `--json` output carries `schemaVersion: 3`. A change to the shape of that output raises it.
 - The CLI and the desktop MCP server must speak the running app's protocol. Otherwise they stop with `CLI/app version mismatch` and name the older side: restart your agent's dohc MCP server or update the CLI when they are older, or update or restart dohc when the app is older.
 
@@ -1117,7 +1117,7 @@ Returns `{ agentRunId, agentName, planToken, truncated, scannedChanges, restorab
 
 ### `dohc_create_private_copy`
 
-Copy this workspace's files and today's Collection records into a folder of their own, to try a change without touching the workspace. Returns the folder. Work there with your own file tools and dohc-dev: dohc's other tools keep working on the workspace, never on the copy. leftOut and recordsLeftOut list what the copy lacks. Set empty to leave the records out. Owner workspace only.
+Copy this workspace's files, and its Collections' records as this computer has them now, into a folder of their own, to try a change without touching the workspace. Returns the folder. Work there with your own file tools and dohc-dev: dohc's other tools keep working on the workspace, never on the copy. leftOut and recordsLeftOut list what the copy lacks. Set empty to leave the records out. Owner workspace only.
 
 Private copies are the workspace owner's, so a shared view does not offer this tool.
 
@@ -1138,21 +1138,21 @@ Returns `{ ok: true, copies: { name, workspace, folder, createdAtMs, state, merg
 
 ### `dohc_update_private_copy`
 
-Bring the workspace's file changes and today's records into the private copy called name. Changes to different lines combine. Where both changed the same lines, the copy keeps its file and conflicts lists it: settle each with dohc_resolve_private_copy. The workspace's records replace the copy's, unless it was made empty. recordsLeftOut lists what didn't come, and the copy keeps the records it had there. Owner workspace only.
+Bring the workspace's file changes and current records into the private copy called name. Changes to different lines combine. Where both changed the same lines, the copy keeps its file and conflicts lists it: settle each with dohc_resolve_private_copy. The workspace's records replace the copy's, unless it was made empty. recordsLeftOut lists what didn't come, and the copy keeps the records it had there. Owner workspace only.
 
 Private copies are the workspace owner's, so a shared view does not offer this tool.
 
-- `name`: `string`
+- `name`: `string`. Required.
 
 Returns `{ ok: true, name, updated, conflicts, notUpdated, records: { name, file, savedAtMs }[], recordsLeftOut: { name, reason }[] } | { ok: false, code, reason, paths? }`.
 
 ### `dohc_review_private_copy`
 
-List what a merge of the private copy called name would change in the workspace, its open conflicts, and the files a merge leaves behind. Compare folder with workspaceFolder to see each change. It changes nothing. When the work is ready, say what changed and call dohc_merge_private_copy. That call asks the person, so don't ask for a yes in chat first. Owner workspace only.
+List what a merge of the private copy called name would change in the workspace, the conflicts its last update left open, and the files a merge leaves behind. Compare folder with workspaceFolder to see each change. It changes no files. When the work is ready, say what changed and call dohc_merge_private_copy. That call asks the person, so don't ask for a yes in chat first. Owner workspace only.
 
 Private copies are the workspace owner's, so a shared view does not offer this tool.
 
-- `name`: `string`
+- `name`: `string`. Required.
 
 Returns `{ ok: true, name, workspace, folder, workspaceFolder, changes: { path, change, from?, edited?: true }[], changesTotal, conflicts, notMerged, mergeStopped } | { ok: false, code, reason, paths? }`.
 
@@ -1162,7 +1162,7 @@ Settle one file that the workspace and the private copy called name both changed
 
 Private copies are the workspace owner's, so a shared view does not offer this tool.
 
-- `name`: `string`
+- `name`: `string`. Required.
 - `file`: `string`. Required.
 - `keep`: `"copy" | "workspace"`. Required.
 
@@ -1174,17 +1174,17 @@ Ask the person at this computer to merge the private copy called name into the w
 
 Private copies are the workspace owner's, so a shared view does not offer this tool.
 
-- `name`: `string`
+- `name`: `string`. Required.
 
 Returns `{ ok: true, name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notMerged } | { ok: false, code, reason, paths? }`.
 
 ### `dohc_finish_private_copy`
 
-Move the folder of the private copy called name to the trash. It refuses while the copy has work the workspace doesn't have, and lists it. Set discard only when the person said to drop that work. Owner workspace only.
+Move the folder of the private copy called name to the trash. It refuses while the copy has files the workspace doesn't have, or its own Git repository, and lists them. Records changed in the copy don't count, as they never merge. Set discard only when the person said to drop that work. Owner workspace only.
 
 Private copies are the workspace owner's, so a shared view does not offer this tool.
 
-- `name`: `string`
+- `name`: `string`. Required.
 - `discard`: `boolean`
 
 Returns `{ ok: true, name, folder, trashed } | { ok: false, code, reason, paths? }`.
@@ -1857,7 +1857,7 @@ With `--json`, prints `{ schemaVersion, ok: true, copies: { name, workspace, fol
 dohc copy update [name] [options]
 ```
 
-Bring the workspace's changes and today's records into the copy.
+Bring the workspace's changes and current records into the copy.
 
 Changes to different lines combine. Where both sides changed the same lines, the copy keeps its file and dohc lists a conflict. Settle it with dohc copy resolve. The workspace's records replace the copy's. Where the answer says they didn't come, the copy keeps the ones it had. A copy made with --empty stays without them.
 
@@ -1871,7 +1871,7 @@ dohc copy review [name] [options]
 
 List what the copy changed since its last update.
 
-It changes nothing. Compare the two folders it names to see each change.
+It changes no files. Compare the two folders it names to see each change. To find new conflicts, run dohc copy update first. A merge does too.
 
 With `--json`, prints `{ schemaVersion, ok: true, name, workspace, folder, workspaceFolder, changes: { path, change, from?, edited?: true }[], changesTotal, conflicts, notMerged, mergeStopped }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
 
@@ -1910,7 +1910,7 @@ dohc copy finish [name] [options]
 
 Move a copy's folder to the trash.
 
-It refuses while the copy has work the workspace doesn't have, even files a merge leaves behind, and lists it. Run it from another folder. The files stay in the trash until you empty it.
+It refuses while the copy has files the workspace doesn't have, even ones a merge leaves behind, or its own Git repository, and lists them. Records changed in the copy don't count, as they never merge. Run it from the workspace's folder. The files stay in the trash until you empty it.
 
 - `--discard`: Finish it even if the workspace lacks some changes.
 

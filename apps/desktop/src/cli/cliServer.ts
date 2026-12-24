@@ -2475,6 +2475,13 @@ async function dispatchPrivateCopy(
 ): Promise<unknown> {
   const copies = options.privateCopies;
   if (!copies) return { ok: false, code: "failed", reason: "Private copies are unavailable here." };
+  // An agent working in someone's share must not see or change this person's copies.
+  if (workspace?.readOnly)
+    return {
+      ok: false,
+      code: "workspace",
+      reason: "Someone shared this workspace with you. Run this from your own workspace's folder.",
+    };
   const caller = { cwd: request.args.cwd, workspaceId: workspace?.workspaceId ?? null };
   switch (request.verb) {
     case "privateCopyCreate":

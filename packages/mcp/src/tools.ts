@@ -2642,6 +2642,12 @@ const WRITE_TOOL_SHAPES: {
   dohc_apply_automation_change: {
     toSocket: ({ collectionPath, ...change }) => ({ path: collectionPath, ...change }),
   },
+  // The command line can leave the name out inside a copy's folder.
+  dohc_update_private_copy: { toSocket: (input) => input },
+  dohc_review_private_copy: { toSocket: (input) => input },
+  dohc_resolve_private_copy: { toSocket: (input) => input },
+  dohc_merge_private_copy: { toSocket: (input) => input },
+  dohc_finish_private_copy: { toSocket: (input) => input },
 };
 
 // Sends a declared write's tool call as its socket verb, with the run's id
