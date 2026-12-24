@@ -18,6 +18,7 @@ const inactive = {
   refresh: () => {},
   change: (_id: string): WidgetChange | null => null,
   saw: (_ids: readonly string[]) => {},
+  browsing: () => false,
 };
 /**
  * Pass null unless an owner canvas is drawn. Keep the input stable while the same layout is drawn. Behind an alert or
@@ -36,7 +37,7 @@ export function useCanvasSources(
   const files = useView(visible && canvas ? views.files : null).state.value;
   const [, changed] = useReducer((n) => n + 1, 0);
   // Outlasts one drawing of a canvas, which starts again whenever its layout changes.
-  const changes = useMemo(() => (data ? widgetChanges(data) : null), [data]);
+  const changes = useMemo(() => (data ? widgetChanges(data, changed) : null), [data]);
   const actions = useMemo(() => {
     if (!data || !signIn || !canvas || !changes) return null;
     const lists = collections?.workspaceId === canvas.workspaceId;

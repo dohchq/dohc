@@ -284,8 +284,8 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
           // The default browser can hide other browsers from the activity query.
           const browserPackage = preferredBrowserPackage || servicePackages[0];
           if (!browserPackage) throw Error();
-          await browser.openBrowserAsync(address, { browserPackage });
-        } else await browser.openBrowserAsync(address);
+          await host.changes.browse(() => browser.openBrowserAsync(address, { browserPackage }));
+        } else await host.changes.browse(() => browser.openBrowserAsync(address));
       } catch {
         if (here()) {
           host.closeLibrary();
@@ -369,12 +369,9 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       const card = cards.get(cardId);
       return card && !isWeb(card) && current() ? host.changes.change(card.reference) : null;
     },
-    /**
-     * These widgets are on screen. One that shows no name shows no change either, so its change waits. So does every
-     * change while a widget opens: a web page's browser covers the canvas until the person closes it.
-     */
+    /** These widgets are on screen. One that shows no name shows no change either, so its change waits. */
     saw(cardIds: readonly string[]) {
-      if (!live() || opening !== null) return;
+      if (!live()) return;
       const refs = cardIds.flatMap((id) => {
         const reference = cards.get(id)?.reference;
         return reference && host.changes.unseen(reference) && "name" in source(id)
@@ -383,6 +380,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       });
       if (host.changes.saw(refs)) changed();
     },
+    browsing: () => host.changes.browsing(),
     target(reference: string) {
       return live() ? (targets.get(reference) ?? null) : null;
     },
@@ -406,7 +404,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
         follows.abort();
         following = false;
         pending.clear();
-        host.changes.covered();
+        host.changes.rest();
         opening = null;
         shown.clear();
         targets.clear();

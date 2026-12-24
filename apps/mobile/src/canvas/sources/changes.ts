@@ -16,8 +16,9 @@ const MAX_SEEN = 2000;
  * Which placed files changed since this person last looked, by work reference. What they last saw is kept in the cache;
  * what shows now is kept here, so it outlasts a visit to another screen and goes when the app does.
  */
-export function widgetChanges(data: Pick<WorkspaceData, "state" | "save">) {
+export function widgetChanges(data: Pick<WorkspaceData, "state" | "save">, notify = () => {}) {
   const shown = new Map<string, Shown>();
+  let browsers = 0;
   const marks = () => data.state(views.widgetsSeen).value ?? {};
 
   function remember(ids: ReadonlyMap<string, string>) {
@@ -55,6 +56,7 @@ export function widgetChanges(data: Pick<WorkspaceData, "state" | "save">) {
     unseen: (reference: string) => shown.get(reference)?.seen === false,
     /** These widgets show their changes on screen, so those count as looked at. Says whether any lands now. */
     saw(references: Iterable<string>): boolean {
+      if (browsers > 0) return false;
       const ids = new Map<string, string>();
       let landing = false;
       for (const reference of references) {
@@ -71,8 +73,23 @@ export function widgetChanges(data: Pick<WorkspaceData, "state" | "save">) {
     opened(reference: string) {
       if (shown.get(reference)?.seen) shown.delete(reference);
     },
-    /** Something covers the canvas. What it marks stays marked, and a newer change lands again. */
-    covered() {
+    /**
+     * Opens a web page over the canvas, which counts nothing as seen until the person closes it. The canvas can start
+     * again meanwhile, for another app or a new layout, with the page still over it.
+     */
+    async browse(open: () => Promise<unknown>) {
+      browsers += 1;
+      notify();
+      try {
+        await open();
+      } finally {
+        browsers -= 1;
+        notify();
+      }
+    },
+    browsing: () => browsers > 0,
+    /** The canvas stops drawing. What it marks stays marked, and a newer change lands again. */
+    rest() {
       for (const [reference, now] of shown) shown.set(reference, { ...now, landed: false });
     },
     /** The app went to the background: the next look starts afresh, but for what was never on screen. */

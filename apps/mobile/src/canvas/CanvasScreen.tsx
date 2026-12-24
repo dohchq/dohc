@@ -321,7 +321,13 @@ function Overview() {
   );
   const [menuOpen, setMenuOpen] = useState(false);
   const uncovered =
-    visible && sheet === null && captureFrom === null && !arranging && !menuOpen && !busy;
+    visible &&
+    sheet === null &&
+    captureFrom === null &&
+    !arranging &&
+    !menuOpen &&
+    !sources.browsing() &&
+    !busy;
   const cleared = useRef(false);
   const look = useLatest(() => {
     if (!cleared.current || !shownLayout) return;

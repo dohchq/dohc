@@ -74,7 +74,7 @@ it("lands a newer change again once something has covered the canvas, and keeps 
   const s = setup({ a: "1", b: "1" });
   s.take({ a: { id: "2" }, b: { id: "2" } });
   s.saw(["a", "b"]);
-  s.covered();
+  s.rest();
   expect(s.saw(["a", "b"])).toBe(false);
   s.take({ a: { id: "3" }, b: { id: "2" } });
   expect(s.change("a")).toMatchObject({ landed: false });
@@ -82,7 +82,7 @@ it("lands a newer change again once something has covered the canvas, and keeps 
   expect(s.change("b")).toMatchObject({ landed: false });
   // One that arrives off screen before the app leaves still lands on the next look.
   s.take({ a: { id: "4" } });
-  s.covered();
+  s.rest();
   s.left();
   expect(s.change("b")).toBeNull();
   expect(s.saw(["a"])).toBe(true);

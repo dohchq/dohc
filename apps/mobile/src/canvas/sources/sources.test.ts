@@ -83,7 +83,7 @@ function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], andr
     void actions.refresh();
     return stop;
   };
-  return { ...actions, start, changed, browser, ...host, held, server, session, runner };
+  return { ...actions, start, changed, browser, ...host, host, held, server, session, runner };
 }
 
 it("shows loading before the first lookup returns, including on return to the canvas", () => {
@@ -747,23 +747,39 @@ it("doesn't count a change as seen behind its spinner, nor use up one that a tap
   close();
 });
 
-it("counts nothing as seen while a web page covers the canvas", async () => {
-  const s = setup([
-    { id: "one", reference: ref(1) },
-    { id: "web", reference: "browser", browser: { url: "https://example.org/", title: "Shop" } },
-  ]);
-  s.held.set("widgetsSeen", { [ref(1)]: "m1" });
-  s.server.on("POST", path, reply({ [ref(1)]: at(note, "m2") }, "0.1.0"));
-  const closed = deferred<void>();
-  s.browser.openBrowserAsync.mockImplementation(() => closed.promise);
-  const close = s.start();
-  const visit = s.open("web");
-  await vi.waitFor(() => expect(s.change("one")).not.toBeNull());
-  s.saw(["one"]);
-  expect(s.change("one")).toMatchObject({ landed: false });
-  closed.resolve();
-  await visit;
-  s.saw(["one"]);
-  expect(s.change("one")).toMatchObject({ landed: true });
-  close();
-});
+it.each(["", " though the app left and came back", " though its layout changed"])(
+  "counts nothing as seen while a web page covers the canvas%s",
+  async (meanwhile) => {
+    const cards: Canvas["cards"] = [
+      { id: "one", reference: ref(1) },
+      { id: "web", reference: "browser", browser: { url: "https://example.org/", title: "Shop" } },
+    ];
+    const s = setup(cards);
+    s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+    s.server.on("POST", path, () => reply({ [ref(1)]: at(note, "m2") }, "0.1.0"));
+    const closed = deferred<void>();
+    s.browser.openBrowserAsync.mockImplementation(() => closed.promise);
+    let now: ReturnType<typeof canvasSources> = s;
+    let close = s.start();
+    const visit = s.open("web");
+    await vi.waitFor(() => expect(s.browser.openBrowserAsync).toHaveBeenCalledOnce());
+    if (meanwhile) {
+      close();
+      if (meanwhile.includes("layout"))
+        now = canvasSources({ workspaceId: "ws-1", instance: 4, cards }, s.host, s.changed);
+      close = now.start();
+      void now.refresh();
+    }
+    await vi.waitFor(() => expect(now.change("one")).not.toBeNull());
+    now.saw(["one"]);
+    expect(now.browsing()).toBe(true);
+    expect(now.change("one")).toMatchObject({ landed: false });
+    expect(s.held.get("widgetsSeen")).toEqual({ [ref(1)]: "m1" });
+    closed.resolve();
+    await visit;
+    expect(now.browsing()).toBe(false);
+    now.saw(["one"]);
+    expect(now.change("one")).toMatchObject({ landed: true });
+    close();
+  },
+);
