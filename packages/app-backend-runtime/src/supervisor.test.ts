@@ -48,6 +48,7 @@ async function fixture(
     queueMs?: number;
     onMaintenanceError?: DatasetSupervisorOptions["onMaintenanceError"];
     workerRoot?: string;
+    accountOf?: DatasetSupervisorOptions["accountOf"];
   } = {},
 ) {
   const approvedSchema = options.schemaSql ?? schemaSql,
@@ -85,9 +86,9 @@ async function fixture(
   const authorize = () => {
     if (db.prepare("SELECT allowed FROM grants").get()!.allowed !== 1) throw Error("denied");
   };
-  function initialize(datasetId = scope.datasetId) {
+  function initialize(datasetId = scope.datasetId, workspaceId = scope.workspaceId) {
     journal.initialize({
-      scope: { ...scope, datasetId },
+      scope: { workspaceId, datasetId },
       hostEpoch: "host",
       approvedRevisionHash: hash("approved"),
       source: approvedSource,
@@ -109,6 +110,7 @@ async function fixture(
     idleMs: options.idleMs,
     queueMs: options.queueMs,
     onMaintenanceError: options.onMaintenanceError,
+    accountOf: options.accountOf,
   });
   cleanups.push(async () => {
     await supervisor.close();
@@ -851,6 +853,164 @@ it("counts requests waiting for a worker toward the 128-request limit", workerWa
   });
   hold.release();
   expect((await first).revision).toBe(1);
+  for (const result of await Promise.all(waiting)) expect(result.result).toEqual(expect.any(Array));
+});
+
+/** Keeps two requests to each of these Collections going until stopped, and reports how many were answered. */
+function keepBusy(f: Awaited<ReturnType<typeof fixture>>, datasetIds: string[], refuse: boolean) {
+  let stopped = false,
+    answered = 0;
+  const readers = datasetIds.flatMap((datasetId) =>
+    Array.from({ length: 2 }, async () => {
+      while (!stopped) {
+        const request = f.invoke({ refuse }, { scope: { ...f.scope, datasetId }, readOnly: true });
+        if (refuse) await expect(request).rejects.toThrow("No spaces remain.");
+        else await request;
+        answered++;
+      }
+    }),
+  );
+  return {
+    answered: () => answered,
+    async stop() {
+      stopped = true;
+      await Promise.all(readers);
+    },
+  };
+}
+
+it.each([
+  { workers: 1, busy: ["a"], refuse: false },
+  { workers: 1, busy: ["a", "b"], refuse: false },
+  { workers: 1, busy: ["a"], refuse: true },
+  { workers: 2, busy: ["a", "b", "c"], refuse: false },
+])(
+  "gives another account a turn while one keeps $busy on $workers workers busy (refused: $refuse)",
+  workerWait,
+  async ({ workers, busy, refuse }) => {
+    const f = await fixture({
+      maxWorkers: workers,
+      accountOf: ({ workspaceId }) => workspaceId,
+    });
+    for (const datasetId of busy) f.initialize(datasetId);
+    f.initialize("theirs", "another");
+    const first = keepBusy(f, busy, refuse);
+    try {
+      await vi.waitFor(() => expect(first.answered()).toBeGreaterThan(10), workerWait);
+      const other = await f.invoke(
+        {},
+        {
+          scope: { workspaceId: "another", datasetId: "theirs" },
+          readOnly: true,
+          signal: AbortSignal.timeout(10_000),
+        },
+      );
+      expect(other.result).toEqual([]);
+    } finally {
+      await first.stop();
+    }
+  },
+);
+
+it(
+  "answers a finished request before its worker stops for another account",
+  workerWait,
+  async () => {
+    const hold = holdFirstAction();
+    const order: string[] = [];
+    const f = await fixture({
+      maxWorkers: 1,
+      accountOf: ({ workspaceId }) => workspaceId,
+      launch: (options) =>
+        hold.launch({
+          ...options,
+          onExit: (...exit) => {
+            order.push("stopped");
+            options.onExit(...exit);
+          },
+        }),
+    });
+    f.initialize("theirs", "another");
+    const first = f.invoke({ id: "first", value: "saved" }).then((result) => {
+      order.push("answered");
+      return result;
+    });
+    await hold.holding;
+    const other = f.invoke(
+      {},
+      { scope: { workspaceId: "another", datasetId: "theirs" }, readOnly: true },
+    );
+    // Past the first request's turn.
+    await new Promise((resolve) => setTimeout(resolve, 2_100));
+    hold.release();
+    expect((await first).revision).toBe(1);
+    expect((await other).result).toEqual([]);
+    expect(order.slice(0, 2)).toEqual(["answered", "stopped"]);
+    expect(await f.items()).toEqual([{ id: "first", value: "saved" }]);
+  },
+);
+
+it("keeps a Collection's place when it replaces its own worker", workerWait, async () => {
+  const hold = holdFirstAction();
+  const f = await fixture({
+    maxWorkers: 1,
+    schemaSql: `${schemaSql} CREATE TABLE extra(id TEXT PRIMARY KEY NOT NULL);`,
+    tables: ["items", "extra"],
+    launch: hold.launch,
+  });
+  f.initialize("other");
+  const order: string[] = [];
+  const first = f.invoke({ id: "first", value: "saved" });
+  await hold.holding;
+  // A worker opens for one list of tables, so another list replaces it.
+  const replaced = f
+    .invoke({}, { tables: ["extra", "items"], readOnly: true })
+    .then(() => order.push("replaced"));
+  const other = f
+    .invoke({}, { scope: { ...f.scope, datasetId: "other" }, readOnly: true })
+    .then(() => order.push("other"));
+  await new Promise(setImmediate);
+  hold.release();
+  await Promise.all([first, replaced, other]);
+  expect(order).toEqual(["replaced", "other"]);
+});
+
+it("keeps waiting room for other accounts", workerWait, async () => {
+  const hold = holdFirstAction();
+  const f = await fixture({
+    maxWorkers: 1,
+    accountOf: ({ workspaceId }) => workspaceId.split("-")[0]!,
+    launch: hold.launch,
+  });
+  // One account's Collections count together, whichever workspace they are in.
+  for (const [datasetId, workspaceId] of [
+    ["b", "workspace"],
+    ["c", "workspace-two"],
+    ["d", "workspace-two"],
+    ["theirs", "another"],
+  ])
+    f.initialize(datasetId, workspaceId);
+  const read = (datasetId: string, workspaceId: string, input = {}) =>
+    f.invoke(input, { scope: { workspaceId, datasetId }, readOnly: true });
+  const first = f.invoke({ id: "first", value: "saved" });
+  await hold.holding;
+  const waiting = [
+    ...Array.from({ length: 32 }, () => read("b", "workspace")),
+    ...Array.from({ length: 32 }, () => read("c", "workspace-two")),
+  ];
+  await new Promise(setImmediate);
+  for (const [datasetId, workspaceId] of [
+    ["b", "workspace"],
+    ["d", "workspace-two"],
+  ] as const)
+    await expect(read(datasetId, workspaceId)).rejects.toMatchObject({
+      code: "queue_full",
+      message:
+        "This account has 64 Collection requests waiting, and dohc keeps its last 64 places for others. Try again in a moment.",
+    });
+  waiting.push(read("theirs", "another"));
+  hold.release();
+  await first;
   for (const result of await Promise.all(waiting)) expect(result.result).toEqual(expect.any(Array));
 });
 
