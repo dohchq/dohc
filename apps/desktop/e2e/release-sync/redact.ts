@@ -15,8 +15,11 @@ export function redact(text: string): string {
       })
       .replace(/((?:cookie|authorization):).*/giu, "$1 [removed]")
       .replace(/bearer\s+\S+/giu, "bearer [removed]")
-      .replace(/(user_code=)\S+/giu, "$1[removed]")
-      .replace(/\b[A-Z0-9]{4}-[A-Z0-9]{4}\b/gu, "[code removed]")
+      .replace(/(user_code(?:=|%3D))[^\s&"'<>]+/giu, "$1[removed]")
+      // What the test typed. Playwright prints it when a field can't be filled in.
+      .replace(/(\bfill\()"(?:[^"\\]|\\.)*"/gu, '$1"[removed]"')
+      // Sign-in codes, as the app shows them and as the server stores them.
+      .replace(/\b[A-Z0-9]{4}-?[A-Z0-9]{4}\b/gu, "[code removed]")
       .replace(/[^\s"'<>]+@[^\s"'<>]+/gu, "[address removed]")
       // With what follows a dot or a percent sign, so no part of a signed value stays.
       .replace(/[A-Za-z0-9_+=-]{28,}(?:[.%]+[A-Za-z0-9_+=-]+)*/gu, (value) =>

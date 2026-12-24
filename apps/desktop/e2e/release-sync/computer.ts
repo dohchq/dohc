@@ -1,7 +1,7 @@
 // One "computer": an unpacked copy of the packaged app with its own home folder and profile, started as a
 // person starts it and driven over Chromium's debugging port. Adapted from Drive's release-candidate checks.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, readFileSync, statSync, symlinkSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect, type Browser, type Page } from "@playwright/test";
@@ -52,7 +52,7 @@ const pages = (pc: Computer) => pc.browser!.contexts().flatMap((context) => cont
 
 export async function start(pc: Computer): Promise<Page> {
   const env: NodeJS.ProcessEnv = {
-    // Nothing of the test's own setup reaches the app, so it runs as shipped.
+    // Nothing of the test's own setup reaches the app.
     ...Object.fromEntries(
       Object.entries(process.env).filter(
         ([key]) =>
@@ -75,11 +75,13 @@ export async function start(pc: Computer): Promise<Page> {
         }
       : {}),
   };
-  const began = Date.now();
+  const portFile = join(pc.profile, "DevToolsActivePort");
+  rmSync(portFile, { force: true });
   const child = spawn(
     pc.app,
     [
       `--user-data-dir=${pc.profile}`,
+      // A switch every build has. It keeps this app out of telemetry and this machine's link handling.
       "--dohc-isolated-test",
       "--remote-debugging-port=0",
       "--remote-debugging-address=127.0.0.1",
@@ -90,14 +92,13 @@ export async function start(pc: Computer): Promise<Page> {
   for (const stream of [child.stdout, child.stderr])
     stream.on("data", (chunk) => (pc.log = (pc.log + String(chunk)).slice(-1_000_000)));
   pc.child = child;
-  const portFile = join(pc.profile, "DevToolsActivePort");
   let port = 0;
   await expect
     .poll(
       () => {
         if (child.exitCode !== null)
           throw new Error(`${pc.name}: the app exited with ${child.exitCode}.\n${pc.log}`);
-        if (!existsSync(portFile) || statSync(portFile).mtimeMs < began - 1000) return 0;
+        if (!existsSync(portFile)) return 0;
         return (port = Number(readFileSync(portFile, "utf8").split("\n")[0]) || 0);
       },
       { timeout: 90_000 },

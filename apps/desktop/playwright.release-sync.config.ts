@@ -5,6 +5,8 @@ import { defineConfig } from "@playwright/test";
 export default defineConfig({
   testDir: "./e2e/release-sync",
   testMatch: "*.spec.ts",
+  // One focused test would leave the others out of a release's check.
+  forbidOnly: true,
   workers: 1,
   retries: 0,
   expect: { timeout: 30_000 },

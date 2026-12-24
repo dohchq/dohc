@@ -28,7 +28,7 @@ jobs:
     runs-on: ${{ inputs.runner }}
     # A release calls this once without `report`, and that call has to pass.
     continue-on-error: ${{ inputs.report }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -56,6 +56,7 @@ jobs:
 
       # Publish compares its files with these, so it can only upload what this job started from.
       - name: Record the package's SHA-256
+        if: ${{ !inputs.report }}
         run: |
           mkdir "$RUNNER_TEMP/tested"
           cd "$RUNNER_TEMP/packaged"
@@ -65,18 +66,23 @@ jobs:
           if command -v sha256sum > /dev/null; then sum=(sha256sum); else sum=(shasum -a 256); fi
           "${sum[@]}" < "${files[0]}" | cut -d' ' -f1 | sed "s/\$/  ${files[0]}/" | tee "$RUNNER_TEMP/tested/${files[0]}.sha256"
 
-      # The newest stable release, which most people update from.
+      # The newest stable release that has this system's package. The macOS files join a release hours after it is out.
       - name: Download the previous release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
           case "$RUNNER_OS" in
-            Windows) name='dohc-*-win-x64.exe' ;;
-            macOS) name='dohc-*-mac-arm64.zip' ;;
-            Linux) name='dohc-*-linux-x86_64.AppImage' ;;
+            Windows) export ending='-win-x64.exe' ;;
+            macOS) export ending='-mac-arm64.zip' ;;
+            Linux) export ending='-linux-x86_64.AppImage' ;;
           esac
-          gh release download --pattern "$name" --dir "$RUNNER_TEMP/previous"
+          tags="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq \
+            '.[] | select((.draft or .prerelease) | not) | select(any(.assets[].name; endswith(env.ending))) | .tag_name')"
+          tag="${tags%%$'\n'*}"
+          [[ -n "$tag" ]] || { echo "::error::No stable release has a file that ends in $ending."; exit 1; }
+          echo "Updating from $tag."
+          gh release download "$tag" --pattern "dohc-*$ending" --dir "$RUNNER_TEMP/previous"
 
       - name: Install the server and the test driver
         run: >-
@@ -117,6 +123,7 @@ jobs:
         with:
           name: tested-${{ inputs.artifact }}
           path: ${{ runner.temp }}/tested/*.sha256
+          overwrite: true
           if-no-files-found: error
           retention-days: 7
 
@@ -126,5 +133,7 @@ jobs:
         with:
           name: sync-failure-${{ inputs.artifact }}${{ inputs.report && '-22-lists' || '' }}
           path: ${{ runner.temp }}/release-sync/evidence/*.png
+          # A second failure of a job that is run again replaces the first one's.
+          overwrite: true
           if-no-files-found: ignore
           retention-days: 7

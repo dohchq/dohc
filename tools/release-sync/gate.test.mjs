@@ -26,6 +26,12 @@ test("nothing publishes unless every packaged sync check passed", () => {
     assert.equal(release.jobs[job]["continue-on-error"], undefined);
     assert.equal(release.jobs[job].with.report, undefined);
   }
+  const steps = publish.steps.map((step) => step.name);
+  const compare = steps.indexOf("Compare with what the sync check tested");
+  assert.ok(compare >= 0 && compare < steps.indexOf("Create draft GitHub release"));
+  assert.match(publish.steps[compare].run, /^node scripts\/check-synced-packages\.mjs /);
+  for (const key of ["if", "continue-on-error"])
+    assert.equal(publish.steps[compare][key], undefined);
   // always() or !cancelled() would run it after a failed check.
   assert.equal(publish.if, "${{ needs.preflight.outputs.dry_run != 'true' }}");
   assert.equal(
@@ -53,7 +59,9 @@ test("the 22-list report can warn, but can't pass for the required check or stop
 });
 
 test("the packaged sync checks hold no secret, release environment or write access, and tolerate no failure", async () => {
-  for (const job of Object.keys(gates)) assert.equal(release.jobs[job].secrets, undefined);
+  for (const job of [...Object.keys(gates), "packaged-sync-report"])
+    for (const key of ["secrets", "environment", "permissions"])
+      assert.equal(release.jobs[job][key], undefined);
   for (const file of Object.values(gates)) {
     const text = await source(file);
     const workflow = load(text);
@@ -80,6 +88,10 @@ test("the check uploads only hashes and screenshots, and publish reads only rele
     uploads.map((step) => step.with.path),
     ["${{ runner.temp }}/tested/*.sha256", "${{ runner.temp }}/release-sync/evidence/*.png"],
   );
+  const mac = load(await source("packaged-sync-mac.yml")).jobs.package.steps.find((step) =>
+    step.uses?.startsWith("actions/upload-artifact@"),
+  );
+  assert.equal(mac.with.name, "unsigned-macos-package");
   const patterns = release.jobs.publish.steps
     .filter((step) => step.uses?.startsWith("actions/download-artifact@"))
     .map((step) => step.with.pattern);
@@ -107,6 +119,8 @@ test("publish refuses a package that the sync check did not test, or that change
     await assert.rejects(checkSyncedPackages({ upload, tested }), /is not the file/);
     await record("package");
     assert.deepEqual(await checkSyncedPackages({ upload, tested }), [name]);
+    await writeFile(join(tested, "other.sha256"), `${"0".repeat(64)}  dohc-1.0.0.AppImage\n`);
+    await assert.rejects(checkSyncedPackages({ upload, tested }), /which .* lacks/);
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
@@ -123,7 +137,17 @@ test("the public log keeps no part of a credential", () => {
     `session ${long}.${secret}%2B${secret}%3D ended`,
     `https://release-sync.test:18443/i/${secret}#k=${secret}`,
     `/device?user_code=${secret}`,
+    `/account/sign-in?next=%2Fdevice%3Fuser_code%3D${secret}`,
+    `  - fill("${secret}")`,
+    `Error: locator.fill("a \\"quoted\\" ${secret}"): Timeout`,
   ])
     assert.ok(!redact(line).includes(secret.slice(0, 8)), redact(line));
+  for (const code of ["ABCD-EFGH", "ABCDEFGH", "K7QM2XRT"])
+    for (const line of [
+      `unexpected value "${code}"`,
+      `/device?user_code=${code}&next=1`,
+      `next=%2Fdevice%3Fuser_code%3D${code}`,
+    ])
+      assert.ok(!redact(line).includes(code), redact(line));
   assert.equal(redact("22 lists on both: 1.0 s"), "22 lists on both: 1.0 s");
 });

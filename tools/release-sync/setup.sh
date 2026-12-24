@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Unpacks the packaged app twice, and the previous release once if given, starts Postgres and trusts this run's CA
+# Unpacks the packaged app twice and the previous release once, starts Postgres and trusts this run's CA
 # on a throwaway test machine.
-# Usage: setup.sh <packaged files> <work folder> <host name> [previous release's files]
+# Usage: setup.sh <packaged files> <work folder> <host name> <previous release's files>
 set -euo pipefail
 [[ "${CI:-}" == true ]] || { echo "This changes the machine's trusted certificates and hosts file. Run it only on a throwaway runner."; exit 1; }
-files="$1"; work="$2"; host="$3"; previous="${4:-}"
+files="$1"; work="$2"; host="$3"; previous="$4"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
-copies=(one two); [[ -z "$previous" ]] || copies+=(previous)
+copies=(one two previous)
 mkdir -p "${copies[@]/#/$work/}"
 only() { local found=("$1"/$2); [[ ${#found[@]} -eq 1 && -f "${found[0]}" ]] || { echo "::error::Expected one $2 in $1." >&2; return 1; }; echo "${found[0]}"; }
 # The folder that holds the files each copy of the app comes from.
@@ -19,7 +19,7 @@ case "$RUNNER_OS" in
       powershell -NoProfile -Command "\$p = Start-Process -Wait -PassThru -FilePath '$(cygpath -w "$installer")' -ArgumentList '/S'; exit \$p.ExitCode"
     }
     # The new installer runs over the previous release, as it does for a person who updates.
-    if [[ -n "$previous" ]]; then install "$previous"; cp -r "$installed/." "$work/previous/"; fi
+    install "$previous"; cp -r "$installed/." "$work/previous/"
     install "$files"
     cp -r "$installed/." "$work/one/"; cp -r "$installed/." "$work/two/"
     app=dohc.exe; inside=resources

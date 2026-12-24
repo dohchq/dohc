@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Checks that every package about to be published is, byte for byte, one the packaged sync check started from.
+// Checks that the packages about to be published are, byte for byte, those the packaged sync check started from.
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
@@ -20,6 +20,9 @@ export async function checkSyncedPackages({ upload, tested }) {
     if (!match || recorded.has(match[2])) throw new Error(`${file} is not one package's SHA-256.`);
     recorded.set(match[2], match[1]);
   }
+  const missing = [...recorded.keys()].filter((name) => !packages.includes(name));
+  if (missing.length)
+    throw new Error(`The sync check tested ${missing.join(" and ")}, which ${upload} lacks.`);
   for (const name of packages) {
     const expected = recorded.get(name);
     if (!expected) throw new Error(`The sync check did not test ${name}.`);

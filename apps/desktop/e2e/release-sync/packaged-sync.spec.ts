@@ -19,6 +19,8 @@ import { chromium, expect, test, type Browser, type Page } from "@playwright/tes
 import { mailLinks } from "../../../../services/workspace-api/e2e/smtpCapture";
 import type { DohcDesktopBridge } from "../../src/ipc/bridgeContract";
 import { DOCUMENT_END } from "../helpers/keys";
+import { parsePage } from "../../src/renderer/transactionalCollectionModel";
+import { createRecord } from "../helpers/dataCollection";
 import { approveDesktop } from "../helpers/selfHostOnboarding";
 import {
   canvasWidget,
@@ -43,9 +45,10 @@ const folder = need("RELEASE_SYNC_FOLDER");
 const [appOne, appTwo, appPrevious] = need("RELEASE_SYNC_APPS").split("|") as [
   string,
   string,
-  string?,
+  string,
 ];
-const LISTS = Number(process.env.RELEASE_SYNC_LISTS || 22);
+if (!appPrevious) throw new Error("RELEASE_SYNC_APPS must end with the previous release.");
+const LISTS = Number(need("RELEASE_SYNC_LISTS"));
 const say = (text: string) =>
   console.log(`  ${new Date().toISOString().slice(11, 19)} ${redact(text)}`);
 
@@ -54,9 +57,26 @@ const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : 
 const count = (text: string, needle: string) => text.split(needle).length - 1;
 
 /** Waits for a check to hold and says how long it took. */
-async function within(name: string, seconds: number, check: () => Promise<boolean> | boolean) {
+async function within(
+  name: string,
+  seconds: number,
+  check: () => Promise<boolean> | boolean,
+  every = 500,
+) {
   const began = Date.now();
-  await expect.poll(check, { timeout: seconds * 1000, intervals: [500], message: name }).toBe(true);
+  const checked = async () => {
+    try {
+      return await check();
+    } catch (error) {
+      // The app can replace or hold a file while the test reads it. Anything else ends the wait.
+      if (["ENOENT", "EBUSY", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? ""))
+        return false;
+      throw error;
+    }
+  };
+  await expect
+    .poll(checked, { timeout: seconds * 1000, intervals: [every], message: name })
+    .toBe(true);
   say(`${name}: ${((Date.now() - began) / 1000).toFixed(1)} s`);
 }
 const ready = (page: Page) =>
@@ -73,23 +93,75 @@ async function homeOf(page: Page) {
     .toBeGreaterThan(0);
   return (await workspaces()).find((workspace) => !workspace.shareView)!;
 }
-const listsOf = (page: Page, workspaceId: string) =>
-  page.evaluate(async (id) => {
-    const names: string[] = [];
+/** Every list with the names of its rows, in order. */
+async function listsOf(page: Page, workspaceId: string) {
+  const lists = await page.evaluate(async (id) => {
+    const api = (window as unknown as Api).dohcDesktop;
+    const lists: { name: string; field: string; records: unknown }[] = [];
     let after: string | undefined;
     for (;;) {
-      const answer = await (window as unknown as Api).dohcDesktop.dataset({
+      const answer = await api.dataset({
         action: "list",
         workspaceId: id,
         limit: 50,
         ...(after ? { after } : {}),
       });
       if (answer.kind !== "list") throw new Error(`Lists answered ${answer.kind}.`);
-      names.push(...answer.datasets.map((entry) => entry.name));
-      if (!answer.nextCursor) return names.sort();
+      for (const { name, datasetPath } of answer.datasets) {
+        if (!datasetPath) throw new Error("A list has no folder on this computer.");
+        const about = await api.dataset({ action: "describe", workspaceId: id, datasetPath });
+        if (about.kind !== "description") throw new Error(`A list answered ${about.kind}.`);
+        const { revision, revisionSha256, operations, tables } = about.dataset;
+        const read = await api.dataset({
+          action: "invoke",
+          workspaceId: id,
+          datasetPath,
+          revision,
+          revisionSha256,
+          operationId: operations.find((operation) => operation.name === "records.list")!
+            .operationId,
+          input: { limit: 50 },
+          idempotencyKey: crypto.randomUUID(),
+        });
+        if (read.kind !== "invoked") throw new Error(`A list's rows answered ${read.kind}.`);
+        const field = tables[0]!.fields.find((candidate) => candidate.name === "Name")!.fieldId;
+        lists.push({ name, field, records: read.result });
+      }
+      if (!answer.nextCursor) return lists;
       after = answer.nextCursor;
     }
   }, workspaceId);
+  return lists
+    .map(({ name, field, records }) => ({
+      name,
+      rows: parsePage(records, [field])
+        .rows.map((row) => String(row.values[field]))
+        .sort(),
+    }))
+    .sort((a, b) => (a.name < b.name ? -1 : 1));
+}
+type Lists = Awaited<ReturnType<typeof listsOf>>;
+/** Waits until a computer has these lists and rows and no others. */
+async function listsOn(pc: Computer, workspaceId: string, lists: Lists) {
+  let answer = "";
+  const rows = lists.flatMap((list) => list.rows).length;
+  try {
+    // Each look asks the server for every list, so it looks seldom.
+    await within(
+      `${lists.length} lists with ${rows} rows on ${pc.name}`,
+      180,
+      async () => {
+        const found = await listsOf(pc.page, workspaceId).catch((error: Error) => error.message);
+        answer = JSON.stringify(found);
+        return same(found, lists);
+      },
+      3_000,
+    );
+  } catch (error) {
+    say(`${pc.name} last answered: ${answer.slice(0, 1_000)}`);
+    throw error;
+  }
+}
 const conflictsOf = (page: Page, workspaceId: string) =>
   page.evaluate(
     async (id) =>
@@ -103,6 +175,17 @@ const conflictsOf = (page: Page, workspaceId: string) =>
 const syncIsOn = async (page: Page) =>
   (await page.getByRole("switch", { name: "Sync this workspace" }).getAttribute("aria-checked")) ===
   "true";
+/** Where every widget is on the open canvas, and how large. */
+const layoutOf = (page: Page) =>
+  page.locator("[data-current-canvas] .cv-card").evaluateAll((cards) =>
+    cards
+      .map((card) => {
+        const { transform, width, height } = (card as HTMLElement).style;
+        return [card.getAttribute("data-cv-id"), transform, width, height].join(" ");
+      })
+      .sort(),
+  );
+const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
 /** The person's own files, by content. */
 function filesIn(root: string): Record<string, string> {
   const found: Record<string, string> = {};
@@ -110,10 +193,22 @@ function filesIn(root: string): Record<string, string> {
     if (!entry.isFile()) continue;
     const path = join(entry.parentPath, entry.name);
     const name = path.slice(root.length + 1).replaceAll("\\", "/");
-    if (!name.startsWith(".dohc/"))
+    // The app writes a file beside its target first, under a name that is soon gone.
+    if (!name.startsWith(".dohc/") && !entry.name.startsWith(".dohc-write-"))
       found[name] = createHash("sha256").update(readFileSync(path)).digest("hex");
   }
   return found;
+}
+/** The files once the app has finished writing them. */
+async function settledFiles(root: string) {
+  let files = filesIn(root);
+  await within("files settled", 60, async () => {
+    const before = files;
+    await new Promise((resolve) => setTimeout(resolve, 2_000));
+    files = filesIn(root);
+    return same(before, files);
+  });
+  return files;
 }
 async function typeAtEnd(page: Page, path: string, text: string) {
   await openHomeFile(page, path);
@@ -293,8 +388,22 @@ async function joinHome(pc: Computer, person: Page, account: { email: string; pa
 }
 const newAccount = () => ({
   email: `ana-${randomBytes(4).toString("hex")}@example.test`,
-  password: randomBytes(18).toString("base64url"),
+  // Long enough for the log's cleaner to remove it.
+  password: randomBytes(24).toString("base64url"),
 });
+
+/** Opens a page on the home's canvas in Chrome and answers with its text, for reading and typing. */
+async function pageInChrome(chromePage: Page, name: string, text: string) {
+  // The canvas opens on the middle of a tall stack of lists, and a widget loads once it is near the view.
+  const edit = chromePage.getByRole("button", { name: `Edit ${name}`, exact: true });
+  await edit.focus({ timeout: 60_000 });
+  await chromePage.keyboard.press("Shift+Digit2");
+  await expect(chromePage.locator(".cv-card").getByText(text)).toBeVisible({ timeout: 60_000 });
+  await edit.click();
+  const editor = chromePage.locator('.cv-card [contenteditable="true"]');
+  await expect(editor).toBeVisible({ timeout: 60_000 });
+  return editor;
+}
 
 /** Turns on sync in the previous release, whose first run and settings can differ from this one's. */
 async function syncFromPrevious(
@@ -343,10 +452,9 @@ async function syncFromPrevious(
 }
 
 test("a home synced by the previous release still syncs after the update", async () => {
-  test.skip(!appPrevious, "The previous release is not on this machine.");
   test.setTimeout(10 * 60_000);
   const account = newAccount();
-  const updated = computer("updated", appPrevious!, folder);
+  const updated = computer("updated", appPrevious, folder);
   const two = computer("beside-updated", appTwo, folder);
   const person = await (await chrome.newContext()).newPage();
 
@@ -362,8 +470,8 @@ test("a home synced by the previous release still syncs after the update", async
     );
     return { ...home, other: joined.rootPath };
   });
-  const files = filesIn(home.rootPath);
-  await stop(updated);
+  const files = await settledFiles(home.rootPath);
+  expect(await stop(updated), "the previous release closed by itself").toBe(true);
   // Written while the app is closed for its update.
   writeFileSync(join(home.other, "During.md"), "Written during the update.\n");
 
@@ -384,21 +492,30 @@ test("a home synced by the previous release still syncs after the update", async
   await within("an edit after the update reaches the second computer", 180, () =>
     read(join(home.other, "Trip.md")).includes("Written after the update."),
   );
-  await createCanvas(page);
-  await createCanvasList(page, "Packing");
-  await within("a list made after the update reaches the second computer", 180, async () =>
-    (await listsOf(two.page, home.workspaceId).catch((): string[] => [])).includes("Packing"),
-  );
+  const title = await createCanvas(page);
+  await placeCanvasFile(page, "Trip.md");
+  await createRecord(await createCanvasList(page, "Packing"), "Row tent");
+  await page.keyboard.press("Escape");
+  await listsOn(two, home.workspaceId, [{ name: "Packing", rows: ["Row tent"] }]);
+  await person.goto(`${server.origin}/workspaces`);
+  await expect(person.locator(".cv-bar h1")).toHaveText(title, { timeout: 60_000 });
+  const inChrome = await pageInChrome(person, "Trip", "Written after the update.");
   // Disconnect makes this computer forget its credential, so nothing travels to or from it.
   await openCanvasSyncSettings(two.page);
   await two.page.getByTestId("cloud-disconnect").click();
   await expect(two.page.getByTestId("settings-cloud-connect")).toBeVisible({ timeout: 60_000 });
   await closeCanvasSyncSettings(two.page);
   writeFileSync(join(home.other, "After disconnect.md"), "Never sent.\n");
-  writeFileSync(join(home.rootPath, "Still syncing.md"), "Never received.\n");
+  await typeAtEnd(page, "Trip.md", " Still syncing.");
+  await closeHomeFile(page);
+  await within("the updated computer's edit in Chrome", 120, async () =>
+    (await inChrome.innerText()).includes("Still syncing."),
+  );
   await page.waitForTimeout(15_000);
   expect(read(join(home.rootPath, "After disconnect.md"))).toBe("");
-  expect(read(join(home.other, "Still syncing.md"))).toBe("");
+  expect(read(join(home.other, "Trip.md"))).toContain("Written after the update.");
+  expect(read(join(home.other, "Trip.md"))).not.toContain("Still syncing.");
+  await person.context().close();
   expect([...updated.errors, ...two.errors]).toEqual([]);
 });
 
@@ -411,26 +528,44 @@ test("a home with work syncs, survives an outage, and stops on a removed compute
   const two = computer("two", appTwo, folder);
   const person = await (await chrome.newContext()).newPage();
 
-  const { home, title, names } = await test.step("a home with work, and no account", async () => {
-    const page = await launch(one);
-    await page.getByRole("button", { name: "Create folder and canvas" }).click({ timeout: 60_000 });
-    await ready(page);
-    const home = await homeOf(page);
-    writeFileSync(join(home.rootPath, "Lisbon plan.md"), "# Lisbon\n\nLand at 10:40.\n");
-    writeFileSync(join(home.rootPath, "Budget.csv"), "item,cost\nhotel,300\n");
-    mkdirSync(join(home.rootPath, "Photos"));
-    writeFileSync(join(home.rootPath, "Photos", "map.bin"), randomBytes(2_000_000));
-    // Until the home's own canvas is drawn, createCanvas can take it for the new one.
-    await expect(page.locator("[data-current-canvas] .cv-stage")).toBeVisible({ timeout: 60_000 });
-    const title = await createCanvas(page);
-    await placeCanvasFile(page, "Lisbon plan.md");
-    const began = Date.now();
-    for (let index = 1; index <= LISTS; index += 1) await createCanvasList(page, `List ${index}`);
-    const names = await listsOf(page, home.workspaceId);
-    expect(names).toHaveLength(LISTS);
-    say(`made ${LISTS} lists in ${((Date.now() - began) / 1000).toFixed(1)} s`);
-    return { home, title, names };
-  });
+  const { home, title, lists, files, layout } =
+    await test.step("a home with work, and no account", async () => {
+      const page = await launch(one);
+      await page
+        .getByRole("button", { name: "Create folder and canvas" })
+        .click({ timeout: 60_000 });
+      await ready(page);
+      const home = await homeOf(page);
+      writeFileSync(join(home.rootPath, "Lisbon plan.md"), "# Lisbon\n\nLand at 10:40.\n");
+      writeFileSync(join(home.rootPath, "Budget.csv"), "item,cost\nhotel,300\n");
+      mkdirSync(join(home.rootPath, "Photos"));
+      writeFileSync(join(home.rootPath, "Photos", "map.bin"), randomBytes(2_000_000));
+      // Until the home's own canvas is drawn, createCanvas can take it for the new one.
+      await expect(page.locator("[data-current-canvas] .cv-stage")).toBeVisible({
+        timeout: 60_000,
+      });
+      const title = await createCanvas(page);
+      await placeCanvasFile(page, "Lisbon plan.md");
+      const began = Date.now();
+      for (let index = 1; index <= LISTS; index += 1) {
+        await createRecord(await createCanvasList(page, `List ${index}`), `Row ${index}`);
+        await page.keyboard.press("Escape");
+      }
+      const made = Array.from({ length: LISTS }, (_, index) => index + 1)
+        .map((index) => ({ name: `List ${index}`, rows: [`Row ${index}`] }))
+        .sort((a, b) => (a.name < b.name ? -1 : 1));
+      await listsOn(one, home.workspaceId, made);
+      say(`made ${LISTS} lists in ${((Date.now() - began) / 1000).toFixed(1)} s`);
+      // What the person had before the server knew of it. Both computers are compared with this.
+      const files = await settledFiles(home.rootPath);
+      expect(Object.keys(files)).toEqual(
+        expect.arrayContaining(["Lisbon plan.md", "Budget.csv", "Photos/map.bin"]),
+      );
+      const layout = await layoutOf(page);
+      // The lists, the page, and the chat that a new canvas starts with.
+      expect(layout).toHaveLength(LISTS + 2);
+      return { home, title, lists: made, files, layout };
+    });
 
   await test.step("it signs in and turns on sync", async () => {
     await openCanvasSyncSettings(one.page);
@@ -459,46 +594,50 @@ test("a home with work syncs, survives an outage, and stops on a removed compute
     const joined = await joinHome(two, person, account);
     const page = two.page;
     expect(joined.workspaceId).toBe(home.workspaceId);
-    const files = filesIn(home.rootPath);
-    await within(`${Object.keys(files).length} files on the second computer`, 180, () => {
-      const there = filesIn(joined.rootPath);
-      return Object.entries(files).every(([name, hash]) => there[name] === hash);
-    });
-    await within(
-      `${LISTS} lists, each once, on the second computer`,
-      180,
-      async () =>
-        JSON.stringify(await listsOf(page, joined.workspaceId).catch(() => [])) ===
-        JSON.stringify(names),
+    await within(`${Object.keys(files).length} files on both, as before sync`, 180, () =>
+      [home.rootPath, joined.rootPath].every((root) => {
+        const there = filesIn(root);
+        return Object.entries(files).every(([name, hash]) => there[name] === hash);
+      }),
     );
+    for (const pc of [one, two]) await listsOn(pc, home.workspaceId, lists);
     await expect(
       page
         .getByRole("navigation", { name: "Open canvases" })
         .getByRole("button", { name: title, exact: true }),
     ).toBeVisible({ timeout: 120_000 });
-    for (const name of ["List 1", `List ${LISTS}`])
+    for (const { name } of lists)
       await expect(canvasWidget(page, name)).toBeAttached({ timeout: 60_000 });
+    for (const pc of [one, two])
+      await within(`every widget in its place on computer ${pc.name}`, 60, async () =>
+        same(await layoutOf(pc.page), layout),
+      );
     return joined;
   });
 
   const roots = [home.rootPath, other.rootPath];
   const onBoth = (path: string, text: string) => () =>
     roots.every((root) => count(read(join(root, path)), text) === 1);
+  const written = ["Land at 10:40."];
+  /** Every edit so far, once each, on both. */
+  const allWritten = (text: string) => {
+    written.push(text);
+    return () => written.every((each) => onBoth("Lisbon plan.md", each)());
+  };
   await test.step("an edit on each reaches the other", async () => {
     await typeAtEnd(two.page, "Lisbon plan.md", " From the second computer.");
-    await within(
-      "second computer's edit on both",
-      120,
-      onBoth("Lisbon plan.md", "From the second computer."),
-    );
+    await within("second computer's edit on both", 120, allWritten("From the second computer."));
     await closeHomeFile(two.page);
     await typeAtEnd(one.page, "Lisbon plan.md", " From the first computer.");
-    await within(
-      "first computer's edit on both",
-      120,
-      onBoth("Lisbon plan.md", "From the first computer."),
-    );
+    await within("first computer's edit on both", 120, allWritten("From the first computer."));
     await closeHomeFile(one.page);
+    const list = canvasWidget(two.page, "List 1");
+    await list.locator(".cv-grip").focus();
+    await two.page.keyboard.press("Shift+Digit2");
+    await createRecord(list, "Row from the second computer");
+    await two.page.keyboard.press("Escape");
+    lists[0]!.rows.push("Row from the second computer");
+    for (const pc of [two, one]) await listsOn(pc, home.workspaceId, lists);
   });
 
   await test.step("both work while the server can't be reached, and nothing is lost", async () => {
@@ -532,12 +671,11 @@ test("a home with work syncs, survives an outage, and stops on a removed compute
         onBoth("From one.md", "first with no server")() &&
         onBoth("From two.md", "second with no server")(),
     );
+    written.push("Written offline.");
     await within(
-      "both offline edits of one page on both",
+      "both offline edits, and every earlier one, on both",
       180,
-      () =>
-        onBoth("Lisbon plan.md", "Written offline.")() &&
-        onBoth("Lisbon plan.md", "Written meanwhile.")(),
+      allWritten("Written meanwhile."),
     );
     let shown: Computer | undefined;
     await within("the conflicting change is shown", 180, async () => {
@@ -552,18 +690,29 @@ test("a home with work syncs, survives an outage, and stops on a removed compute
       .getByRole("button", { name: "Review", exact: true })
       .click();
     const card = page.locator('[data-testid="version-conflict"][data-conflict-path="Budget.csv"]');
-    await expect(card).toContainText("350");
-    await expect(card).toContainText("410");
+    const sides = card.getByTestId("version-conflict-side-text");
+    await expect(sides).toHaveCount(2);
+    const [current, incoming] = await sides.allTextContents();
+    expect([current, incoming].sort()).toEqual([
+      "item,cost\nhotel,350\n",
+      "item,cost\nhotel,410\n",
+    ]);
     await card.getByTestId("version-conflict-keep-incoming").click();
     await expect(page.getByTestId("conflict-review-empty")).toBeVisible();
     await page.getByTestId("conflict-review-done").click();
-    await within("the chosen version on both", 120, () => {
-      const [left, right] = roots.map((root) => read(join(root, "Budget.csv")));
-      return left === right && /hotel,(350|410)\n$/u.test(left!);
-    });
+    await within("the chosen version on both", 120, () =>
+      roots.every((root) => read(join(root, "Budget.csv")) === incoming),
+    );
+    // Work from before the outage that nobody touched is still what it was.
+    for (const root of roots)
+      expect(filesIn(root)["Photos/map.bin"], "the photo").toBe(files["Photos/map.bin"]);
+    for (const pc of [one, two]) {
+      await listsOn(pc, home.workspaceId, lists);
+      expect(await layoutOf(pc.page)).toEqual(layout);
+    }
   });
 
-  await test.step("the home opens in a browser, and an edit there comes back", async () => {
+  const inChrome = await test.step("it opens in a browser, and edits there come back", async () => {
     const page = await (
       await chrome.newContext({ viewport: { width: 1280, height: 800 } })
     ).newPage();
@@ -574,21 +723,12 @@ test("a home with work syncs, survives an outage, and stops on a removed compute
     await page.getByLabel("Password", { exact: true }).fill(account.password);
     await page.getByRole("button", { name: "Sign in", exact: true }).click();
     await expect(page.locator(".cv-bar h1")).toHaveText(title, { timeout: 60_000 });
-    // The canvas opens on the middle of a tall stack of lists, and a widget loads once it is near the view.
-    const edit = page.getByRole("button", { name: "Edit Lisbon plan", exact: true });
-    await edit.focus();
-    await page.keyboard.press("Shift+Digit2");
-    await expect(page.locator(".cv-card").getByText("Land at 10:40.")).toBeVisible({
-      timeout: 60_000,
-    });
-    await edit.click();
-    const editor = page.locator('.cv-card [contenteditable="true"]');
-    await expect(editor).toBeVisible({ timeout: 60_000 });
+    const editor = await pageInChrome(page, "Lisbon plan", "Land at 10:40.");
     await editor.getByText("Land at 10:40.").click();
     await page.keyboard.press(DOCUMENT_END);
     await page.keyboard.type(" From the browser.");
-    await within("the browser's edit on both", 120, onBoth("Lisbon plan.md", "From the browser."));
-    await page.context().close();
+    await within("the browser's edit on both", 120, allWritten("From the browser."));
+    return editor;
   });
 
   await test.step("a removed computer can no longer read or write", async () => {
@@ -627,6 +767,10 @@ test("a home with work syncs, survives an outage, and stops on a removed compute
     writeFileSync(join(home.rootPath, "Still here.md"), "Never received.\n");
     await typeAtEnd(one.page, "Lisbon plan.md", " Still syncing.");
     await closeHomeFile(one.page);
+    // The first computer still syncs, so what the removed one lacks below was there to be had.
+    await within("the first computer's edit in Chrome", 120, async () =>
+      (await inChrome.innerText()).includes("Still syncing."),
+    );
     await one.page.waitForTimeout(20_000);
     expect(read(join(home.rootPath, "After removal.md"))).toBe("");
     expect(read(join(other.rootPath, "Still here.md"))).toBe("");

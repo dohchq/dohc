@@ -715,17 +715,19 @@ For a local smoke with another package path, set `DOHC_SMOKE_PACKAGE_DIRECTORY` 
 
 After the packages are built, `Packaged sync` jobs run them against a sync server built from the same commit.
 `Publish` needs every one of them to pass, on each system. They also run in dry runs.
-If GitHub has no free Mac runner, the macOS job stays queued and `Publish` waits for it. The run's page says so. Only the release owner can decide to publish without it, and no input does that.
+If GitHub has no free Mac runner, the macOS job stays queued and `Publish` waits for it. The run's page says so.
+The [scheduled nightly job](#publish-nightlies-on-a-schedule) waits up to 6 hours for the run. If the run publishes after that, the job adds the macOS files the next night.
+No input publishes without the macOS check. The release owner can decide to, by merging a change that takes `packaged-sync-mac` out of what `Publish` needs, and must put it back after that release.
 The jobs are in [`packaged-sync.yml`](../../.github/workflows/packaged-sync.yml) and [`packaged-sync-mac.yml`](../../.github/workflows/packaged-sync-mac.yml).
 The journeys are in [`packaged-sync.spec.ts`](../../apps/desktop/e2e/release-sync/packaged-sync.spec.ts).
 
 On Windows, Linux, and macOS, with fictional accounts, two copies of the app and Chrome:
 
-1. A home that the newest stable release made and synced opens in the new package. It still syncs without another sign-in. Its second computer then disconnects, and nothing travels to or from it.
-2. A home with notes, files, a canvas, and 4 lists signs in and turns on sync. A second computer receives all of it, and edits travel both ways.
-3. The server becomes unreachable. Both computers keep working. After it returns, both have all the work, and the file they changed differently shows a conflict.
+1. A home that the newest stable release made and synced opens in the new package. It still syncs without another sign-in. Its second computer then disconnects. An edit on the first still reaches Chrome, and nothing travels to or from the second. The previous release is the newest stable one that has a package for that system.
+2. A home with notes, files, a canvas, and 4 lists with a row each signs in and turns on sync. Both computers then have every file, list, row, and widget position from before the sign-in. Edits to a page travel both ways, and a row added on the second computer reaches the first.
+3. The server becomes unreachable. Both computers keep working. After it returns, both have every earlier and offline edit once. The file they changed differently shows both versions as a conflict, and the version chosen there is on both.
 4. The home opens in Chrome, and an edit made there reaches both computers.
-5. The second computer is removed from the account, with the request the phone app sends. The server refuses every credential that computer held, for reading and writing, and nothing travels to or from it. The first computer keeps syncing.
+5. The second computer is removed from the account, with the request the phone app sends. The server refuses every credential that computer held, for reading and writing. An edit on the first computer still reaches Chrome, and nothing travels to or from the second.
 
 `Packaged sync report` jobs run the same with 22 lists on Windows and Linux. A failure there adds a warning to the run and does not stop `Publish`.
 Many lists start many requests at once, and the server can refuse some of them. The app then sometimes switches sync off. Until that is fixed, 22 lists would stop good releases.
@@ -734,7 +736,7 @@ After the fix, and nine passes in a row, make 22 the required number and remove 
 Disconnect makes a computer forget its credential. It does not end that credential on the server, so step 1 checks only that files stop. Step 5 checks the server.
 
 The server is the services' production build, run with Node on the runner, with Postgres and an HTTPS front on a `.test` name.
-Nothing is reachable from outside the runner.
+It runs on GitHub's own runners, which accept no connections from outside, and no tunnel or public address leads to it.
 On Windows and macOS, the sync service runs in its test mode, because it limits its document reader's memory with a Linux feature and won't start in production without it.
 Test sign-in stays off, and the Linux job runs it in production mode.
 
@@ -757,7 +759,7 @@ These are all the places where the test changes trust. The app needs no change f
 | --- | --- |
 | Engine, in the app and beside the server | The changed copy. The app starts the engine file it finds in its resources folder and does not check it. |
 | The app's main process | `NODE_USE_SYSTEM_CA=1`, a setting of Node's own, and the runner's certificate store. Linux also sets `SSL_CERT_FILE`. |
-| The app's windows and Chrome | The runner's certificate store |
+| The app's windows and Chrome | The runner's certificate store. On Linux they read a separate one, `~/.pki/nssdb`, which gets the same authority. |
 | The server's services | `NODE_EXTRA_CA_CERTS` |
 
 On macOS, the changed engine gets an ad hoc signature, because Apple silicon runs no program whose signature doesn't match its bytes.
@@ -770,6 +772,8 @@ Each job records the SHA-256 of the package it started from, and `Publish` refus
 - It shows that the package syncs with an engine that differs from the shipped one in one public key. It does not show the shipped engine accepting a real public certificate. The first real sync after each release shows that.
 - The macOS job builds its own unsigned package from the release's commit. The signed files that `pnpm release:macos` uploads later are not run against a server.
 - The `.deb` and `.rpm` are not run. They are packed from the same app folder as the AppImage.
+- The app runs with `--dohc-isolated-test`, a switch every build has. It turns off telemetry and link registration, and changes nothing about sync or trust.
+- Lists are not changed while the server is unreachable.
 - The update in step 1 replaces the app's files and keeps its profile. It does not use the in-app updater.
 - On macOS, the job makes the keychain entry that protects a saved sign-in, and lets both apps read it. The previous release is signed and the job's package is not, so macOS would otherwise ask first. Published versions share one signature.
 - No phone build is run.

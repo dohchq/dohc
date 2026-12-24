@@ -167,7 +167,7 @@ export async function startReleaseServer(input: {
   const shared: NodeJS.ProcessEnv = {
     ...Object.fromEntries(
       Object.entries(process.env).filter(
-        ([key]) => !/^(DOHC_|NODE_|SYNC_RELAY_|GITHUB_|ACTIONS_|GH_)/u.test(key),
+        ([key]) => !/^(DOHC_|NODE_|SYNC_RELAY_|GITHUB_|ACTIONS_|GH_)/iu.test(key),
       ),
     ),
     NODE_ENV: "production",
