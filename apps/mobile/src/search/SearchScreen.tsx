@@ -51,6 +51,8 @@ export function SearchScreen() {
   const [loading, setLoading] = useState(false);
   const [matched, setMatched] = useState<MatchedSearchAnswer | null>(null);
   const [problem, setProblem] = useState<ServerProblemKind | null>(null);
+  const [preparing, setPreparing] = useState<"waiting" | "gave-up" | null>(null);
+  const [wait] = useState<{ since: number | null }>({ since: null });
   const [generations] = useState(requestGenerations);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -64,6 +66,8 @@ export function SearchScreen() {
         setLoading(false);
         setMatched(null);
         setProblem(null);
+        setPreparing(null);
+        wait.since = null;
         return;
       }
       const token = generations.next();
@@ -71,36 +75,51 @@ export function SearchScreen() {
       abortRef.current = controller;
       setLoading(true);
       setProblem(null);
+      setPreparing(wait.since === null ? null : "waiting");
       const stale = () =>
         controller.signal.aborted ||
         !signIn.isCurrent() ||
         !data.isOpen() ||
         !generations.isLatest(token);
-      void searchWorkspace(signIn.client, workspaceId, trimmed, controller.signal).then(
+      const waiting = () => {
+        if (!stale()) setPreparing("waiting");
+      };
+      void searchWorkspace(
+        signIn.client,
+        workspaceId,
+        trimmed,
+        controller.signal,
+        wait,
+        waiting,
+      ).then(
         (found) => {
           if (stale()) return;
-          setMatched({ workspaceId, query: trimmed, answer: found });
+          setPreparing(found === "unprepared" ? "gave-up" : null);
+          if (found !== "unprepared") setMatched({ workspaceId, query: trimmed, answer: found });
           setLoading(false);
           setProblem(null);
         },
         (error: unknown) => {
           if (stale()) return;
+          setPreparing(null);
           setLoading(false);
           const next = shownProblem(error);
           if (next !== null) setProblem(next);
         },
       );
     },
-    [data, generations, signIn, workspaceId],
+    [data, generations, signIn, wait, workspaceId],
   );
 
   useEffect(() => {
     setMatched(null);
     setProblem(null);
     setLoading(false);
+    setPreparing(null);
+    wait.since = null;
     abortRef.current?.abort();
     generations.next();
-  }, [workspaceId, data?.instance, generations]);
+  }, [workspaceId, data?.instance, generations, wait]);
   useEffect(() => {
     if (!query.trim()) return runSearch("");
     const timer = setTimeout(() => runSearch(query), 200);
@@ -108,7 +127,7 @@ export function SearchScreen() {
   }, [query, runSearch]);
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  const ui = deriveSearchUiState({ workspaceId, query, loading, matched, problem });
+  const ui = deriveSearchUiState({ workspaceId, query, loading, matched, problem, preparing });
   const matchPattern = useMemo(() => compileMatchPattern(query), [query]);
   const marked = (text: string) =>
     splitMatchSegments(text, matchPattern).map((segment, index) =>
@@ -215,9 +234,28 @@ export function SearchScreen() {
             contentContainerStyle={[styles.list, { paddingBottom: 48 + insets.bottom }]}
           >
             {ui.kind === "loading" ? <Searching /> : null}
-            {ui.kind === "error" ? (
+            {ui.kind === "preparing" ? (
+              <View
+                style={[styles.banner, { backgroundColor: theme.panel, borderColor: theme.line }]}
+              >
+                <Text
+                  style={[styles.snippet, { color: theme.muted }]}
+                  accessibilityLiveRegion="polite"
+                >
+                  {workspaceWords.searchPreparing}
+                </Text>
+              </View>
+            ) : null}
+            {ui.kind === "error" || ui.kind === "unprepared" ? (
               <View style={styles.inset}>
-                <ProblemLine text={workspaceWords.searchFailed} onRetry={() => runSearch(query)} />
+                <ProblemLine
+                  text={
+                    ui.kind === "error"
+                      ? workspaceWords.searchFailed
+                      : workspaceWords.searchUnprepared
+                  }
+                  onRetry={() => runSearch(query)}
+                />
               </View>
             ) : null}
             {ui.kind === "indexing" || ui.kind === "incomplete" ? (

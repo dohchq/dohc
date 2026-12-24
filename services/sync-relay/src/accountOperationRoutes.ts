@@ -69,7 +69,7 @@ import { PHONE_WORK_REFERENCES, runPhoneWorkReferences } from "./phoneWorkRefere
 import { listRosterGrants, type RosterListing } from "@dohc/automation-executor/roster-listing";
 import { accountIsFenced } from "./storage/accountDeletion";
 import { parseWorkspaceId } from "./requestInputs";
-import type { ServerCopies } from "./serverCopies";
+import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import { fileSideOf } from "./shareFilter";
 import { type SyncRelayStorage } from "./storage";
 import { parseLogHold } from "./workspaceReplicationRoutes";
@@ -790,54 +790,68 @@ export function createAccountOperationRoute(options: {
       );
       return jsonResponse({ ok: true, result, cursor });
     }
-    if (browser) {
+    /** Runs a read, or answers "preparing" once it has waited a while for a copy that is still being filled. */
+    const unlessFilling = async <T>(
+      read: (visitor: Extract<CopyVisitor, { reason: "account" }>) => Promise<T>,
+    ): Promise<T | "preparing"> => {
       const filling = new AbortController();
       const timer = setTimeout(() => {
         if (!copies.filling(route.workspaceId)) return;
-        // The copy stays for the page's next try, a second later.
+        // The copy stays for the next try, a second later.
         copies.hold(caller.userId, route.workspaceId, true);
         filling.abort();
       }, FILLING_WAIT_MS);
-      const found = await runPhoneSearch(
-        { storage, copies },
-        {
-          owner,
-          workspaceId: route.workspaceId,
-          args,
-          visitor: {
-            ...visitor,
-            signal: AbortSignal.any([visitor.signal, filling.signal]),
-            filled: true,
-          },
-          authorize,
-          opens: () => {
-            const shown = fileSideOf({
-              kind: "workspace",
-              reach: storage.ownerReach(route.workspaceId),
-            });
-            return (path, objectId) => {
-              const now = storage.currentFileObjectId({
-                workspaceId: route.workspaceId,
-                versionId: "main",
-                path,
+      try {
+        return await read({
+          ...visitor,
+          signal: AbortSignal.any([visitor.signal, filling.signal]),
+          filled: true,
+        });
+      } catch (error) {
+        if (error !== filling.signal.reason || visitor.signal.aborted) throw error;
+        await authorize();
+        return "preparing";
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    // Phone apps from before this answer can't read it, so a phone says that it can.
+    const asksPreparing = new URL(request.url).searchParams.get("preparing") === "1";
+    if (browser) {
+      const found = await unlessFilling((visitor) =>
+        runPhoneSearch(
+          { storage, copies },
+          {
+            owner,
+            workspaceId: route.workspaceId,
+            args,
+            visitor,
+            authorize,
+            opens: () => {
+              const shown = fileSideOf({
+                kind: "workspace",
+                reach: storage.ownerReach(route.workspaceId),
               });
-              return (
-                now !== undefined &&
-                objectId === now &&
-                shown !== null &&
-                visibleSharePath(shown, path) === path
-              );
-            };
+              return (path, objectId) => {
+                const now = storage.currentFileObjectId({
+                  workspaceId: route.workspaceId,
+                  versionId: "main",
+                  path,
+                });
+                return (
+                  now !== undefined &&
+                  objectId === now &&
+                  shown !== null &&
+                  visibleSharePath(shown, path) === path
+                );
+              };
+            },
           },
-        },
-      )
-        .catch(async (error: unknown) => {
-          if (error instanceof SearchNeedsTextError) return "needs-text" as const;
-          if (error !== filling.signal.reason || visitor.signal.aborted) throw error;
-          await authorize();
-          return "preparing" as const;
-        })
-        .finally(() => clearTimeout(timer));
+        ),
+      ).catch((error: unknown) => {
+        if (error instanceof SearchNeedsTextError) return "needs-text" as const;
+        throw error;
+      });
       if (typeof found === "string")
         return browserSearchAnswer(caller.userId, route.workspaceId, { status: found });
       const { results, indexBuilding, truncated, complete } = found.result;
@@ -850,17 +864,14 @@ export function createAccountOperationRoute(options: {
       });
     }
     if (search) {
-      const { result, cursor } = await runPhoneSearch(
-        { storage, copies },
-        {
-          owner,
-          workspaceId: route.workspaceId,
-          args,
-          visitor,
-          authorize,
-        },
-      );
-      return jsonResponse({ ok: true, result, cursor });
+      const read = (from: Extract<CopyVisitor, { reason: "account" }>) =>
+        runPhoneSearch(
+          { storage, copies },
+          { owner, workspaceId: route.workspaceId, args, visitor: from, authorize },
+        );
+      const found = asksPreparing ? await unlessFilling(read) : await read(visitor);
+      if (found === "preparing") return jsonResponse({ ok: true, preparing: true });
+      return jsonResponse({ ok: true, result: found.result, cursor: found.cursor });
     }
     const { result, cursor } = await runAccountOperation(
       { storage, copies },
