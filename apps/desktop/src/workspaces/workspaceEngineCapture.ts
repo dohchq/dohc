@@ -3243,12 +3243,14 @@ export function createWorkspaceEngineCapture(
   async function closePagesForVersionChange(summary: string): Promise<void> {
     let released = false;
     for (const entry of [...liveYDocSessions.values()]) {
-      if (!entry.session.died() && (await entry.holdsItsFile())) {
+      const onFile = await entry.holdsItsFile();
+      // Its engine can die, or its tab close it, during that look.
+      if (onFile && !entry.session.died() && liveYDocSessions.get(entry.path) === entry) {
         try {
           await liveDocuments.closeSessions([entry.path], summary, { failure: blockedByNoteFile });
           continue;
         } catch (error) {
-          // The file can go after that look, or its tab can close it first.
+          // The file can go after that look, or its tab can close it meanwhile.
           if (!isConflictStaleTargetCause(error) && !(error instanceof YDocSessionClosedError))
             throw error;
         }

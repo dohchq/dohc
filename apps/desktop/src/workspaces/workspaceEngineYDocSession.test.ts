@@ -1435,6 +1435,25 @@ it("names a synced page whose tab closes over its deleted file as the change loo
   expect(await page.drafts()).toEqual([expect.stringContaining("Only here.")]);
 });
 
+it("names a synced page whose tab closes in that look, also when its file came back", async () => {
+  const onDisk = await readFile(join(root, PATH), "utf8");
+  const page = await openPage();
+  typeIntoBody(page.editor, "Only here.");
+  await page.session.applyDecidedLocalUpdate(() => null);
+  ydoc.markSessionReplicated(ydoc.activeSessionIds()[0]!);
+  const looking = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  lstatGate.held = { path: join(root, PATH), entered: looking.resolve, release: answer.promise };
+  const change = capture.createVersion("Ideas");
+  await looking.promise;
+  await page.gone();
+  await expect(page.session.close()).rejects.toThrow("released, but its pre-close settle failed");
+  await writeFile(join(root, PATH), onDisk);
+  answer.resolve();
+  await expect(change).resolves.toMatchObject({ keptPages: [PATH] });
+  expect(await page.drafts()).toEqual([expect.stringContaining("Only here.")]);
+});
+
 it("changes version over a page whose engine died as the page was opened on it", async () => {
   const page = await openPage();
   typeIntoBody(page.editor, "Before the first kill.");
