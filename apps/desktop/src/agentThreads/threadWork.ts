@@ -10,6 +10,8 @@ export interface ThreadWork {
   working: boolean;
   // The runs at work, so a run's end can be matched with the run that was seen.
   runIds: string[];
+  // One of them waits on the person, for an answer or an approval.
+  waiting?: true;
   // The newest run seen to end since dohc began to look.
   lastRun?: { id: string; finished: boolean; endedAtMs: number };
 }
@@ -39,8 +41,11 @@ interface Known {
   runId: string | null;
   open: boolean;
   atWork: boolean;
+  waits: boolean;
+  // When T3 Code was last asked about it alone, because no list had it.
   askedAtMs: number;
 }
+type Now = { working: Map<string, string[]>; waiting: Set<string> };
 type Row = Omit<T3CodeThreadActivity, "updatedAtMs"> & { endedAtMs: number | null };
 
 // The refusal itself when it is about one thread or project, which must not hide the others.
@@ -72,7 +77,7 @@ export function createThreadWork(
   // The same, for a linked thread whose project isn't known yet.
   const homeless = new Map<string, number>();
   const readAt = new Map<string, number>();
-  const answers = new Map<string, { working: Map<string, string[]>; failed: boolean }>();
+  const answers = new Map<string, Now & { failed: boolean }>();
   let last: { key: string; atMs: number; work: Promise<Map<string, ThreadWork>> } | null = null;
   let reads: Promise<unknown> = Promise.resolve();
 
@@ -119,7 +124,11 @@ export function createThreadWork(
     return waiting;
   }
 
-  async function readProject(projectId: string, linked: Set<string>, signal: AbortSignal) {
+  async function readProject(
+    projectId: string,
+    linked: Set<string>,
+    signal: AbortSignal,
+  ): Promise<Now> {
     const startedAtMs = nowMs();
     const before = readAt.get(projectId);
     const rows = new Map<string, Row & { updatedAtMs?: number }>();
@@ -127,10 +136,10 @@ export function createThreadWork(
       if (before !== undefined && !unsure.has(id))
         unsure.set(id, { projectId, sinceMs: before, fromMs: startedAtMs });
     };
-    const page = async (atWork: boolean, until: number) => {
+    const page = async (open: boolean, until: number) => {
       let cursor: number | undefined;
       do {
-        const { threads, nextCursor } = await t3.activity({ projectId, atWork, cursor }, signal);
+        const { threads, nextCursor } = await t3.activity({ projectId, open, cursor }, signal);
         for (const row of threads) {
           rows.set(row.threadId, { ...row, endedAtMs: null });
           parents.set(row.threadId, row.subagentOf);
@@ -164,9 +173,9 @@ export function createThreadWork(
     });
 
     const working = new Map<string, string[]>();
-    const asked: { row: Row; above: string[] }[] = [];
+    const asked: { row: Row; above: string[]; now: Known }[] = [];
     for (const row of rows.values()) {
-      const { threadId, runId, status } = row;
+      const { threadId, runId, status, waiting } = row;
       const above = await linkedAbove(threadId, linked, signal);
       if (!above) {
         askAgain(threadId);
@@ -174,16 +183,19 @@ export function createThreadWork(
       }
       if (!above.length) {
         unsure.delete(threadId);
+        known.delete(threadId);
         continue;
       }
       const was = known.get(threadId);
       const open = OPEN.includes(status);
       const atWork = AT_WORK.includes(status);
-      const now = { projectId, runId, open, atWork, askedAtMs: startedAtMs };
+      const waits = open && (waiting || status === "waiting");
+      const askedAtMs = missing.has(threadId) ? startedAtMs : 0;
+      const now = { projectId, runId, open, atWork, waits, askedAtMs };
       if (open) {
         known.set(threadId, now);
         unsure.delete(threadId);
-        if (atWork) asked.push({ row, above });
+        if (atWork) asked.push({ row, above, now });
         continue;
       }
       prompts.delete(threadId);
@@ -209,14 +221,20 @@ export function createThreadWork(
       known.set(threadId, now);
       unsure.delete(threadId);
     }
-    await each(asked, async ({ row, above }) => {
-      if (await waitsOnPerson(row, signal)) return;
+    await each(asked, async ({ row, above, now }) => {
+      now.waits = await waitsOnPerson(row, signal);
+      if (now.waits) return;
       for (const id of above)
         working.set(id, [...(working.get(id) ?? []), ...(row.runId === null ? [] : [row.runId])]);
     });
+    // A read can fail to say how one stands, so this goes by what is known of it.
+    const waiting = new Set<string>();
+    for (const [id, is] of known)
+      if (is.projectId === projectId && is.waits)
+        for (const above of (await linkedAbove(id, linked, signal)) ?? []) waiting.add(above);
     if (parents.size > PARENTS_MAX) parents.clear();
     readAt.set(projectId, startedAtMs);
-    return working;
+    return { working, waiting };
   }
 
   async function lookAll(wanted: string[], all: string[], fresh: boolean, signal: AbortSignal) {
@@ -245,21 +263,23 @@ export function createThreadWork(
     for (const projectId of new Set(wanted.map((id) => projects.get(id)))) {
       if (projectId === undefined) continue;
       const linked = all.filter((id) => projects.get(id) === projectId);
-      const working = await unlessRefused(readProject(projectId, new Set(linked), signal));
+      const read = await unlessRefused(readProject(projectId, new Set(linked), signal));
       const was = answers.get(projectId);
-      if (working instanceof T3CodeError) {
+      if (read instanceof T3CodeError) {
         // The project may be gone, or its threads elsewhere. One refusal ends no light,
         // except for a window that asks what is true now.
         for (const id of linked) projects.delete(id);
-        const kept = was && !was.failed && !fresh ? was.working : new Map<string, string[]>();
-        answers.set(projectId, { working: kept, failed: true });
-      } else answers.set(projectId, { working, failed: false });
-      const now = answers.get(projectId)!.working;
+        const kept: Now =
+          was && !was.failed && !fresh ? was : { working: new Map(), waiting: new Set() };
+        answers.set(projectId, { ...kept, failed: true });
+      } else answers.set(projectId, { ...read, failed: false });
+      const { working, waiting } = answers.get(projectId)!;
       for (const id of linked) {
         const lastRun = ends.get(id);
         work.set(id, {
-          working: now.has(id),
-          runIds: now.get(id) ?? [],
+          working: working.has(id),
+          runIds: working.get(id) ?? [],
+          ...(waiting.has(id) ? { waiting: true as const } : {}),
           ...(lastRun ? { lastRun } : {}),
         });
       }
