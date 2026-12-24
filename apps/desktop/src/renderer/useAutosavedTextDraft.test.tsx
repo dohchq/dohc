@@ -4,7 +4,7 @@ import { act, cleanup, renderHook, screen, waitFor } from "@testing-library/reac
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import { deferred } from "../testing/deferred";
-import { documentVersionKey } from "./documentVersionKey";
+import { advanceReopenKey, documentVersionKey, noteOpenVersion } from "./documentVersionKey";
 import { resetOrphanedDrafts, useOrphanedDrafts } from "./orphanedDrafts";
 import { loadStoredDrafts } from "./orphanedDraftStorage";
 import { draftFilesForTests } from "./orphanedDraftFiles.testHarness";
@@ -128,6 +128,40 @@ describe("useAutosavedTextDraft", () => {
       }
     },
   );
+  it("never saves text into a version that opened meanwhile, and keeps it for its own", async () => {
+    const id = "switching";
+    noteOpenVersion(id, "draft");
+    const writeWorkspaceText = vi.fn(async () => ({ status: "version-changed" as const }));
+    vi.stubGlobal("dohcDesktop", { ...disk.calls, platform: "linux", writeWorkspaceText });
+    const editor = renderHook(
+      (props: Parameters<typeof useAutosavedTextDraft>[0]) => ({
+        ...useAutosavedTextDraft(props),
+        offered: useOrphanedDrafts(id, "notes.txt"),
+      }),
+      { initialProps: documentProps(id, "notes.txt", "before") },
+    );
+    act(() => editor.result.current.setDraft("typed in the draft"));
+    await act(async () =>
+      expect(saveShareDrafts(id)).rejects.toThrow("The version changed before this was saved."),
+    );
+    expect(writeWorkspaceText).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ text: "typed in the draft", expectedVersionId: "draft" }),
+    );
+    const kept = expect.objectContaining({ text: "typed in the draft", versionId: "draft" });
+    expect(editor.result.current.offered).toEqual([kept]);
+    act(() => {
+      noteOpenVersion(id, "main");
+      advanceReopenKey(id);
+    });
+    expect(editor.result.current.offered).toEqual([]);
+    expect(loadStoredDrafts(Date.now())).toEqual([kept]);
+    act(() => {
+      noteOpenVersion(id, "draft");
+      advanceReopenKey(id);
+    });
+    expect(editor.result.current.offered).toEqual([kept]);
+  });
+
   it("saves a file's text at once when main is about to move it, and says when it can't", async () => {
     const writeWorkspaceText = vi.fn(async (): Promise<WriteResult> => {
       return { status: "written", contentHash: "saved" };

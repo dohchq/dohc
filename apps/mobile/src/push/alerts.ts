@@ -61,6 +61,8 @@ export interface Alerts {
   state(): AlertsState;
   subscribe(listener: () => void): () => void;
   generation(): number | null;
+  /** The generation kept on this phone, before the server has answered, as when a reply to an alert starts the app. */
+  savedGeneration(): Promise<number | null>;
   sync(): Promise<void>;
   retry(): void;
   turnOn(): void;
@@ -384,6 +386,11 @@ export function createAlerts(options: {
       return () => listeners.delete(listener);
     },
     generation: () => generation,
+    async savedGeneration() {
+      if (generation !== null) return generation;
+      const row = await readRegistration(store, owner);
+      return row && !row.signingOut ? row.generation : null;
+    },
     sync,
     retry: () => void change(null),
     turnOn: () => void change(true),

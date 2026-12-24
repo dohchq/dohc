@@ -63,7 +63,13 @@ interface Props {
   calendarDay?: React.RefObject<string | null>;
   /** Shown in a canvas widget, which keeps only what its records need. */
   widget: boolean;
-  onMove(row: TransactionalRow, fieldId: string, value: AppBackendJson): void;
+  /** `openedOn`: the stored value the person had last seen when they began, when it may be another now. */
+  onMove(
+    row: TransactionalRow,
+    fieldId: string,
+    value: AppBackendJson,
+    openedOn?: AppBackendJson,
+  ): void;
   canMove(fieldId: string): boolean;
   cellStatuses: TableCellStatuses;
   /** Starts a new record with a value in one field: a board column's value, or a calendar day. */
@@ -382,7 +388,13 @@ function PagedView(props: Props & { navigation: ReturnType<typeof useCalendarNav
   const move = (change: CollectionCellChange) => {
     if (disabled || !props.canMove(change.field)) return;
     const row = indexed.get(change.recordId);
-    if (row) props.onMove(row, change.field, change.value as AppBackendJson);
+    if (row)
+      props.onMove(
+        row,
+        change.field,
+        change.value as AppBackendJson,
+        change.openedOn as AppBackendJson | undefined,
+      );
   };
   const groups: CollectionRecordGroup[] =
     loaded?.columns.map((column) => ({

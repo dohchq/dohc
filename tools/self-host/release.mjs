@@ -71,6 +71,7 @@ try {
     "tools/self-host/compose.data-disk.yml",
     "tools/self-host/compose.external-postgres.yml",
     "tools/self-host/compose.apns.yml",
+    "tools/self-host/compose.android-alerts.yml",
     "scripts/self-host/move.mjs",
     "tools/self-host/Caddyfile.cloudflare",
     "tools/self-host/compose.cloudflare.yml",

@@ -64,7 +64,14 @@ on the server's copy, as the owner's phone does. It needs Show on phone, because
 promises that the server opens no copy for the account. Only the verified owner learns that the setting is
 why search is off. After its last check of the session, ownership, account fence, intake and setting, it drops a
 result whose path no longer holds the page that was indexed, and says the answer is incomplete. A share
-recipient or link holder gets the 404 a missing home gets. The other account
+recipient or link holder gets the 404 a missing home gets.
+The owner's browser also lists the devices
+its own account is signed in on and signs one of them out, so a lost phone can be
+removed from any browser. That takes a `browser` session through share-web and
+only `/sync/live/named-account-devices` and its `/remove`; share-web admits only
+its own origin's pages there, not a sibling host's. The relay takes the account
+and the asking device from the cookie. Another account's device answers like one
+that doesn't exist, and no answer holds a session token. The other account
 routes, settings, and sharing still refuse a cookie. A
 browser can't read General, direct messages, or agent chats. Each new read checks the session
 again, so signing the browser out ends its access. A history read already
@@ -779,6 +786,42 @@ account's workspaces, and says its list is cut short when there are more.
 
 See the [open question tests](../../services/sync-relay/src/openQuestions.test.ts).
 
+## A phone answers an agent's question from its alert
+
+An iPhone can send a reply typed in an alert, without opening dohc. iOS asks for the phone to be
+unlocked first, and the saved sign-in stays readable only while it is. The alert authorizes nothing.
+The phone sends the reply only when the alert names its current sign-in's registration, and fresh
+reads show that the account still shows that workspace on its phone and that the exact message is
+still an open text question the account's own agent asks, which this phone hasn't answered. It then
+goes through the outbox as any answer does, so the server checks it again, under an operation ID the
+phone makes, never one the alert gives.
+
+As the reply arrives, iOS is given an alert to show unless dohc withdraws it. It says "Not sent"
+until dohc asks the outbox to keep the reply, "May not have been sent" while it does, and that the
+reply is still sending after that, so it is true whenever the app ends. It never shows the words the
+person typed. A tap keeps them as a draft of that chat and shows them, only to the account that wrote
+them, and only from an alert the phone made itself, never from a field in one a server sent.
+
+The end of a sign-in takes down every alert at once, and no words of a reply show after it. A Sign out
+deletes a reply the outbox keeps, with the rest of the account's messages. When the server ended the
+session, the outbox keeps it for the next sign-in to that account, as it keeps any message, and an
+alert without the words says the reply may not have been sent.
+
+See the [alert reply tests](../../apps/mobile/src/push/alertReply.test.ts).
+
+## An Android alert goes only to Google's push service
+
+An Android sign-in names the address its alerts go to, so the relay doesn't trust it.
+`PUT /sync/push/android-devices` takes only `https://fcm.googleapis.com/fcm/send/<token>`, and the relay checks it again before each send, with the public-address check and without following redirects.
+The operator's `DOHC_RELAY_PUSH_HOSTS` can leave Google out, never widen this.
+
+- Each alert is encrypted to the phone's own key (RFC 8291). Google sees the address, the server's key and contact, each alert's time, size, urgency and lifetime, and nothing that names the chat.
+- The checks of an iPhone's alert apply, before and after the account server confirms the sign-in: the binding, the sign-in, Show on phone, the person's access, and their alert preferences.
+- Revoking the sign-in or deleting the account ends the binding and its queued alerts in the same transaction, and a registration already on its way can't bind after it. An alert Google has already taken can still reach the phone for up to 15 minutes.
+- A sign-in holds one binding, an iPhone's or an Android phone's.
+
+See the [Android alert tests](../../services/sync-relay/src/pushAndroid.test.ts).
+
 ## A phone shares a single file by link
 
 An owner's phone session may create or reuse a single-file `view` or `comment`
@@ -1237,6 +1280,12 @@ continuously inside its share and the revision remains above the workspace's
 epoch floor. Deletion or movement outside the share withdraws that file's
 history from the link immediately. Moving it back does not restore earlier
 access. A content hash alone grants nothing.
+
+A named person reads and answers the comments on a file only while the share
+covers the file's place on Main. That place is where Main's last accepted change
+put the file. A change in another version, or one the relay refused, doesn't
+move it. A share of a named version carries no comments. The owner reads every
+comment. See the [shared file comment tests](../../services/sync-relay/src/sharedFileComments.test.ts).
 
 A named person's direct write or proposal names each file's content by its hash. The
 relay takes only hashes that person uploaded to the workspace through a share, and asks

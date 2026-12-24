@@ -1,7 +1,6 @@
-import { useEffect, useRef } from "react";
+import { ConfirmDialog, type ConfirmWords } from "./ConfirmDialog";
 
-type Words = { title: string; body: readonly string[]; keep: string; discard: string };
-const DRAFT: Words = {
+const DRAFT: ConfirmWords = {
   title: "Discard this draft?",
   body: [
     "Unsynced changes exist only in this tab. Continuing discards them.",
@@ -11,7 +10,7 @@ const DRAFT: Words = {
   discard: "Discard draft and continue",
 };
 /** A member's page calls the same text its unsent edits, as its kept rows do. */
-export const UNSENT_EDITS: Words = {
+export const UNSENT_EDITS: ConfirmWords = {
   title: "Discard your unsent edits?",
   body: ["Only this tab has them. Copy or download them first to keep them."],
   keep: "Cancel",
@@ -25,25 +24,7 @@ export function DiscardDraft({
 }: {
   cancel(): void;
   confirm(): void;
-  words?: Words;
+  words?: ConfirmWords;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
-  useEffect(() => {
-    dialog.current?.showModal();
-    return () => dialog.current?.close();
-  }, []);
-  return (
-    <dialog ref={dialog} className="download-card" aria-label={words.title} onCancel={cancel}>
-      <h2>{words.title}</h2>
-      {words.body.map((line) => (
-        <p key={line}>{line}</p>
-      ))}
-      <button autoFocus className="handoff-button secondary" onClick={cancel}>
-        {words.keep}
-      </button>
-      <button className="handoff-button danger" onClick={confirm}>
-        {words.discard}
-      </button>
-    </dialog>
-  );
+  return <ConfirmDialog cancel={cancel} confirm={confirm} words={words} />;
 }

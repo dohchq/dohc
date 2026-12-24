@@ -40,6 +40,21 @@ const FRESH_AFTER_CHANGE_MS = 1000;
 // server coming back without anyone asking.
 const RETRY_MS = 10_000;
 
+/**
+ * How long until the copy an open page shows asks the server again, while
+ * another of the owner's computers is connected and nothing has changed for
+ * `quietMs`. A Collection's changes wake no other wait. Null leaves the page
+ * to its own read every 10 s.
+ */
+export function followDelayMs(quietMs: number): number | null {
+  if (quietMs < 30_000) return 2_000;
+  return quietMs < 10 * 60_000 ? 5_000 : null;
+}
+
+// An open page reads its Collection every 10 s, so a copy no page read for this
+// long has none open.
+const PAGE_OPEN_MS = 12_000;
+
 // A server that has not answered within this long reads as out of reach until it does.
 const SLOW_MS = 2_000;
 
@@ -203,6 +218,8 @@ export async function createOwnerDatasetCopy(
     onChanged?(change?: { revision?: number }): void;
     /** Opened with no one signed in: it shows what this computer kept, asks the server nothing, and changes nothing. */
     signedOut?: boolean;
+    /** Whether another of the owner's computers is connected, so changes can come from it. */
+    anotherListens?(): boolean;
     retryMs?: number;
     slowMs?: number;
     firstOpenMs?: number;
@@ -211,6 +228,7 @@ export async function createOwnerDatasetCopy(
   const {
     onChanged,
     signedOut = false,
+    anotherListens,
     retryMs = RETRY_MS,
     slowMs = SLOW_MS,
     firstOpenMs = FIRST_OPEN_MS,
@@ -251,7 +269,11 @@ export async function createOwnerDatasetCopy(
     } | null = null,
     described: { json: string; dataset: DatasetDescription } | null = null,
     updating: Promise<void> | null = null,
-    retry: ReturnType<typeof setTimeout> | undefined;
+    retry: ReturnType<typeof setTimeout> | undefined,
+    pageReadAtMs = 0,
+    // When this copy, or anything else in its workspace, last changed.
+    stirredAtMs = 0,
+    following: ReturnType<typeof setTimeout> | undefined;
   const lifetime = new AbortController();
   const confirmations = new Set<Promise<unknown>>();
   const trackConfirmation = <T>(work: () => Promise<T>): Promise<T> => {
@@ -329,6 +351,7 @@ export async function createOwnerDatasetCopy(
     writes.clear(options.scope);
     reads.clear(options.scope);
     clearTimeout(retry);
+    clearTimeout(following);
     await metadataPending;
     await replica.revoke();
     await clearArchive();
@@ -416,6 +439,7 @@ export async function createOwnerDatasetCopy(
     );
   };
   const tellChanged = (revision?: number) => {
+    if (revision !== undefined) stirredAtMs = Date.now();
     if (!closing) onChanged?.(revision === undefined ? undefined : { revision });
   };
   const scheduleRetry = () => {
@@ -569,6 +593,27 @@ export async function createOwnerDatasetCopy(
         updating = null;
       }));
   };
+  // Asks again until the page closes, the other computer leaves, or the server
+  // stops answering, which has its own retry. The page's next read starts it again.
+  const follow = () => {
+    if (following !== undefined || signedOut || !anotherListens?.()) return;
+    const delayMs = followDelayMs(Date.now() - stirredAtMs);
+    if (delayMs === null) return;
+    following = setTimeout(() => {
+      following = undefined;
+      if (closing || denied || reachable === false || updateFailed) return;
+      if (Date.now() - pageReadAtMs > PAGE_OPEN_MS || !anotherListens()) return;
+      void update().then(follow);
+    }, delayMs);
+    following.unref?.();
+  };
+  // Something changed, so more may follow: an open page asks at the quick pace again.
+  const stir = () => {
+    stirredAtMs = Date.now();
+    clearTimeout(following);
+    following = undefined;
+    if (!closing && Date.now() - pageReadAtMs <= PAGE_OPEN_MS) follow();
+  };
   /** Waits for `work`, up to `limitMs`, and says whether it finished. */
   const within = (limitMs: number, work: Promise<void>) => {
     let limit: ReturnType<typeof setTimeout> | undefined;
@@ -653,6 +698,7 @@ export async function createOwnerDatasetCopy(
   };
   return {
     revoke,
+    stir,
     bindBackground(remote: OwnerDatasetData, source: DatasetReplicaSource, signal: AbortSignal) {
       background = { remote, source, signal };
     },
@@ -808,6 +854,7 @@ export async function createOwnerDatasetCopy(
     close: async () => {
       closing = true;
       clearTimeout(retry);
+      clearTimeout(following);
       lifetime.abort();
       await updating;
       await Promise.allSettled([...confirmations]);
@@ -987,6 +1034,10 @@ export async function createOwnerDatasetCopy(
           : {}),
         async inspect(datasetId) {
           selected(datasetId);
+          // A page opened, rather than read again.
+          if (Date.now() - pageReadAtMs > PAGE_OPEN_MS) stirredAtMs = Date.now();
+          pageReadAtMs = Date.now();
+          follow();
           return current(signal);
         },
         async describe(datasetId, metadata?: { includeArchived?: boolean }) {

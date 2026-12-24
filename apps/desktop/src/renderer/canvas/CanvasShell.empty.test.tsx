@@ -52,6 +52,7 @@ async function openHome({ files = [] as string[], threadCount = 0 }) {
     platform: "win32",
     openWorkspace: async () => ({ workspace: HOME }),
     listChatChannels,
+    listWorkspaceVersions: async () => ({ versions: [], activeVersionId: "main" }),
     listWorkspaceFiles: async () => ({
       files: files.map((path) => ({ path, kind: "file" })),
       folders: [],

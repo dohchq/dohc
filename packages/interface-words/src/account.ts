@@ -183,10 +183,14 @@ export const accountWords = {
   signedInDevices: "Signed-in devices",
   thisPhone: "This phone",
   thisComputer: "This computer",
+  thisBrowser: "This browser",
   otherDevices: "Other devices",
   noOtherDevices: "No other devices are signed in.",
   signedInOn: (when: string) => `Signed in ${when}`,
+  lostDevice: "Lost one? Remove it so it can't reach your work on this server.",
   removeDevice: "Remove",
+  removeDeviceUnconfirmed: (device: string) =>
+    `dohc could not confirm that ${device} was removed. Check your connection, then try again.`,
   removeDeviceTitle: (device: string) => `Remove ${device}?`,
   /** What removing ends and what it leaves, for the kind of sign-in the server recorded. */
   removeDeviceBody: (input: {

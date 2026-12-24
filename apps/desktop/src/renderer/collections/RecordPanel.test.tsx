@@ -92,6 +92,7 @@ describe("the record panel", () => {
               canRename
               onNameChange={onNameChange}
               onNameAbandoned={onNameAbandoned}
+              nameSeen={name}
             />
           ) : null}
         </>
@@ -106,7 +107,7 @@ describe("the record panel", () => {
       "Half typed",
     );
     fireEvent.click(screen.getByRole("button", { name: "Leave" }));
-    expect(onNameAbandoned).toHaveBeenCalledExactlyOnceWith("Half typed");
+    expect(onNameAbandoned).toHaveBeenCalledExactlyOnceWith("Half typed", "Alice");
     expect(onNameChange).not.toHaveBeenCalled();
   });
 });
