@@ -67,7 +67,9 @@ const unregisterTsx = register();
 const {
   parseFilesPolicy,
   parseVisibilityPolicy,
+  policyAdmitsNewFile,
   policyGlobMatches,
+  policyShowsInSearch,
   resolveEffectivePolicy,
   validatePolicyGlob,
 } = await import(
@@ -321,6 +323,40 @@ const resolutionCases = [
   ],
 ];
 
+// Rules on a disk that ignores case: [path, files rules, visibility rules].
+const spellingCases = [
+  ["docs/private/a.md", [{ path: "docs/private/**", tracked: false }], null],
+  ["Docs/private/a.md", [{ path: "docs/private/**", tracked: false }], null],
+  ["docs/private/a.md", [{ path: "Docs/PRIVATE/**", tracked: false }], null],
+  ["docs/open/a.md", [{ path: "Docs/PRIVATE/**", tracked: false }], null],
+  ["notes/a.MD", [{ path: "Notes/*.md", tracked: false }], null],
+  // Another spelling never lets in more than the rules as written.
+  [
+    "notes/a.md",
+    [
+      { path: "**", tracked: false },
+      { path: "Notes/**", tracked: true },
+    ],
+    null,
+  ],
+  [
+    "Notes/a.md",
+    [
+      { path: "**", tracked: false },
+      { path: "Notes/**", tracked: true },
+    ],
+    null,
+  ],
+  // Accents, joined or apart, and letters that fold to two.
+  ["caf\u00e9/a.md", [{ path: "CAFE\u0301/**", tracked: false }], null],
+  ["CAFE\u0301s/a.md", [{ path: "caf\u00e9*/**", tracked: false }], null],
+  ["STRASSE/a.md", [{ path: "stra\u00dfe/**", tracked: false }], null],
+  ["\u0130stanbul/a.md", [{ path: "i\u0307stanbul/**", tracked: false }], null],
+  ["Docs/a.md", [{ path: "docs/**", searchable: false }], null],
+  ["Docs/a.md", null, [{ path: "docs/**", visibility: "hidden" }]],
+  ["Docs/a.md", null, [{ path: "docs/**", export: "excluded" }]],
+];
+
 // ------------------------------------------------------------ path floor
 // Unlike `search_policy.rs`, `policy.rs::classify_engine_file_path` applies
 // case folding and Win32 alias stripping on every platform. These write-floor
@@ -392,6 +428,16 @@ const fixture = {
     visibilityPolicy,
     result: resolveEffectivePolicy({ path, filesPolicy, visibilityPolicy }),
   })),
+  spelling: spellingCases.map(([path, filesPolicy, visibilityPolicy]) => {
+    const input = { path, filesPolicy, visibilityPolicy, ignoresCase: true };
+    return {
+      path,
+      filesPolicy,
+      visibilityPolicy,
+      admitsNewFile: policyAdmitsNewFile(input),
+      showsInSearch: policyShowsInSearch(input),
+    };
+  }),
 };
 
 const pathBoundsFixture = pathBoundsInputs.map((path) => ({

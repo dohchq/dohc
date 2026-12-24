@@ -1964,3 +1964,247 @@ async fn two_real_folders_stay_two() {
     here.close().await;
     there.close().await;
 }
+
+/// `.dohc/files.toml` that keeps everything in these folders out of dohc.
+fn leave_out(home: &Home, folders: &[&str]) {
+    let rules: String = folders
+        .iter()
+        .map(|folder| format!("[[rule]]\npath = \"{folder}/**\"\ntracked = false\n"))
+        .collect();
+    write_file(home.root(), ".dohc/files.toml", rules.as_bytes());
+}
+
+/// Every path History ever had below a folder named `private`.
+fn left_out(home: &Home) -> Vec<String> {
+    store(home)
+        .prepare("SELECT DISTINCT path FROM moments WHERE lower(path) LIKE '%/private/%'")
+        .expect("query")
+        .query_map([], |row| row.get(0))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows")
+}
+
+async fn found(home: &Home, query: &str) -> Vec<String> {
+    let page = home
+        .call("search.queryPage", json!({"query": query, "limit": 50}))
+        .await;
+    let results = page["results"].as_array().expect("results").iter();
+    results
+        .filter_map(|row| row["path"].as_str().map(str::to_owned))
+        .collect()
+}
+
+/// A rule for `folders` applies to the folder under either spelling of its
+/// name, and the files outside it stay.
+async fn a_rule_covers_its_folder(folders: &[&str]) {
+    for closed in [false, true] {
+        let what = format!("rule for {folders:?}, closed: {closed}");
+        let relay = FakeRelay::start(RelayState::default());
+        let (mut here, there) = two_devices(&relay).await;
+        if !disk_ignores_case(&here) {
+            return;
+        }
+        let ids = object_ids(&here, "main");
+        leave_out(&here, &["docs/private"]);
+        write_file(here.root(), "docs/private/journal.md", b"personal one\n");
+        look(&here).await;
+        if closed {
+            here.close().await;
+        }
+        rename_on_disk(&here, "docs", "Docs");
+        if !closed {
+            look(&here).await;
+        }
+        leave_out(&here, folders);
+        write_file(here.root(), "Docs/private/later.md", b"personal two\n");
+        write_file(here.root(), "Docs/a.md", b"edited\n");
+        if closed {
+            here.reopen().await;
+        }
+        for _ in 0..2 {
+            look(&here).await;
+            assert_eq!(left_out(&here), Vec::<String>::new(), "{what}");
+            assert_eq!(found(&here, "personal").await, Vec::<String>::new());
+        }
+        sync(&relay, &here, &there).await;
+        assert_eq!(left_out(&there), Vec::<String>::new(), "{what}");
+        for home in [&here, &there] {
+            assert_eq!(object_ids(home, "main"), ids, "{what}");
+            assert!(deletions(home, "main").is_empty(), "{what}");
+            assert_eq!(text(home, "Docs/a.md"), "edited\n", "{what}");
+        }
+        assert_eq!(text(&here, "Docs/private/journal.md"), "personal one\n");
+        assert_eq!(text(&here, "Docs/private/later.md"), "personal two\n");
+        here.close().await;
+        there.close().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rule_covers_a_renamed_folder_by_its_old_name() {
+    a_rule_covers_its_folder(&["docs/private"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rule_covers_a_renamed_folder_by_its_new_name() {
+    a_rule_covers_its_folder(&["Docs/private"]).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rule_covers_a_renamed_folder_by_both_names() {
+    a_rule_covers_its_folder(&["docs/private", "Docs/private"]).await;
+}
+
+/// A rule for a folder applies under either spelling of its name.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rule_covers_a_folder_history_has_no_name_for() {
+    for closed in [false, true] {
+        let mut home = Home::new().await;
+        fill(&home).await;
+        if !disk_ignores_case(&home) {
+            return;
+        }
+        leave_out(&home, &["docs/private", "private"]);
+        for path in ["docs/private/a.md", "docs/private/b.md", "private/pic.png"] {
+            write_file(home.root(), path, b"personal\xff");
+        }
+        write_file(home.root(), "docs/private/c.md", b"personal\n");
+        look(&home).await;
+        if closed {
+            home.close().await;
+        }
+        rename_on_disk(&home, "docs/private", "docs/Private");
+        rename_on_disk(&home, "private", "Private");
+        write_file(home.root(), "docs/Private/d.md", b"personal\n");
+        if closed {
+            home.reopen().await;
+        }
+        for _ in 0..2 {
+            look(&home).await;
+            assert_history(&home, "main", &DOCS);
+        }
+        // Without the rule they are files like any other.
+        std::fs::remove_file(home.root().join(".dohc/files.toml")).expect("remove the rule");
+        look(&home).await;
+        assert!(history(&home, "main").contains(&"docs/Private/c.md".to_owned()));
+        home.close().await;
+    }
+}
+
+/// The same when another device renames the folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rule_covers_a_folder_another_device_renamed() {
+    let relay = FakeRelay::start(RelayState::default());
+    let (here, there) = two_devices(&relay).await;
+    if !disk_ignores_case(&here) {
+        return;
+    }
+    leave_out(&there, &["docs/private"]);
+    write_file(there.root(), "docs/private/journal.md", b"personal\n");
+    look(&there).await;
+    rename_in_app(&here, "main", &pairs()).await;
+    sync(&relay, &here, &there).await;
+    wait_for_files(
+        &there,
+        &[
+            "Docs/a.md",
+            "Docs/b.md",
+            "Docs/pic.png",
+            "Docs/private/journal.md",
+            "Docs/sub/c.md",
+        ],
+    )
+    .await;
+    look(&there).await;
+    sync(&relay, &here, &there).await;
+    for home in [&here, &there] {
+        assert_history(home, "main", &RENAMED);
+    }
+    here.close().await;
+    there.close().await;
+}
+
+/// A rule under another spelling only stops new files. The ones History has
+/// carry on, in the folder and on the other device.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_rule_under_another_spelling_keeps_what_history_has() {
+    let relay = FakeRelay::start(RelayState::default());
+    let (mut here, there) = two_devices(&relay).await;
+    if !disk_ignores_case(&here) {
+        return;
+    }
+    for name in ["a.md", "b.md"] {
+        let path = format!("kept/{name}");
+        write_file(here.root(), &path, name.as_bytes());
+        // Old enough for capture to tell the file from another when it moves.
+        std::fs::File::options()
+            .write(true)
+            .open(here.root().join(&path))
+            .and_then(|file| {
+                file.set_modified(std::time::SystemTime::now() - Duration::from_secs(3_600))
+            })
+            .expect("backdate the file");
+    }
+    look(&here).await;
+    sync(&relay, &here, &there).await;
+    let ids = object_ids(&here, "main");
+
+    here.close().await;
+    leave_out(&here, &["Kept"]);
+    here.reopen().await;
+    write_file(here.root(), "kept/a.md", b"edited\n");
+    write_file(here.root(), "kept/new.md", b"new\n");
+    look(&here).await;
+    // A move inside the folder is still that file's.
+    rename_on_disk(&here, "kept/b.md", "kept/moved.md");
+    look(&here).await;
+    sync(&relay, &here, &there).await;
+    for home in [&here, &there] {
+        assert_eq!(object_ids(home, "main"), ids, "{:?}", history(home, "main"));
+        let deleted = deletions(home, "main");
+        assert!(deleted.is_empty(), "{deleted:?}");
+        assert_eq!(text(home, "kept/a.md"), "edited\n");
+        assert_eq!(text(home, "kept/moved.md"), "b.md");
+    }
+    assert!(there.disk("kept/new.md").is_none());
+    // The other device's edit still arrives.
+    write_file(there.root(), "kept/moved.md", b"from there\n");
+    look(&there).await;
+    sync(&relay, &here, &there).await;
+    assert_eq!(text(&here, "kept/moved.md"), "from there\n");
+
+    // A file moved in from elsewhere leaves dohc, as under any rule.
+    rename_on_disk(&here, "docs/a.md", "kept/from-docs.md");
+    look(&here).await;
+    assert_eq!(deletions(&here, "main"), ["docs/a.md"]);
+    let kept = history(&here, "main");
+    assert!(!kept.contains(&"kept/from-docs.md".to_owned()), "{kept:?}");
+    here.close().await;
+    there.close().await;
+}
+
+/// Search leaves a file out by a rule for either spelling, and finds the others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn search_leaves_out_a_folder_under_any_spelling() {
+    let home = Home::new().await;
+    if !disk_ignores_case(&home) {
+        return;
+    }
+    write_file(home.root(), "docs/hidden/a.md", b"findme\n");
+    write_file(home.root(), "docs/open/b.md", b"findme\n");
+    look(&home).await;
+    assert_eq!(found(&home, "findme").await.len(), 2);
+    for (file, line) in [
+        ("files.toml", "searchable = false"),
+        ("visibility.toml", "visibility = \"hidden\""),
+    ] {
+        let rule = format!("[[rule]]\npath = \"docs/Hidden/**\"\n{line}\n");
+        let file = format!(".dohc/{file}");
+        write_file(home.root(), &file, rule.as_bytes());
+        look(&home).await;
+        assert_eq!(found(&home, "findme").await, ["docs/open/b.md"], "{file}");
+        std::fs::remove_file(home.root().join(&file)).expect("remove the rule");
+    }
+    home.close().await;
+}

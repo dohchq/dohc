@@ -16,8 +16,9 @@
 //! asserted by nothing.
 
 use dohc_engine_files::search_policy::{
-    Export, FilesPolicyRule, PathFloor, Visibility, VisibilityPolicyRule, parse_files_policy,
-    parse_visibility_policy, policy_glob_matches, resolve_effective_policy, validate_policy_glob,
+    Export, FilesPolicyRule, PathFloor, SearchPolicySnapshot, Visibility, VisibilityPolicyRule,
+    parse_files_policy, parse_visibility_policy, path_is_search_indexed, policy_glob_matches,
+    resolve_effective_policy, validate_policy_glob,
 };
 use serde::Deserialize;
 
@@ -29,6 +30,7 @@ struct Fixture {
     files_policy: Vec<ParseCase<FilesRuleJson>>,
     visibility_policy: Vec<ParseCase<VisibilityRuleJson>>,
     resolution: Vec<ResolutionCase>,
+    spelling: Vec<SpellingCase>,
 }
 
 #[derive(Deserialize)]
@@ -99,6 +101,16 @@ struct ResolutionCase {
     #[serde(default)]
     visibility_policy: Option<Vec<VisibilityRuleJson>>,
     result: ResolutionResult,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct SpellingCase {
+    path: String,
+    files_policy: Option<Vec<FilesRuleJson>>,
+    visibility_policy: Option<Vec<VisibilityRuleJson>>,
+    admits_new_file: bool,
+    shows_in_search: bool,
 }
 
 #[derive(Deserialize)]
@@ -283,6 +295,25 @@ fn generated_ts_visibility_policy_parsing_matches_the_rust_port() {
 }
 
 #[test]
+fn generated_ts_rules_ignoring_case_match_the_rust_port() {
+    for case in fixture().spelling {
+        let files = case.files_policy.as_ref();
+        let visibility = case.visibility_policy.as_ref();
+        let mut policy = SearchPolicySnapshot::default();
+        policy.files_policy = files.map(|rules| rules.iter().map(FilesRuleJson::to_rule).collect());
+        policy.visibility_policy =
+            visibility.map(|rules| rules.iter().map(VisibilityRuleJson::to_rule).collect());
+        let policy = policy.ignoring_case();
+        let actual = (
+            policy.admits_new_file(&case.path),
+            path_is_search_indexed(&policy, &case.path),
+        );
+        let expected = (case.admits_new_file, case.shows_in_search);
+        assert_eq!(actual, expected, "{}", case.path);
+    }
+}
+
+#[test]
 fn generated_ts_policy_resolution_matches_the_rust_port() {
     for case in fixture().resolution {
         let files: Option<Vec<FilesPolicyRule>> = case
@@ -338,5 +369,24 @@ fn generated_ts_policy_resolution_matches_the_rust_port() {
             "{}: the oracle stopped mirroring captureOwned onto tracked",
             case.name
         );
+    }
+}
+
+/// The disk decides, however it spells the folder the rules are in.
+#[cfg(windows)]
+#[test]
+fn a_disk_that_ignores_case_applies_a_rule_under_any_spelling() {
+    for folder in [".dohc", ".DOHC"] {
+        let scratch = dohc_test_scratch::ScratchDir::new_named("policy-spelling").unwrap();
+        let rules = scratch.path().join(folder);
+        std::fs::create_dir(&rules).unwrap();
+        std::fs::write(
+            rules.join("files.toml"),
+            "[[rule]]\npath = \"private/**\"\ntracked = false\n",
+        )
+        .unwrap();
+        let policy = dohc_engine_files::search_policy::read_engine_search_policy(scratch.path());
+        assert!(!policy.admits_new_file("Private/a.md"), "{folder}");
+        assert!(policy.admits_new_file("open/a.md"), "{folder}");
     }
 }
