@@ -239,14 +239,19 @@ it("starts a blank table, board or calendar from an empty home and places it", a
     const definition = created();
     const [table] = definition.tables;
     expect(definition.schemaPath).toBe("Tasks/schema.sql");
-    expect(ctx.open).toHaveBeenCalledExactlyOnceWith({
-      kind: "table",
-      path: "Tasks/dataset.json",
-      datasetId: definition.datasetId,
-      tableId: table!.tableId,
-      name: "Tasks",
-      ...(view && { view: { kind: view, field: table!.fields[2]!.fieldId } }),
-    });
+    // "edit" opens a table ready for its first record.
+    expect(ctx.open).toHaveBeenCalledExactlyOnceWith(
+      {
+        kind: "table",
+        path: "Tasks/dataset.json",
+        datasetId: definition.datasetId,
+        tableId: table!.tableId,
+        name: "Tasks",
+        ...(view && { view: { kind: view, field: table!.fields[2]!.fieldId } }),
+      },
+      undefined,
+      view ? undefined : "edit",
+    );
     // A failure to place it names the list, not its dataset.json.
     expect(sourceName(vi.mocked(ctx.open).mock.calls[0]![0] as Source)).toBe("Tasks");
     expect(ctx.refresh).toHaveBeenCalled();
