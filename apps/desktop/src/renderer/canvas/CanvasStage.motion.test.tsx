@@ -772,6 +772,11 @@ it("picks up a widget still sliding home from where it is on screen", async () =
   start();
   drag(false);
   expect(at("a")).toBe("translate(450px, 300px)");
+  // Over a tab again, it goes all the way home, where letting go leaves it.
+  drag(true);
+  expect(at("a")).toBe("translate(0px, 0px)");
+  await drop();
+  expect(at("a")).toBe("translate(0px, 0px)");
 });
 
 it("ends the slide when the drag is cancelled or the widget is grabbed or expanded", async () => {

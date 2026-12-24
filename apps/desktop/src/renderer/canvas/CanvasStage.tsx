@@ -690,10 +690,10 @@ function CanvasStageInner(props: Props) {
     );
   }
 
-  // The widgets on screen, which a drag can line up with. A click, the modifier
-  // and a canvas tab leave the widget exactly where the pointer puts it.
-  function neighbors(g: Gesture, tab?: HTMLElement) {
-    if (!g.placement || g.free || tab || travel.current <= CLICK_PX) return [];
+  // The widgets on screen, which a drag can line up with. A click and the
+  // modifier leave the widget exactly where the pointer puts it.
+  function neighbors(g: Gesture) {
+    if (!g.placement || g.free || travel.current <= CLICK_PX) return [];
     const { width, height } = rect();
     const { zoom } = g.camera;
     const view = {
@@ -807,7 +807,9 @@ function CanvasStageInner(props: Props) {
         tab?.setAttribute("data-cv-reuse", "");
     }
     // A tab adds another placement. Show where the original will stay.
-    const next = preview(g, tab ? g.start : point, neighbors(g, tab));
+    const next = tab
+      ? { id: g.placement!.id, bounds: g.saved!, guides: [] }
+      : preview(g, point, neighbors(g));
     if (next.camera) {
       draftCamera.current = next.camera;
       markMoving();
