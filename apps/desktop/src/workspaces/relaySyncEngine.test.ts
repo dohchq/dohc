@@ -6,6 +6,7 @@ import {
   RelayWorkspaceUnavailableError,
   type MaterializeRelayPullPage,
   type PullWorkspaceFromRelayResult,
+  type PushWorkspaceToRelayResult,
   type RelayMaterializedPath,
 } from "@dohc/workspace-contracts/relay";
 import { DaemonRefusalError } from "@dohc/workspace-engine-client";
@@ -821,6 +822,49 @@ describe("relaySyncEngine", () => {
       await drained;
       expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, sharingDeclined: [] });
       expect(sync.snapshot().syncFailure).toBeNull();
+      await sync.stop();
+    });
+
+    it("drops what a push said has cleared, though a later one in the same pass waits for a file", async () => {
+      const operations = mockOperations();
+      let filesArrive = false;
+      const sync = engine({
+        capture: capture(),
+        operations: {
+          ...operations,
+          pull: async (runBatch, filesArriving) => {
+            if (filesArrive) await filesArriving();
+            return await operations.pull(runBatch, filesArriving);
+          },
+        },
+      });
+      const held = {
+        versionId: "main",
+        objectId: "doc",
+        path: "doc.md",
+        historyHeld: false,
+      } as unknown as PushWorkspaceToRelayResult["ownerAdmissionPending"][number];
+      const declined = {
+        versionId: "main",
+        objectId: "big",
+        path: "big.md",
+      } as unknown as PushWorkspaceToRelayResult["sharingDeclined"][number];
+      pushMock.mockResolvedValueOnce({
+        ...more,
+        hasMore: false,
+        ownerAdmissionPending: [held],
+        sharingDeclined: [declined],
+      });
+      await sync.start();
+      expect(sync.snapshot().sharingDeclined).toEqual([declined]);
+      expect(sync.snapshot().ownerAdmissionPending).toEqual([held]);
+      pushMock
+        .mockResolvedValueOnce(more)
+        .mockResolvedValueOnce({ ...more, pushed: 0, fileSending: true });
+      filesArrive = true;
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(sync.snapshot().sharingDeclined).toEqual([]);
+      expect(sync.snapshot().ownerAdmissionPending).toEqual([]);
       await sync.stop();
     });
 

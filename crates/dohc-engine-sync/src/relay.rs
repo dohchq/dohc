@@ -6851,10 +6851,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         }
         missing.retain(|sha| !confirmed.contains(sha));
         while page.uploaded_ops < ops.len() {
-            if page.uploaded_ops > 0 && std::time::Instant::now() >= prepare_until {
-                break;
-            }
-            let width = if std::time::Instant::now() >= prepare_until {
+            let out_of_time = std::time::Instant::now() >= prepare_until;
+            let width = if out_of_time {
                 1
             } else {
                 MAX_BLOB_UPLOAD_BATCH
@@ -6862,8 +6860,21 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             let end = (page.uploaded_ops + width).min(ops.len());
             let mut uploads = Vec::new();
             let mut upload_bytes = 0;
-            'blobs: for sha256 in collect_blob_refs(&ops[page.uploaded_ops..end])?.keys() {
-                if !missing.contains(sha256) {
+            // In the order of the changes, so that a large file holds up only the
+            // changes from its own on.
+            let mut wanted: Vec<String> = Vec::new();
+            for op in &ops[page.uploaded_ops..end] {
+                let refs = collect_blob_refs(std::slice::from_ref(op))?.into_keys();
+                wanted.extend(refs.filter(|sha256| missing.contains(sha256)));
+            }
+            if out_of_time && page.uploaded_ops > 0 && !wanted.is_empty() {
+                break;
+            }
+            'blobs: for sha256 in &wanted {
+                if uploads
+                    .iter()
+                    .any(|upload: &BlobUploadRequest| upload.sha256 == *sha256)
+                {
                     continue;
                 }
                 let mut bytes = None;

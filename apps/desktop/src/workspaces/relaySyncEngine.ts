@@ -252,6 +252,11 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   // Whether the last failure was an upload's alone, so downloads get through.
   let onlyUploadFailed = false;
   let sharingDeclined: SharingDeclined[] = [];
+  // What the last push that wasn't waiting for a file said is held or declined.
+  let standing: Pick<PushWorkspaceToRelayResult, "ownerAdmissionPending" | "sharingDeclined"> = {
+    ownerAdmissionPending: [],
+    sharingDeclined: [],
+  };
   let ownerAdmissionPending: OwnerAdmissionPending[] = [];
   let stopped = false;
   let nextBackoffMs = initialBackoffMs;
@@ -437,8 +442,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
 
   async function pushOnce() {
     const result = await pushWithIdentity({ push: () => operations.push(), claim });
-    // What the last push said is held or declined still stands.
-    if (result.fileSending) return { ...result, ownerAdmissionPending, sharingDeclined };
+    if (result.fileSending) return { ...result, ...standing };
+    standing = result;
     const held = result.ownerAdmissionPending.some((pending) => pending.historyHeld);
     const hasMore = result.hasMore && !held;
     uploadedChangeCount = hasMore && result.pushed > 0 ? uploadedChangeCount + result.pushed : 0;
@@ -689,7 +694,6 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         uploadRefused = error;
         return;
       }
-      passSharingDeclined.push(...result.sharingDeclined);
       passOwnerPending = result.ownerAdmissionPending;
       pushHasMore = result.hasMore;
       if (pushed) {
@@ -701,7 +705,6 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       }
       if (watched) watchedDirty ||= result.hasMore;
     };
-    const passSharingDeclined: PushWorkspaceToRelayResult["sharingDeclined"] = [];
     let pageWritten = false;
     const stoppedWaiting = new Error("The move stopped waiting while large files arrived.");
     const endIfStopped = () => {
@@ -830,15 +833,16 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         console.error(`[desktop] shared channel sync failed for ${options.rootDir}:`, error);
       }
     }
-    passSharingDeclined.push(...(pullResult.sharingDeclined ?? []));
     conflictCount = await options.capture.countOpenConflicts();
     ownerAdmissionPending = passOwnerPending;
-    if (uploadRefused) {
-      // Only an upload that got through says which declines have cleared.
-      sharingDeclined = mergeSharingDeclined([...sharingDeclined, ...passSharingDeclined]);
-      throw uploadRefused;
-    }
-    sharingDeclined = mergeSharingDeclined(passSharingDeclined);
+    // A push reports every decline that stands, so only one that got through
+    // says which have cleared.
+    sharingDeclined = mergeSharingDeclined([
+      ...standing.sharingDeclined,
+      ...(pullResult.sharingDeclined ?? []),
+    ]);
+    standing = { ...standing, sharingDeclined };
+    if (uploadRefused) throw uploadRefused;
     // A reopened journal can have more to push before this session sees
     // its first edit. Keep at least one pending until a pass drains it.
     pendingChangeCount = Math.max(

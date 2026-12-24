@@ -838,14 +838,34 @@ impl HttpRelayTransport {
         )
     }
 
-    /// Sends one file, for as long as it takes over a slow link while its bytes
-    /// keep moving, and until `cancelled`.
-    pub fn upload_file_cancellable(
+    /// Sends a few files at once, for as long as they take over a slow link
+    /// while their bytes keep moving, and until `cancelled`.
+    pub fn upload_files_cancellable(
         &self,
-        req: &BlobUploadRequest,
-        cancelled: impl Fn() -> bool,
+        files: &[BlobUploadRequest],
+        cancelled: impl Fn() -> bool + Sync,
     ) -> Result<(), RelayError> {
-        self.put_file(req, file_limit(req.bytes.len()), &cancelled)
+        if files.is_empty() || files.len() > dohc_engine_sync::MAX_BLOB_UPLOAD_BATCH {
+            return Err(RelayError::InvalidResponse);
+        }
+        // They share one link.
+        let limit = file_limit(files.iter().map(|file| file.bytes.len()).sum());
+        if let [file] = files {
+            return self.put_file(file, limit, &cancelled);
+        }
+        let cancelled = &cancelled;
+        std::thread::scope(|scope| {
+            let jobs = files
+                .iter()
+                .map(|file| scope.spawn(move || self.put_file(file, limit, cancelled)))
+                .collect::<Vec<_>>();
+            // Join every owned PUT before returning an error or allowing append.
+            let results = jobs
+                .into_iter()
+                .map(|job| job.join().unwrap_or(Err(RelayError::InvalidResponse)))
+                .collect::<Vec<_>>();
+            results.into_iter().collect()
+        })
     }
 
     fn put_file(
@@ -1441,30 +1461,11 @@ impl RelayTransport for HttpRelayTransport {
     }
 
     fn upload_blob(&self, req: BlobUploadRequest) -> Result<(), RelayError> {
-        self.upload_file_cancellable(&req, || false)
+        self.upload_files_cancellable(std::slice::from_ref(&req), || false)
     }
 
-    fn upload_blobs(&self, mut requests: Vec<BlobUploadRequest>) -> Result<(), RelayError> {
-        if requests.is_empty() || requests.len() > dohc_engine_sync::MAX_BLOB_UPLOAD_BATCH {
-            return Err(RelayError::InvalidResponse);
-        }
-        if requests.len() == 1 {
-            return self.upload_blob(requests.remove(0));
-        }
-        // They share one link.
-        let limit = file_limit(requests.iter().map(|request| request.bytes.len()).sum());
-        std::thread::scope(|scope| {
-            let jobs = requests
-                .into_iter()
-                .map(|request| scope.spawn(move || self.put_file(&request, limit, &|| false)))
-                .collect::<Vec<_>>();
-            // Join every owned PUT before returning an error or allowing append.
-            let results = jobs
-                .into_iter()
-                .map(|job| job.join().unwrap_or(Err(RelayError::InvalidResponse)))
-                .collect::<Vec<_>>();
-            results.into_iter().collect()
-        })
+    fn upload_blobs(&self, requests: Vec<BlobUploadRequest>) -> Result<(), RelayError> {
+        self.upload_files_cancellable(&requests, || false)
     }
 
     fn download_blobs(

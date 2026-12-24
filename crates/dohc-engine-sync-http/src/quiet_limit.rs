@@ -234,7 +234,7 @@ mod tests {
     fn a_file_that_keeps_moving_is_sent_past_the_time_a_request_has() {
         let (transport, request) = slow_server(UPLOAD);
         let started = Instant::now();
-        let sent = transport.upload_file_cancellable(&request, || false);
+        let sent = transport.upload_files_cancellable(std::slice::from_ref(&request), || false);
         assert_eq!(sent, Ok(()));
         assert!(started.elapsed() > TIMEOUT * 2, "{:?}", started.elapsed());
     }
@@ -245,7 +245,8 @@ mod tests {
             scope.spawn(|| {
                 let (transport, request) = slow_server(UPLOAD / 8);
                 let started = Instant::now();
-                let sent = transport.upload_file_cancellable(&request, || false);
+                let sent =
+                    transport.upload_files_cancellable(std::slice::from_ref(&request), || false);
                 assert_eq!(sent, Err(RelayError::Partitioned));
                 let took = started.elapsed();
                 assert!(took >= TIMEOUT && took < TIMEOUT * 4, "{took:?}");
@@ -254,7 +255,8 @@ mod tests {
                 let (transport, request) = slow_server(UPLOAD);
                 let started = Instant::now();
                 let cancelled = || started.elapsed() > TIMEOUT / 3;
-                let sent = transport.upload_file_cancellable(&request, cancelled);
+                let sent =
+                    transport.upload_files_cancellable(std::slice::from_ref(&request), cancelled);
                 assert_eq!(sent, Err(RelayError::Partitioned));
                 assert!(started.elapsed() < TIMEOUT, "{:?}", started.elapsed());
             });

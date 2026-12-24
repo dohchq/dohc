@@ -1,39 +1,58 @@
-//! The upload of one file, which goes on when the push that sends it has to
-//! answer. The next push finds it here.
+//! The upload of a push's files, which goes on when the push has to answer.
+//! The next push finds it here.
 use super::relay_file_downloads::UNCLAIMED_FOR;
 use super::*;
 use std::time::Duration;
 use tokio::time::Instant;
 
-/// A push waits for its file until this long after it began. The app gives it
-/// 30 seconds, and what comes before the file must still be sent in them.
-pub(super) const MAX_FILE_PUSH: Duration = Duration::from_secs(20);
+/// A push waits for its files until this long after it began. The app gives it
+/// 30 seconds, and what comes before the files must still be sent in them.
+const MAX_FILE_PUSH: Duration = Duration::from_secs(20);
 
-struct FileUpload {
-    /// Names the file, without its bytes.
-    file: BlobUploadRequest,
-    /// Whose file this is.
+/// Whose files these are, and the feed they go to.
+#[derive(Clone, PartialEq, Eq)]
+struct Destination {
     account: Option<RelayConfiguration>,
+    workspace_id: String,
+    replication_epoch: String,
+    stream_identity: String,
+}
+
+struct Upload {
+    sha256s: Vec<String>,
     /// When a push last waited for it.
     asked_at: Arc<Mutex<Instant>>,
-    sent: tokio::task::JoinHandle<Result<(), RelayError>>,
+    /// Cancelled once it must stop. What it answers then says nothing.
+    stopped: CancellationToken,
+    /// Its answer, and when that came.
+    sent: tokio::task::JoinHandle<(Instant, Result<(), RelayError>)>,
     /// Stops it once nothing holds it here.
     _stops: tokio_util::sync::DropGuard,
 }
 
-/// The file that the pushes of one store are sending. Two at once would share
-/// a slow link, and two pushes would send the same one.
+#[derive(Default)]
+struct Uploads {
+    to: Option<Destination>,
+    running: Option<Upload>,
+    /// The files that arrived a short time ago, and when. A push that asked the
+    /// server before then was told they are missing.
+    arrived: Vec<(String, Instant)>,
+}
+
+/// The files that the pushes of one store are sending, one request at a time.
+/// Two at once would share a slow link, and two pushes would send the same file.
 #[derive(Clone, Default)]
-pub(super) struct FileUploads(Arc<tokio::sync::Mutex<Option<FileUpload>>>);
+pub(super) struct FileUploads(Arc<tokio::sync::Mutex<Uploads>>);
 
 impl FileUploads {
-    /// Sends `upload`, or waits for it if it is on its way. None if it still is
-    /// at `answer_by`. It then goes on until `stop`.
+    /// Sends `files` for the push that began at `began`, except those that are
+    /// on their way or have arrived since. None if they are not all there when
+    /// the push has to answer. They then go on until `stop`.
     pub(super) async fn send<F, Fut>(
         &self,
-        upload: &BlobUploadRequest,
+        files: &[BlobUploadRequest],
         account: Option<&RelayConfiguration>,
-        answer_by: Instant,
+        began: Instant,
         stop: &CancellationToken,
         execute_io: &F,
     ) -> Option<Result<(), RelayError>>
@@ -41,87 +60,121 @@ impl FileUploads {
         F: Fn(RelayIoRequest, CancellationToken) -> Fut,
         Fut: Future<Output = Result<RelayIoResponse, RelayError>> + Send + 'static,
     {
-        let file = BlobUploadRequest {
-            workspace_id: upload.workspace_id.clone(),
-            replication_epoch: upload.replication_epoch.clone(),
-            stream_identity: upload.stream_identity.clone(),
-            sha256: upload.sha256.clone(),
-            bytes: Vec::new(),
+        let Some(first) = files.first() else {
+            return Some(Err(RelayError::InvalidResponse));
         };
+        let to = Destination {
+            account: account.cloned(),
+            workspace_id: first.workspace_id.clone(),
+            replication_epoch: first.replication_epoch.clone(),
+            stream_identity: first.stream_identity.clone(),
+        };
+        let answer_by = began + MAX_FILE_PUSH;
         // Another push of this store may be waiting.
-        let mut held = tokio::time::timeout_at(answer_by, self.0.lock())
+        let mut uploads = tokio::time::timeout_at(answer_by, self.0.lock())
             .await
             .ok()?;
+        if uploads.to.as_ref() != Some(&to) {
+            *uploads = Uploads {
+                to: Some(to),
+                ..Uploads::default()
+            };
+        }
+        uploads
+            .arrived
+            .retain(|(_, at)| at.elapsed() < MAX_FILE_PUSH);
         loop {
-            if let Some(running) = held
-                .as_mut()
-                .filter(|held| held.account.as_ref() == account)
-            {
-                *running
-                    .asked_at
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
-                let sent = tokio::time::timeout_at(answer_by, &mut running.sent)
-                    .await
-                    .ok()?;
-                let is_this = running.file == file;
-                *held = None;
-                if is_this {
-                    return Some(sent.unwrap_or_else(|_| Err(relay_io_aborted())));
-                }
+            let missing: Vec<_> = files
+                .iter()
+                .filter(|file| {
+                    let arrived = &uploads.arrived;
+                    !arrived
+                        .iter()
+                        .any(|(sha256, at)| *sha256 == file.sha256 && *at >= began)
+                })
+                .collect();
+            if missing.is_empty() {
+                return Some(Ok(()));
             }
-            *held = Some(FileUpload::start(
-                file.clone(),
-                account.cloned(),
-                stop.child_token(),
-                |token| execute_io(RelayIoRequest::UploadBlob(upload.clone()), token),
-            ));
+            // One that was stopped starts over.
+            let running = match &mut uploads.running {
+                Some(running) if !running.stopped.is_cancelled() => running,
+                running => running.insert(Upload::start(&missing, stop.child_token(), execute_io)),
+            };
+            *running
+                .asked_at
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Instant::now();
+            let sent = tokio::time::timeout_at(answer_by, &mut running.sent)
+                .await
+                .ok()?;
+            let sha256s = std::mem::take(&mut running.sha256s);
+            uploads.running = None;
+            let (at, sent) = sent.unwrap_or_else(|_| (Instant::now(), Err(relay_io_aborted())));
+            match sent {
+                Ok(()) => uploads
+                    .arrived
+                    .extend(sha256s.into_iter().map(|sha256| (sha256, at))),
+                // This push may want other files, but what refused these, such as
+                // an ended sign-in, is for the app to hear. Long after, it is not.
+                Err(error) if at.elapsed() < UNCLAIMED_FOR => return Some(Err(error)),
+                Err(_) => {}
+            }
         }
     }
 }
 
-impl FileUpload {
-    fn start<Fut>(
-        file: BlobUploadRequest,
-        account: Option<RelayConfiguration>,
-        token: CancellationToken,
-        send: impl FnOnce(CancellationToken) -> Fut,
+impl Upload {
+    fn start<F, Fut>(
+        files: &[&BlobUploadRequest],
+        stopped: CancellationToken,
+        execute_io: &F,
     ) -> Self
     where
+        F: Fn(RelayIoRequest, CancellationToken) -> Fut,
         Fut: Future<Output = Result<RelayIoResponse, RelayError>> + Send + 'static,
     {
+        let request = match files {
+            [file] => RelayIoRequest::UploadBlob((*file).clone()),
+            files => RelayIoRequest::UploadBlobs(files.iter().copied().cloned().collect()),
+        };
         let asked_at = Arc::new(Mutex::new(Instant::now()));
-        let sending = send(token.clone());
         let unclaimed = unclaimed(Arc::clone(&asked_at));
-        let stops = token.clone().drop_guard();
+        let token = stopped.child_token();
+        let sending = execute_io(request, token.clone());
+        let stop = stopped.clone();
         let sent = tokio::spawn(async move {
-            // Its thread stops with this task.
-            let _stops = token.clone().drop_guard();
+            // Its threads stop with this task.
+            let _stops = token.drop_guard();
             let answer = tokio::select! {
                 biased;
-                () = token.cancelled() => Err(RelayError::Partitioned),
-                () = unclaimed => Err(RelayError::Partitioned),
+                () = stop.cancelled() => Err(RelayError::Partitioned),
+                () = unclaimed => {
+                    stop.cancel();
+                    Err(RelayError::Partitioned)
+                }
                 answer = sending => answer,
             };
-            match answer {
+            let sent = match answer {
                 Ok(RelayIoResponse::UploadBlob) => Ok(()),
                 Ok(_) => Err(RelayError::InvalidResponse),
                 // The upload can hear the stop before this task does.
-                Err(_) if token.is_cancelled() => Err(RelayError::Partitioned),
+                Err(_) if stop.is_cancelled() => Err(RelayError::Partitioned),
                 Err(error) => Err(error),
-            }
+            };
+            (Instant::now(), sent)
         });
         Self {
-            file,
-            account,
+            sha256s: files.iter().map(|file| file.sha256.clone()).collect(),
             asked_at,
             sent,
-            _stops: stops,
+            _stops: stopped.clone().drop_guard(),
+            stopped,
         }
     }
 }
 
-/// Ends once no push has waited for the file in `UNCLAIMED_FOR`.
+/// Ends once no push has waited for the files in `UNCLAIMED_FOR`.
 async fn unclaimed(asked_at: Arc<Mutex<Instant>>) {
     loop {
         let until = *asked_at

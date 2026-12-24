@@ -73,12 +73,18 @@ struct Home {
     link: Arc<SlowLink>,
 }
 
+/// The content of the file that change `at` writes.
+fn content(at: usize, bytes: usize) -> Vec<u8> {
+    let mut content = vec![at as u8; bytes];
+    content[0] = 200;
+    content
+}
+
 /// A home with one change for each of `files`, given by their sizes.
 fn home(files: &[usize], bytes_a_second: usize) -> Home {
     let (scratch, path, mut store) = fixture_with_files(0);
     for (at, bytes) in files.iter().enumerate() {
-        let mut content = vec![at as u8; *bytes];
-        content[0] = 200;
+        let content = content(at, *bytes);
         append_file_bytes(&mut store, at, &format!("moment-{at}"), content);
     }
     drop(store);
@@ -134,10 +140,12 @@ impl Home {
     async fn push_until_sent(&self, account: Option<&str>) {
         let began = Instant::now();
         loop {
-            let pushed = self.push_as(account).await;
-            if !still_sending(&pushed) {
-                pushed.unwrap();
-                return;
+            match self.push_as(account).await.unwrap() {
+                RelayOperationOutcome::Sync(SyncPassOutcome::Complete {
+                    has_more: false, ..
+                }) => return,
+                RelayOperationOutcome::FileSending | RelayOperationOutcome::Sync(_) => {}
+                other => panic!("{other:?}"),
             }
             assert!(began.elapsed() < Duration::from_secs(200));
         }
@@ -164,7 +172,15 @@ fn still_sending(pushed: &Pushed) -> bool {
 #[tokio::test(start_paused = true)]
 async fn a_file_that_needs_minutes_is_sent_once_and_changes_before_it_go_first() {
     let _held = hold_clock();
-    let files = [KIB, 8 * KIB * KIB, KIB];
+    let large = 8 * KIB * KIB;
+    let mut files = [KIB, KIB, KIB, large, KIB];
+    // The large file's name sorts first. Only the order of the changes counts.
+    let first = hex_sha256(&content(3, large));
+    for (at, bytes) in files.iter_mut().enumerate().take(3) {
+        while hex_sha256(&content(at, *bytes)) < first {
+            *bytes += 1;
+        }
+    }
     let home = home(&files, 64 * KIB);
     let began = Instant::now();
     let mut sent = Vec::new();
@@ -180,8 +196,8 @@ async fn a_file_that_needs_minutes_is_sent_once_and_changes_before_it_go_first()
         }
         assert!(began.elapsed() < Duration::from_secs(200), "{sent:?}");
     }
-    assert_eq!(sent.first(), Some(&1), "{sent:?}");
-    assert_eq!(sent.last(), Some(&3), "{sent:?}");
+    assert_eq!(sent.first(), Some(&3), "{sent:?}");
+    assert_eq!(sent.last(), Some(&5), "{sent:?}");
     let bytes: usize = files.iter().sum();
     assert_eq!(*home.link.carried.lock().unwrap(), bytes);
     home.supervisor.close(&home.path).unwrap();
@@ -218,6 +234,164 @@ async fn two_pushes_at_once_send_a_file_once() {
     assert_eq!(home.link.sent(), 1);
     assert_eq!(*home.link.carried.lock().unwrap(), 2 * KIB * KIB);
     home.supervisor.close(&home.path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_that_two_pushes_wait_for_is_sent_once_for_both() {
+    let _held = hold_clock();
+    let bytes = 640 * KIB;
+    let home = home(&[bytes], 64 * KIB);
+    let (one, two) = tokio::join!(home.push(), home.push());
+    for pushed in [one, two] {
+        assert!(
+            matches!(pushed, Ok(RelayOperationOutcome::Sync(_))),
+            "{pushed:?}"
+        );
+    }
+    assert_eq!(home.link.sent(), 1);
+    assert_eq!(*home.link.carried.lock().unwrap(), bytes);
+    home.supervisor.close(&home.path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn small_files_that_need_many_pushes_together_are_sent_once() {
+    let _held = hold_clock();
+    let home = home(&[200 * KIB; 4], 16 * KIB);
+    assert!(still_sending(&home.push().await));
+    home.push_until_sent(None).await;
+    assert_eq!(home.link.sent(), 4);
+    assert_eq!(*home.link.carried.lock().unwrap(), 800 * KIB);
+    home.supervisor.close(&home.path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_that_the_server_no_longer_has_is_sent_again() {
+    let _held = hold_clock();
+    let home = home(&[2 * KIB * KIB], 64 * KIB);
+    assert!(still_sending(&home.push().await));
+    home.wait(30).await;
+    assert!(!std::mem::take(&mut home.link.relay.lock().unwrap().blobs).is_empty());
+    home.push_until_sent(None).await;
+    assert_eq!(home.link.sent(), 1);
+    assert_eq!(*home.link.carried.lock().unwrap(), 4 * KIB * KIB);
+    home.supervisor.close(&home.path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_push_after_an_upload_stopped_starts_it_over() {
+    let _held = hold_clock();
+    let home = home(&[8 * KIB * KIB], 32 * KIB);
+    assert!(still_sending(&home.push().await));
+    home.wait(150).await;
+    let pushed = home.push().await;
+    assert!(still_sending(&pushed), "{pushed:?}");
+    assert!(home.sends().await);
+    home.supervisor.close(&home.path).unwrap();
+}
+
+/// The uploads of one store, over a link that takes `SENDING` for each request.
+#[derive(Default)]
+struct Lane {
+    uploads: FileUploads,
+    stop: CancellationToken,
+    /// The files of each request, and whether it was answered.
+    requests: Arc<Mutex<Vec<(String, bool)>>>,
+    refusal: Arc<Mutex<Option<RelayError>>>,
+}
+
+const SENDING: Duration = Duration::from_secs(25);
+
+impl Lane {
+    /// Waits for files named by one letter each, as a push that begins now.
+    async fn send(&self, files: &str, epoch: &str) -> Option<Result<(), RelayError>> {
+        let files: Vec<_> = files
+            .chars()
+            .map(|name| BlobUploadRequest {
+                workspace_id: WORKSPACE.into(),
+                replication_epoch: epoch.into(),
+                stream_identity: "stream".into(),
+                sha256: name.into(),
+                bytes: Vec::new(),
+            })
+            .collect();
+        let execute_io = |request: RelayIoRequest, _token| {
+            let names = request.uploads().iter().map(|file| file.sha256.as_str());
+            let mut requests = self.requests.lock().unwrap();
+            let at = requests.len();
+            requests.push((names.collect(), false));
+            let (requests, refusal) = (Arc::clone(&self.requests), Arc::clone(&self.refusal));
+            async move {
+                tokio::time::sleep(SENDING).await;
+                requests.lock().unwrap()[at].1 = true;
+                match refusal.lock().unwrap().take() {
+                    Some(refusal) => Err(refusal),
+                    None => Ok(RelayIoResponse::UploadBlob),
+                }
+            }
+        };
+        self.uploads
+            .send(&files, None, Instant::now(), &self.stop, &execute_io)
+            .await
+    }
+
+    fn requests(&self) -> Vec<(String, bool)> {
+        self.requests.lock().unwrap().clone()
+    }
+}
+
+fn answered(files: &str) -> (String, bool) {
+    (files.to_owned(), true)
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_push_that_wants_other_files_waits_and_sends_only_those() {
+    let lane = Lane::default();
+    assert_eq!(lane.send("ab", "epoch").await, None);
+    // Five seconds for the first two, and 15 of the 25 that the other needs.
+    assert_eq!(lane.send("bc", "epoch").await, None);
+    assert_eq!(lane.send("c", "epoch").await, Some(Ok(())));
+    assert_eq!(lane.requests(), [answered("ab"), answered("c")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_push_hears_what_refused_an_upload_whichever_files_it_wants() {
+    let lane = Lane::default();
+    *lane.refusal.lock().unwrap() = Some(RelayError::Unauthorized);
+    assert_eq!(lane.send("a", "epoch").await, None);
+    let refused = Some(Err(RelayError::Unauthorized));
+    assert_eq!(lane.send("b", "epoch").await, refused);
+    assert_eq!(lane.requests(), [answered("a")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_push_ignores_a_refusal_from_long_ago() {
+    let lane = Lane::default();
+    *lane.refusal.lock().unwrap() = Some(RelayError::ServerBusy);
+    assert_eq!(lane.send("a", "epoch").await, None);
+    tokio::time::sleep(Duration::from_secs(300)).await;
+    assert_eq!(lane.send("a", "epoch").await, None);
+    assert_eq!(lane.send("a", "epoch").await, Some(Ok(())));
+    assert_eq!(lane.requests(), [answered("a"), answered("a")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_for_an_outdated_identity_stops_for_the_current_one() {
+    let lane = Lane::default();
+    assert_eq!(lane.send("a", "epoch").await, None);
+    assert_eq!(lane.send("a", "next").await, None);
+    assert_eq!(lane.send("a", "next").await, Some(Ok(())));
+    assert_eq!(lane.requests(), [("a".to_owned(), false), answered("a")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_push_whose_upload_is_stopped_fails_at_once() {
+    let lane = Lane::default();
+    let stops = async {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        lane.stop.cancel();
+    };
+    let (sent, ()) = tokio::join!(lane.send("a", "epoch"), stops);
+    assert_eq!(sent, Some(Err(RelayError::Partitioned)));
 }
 
 /// Whether the file is still on its way after `then` ran, once one push began it.

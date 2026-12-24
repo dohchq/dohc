@@ -27,7 +27,7 @@ mod relay_file_downloads;
 #[path = "relay_file_upload.rs"]
 mod relay_file_upload;
 use relay_file_downloads::FileDownloads;
-use relay_file_upload::{FileUploads, MAX_FILE_PUSH};
+use relay_file_upload::FileUploads;
 
 // A build watches folders as well as individual files. Include a change
 // replacing an ancestor, and aliases on a case-insensitive disk.
@@ -351,6 +351,15 @@ enum RelayIoRequest {
 
 impl RelayIoRequest {
     /// Whether the relay may store something once this request is issued.
+    /// The files this uploads, if it uploads any.
+    fn uploads(&self) -> &[BlobUploadRequest] {
+        match self {
+            RelayIoRequest::UploadBlob(upload) => std::slice::from_ref(upload),
+            RelayIoRequest::UploadBlobs(uploads) => uploads,
+            _ => &[],
+        }
+    }
+
     fn changes_relay(&self) -> bool {
         !matches!(
             self,
@@ -555,13 +564,8 @@ impl DeferredRelayTransport {
                         .cloned(),
                 );
         }
-        let uploads = match (&request, &result) {
-            (RelayIoRequest::UploadBlob(upload), Ok(RelayIoResponse::UploadBlob)) => {
-                std::slice::from_ref(upload)
-            }
-            (RelayIoRequest::UploadBlobs(uploads), Ok(RelayIoResponse::UploadBlob)) => {
-                uploads.as_slice()
-            }
+        let uploads = match &result {
+            Ok(RelayIoResponse::UploadBlob) => request.uploads(),
             _ => &[],
         };
         if !uploads.is_empty() {
@@ -1691,19 +1695,19 @@ impl ActorHandle {
                             };
                             transport.complete(request, Ok(RelayIoResponse::DownloadBlobs(received)));
                             continue;
-                        } else if let RelayIoRequest::UploadBlob(upload) = &request {
+                        } else if !request.uploads().is_empty() {
+                            let files = request.uploads();
                             let account = relay.account.as_ref();
-                            let answer_by = started + MAX_FILE_PUSH;
                             let stop = self.pulls.stop();
                             let sent = tokio::select! {
                                 biased;
                                 () = token.cancelled() => return Err(RuntimeError::Cancelled),
                                 () = self.pulls.closed.cancelled() => return Err(RuntimeError::ActorUnavailable),
-                                sent = self.pulls.uploads.send(upload, account, answer_by, &stop, &execute_io) => sent,
+                                sent = self.pulls.uploads.send(files, account, started, &stop, &execute_io) => sent,
                             };
                             let Some(sent) = sent else {
-                                // The push sends what comes before the file, if
-                                // anything does, and else asks for it again.
+                                // The push sends what comes before the files, if
+                                // anything does, and else asks for them again.
                                 if std::mem::replace(&mut out_of_time, true) {
                                     return Ok(RelayOperationOutcome::FileSending);
                                 }
@@ -1924,9 +1928,9 @@ async fn execute_http_request(
         .await
         .map(RelayIoResponse::DownloadBlobs);
     }
-    if let RelayIoRequest::UploadBlob(request) = request {
+    if !request.uploads().is_empty() {
         return tokio::task::spawn_blocking(move || {
-            transport.upload_file_cancellable(&request, || token.is_cancelled())
+            transport.upload_files_cancellable(request.uploads(), || token.is_cancelled())
         })
         .await
         .map_err(|_| relay_io_aborted())?
