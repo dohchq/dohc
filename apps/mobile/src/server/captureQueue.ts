@@ -664,15 +664,16 @@ export function createCaptureQueue(options: {
       if (under) return under;
       for (const entry of active.values()) if (entry.requestId === requestId) entry.abort.abort();
       const ids = [requestId, ...(item.replaces ?? [])];
-      const waits = item.stage === "queued" || item.stage === "sending";
-      // Withheld on disk first, so when the delete fails a relaunch doesn't send what the person meant gone.
-      const withheld = waits
-        ? mutateDb(at, [
-            "UPDATE captures SET stage = 'withheld', reason = ? WHERE request_id = ? AND origin = ? AND account_id = ?",
-            [workspaceWords.captureCouldntDiscard, requestId, item.origin, item.accountId],
-          ]).catch(() => false)
-        : Promise.resolve(true);
-      const run = withheld
+      // Withheld on disk first, so when the delete fails a relaunch doesn't send what the person meant gone. One this
+      // run withholds can still be queued there.
+      const run = mutateDb(
+        at,
+        ...ids.map((id): Statement => [
+          "UPDATE captures SET stage = 'withheld', reason = ? WHERE request_id = ? AND origin = ? AND account_id = ?",
+          [workspaceWords.captureCouldntDiscard, id, item.origin, item.accountId],
+        ]),
+      )
+        .catch(() => false)
         .then(async (safe) => {
           const deletes = ids.flatMap((id) => rowDeletes(id, item.origin, item.accountId));
           try {

@@ -776,11 +776,82 @@ describe("a capture's photo", () => {
     next.workspaces(["ws-1"], ["ws-1"]);
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(next.state().items).toMatchObject([
-      { requestId: "r-1", stage: "withheld", reason: expect.stringContaining("won't be sent") },
+      {
+        requestId: "r-1",
+        stage: "withheld",
+        reason: expect.stringContaining("won't send it again"),
+      },
     ]);
     await next.discard("r-1");
     expect([next.state().items, photos(disk)]).toEqual([[], []]);
     expect(server.calls.filter((call) => call.method === "POST")).toEqual([]);
+  });
+
+  it("never says it won't be sent while the disk would still send it, however often its discard fails", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", PHOTO_PATH, () => okCapture());
+    const queue = await phone(disk, server);
+    queue.workspaces(["ws-1"], []);
+    const photo = { workspaceId: "ws-1", kind: "note", photo: jpeg("p") } as const;
+    await queue.enqueue({ ...photo, requestId: "r-1" });
+    disk.failWrites = /captures/;
+    for (let press = 0; press < 2; press += 1) {
+      await expect(queue.discard("r-1")).rejects.toThrow();
+      expect(captures(disk)).toEqual([{ request_id: "r-1", stage: "queued" }]);
+      expect(queue.state().items[0]?.reason).toContain("may be sent later");
+    }
+    // Once the disk takes the first write, a relaunch doesn't send it either.
+    disk.failWrites = /DELETE FROM captures/;
+    await expect(queue.discard("r-1")).rejects.toThrow();
+    expect(queue.state().items[0]?.reason).toContain("won't send it again");
+    expect(captures(disk)).toEqual([{ request_id: "r-1", stage: "withheld" }]);
+  });
+
+  it("doesn't go after a relaunch when its discard fails and an uncertain Add had left it queued", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    server.on("POST", PHOTO_PATH, () => okCapture());
+    const queue = await phone(disk, server);
+    queue.workspaces(["ws-1"], []);
+    disk.failCommits = { match: /UPDATE captures SET stage = 'queued'/, lands: true };
+    disk.failReads = /SELECT stage FROM captures/;
+    const photo = { workspaceId: "ws-1", kind: "note", photo: jpeg("p") } as const;
+    await expect(queue.enqueue({ ...photo, requestId: "r-1" })).rejects.toThrow();
+    expect(queue.state().items).toMatchObject([{ requestId: "r-1", stage: "withheld" }]);
+    expect(captures(disk)).toEqual([{ request_id: "r-1", stage: "queued" }]);
+    disk.failCommits = null;
+    disk.failReads = null;
+    disk.failWrites = /DELETE FROM captures/;
+    await expect(queue.discard("r-1")).rejects.toThrow();
+    expect(queue.state().items[0]?.reason).toContain("won't send it again");
+    disk.crash();
+    disk.failWrites = null;
+    const next = await phone(disk, server);
+    next.workspaces(["ws-1"], ["ws-1"]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(next.state().items).toMatchObject([{ requestId: "r-1", stage: "withheld" }]);
+    expect(server.calls.filter((call) => call.method === "POST")).toEqual([]);
+  });
+
+  it("says it may be in Incoming when it was being sent as its discard failed", async () => {
+    const disk = keptDisk();
+    const server = testServer();
+    // The server has it, and its answer never comes.
+    server.on("POST", PHOTO_PATH, () => new Promise<never>(() => undefined));
+    const queue = await phone(disk, server);
+    queue.workspaces(["ws-1"], ["ws-1"]);
+    await queue.enqueue({ workspaceId: "ws-1", kind: "note", photo: jpeg("p"), requestId: "r-1" });
+    const sent = () => server.calls.filter((call) => call.path === PHOTO_PATH).length;
+    await waitFor(() => sent() === 1);
+    disk.failWrites = /DELETE FROM captures/;
+    await expect(queue.discard("r-1")).rejects.toThrow();
+    expect(queue.state().items).toMatchObject([
+      { stage: "withheld", reason: expect.stringContaining("may already be in Incoming") },
+    ]);
+    queue.wake();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(sent()).toBe(1);
   });
 
   it("rests after a failed try, so another home's goes, and stops where photos are no longer taken", async () => {

@@ -110,9 +110,10 @@ export const workspaceWords = {
       : `${count} items waiting to send to Incoming`,
   captureFailed: (title: string) => `dohc could not send "${title}" to Incoming.`,
   captureCouldntKeep: "dohc could not save this note on this phone.",
-  captureCouldntDiscard: "dohc could not discard this. It won't be sent. Try again.",
+  captureCouldntDiscard:
+    "dohc could not discard this. It won't send it again, but it may already be in Incoming. Try again.",
   captureMayStillSend:
-    "dohc could not discard this. It may be sent if you close dohc before trying again.",
+    "dohc could not discard this. It may already be in Incoming, or may be sent later. Try again.",
   edit: "Edit",
   discard: "Discard",
   uploadFile: "Upload file",

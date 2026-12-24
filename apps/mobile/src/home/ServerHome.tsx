@@ -604,14 +604,17 @@ function Files({
                   styles.captureText,
                   { color: capture.stage === "queued" ? theme.muted : theme.danger },
                 ]}
-                numberOfLines={2}
+                numberOfLines={capture.stage === "queued" ? 2 : 6}
               >
                 {capture.stage === "queued"
                   ? workspaceWords.capturePhotoWaitingFor(captureTitle(capture))
-                  : `${workspaceWords.captureFailed(captureTitle(capture))} ${
-                      capture.reason ??
-                      (capture.stage === "withheld" ? workspaceWords.captureCouldntKeep : "")
-                    }`}
+                  : capture.stage === "withheld" && capture.reason
+                    ? // Its discard failed, which says nothing of whether it was sent.
+                      `${captureTitle(capture)}: ${capture.reason}`
+                    : `${workspaceWords.captureFailed(captureTitle(capture))} ${
+                        capture.reason ??
+                        (capture.stage === "withheld" ? workspaceWords.captureCouldntKeep : "")
+                      }`}
               </Text>
               {canEditFiles && capture.stage !== "queued" ? (
                 <SpringPressable
