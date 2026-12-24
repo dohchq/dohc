@@ -170,9 +170,13 @@ export function createAccountWorkspaceRoutes(options: {
           return {
             ...workspace,
             fileWritesAvailable: writes,
-            // Older servers have no captureInboxPhoto and can't list deleted pages, so a phone
-            // offers each only where this says so.
-            ...(writes && { photoCaptureAvailable: true, deletedFilesAvailable: true }),
+            // Older servers have no captureInboxPhoto and can't list deleted pages or a page's
+            // earlier versions, so a phone offers each only where this says so.
+            ...(writes && {
+              photoCaptureAvailable: true,
+              deletedFilesAvailable: true,
+              pageVersionsAvailable: true,
+            }),
           };
         }),
       });

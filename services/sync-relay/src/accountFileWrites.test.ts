@@ -235,6 +235,54 @@ describe("idle service-host enrollment retirement, rebind, and delete cleanup", 
     ).toEqual({ status: "unsettled" });
   });
 
+  it("leaves a document alone while someone it is shared with can edit it, when asked to", async () => {
+    const storage = await enrolledStorage();
+    const retire = () =>
+      storage.retireIdleServiceHostEnrollment({
+        workspaceId: "trip",
+        objectId: "obj-1",
+        ownerUserId: "ana",
+        drainNow: true,
+        unlessShared: true,
+        nowMs: 10,
+        guard: () => undefined,
+      });
+    storage.createShare({
+      share: {
+        shareId: "share-1",
+        workspaceId: "trip",
+        granterUserId: "ana",
+        selectorJson: JSON.stringify({ paths: ["notes/old.md"], versionId: null }),
+        createdAtMs: 1,
+      },
+      grant: {
+        grantId: "grant-1",
+        shareId: "share-1",
+        principalKind: "user",
+        principalUserId: "ben",
+        principalEmail: null,
+        access: "edit",
+        generation: 1,
+        status: "active",
+        createdAtMs: 1,
+        revokedAtMs: null,
+        parentGrantId: null,
+      },
+    });
+    expect(storage.isLiveForSharing("trip", "obj-1")).toBe(true);
+    expect(retire()).toEqual({ status: "shared" });
+    expect(storage.readServiceHostEnrollmentByObjectId("trip", "obj-1")).toMatchObject({
+      enabled: true,
+      retired: false,
+    });
+    expect(isObjectMutationFenced(storage, "trip", "obj-1")).toBe(false);
+
+    storage.db.prepare("UPDATE sync_relay_share_grants SET access='view'").run();
+    const retired = retire();
+    expect(retired.status).toBe("retired");
+    if (retired.status === "retired") retired.release();
+  });
+
   it("retires an idle enrollment, rebinds it after rename, and clears it after delete", async () => {
     const storage = await enrolledStorage();
     const retired = storage.retireIdleServiceHostEnrollment({

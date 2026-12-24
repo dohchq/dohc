@@ -1,0 +1,194 @@
+// @vitest-environment jsdom
+import { confirmWords } from "@dohc/interface-words/confirmations";
+import { documentWords } from "@dohc/interface-words/documents";
+import { act, createElement as h } from "react";
+import { createRoot } from "react-dom/client";
+import { beforeEach, expect, it, vi } from "vitest";
+import type { WorkspaceData } from "../server/workspaceData";
+import { addOpenPage } from "./openPages";
+import { useVersionRestore } from "./useVersionRestore";
+
+interface Toast {
+  readonly tone: string;
+  readonly title: string;
+  readonly body?: string;
+  readonly holdsUndo?: boolean;
+  readonly action?: { readonly label: string; readonly onPress: () => void };
+}
+const world = vi.hoisted(() => ({
+  toasts: [] as unknown[],
+  sent: [] as Record<string, unknown>[],
+  answers: [] as unknown[],
+  log: [] as string[],
+  signIn: null as unknown,
+}));
+vi.mock("../account/AccountProvider", () => ({ useSignIn: () => world.signIn }));
+const show = (toast: unknown) => void world.toasts.push(toast);
+vi.mock("../notices/Toast", () => ({ useShowToast: () => show }));
+const problemText = () => "No connection.";
+vi.mock("../workspace/useView", () => ({ useProblemText: () => problemText }));
+
+const path = "notes/plan.md";
+const version = {
+  path,
+  objectId: "object",
+  momentId: "older",
+  expectedHeadMomentId: "head",
+  requestId: "restore-request",
+  savedAtMs: 1,
+};
+const restoredAnswer = { ok: true, path, objectId: "object", restoredMomentId: "restored" };
+const refused = (refusal: string) => ({ ok: false, refusal, reason: "Refused." });
+const data = {
+  workspaceId: "trip",
+  isOpen: () => true,
+  invalidate: () => world.log.push("read again"),
+} as unknown as WorkspaceData;
+
+const lastToast = () => world.toasts.at(-1) as Toast;
+const pressToast = () =>
+  act(async () => {
+    lastToast().action!.onPress();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  });
+
+let restore: ReturnType<typeof useVersionRestore>;
+beforeEach(() => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  world.toasts = [];
+  world.sent = [];
+  world.answers = [];
+  world.log = [];
+  world.signIn = {
+    isCurrent: () => true,
+    client: {
+      async send(_method: string, _path: string, read: (body: unknown) => unknown, body: object) {
+        world.log.push("change");
+        world.sent.push(body as Record<string, unknown>);
+        const answer = world.answers.shift();
+        if (answer instanceof Error) throw answer;
+        return read({ ok: true, result: answer });
+      },
+    },
+  };
+  function Probe() {
+    restore = useVersionRestore();
+    return null;
+  }
+  const root = createRoot(document.createElement("div"));
+  act(() => root.render(h(Probe)));
+  return () => act(() => root.unmount());
+});
+
+it("restores a version, and Undo asks for the text from just before it, only while nothing is newer", async () => {
+  world.answers = [restoredAnswer, { ...restoredAnswer, restoredMomentId: "undone" }];
+  expect(await restore(data, version)).toEqual({ kind: "restored" });
+  expect(world.sent[0]).toEqual({
+    path,
+    objectId: "object",
+    momentId: "older",
+    expectedHeadMomentId: "head",
+    requestId: "restore-request",
+  });
+  expect(lastToast()).toMatchObject({
+    tone: "success",
+    holdsUndo: true,
+    action: { label: confirmWords.undo },
+  });
+  await pressToast();
+  expect(world.sent[1]).toMatchObject({
+    momentId: "restored",
+    expectedHeadMomentId: "restored",
+  });
+  expect(world.sent[1]!.requestId).not.toBe("restore-request");
+  expect(lastToast()).toMatchObject({
+    tone: "success",
+    title: confirmWords.restoredFile("plan.md"),
+  });
+  expect(lastToast().action).toBeUndefined();
+});
+
+it("says nothing was undone when someone edited the page after the restore", async () => {
+  world.answers = [restoredAnswer, refused("stale-object")];
+  await restore(data, version);
+  await pressToast();
+  expect(lastToast()).toMatchObject({
+    tone: "failure",
+    title: documentWords.couldntUndoRestore,
+    body: documentWords.undoRestoreChanged,
+  });
+  expect(lastToast().action).toBeUndefined();
+});
+
+it("tries an Undo again with the same request while the page is open elsewhere", async () => {
+  world.answers = [restoredAnswer, refused("live-active"), restoredAnswer];
+  await restore(data, version);
+  await pressToast();
+  expect(lastToast()).toMatchObject({
+    tone: "failure",
+    body: documentWords.refusedLiveActive,
+  });
+  await pressToast();
+  expect(world.sent[2]).toEqual(world.sent[1]);
+  expect(lastToast().tone).toBe("success");
+});
+
+it("says why a version can't come back, and offers nothing to undo", async () => {
+  world.answers = [refused("stale-object"), refused("live-shared"), refused("restore-unavailable")];
+  expect(await restore(data, version)).toEqual({ kind: "changed" });
+  expect(await restore(data, version)).toEqual({
+    kind: "failed",
+    text: documentWords.refusedLiveShared,
+    retry: false,
+  });
+  expect(await restore(data, version)).toMatchObject({ text: documentWords.versionUnavailable });
+  expect(world.toasts).toEqual([]);
+});
+
+const openPage = (name: string, unsent = false, workspaceId = "trip") =>
+  addOpenPage({
+    workspaceId,
+    path,
+    guardUnsent: () => unsent,
+    close: async () => void world.log.push(`close ${name}`),
+    reopen: () => world.log.push(`reopen ${name}`),
+  });
+
+it("closes every screen on the page first, and reopens them after it is read again or refused", async () => {
+  const leave = [openPage("one"), openPage("two"), openPage("elsewhere", false, "other")];
+  try {
+    world.answers = [restoredAnswer, refused("live-active")];
+    await restore(data, version);
+    expect(world.log).toEqual([
+      "close one",
+      "close two",
+      "change",
+      "read again",
+      "read again",
+      "read again",
+      "reopen one",
+      "reopen two",
+    ]);
+    world.log = [];
+    await restore(data, version);
+    expect(world.log).toEqual(["close one", "close two", "change", "reopen one", "reopen two"]);
+  } finally {
+    for (const one of leave) one();
+  }
+});
+
+it("changes nothing while the page holds edits the server hasn't confirmed, and offers Undo again", async () => {
+  world.answers = [restoredAnswer];
+  await restore(data, version);
+  const leave = openPage("typing", true);
+  try {
+    world.log = [];
+    await pressToast();
+    expect(world.log).toEqual([]);
+    expect(lastToast()).toMatchObject({ holdsUndo: true, action: { label: confirmWords.undo } });
+    expect(await restore(data, version)).toEqual({ kind: "unsent" });
+    expect(world.sent).toHaveLength(1);
+  } finally {
+    leave();
+  }
+});

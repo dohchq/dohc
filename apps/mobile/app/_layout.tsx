@@ -305,6 +305,11 @@ export default function RootLayout() {
             name="deleted-files"
             options={{ ...utility, title: confirmWords.recentlyDeleted }}
           />
+          <Stack.Screen
+            name="page-versions"
+            options={{ ...utility, title: appWords.earlierVersions }}
+          />
+          <Stack.Screen name="page-version" options={{ title: "", headerShadowVisible: false }} />
           <Stack.Screen name="outbox" options={{ title: chatWords.messagesOnPhone }} />
           <Stack.Screen name="app-review" options={{ title: appWords.review }} />
           {/* A record's field, changed in a sheet with Cancel and Save in its header. */}

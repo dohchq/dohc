@@ -43,6 +43,7 @@ describe("fileWriteOperations & refusals", () => {
     expect(fileWriteRefusalText("stale-object")).toBe(documentWords.refusedChanged);
     expect(fileWriteRefusalText("live-active")).toBe(documentWords.refusedLiveActive);
     expect(fileWriteRefusalText("live-unsettled")).toBe(documentWords.refusedLiveUnsettled);
+    expect(fileWriteRefusalText("live-shared")).toBe(documentWords.refusedLiveShared);
     expect(fileWriteRefusalText("restore-unavailable")).toBe(confirmWords.restoreUnavailable);
     expect(newFileRequestId()).toMatch(/^[A-Za-z0-9._-]{8,96}$/u);
 
@@ -89,6 +90,21 @@ describe("fileWriteOperations & refusals", () => {
       "/sync/ws-1/ops/restoreDeletedFile",
       expect.any(Function),
       { path: "notes/new.md", objectId: "obj-1", deleteMomentId: "mom-1", requestId: "r3" },
+      { signal: undefined, timeoutMs: FILE_WRITE_TIMEOUT_MS },
+    );
+    const restore = {
+      path: "notes/new.md",
+      objectId: "obj-1",
+      momentId: "mom-1",
+      expectedHeadMomentId: "mom-2",
+      requestId: "r5",
+    };
+    await ops.restorePageVersion(restore);
+    expect(send).toHaveBeenLastCalledWith(
+      "POST",
+      "/sync/ws-1/ops/restorePageVersion",
+      expect.any(Function),
+      restore,
       { signal: undefined, timeoutMs: FILE_WRITE_TIMEOUT_MS },
     );
     await ops.uploadFile({ path: "clip.mp4", requestId: "r4", bytesBase64: "AAAA" });

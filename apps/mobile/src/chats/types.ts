@@ -51,5 +51,7 @@ export interface PhoneWorkspace {
   readonly fileWritesAvailable?: boolean;
   /** Whether the server lists this workspace's deleted pages. */
   readonly deletedFilesAvailable?: boolean;
+  /** Whether the server lists and restores a page's earlier versions. */
+  readonly pageVersionsAvailable?: boolean;
   readonly sections: readonly ChatSection[];
 }

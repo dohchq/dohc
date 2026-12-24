@@ -88,6 +88,8 @@ describe("routes opened from a link", () => {
       "workspaces.tsx",
       "outbox.tsx",
       "deleted-files.tsx",
+      "page-versions.tsx",
+      "page-version.tsx",
       "app-review.tsx",
       "app-run.tsx",
       "document-collection.tsx",

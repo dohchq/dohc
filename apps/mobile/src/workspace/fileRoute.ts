@@ -1,7 +1,7 @@
 /** Expo decodes query values again in useLocalSearchParams. */
 export const routeParam = (value: string) => value.replaceAll("%", "%25");
 
-type FileScreen = "page" | "sketch" | "file" | "document-collection";
+type FileScreen = "page" | "sketch" | "file" | "document-collection" | "page-versions";
 
 /**
  * Opens the file or Document Collection at `path` in `workspaceId`, the workspace the link was made in. Another

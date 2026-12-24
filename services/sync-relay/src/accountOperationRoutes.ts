@@ -54,6 +54,7 @@ import type { ChatWakeWaits } from "./chatWakeRoutes";
 import { badRequest, isServerBusy, notFound, RelayError, relayError } from "./errors";
 import type { PhonePages } from "./phonePages";
 import { runDeletedFiles } from "./deletedFiles";
+import { isPageVersionsOperation, runPageVersions } from "./pageVersions";
 import { runPhoneSearch, SearchNeedsTextError } from "./phoneSearch";
 import {
   isPhoneSketchOperation,
@@ -153,6 +154,8 @@ const COMPRESSIBLE_READ_OPS: ReadonlySet<string> = new Set([
   "chatContext",
   "searchWorkspace",
   "deletedFiles",
+  "pageVersions",
+  "readPageVersion",
   "apps",
   "appReview",
   "appSource",
@@ -378,6 +381,7 @@ export function createAccountOperationRoute(options: {
     const docCollectionWrite = isPhoneDocumentCollectionWriteOperation(route.operation);
     const write = isPhoneWriteOperation(route.operation);
     const deletedFiles = route.operation === "deletedFiles";
+    const pageVersions = isPageVersionsOperation(route.operation);
     const workReferences = route.operation === PHONE_WORK_REFERENCES;
     const shareFileLink =
       options.phoneShareLinks !== undefined && route.operation === PHONE_SHARE_FILE_LINK;
@@ -424,6 +428,7 @@ export function createAccountOperationRoute(options: {
         write ||
         search ||
         deletedFiles ||
+        pageVersions ||
         workReferences ||
         pagePeople ||
         shareFileLink ||
@@ -899,6 +904,20 @@ export function createAccountOperationRoute(options: {
       );
       return jsonResponse({ ok: true, result, cursor });
     }
+    if (isPageVersionsOperation(route.operation)) {
+      const { result, cursor } = await runPageVersions(
+        { storage, copies },
+        {
+          owner,
+          workspaceId: route.workspaceId,
+          operation: route.operation,
+          args,
+          visitor,
+          authorize,
+        },
+      );
+      return jsonResponse({ ok: true, result, cursor });
+    }
     const { result, cursor } = await runAccountOperation(
       { storage, copies },
       {
@@ -925,6 +944,7 @@ export function createAccountOperationRoute(options: {
         (isAccountOperation(route.operation) ||
           route.operation === "searchWorkspace" ||
           route.operation === "deletedFiles" ||
+          isPageVersionsOperation(route.operation) ||
           route.operation === PHONE_WORK_REFERENCES)
       )
         return await withAccountReadDeadline(request.signal, (signal) =>

@@ -38,6 +38,7 @@ import { LiveRoomUnsavedError, type LiveRooms } from "./liveRoom";
 import { untilAborted } from "./namedLiveFrameHost";
 import type { CanvasLibrary } from "./phoneWorkReferences";
 import { editPhoneCanvas, createPhoneCanvas } from "./phoneCanvases";
+import { readPageHistory } from "./pageVersionHistory";
 import { observeRelayWrites } from "./relayWriteChanges";
 import type { CopyVisitor, ServerCopies } from "./serverCopies";
 import type { SyncRelayStorage } from "./storage";
@@ -56,7 +57,8 @@ export type AccountFileWriteOperation =
   | "uploadFile"
   | "renameFile"
   | "deleteFile"
-  | "restoreDeletedFile";
+  | "restoreDeletedFile"
+  | "restorePageVersion";
 export const isAccountFileWriteOperation = (name: string): name is AccountFileWriteOperation =>
   name === "drawCanvas" ||
   name === "arrangeCanvas" ||
@@ -65,7 +67,8 @@ export const isAccountFileWriteOperation = (name: string): name is AccountFileWr
   name === "uploadFile" ||
   name === "renameFile" ||
   name === "deleteFile" ||
-  name === "restoreDeletedFile";
+  name === "restoreDeletedFile" ||
+  name === "restorePageVersion";
 
 export const MAX_UPLOAD_FILE_BYTES = MAX_VERSIONED_BINARY_FILE_BYTES;
 const MAX_UPLOAD_FILE_BASE64_CHARS = 4 * Math.ceil(MAX_UPLOAD_FILE_BYTES / 3);
@@ -84,6 +87,7 @@ export type AccountFileWriteRefusal =
   | "stale-object"
   | "live-active"
   | "live-unsettled"
+  | "live-shared"
   | "restore-unavailable";
 
 export type AccountFileWriteResult =
@@ -95,6 +99,8 @@ export type AccountFileWriteResult =
       readonly linksUpdated?: number;
       readonly insertedCard?: KnownCard;
       readonly deleteMomentId?: string;
+      /** What `restorePageVersion` wrote. Restoring from it undoes that. */
+      readonly restoredMomentId?: string;
     }
   | { readonly ok: false; readonly refusal: AccountFileWriteRefusal; readonly reason: string };
 
@@ -123,6 +129,8 @@ const UNSETTLED_CODES = new Set([
 const UNSETTLED_MSG =
   "Recent live edits have not finished saving yet. Wait a moment, then try again.";
 const ACTIVE_MSG = "Someone is editing this page right now. Close it everywhere, then try again.";
+const SHARED_MSG =
+  "Other people can edit this page live, so an earlier version can't be restored here.";
 const parentDir = (path: string) =>
   path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
 const refuse = (refusal: AccountFileWriteRefusal, reason: string): AccountFileWriteResult => ({
@@ -305,6 +313,7 @@ const parseId = (v: unknown, label: string) => {
   return v;
 };
 export const parseObjectId = (v: unknown) => parseId(v, "expectedObjectId");
+export const parseMomentId = (v: unknown) => parseId(v, "momentId");
 
 function assertSafeUserPath(value: unknown, message: string): string {
   if (
@@ -454,6 +463,27 @@ export function parseAccountFileWrite(operation: AccountFileWriteOperation, args
       requestId: parseRequestId(body.requestId),
     } as const;
   }
+  if (operation === "restorePageVersion") {
+    const body = parseFields(args, [
+      "path",
+      "objectId",
+      "momentId",
+      "expectedHeadMomentId",
+      "requestId",
+    ]);
+    const { path } = validateAllowedFileWritePath(body.path, {
+      allowSketch: false,
+      checkDestination: false,
+    });
+    return {
+      operation,
+      path,
+      objectId: parseObjectId(body.objectId),
+      momentId: parseMomentId(body.momentId),
+      expectedHeadMomentId: parseId(body.expectedHeadMomentId, "expectedHeadMomentId"),
+      requestId: parseRequestId(body.requestId),
+    } as const;
+  }
   const body = parseFields(args, ["path", "expectedObjectId", "requestId"]);
   const { path } = validateAllowedFileWritePath(body.path, {
     allowSketch: true,
@@ -572,13 +602,16 @@ async function prepareLiveMutation(
   ownerUserId: string,
   nowMs: () => number,
   signal: AbortSignal,
-  hold = false,
+  { hold = false, unlessShared = false }: { hold?: boolean; unlessShared?: boolean } = {},
 ): Promise<
   | { readonly blocked: AccountFileWriteResult }
   | { readonly blocked: null; readonly release: () => void }
 > {
   if (liveEditors(deps.storage).connected({ workspaceId, objectId }))
     return { blocked: refuse("live-active", ACTIVE_MSG) };
+  // Checked before the host stops, and again as it retires, since a share can start in between.
+  if (unlessShared && deps.storage.isLiveForSharing(workspaceId, objectId))
+    return { blocked: refuse("live-shared", SHARED_MSG) };
   const host = deps.liveHost?.();
   const rooms = deps.liveRooms?.();
   const fence = (
@@ -592,6 +625,7 @@ async function prepareLiveMutation(
       prepared,
       drainNow: host === undefined,
       hold,
+      unlessShared,
       nowMs: nowMs(),
       guard: () => signal.throwIfAborted(),
     });
@@ -620,6 +654,10 @@ async function prepareLiveMutation(
   if (outcome === "waiting" || outcome.status === "unsettled")
     return { blocked: refuse("live-unsettled", UNSETTLED_MSG) };
   if (outcome.status === "active") return { blocked: refuse("live-active", ACTIVE_MSG) };
+  if (outcome.status === "shared") {
+    host?.reconcile();
+    return { blocked: refuse("live-shared", SHARED_MSG) };
+  }
   if (outcome.status === "retired" && host) {
     host.reconcile();
     try {
@@ -655,7 +693,7 @@ export async function retireIdleLiveNote(
       input.ownerUserId,
       input.nowMs,
       input.signal,
-      true,
+      { hold: true },
     );
     if (prepared.blocked)
       return !prepared.blocked.ok && prepared.blocked.refusal === "live-active"
@@ -939,6 +977,108 @@ export async function runAccountFileWrite(
         );
         if (outcome && outcome !== "replay") return outcome;
         return await confirmRestored(outcome === "replay");
+      }
+
+      if (parsed.operation === "restorePageVersion") {
+        const { path, objectId } = parsed;
+        const main = { workspaceId, versionId: "main", path };
+        const correlationId = `phone-version:${parsed.requestId}:${parsed.momentId}`;
+        const changed = () =>
+          refuse("stale-object", "This page changed since its versions were listed. Try again.");
+        const unavailable = () =>
+          refuse("restore-unavailable", "This version can no longer be restored.");
+        /** What an earlier try of this request wrote. */
+        const written = async () =>
+          (
+            await files.listMoments({
+              workspaceId,
+              versionId: "main",
+              objectId,
+              limit: 50,
+              metadataOnly: true,
+            })
+          ).moments.find(
+            (moment) =>
+              moment.path === path &&
+              moment.metadataOrigin === "restore" &&
+              moment.metadataCorrelationId === correlationId,
+          )?.momentId;
+        const finish = async (restoredMomentId: string) => {
+          await replica.sync(signal);
+          if (
+            objectAt(path) !== objectId ||
+            !deps.storage.hasObjectMoment({ workspaceId, objectId, momentId: restoredMomentId })
+          )
+            throw unconfirmed("the restore");
+          return await complete({ ok: true, path, objectId, restoredMomentId });
+        };
+        await assertOutsideCollection(files, workspaceId, path, true);
+        if (objectAt(path) !== objectId) return refuse("not-found", "This page is no longer here.");
+        const already = await written();
+        if (already) return await finish(already);
+        const prepared = await prepareLiveMutation(
+          deps,
+          workspaceId,
+          objectId,
+          undefined,
+          owner,
+          input.nowMs,
+          signal,
+          { unlessShared: true },
+        );
+        if (prepared.blocked) return prepared.blocked;
+        try {
+          await replica.sync(signal);
+          await authorize();
+          const restore = async (): Promise<AccountFileWriteResult | string> => {
+            await assertOutsideCollection(files, workspaceId, path, true);
+            const history = await readPageHistory(files, { workspaceId, path, objectId, signal });
+            if (!history) return refuse("not-found", "This page is no longer here.");
+            if (!history.unchangedSince.has(parsed.expectedHeadMomentId)) return changed();
+            const version = history.versions.find((one) => one.momentId === parsed.momentId);
+            const text =
+              version && (await files.readTextBlob({ workspaceId, sha256: version.blobSha256 }));
+            if (typeof text !== "string") return unavailable();
+            await authorize();
+            try {
+              const { moment } = await files.writeTextFile({
+                ...main,
+                text,
+                publish: true,
+                expectedSha256: history.blobSha256,
+                expectedPathClearSinceOrder: history.head.momentOrder,
+                expectedPathClearObjectId: objectId,
+                expectedPathClearHeadMomentId: history.head.momentId,
+                restoreBeforeMomentId: parsed.momentId,
+                requestId: parsed.requestId,
+                metadata: { origin: "restore", correlationId },
+                author,
+              });
+              return moment.momentId;
+            } catch (error) {
+              if (!(error instanceof DaemonRefusalError)) throw error;
+              switch (error.message) {
+                case "live-page-owned":
+                case "live-document-binding-active":
+                  return refuse("live-active", ACTIVE_MSG);
+                case "restore-head-changed":
+                case "write-precondition-failed":
+                  return changed();
+                case "ydoc-resolution-not-representable":
+                case "invalid-input":
+                  return unavailable();
+                default:
+                  throw error;
+              }
+            }
+          };
+          const outcome = replica.withSyncPaused
+            ? await replica.withSyncPaused(restore, signal)
+            : await restore();
+          return typeof outcome === "string" ? await finish(outcome) : outcome;
+        } finally {
+          prepared.release();
+        }
       }
 
       const operationId = `${OPERATION_ID_PREFIX}${parsed.requestId}`;
