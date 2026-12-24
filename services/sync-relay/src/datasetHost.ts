@@ -312,7 +312,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         } catch (error) {
           if (needed && error instanceof SyncRelayQuotaExceededError)
             throw new DatasetStorageFullError(
-              "This Collection can't open because this workspace has reached its storage limit. Its owner can permanently delete a Collection they don't need, or ask whoever runs the server for more room.",
+              "There isn't enough storage to open this Collection. Its owner can permanently delete a Collection they don't need, or ask whoever runs the server for more room.",
               { cause: error },
             );
           throw error;

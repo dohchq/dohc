@@ -1442,6 +1442,10 @@ it("gets an account back under its limit when a Collection is permanently delete
   // The workspace has no room left either.
   leaveFree(f, 0);
   f.host.archiveDataset(owner, scope);
+  const archived = accountBytes(f);
+  f.host.restoreDataset(owner, scope);
+  f.host.archiveDataset(owner, scope);
+  expect(accountBytes(f)).toBe(archived);
   const preview = f.host.deletePreview(owner, scope);
   await f.host.deleteDataset(owner, {
     ...scope,
@@ -1458,7 +1462,7 @@ it.each([
     refused: "the workspace is close to its limit",
     prepare: (f: Fixture) => leaveFree(f, 6 * 1024 * 1024),
     words:
-      "This Collection can't open because this workspace has reached its storage limit. Its owner can permanently delete a Collection they don't need, or ask whoever runs the server for more room.",
+      "There isn't enough storage to open this Collection. Its owner can permanently delete a Collection they don't need, or ask whoever runs the server for more room.",
   },
   {
     refused: "the disk that holds the database is nearly full",

@@ -358,8 +358,8 @@ export interface DatasetHostOptions<Context> {
     context: Context,
     allocation: DatasetScope & { bytes: number; capacityBytes: number },
   ): void;
-  /** Signed retained-byte delta; runs in the binding or grant transaction. */
   /**
+   * Signed retained-byte delta; runs in the binding or grant transaction.
    * `archiving` marks the note that a Collection is archived, at most 1,280 bytes for each. Only an archived Collection
    * can be deleted, so a host must not refuse it for lack of room.
    */
