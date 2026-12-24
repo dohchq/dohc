@@ -408,6 +408,25 @@ jobs:
             --version "${{ needs.preflight.outputs.version }}" \
             --channel "${{ needs.preflight.outputs.release_channel }}"
 
+      # dohc-dev runs an app from a terminal, and one build works on every
+      # system. This installs the file as its users will, then checks an app.
+      - name: Package dohc-dev
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tarball="$PWD/apps/desktop/release/dohc-dev.tgz"
+          work="$RUNNER_TEMP/dohc-dev"
+          mkdir "$work"
+          node apps/desktop/scripts/build-dev-package.mjs "$work/package"
+          cp -R examples/personal-control-tower "$work"
+          cd "$work"
+          npm pack ./package --silent
+          mv dohc-dev-*.tgz "$tarball"
+          npm install --prefix "$work/installed" "$tarball"
+          cd personal-control-tower
+          "$work/installed/node_modules/.bin/dohc-dev" --check --call workouts.listWorkouts
+
       - name: Fuse smoke
         if: runner.os == 'Linux'
         env:
@@ -610,7 +629,7 @@ jobs:
                 ;;
             esac
             case "$name" in
-              latest*.yml|nightly*.yml|*.exe|*.AppImage|*.deb|*.rpm|*.blockmap)
+              latest*.yml|nightly*.yml|*.exe|*.AppImage|*.deb|*.rpm|*.blockmap|dohc-dev.tgz)
                 return 0
                 ;;
               *)

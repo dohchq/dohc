@@ -4,7 +4,21 @@ Runs a [dohc](https://github.com/dohchq/dohc) app from a terminal, without the d
 It builds the app, sets up its Data Collections, and serves it at a link on this computer.
 When you save a file, it rebuilds the app and the open page reloads.
 
+## Install
+
 It needs Node.js 24 or newer.
+Each [dohc release](https://github.com/dohchq/dohc/releases) after 0.4.0 has it as `dohc-dev.tgz`.
+Copy that file's link, which names the release, and install it:
+
+```sh
+npm install --global https://github.com/dohchq/dohc/releases/download/<release>/dohc-dev.tgz
+```
+
+To give everyone on a project the same version, use `npm install --save-dev` with that link in the project, then run `npx dohc-dev`.
+To update, install a newer release's link.
+npm may warn that it skipped esbuild's install script. dohc-dev works without it.
+
+## Run an app
 
 ```sh
 dohc-dev my-app                       # run it

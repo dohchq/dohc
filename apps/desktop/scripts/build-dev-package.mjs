@@ -132,10 +132,11 @@ export async function buildDevPackage({
       {
         name: "dohc-dev",
         version,
-        // Nothing publishes this yet, so npm refuses to.
+        // Releases carry the package. npm refuses to publish it to its registry.
         private: true,
         description: "Runs a dohc app from a terminal, without the dohc desktop app.",
         license: "AGPL-3.0-only",
+        repository: { type: "git", url: "git+https://github.com/dohchq/dohc.git" },
         type: "module",
         bin: { "dohc-dev": "dohc-dev.mjs" },
         engines: { node: ">=24" },
