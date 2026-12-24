@@ -59,7 +59,12 @@ references that layout holds, and names only files the owner's file reads show. 
 gives no app an address. It checks the session
 again, then checks ownership and builds the whole answer in one read. It refuses
 an intake workspace. The answer names its account, so a page opened by one account
-shows nothing answered for another. The other account
+shows nothing answered for another. `/sync/<id>/ops/searchWorkspace` searches the home's Markdown pages
+on the server's copy, as the owner's phone does. It needs Show on phone, because turning that off
+promises that the server opens no copy for the account. Only the verified owner learns that the setting is
+why search is off. After its last check of the session, ownership, account fence, intake and setting, it drops a
+result whose path no longer holds the page that was indexed, and says the answer is incomplete. A share
+recipient or link holder gets the 404 a missing home gets. The other account
 routes, settings, and sharing still refuse a cookie. A
 browser can't read General, direct messages, or agent chats. Each new read checks the session
 again, so signing the browser out ends its access. A history read already
@@ -284,6 +289,21 @@ See the [personal live route tests](../../services/sync-relay/src/personalLiveRo
 the [held open tests](../../services/sync-relay/src/personalLiveDocumentRoutes.test.ts),
 and the [share-web tool tests](../../services/share-web/src/personalLiveDocument.test.ts).
 
+## What another app shares waits for the person
+
+On Android any app can hand dohc text or a link (`ShareTextActivity` in
+`apps/mobile/modules/capture-shortcut`). It takes only a plain text share, reads
+the text and its subject and never a file, passes on nothing else from the
+intent, and survives extras it can't read. A share is at most 256 KiB, and at most
+8 wait, in one list in memory whose limit holds while the app runs. Past either,
+it says which. It says nothing about being saved: the person sees the text and its
+home, and Add saves it.
+
+A share belongs to the sign-in it arrived in. When that sign-in ends, by Sign out
+or a 401, everything waiting goes in the same step that names the next one, and so
+does a share a form already holds. One that arrives signed out waits for the next
+sign-in, and no home is chosen for it (`apps/mobile/src/home/sharedText.ts`).
+
 ## A phone edits a page only with its sign-in's ticket
 
 A phone sign-in reaches a page for editing in two steps. Each one checks the
@@ -488,6 +508,18 @@ It does not stop a compromised worker reading other processes' arguments and
 environment. [App compiler containment](app-compiler.md) states what each
 platform bounds. Arbitrary build scripts need a separate, credential-free sandbox before
 they can run.
+
+### dohc-dev runs a developer's own app
+
+`dohc-dev` stages, approves and launches one app through the desktop's own code, without the desktop.
+Whoever runs the command approves the app by running it, so nothing asks again.
+That approval lives in a private temporary folder with empty Collections. It never reaches a workspace, its records or its approvals.
+
+- The launch server listens on `127.0.0.1` and checks the exact `Host` and `Origin`, as for any local app.
+- The link's secret lasts until the command stops, so an open page can load each new build. Anyone who gets the link on that computer can use the app until then.
+- The page can't reach the network unless the command has `--allow-network`. With it, an app whose source seems to hold a secret key is refused.
+- An app that calls outside services is refused. Sign-in, agent messages and the work summary are off.
+- The compiler runs [without its process bounds](app-compiler.md#dohc-dev-compiles-without-an-owner).
 
 ## A named canvas recipient runs an approved build
 
@@ -1141,11 +1173,31 @@ A canvas share can include lists whose records are Markdown files. Their folders
 
 The tests are in [canvasShareCollections.test.ts](../../services/sync-relay/src/canvasShareCollections.test.ts) and [canvasShareRecordEditing.test.ts](../../services/sync-relay/src/canvasShareRecordEditing.test.ts).
 
+## Share canvas moves a file in only when nobody's access changes
+
+A canvas share reaches one folder. A file placed from elsewhere in the home stays outside it, and Share canvas names each one and says the other person won't see it. **Move here** moves that one file into the canvas's folder, and **Move back** returns it. A move grants nothing: the invitation the owner sends next does.
+
+The window asks and shows the answer. Main decides, with one rule for the buttons and for the click ([canvasFileMoves.ts](../../apps/desktop/src/workspaces/canvasFileMoves.ts)). For the click it asks the server, then takes the workspace's lock and checks this computer again, right before the file moves. It moves only when all of this is true:
+
+- Main is the open version, the canvas still has the widget, and the widget's reference still names a file at the path the dialog showed.
+- The file isn't another person's, kept out of sharing, part of a list or app, another canvas's sketch or too large to sync. Neither is the place it lands on, and nothing is there. An app at the top of the home keeps only the files publishing would build it from.
+- No window holds text for it that isn't in the file. Each window first saves its drafts and sends its live page's edits. Text that only reached Recovery counts as unsaved.
+- The canvas's folder never held a list, as the server remembers it. A share leaves such a folder's files out, so the other person wouldn't get the file.
+- A listing of the home's shares that started after the click shows nobody else can open the canvas, the file or the path it lands on. A share is kept by path and outlives its file, so the check reads the shares themselves and an empty path counts. No listing within the relay's timeout means no move.
+
+A share this computer sends in that home meanwhile waits until the file has moved, and a move waits up to five seconds for one already sent ([shareChangeGate.ts](../../apps/desktop/src/workspaces/shareChangeGate.ts)). Ending someone's access never waits. A share made on another computer after the listing can't be seen, so the listing counts for five seconds from when it was asked. One this computer sent that timed out may still reach the server, and can't be seen either. The relay still decides what each share reaches.
+
 ## Canvas layouts in a share
 
 When a share reaches a canvas layout, the relay sends a recipient copy at the same path. It keeps the canvas name, Room binding, arrangement and work references. List widgets keep their type, grouping or date field and sort order. The relay leaves out searches, filters, web widgets and unrecognized widgets, including on lists the owner shared. This applies to named and link reads and to earlier layouts that Edit can read. It changes no list or Room grant.
 
 The copy has its own content hash. A download must still pass the original revision's access checks. A layout stays a layout for people with a share after it is renamed and edited, as long as it still reads as one, valid or broken. Once it is rewritten as another file, its new contents are shared like any other file's, and its earlier revisions stay a layout's. A file that has been a layout opens for live editing only for its owner, because a live page carries its earlier text. In a member's search, a moved layout has no result, and a rewritten one shows only its name. A copy is a separate file with its own history. A member’s personal agent gets the same trimmed copy as the member. An ordinary file containing identical bytes can independently grant them. Owner files, earlier downloads, and content someone separately included in a Room post or page stay as they were. Older servers can still send complete layouts.
+
+## A canvas background runs apart from the workspace
+
+A canvas folder can hold `canvas.background.html`, a page dohc draws behind the widgets. It runs in the visual preview sandbox: an opaque origin with scripts only, and no web requests, storage, permissions, dohc bridge or workspace files. dohc also keeps sound, the pointer and the keyboard from it. `inert` alone does not stop a frame in another process from focusing itself, so the main window turns on Chromium's `focus-without-user-activation` policy and the frame is denied it. The window also requires a click before a page makes sound, and a background never gets one. Both rules reach any frame the page adds, and refuse every sandboxed frame by default. A new frame that may focus itself or play sound needs `allow="focus-without-user-activation *; autoplay *"`. A background can still use the processor, so dohc runs it only while its canvas is in view.
+
+The page starts by itself in a home the person owns, as their own `.html` files do. Anyone or any agent who can write there can change it, and an owner who accepts a proposed change to this file runs it at once if the canvas is open, or the next time it opens. On a received canvas it waits for **Play background**, and a page that changes, is deleted and written again, or could not be read waits for it again. See the [tests](../../apps/desktop/src/renderer/canvas/CanvasBackground.test.tsx).
 
 ## Edit can move widgets on a shared canvas
 
@@ -1164,6 +1216,10 @@ A View or Comment grant reads current files only, by link or by name.
 The relay serves such a grant a file's content only while it is that file's
 current state. No log op, content hash, blob, or live document
 session gives it a version replaced earlier. It keeps following later changes.
+A file moved into the share arrives as a new file, and one moved out is removed,
+at every level. Neither names the path outside the share. A person
+shared with by name gets an arrived version only while it is the current file,
+even at Edit.
 The relay reads the level from the current grant on every request, so a
 narrowed grant loses history on its next read. Bytes a device already holds stay there.
 

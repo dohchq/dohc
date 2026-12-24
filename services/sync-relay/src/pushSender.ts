@@ -38,11 +38,13 @@ import {
   readPushNotificationPreferences,
 } from "./storage/pushPreferences";
 import { noticeIsListed } from "./storage/notices";
+import { questionIsOpen } from "./storage/openQuestions";
 import {
   readPushSubscription,
   removePushSubscriptionGeneration,
   type PushSubscriptionRow,
 } from "./storage/pushSubscriptions";
+import { getEpochLogFloor } from "./storage/workspaces";
 
 const SEND_TIMEOUT_MS = 10_000;
 export const PUSH_DELIVERY_TTL_SECONDS = 60;
@@ -315,11 +317,21 @@ export function createPushSender(options: {
       return null;
     const access = pushMessageAccess(storage, message, delivery.userId);
     if (!access) return null;
+    // A message from before a restore is in no copy now.
+    if (message.relaySeq <= getEpochLogFloor(storage, message.workspaceId)) return null;
+    // As the phone's list of open questions, only those the owner's own agent asks.
+    const question = isOwnAgentMessage(message, delivery.userId)
+      ? questionIsOpen(storage, message)
+      : null;
+    // Answered before its alert went.
+    if (question === false) return null;
     return {
       binding,
+      question: question === true,
       preferences,
       authorUserId: message.authorUserId,
       threadKeyParts: [binding.generation, message.workspaceId, message.threadId],
+      messageId: message.messageId,
       title: (name: string | null) => alertLabel({ message, access }, delivery.reason, name, true),
       body: apnsText(message.body),
       privateBody: privateAlertBody(category),
@@ -351,9 +363,11 @@ export function createPushSender(options: {
     signal.throwIfAborted();
     const fresh = valid ? storage.readTx(() => currentNative(delivery, client)) : null;
     const nowMs = now();
-    const expiration = Math.floor(
-      Math.min(nowMs + PUSH_DELIVERY_TTL_SECONDS * 1000, delivery.expiresAtMs) / 1000,
-    );
+    // Apple may hold an open question for a phone it can't reach until the delivery itself expires.
+    const expiresAtMs = fresh?.question
+      ? delivery.expiresAtMs
+      : Math.min(nowMs + PUSH_DELIVERY_TTL_SECONDS * 1000, delivery.expiresAtMs);
+    const expiration = Math.floor(expiresAtMs / 1000);
     if (
       !fresh ||
       fresh.binding.sessionId !== before.binding.sessionId ||
@@ -362,10 +376,9 @@ export function createPushSender(options: {
       return drop(delivery);
     const { binding, preferences } = fresh;
     const showPreviews = before.preferences.showPreviews && preferences.showPreviews;
-    const threadKey = createHash("sha256")
-      .update(JSON.stringify(fresh.threadKeyParts))
-      .digest("base64url")
-      .slice(0, 22);
+    const key = (parts: readonly unknown[]) =>
+      createHash("sha256").update(JSON.stringify(parts)).digest("base64url").slice(0, 22);
+    const threadKey = key(fresh.threadKeyParts);
     const { noticeId, ...baseData } = fresh.data as Record<string, string | number> & {
       noticeId?: string;
     };
@@ -376,7 +389,10 @@ export function createPushSender(options: {
         "apns-priority": "10",
         "apns-topic": client.config.topic,
         "apns-expiration": String(expiration),
-        "apns-collapse-id": threadKey,
+        // A chat's next alert replaces its last one. An open question's is its own, so none is asked to replace it.
+        "apns-collapse-id": fresh.question
+          ? key([...fresh.threadKeyParts, fresh.messageId])
+          : threadKey,
       },
       apnsPayload({
         title: showPreviews ? fresh.title(accountName) : "dohc",

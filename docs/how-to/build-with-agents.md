@@ -70,7 +70,7 @@ Copy the whole `skills/dohc` folder into your tool's skills directory, such as `
 | --- | --- |
 | Find and edit a page | `dohc_search_workspace`, `dohc_read_document`, `dohc_edit_document` |
 | Follow a record or app link from chat | `dohc_links_work` |
-| Work with records | `dohc_query_collection`, `dohc_create_record`, `dohc_set_record_fields`, `dohc_dataset` |
+| Work with records | `dohc_call`, `dohc_query_collection`, `dohc_create_record`, `dohc_set_record_fields`, `dohc_dataset` |
 | Build and check an app | `dohc_create_app`, `dohc_test_app`, `dohc_publish_app` |
 | Compare changes | `dohc_create_version`, `dohc_compare_version`, `dohc_merge_version` |
 

@@ -2,7 +2,12 @@ import {
   AGENT_RUN_SCAN_MAX_PAGES,
   isReversibleRestoreBatchCorrelationId,
 } from "@dohc/workspace-contracts/agent-run-undo";
-import type { CliGrepContextMessage, CliGrepMatch, CliResultByVerb } from "./protocol";
+import {
+  keptPageLines,
+  type CliGrepContextMessage,
+  type CliGrepMatch,
+  type CliResultByVerb,
+} from "./protocol";
 import { renderAuthorDisplayName } from "./chatIdentity";
 import {
   formatStreamPosition,
@@ -874,20 +879,26 @@ ${rotated.endpointUrl}`;
     }
     case "versionConflicts":
     case "versionResolve": {
-      const page = result as CliResultByVerb["versionConflicts"];
+      const page = result as CliResultByVerb["versionResolve"];
       if (!page.ok) return page.reason;
-      return conflictLines(page).join("\n");
+      return [...conflictLines(page), ...keptPageLines(page.keptPages)].join("\n");
     }
     case "versionCreate": {
       const created = result as CliResultByVerb["versionCreate"];
       return created.ok
-        ? `Created and switched to ${lineSafe(created.version.name)} · ${created.version.id}`
+        ? [
+            `Created and switched to ${lineSafe(created.version.name)} · ${created.version.id}`,
+            ...keptPageLines(created.keptPages),
+          ].join("\n")
         : created.reason;
     }
     case "versionSwitch": {
       const switched = result as CliResultByVerb["versionSwitch"];
       return switched.ok
-        ? `Switched to ${lineSafe(switched.version.name)} · ${counted(switched.changedFileCount, "file", "files")} changed`
+        ? [
+            `Switched to ${lineSafe(switched.version.name)} · ${counted(switched.changedFileCount, "file", "files")} changed`,
+            ...keptPageLines(switched.keptPages),
+          ].join("\n")
         : switched.reason;
     }
     case "versionMerge":
@@ -908,6 +919,7 @@ ${rotated.endpointUrl}`;
         `${head} · ${counted(outcome.mergedFileCount, "file", "files")} merged · ${counted(outcome.conflictCount, "conflict", "conflicts")}`,
         ...skipped,
         ...conflictLines(outcome),
+        ...keptPageLines(outcome.keptPages),
       ].join("\n");
     }
     case "versionArchive": {

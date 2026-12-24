@@ -40,6 +40,27 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 
 describe("a save while the settings file changes", () => {
+  it("waits for an editor that has emptied the file but not written it yet", async () => {
+    const root = await createTestScratch("dohc-user-settings-race-");
+    const path = join(root, USER_SETTINGS_FILE);
+    await writeFile(path, "");
+    const seen = (await readUserSettingsFile(root)).settings;
+    const save = writeUserSettingsFile(
+      root,
+      { ...seen, appearance: { ...seen.appearance, zoomLevel: 2 } },
+      seen,
+    );
+    await new Promise((done) => setTimeout(done, 120));
+    expect(await readFile(path, "utf8")).toBe("");
+    await writeFile(path, JSON.stringify({ version: 2, appearance: { themeMode: "dark" } }));
+    await save;
+
+    expect(JSON.parse(await readFile(path, "utf8"))).toEqual({
+      version: 2,
+      appearance: { themeMode: "dark", zoomLevel: 2 },
+    });
+  });
+
   it.each(["temp write", "rename retry"])(
     "merges onto the edit that landed during %s instead of replacing it",
     async (stage) => {

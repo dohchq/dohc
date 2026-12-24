@@ -144,6 +144,11 @@ export interface OwnerDatasetData {
     cursor: DatasetCursor;
     checkpointSha256: string;
   }>;
+  /**
+   * The approved rules without their source. A synced Collection's copy answers with the ones it
+   * has, also offline. With `current`, its server does.
+   */
+  approvedRevision(datasetId: string, options?: { current?: boolean }): Promise<DatasetRevision>;
   /** With `after`, the owner's server returns the journal from there, when it fits. */
   invoke(
     input: LocalDatasetInvocation & { after?: DatasetCursor },
@@ -333,6 +338,20 @@ export function createRemoteDatasetData(input: {
               : { depth: agent.depth, agentId: agent.agentId },
         }
       : {};
+  const approvedArtifacts: OwnerDatasetData["approvedArtifacts"] = async (datasetId) => {
+    if (input.shareId !== undefined)
+      throw new Error("Only the Collection owner can read its approved source.");
+    const result = artifacts.parse(await request(`${path(datasetId)}/artifacts`));
+    verifyDatasetArtifacts(result);
+    if (
+      result.revision.datasetId !== datasetId ||
+      result.cursor.datasetId !== datasetId ||
+      result.cursor.workspaceId !== input.workspaceId ||
+      result.cursor.approvedRevisionHash !== result.revision.revisionSha256
+    )
+      throw new Error("The server returned different Collection rules.");
+    return result;
+  };
   const invoke: OwnerDatasetData["invoke"] = async (invocation) => {
     const { datasetId, revision, revisionSha256, operationId, idempotencyKey, after, agent } =
       invocation;
@@ -590,20 +609,8 @@ export function createRemoteDatasetData(input: {
         throw new Error("The server returned a different Collection.");
       return result;
     },
-    async approvedArtifacts(datasetId) {
-      if (input.shareId !== undefined)
-        throw new Error("Only the Collection owner can read its approved source.");
-      const result = artifacts.parse(await request(`${path(datasetId)}/artifacts`));
-      verifyDatasetArtifacts(result);
-      if (
-        result.revision.datasetId !== datasetId ||
-        result.cursor.datasetId !== datasetId ||
-        result.cursor.workspaceId !== input.workspaceId ||
-        result.cursor.approvedRevisionHash !== result.revision.revisionSha256
-      )
-        throw new Error("The server returned different Collection rules.");
-      return result;
-    },
+    approvedArtifacts,
+    approvedRevision: async (datasetId) => (await approvedArtifacts(datasetId)).revision,
     async activate({ revision, schemaSql, operationSource, approvalAgent }) {
       if (input.shareId !== undefined)
         throw new Error("Only the Owner or an Admin can create a Collection.");
@@ -1035,6 +1042,7 @@ export function createDatasetAuthorityRouter(
         | "list"
         | "describe"
         | "approvedArtifacts"
+        | "approvedRevision"
         | "prepareMigrationCandidate"
         | "approveMigrationCandidate"
         | "discardMigrationCandidate"
@@ -1186,6 +1194,8 @@ export function routeEachDataset(
     },
     history: async (value) => (await target(value.datasetId)).history(value),
     approvedArtifacts: async (datasetId) => (await target(datasetId)).approvedArtifacts(datasetId),
+    approvedRevision: async (datasetId, options) =>
+      (await target(datasetId)).approvedRevision(datasetId, options),
     prepareMigrationCandidate: async (value) => {
       const authority = await target(value.revision.datasetId);
       if (!authority.prepareMigrationCandidate)

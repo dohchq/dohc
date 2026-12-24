@@ -303,6 +303,12 @@ const SHAPES = {
     </>
   ),
   minus: <path d="M5 12h14" />,
+  search: (
+    <>
+      <path d="m21 21-4.34-4.34" />
+      <circle cx="11" cy="11" r="8" />
+    </>
+  ),
   "panel-left": (
     <>
       <rect width="18" height="18" x="3" y="3" rx="2" />

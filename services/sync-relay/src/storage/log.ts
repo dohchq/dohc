@@ -57,6 +57,7 @@ import {
 import { MESSAGE_TOMBSTONE_OP_KIND, SHARE_MEMBER_ORIGIN_PREFIX } from "../relayLogInputs";
 import { stableJsonStringify } from "../canonicalJson";
 import { recordChatMessageAlerts } from "./chatMessageAlerts";
+import { dropAnsweredPhoneAlerts } from "./pushDeliveries";
 import { endReplacedCollections } from "./sharedCollections";
 import { NO_LIVE_AUTHORITY } from "../relayWriteChanges";
 import { sha256Hex } from "@dohc/workspace-core/hash";
@@ -499,6 +500,7 @@ export function appendLogBatchInTransaction(
   const currentFileStmt = currentFileStatements(storage.db);
   const owner = input.workReferences?.userId;
   const chatMessages: number[] = [];
+  const decisions: string[] = [];
   const ownerEdits: Array<{ userId: string; payloadJson: string; authors: LiveAuthorSnapshot }> =
     [];
   for (const op of newOps) {
@@ -524,6 +526,7 @@ export function appendLogBatchInTransaction(
     )
       continue;
     if (op.opKind === "chat.message.append") chatMessages.push(Number(result.lastInsertRowid));
+    if (op.opKind === "chat.decision.set") decisions.push(op.payloadJson);
     if (op.opKind === "ydoc.update" && owner !== undefined && op.admittedAuthorSnapshot)
       ownerEdits.push({
         userId: owner,
@@ -650,6 +653,8 @@ export function appendLogBatchInTransaction(
   // A batch that took the workspace over rolls back.
   if (newOps.length > 0 && !input.quotaExempt)
     assertWorkspaceQuota(storage, input.workspaceId, 0, { afterWrite: true });
+  // Answers first, so the alerts they end leave their places to this batch's new ones.
+  dropAnsweredPhoneAlerts(storage, input.workspaceId, decisions, Date.now());
   for (const relaySeq of chatMessages) recordChatMessageAlerts(storage, relaySeq);
   for (const edit of ownerEdits)
     bindStoppedNoteClient(storage, { workspaceId: input.workspaceId, ...edit });

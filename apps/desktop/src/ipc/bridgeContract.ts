@@ -21,6 +21,7 @@ export {
   ListRelayShareLinkAgentsResult,
   RelayShareLinkAgent,
 } from "@dohc/workspace-contracts/share-link-agents";
+import { EditorDraftsAskedEvent } from "./canvasFileMoveOperations";
 import { SaveStateSchema } from "@dohc/workspace-contracts/save-state-schema";
 import { EMOJI_GRAPHEME_PATTERN, nameByteLength } from "@dohc/workspace-contracts/names";
 import { LIVE_UPDATE_IDENTIFIER_MAX_BYTES } from "@dohc/live-session-contract/live-update-admission";
@@ -1448,11 +1449,13 @@ const WORKSPACE_ASSET_BYTES = z.custom<Uint8Array>(
   "Asset bytes are not a Uint8Array within the 20MB write bound.",
 );
 
-export const WriteWorkspaceAssetPayload = z.object({
-  workspaceId: WORKSPACE_ID,
-  relativePath: PATH_STRING,
-  bytes: WORKSPACE_ASSET_BYTES,
-});
+// `copyOf` names an image already in the workspace. The renderer can show
+// one but can't read its bytes, so main makes the copy.
+const ASSET_TARGET = z.object({ workspaceId: WORKSPACE_ID, relativePath: PATH_STRING });
+export const WriteWorkspaceAssetPayload = z.union([
+  ASSET_TARGET.extend({ bytes: WORKSPACE_ASSET_BYTES }),
+  ASSET_TARGET.extend({ copyOf: PATH_STRING }),
+]);
 export type WriteWorkspaceAssetPayload = z.infer<typeof WriteWorkspaceAssetPayload>;
 
 // The `/image` slash command's file picker. A renderer <input type="file">
@@ -4735,6 +4738,39 @@ export const CloudAccountUsageResult = z.discriminatedUnion("status", [
 ]);
 export type CloudAccountUsageResult = z.infer<typeof CloudAccountUsageResult>;
 
+// One of the account's sign-ins, as its server lists it. It never carries a token.
+export const AccountDevice = z.object({
+  sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u),
+  createdAtMs: z.number().int().nonnegative(),
+  client: z.string().max(1024).nullable(),
+  // Null from a server older than this field.
+  kind: z.enum(["phone", "desktop", "browser"]).nullable().catch(null),
+  current: z.boolean(),
+});
+export type AccountDevice = z.infer<typeof AccountDevice>;
+
+// Both requests name the account the window shows, so an answer or a removal never crosses to another one.
+export const AccountDevicesRequest = z.object({ sessionKey: z.string().min(1) }).strict();
+export type AccountDevicesRequest = z.infer<typeof AccountDevicesRequest>;
+export const AccountDevicesResult = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("signed-out") }),
+  z.object({ status: z.literal("unavailable") }),
+  z.object({ status: z.literal("available"), devices: z.array(AccountDevice) }),
+]);
+export type AccountDevicesResult = z.infer<typeof AccountDevicesResult>;
+
+export const AccountDeviceRemoveRequest = AccountDevicesRequest.extend({
+  sessionId: AccountDevice.shape.sessionId,
+}).strict();
+export type AccountDeviceRemoveRequest = z.infer<typeof AccountDeviceRemoveRequest>;
+export const AccountDeviceRemoveResult = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("removed") }),
+  z.object({ status: z.literal("signed-out") }),
+  // The list as read after the failure, or null when that read failed too.
+  z.object({ status: z.literal("not-removed"), devices: z.array(AccountDevice).nullable() }),
+]);
+export type AccountDeviceRemoveResult = z.infer<typeof AccountDeviceRemoveResult>;
+
 // Set while the handoff is a canvas invitation rather than a share link.
 const CanvasInvitationHandoff = z
   .object({
@@ -6522,7 +6558,10 @@ export const LiveDraftRecoveryRecord = z
   })
   .strict();
 export type LiveDraftRecoveryRecord = z.infer<typeof LiveDraftRecoveryRecord>;
-export const LiveDraftRecoveryChangedEvent = z.object({ workspaceId: WORKSPACE_ID }).strict();
+export const LiveDraftRecoveryChangedEvent = z
+  // `kept` names a page whose unsaved text a version change just set aside.
+  .object({ workspaceId: WORKSPACE_ID, kept: PATH_STRING.optional() })
+  .strict();
 export type LiveDraftRecoveryChangedEvent = z.infer<typeof LiveDraftRecoveryChangedEvent>;
 const SET_ASIDE_DRAFT_KEY = z
   .string()
@@ -6531,7 +6570,12 @@ export const SetAsideDraftFile = z.object({ key: SET_ASIDE_DRAFT_KEY, raw: z.str
 export type SetAsideDraftFile = z.infer<typeof SetAsideDraftFile>;
 export const SetAsideDraftFiles = z.array(SetAsideDraftFile);
 export const SetAsideDraftChange = z
-  .object({ key: SET_ASIDE_DRAFT_KEY, raw: z.string().nullable() })
+  .object({
+    key: SET_ASIDE_DRAFT_KEY,
+    raw: z.string().nullable(),
+    // The person removed its workspace from dohc and agreed to lose the draft.
+    workspaceRemoved: z.boolean().optional(),
+  })
   .strict();
 export type SetAsideDraftChange = z.infer<typeof SetAsideDraftChange>;
 export const setAsideDraftOperations = {
@@ -7397,7 +7441,10 @@ const AgentRunRecordSchema = z.object({
   status: z.enum(["running", "complete", "failed", "interrupted"]),
 });
 
-export const StartAgentRunResult = AgentRunRecordSchema;
+export const StartAgentRunResult = AgentRunRecordSchema.extend({
+  // Where a damaged run history was set aside so this run could start.
+  damagedHistory: z.string().optional(),
+});
 export type StartAgentRunResult = z.infer<typeof StartAgentRunResult>;
 
 export const AgentRunStatusResult = z.object({
@@ -9894,6 +9941,23 @@ export const serverAccountOperations = {
     result: CloudAccountUsageResult,
     guard: "trusted-sender",
   },
+  // Where the account is signed in, and ending one of those sign-ins.
+  listAccountDevices: {
+    capabilityId: "account.devices.list",
+    scope: "device",
+    channel: "desktop:list-account-devices",
+    payload: AccountDevicesRequest,
+    result: AccountDevicesResult,
+    guard: "trusted-sender",
+  },
+  removeAccountDevice: {
+    capabilityId: "account.devices.remove",
+    scope: "device",
+    channel: "desktop:remove-account-device",
+    payload: AccountDeviceRemoveRequest,
+    result: AccountDeviceRemoveResult,
+    guard: "trusted-sender",
+  },
   // Homes this account owns on its server that this computer hasn't opened.
   listCloudSyncedHomes: {
     capabilityId: "account.homes.list",
@@ -10118,6 +10182,12 @@ export const windowEvents = {
   captureHolds: {
     channel: "desktop:capture-holds",
     payload: CaptureHoldsEvent,
+    audience: "workspace",
+  },
+  // Main is about to move a file. Each window on the workspace answers with answerEditorDrafts.
+  editorDraftsAsked: {
+    channel: "desktop:editor-drafts-asked",
+    payload: EditorDraftsAskedEvent,
     audience: "workspace",
   },
 } as const satisfies WindowEventTable;

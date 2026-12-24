@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { isSharedWithMePath } from "@dohc/workspace-core";
@@ -27,6 +27,7 @@ import type { DatasetCursor } from "@dohc/app-backend-runtime/journal";
 import type { MigrateDatasetInput } from "@dohc/app-backend-runtime/dataset-host";
 import { DatasetMigrationCandidate } from "@dohc/cli/dataset";
 import { StagedAppSummary, type StagedAppCollectionSummary } from "@dohc/cli/app-publication";
+import { atomicReplaceFile } from "../atomicReplaceFile";
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "./closedAppCompiler";
 import { collectionChangeRows, describeCollectionChangeRow } from "./collectionChange";
 import { hasGeneratedDatasetSources } from "./datasetFieldMigration";
@@ -54,6 +55,13 @@ type SourceAdapter = Pick<
   VersionedLiveAdapter,
   "captureSourceMetadata" | "hydrateCapturedSources" | "listTextFileMetadata" | "workspace"
 >;
+
+/** A Collection's schema.sql changed, and nothing says how its records move to the new tables. */
+export class DatasetSchemaChangedError extends Error {
+  constructor(name: string) {
+    super(`The schema for "${name}" changed. Provide a migration file in migrations.`);
+  }
+}
 
 const MAX_STAGE_COUNT = 8;
 const MAX_COLLECTION_FILE_BYTES = 256 * 1024;
@@ -247,14 +255,7 @@ function memorySourceAdapter(
 }
 
 async function writeAtomicFile(path: string, content: string | Uint8Array): Promise<void> {
-  const temp = `${path}.tmp-${randomUUID()}`;
-  await writeFile(temp, content, { mode: 0o600 });
-  try {
-    await rename(temp, path);
-  } catch (error) {
-    await rm(temp, { force: true }).catch(() => undefined);
-    throw error;
-  }
+  await atomicReplaceFile(path, (temporary) => writeFile(temporary, content, { mode: 0o600 }));
 }
 
 function summarizeStage(proposal: StoredStageProposal): StagedAppSummary {
@@ -863,9 +864,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
         let migrationSql: string;
         if (migrationPath === null) {
           if (targetRevision.schemaSha256 !== existing.revision.schemaSha256)
-            throw new Error(
-              `The schema for "${definition.name}" changed. Provide a migration file in migrations.`,
-            );
+            throw new DatasetSchemaChangedError(definition.name);
           migrationSql = "SELECT 1;";
         } else {
           migrationSql = readCaptured(migrationPath);

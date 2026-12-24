@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { DatasetHostError } from "@dohc/app-backend-runtime/dataset-error";
-import { JournalError } from "@dohc/app-backend-runtime/journal";
+import { JournalError, RETRY_KEY_USED } from "@dohc/app-backend-runtime/journal";
 import {
   isDatasetReopenWaitError,
   isDatasetWorkerFailure,
@@ -77,7 +77,6 @@ const EDITABLE = new Set([
 ]);
 /** What the host says when a request names rules it has replaced: nothing ran, and the same request never can. */
 const RULES_REPLACED = "The Collection's rules changed. Its owner must approve this access again.";
-const KEY_USED = "This retry key was already used for different values. Start a new response.";
 const RULES_DISALLOW =
   "The Collection's rules no longer allow this change, so dohc did not save it.";
 
@@ -642,7 +641,9 @@ export function createPhoneCollections(options: {
           (error instanceof DatasetHostError &&
             error.code === "conflict" &&
             error.message === RULES_REPLACED) ||
-          (error instanceof JournalError && error.code === "conflict" && error.message === KEY_USED)
+          (error instanceof JournalError &&
+            error.code === "conflict" &&
+            error.message === RETRY_KEY_USED)
         ) {
           await answers(datasetId);
           return { answer: { rulesChanged: true } };

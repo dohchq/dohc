@@ -844,8 +844,10 @@ function readNoticeMeta(path: string): NoticeMetaState {
 
 function writeJsonFile(path: string, state: unknown): void {
   mkdirSync(dirname(path), { recursive: true });
-  atomicReplaceFileSync(path, (temporary) =>
-    writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 }),
+  atomicReplaceFileSync(
+    path,
+    (temporary) => writeFileSync(temporary, JSON.stringify(state), { mode: 0o600 }),
+    { flush: false },
   );
 }
 

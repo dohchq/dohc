@@ -935,6 +935,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
             onObjectChanged: () => {
               publish(() => markObjectChanged());
             },
+            onReleased: () => signals.released(),
             // Each removal is its own notice, so it skips the repeat check
             // and leaves the last state as it was.
             onTextRemoved: (text) => {
@@ -1333,7 +1334,6 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
           lineageClaimId != null &&
           this.#livePaused?.(owned.workspace.workspaceId, { objectId, lineageClaimId }) === true;
         try {
-          owned.noteEditReceived(input.seq);
           owned.provider.applyLocalUpdate(
             input.update,
             () => noteLocalEdit(owned.saveSeq, input.seq),
@@ -1349,6 +1349,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
                   ...(paused ? { settleDelayMs: PAUSED_SAVE_DELAY_MS } : {}),
                 },
           );
+          owned.noteEditReceived(input.seq);
         } catch (error) {
           if (error instanceof YDocSessionClosedError) {
             return { accepted: false, reason: "session-unavailable" };

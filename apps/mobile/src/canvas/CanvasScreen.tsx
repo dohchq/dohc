@@ -4,6 +4,7 @@ import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import { canvasWords as words, workspaceWords } from "@dohc/interface-words/workspace";
 import { canvasFolder, inkPath } from "@dohc/workspace-contracts/canvas";
+import { INBOX_SCHEMA_PATH } from "@dohc/workspace-contracts/inbox";
 import { useIsFocused, useRouter } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -26,6 +27,7 @@ import { useShowing, useVisible } from "../conversation/useVisible";
 import { DohcMark } from "../DohcMark";
 import { haptics } from "../haptics";
 import { SheetModal } from "../home/FileNameSheet";
+import { LandsOnCapture, useCaptureLanding } from "../home/captureLanding";
 import { useQuickCaptureSheet } from "../home/QuickCaptureSheet";
 import { Check, ChevronDown, Inbox, Layers, Menu as MenuIcon, Move, Plus } from "../icons";
 import { ActionPill } from "../notices/ActionPill";
@@ -183,6 +185,7 @@ function Overview() {
     [register, focused, dock],
   );
   const { workspaceId, instance, refresh, recheck, confirmFirst } = home;
+  const landing = useCaptureLanding(workspaceId, visible);
   const current =
     active &&
     data?.isOpen() &&
@@ -425,6 +428,10 @@ function Overview() {
         </Text>
       </Pressable>
     ) : null;
+  const incoming = (card: { readonly reference: string }) => {
+    const to = sources.target(card.reference);
+    return to?.kind === "file" && to.path === INBOX_SCHEMA_PATH;
+  };
   const room = { kind: taps.waiting === "room" ? "loading" : "room" } as const;
   const library = (
     <ScrollView contentContainerStyle={styles.list}>
@@ -539,6 +546,23 @@ function Overview() {
               {row.map((card) => {
                 const isRoom = card.reference === "room";
                 const delta = card.bounds.y - Math.min(...row.map((c) => c.bounds.y));
+                const widget = isRoom ? (
+                  <RoomWidget
+                    canvas={canvas}
+                    workspaceId={workspaceId}
+                    instance={instance}
+                    visible={visible}
+                    source={room}
+                    sticky={card.sticky}
+                    onPress={() => taps.tap("room")}
+                  />
+                ) : (
+                  <Widget
+                    source={sources.source(card.id)}
+                    sticky={card.sticky}
+                    onPress={() => open(card.id)}
+                  />
+                );
                 return (
                   <View
                     key={card.id}
@@ -548,22 +572,10 @@ function Overview() {
                       marginTop: Math.min(32, delta / 3),
                     }}
                   >
-                    {isRoom ? (
-                      <RoomWidget
-                        canvas={canvas}
-                        workspaceId={workspaceId}
-                        instance={instance}
-                        visible={visible}
-                        source={room}
-                        sticky={card.sticky}
-                        onPress={() => taps.tap("room")}
-                      />
+                    {incoming(card) ? (
+                      <LandsOnCapture landing={landing}>{widget}</LandsOnCapture>
                     ) : (
-                      <Widget
-                        source={sources.source(card.id)}
-                        sticky={card.sticky}
-                        onPress={() => open(card.id)}
-                      />
+                      widget
                     )}
                   </View>
                 );

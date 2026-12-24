@@ -27,23 +27,9 @@ export function readObservationFile(file: string): unknown {
 export function writeObservationFile(file: string, value: unknown): void {
   const directory = dirname(file);
   mkdirSync(directory, { recursive: true });
-  atomicReplaceFileSync(file, (temporary) => {
-    const fd = openSync(temporary, "wx", 0o600);
-    let failed = false;
-    try {
-      writeFileSync(fd, `${JSON.stringify(value)}\n`);
-      fsyncSync(fd);
-    } catch (error) {
-      failed = true;
-      throw error;
-    } finally {
-      try {
-        closeSync(fd);
-      } catch (error) {
-        if (!failed) throw error;
-      }
-    }
-  });
+  atomicReplaceFileSync(file, (temporary) =>
+    writeFileSync(temporary, `${JSON.stringify(value)}\n`, { flag: "wx", mode: 0o600 }),
+  );
   if (process.platform !== "win32") {
     const directoryFd = openSync(directory, "r");
     try {
