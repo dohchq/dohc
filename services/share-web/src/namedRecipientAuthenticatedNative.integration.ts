@@ -18,7 +18,7 @@ import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { createLiveValidationExecutor } from "../../sync-relay/src/liveValidation.js";
 import { createLiveMarkdownRegistrationValidator } from "../../../packages/ydoc-projection/src/liveDocumentValidation.js";
 import { createEngineClient } from "../../../packages/workspace-engine-client/src/daemon/engineClient.js";
-import { serveFetchHandler } from "@dohc/service-http";
+import { closeServer, serveFetchHandler } from "@dohc/service-http";
 import { createWorkspaceAuth } from "@dohc/workspace-auth/betterAuth";
 import { createSessionActorResolver } from "@dohc/workspace-auth/session";
 import {
@@ -268,7 +268,7 @@ it("edits through real Chromium invitations, BetterAuth and the native daemon ov
       });
       authHttp.listen(0, "127.0.0.1");
       await once(authHttp, "listening");
-      closes.push(() => new Promise<void>((done) => authHttp.close(() => done())));
+      closes.push(() => closeServer(authHttp, 0));
       const authUrl = `http://127.0.0.1:${(authHttp.address() as { port: number }).port}`;
       const { storage } = deployment;
       expect(
