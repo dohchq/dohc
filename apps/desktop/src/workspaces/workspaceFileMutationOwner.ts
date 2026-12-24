@@ -131,7 +131,7 @@ export interface WorkspaceFileMutationAuthority<Workspace extends WorkspaceFileM
 
 type MutationCapture = Pick<
   WorkspaceEngineCapture,
-  "changePathsAs" | "beginFileRename" | "writeAuthoredFile"
+  "changePathsAs" | "beginFileRename" | "writeAuthoredFile" | "withVersionLock" | "listVersions"
 >;
 
 function assertWritableWorkspace(workspace: WorkspaceFileMutationWorkspace): void {
@@ -158,7 +158,9 @@ async function writeAsPerson(
   options: {
     expectedContentHash?: string;
     expectedVersionId?: string;
-    historyOnly?: boolean;
+    // False for a write that must go through History. Its version and content
+    // conflicts stay distinct, as it can't fall back to disk.
+    typedNotReady?: false;
     createOnly?: boolean;
     signal: AbortSignal;
   },
@@ -172,12 +174,9 @@ async function writeAsPerson(
   if (size > MAX_VERSIONED_BINARY_FILE_BYTES) return false;
   if (!historyPathAdmission(await readWorkspaceEnginePolicy(rootPath))(path)) return false;
   try {
-    const { historyOnly = false, ...write } = options;
     const outcome = await capture.writeAuthoredFile(absolutePath, content, person, {
-      ...write,
-      // A write that must go through History can't fall back to disk. Keep its
-      // version and content conflicts distinct.
-      typedNotReady: !historyOnly,
+      typedNotReady: true,
+      ...options,
       beforeWrite: async (resolvedAbsolute) => {
         if (resolvedAbsolute !== absolutePath) throw pathChanged();
       },
@@ -681,17 +680,24 @@ export function createWorkspaceFileMutationOwner<
                   input.localMainOnly,
                   input.expectedVersionId,
                 );
-                if (input.localMainOnly && !saved)
+                if (saved) return saved;
+                const { expectedVersionId } = input;
+                if (input.localMainOnly || (expectedVersionId !== undefined && !capture))
                   throw new Error("History is unavailable. Try again when it’s ready.");
-                return (
-                  saved ??
-                  (await writeWorkspaceTextInLease(
+                const write = () =>
+                  writeWorkspaceTextInLease(
                     workspace.rootPath,
                     lease,
                     path,
                     input.text,
                     input.expectedContentHash,
-                  ))
+                  );
+                if (expectedVersionId === undefined || !capture) return write();
+                // The disk holds the open version's files, so no other one may open until this lands.
+                return capture.withVersionLock(async () =>
+                  (await capture.listVersions()).activeVersionId === expectedVersionId
+                    ? write()
+                    : { status: "version-changed" as const },
                 );
               });
             },
@@ -768,18 +774,20 @@ async function saveTextAs(
       realTarget,
       async () => {
         await refuseSaveOverNonUtf8(realTarget, expectedContentHash);
-        // Text the file already holds needs no write, and History no new row.
-        return (
-          (!localMainOnly &&
-            contentHash === expectedContentHash &&
-            (await readCurrentContentHash(realTarget)) === contentHash) ||
-          writeAsPerson(capture, rootPath, realTarget, text, person, {
-            expectedContentHash,
-            signal,
-            ...(expectedVersionId !== undefined && { expectedVersionId }),
-            ...(localMainOnly && { expectedVersionId: "main", historyOnly: true }),
-          })
-        );
+        // Text the file already holds needs no write, and History no new row. The
+        // caller still checks the version it names.
+        if (
+          !localMainOnly &&
+          contentHash === expectedContentHash &&
+          (await readCurrentContentHash(realTarget)) === contentHash
+        )
+          return expectedVersionId === undefined;
+        return writeAsPerson(capture, rootPath, realTarget, text, person, {
+          expectedContentHash,
+          signal,
+          ...(expectedVersionId !== undefined && { expectedVersionId }),
+          ...(localMainOnly && { expectedVersionId: "main", typedNotReady: false }),
+        });
       },
     );
     if (!written) return null;

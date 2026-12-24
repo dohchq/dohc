@@ -55,8 +55,9 @@ const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/
 
 /**
  * Whether the file an app is known by is still what makes its folder that app.
- * An index.html stops being it when it moves into a folder that is an app
- * already. An app that gains its app.publish.json later stays the same app.
+ * A folder with an app.publish.json is known by that file, so an index.html
+ * there is the same app only if it was already there when that file came, or
+ * the two came from one folder.
  */
 async function isStillThatApp(
   adapter: DescribeWorkRefAdapter,
@@ -66,44 +67,53 @@ async function isStillThatApp(
   signal: AbortSignal,
 ): Promise<boolean> {
   const folder = folderOf(path);
-  const inFolder = (name: string) => (folder ? `${folder}/${name}` : name);
-  if (path === inFolder("app.publish.json")) return true;
-  if (path !== inFolder("index.html")) return false;
+  const name = path.split("/").at(-1)!;
+  if (name !== "index.html") return name === "app.publish.json";
   const { results } = await adapter.resolveFiles({
     workspaceId,
     versionId,
-    targets: [{ path: inFolder("app.publish.json") }],
+    targets: [{ path: path.slice(0, -name.length) + "app.publish.json" }],
     signal,
   });
   const manifest = results[0];
   if (manifest?.status !== "found") return true;
-  const newest = async (id: string, before?: number) => {
-    const { moments } = await adapter.listMoments({
+  // History orders every version's changes together, so the file came from elsewhere
+  // only where one version shows it there first and here later.
+  const here = new Set<string>();
+  let came: number | undefined;
+  let from: string | undefined;
+  let beforeMomentOrder: number | undefined;
+  do {
+    const page = await adapter.listMoments({
       workspaceId,
-      objectId: id,
-      limit: before === undefined ? 200 : 1,
+      objectId: manifest.objectId,
+      limit: 500,
       metadataOnly: true,
-      ...(before !== undefined ? { beforeMomentOrder: before } : {}),
+      ...(beforeMomentOrder !== undefined ? { beforeMomentOrder } : {}),
     });
     signal.throwIfAborted();
-    return moments;
-  };
-  const arrived = (await newest(objectId)).find(
-    (moment) =>
-      moment.operation === "rename" &&
-      folderOf(moment.path) === folder &&
-      moment.beforePath &&
-      folderOf(moment.beforePath) !== folder,
-  );
-  if (!arrived) return true;
-  // The folder itself moved, and its app.publish.json came along, or that file was made later.
-  const from = folderOf(arrived.beforePath!);
-  const [then] = await newest(manifest.objectId, arrived.momentOrder);
-  return (
-    !then ||
-    folderOf(then.path) === from ||
-    (!!then.beforePath && folderOf(then.beforePath) === from)
-  );
+    for (const { versionId, path, beforePath, momentOrder } of page.moments) {
+      const at = folderOf(path);
+      if (at === folder) {
+        here.add(versionId);
+        came = momentOrder;
+      }
+      const was = at === folder && beforePath ? folderOf(beforePath) : at;
+      if (was === folder || !here.has(versionId)) continue;
+      from = was;
+      break;
+    }
+    beforeMomentOrder = page.nextBeforeMomentOrder ?? undefined;
+  } while (from === undefined && beforeMomentOrder !== undefined);
+  if (came === undefined) return false;
+  const { moments } = await adapter.listMoments({
+    workspaceId,
+    objectId,
+    limit: 1,
+    metadataOnly: true,
+    beforeMomentOrder: came,
+  });
+  return moments.some((moment) => [folder, from].includes(folderOf(moment.path)));
 }
 
 export function createDescribeWorkReferencesHandler<
@@ -154,6 +164,7 @@ export function createDescribeWorkReferencesHandler<
           here.target.kind === "app" &&
           here.path !== undefined &&
           here.target.versionId === activeVersionId &&
+          !agent &&
           !shareView &&
           !(await isStillThatApp(
             adapter,

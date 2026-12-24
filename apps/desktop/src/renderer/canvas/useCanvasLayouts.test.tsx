@@ -49,6 +49,10 @@ function fixture() {
     ...store.calls,
     platform: "win32",
     disk: layout as Layout,
+    versionId: "main",
+    async listWorkspaceVersions() {
+      return { versions: [], activeVersionId: this.versionId };
+    },
     async listChatChannels() {
       return { channels: [channel] };
     },
@@ -69,8 +73,9 @@ function fixture() {
   vi.stubGlobal("dohcDesktop", desk);
   const report = vi.fn();
   const clear = vi.fn();
-  const open = (running: { key: string }[] = [], missing = false, versionId = "main") =>
-    renderHook(
+  const open = (running: { key: string }[] = [], missing = false, versionId = "main") => {
+    desk.versionId = versionId;
+    return renderHook(
       () => ({
         session: useWorkspaceSession(),
         ...useCanvasLayouts(
@@ -90,6 +95,7 @@ function fixture() {
         ),
       },
     );
+  };
   const card = {
     id: crypto.randomUUID(),
     reference: "room" as const,
@@ -340,38 +346,78 @@ async function failedSave(versionId = "main") {
   return { ...f, ...view, writes };
 }
 
-it("saves a layout that failed earlier before the version changes", async () => {
-  const { desk, writes, result, store } = await failedSave();
-  writes.mockRestore();
+it.each([
+  ["", false],
+  [", also of a canvas that can't be read any more", true],
+])("lets the version change on a layout's recovery copy%s", async (_, unreadable) => {
+  const { desk, writes, result, store, marker } = await failedSave("draft");
+  if (unreadable) {
+    vi.spyOn(desk, "listChatChannels").mockResolvedValue({ channels: [] });
+    act(() => result.current.refreshLayouts([marker]));
+    await waitFor(() => expect(result.current.unavailable).toHaveLength(1));
+  }
   await act(async () => expect(await saveDraftsBeforeVersionChange("home")).toBeNull());
-  expect(desk.disk.title).toBe("Not saved");
-  expect(result.current.recoveries).toEqual([]);
-  await waitFor(() => expect(store.rows()).toEqual([]));
+  expect(writes).toHaveBeenCalledOnce();
+  expect(store.rows()).toMatchObject([{ versionId: "draft", draft: { title: "Not saved" } }]);
 });
 
-it.each([
-  ["restore", "Not saved"],
-  ["discard", "Fair"],
-] as const)(
-  "stays in the version while a layout can't be saved, until someone chooses to %s it",
-  async (choice, title) => {
-    const { desk, writes, result } = await failedSave();
-    await act(async () =>
-      expect(await saveDraftsBeforeVersionChange("home")).toContain("The layout of “Not saved”"),
-    );
-    // Closing the window still only needs the recovery copy.
-    await act(async () => expect(await settlePendingEditorDrafts()).toBe(true));
-    const [review] = result.current.recoveries;
-    expect(review).toMatchObject({ active: true, draft: { title: "Not saved" } });
-    // Asking again while it waits for that choice still refuses.
-    await act(async () => expect(await saveDraftsBeforeVersionChange("home")).not.toBeNull());
-    writes.mockRestore();
-    act(() => result.current.resolveDraft(review!, choice));
-    await waitFor(() => expect(result.current.recoveries).toEqual([]));
-    await waitFor(() => expect(desk.disk.title).toBe(title));
-    await act(async () => expect(await saveDraftsBeforeVersionChange("home")).toBeNull());
-  },
-);
+it("lets the version change while a save hangs, once its recovery copy is stored", async () => {
+  vi.useFakeTimers();
+  try {
+    const { desk, id, open, store } = fixture();
+    const { result } = open([], false, "draft");
+    vi.spyOn(desk, "writeWorkspaceText").mockReturnValue(new Promise(() => {}));
+    act(() => void result.current.edit(id, (l) => ({ ...l, title: "Hanging" })));
+    const changing = saveDraftsBeforeVersionChange("home");
+    await act(async () => void (await vi.advanceTimersByTimeAsync(20_000)));
+    expect(await changing).toBeNull();
+    expect(store.rows()).toMatchObject([{ versionId: "draft", draft: { title: "Hanging" } }]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("stays in the version while a layout is neither saved nor kept", async () => {
+  const { desk, id, open, store } = fixture();
+  const { result } = open();
+  vi.spyOn(desk, "writeWorkspaceText").mockRejectedValue(Error("disk full"));
+  store.fail(Error("disk full"));
+  act(() => void result.current.edit(id, (l) => ({ ...l, title: "In memory" })));
+  await act(async () =>
+    expect(await saveDraftsBeforeVersionChange("home")).toContain("could not be saved"),
+  );
+  store.fail(null);
+  await act(async () => expect(await saveDraftsBeforeVersionChange("home")).toBeNull());
+});
+
+it("never offers or drops a layout draft over another version's layout", async () => {
+  const { desk, id, result, store, marker, writes } = await failedSave("draft");
+  const kept = [{ versionId: "draft", draft: { title: "Not saved" } }];
+  // Main opens and its layout is read before this desk is replaced.
+  const read = vi.spyOn(desk, "listWorkspaceVersions");
+  const other = async (act_: () => void) => {
+    read.mockClear();
+    act(act_);
+    await waitFor(() => expect(read).toHaveBeenCalled());
+    await act(async () => void (await new Promise((resolve) => setTimeout(resolve))));
+  };
+  const draftDisk = desk.disk;
+  desk.disk = { ...draftDisk, title: "Main's" };
+  desk.versionId = "main";
+  await other(() => result.current.refreshLayouts([marker]));
+  expect(result.current.recoveries).toEqual([]);
+
+  // A review opened in the draft still names the draft's layout when Main opens.
+  desk.versionId = "draft";
+  desk.disk = { ...draftDisk, cards: [] };
+  await other(() => result.current.refreshLayouts([marker]));
+  await waitFor(() => expect(result.current.recoveries).toHaveLength(1));
+  desk.versionId = "main";
+  await other(() => result.current.resolveDraft(result.current.recoveries[0]!, "discard"));
+  expect(store.rows()).toMatchObject(kept);
+  expect(result.current.records.find((r) => r.layout.id === id)!.layout.title).toBe("Not saved");
+  expect(writes).toHaveBeenCalledOnce();
+});
 
 it("offers a layout draft only in the version it was made in", async () => {
   const { open, unmount } = await failedSave("draft");

@@ -514,6 +514,8 @@ const HomeContent = memo(function HomeContent(
   }));
   const session = useWorkspaceSession();
   const [undo] = useState(() => createCanvasUndo(session));
+  const versionId = opened?.version.id;
+  useLayoutEffect(() => () => undo.clear(), [undo, versionId]);
   const rebuildRefusal =
     runtime.syncStatus?.engineStoreRefused != null &&
     engineStoreRefusalRecovery(runtime.syncStatus.engineStoreRefused) === "rebuild"
@@ -1102,7 +1104,10 @@ function Desk({
     new Map<string, { latest: CanvasActions | null; stable: CanvasActions }>(),
   );
   const stage = useRef<CanvasStageHandle | null>(null);
-  const [pendingPlan, setPendingPlan] = useState(() => readLocal(localKey + ":pending", Layout));
+  // A canvas belongs to the version it was started in, so only that one resumes it.
+  const versionId = initial.version.id;
+  const pendingKey = localKey + ":pending" + (isMain(versionId) ? "" : ":" + versionId);
+  const [pendingPlan, setPendingPlan] = useState(() => readLocal(pendingKey, Layout));
   const creatingPlan = useRef<Layout | null>(pendingPlan ?? null);
   useFieldRemovalBlocker(() => !!creatingPlan.current || !!appEdits.pending.size);
   const selected = useRef(id);
@@ -1132,8 +1137,8 @@ function Desk({
     if (!saved) return;
     creatingPlan.current = null;
     setPendingPlan(undefined);
-    localStorage.removeItem(localKey + ":pending");
-  }, [localKey, pendingPlan]);
+    localStorage.removeItem(pendingKey);
+  }, [pendingKey, pendingPlan]);
   const existing = useWorkspaceQuery(session, {
     key: "files",
     manual: true,
@@ -1812,13 +1817,12 @@ function Desk({
     navigateOnCreate.current = true;
     const plan = creatingPlan.current ?? starterLayout(allRecords, source);
     creatingPlan.current = plan;
-    const key = localKey + ":pending";
     try {
-      localStorage.setItem(key, JSON.stringify(plan));
-      const result = await createCanvas(workspaceId, plan);
+      localStorage.setItem(pendingKey, JSON.stringify(plan));
+      const result = await createCanvas(workspaceId, plan, versionId);
       if (!live.current) return;
       const room = result.layout.cards.find((card) => card.reference === "room");
-      localStorage.removeItem(key);
+      localStorage.removeItem(pendingKey);
       creatingPlan.current = null;
       setPendingPlan(undefined);
       insert(result);
@@ -1841,7 +1845,7 @@ function Desk({
       if (cause instanceof OccupiedFolder) {
         creatingPlan.current = null;
         setPendingPlan(undefined);
-        localStorage.removeItem(key);
+        localStorage.removeItem(pendingKey);
         report("Couldn’t use this folder. Try New canvas again.", cause);
       } else {
         setPendingPlan(plan);

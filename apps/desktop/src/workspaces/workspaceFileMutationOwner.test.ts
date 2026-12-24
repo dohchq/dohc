@@ -53,7 +53,7 @@ interface TestWorkspace {
 
 type MutationCapture = Pick<
   WorkspaceEngineCapture,
-  "changePathsAs" | "beginFileRename" | "writeAuthoredFile"
+  "changePathsAs" | "beginFileRename" | "writeAuthoredFile" | "withVersionLock" | "listVersions"
 >;
 // What the fake path change does before its work, and the finisher it ends with.
 type TestCapture = {
@@ -332,6 +332,12 @@ async function harness(
           next.writeAuthoredFile ??
           (async () => {
             throw new Error("unexpected authored write");
+          }),
+        withVersionLock: next.withVersionLock ?? (async (work) => work()),
+        listVersions:
+          next.listVersions ??
+          (async () => {
+            throw new Error("unexpected versions read");
           }),
       };
     },
@@ -1012,6 +1018,8 @@ describe("a person's own file writes", () => {
     test.setCapture({
       vacate: async () => () => undefined,
       writeAuthoredFile: engine.writeAuthoredFile,
+      withVersionLock: engine.withVersionLock,
+      listVersions: engine.listVersions,
     });
     const path = join(rootPath, "index.html");
     const input = {
@@ -1043,6 +1051,67 @@ describe("a person's own file writes", () => {
       await engine.stop();
     }
   });
+
+  describe.each(["notes.txt", "canvas-0f8c/canvas.dohc.json"])(
+    "a save of %s that names its version",
+    (relativePath) => {
+      async function setup(open: string) {
+        const test = await harness();
+        const path = join(test.rootPath, relativePath);
+        await mkdir(dirname(path), { recursive: true });
+        await writeFile(path, "first");
+        let locked = false;
+        const writeAuthoredFile = vi.fn(async () => {
+          throw new CaptureNotReadyError(new Error("Updating"));
+        });
+        const useHistory = () =>
+          test.setCapture({
+            vacate: async () => () => undefined,
+            writeAuthoredFile,
+            withVersionLock: async (work) => {
+              locked = true;
+              return work().finally(() => (locked = false));
+            },
+            listVersions: async () => {
+              expect(locked).toBe(true);
+              return { versions: [], activeVersionId: open };
+            },
+          });
+        const save = (text: string) =>
+          test.owner.writeText(trustedEvent, {
+            workspaceId: test.workspace.workspaceId,
+            relativePath,
+            text,
+            expectedContentHash: hash("first"),
+            expectedVersionId: "draft",
+          });
+        return { save, useHistory, onDisk: () => readFile(path, "utf8") };
+      }
+
+      it("is refused when nothing can say which version is open", async () => {
+        const { save, onDisk } = await setup("draft");
+        await expect(save("second")).rejects.toThrow("History is unavailable");
+        await expect(save("first")).rejects.toThrow("History is unavailable");
+        expect(await onDisk()).toBe("first");
+      });
+
+      it("never reaches another version's file, not even with the text it already holds", async () => {
+        const { save, useHistory, onDisk } = await setup("main");
+        useHistory();
+        await expect(save("second")).resolves.toEqual({ status: "version-changed" });
+        await expect(save("first")).resolves.toEqual({ status: "version-changed" });
+        expect(await onDisk()).toBe("first");
+      });
+
+      it("writes the disk once its version is known to be open", async () => {
+        const { save, useHistory, onDisk } = await setup("draft");
+        useHistory();
+        await expect(save("first")).resolves.toMatchObject({ status: "written" });
+        await expect(save("second")).resolves.toMatchObject({ status: "written" });
+        expect(await onDisk()).toBe("second");
+      });
+    },
+  );
 
   it("writes the disk itself while History's engine is down", async () => {
     const test = await harness();

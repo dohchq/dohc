@@ -111,4 +111,41 @@ describe("version rounds", () => {
     expect(opening.heard).toEqual([]);
     expect(elsewhere.heard).toEqual([]);
   });
+
+  it("asks a window that opens while the change waits, counts its answer, and tells it the end", async () => {
+    const [a, b] = [window(1), window(2)];
+    const { run, answer, join } = rounds([a, b], undefined, [a]);
+    const change = vi.fn(async () => ({ activeVersionId: "draft" }));
+    const result = run("workspace", change, { done: (value) => value });
+    join(2, "workspace");
+    expect(b.heard).toEqual([{ kind: "begin", roundId: 1, workspaceId: "workspace" }]);
+    answer(1, 1, { ready: true });
+    await settled();
+    expect(change).not.toHaveBeenCalled();
+    answer(2, 1, { ready: true });
+    await result;
+    expect(b.heard.at(-1)).toMatchObject({ kind: "end", activeVersionId: "draft" });
+
+    const refused = run("workspace", change, { done: (value) => value });
+    join(2, null);
+    join(2, "workspace");
+    answer(1, 2, { ready: true });
+    answer(2, 2, { ready: false, reason: "A Collection write failed." });
+    await expect(refused).rejects.toThrow("A Collection write failed.");
+    expect(change).toHaveBeenCalledOnce();
+  });
+
+  it("tells a window that opens during the change itself where it ended", async () => {
+    const a = window(1);
+    const { run, join } = rounds([a], undefined, []);
+    await run(
+      "workspace",
+      async () => {
+        join(1, "workspace");
+        return { activeVersionId: "draft" };
+      },
+      { done: (value) => value },
+    );
+    expect(a.heard.map(({ kind }) => kind)).toEqual(["begin", "end"]);
+  });
 });

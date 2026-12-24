@@ -161,7 +161,11 @@ export function openCanvas(
 }
 
 // Retrying a creation may finish its marker, but must never adopt an existing folder.
-export async function createCanvas(workspaceId: string, plan: Layout): Promise<CanvasRecord> {
+export async function createCanvas(
+  workspaceId: string,
+  plan: Layout,
+  versionId?: string,
+): Promise<CanvasRecord> {
   const folderPath = canvasFolder(plan.id);
   let fresh = false;
   try {
@@ -225,7 +229,7 @@ export async function createCanvas(workspaceId: string, plan: Layout): Promise<C
     return {
       layout: finished,
       channel: created.value.channel,
-      hash: await saveCanvas(workspaceId, finished, hash),
+      hash: await saveCanvas(workspaceId, finished, hash, versionId),
     };
   }
   const { layout, hash } = await readLayout(workspaceId, plan.id);
@@ -256,7 +260,11 @@ export async function createCanvas(workspaceId: string, plan: Layout): Promise<C
   if (layout.roomId) return { layout, hash, channel };
   const cards = layout.cards.length ? layout.cards : plan.cards;
   const finished = { ...layout, cards, roomId: identity(channel) };
-  return { layout: finished, channel, hash: await saveCanvas(workspaceId, finished, hash) };
+  return {
+    layout: finished,
+    channel,
+    hash: await saveCanvas(workspaceId, finished, hash, versionId),
+  };
 }
 
 // A canvas opens only with a Room in its own folder, so the Room list names

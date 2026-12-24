@@ -505,5 +505,12 @@ it("opens the home with the version it read, taken before the canvases, and save
   expect(write).toHaveBeenCalledExactlyOnceWith(
     expect.objectContaining({ expectedVersionId: "draft" }),
   );
+  write.mockClear();
+  await expect(createCanvas(home, newCanvas("Started late"), "draft")).rejects.toBeInstanceOf(
+    LayoutVersionChanged,
+  );
+  expect(write).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ expectedVersionId: "draft" }),
+  );
   write.mockRestore();
 });

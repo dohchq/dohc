@@ -71,8 +71,10 @@ async function fixture(rewriteHistoryLinks?: NonNullable<OperationHistory["rewri
   const capture: PathChangeOptions["capture"] &
     Pick<
       import("./workspaceEngineCapture").WorkspaceEngineCapture,
-      "beginFileRename" | "writeAuthoredFile"
+      "beginFileRename" | "writeAuthoredFile" | "withVersionLock" | "listVersions"
     > = {
+    withVersionLock: async (work) => work(),
+    listVersions: async () => ({ versions: [], activeVersionId: "main" }),
     beginFileRename: async () => async () => undefined,
     writeAuthoredFile: async () => {
       throw new Error("unexpected authored write");

@@ -79,6 +79,8 @@ export function useAutosavedTextDraft(props: {
   // after a version change lands, so text typed before that keeps its own.
   const madeIn = useRef(openVersionOf(props.workspaceId));
   madeIn.current ??= openVersionOf(props.workspaceId);
+  const setTextAside = (text: string) =>
+    captureOrphanedDraft(props.workspaceId, props.path, text, undefined, madeIn.current);
   const localSource = useRef<object>({});
   const activeLocalBuffer = useRef(props.localBuffer);
   activeLocalBuffer.current = props.localBuffer;
@@ -231,13 +233,7 @@ export function useAutosavedTextDraft(props: {
 
   function captureLatestConflictDraft(captured = latestConflictDraft()) {
     if (capturedConflictDraft.current === captured) return;
-    conflictDraftId.current = captureOrphanedDraft(
-      props.workspaceId,
-      props.path,
-      captured,
-      undefined,
-      madeIn.current,
-    );
+    conflictDraftId.current = setTextAside(captured);
     capturedConflictDraft.current = captured;
   }
 
@@ -432,7 +428,7 @@ export function useAutosavedTextDraft(props: {
     unsavedDraft.current = false;
     const text =
       lazyDraftBuffer.current.takePendingDraft(localSource.current) ?? latestDraft.current;
-    captureOrphanedDraft(props.workspaceId, props.path, text, undefined, madeIn.current);
+    setTextAside(text);
   }
 
   function showResynced(body: string) {
@@ -595,13 +591,7 @@ export function useAutosavedTextDraft(props: {
         );
         if (activeLocalBuffer.current !== props.localBuffer) {
           if (result.status !== "written" && result.status !== "skipped") {
-            captureOrphanedDraft(
-              props.workspaceId,
-              props.path,
-              result.body,
-              undefined,
-              madeIn.current,
-            );
+            setTextAside(result.body);
           }
           return;
         }
@@ -699,13 +689,7 @@ export function useAutosavedTextDraft(props: {
         if (!answered) reportSave({ cause: error });
         if (activeLocalBuffer.current !== props.localBuffer) {
           if (issuedText !== null) {
-            captureOrphanedDraft(
-              props.workspaceId,
-              props.path,
-              issuedText,
-              undefined,
-              madeIn.current,
-            );
+            setTextAside(issuedText);
           }
           if (options.rejectOnError) throw error;
           return;
@@ -776,7 +760,7 @@ export function useAutosavedTextDraft(props: {
       // is set aside and the surface shows the document as it now stands.
       const shared = props.localBuffer.getSnapshot();
       if (shared.initialized && shared.body !== latestDraft.current) {
-        captureOrphanedDraft(props.workspaceId, props.path, next, undefined, madeIn.current);
+        setTextAside(next);
         valueRevision.current += 1;
         setDraft(shared.body);
         latestDraft.current = shared.body;
@@ -830,13 +814,7 @@ export function useAutosavedTextDraft(props: {
             }
             if (unsavedDraft.current) {
               unsavedDraft.current = false;
-              captureOrphanedDraft(
-                workspaceId,
-                path,
-                latestDraft.current,
-                undefined,
-                madeIn.current,
-              );
+              setTextAside(latestDraft.current);
             }
             retireAfterSettlement();
           });
@@ -867,7 +845,7 @@ export function useAutosavedTextDraft(props: {
       const text = localBuffer.materializePendingDraft() ?? latestDraft.current;
       if (writesBlocked()) {
         unsavedDraft.current = false;
-        captureOrphanedDraft(workspaceId, path, text, undefined, madeIn.current);
+        setTextAside(text);
         retireAfterSettlement();
         return;
       }

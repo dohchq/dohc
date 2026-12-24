@@ -87,25 +87,28 @@ it("resolves Markdown pages only for placement without disclosing file paths to 
   expect(await placement(...refs)).toEqual(refs.map(hidden));
 });
 
-// The engine as the lookup sees it: each version's files by id, and the moves in History.
-type Move = { objectId: string; order: number; from: string; to: string };
+// The engine as the lookup sees it: each version's files by id, and History.
+type Moment = { objectId: string; in?: string; path: string; beforePath?: string };
 function versions(
   adapter: ReturnType<typeof workspace>["adapter"],
   files: Record<string, Record<string, string>>,
-  moves: Move[] = [],
+  history: Moment[] = [],
 ) {
+  // History pages through one file's changes in every version, newest first.
   vi.spyOn(adapter, "listMoments").mockImplementation(
-    async ({ objectId, beforeMomentOrder = Infinity }) => {
-      const moments = moves
-        .filter((move) => move.objectId === objectId && move.order < beforeMomentOrder)
-        .sort((a, b) => b.order - a.order)
-        .map(({ order, from, to }) => ({
-          momentOrder: order,
-          operation: from ? "rename" : "write",
-          path: to,
-          ...(from ? { beforePath: from } : {}),
-        }));
-      return { moments, nextBeforeMomentOrder: null, latestMomentOrder: 9 } as never;
+    async ({ objectId, limit = 100, beforeMomentOrder = Infinity }) => {
+      const moments = history
+        .map(({ in: versionId = "main", ...moment }, momentOrder) => ({
+          ...moment,
+          versionId,
+          momentOrder,
+          operation: moment.beforePath ? "rename" : "write",
+        }))
+        .filter((moment) => moment.objectId === objectId && moment.momentOrder < beforeMomentOrder)
+        .reverse();
+      const page = moments.slice(0, limit);
+      const nextBeforeMomentOrder = moments.length > limit ? page.at(-1)!.momentOrder : null;
+      return { moments: page, nextBeforeMomentOrder, latestMomentOrder: 9 } as never;
     },
   );
   return vi.spyOn(adapter, "resolveFiles").mockImplementation(async ({ versionId, targets }) => ({
@@ -164,15 +167,34 @@ it("never shows another file at the path of one the open version doesn't have", 
 });
 
 const shop = "Apps/Shop/index.html";
-it.each<[string, { at: string; manifest?: string; moves?: Move[]; opens: string | null }]>([
+const at = (folder: string, name = "index.html") => `Apps/${folder}/${name}`;
+const manifest = (folder: string) => at(folder, "app.publish.json");
+const edits = Array.from({ length: 1_200 }, () => ({ objectId: "a", path: at("Other") }));
+it.each<[string, { at: string; manifest?: boolean; history?: Moment[]; opens: string | null }]>([
   [
-    "never opens the app whose folder its page moved into",
+    "never opens the app whose folder its page moved into, however long ago",
     {
-      at: "Apps/Other/index.html",
-      manifest: "Apps/Other/app.publish.json",
-      moves: [
-        { objectId: "manifest", order: 1, from: "", to: "Apps/Other/app.publish.json" },
-        { objectId: "a", order: 5, from: shop, to: "Apps/Other/index.html" },
+      at: at("Other"),
+      manifest: true,
+      history: [
+        { objectId: "manifest", path: manifest("Other") },
+        { objectId: "a", path: shop },
+        { objectId: "a", path: at("Other"), beforePath: shop },
+        ...edits,
+      ],
+      opens: null,
+    },
+  ],
+  [
+    "never opens the app whose folder a merge moved its page into",
+    {
+      at: at("Other"),
+      manifest: true,
+      history: [
+        { objectId: "manifest", path: manifest("Other") },
+        { objectId: "a", path: shop },
+        { objectId: "a", path: shop },
+        { objectId: "a", path: at("Other") },
       ],
       opens: null,
     },
@@ -180,38 +202,104 @@ it.each<[string, { at: string; manifest?: string; moves?: Move[]; opens: string 
   ["never opens a folder its page was renamed out of", { at: "Apps/Shop/old.html", opens: null }],
   [
     "stays the same app when it gains an app.publish.json",
-    { at: shop, manifest: "Apps/Shop/app.publish.json", opens: "Apps/Shop" },
+    {
+      at: shop,
+      manifest: true,
+      history: [
+        { objectId: "a", path: shop },
+        { objectId: "manifest", path: manifest("Shop") },
+      ],
+      opens: "Apps/Shop",
+    },
   ],
   [
-    "stays the same app when its folder is renamed",
+    "stays the same app whatever another version did with its page",
     {
-      at: "Apps/Store/index.html",
-      manifest: "Apps/Store/app.publish.json",
-      moves: [
-        { objectId: "manifest", order: 1, from: "", to: "Apps/Shop/app.publish.json" },
-        { objectId: "a", order: 5, from: shop, to: "Apps/Store/index.html" },
-        {
-          objectId: "manifest",
-          order: 6,
-          from: "Apps/Shop/app.publish.json",
-          to: "Apps/Store/app.publish.json",
-        },
+      at: shop,
+      manifest: true,
+      history: [
+        { objectId: "a", path: shop },
+        { objectId: "manifest", path: manifest("Shop") },
+        { objectId: "a", in: "sibling", path: at("Other"), beforePath: shop },
+        { objectId: "a", path: shop },
+      ],
+      opens: "Apps/Shop",
+    },
+  ],
+  [
+    "stays the same app when another version moved its page away and back",
+    {
+      at: shop,
+      manifest: true,
+      history: [
+        { objectId: "a", path: shop },
+        { objectId: "manifest", path: manifest("Shop") },
+        { objectId: "a", in: "sibling", path: at("Other"), beforePath: shop },
+        { objectId: "a", in: "sibling", path: shop, beforePath: at("Other") },
+      ],
+      opens: "Apps/Shop",
+    },
+  ],
+  [
+    "stays the same app when it gains an app.publish.json after its folder was renamed",
+    {
+      at: at("Store"),
+      manifest: true,
+      history: [
+        { objectId: "a", path: shop },
+        { objectId: "a", path: at("Store"), beforePath: shop },
+        { objectId: "manifest", path: manifest("Store") },
       ],
       opens: "Apps/Store",
     },
   ],
-])("%s", async (_, { at, manifest, moves, opens }) => {
+  [
+    "stays the same app when a merge brings its renamed folder, one file after the other",
+    {
+      at: at("Store"),
+      manifest: true,
+      history: [
+        { objectId: "a", path: shop },
+        { objectId: "manifest", path: manifest("Shop") },
+        { objectId: "manifest", path: manifest("Shop") },
+        { objectId: "a", path: shop },
+        { objectId: "manifest", path: manifest("Store") },
+        { objectId: "a", path: at("Store") },
+      ],
+      opens: "Apps/Store",
+    },
+  ],
+  [
+    "stays the same app when its folder is renamed",
+    {
+      at: at("Store"),
+      manifest: true,
+      history: [
+        { objectId: "a", path: shop },
+        { objectId: "manifest", path: manifest("Shop") },
+        { objectId: "a", path: at("Store"), beforePath: shop },
+        { objectId: "manifest", path: manifest("Store"), beforePath: manifest("Shop") },
+      ],
+      opens: "Apps/Store",
+    },
+  ],
+])("%s", async (_, { at: path, manifest: hasManifest, history, opens }) => {
   const { adapter, link, shown, resolve, active } = workspace();
-  const files = { a: at, ...(manifest ? { manifest } : {}) };
-  versions(adapter, { main: files, draft: files }, moves);
-  const ref = link(app, { path: at });
+  const folder = path.slice(0, path.lastIndexOf("/"));
+  const files = { a: path, ...(hasManifest ? { manifest: `${folder}/app.publish.json` } : {}) };
+  const lookups = versions(adapter, { main: files, draft: files }, history);
+  const ref = link(app, { path });
   const expected = opens
     ? expect.objectContaining({ open: { to: "app", path: opens } })
     : hidden(ref);
   expect(await shown(ref)).toEqual([expected]);
-  expect(await resolve(ref)).toEqual([expected]);
   active.mockResolvedValue(draft);
   expect(await shown(ref)).toEqual([expected]);
+  // An agent's lookup answers from the reference alone.
+  active.mockResolvedValue(version);
+  lookups.mockClear();
+  expect(await resolve(ref)).toMatchObject([{ open: { to: "app", path: folder } }]);
+  expect(lookups).not.toHaveBeenCalled();
 });
 
 it("gives an owner helper the active app and typed address without revealing other work", async () => {

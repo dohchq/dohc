@@ -7,7 +7,6 @@ import { bridge } from "../bridge";
 import {
   registerPendingEditorDraft,
   notifyPendingEditorDraftSettled,
-  VersionChangeRefused,
 } from "../pendingEditorDrafts";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
@@ -253,7 +252,10 @@ export function useCanvasLayouts(
         omitFileThreads: true,
       });
       const ids = requests.map((r) => r.id);
-      return { requests, ...(await readCanvases(workspaceId, ids, channels, signal)) };
+      const read = await readCanvases(workspaceId, ids, channels, signal);
+      // Another version may be open by now, and its layouts say nothing about these.
+      const { activeVersionId } = await bridge().listWorkspaceVersions({ workspaceId });
+      return { requests: activeVersionId === versionId ? requests : [], ...read };
     },
   });
   const reads = useMemo(() => createActivityCoalescer(() => void query.retry()), [query.retry]);
@@ -420,9 +422,8 @@ export function useCanvasLayouts(
         () =>
           unsafe.current.size > 0 ||
           [...writers.current.keys()].some((id) => !stalled.current.has(id)),
-        async (options) => {
+        async () => {
           await Promise.all(writers.current.values());
-          if (!options?.captureOnFailure) await saveForVersionChange.current();
           await Promise.all([...unsafe.current].map((id) => checkpoint(id)));
           if (unsafe.current.size) throw Error("Couldn’t save the latest canvas layout.");
         },
@@ -430,40 +431,9 @@ export function useCanvasLayouts(
           for (const id of writers.current.keys())
             if (!unsafe.current.has(id)) stalled.current.add(id);
         },
-        undefined,
-        undefined,
-        () => unwritten().length > 0,
       ),
     [],
   );
-
-  const unwritten = () =>
-    [...latest.current.values()].filter(
-      ({ layout }) => layout !== written.current.get(layout.id)?.layout,
-    );
-  // A recovery copy is enough to close on, but not to change versions on: the
-  // layout belongs to the version being left. Save it once more, then ask.
-  const saveForVersionChange = useRef(async () => {});
-  saveForVersionChange.current = async () => {
-    for (const { layout } of unwritten())
-      if (!paused.current.has(layout.id)) edit(layout.id, (value) => ({ ...value }));
-    await Promise.all(writers.current.values());
-    const left = unwritten();
-    if (!left.length) return;
-    for (const { layout: draft } of left) {
-      const { id } = draft;
-      if (paused.current.has(id)) continue;
-      const disk = written.current.get(id)!;
-      paused.current.set(id, "merge");
-      setRecoveries((all) => [
-        { draft, base: disk.layout, disk, active: true },
-        ...all.filter((r) => !r.active || r.draft.id !== id),
-      ]);
-    }
-    throw new VersionChangeRefused(
-      `The layout of “${left[0]!.layout.title}” could not be saved. Open that canvas and choose Review changes, then try again.`,
-    );
-  };
 
   function resolveDraft(review: Recovery, choice: "restore" | "discard") {
     const { id } = review.draft;

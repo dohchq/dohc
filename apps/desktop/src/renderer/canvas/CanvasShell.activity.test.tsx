@@ -81,6 +81,7 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
   ];
   const open = { version: versionName ? "v1" : "main", lookups: true, home: true };
   const appOpens: string[] = [];
+  const writes: { relativePath: string; text: string; expectedVersionId?: string }[] = [];
   let round: ((message: VersionRoundMessage) => void) | undefined;
   const held: { lookup?: Promise<void> } = {};
   const cache = new WorkspaceFileListingCache();
@@ -124,6 +125,11 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
       if (text === undefined) throw new Error(`No ${relativePath}`);
       reads.layouts += 1;
       return { text, contentHash: text, truncated: false };
+    },
+    writeWorkspaceText: async (write: { relativePath: string; text: string }) => {
+      writes.push(write);
+      texts.set(write.relativePath, write.text);
+      return { status: "written", contentHash: write.text };
     },
     describeWorkReferences: async ({ references }: { references: string[] }) => {
       reads.links += 1;
@@ -269,7 +275,14 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
     act(() => round!({ kind: "end", roundId: 1, changed: true, activeVersionId }));
     await settle();
   };
+  // Another version's canvases, with no widgets on them.
+  const clearCanvases = () => {
+    for (const [path, text] of texts)
+      texts.set(path, JSON.stringify({ ...JSON.parse(text), cards: [] }));
+  };
   return {
+    writes,
+    clearCanvases,
     after,
     apps,
     open,
@@ -467,4 +480,63 @@ it("takes back a widget's move and removal with the Undo key, but not while a te
   expect(at()).toBe(moved);
   // Its notice's Undo is used up.
   expect(screen.queryByText("Removed from canvas.")).toBeNull();
+});
+
+it("keeps the Undo key to the version its steps were made in", async () => {
+  const home = await openHome([card], undefined, "Cheaper trip");
+  const widget = () => document.querySelector(`[data-current-canvas] [data-cv-id="${card.id}"]`);
+  const undo = async () => {
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    fireEvent.keyDown(document.body, { key: "z", code: "KeyZ", ctrlKey: true });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(300)));
+  };
+  const remove = async () => {
+    fireEvent.click(widget()!.querySelector('[aria-label="Widget settings"]')!);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove from canvas", hidden: true }));
+    await waitFor(() => expect(widget()).toBeNull());
+  };
+  await remove();
+  await undo();
+  expect(widget()).not.toBeNull();
+  await remove();
+  home.clearCanvases();
+  await home.changeVersion("main");
+  expect(screen.queryByText("Removed from canvas.")).toBeNull();
+  await undo();
+  expect(widget()).toBeNull();
+});
+
+it("saves several widgets moved or removed together into the open version", async () => {
+  const other = {
+    ...card,
+    id: "00000000-0000-4000-8000-000000000002",
+    bounds: { ...card.bounds, x: 500 },
+  };
+  const home = await openHome([card, other], undefined, "Cheaper trip");
+  const press = async (key: string, more: KeyboardEventInit = {}) => {
+    fireEvent.keyDown(document.activeElement!, { key, code: key, ...more });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(300)));
+  };
+  const last = () => home.writes.at(-1)!;
+  const canvas = document.querySelector<HTMLElement>("[data-current-canvas]")!;
+  act(() => canvas.querySelector<HTMLElement>(".cv-grip")!.focus());
+  await press("a", { code: "KeyA", ctrlKey: true });
+  await press("ArrowRight");
+  await waitFor(() => expect(home.writes.length).toBeGreaterThan(0));
+  const moved = JSON.parse(last().text).cards as Card[];
+  expect(moved.every(({ id, bounds }) => bounds.x > (id === other.id ? 500 : 0))).toBe(true);
+  await press("Delete");
+  await waitFor(() => expect(JSON.parse(last().text).cards).toEqual([]));
+  expect(home.writes.every(({ expectedVersionId }) => expectedVersionId === "v1")).toBe(true);
+});
+
+it("offers a canvas whose creation was interrupted only in the version it was started in", async () => {
+  const plan = JSON.stringify(newCanvas("Copy of Fair"));
+  localStorage.setItem("dohc:canvas:home:pending:v1", plan);
+  const home = await openHome([], undefined, "Cheaper trip");
+  const resume = () => screen.queryAllByRole("button", { name: "Resume creating Copy of Fair" });
+  expect(resume().length).toBeGreaterThan(0);
+  await home.changeVersion("main");
+  expect(resume()).toEqual([]);
+  expect(localStorage.getItem("dohc:canvas:home:pending:v1")).toBe(plan);
 });

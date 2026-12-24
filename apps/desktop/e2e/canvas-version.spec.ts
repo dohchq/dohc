@@ -135,6 +135,8 @@ test("@canvas-cutover-home a widget never shows other work a version keeps at it
         path: "garden/index.html",
         contents: "<!doctype html><title>Garden</title><p>Main garden</p>",
       },
+      { path: "shed/index.html", contents: "<!doctype html><title>Shed</title><p>Shed</p>" },
+      { path: "club/app.publish.json", contents: "{}" },
     ]);
     desktop = await launchDesktopApp({ workspace: temp });
     const { page } = desktop;
@@ -210,6 +212,16 @@ test("@canvas-cutover-home a widget never shows other work a version keeps at it
     await expect(booked).toContainText("Two seats");
     await expect(gone).toHaveCount(0);
     await page.screenshot({ path: shot("4-renamed-and-merged") });
+
+    // An app stays itself when it gains an app.publish.json, and is gone once its page is part of another app.
+    const shed = await placeCanvasApp(page, "shed");
+    await writeWorkspaceFiles(temp, [{ path: "garden/app.publish.json", contents: "{}" }]);
+    await renameInDohc(page, "shed/index.html", "club/index.html");
+    await expect(gone).toHaveCount(1);
+    await expect(shed).toHaveCount(0);
+    await expect(garden).toHaveCount(1);
+    await expect(canvasWidget(page, "club")).toHaveCount(0);
+    await page.screenshot({ path: shot("5-moved-app") });
     // The version it was made in keeps its own name for it.
     await agent(temp, "switch", "Seats");
     await expect(version).toContainText("Seats");
