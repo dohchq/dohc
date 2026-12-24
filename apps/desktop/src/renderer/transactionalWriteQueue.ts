@@ -629,12 +629,18 @@ export class WriteQueue {
           }
         }
         // Someone else saved the very value a refused change held, so nothing of it is unsaved.
+        // A saved page from before the conflict says nothing.
         for (const row of rows) {
           const key = JSON.stringify(row.id);
           const shows = (fieldId: string, value: AppBackendJson) =>
             Object.hasOwn(row.values, fieldId) && sameValue(value, row.values[fieldId]!);
           for (const [fieldId, held] of this.held.get(key) ?? [])
-            if (held.conflict && shows(fieldId, held.value)) this.release(key, fieldId);
+            if (
+              held.conflict &&
+              shows(fieldId, held.value) &&
+              !(held.base !== undefined && row.version < held.base)
+            )
+              this.release(key, fieldId);
           // Someone else changed what we saved, which is ours no more. A copy read from before it says nothing.
           for (const [fieldId, saved] of this.saved.get(key) ?? [])
             if (

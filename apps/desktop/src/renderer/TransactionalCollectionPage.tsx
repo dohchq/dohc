@@ -2074,7 +2074,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       fieldId: string,
       value: AppBackendJson | undefined,
       openedOn?: AppBackendJson,
-      label = "Saved the edit",
+      /** Dragged to a value the view shows, which needs no editor for the field. */
+      moved = false,
     ): number => {
       const now = live.current,
         recordKey = JSON.stringify(row.id),
@@ -2100,7 +2101,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         return queue.hold(row, field, value, RECORD_CHANGED, { ...kept, conflict: true });
       }
       const operation = now.editOperation(fieldId);
-      if (!operation || !now.editable.has(fieldId))
+      if (!operation || !(moved || now.editable.has(fieldId)))
         return queue.hold(row, field, value ?? null, RULES_DISALLOW, kept);
       if (value === undefined)
         return queue.hold(row, field, null, `Enter a value ${field.name} can take.`, kept);
@@ -2113,7 +2114,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
           name,
           operationId: operation.operationId,
           values: { [fieldId]: { value, under: field } },
-          label,
+          label: moved ? "Moved the record" : "Saved the edit",
           ...(seen === undefined ? {} : { seen: { [fieldId]: seen } }),
         },
         view,
@@ -3955,7 +3956,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                 }}
                 canMove={(fieldId) => editOperation(fieldId) !== undefined}
                 onMove={(row, fieldId, value, openedOn) => {
-                  if (!disabled) commitTo(row, fieldId, value, openedOn, "Moved the record");
+                  if (!disabled) commitTo(row, fieldId, value, openedOn, true);
                 }}
               />
             </PreloadableFallback>

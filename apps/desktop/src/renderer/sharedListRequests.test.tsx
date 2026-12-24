@@ -315,6 +315,29 @@ it("reads a list once for a Refresh that also brings files", async () => {
   expect(asked).toEqual(["describe", "invoke"]);
 });
 
+it("reads a new list again when the list of Collections, read later, says it gives something else", async () => {
+  cleanup();
+  granted = [];
+  render(<Window />);
+  await pass(3_000);
+  asked = [];
+  // The same as the list read itself.
+  granted = [{ ...stock, datasetPath: null }];
+  await tell({ ...changed, held: true } as never);
+  await pass(31_000);
+  expect(asked.filter((action) => action === "describe")).toEqual([]);
+
+  cleanup();
+  granted = [];
+  render(<Window />);
+  await pass(3_000);
+  asked = [];
+  granted = [{ ...stock, revision: 2, revisionSha256: "b".repeat(64), datasetPath: null }];
+  await tell({ ...changed, held: true } as never);
+  await pass(31_000);
+  expect(asked.filter((action) => action === "describe")).toHaveLength(1);
+}, 30_000);
+
 it("reads only the records after changes made here, once for several at once", async () => {
   for (let change = 0; change < 3; change++) recordsChanged({ workspaceId: ID, datasetId: id(1) });
   await pass(3_000);

@@ -182,12 +182,11 @@ export function SharedCanvasList(props: Props) {
   useEffect(() => {
     const before = toldGrant.current;
     if (before === grant) return;
-    // The first answer comes with the list's own first read.
-    if (before === undefined || grant === ownGrant) {
+    if (grant === ownGrant) {
       toldGrant.current = grant;
       return;
     }
-    // A read that is due or out answers first, and then this looks again.
+    // A read that is due or out, as the first one, answers first, and then this looks again.
     if (reading.current > 0 || (soon.current !== undefined && wanted.current === "list")) return;
     toldGrant.current = grant;
     readSoon("list");

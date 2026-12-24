@@ -1112,20 +1112,25 @@ export function registerSharedViewsIpcHandlers<
                 pull.room = roomShareId;
                 const share = { shareId: roomShareId, since };
                 if (roomWait.failed) {
-                  // The window reads the Room itself once it hears that it works.
+                  // It works again only once the Room itself reads, not when its log answers.
                   await readLog(share);
-                  turn(false);
-                  return false;
+                  return true;
                 }
                 const probe = await waitPast(share, reached);
                 return !probe.unchanged || probe.levelChanged === true;
               },
               end,
             )
-            .catch(() => {
-              turn(true);
-              return false;
-            });
+            .then(
+              (read) => {
+                if (read) turn(false);
+                return read;
+              },
+              () => {
+                turn(true);
+                return false;
+              },
+            );
           const quiet = { unchanged: true };
           try {
             const probe = await Promise.race([

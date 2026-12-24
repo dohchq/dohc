@@ -320,6 +320,33 @@ describe("a pull that waits at the relay", () => {
     expect(await pull(h)).toMatchObject({ ok: true, held: true, askRoom: true });
   });
 
+  it("doesn't take a log that answers for a Room it can read again", async () => {
+    const { h, parked } = await waiting();
+    let broken = true;
+    const read = vi.fn(async () => {
+      if (broken) throw new Error("Room request failed (503)");
+    });
+    h.followRoom.mockImplementation(async (_workspaceId, wait) => {
+      if (!(await wait("room-share", 7, () => undefined))) return false;
+      await read();
+      return true;
+    });
+    const park = h.probeLog.getMockImplementation()!;
+    h.probeLog.mockImplementation(async (input) =>
+      input.shareId === "room-share" ? { unchanged: false, hasOps: true } : await park(input),
+    );
+    expect(await pull(h)).toMatchObject({ ok: true, held: true, askRoom: true });
+    // The message can't be read yet, so the next wait waits on the share, and asks for it once.
+    const second = pull(h);
+    await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(parked.at(-1)!.signal.aborted).toBe(false);
+    await h.invoke(sharedViewAccessOperations.endSharedViewWait.channel, payload);
+    expect(await second).not.toHaveProperty("askRoom");
+    broken = false;
+    expect(await pull(h)).toMatchObject({ ok: true, held: true, askRoom: true });
+  });
+
   it("still asks about the Room when it works again as the share's files change", async () => {
     const { h } = await waiting();
     room(h);

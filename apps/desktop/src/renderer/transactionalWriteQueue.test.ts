@@ -621,6 +621,15 @@ describe("what a person has seen", () => {
     expect(state(page, 1, name)).toBeUndefined();
   });
 
+  it("keeps a held value when an older saved page shows the same one", async () => {
+    const { queue, page } = open(host());
+    queue.hold(at(3, {}), name, "Mine", "This record changed first.", { conflict: true, base: 3 });
+    page.readShown(page.readStarted(), [at(1, { name: "Mine" })]);
+    expect(state(page, 1, name)).toBe("refused");
+    page.readShown(page.readStarted(), [at(4, { name: "Mine" })]);
+    expect(state(page, 1, name)).toBeUndefined();
+  });
+
   it("does not follow a version it had to read over a value the person never saw", async () => {
     const given = host(),
       { queue, page } = open(given);
