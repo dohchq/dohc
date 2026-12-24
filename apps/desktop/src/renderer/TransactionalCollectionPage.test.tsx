@@ -840,6 +840,44 @@ describe("the changes this computer kept for the owner of a Collection on a serv
     expect(sent(invoke, create)).toHaveLength(1);
   });
 
+  it.each(["before it signs out", "while nobody is signed in", "after the next one signed in"])(
+    "neither shows nor sends the first account's row to the next one, in a list that just moved, when it is entered %s",
+    async (entered) => {
+      handleOfflineWriteSessionChange("one");
+      const { props, rerender, invoke, onError } = setup({ owner: true });
+      await screen.findByText("Alice");
+      movedAnswer(invoke);
+      await typeRow("Secret town");
+      const enter = async (at: string) => {
+        if (at !== entered) return;
+        fireEvent.keyDown(editorInput(), { key: "Enter" });
+        // Main refuses it unsent, as the list is on a server by now.
+        await waitFor(() => expect(sent(invoke, create)).toHaveLength(1));
+      };
+      await enter("before it signs out");
+      act(() => handleOfflineWriteSessionChange(null));
+      await enter("while nobody is signed in");
+      act(() => handleOfflineWriteSessionChange("two"));
+      await enter("after the next one signed in");
+      const onSaveChanges = vi.fn(async () => ({ notKept: [], gone: [] }));
+      rerender(
+        <TransactionalCollectionPage {...props} {...onServer([])} onSaveChanges={onSaveChanges} />,
+      );
+      await screen.findByText("Alice");
+      await waitFor(() => expect(document.body.textContent).not.toContain("Secret town"));
+      expect(inputs()).not.toContain("Secret town");
+      // The next account's page works, and its own row is the only one that goes or is kept.
+      await typeRow("Porto");
+      fireEvent.keyDown(editorInput(), { key: "Enter" });
+      await waitFor(() => expect(sent(invoke, create)).toHaveLength(2));
+      expect(JSON.stringify(sent(invoke, create)[1])).toContain("Porto");
+      expect(JSON.stringify(onSaveChanges.mock.calls)).toContain("Porto");
+      expect(JSON.stringify(onSaveChanges.mock.calls)).not.toContain("Secret town");
+      expect(JSON.stringify(onError.mock.calls)).not.toContain("Secret town");
+      expect(collectionWriteFailures()).toEqual([]);
+    },
+  );
+
   it("keeps the next account's own row in a list that moved, on a page the account before opened", async () => {
     handleOfflineWriteSessionChange("one");
     const { props, rerender, invoke } = setup({ owner: true });
