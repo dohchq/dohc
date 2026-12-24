@@ -871,7 +871,8 @@ pub fn journal_version_create_in_tx(
     let mut sent = Vec::with_capacity(fork_snapshots.len());
     for mut row in fork_snapshots {
         let object_id = row["objectId"].as_str().unwrap_or_default().to_owned();
-        if large.contains(&object_id) {
+        // It can be text in this version and large in another.
+        if large.contains(&object_id) && row["contentKind"] == "binary" {
             let file = LargeFile {
                 workspace_id: record.workspace_id.clone(),
                 version_id: record.version_id.clone(),

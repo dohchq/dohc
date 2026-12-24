@@ -1412,48 +1412,115 @@ fn a_small_film_of_a_draft_can_change_on_either_computer() {
     }
 }
 
-/// An ordinary file can become text, and none of its edits may be lost, also
-/// when the file is large again in another version.
+/// `note.txt` with the text "one" in a draft on two computers. It was a large
+/// film first, and is one again in the main version if `is_large_again`.
+fn with_a_note(is_large_again: bool) -> (Relay, Computer, Computer) {
+    let relay = Relay::default();
+    let mut desk = Computer::new("desk", &relay);
+    let mut laptop = Computer::new("laptop", &relay);
+    desk.save("film.mov", 1);
+    desk.save("film.mov", 0);
+    settle(&relay, &mut [&mut desk, &mut laptop]);
+    if is_large_again {
+        laptop.fork();
+        laptop.rename_in("draft", "film.mov", "note.txt");
+        laptop.write_in("draft", "note.txt", "one");
+        desk.roll_back("film.mov");
+    } else {
+        desk.rename("film.mov", "note.txt");
+        desk.write_in("main", "note.txt", "one");
+        settle(&relay, &mut [&mut desk, &mut laptop]);
+        desk.fork();
+    }
+    settle(&relay, &mut [&mut desk, &mut laptop]);
+    assert_eq!(
+        desk.tracks("main", "film.mov") == Some(true),
+        is_large_again
+    );
+    (relay, desk, laptop)
+}
+
+fn a_note(text: &str) -> String {
+    format!("note.txt {}", hex_sha256(text.as_bytes()))
+}
+
 #[test]
 fn text_that_once_was_a_large_film_still_syncs() {
     for is_large_again in [false, true] {
-        let relay = Relay::default();
-        let mut desk = Computer::new("desk", &relay);
-        let mut laptop = Computer::new("laptop", &relay);
-        desk.save("film.mov", 1);
-        desk.save("film.mov", 0);
-        settle(&relay, &mut [&mut desk, &mut laptop]);
-        if is_large_again {
-            laptop.fork();
-            laptop.rename_in("draft", "film.mov", "note.txt");
-            laptop.write_in("draft", "note.txt", "one");
-            desk.roll_back("film.mov");
-        } else {
-            desk.rename("film.mov", "note.txt");
-            desk.write_in("main", "note.txt", "one");
-            settle(&relay, &mut [&mut desk, &mut laptop]);
-            desk.fork();
-        }
-        settle(&relay, &mut [&mut desk, &mut laptop]);
+        let (relay, mut desk, mut laptop) = with_a_note(is_large_again);
         for text in ["two", "three"] {
             desk.write_in("draft", "note.txt", text);
-            let digest = hex_sha256(text.as_bytes());
             settle(&relay, &mut [&mut desk, &mut laptop]);
-            assert_eq!(laptop.files_in("draft"), format!("note.txt {digest}"));
+            assert_eq!(laptop.files_in("draft"), a_note(text));
             // While the file is large in another version, it keeps its name.
             if !is_large_again {
                 laptop.rename_in("draft", "note.txt", "list.txt");
                 laptop.rename_in("draft", "list.txt", "note.txt");
             }
             settle(&relay, &mut [&mut desk, &mut laptop]);
-            assert_eq!(desk.files_in("draft"), format!("note.txt {digest}"));
+            assert_eq!(desk.files_in("draft"), a_note(text));
             assert_eq!(desk.questions() + laptop.questions(), 0);
         }
         assert_eq!(laptop.files(), desk.files());
-        assert_eq!(
-            desk.tracks("main", "film.mov") == Some(true),
-            is_large_again
-        );
+
+        desk.fork_from("draft", "copy");
+        settle(&relay, &mut [&mut desk, &mut laptop]);
+        assert_eq!(laptop.files_in("copy"), a_note("three"));
+        laptop.write_in("copy", "note.txt", "four");
+        settle(&relay, &mut [&mut desk, &mut laptop]);
+        assert_eq!(desk.files_in("copy"), a_note("four"));
+        assert_eq!(desk.questions() + laptop.questions(), 0);
+    }
+}
+
+/// Text follows its own rules where two computers change it at once.
+#[test]
+fn two_edits_of_text_that_once_was_a_large_film_settle() {
+    for is_large_again in [false, true] {
+        let (relay, mut desk, mut laptop) = with_a_note(is_large_again);
+        desk.write_in("draft", "note.txt", "desk");
+        laptop.write_in("draft", "note.txt", "laptop");
+        settle(&relay, &mut [&mut desk, &mut laptop]);
+        assert_eq!(desk.questions(), 1);
+        desk.choose(ResolveConflictKind::ApplyIncoming);
+        settle(&relay, &mut [&mut desk, &mut laptop]);
+        assert_eq!(desk.questions() + laptop.questions(), 0);
+        assert_eq!(laptop.files_in("draft"), desk.files_in("draft"));
+        let changes = relay.file_changes();
+        desk.sync();
+        laptop.sync();
+        assert_eq!(relay.file_changes(), changes);
+        laptop.write_in("draft", "note.txt", "both");
+        settle(&relay, &mut [&mut desk, &mut laptop]);
+        assert_eq!(desk.files_in("draft"), a_note("both"));
+        assert_eq!(desk.questions() + laptop.questions(), 0);
+        assert_eq!(relay.file_changes(), changes + 1);
+    }
+}
+
+/// Only a large film is sent as it is now. Of text, others get every edit.
+#[test]
+fn every_edit_of_text_that_once_was_a_large_film_is_sent() {
+    for is_large_again in [false, true] {
+        let (relay, mut desk, mut laptop) = with_a_note(is_large_again);
+        desk.syncs = false;
+        for text in ["two", "three", "four"] {
+            desk.write_in("draft", "note.txt", text);
+        }
+        let edits = "SELECT group_concat(moment_id,',' ORDER BY moment_order) FROM (\
+               SELECT * FROM moments WHERE version_id='draft' ORDER BY moment_order DESC LIMIT 3)";
+        let made = desk.text(edits);
+        desk.engine
+            .write_with(&NoFaults, |tx| {
+                for moment in made.split(',') {
+                    journal_moment_append_in_tx(tx, "ws", moment).unwrap();
+                }
+                Ok::<_, DomainError>(())
+            })
+            .unwrap();
+        settle(&relay, &mut [&mut desk, &mut laptop]);
+        assert_eq!(laptop.text(edits), made);
+        assert_eq!(laptop.files_in("draft"), a_note("four"));
     }
 }
 

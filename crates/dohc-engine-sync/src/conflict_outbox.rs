@@ -3,8 +3,8 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use crate::SyncError;
 
 use crate::conflict_resolve_v1::{
-    BuiltConflictResolveV1, ConflictResolveEnvelopeContext, ValidatedConflictResolveV1,
-    validate_conflict_resolve_v1,
+    BuiltConflictResolveV1, ConflictResolveEnvelopeContext, HeadContentKindV1,
+    ValidatedConflictResolveV1, validate_conflict_resolve_v1,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,7 +67,10 @@ pub(crate) fn persist_local_conflict_resolve_v1_in_tx(
     let payload = &validated.payload;
     let mut large = std::collections::BTreeSet::new();
     for head in [&payload.current, &payload.incoming, &payload.result] {
+        // Text goes by the ordinary rules, also where another version has the
+        // file large.
         if let Some(head) = head.present()
+            && head.content_kind == HeadContentKindV1::Binary
             && dohc_engine_storage::is_large_file(tx, &payload.workspace_id, &head.object_id)?
         {
             large.insert(&head.object_id);
