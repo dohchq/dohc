@@ -522,6 +522,64 @@ describe("workspaceEngineCapture relay sync materialization", () => {
     return result;
   }
 
+  it.each<{
+    page: string;
+    named?: true;
+    also?: Pick<RelayMaterializedPath, "path" | "operation" | "contentKind">;
+    before?: (root: string) => Promise<void>;
+  }>([
+    { page: "text and an image", named: true },
+    {
+      page: "a file deleted",
+      also: { path: "notes/c.md", operation: "delete", contentKind: "text" },
+    },
+    {
+      page: "a protected file",
+      also: { path: "notes/.env", operation: "write", contentKind: "secret" },
+    },
+    { page: "a text file's copy kept", before: (root) => write(root, "notes/a.md", "mine\n") },
+    {
+      page: "an image's copy kept",
+      before: (root) => write(root, "notes/a.png", new Uint8Array([0, 1])),
+    },
+    {
+      page: "a folder behind a link",
+      before: async (root) => {
+        await mkdir(join(root, "real"));
+        await symlink(join(root, "real"), join(root, "notes"), "junction");
+      },
+    },
+  ])("names a page's files to capture only when it can check them alone: $page", async (page) => {
+    const root = await createTestScratch("relay-written-files-");
+    await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
+    await write(root, ".dohc/engine/secret.key", "key");
+    const loopback = new VersionedLoopbackEngine();
+    const main = { workspace: WORKSPACE_ID, versionId: "main", origin: "sync" as const };
+    loopback.seedTextFile({ ...main, path: "notes/a.md", text: "theirs\n" });
+    loopback.seedBinaryFile({ ...main, path: "notes/a.png", bytes: [0, 2] });
+    loopback.seedSecretFile({ ...main, path: "notes/.env", text: "A=2\n" });
+    await page.before?.(root);
+    const paths = ["notes/a.md", "notes/a.png"];
+    const change = { versionId: "main", operation: "write" } as const;
+    const changed: RelayMaterializedPath[] = [
+      { ...change, path: "notes/a.md", contentKind: "text" },
+      { ...change, path: "notes/a.png", contentKind: "binary" },
+    ];
+    if (page.also) changed.push({ ...page.also, versionId: "main" });
+    const requests: Request[] = [];
+    const engine = liveCapture(root, loopback, { requests });
+    try {
+      await engine.runRelaySync((materializePage) =>
+        deliverRelayPage(materializePage, { fastForwardedPaths: changed }),
+      );
+      expect(await readFile(join(root, "notes/a.md"), "utf8")).toBe("theirs\n");
+      const looks = requests.filter((request) => request.method === "capture.reconcile");
+      expect(looks.map((request) => request.params)).toEqual([page.named ? { paths } : {}]);
+    } finally {
+      await engine.stop();
+    }
+  });
+
   // Data-safety gate finding: the relay fetch cursor must only commit after
   // the pulled state is safely on disk. A failed materialization leaves the
   // cursor un-advanced so the next pass retries the same ops.

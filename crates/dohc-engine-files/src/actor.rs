@@ -23,7 +23,7 @@ use crate::reconcile::{
 };
 use crate::scan::{ScanOutcome, Scanner};
 use crate::watch::MAX_SCOPED_WATCH_HINTS;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::sync_channel as std_sync_channel;
@@ -172,6 +172,14 @@ enum Command {
     },
     OfferRetireCandidates {
         paths: Vec<String>,
+    },
+    ExpectPulled {
+        written: BTreeMap<String, Option<String>>,
+        gone: Vec<String>,
+        reply: oneshot::Sender<bool>,
+    },
+    RescanIfOwed {
+        reply: oneshot::Sender<bool>,
     },
     StatHints {
         unless_revision: Option<u64>,
@@ -469,6 +477,36 @@ impl FilesHandle {
             .map_err(|_| FilesError::ActorUnavailable)
     }
 
+    /// Have the next pass read files dohc just wrote for a pull. See
+    /// [`ReconcileController::expect_pulled`]. Commands run in order, so a
+    /// reconcile sent after this reads them.
+    pub async fn expect_pulled(
+        &self,
+        written: BTreeMap<String, Option<String>>,
+        gone: Vec<String>,
+    ) -> Result<bool, FilesError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.tx
+            .send(Command::ExpectPulled {
+                written,
+                gone,
+                reply,
+            })
+            .await
+            .map_err(|_| FilesError::ActorUnavailable)?;
+        reply_rx.await.map_err(|_| FilesError::ActorUnavailable)
+    }
+
+    /// See [`ReconcileController::rescan_if_owed`].
+    pub async fn rescan_if_owed(&self) -> Result<bool, FilesError> {
+        let (reply, reply_rx) = oneshot::channel();
+        self.tx
+            .send(Command::RescanIfOwed { reply })
+            .await
+            .map_err(|_| FilesError::ActorUnavailable)?;
+        reply_rx.await.map_err(|_| FilesError::ActorUnavailable)
+    }
+
     /// The committed manifest's entries a scan matched on disk (see
     /// [`ReconcileController::stat_hints`]), or `None` when the manifest is
     /// still at `unless_revision`. Commands run
@@ -674,6 +712,17 @@ fn worker_main(
             }
             Command::OfferRetireCandidates { paths } => {
                 controller.offer_retire_candidates(paths);
+            }
+            Command::ExpectPulled {
+                written,
+                gone,
+                reply,
+            } => {
+                let max_files = scanner.bounds().max_files;
+                let _ = reply.send(controller.expect_pulled(written, &gone, max_files));
+            }
+            Command::RescanIfOwed { reply } => {
+                let _ = reply.send(controller.rescan_if_owed());
             }
             Command::StatHints {
                 unless_revision,

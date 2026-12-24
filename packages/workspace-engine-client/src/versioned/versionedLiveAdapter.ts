@@ -1935,8 +1935,12 @@ export class VersionedLiveAdapter implements HistoryOperationsStore {
     return this.workspaceRequest(WORKSPACE_METHOD.captureFlush, {});
   }
 
-  async reconcileCapture(): Promise<CaptureFlushResult> {
-    return this.workspaceRequest(WORKSPACE_METHOD.captureReconcile, {});
+  /** Check the whole folder, or only `paths` when a pull wrote those files and no others. */
+  async reconcileCapture(paths?: readonly string[]): Promise<CaptureFlushResult> {
+    return this.workspaceRequest(
+      WORKSPACE_METHOD.captureReconcile,
+      paths ? { paths: [...paths] } : {},
+    );
   }
 
   /** Restart capture that stopped, then flush once. */

@@ -1046,6 +1046,23 @@ impl ActorHandle {
         self.run(move |_, _| Ok(work())).await
     }
 
+    /// [`Self::between_writes`], where `work` can ask for the digest of a path's
+    /// head in the version the root holds, `None` for a path without one.
+    pub async fn between_writes_with_heads<R: Send + 'static>(
+        &self,
+        workspace_id: String,
+        work: impl FnOnce(
+            &mut dyn FnMut(&str) -> Result<Option<String>, RuntimeError>,
+        ) -> Result<R, RuntimeError>
+        + Send
+        + 'static,
+    ) -> Result<R, RuntimeError> {
+        self.run(move |store, _| {
+            work(&mut |path| materialization::active_head_sha(store, &workspace_id, path))
+        })
+        .await
+    }
+
     async fn run_with_registrations<R: Send + 'static>(
         &self,
         work: impl FnOnce(

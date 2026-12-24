@@ -24,7 +24,7 @@ pub(crate) struct Home {
     pub(crate) transport: InProcessTransport<EngineService>,
     pub(crate) handle: WorkspaceHandle,
     id: std::sync::atomic::AtomicU64,
-    relay: Option<Value>,
+    pub(crate) relay: Option<Value>,
     // Last, so the engine lets go of its files before the folder is deleted.
     pub(crate) scratch: ScratchDir,
 }

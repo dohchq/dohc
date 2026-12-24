@@ -312,3 +312,55 @@ fn only_writes_found_in_place_lose_their_identity() {
     assert!(!writes.consume("ws", "twice.md", "next"));
     assert!(writes.consume("other", "earlier.md", "old"));
 }
+
+/// A look at named files meets only dohc's last write to each, and only when
+/// that write is the file's head.
+#[test]
+fn a_look_at_named_files_expects_the_last_write_to_each() {
+    let heads = |paths: &[(&str, Option<&str>)]| -> BTreeMap<String, Option<String>> {
+        paths
+            .iter()
+            .map(|(path, head)| ((*path).to_owned(), head.map(str::to_owned)))
+            .collect()
+    };
+    let recorded = || {
+        let writes = SelfWriteSuppression::default();
+        for (path, shas) in [
+            ("once.md", &["now"][..]),
+            ("twice.md", &["now", "now"][..]),
+            ("later.md", &["old", "now"][..]),
+        ] {
+            for sha in shas {
+                writes.record("ws", path, sha);
+            }
+        }
+        writes
+    };
+
+    let writes = recorded();
+    writes.record("other", "seen.md", "now");
+    let written = [
+        ("once.md", Some("now")),
+        ("twice.md", Some("now")),
+        ("later.md", Some("now")),
+    ];
+    let mut named = heads(&written);
+    named.insert("seen.md".to_owned(), Some("now".to_owned()));
+    let mut expected = heads(&written);
+    expected.insert("seen.md".to_owned(), None);
+    assert_eq!(writes.last_unseen("ws", named), Some(expected));
+    assert!(!writes.consume("ws", "later.md", "old"));
+    for path in ["once.md", "twice.md"] {
+        assert!(writes.consume("ws", path, "now"), "{path}");
+        assert!(!writes.consume("ws", path, "now"), "{path}");
+    }
+
+    // The head moved on without a write that landed, or the file is gone.
+    for head in [Some("newer"), None] {
+        let writes = recorded();
+        let named = heads(&[("later.md", Some("now")), ("once.md", head)]);
+        assert_eq!(writes.last_unseen("ws", named), None);
+        assert!(writes.consume("ws", "later.md", "old"), "nothing forgotten");
+        assert!(writes.consume("ws", "once.md", "now"), "nothing forgotten");
+    }
+}

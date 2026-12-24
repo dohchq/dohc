@@ -4,7 +4,7 @@ use super::*;
 use crate::capture_after_switch::{Home, WS, sha};
 use crate::large_files::{FILM, LARGE, content, head, save, store, track_film};
 
-async fn device(relay: &FakeRelay) -> Home {
+pub(super) async fn device(relay: &FakeRelay) -> Home {
     let home = Home::on_relay(json!({
         "baseUrl": relay.base_url,
         "bearerToken": BEARER,
@@ -16,12 +16,12 @@ async fn device(relay: &FakeRelay) -> Home {
     home
 }
 
-async fn claim(home: &Home) {
+pub(super) async fn claim(home: &Home) {
     home.call("sync.claim", json!({"workspaceId": WS})).await;
 }
 
 /// Send everything `home` has, and let the other device pull it.
-async fn push(home: &Home, relay: &FakeRelay) {
+pub(super) async fn push(home: &Home, relay: &FakeRelay) {
     loop {
         let sent = home.call("sync.push", json!({"workspaceId": WS})).await;
         if sent["hasMore"] != true {

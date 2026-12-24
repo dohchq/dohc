@@ -913,6 +913,8 @@ pub(crate) struct DriverStatus {
     collection_release_generation: std::sync::atomic::AtomicU64,
     lease_offer_seen: std::sync::atomic::AtomicU64,
     secret_key: std::sync::Mutex<SecretKeyStatus>,
+    /// See [`DriverStatus::need_new_seed`].
+    needs_new_seed: std::sync::atomic::AtomicBool,
 }
 
 /// What capture knows about the workspace's secret key since it opened the
@@ -1009,6 +1011,19 @@ pub(crate) struct StatusSnapshot {
 }
 
 impl DriverStatus {
+    /// dohc changed History without leaving capture the identity of what it
+    /// wrote: a delete, a move, an image or a protected file. If someone puts
+    /// the file before that change back before a pass has seen it, it looks
+    /// unchanged to the running layer. Only a layer seeded from History since
+    /// can tell.
+    pub(crate) fn need_new_seed(&self) {
+        self.needs_new_seed.store(true, Ordering::Release);
+    }
+
+    pub(crate) fn needs_new_seed(&self) -> bool {
+        self.needs_new_seed.load(Ordering::Acquire)
+    }
+
     pub(crate) fn deferred_writes(&self) -> Vec<String> {
         crate::lock(&self.deferred_writes).keys().cloned().collect()
     }
@@ -2941,6 +2956,8 @@ impl DriverEnv for RealEnv {
         };
         #[cfg(feature = "harness")]
         drop(gate_wait);
+        // Cleared before the seed is read, so a later change asks again.
+        self.status.needs_new_seed.store(false, Ordering::Release);
         let _links_hold = self.actor.hold_link_drain();
         #[cfg(feature = "harness")]
         let actor_before = self
@@ -2989,6 +3006,7 @@ impl DriverEnv for RealEnv {
                 // Empty is the conservative capture fallback, but a failed
                 // authoritative seed read can never prove a fresh import.
                 self.status.mark_degraded();
+                self.status.need_new_seed();
                 let seed = ManifestSeed::Existing {
                     manifest: None,
                     folders: None,

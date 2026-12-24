@@ -3041,14 +3041,17 @@ export function createWorkspaceEngineCapture(
   // Applies engine-owned state to the workspace folder, registering each
   // delete as an expected removal so the watcher does not read it as a user
   // edit. Throws on the first failed operation; that operation's registration
-  // is cancelled so it can never swallow a later real user edit.
+  // is cancelled so it can never swallow a later real user edit. Returns the
+  // files capture can check on their own: text the engine itself wrote, and
+  // images with no copy kept.
   async function materialize(
     operations: readonly MaterializeOperation[],
     policy: WorkspaceEnginePolicySnapshot,
     // Keep a copy promises a copy, even of bytes History recorded earlier.
     copy: "unrecorded" | "always" = "unrecorded",
     engineHeads?: { path: string; diskSha256: string | null }[],
-  ): Promise<void> {
+  ): Promise<string[]> {
+    const written: string[] = [];
     let context:
       | Promise<{ engine: Awaited<ReturnType<typeof engineStore>>; versionId: string }>
       | undefined;
@@ -3204,6 +3207,7 @@ export function createWorkspaceEngineCapture(
           copied = checked.kept;
           if (engineHeads && operation.kind === "write" && checked.engine) {
             engineHeads.push({ path: operation.path, diskSha256: checked.engine.diskSha256 });
+            written.push(operation.path);
             continue;
           }
         } else {
@@ -3218,6 +3222,7 @@ export function createWorkspaceEngineCapture(
           await diskWriter.writeTextFile(absolute, operation.text);
         } else if (operation.kind === "write-binary") {
           await diskWriter.writeBinaryFile(absolute, operation.bytes);
+          if (!copied) written.push(operation.path);
         } else {
           await diskWriter.deletePath(absolute);
         }
@@ -3232,6 +3237,7 @@ export function createWorkspaceEngineCapture(
         if (keptProtected) await reportProtectedCopies();
       }
     }
+    return written;
   }
 
   // The secret half of a version switch: protected files follow the
@@ -9452,12 +9458,14 @@ export function createWorkspaceEngineCapture(
           const activeVersionId = await activeVersionIdOf(engine);
           const materializations: MaterializeOperation[] = [];
           let locked: boolean | undefined;
+          let changes = 0;
           for (const change of changed) {
             // A failed disk materialization leaves the relay cursor behind.
             // If the user switches versions before the retry, the redelivered
             // path still belongs to the version that produced it. Never read
             // from or delete the newly active version's disk projection.
             if (change.versionId !== activeVersionId) continue;
+            changes += 1;
             if (change.operation === "delete") {
               materializations.push({
                 kind: "delete",
@@ -9506,7 +9514,7 @@ export function createWorkspaceEngineCapture(
             materializations.push(await materializeWriteForSnapshot(engine, snapshot));
           }
           const heads: { path: string; diskSha256: string | null }[] = [];
-          await materialize(materializations, policy, "unrecorded", heads);
+          const written = await materialize(materializations, policy, "unrecorded", heads);
           if (heads.length) {
             await engine.materializeHeads(heads).catch((error: unknown) => {
               const target = heads.length === 1 ? heads[0]!.path : `${heads.length} files`;
@@ -9519,8 +9527,9 @@ export function createWorkspaceEngineCapture(
           // The daemon watcher must manifest the pulled disk state before the
           // caller can make its next edit. Otherwise a fast local edit can
           // coalesce with this materialization as the path's first sight, and
-          // capture correctly refuses to claim the foreign sync head.
-          await engine.reconcileCapture?.();
+          // capture correctly refuses to claim the foreign sync head. When it
+          // can check every changed file on its own, the rest can wait.
+          await engine.reconcileCapture?.(written.length === changes ? written : undefined);
         };
         return await task(materializePage);
       });

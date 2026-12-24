@@ -6,6 +6,8 @@ mod artifact_recovery;
 mod folder_case;
 #[path = "rpc_relay/large_files.rs"]
 mod large_files;
+#[path = "rpc_relay/pulled_files.rs"]
+mod pulled_files;
 #[path = "rpc_relay/rebuild.rs"]
 mod rebuild;
 #[path = "rpc_relay/scene_images.rs"]

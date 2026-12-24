@@ -240,6 +240,21 @@ impl SelfWriteSuppression {
             .is_ok_and(|entries| entries.keys().any(|(workspace, _)| *workspace == scoped))
     }
 
+    /// The paths in this workspace where a write of dohc's still has an identity.
+    pub(crate) fn unseen_paths(&self, workspace_id: &str) -> Vec<String> {
+        let scoped = self.scoped_workspace(workspace_id);
+        self.entries.lock().map_or_else(
+            |_| Vec::new(),
+            |entries| {
+                entries
+                    .keys()
+                    .filter(|(workspace, _)| *workspace == scoped)
+                    .map(|(_, path)| path.clone())
+                    .collect()
+            },
+        )
+    }
+
     /// Forget the writes a new layer's first look found in place. Only a file
     /// that differs from the seed consumes an identity, and one left over would
     /// later drop the same text as dohc's own when someone puts it back. `seen`
@@ -261,6 +276,37 @@ impl SelfWriteSuppression {
                 !pending.is_empty()
             });
         }
+    }
+
+    /// For each path in `heads`, the hash of dohc's last write there, when no
+    /// look has seen it. Earlier writes are forgotten: a look from here on
+    /// meets only the last, and one left over would drop the same text as
+    /// dohc's own when someone puts it back. `None`, with nothing forgotten,
+    /// when a path's last write is not its head. Call this between writes, as
+    /// for [`Self::found_in_place`].
+    pub(crate) fn last_unseen(
+        &self,
+        workspace_id: &str,
+        heads: BTreeMap<String, Option<String>>,
+    ) -> Option<BTreeMap<String, Option<String>>> {
+        let scoped = self.scoped_workspace(workspace_id);
+        let mut entries = self.entries.lock().ok()?;
+        let mut unseen = BTreeMap::new();
+        for (path, head) in heads {
+            let last = entries
+                .get(&(scoped.clone(), path.clone()))
+                .and_then(|pending| pending.last().cloned());
+            if last.is_some() && last != head {
+                return None;
+            }
+            unseen.insert(path, last);
+        }
+        for path in unseen.keys() {
+            if let Some(pending) = entries.get_mut(&(scoped.clone(), path.clone())) {
+                pending.drain(..pending.len().saturating_sub(1));
+            }
+        }
+        Some(unseen)
     }
 
     /// Clear every pending identity for a path — a `Changed` observation

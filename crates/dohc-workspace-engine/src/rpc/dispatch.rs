@@ -4,6 +4,7 @@ use crate::capture_folders::DiskNames;
 use crate::lock;
 use crate::rpc::error::initial_capture_updating;
 use crate::rpc::files::MAX_RESOLVE_TARGETS;
+use crate::rpc::workspace::OpenWorkspace;
 use crate::rpc::workspace::WorkspaceOpenMode;
 use dohc_engine_files::floor::path_collision_key;
 use dohc_engine_protocol::error::ErrorCode;
@@ -16,6 +17,7 @@ use dohc_engine_protocol::wire::WorkspaceHandle;
 use dohc_engine_runtime::LifecycleState;
 use serde_json::Value;
 use serde_json::json;
+use std::sync::Arc;
 
 fn method_requires_initial_capture_ready(method: &str) -> bool {
     (method.starts_with("sync.")
@@ -118,6 +120,43 @@ fn keep_unchanged_folders(from: &str, to: &str, found: &str) -> String {
         }
     }
     names.join("/")
+}
+
+/// Methods that can delete, move or replace a file without leaving capture the
+/// identity of the write. See [`capture_driver::DriverStatus::need_new_seed`].
+/// A text write that isn't put on disk counts only for a folder marker, since
+/// the seed lists a marker whoever wrote it.
+fn changes_files_unseen(method: &str, params: &Value) -> bool {
+    let writes_text = matches!(method, "versionedText.write" | "versionedText.writeBlob");
+    if writes_text {
+        let path = params.get("path").and_then(Value::as_str);
+        return path.is_some_and(dohc_engine_files::is_access_marker);
+    }
+    matches!(
+        method,
+        "capture.duplicateFile"
+            | "conflicts.resolve"
+            | "history.undo"
+            | "secrets.apply"
+            | "secrets.delete"
+            | "secrets.restore"
+            | "secrets.write"
+            | "versionedBinary.write"
+            | "versionedBinary.writeBlob"
+            | "versionedText.delete"
+            | "versionedText.merge"
+            | "versionedText.rename"
+            | "versionedText.rollback"
+    )
+}
+
+/// Asks capture for a new seed when the request ends, however it ends.
+struct NewSeedAfter(Arc<OpenWorkspace>);
+
+impl Drop for NewSeedAfter {
+    fn drop(&mut self) {
+        self.0.need_new_seed();
+    }
 }
 
 pub(super) fn initial_capture_phase_requires_fence(phase: capture_driver::CapturePhase) -> bool {
@@ -337,6 +376,11 @@ impl EngineService {
         self.ensure_handle_allows_method(request.workspace.as_ref(), &request.method)?;
         self.require_initial_capture_ready(request.workspace.as_ref(), &request.method)?;
         self.use_historys_folder_name(&mut request).await;
+        let _new_seed = if changes_files_unseen(&request.method, &request.params) {
+            self.open(request.workspace.as_ref()).ok().map(NewSeedAfter)
+        } else {
+            None
+        };
         if request.method == "replica.cut" {
             return Ok(ServiceResponse::response(Response {
                 id,
@@ -898,7 +942,10 @@ impl EngineService {
                     .await?
             }
             "capture.flush" => self.capture_flush(&ctx, request.workspace).await?,
-            "capture.reconcile" => self.capture_reconcile(&ctx, request.workspace).await?,
+            "capture.reconcile" => {
+                self.capture_reconcile(&ctx, request.workspace, request.params)
+                    .await?
+            }
             "capture.retry" => self.capture_retry(&ctx, request.workspace).await?,
             "capture.retryHeld" => {
                 self.capture_retry_held(&ctx, request.workspace, request.params)

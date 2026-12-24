@@ -737,6 +737,12 @@ pub struct ReconcileController {
     outstanding_scoped: bool,
     scoped_scans: u64,
     full_scans: u64,
+    /// A pass has read only the files a pull wrote since the last full scan.
+    /// See [`Self::rescan_if_owed`].
+    full_scan_owed: bool,
+    /// Files the last full scan skipped that aren't in `oversized`. Both count
+    /// toward its file limit.
+    skipped_files: usize,
     degraded_signature: Option<u64>,
     degraded_epoch: u64,
     identical_degraded_count: usize,
@@ -822,6 +828,8 @@ impl ReconcileController {
             outstanding_scoped: false,
             scoped_scans: 0,
             full_scans: 0,
+            full_scan_owed: false,
+            skipped_files: 0,
             degraded_signature: None,
             degraded_epoch: 0,
             identical_degraded_count: 0,
@@ -877,6 +885,8 @@ impl ReconcileController {
             outstanding_scoped: false,
             scoped_scans: 0,
             full_scans: 0,
+            full_scan_owed: false,
+            skipped_files: 0,
             degraded_signature: None,
             degraded_epoch: 0,
             identical_degraded_count: 0,
@@ -1079,6 +1089,94 @@ impl ReconcileController {
         self.dirty = self.full_dirty || !self.dirty_paths.is_empty();
     }
 
+    /// Have the next pass read files dohc just wrote for a pull, without the
+    /// rebuild that seeds every file from History. `written` maps each path
+    /// to the hash of dohc's last write there, when no pass has seen it yet.
+    ///
+    /// Such a path is recorded as if the last pass had read that text, at a
+    /// size no file has. The pass then reports the file as changed, never as
+    /// added or as unchanged: the same text is dohc's own write, other text is
+    /// an edit capture may claim, and a missing file is a delete.
+    ///
+    /// `gone` are the paths dohc wrote that History has no text for. One still
+    /// tracked needs the rebuild, because nothing says what it should hold.
+    ///
+    /// Returns false, with nothing changed, when a path needs the rebuild: one
+    /// that decides what is captured, or a new one whose name or folder the
+    /// tracked files don't already settle.
+    pub fn expect_pulled(
+        &mut self,
+        written: BTreeMap<String, Option<String>>,
+        gone: &[String],
+        max_files: usize,
+    ) -> bool {
+        if self.outstanding
+            || !self.has_completed_full_baseline
+            || gone.iter().any(|path| self.manifest.get(path).is_some())
+        {
+            return false;
+        }
+        let mut names = BTreeSet::new();
+        let mut new_files = 0;
+        for (path, sha256) in &written {
+            let name = crate::floor::path_collision_key(path);
+            if !is_valid_scoped_hint(path)
+                || is_access_marker(path)
+                || crate::floor::is_excluded_file(path)
+                || self.folder_collision_counts.contains_key(&name)
+            {
+                return false;
+            }
+            if self.manifest.get(path).is_none() {
+                let folder_tracked = path
+                    .rsplit_once('/')
+                    .is_none_or(|(folder, _)| self.manifest.has_folder(folder));
+                if sha256.is_none() || !folder_tracked || self.collision_counts.contains_key(&name)
+                {
+                    return false;
+                }
+                new_files += 1;
+            }
+            if !names.insert(name) {
+                return false;
+            }
+        }
+        let known = self.manifest.len() + self.skipped_files + self.oversized.len();
+        if known + new_files > max_files {
+            return false;
+        }
+        for (path, sha256) in &written {
+            if let Some(sha256) = sha256 {
+                self.insert_manifest(
+                    path.clone(),
+                    ManifestEntry {
+                        size: u64::MAX,
+                        sha256: sha256.clone(),
+                        mtime_ms: 0,
+                        file_identity: None,
+                    },
+                    Some(0),
+                );
+                self.manifest_revision = self.manifest_revision.wrapping_add(1);
+            }
+        }
+        self.mark_paths_dirty(written.into_keys());
+        self.full_scan_owed = true;
+        true
+    }
+
+    /// Ask for a full scan if the last look read only the files a pull wrote.
+    /// An edit to any other file waits for the watcher to report it, so a step
+    /// that must not overtake one asks first. The scan is owed until one has
+    /// recorded all it found, or has given up on what is left for now. Returns
+    /// whether it is owed.
+    pub fn rescan_if_owed(&mut self) -> bool {
+        if self.full_scan_owed {
+            self.mark_dirty();
+        }
+        self.full_scan_owed
+    }
+
     fn track_collision_path(&mut self, path: &str) {
         *self
             .collision_counts
@@ -1266,6 +1364,7 @@ impl ReconcileController {
             .filter(|entry| entry.reason == crate::SkipReason::Unowned)
             .map(|entry| entry.path.clone())
             .collect();
+        self.skipped_files = listing.skipped.len() - next_oversized.len();
         self.replace_oversized(next_oversized);
 
         let pending_unpaired_deadlines = clamp_mtimes(&mut listing.files, scan_started_ms);
@@ -1831,6 +1930,7 @@ impl ReconcileController {
             self.quarantined_paths.clear();
             if !was_scoped {
                 self.has_completed_full_baseline = true;
+                self.full_scan_owed = false;
             }
             self.full_dirty = self.full_dirty && self.full_dirty_epoch > plan.dirty_epoch;
             self.dirty_paths
@@ -1854,6 +1954,7 @@ impl ReconcileController {
         self.full_dirty = (self.full_dirty && self.full_dirty_epoch > plan.dirty_epoch)
             || self.identical_degraded_count < DEGRADED_RESCAN_BACKOFF;
         self.dirty = self.full_dirty || !self.dirty_paths.is_empty();
+        self.full_scan_owed &= was_scoped || self.full_dirty;
     }
 }
 
@@ -3628,5 +3729,358 @@ mod scoped_reconcile_tests {
             "expected #5978 move pairing for settled future-dated file, got {:?}",
             move_plan.moves
         );
+    }
+}
+
+#[cfg(test)]
+mod expect_pulled_tests {
+    use super::*;
+    use crate::bounds::ScanBounds;
+    use crate::capture::{CaptureApplyResult, CapturedIngest};
+    use dohc_test_scratch::ScratchDir;
+
+    const WRITTEN: &str = "written by dohc";
+
+    struct Home {
+        scratch: ScratchDir,
+        scanner: Scanner,
+        controller: ReconcileController,
+    }
+
+    impl Home {
+        fn new(files: &[&str]) -> Home {
+            let scratch = ScratchDir::new_named("expect-pulled").unwrap();
+            let mut home = Home {
+                scratch,
+                scanner: Scanner::new(ScanBounds::default()).unwrap(),
+                controller: ReconcileController::new(),
+            };
+            for path in files {
+                home.write(path, "before");
+            }
+            home.pass();
+            home
+        }
+
+        fn write(&self, path: &str, text: &str) {
+            let file = self.scratch.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+
+        fn plan(&mut self) -> Option<Box<ReconcilePlan>> {
+            let token = CancellationToken::new();
+            match self
+                .controller
+                .reconcile_if_dirty(&self.scanner, self.scratch.path(), &token)
+                .unwrap()
+            {
+                ReconcileRun::Completed(plan) => Some(plan),
+                ReconcileRun::Converged => None,
+                ReconcileRun::Cancelled => panic!("cancelled"),
+            }
+        }
+
+        /// Run one pass and record all it found.
+        fn pass(&mut self) -> Vec<(String, Option<IngestReason>)> {
+            let Some(plan) = self.plan() else {
+                return Vec::new();
+            };
+            let mut found = Vec::new();
+            let mut captured = Vec::new();
+            for op in &plan.ops {
+                let reason = match op {
+                    CaptureOp::Ingest {
+                        path,
+                        size,
+                        sha256,
+                        reason,
+                        ..
+                    } => {
+                        captured.push(CapturedIngest {
+                            path: path.clone(),
+                            size: *size,
+                            sha256: sha256.clone(),
+                        });
+                        Some(*reason)
+                    }
+                    CaptureOp::Retire { .. } => None,
+                };
+                found.push((op.path().to_owned(), reason));
+            }
+            self.acknowledge(&plan, Some(captured));
+            found
+        }
+
+        /// Record these, or fail to record anything the pass found.
+        fn acknowledge(&mut self, plan: &ReconcilePlan, captured: Option<Vec<CapturedIngest>>) {
+            let paths = plan.ops.iter().map(|op| op.path().to_owned()).collect();
+            let (applied_paths, failed_applies) = if captured.is_some() {
+                (paths, Vec::new())
+            } else {
+                (Vec::new(), paths)
+            };
+            let result = CaptureApplyResult {
+                applied_paths,
+                degraded: captured.is_none(),
+                captured: captured.unwrap_or_default(),
+                not_owned_paths: Vec::new(),
+                failed_applies,
+                deferred_paths: Vec::new(),
+                deferred_retires: Vec::new(),
+                deferred_writes: Vec::new(),
+                held_observations: Vec::new(),
+                crashed_after_durable_boundary: None,
+            };
+            self.controller.acknowledge_capture(plan, &result).unwrap();
+        }
+
+        /// Run one pass that fails to record what it found.
+        fn fail(&mut self) {
+            let plan = self.plan().unwrap();
+            self.acknowledge(&plan, None);
+        }
+
+        fn expect(&mut self, written: &[(&str, Option<&str>)]) -> bool {
+            let written = written
+                .iter()
+                .map(|(path, text)| ((*path).to_owned(), text.map(sha)))
+                .collect();
+            self.controller
+                .expect_pulled(written, &[], ScanBounds::default().max_files)
+        }
+
+        /// The pull needs the rebuild, and asking left everything as it was.
+        fn refuses(&mut self, written: &[(&str, Option<&str>)]) {
+            let manifest = self.controller.manifest.clone();
+            let dirty = self.controller.dirty_paths.clone();
+            assert!(!self.expect(written), "{written:?}");
+            assert_eq!(self.controller.manifest, manifest, "{written:?}");
+            assert_eq!(self.controller.dirty_paths, dirty, "{written:?}");
+        }
+    }
+
+    fn sha(text: &str) -> String {
+        use sha2::{Digest, Sha256};
+        Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    fn changed(path: &str) -> Vec<(String, Option<IngestReason>)> {
+        vec![(path.to_owned(), Some(IngestReason::Changed))]
+    }
+
+    #[test]
+    fn a_pulled_file_is_read_as_changed_whatever_it_holds() {
+        // The text dohc wrote, the text before it, another, and none.
+        for now in [WRITTEN, "before", "someone's", ""] {
+            for path in ["notes/a.md", "notes/new.md", "new.md"] {
+                let mut home = Home::new(&["notes/a.md", "notes/b.md"]);
+                home.write(path, now);
+                assert!(home.expect(&[(path, Some(WRITTEN))]));
+                assert_eq!(home.pass(), changed(path), "{path} {now:?}");
+                assert_eq!(home.pass(), [], "{path} {now:?}");
+            }
+        }
+        // Empty text has a hash too, and no size to tell it apart.
+        let mut home = Home::new(&["notes/a.md"]);
+        home.write("notes/a.md", "");
+        assert!(home.expect(&[("notes/a.md", Some(""))]));
+        assert_eq!(home.pass(), changed("notes/a.md"));
+    }
+
+    #[test]
+    fn a_pulled_file_that_is_gone_is_retired() {
+        for path in ["notes/a.md", "notes/new.md"] {
+            let mut home = Home::new(&["notes/a.md", "notes/b.md"]);
+            let _ = std::fs::remove_file(home.scratch.path().join(path));
+            assert!(home.expect(&[(path, Some(WRITTEN))]));
+            let plan = home.plan().unwrap();
+            assert_eq!(plan.ops.len(), 1, "{path}");
+            assert!(matches!(&plan.ops[0], CaptureOp::Retire { path: gone } if gone == path));
+            assert_eq!(
+                home.controller.manifest.get(path).unwrap().sha256,
+                sha(WRITTEN)
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_without_an_unseen_write_keeps_its_entry() {
+        let mut home = Home::new(&["notes/a.md"]);
+        let entry = home.controller.manifest.get("notes/a.md").cloned();
+        assert!(home.expect(&[("notes/a.md", None)]));
+        assert_eq!(home.controller.manifest.get("notes/a.md").cloned(), entry);
+        assert_eq!(home.pass(), []);
+        // An unseen write is reported even when the entry has its text.
+        assert!(home.expect(&[("notes/a.md", Some("before"))]));
+        assert_eq!(home.pass(), changed("notes/a.md"));
+        home.write("notes/a.md", "someone's");
+        assert!(home.expect(&[("notes/a.md", None)]));
+        assert_eq!(home.pass(), changed("notes/a.md"));
+    }
+
+    #[test]
+    fn only_the_pulled_files_are_read() {
+        if !crate::observation::root_supports_scoped_spelling(
+            ScratchDir::new_named("spelling").unwrap().path(),
+        ) {
+            return;
+        }
+        let mut home = Home::new(&["notes/a.md", "notes/b.md"]);
+        home.write("notes/a.md", WRITTEN);
+        home.write("notes/new.md", WRITTEN);
+        assert!(home.expect(&[
+            ("notes/a.md", Some(WRITTEN)),
+            ("notes/new.md", Some(WRITTEN)),
+        ]));
+        assert_eq!(home.pass().len(), 2);
+        assert_eq!(home.controller.full_scan_count(), 1);
+        assert_eq!(home.controller.scoped_scan_count(), 1);
+    }
+
+    #[test]
+    fn more_files_than_one_look_takes_are_all_read() {
+        let paths: Vec<String> = (0..=crate::watch::MAX_SCOPED_WATCH_HINTS)
+            .map(|index| format!("notes/{index}.md"))
+            .collect();
+        let mut home = Home::new(&["notes/a.md"]);
+        for path in &paths {
+            home.write(path, WRITTEN);
+        }
+        let written: Vec<_> = paths
+            .iter()
+            .map(|path| (path.as_str(), Some(WRITTEN)))
+            .collect();
+        assert!(home.expect(&written));
+        let found = home.pass();
+        assert_eq!(found.len(), paths.len());
+        assert!(
+            found
+                .iter()
+                .all(|(_, reason)| *reason == Some(IngestReason::Changed))
+        );
+        assert_eq!(home.controller.full_scan_count(), 2);
+    }
+
+    #[test]
+    fn a_path_the_tracked_files_do_not_settle_needs_the_rebuild() {
+        let mut home = Home::new(&["notes/a.md", "Top.md", "deep/er/c.md"]);
+        home.controller
+            .insert_retire_candidate("notes/offered.md".to_owned());
+        home.controller.insert_oversized("notes/huge.md".to_owned());
+        let fine = ("notes/a.md", Some(WRITTEN));
+        for path in [
+            // Not a name a hint may carry.
+            "",
+            "../a.md",
+            "notes//a.md",
+            "notes\\a.md",
+            // Decides what is captured, or never is.
+            "notes/.dohc-access",
+            ".dohc/files.toml",
+            ".dohc/visibility.toml",
+            "notes/.DS_Store",
+            // A folder no tracked file is in, or in another spelling.
+            "other/a.md",
+            "Notes/new.md",
+            "note/new.md",
+            // The name of a folder, or another spelling of a known file.
+            "notes",
+            "deep/ER",
+            "top.md",
+            "notes/A.md",
+            // Known, but not tracked.
+            "notes/offered.md",
+            "notes/huge.md",
+        ] {
+            home.refuses(&[(path, Some(WRITTEN)), fine]);
+        }
+        // Two new files that differ only by case, and one dohc did not write.
+        home.refuses(&[("notes/x.md", Some(WRITTEN)), ("notes/X.md", Some(WRITTEN))]);
+        home.refuses(&[("notes/x.md", None), fine]);
+    }
+
+    #[test]
+    fn a_pull_waits_for_the_first_scan_and_for_a_pass_under_way() {
+        assert!(!ReconcileController::new().expect_pulled(BTreeMap::new(), &[], 10));
+        let mut home = Home::new(&["notes/a.md"]);
+        home.write("notes/a.md", "someone's");
+        home.controller.mark_dirty();
+        home.plan().unwrap();
+        home.refuses(&[("notes/a.md", Some(WRITTEN))]);
+    }
+
+    /// dohc wrote it, and History has no text for it.
+    #[test]
+    fn a_tracked_file_history_does_not_have_needs_the_rebuild() {
+        let mut home = Home::new(&["notes/a.md"]);
+        let mut expect = |gone: &str| {
+            home.controller
+                .expect_pulled(BTreeMap::new(), &[gone.to_owned()], 10)
+        };
+        assert!(!expect("notes/a.md"));
+        assert!(expect("notes/b.md"));
+    }
+
+    #[test]
+    fn new_files_stay_within_the_file_limit() {
+        let mut home = Home::new(&["notes/a.md"]);
+        let written = |paths: &[&str]| -> BTreeMap<String, Option<String>> {
+            paths
+                .iter()
+                .map(|path| ((*path).to_owned(), Some(sha(WRITTEN))))
+                .collect()
+        };
+        let two = written(&["notes/b.md", "notes/c.md"]);
+        assert!(!home.controller.expect_pulled(two, &[], 2));
+        assert_eq!(home.controller.tracked_len(), 1);
+        // One too large to read counts, as it does in a full scan.
+        let bounds = ScanBounds::builder().max_file_bytes(6).build();
+        home.scanner = Scanner::new(bounds).unwrap();
+        home.write("notes/huge.md", "too large");
+        home.controller.mark_dirty();
+        assert_eq!(home.pass(), []);
+        let one = written(&["notes/a.md", "notes/b.md"]);
+        assert!(!home.controller.expect_pulled(one.clone(), &[], 2));
+        std::fs::remove_file(home.scratch.path().join("notes/huge.md")).unwrap();
+        home.controller.mark_dirty();
+        assert_eq!(home.pass(), []);
+        // So does one capture read and found too large to keep.
+        home.controller.insert_oversized("notes/huge.md".to_owned());
+        assert!(!home.controller.expect_pulled(one.clone(), &[], 2));
+        home.controller.mark_dirty();
+        assert_eq!(home.pass(), []);
+        assert!(home.controller.expect_pulled(one, &[], 2));
+        assert_eq!(home.controller.tracked_len(), 2);
+    }
+
+    #[test]
+    fn a_full_scan_is_owed_until_one_is_recorded_or_given_up() {
+        if !crate::observation::root_supports_scoped_spelling(
+            ScratchDir::new_named("spelling").unwrap().path(),
+        ) {
+            return;
+        }
+        let mut home = Home::new(&["notes/a.md", "notes/b.md"]);
+        assert!(!home.controller.rescan_if_owed());
+        for given_up in [false, true] {
+            home.write("notes/b.md", if given_up { "again" } else { "mine" });
+            assert!(home.expect(&[("notes/a.md", None)]));
+            assert_eq!(home.pass(), []);
+            assert!(home.controller.rescan_if_owed());
+            home.fail();
+            home.fail();
+            assert!(home.controller.full_scan_owed);
+            if given_up {
+                home.fail();
+                assert!(!home.controller.is_dirty());
+            } else {
+                assert_eq!(home.pass(), changed("notes/b.md"));
+            }
+            assert!(!home.controller.rescan_if_owed());
+        }
     }
 }

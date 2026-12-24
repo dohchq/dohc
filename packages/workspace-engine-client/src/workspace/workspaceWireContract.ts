@@ -538,7 +538,8 @@ export type WorkspaceMethodParamsMap = {
     acceptLateWriteRisk: true;
   };
   [WORKSPACE_METHOD.captureFlush]: WorkspaceEmptyParams;
-  [WORKSPACE_METHOD.captureReconcile]: WorkspaceEmptyParams;
+  /** `paths` are the files a pull just wrote, when it changed no others. */
+  [WORKSPACE_METHOD.captureReconcile]: WorkspaceJsonObject & { paths?: string[] };
   [WORKSPACE_METHOD.captureRetry]: WorkspaceEmptyParams;
   [WORKSPACE_METHOD.captureRetryHeld]: WorkspaceJsonObject & { path: string };
   [WORKSPACE_METHOD.captureOutsideChanges]: WorkspaceEmptyParams;

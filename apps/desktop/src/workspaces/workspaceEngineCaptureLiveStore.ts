@@ -208,7 +208,8 @@ export type CaptureVersionedTextStore = VersionedTextStore & {
   makeWritesDurable(): Promise<void>;
   // `signal` replaces the store's own cancel for this flush.
   flushCapture?(options?: { signal?: AbortSignal }): Promise<void>;
-  reconcileCapture?(): Promise<void>;
+  // `paths` are the files a pull just wrote, when it changed no others.
+  reconcileCapture?(paths?: readonly string[]): Promise<void>;
   // Restart capture that stopped, then flush until it settles.
   retryCapture?(): Promise<void>;
   watcherStatus?(): Promise<WatcherStatusResult>;
@@ -1589,8 +1590,8 @@ export function createCaptureLiveStores(
       });
     },
 
-    async reconcileCapture() {
-      const first = await runRead(async (adapter) => await adapter.reconcileCapture());
+    async reconcileCapture(paths) {
+      const first = await runRead(async (adapter) => await adapter.reconcileCapture(paths));
       if (!first.settled) {
         await this.flushCapture?.();
       }

@@ -20,7 +20,7 @@ use dohc_engine_protocol::wire::WorkspaceHandle;
 use serde::Deserialize;
 use serde_json::Value;
 use serde_json::json;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::ErrorKind;
 use std::path::Path;
 use std::sync::Arc;
@@ -60,6 +60,13 @@ pub(super) fn outside_changes_json(
 /// this while its change runs, so a hold whose reply was lost, or whose
 /// holder died with the connection up, ends on its own.
 pub(super) const CAPTURE_HOLD_LEASE: Duration = Duration::from_secs(30);
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CaptureReconcileParams {
+    /// The files a pull just wrote, when it changed no others.
+    paths: Option<Vec<String>>,
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -745,11 +752,18 @@ impl EngineService {
     /// driver pass. The caller follows an unsettled answer with ordinary
     /// `capture.flush` polling; unlike ordinary flush, this RPC always starts
     /// one full baseline scan even when the OS watcher has not fired yet.
+    ///
+    /// With `paths`, the files a pull just wrote, capture reads those and
+    /// keeps the rest of its manifest. It still rebuilds when it can't settle
+    /// one of them that way.
     pub(super) async fn capture_reconcile(
         &self,
         ctx: &RequestContext,
         handle: Option<WorkspaceHandle>,
+        params: Value,
     ) -> Result<Value, WireError> {
+        let params: CaptureReconcileParams =
+            parse::<Option<CaptureReconcileParams>>(params)?.unwrap_or_default();
         let open = self.open(handle.as_ref())?;
         let mut landed = None;
         if dohc_engine_files::workspace_recovery_unavailable(&open.root) {
@@ -774,11 +788,99 @@ impl EngineService {
                 .await
                 .map_err(map_runtime)?;
             landed = Some(landed_wait_until(ctx));
+        } else if let Some(paths) = params.paths
+            && self.capture_expect_pulled(ctx, &open, paths).await?
+        {
+            return self.capture_flush_after(ctx, handle, None).await;
         }
         if let Some(driver) = lock(&open.capture).as_ref() {
             driver.request_manifest_refresh();
         }
         self.capture_flush_after(ctx, handle, landed).await
+    }
+
+    /// Have capture's next pass read the files a pull just wrote. False when
+    /// only a rebuild settles them.
+    async fn capture_expect_pulled(
+        &self,
+        ctx: &RequestContext,
+        open: &OpenWorkspace,
+        paths: Vec<String>,
+    ) -> Result<bool, WireError> {
+        // No pass runs, and no other step writes, until the files are named.
+        let cancellation = OperationCancellation::new(ctx);
+        let _gate = tokio::select! {
+            biased;
+            () = cancellation.token.cancelled() => {
+                return Err(cancellation.interruption("capture.reconcile (queued)"));
+            }
+            guard = Arc::clone(&open.capture_apply_gate).lock_owned() => guard,
+        };
+        let live = lock(&open.capture)
+            .as_ref()
+            .filter(|driver| !driver.stopped() && !driver.status().needs_new_seed())
+            .and_then(capture_driver::CaptureDriver::live_files);
+        let Some(files) = live else {
+            return Ok(false);
+        };
+        let self_writes = self.self_writes.scoped(&open.root);
+        let workspace_id = open.workspace_id.clone();
+        let written = open
+            .actor
+            .between_writes_with_heads(open.workspace_id.clone(), move |head| {
+                let mut heads = BTreeMap::new();
+                let mut gone = Vec::new();
+                // Read any other file dohc wrote that no pass has seen: its
+                // old text put back would look unchanged.
+                for path in self_writes.unseen_paths(&workspace_id) {
+                    match head(&path)? {
+                        Some(sha256) => {
+                            heads.insert(path, Some(sha256));
+                        }
+                        None => gone.push(path),
+                    }
+                }
+                for path in paths {
+                    let sha256 = head(&path)?;
+                    heads.insert(path, sha256);
+                }
+                let written = self_writes.last_unseen(&workspace_id, heads);
+                Ok(written.map(|written| (written, gone)))
+            })
+            .await
+            .map_err(map_runtime)?;
+        let Some((written, gone)) = written else {
+            return Ok(false);
+        };
+        Ok(files.expect_pulled(written, gone).await.unwrap_or(false))
+    }
+
+    /// Scan the whole folder if capture has read only a pull's files since its
+    /// last full scan. `operation` would otherwise overtake an edit to another
+    /// file that the watcher has yet to report. The scan the watcher asks for
+    /// after a pull has usually run already. `operation` goes ahead even when
+    /// capture can't record now, or one file it can't read would stop every
+    /// later pull.
+    pub(super) async fn capture_scan_owed(
+        &self,
+        ctx: &RequestContext,
+        open: &OpenWorkspace,
+        operation: &'static str,
+    ) -> Result<(), WireError> {
+        // The first flush can drop the layer. The second then starts another,
+        // and that begins with a full scan.
+        for _ in 0..2 {
+            let live = lock(&open.capture)
+                .as_ref()
+                .and_then(capture_driver::CaptureDriver::live_files);
+            if let Some(files) = live
+                && !files.rescan_if_owed().await.unwrap_or(true)
+            {
+                break;
+            }
+            self.capture_flush_once(ctx, open, operation, None).await?;
+        }
+        Ok(())
     }
 
     /// Replace a capture driver that stopped, then flush once. A stopped
@@ -845,6 +947,9 @@ impl EngineService {
         let params: CaptureSetAuthorParams = parse(params)?;
         let author_json = validated_author(params.author.as_ref())?;
         let open = self.open(handle.as_ref())?;
+        // An edit made before this belongs to the author before this.
+        self.capture_scan_owed(ctx, &open, "capture.setAuthor")
+            .await?;
         let cancellation = OperationCancellation::new(ctx);
         let _apply = tokio::select! {
             biased;

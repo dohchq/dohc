@@ -143,6 +143,12 @@ impl OpenWorkspace {
     pub(super) fn projects_collections(&self) -> bool {
         self.projects_collections
     }
+    /// See [`capture_driver::DriverStatus::need_new_seed`].
+    pub(super) fn need_new_seed(&self) {
+        if let Some(driver) = lock(&self.capture).as_ref() {
+            driver.status().need_new_seed();
+        }
+    }
     pub(super) fn is_local_owner(&self) -> bool {
         self.handle_kind.owns_binding() && self.mode == WorkspaceOpenMode::Full
     }
@@ -899,6 +905,8 @@ impl EngineService {
                 let local_state_ready = local_state.ready;
                 *lock(&open.local_state) = Some(local_state);
                 if let Some(author_json) = capture_author_json.clone() {
+                    self.capture_scan_owed(ctx, &open, "workspace open (capture author)")
+                        .await?;
                     let _apply = tokio::select! {
                         biased;
                         () = cancellation.token.cancelled() => {

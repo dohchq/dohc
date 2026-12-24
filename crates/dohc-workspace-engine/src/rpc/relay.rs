@@ -1555,6 +1555,8 @@ impl EngineService {
         let params: ApplyPullParams = parse(params)?;
         let bound_handle = handle.as_ref().ok_or_else(workspace_unavailable)?;
         let (open, configuration) = self.relay_open(handle.as_ref(), &params.workspace_id)?;
+        // This page may merge into a file someone just edited.
+        self.capture_scan_owed(ctx, &open, "sync.applyPull").await?;
         let cancellation = OperationCancellation::new(ctx);
         let mut pending = tokio::select! {
             biased;
