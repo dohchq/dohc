@@ -8,7 +8,7 @@ Place `app.publish.json` inside the app folder. Modern manifests omit `inputs`, 
 
 ```json
 {
-  "version": 5,
+  "version": 6,
   "entryPath": "src/App.tsx",
   "dataset": {
     "kind": "dataset",
@@ -20,7 +20,7 @@ Place `app.publish.json` inside the app folder. Modern manifests omit `inputs`, 
 
 Rules:
 
-- Always include `"version": 5` and `"entryPath"` (relative to the app folder, no leading `/`). `version` is the app level: the oldest dohc the app runs on. 5 is the current level. When you write or change an app's code, set `version` to 5 if it is lower, because the code may use what older levels lack. Never lower it. When dohc says an app "needs a newer version of dohc", check with `dohc_check_for_update` (`dohc update check`). If an update is available, start it with `dohc_download_update` (`dohc update download`), then check again until `status` is `"ready"` before telling the person **Restart to update** is ready; if the check or download fails, is refused, or no update is available yet, report the reason or ask the person to update dohc. Do not edit the app.
+- Always include `"version": 6` and `"entryPath"` (relative to the app folder, no leading `/`). `version` is the app level: the oldest dohc the app runs on. 6 is the current level. When you write or change an app's code, set `version` to 6 if it is lower, because the code may use what older levels lack. Never lower it. When dohc says an app "needs a newer version of dohc", check with `dohc_check_for_update` (`dohc update check`). If an update is available, start it with `dohc_download_update` (`dohc update download`), then check again until `status` is `"ready"` before telling the person **Restart to update** is ready; if the check or download fails, is refused, or no update is available yet, report the reason or ask the person to update dohc. Do not edit the app.
 - `inputs` is optional. When omitted, dohc discovers the app folder's source files automatically. When provided, every path is relative to the app folder and must include `entryPath`.
 - `packageMap` is optional and defaults to `{}`.
 - `dataset.datasetPath` is relative to the workspace root and ends in `dataset.json`.
@@ -51,6 +51,16 @@ New apps from `dohc_create_app` start with plain React and `src/styles.css`, wit
 - **Mix selectively when useful.** You can import individual controls such as `Modal` or `DateField` from `dohc/ui` without using `AppShell`. The kit places all its rules in `@layer dohc-kit`, so unlayered rules in your CSS and Tailwind utilities override them regardless of import order. Put element resets such as `button { font: inherit; color: inherit; }` in `@layer base` so they stay under kit controls. Override `--kit-*` tokens and `color-scheme` in `:root`, adding `@media (prefers-color-scheme: dark)` when your app supports both themes.
 
 - **Tailwind CSS is built in.** Start a stylesheet with `@import "tailwindcss";` to use Tailwind 4 utilities. Write class names whole (`bg-red-500`, not `` `bg-${color}-500` ``). Customize with `@theme`, `@utility`, and `@custom-variant`; `@plugin`, `@config`, and `@source` are refused. `dark:` follows `prefers-color-scheme`. Utilities restyle `dohc/ui` controls through `className`.
+
+### Showing changes, results, and refusals
+
+`dohc/ui` has the three short effects dohc uses itself, with reduced motion handled. Use them instead of designing your own motion:
+
+- Someone else changed the data: `<DataTable rows={query.data ?? []} outsideChanges={query.outsideChanges}>`, or call `playEffect(element, "changed")` on the value that differs when `query.outsideChanges.count` goes up. Send writes with `useDatasetMutation` and reads with a query hook or `client.read`, so the app's own changes stay unmarked.
+- The person's action finished: `playEffect(element, "done")`.
+- The person's action was refused: raise `<Field refusal={count}>`, or call `playEffect(element, "refused")`. Keep the error text.
+
+**One rule:** only for something that really happened, on the thing it happened to. Never on load, on a timer, or to draw attention. When time alone makes something true, such as an item turning overdue while the page is open, call `playEffect(element, "changed")` yourself.
 
 ## Calling Collection operations (`dohc-app-channel`)
 

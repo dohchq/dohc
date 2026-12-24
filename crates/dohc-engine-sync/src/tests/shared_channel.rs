@@ -1183,6 +1183,33 @@ fn comment_on(engine: &mut EngineStore, thread: &str, message: &str, at: i64) {
     .expect("journal a comment");
 }
 
+/// Twelve comments of 100,000 letters: more than one request carries in time
+/// over a link of 0.25 Mbit/s, which carries `SLOW_LINK_CARRIES` in 30 seconds.
+fn long_comments_on_plan(engine: &mut EngineStore) -> Vec<(i64, String)> {
+    (0..12)
+        .map(|index| {
+            let message = format!("m-long-{index}");
+            journal_local_replication_op(
+                engine,
+                "ws",
+                "local",
+                "epoch-1",
+                "stream-1",
+                "chat.message.append",
+                &json!({
+                    "threadId": "t-plan", "messageId": message, "body": "a".repeat(100_000)
+                }),
+                2_000 + index,
+                &NoFaults,
+            )
+            .expect("journal a long comment");
+            (index, message)
+        })
+        .collect()
+}
+
+const SLOW_LINK_CARRIES: usize = 250_000 / 8 * 30;
+
 /// The batch this view's push records as sent without an answer, if any.
 fn unanswered_record(engine: &EngineStore) -> Option<(i64, i64, i64)> {
     engine
@@ -1446,6 +1473,54 @@ fn a_refused_resend_of_an_unanswered_comment_sets_it_aside_and_later_ones_go() {
     assert_eq!((next.pushed, next.set_aside), (1, 1));
     assert_eq!(set_aside_messages(&engine), ["m-spec"]);
     assert_eq!(held_messages(&client), [(0, "m-plan".to_owned())]);
+    assert_eq!(unanswered_record(&engine), None);
+}
+
+/// A share's push sends no more at once than a slow link carries in time, for
+/// a share that records each batch and for a membership, which records none.
+#[test]
+fn long_comments_reach_the_owner_over_a_slow_link() {
+    let workspace = ShareGrant {
+        scope: crate::ShareScope::Workspace,
+        ..canvas_grant(ShareAccess::Comment)
+    };
+    for grant in [canvas_grant(ShareAccess::Comment), workspace] {
+        let mut relay = PagedShareRelay::new([], []);
+        relay.largest_push = Some((SLOW_LINK_CARRIES, RelayError::Partitioned));
+        let (_scratch, _path, mut engine, client) = received_canvas_on(relay);
+        let comments = long_comments_on_plan(&mut engine);
+        let pushed = push_at(&mut engine, &client, &grant).expect("a slow link carries them");
+        assert_eq!((pushed.pushed, pushed.set_aside), (12, 0));
+        assert_eq!(held_messages(&client), comments);
+        assert_eq!(unanswered_record(&engine), None);
+    }
+}
+
+/// A version of dohc that sent every waiting comment at once may have recorded
+/// more than a slow link carries. They go again one at a time.
+#[test]
+fn a_recorded_batch_too_large_for_a_slow_link_goes_one_at_a_time() {
+    let mut relay = PagedShareRelay::new([], []);
+    relay.largest_push = Some((SLOW_LINK_CARRIES, RelayError::Partitioned));
+    let (_scratch, _path, mut engine, client) = received_canvas_on(relay);
+    let comments = long_comments_on_plan(&mut engine);
+    engine
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "INSERT INTO shared_channel_push_state \
+                 (workspace_id,share_id,pushed_seq,dense_seq,\
+                 unanswered_after,unanswered_through,unanswered_dense) \
+                 VALUES ('ws','share',12,11,0,12,-1)",
+                [],
+            )
+            .map_err(SyncError::persist)?;
+            Ok::<_, SyncError>(())
+        })
+        .expect("a batch sent without an answer");
+    let pushed = push_at(&mut engine, &client, &canvas_grant(ShareAccess::Comment))
+        .expect("a slow link carries them");
+    assert_eq!((pushed.pushed, pushed.set_aside), (12, 0));
+    assert_eq!(held_messages(&client), comments);
     assert_eq!(unanswered_record(&engine), None);
 }
 

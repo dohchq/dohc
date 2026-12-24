@@ -1,5 +1,5 @@
 {
-  "version": 1,
+  "version": 6,
   "entryPath": "index.tsx",
   "datasets": {
     "expenses": {
