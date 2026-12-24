@@ -10824,6 +10824,7 @@ const openPathOpener = createOpenPathOpener<WorkspaceSummary, BrowserWindow>({
     folderNames: (path) => folderNamesSync(path),
   },
   confirm: async (folder, window) => {
+    await privateCopies.refuseOpening(folder.rootPath);
     const parent = window ?? liveWorkspaceWindow();
     const cloudSync = await detectCloudSyncFolder(folder.rootPath).catch(() => null);
     const confirmed = await confirmOpenPathWorkspace(
@@ -10837,7 +10838,6 @@ const openPathOpener = createOpenPathOpener<WorkspaceSummary, BrowserWindow>({
     return confirmed;
   },
   register: async (rootPath) => {
-    await privateCopies.refuseOpening(rootPath);
     const created = await createWorkspaceFolder({
       rootPath,
       homeDir: effectiveHome(),
