@@ -470,7 +470,7 @@ export function createDatasetRoutes(
         {
           dataset: JSON.stringify([scope.workspaceId, scope.datasetId]),
           participant: auth.userId,
-          organizer: true,
+          owner: auth.userId,
         },
         "restore",
         options.nowMs(),
@@ -565,7 +565,7 @@ export function createDatasetRoutes(
       {
         dataset: JSON.stringify([route.workspaceId, route.datasetId ?? "catalog"]),
         participant: auth.userId,
-        organizer: storage.workspaces.isOwnedBy(route.workspaceId, auth.userId),
+        owner: storage.workspaces.isOwnedBy(route.workspaceId, auth.userId) ? auth.userId : null,
       },
       route.action,
       options.nowMs(),
@@ -1258,7 +1258,7 @@ export function createDatasetAppRoutes(
           ...(authority.caller.kind === "link"
             ? { link: JSON.stringify([workspaceId, authority.caller.grantId]) }
             : {}),
-          organizer: authority.caller.kind === "owner",
+          owner: authority.caller.kind === "owner" ? authority.caller.userId : null,
         },
         route.action === "file" ? "app-file" : route.action,
         options.nowMs(),

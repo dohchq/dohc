@@ -28,6 +28,7 @@ vi.mock("expo-router", () => {
   return { useRouter: () => router };
 });
 vi.mock("../account/AccountProvider", () => ({ useAccountStores: () => world.stores }));
+vi.mock("../notices/useKeyboardCover", () => ({ useKeyboardCover: () => 0 }));
 vi.mock("../notices/Toast", () => ({
   Toast: ({ message }: { message: (typeof world.toasts)[number] }) => {
     world.toasts.push(message);

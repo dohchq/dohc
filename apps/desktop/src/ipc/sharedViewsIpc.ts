@@ -68,6 +68,7 @@ import { cloudSyncFolderCancelledError } from "../workspaces/cloudSyncFolder";
 import type { createJoinedWorkspaceRunner } from "../workspaces/createJoinedWorkspace";
 import type { WorkspaceAuthorityBinding } from "../workspaces/workspaceAuthorityOwner";
 import type { ShareViewFiles } from "../workspaces/shareViewFiles";
+import type { KeptShareEdit } from "../workspaces/shareViewKeptEdits";
 import type {
   RefreshSharedViewOutcome,
   ShareViewPullCommitted,
@@ -241,6 +242,22 @@ export function registerSharedViewsIpcHandlers<
   // Copies whose last check named another deciding grant than the one saved.
   // The next refresh reads the share in full, even one already running.
   const grantUnread = new Set<string>();
+  // The person's own versions a pull replaced, until a refresh answer tells
+  // the window. A share opened again pulls before its window can hear, and a
+  // refresh can fail after its pull.
+  const keptEdits = new Map<string, readonly KeptShareEdit[]>();
+  const keepEdits = (workspaceId: string) => (edits: readonly KeptShareEdit[]) => {
+    keptEdits.set(workspaceId, [...(keptEdits.get(workspaceId) ?? []), ...edits]);
+  };
+  function withKeptEdits(
+    workspaceId: string,
+    result: RefreshSharedViewResult,
+  ): RefreshSharedViewResult {
+    const edits = keptEdits.get(workspaceId);
+    if (!edits) return result;
+    keptEdits.delete(workspaceId);
+    return { ...result, keptEdits: [...edits] };
+  }
 
   // Truthy when the copy can take its level: "recorded" when it has the
   // identity, "unneeded" when its levels list no Edit, so it sends no file
@@ -786,7 +803,13 @@ export function registerSharedViewsIpcHandlers<
       await followShareViewReach(workspaceId, rootPath, relay, () => undefined);
     for (let attempt = 0; ; attempt += 1) {
       const reconciled = await withStaleSensitiveWorkspaceOperation(rootPath, (lease) =>
-        shareViewFiles.reconcile(lease, { kind: "standalone", workspaceId }, "refresh"),
+        shareViewFiles.reconcile(
+          lease,
+          { kind: "standalone", workspaceId },
+          "refresh",
+          undefined,
+          keepEdits(workspaceId),
+        ),
       );
       if (reconciled.kind !== "refresh") {
         throw new Error("Shared view refresh returned an invalid result.");
@@ -1318,6 +1341,7 @@ export function registerSharedViewsIpcHandlers<
                       nextCursor = committed.cursor;
                       pulled = committed.changes;
                     },
+                    keepEdits(workspace.workspaceId),
                   ),
               );
               if (reconciled.kind !== "refresh") {
@@ -1513,7 +1537,8 @@ export function registerSharedViewsIpcHandlers<
         const held = input.trigger === "held";
         if (pressBurst || held) input = { ...input, trigger: "background" };
         try {
-          return await refreshSharedView(event, input, pressBurst, held);
+          const result = await refreshSharedView(event, input, pressBurst, held);
+          return withKeptEdits(input.workspaceId, result);
         } catch (error) {
           if (input.trigger !== "background" || !(error instanceof RelayUnauthorizedError))
             throw error;

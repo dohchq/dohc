@@ -297,14 +297,15 @@ export function findThreadCreateLane(
 }
 
 /**
- * The thread's earliest admitted append still in the log, or of one message
+ * The thread's earliest admitted append still in the log after `floor`, or of one message
  * when `messageId` is given, or undefined. A deleted message's appends are tombstones.
  */
-function earliestAppend(
+export function earliestAppend(
   storage: StorageContext,
   workspaceId: string,
   threadId: string,
   messageId?: string,
+  floor = 0,
 ): Record<string, unknown> | undefined {
   return storage.db
     .prepare(
@@ -313,9 +314,10 @@ function earliestAppend(
        ${messageId === undefined ? "" : "AND json_extract(payload_json, '$.messageId') = ?"}
        AND op_kind = 'chat.message.append' AND json_valid(payload_json) AND relay_admission IS NULL
        AND (settlement_admission_json IS NULL OR json_extract(settlement_admission_json, '$.status') IS NOT 'refused')
+       AND relay_seq > ?
      ORDER BY relay_seq LIMIT 1`,
     )
-    .get(workspaceId, threadId, ...(messageId === undefined ? [] : [messageId]));
+    .get(workspaceId, threadId, ...(messageId === undefined ? [] : [messageId]), floor);
 }
 
 /**
@@ -579,7 +581,7 @@ export function hostedSeedSource(
     : null;
 }
 
-// The workspace's chat.thread.create rows that might name this threadId, in
+// The workspace's chat.thread.create rows after `floor` that might name this threadId, in
 // relay order. LIKE pre-filter on the exact JSON fragment the canonical
 // (sorted-key, JSON.stringify-escaped) payload stores, wildcards escaped so
 // a hostile threadId cannot widen the match; the caller's JSON.parse
@@ -589,13 +591,15 @@ export function threadCreateRows(
   storage: StorageContext,
   workspaceId: string,
   threadId: string,
+  floor = 0,
 ): IterableIterator<Record<string, unknown>> {
   return storage.db
     .prepare(
       `SELECT payload_json FROM sync_relay_log
          WHERE workspace_id = ? AND op_kind = 'chat.thread.create'
            AND json_valid(payload_json) AND json_extract(payload_json, '$.threadId') = ?
+           AND relay_seq > ?
          ORDER BY relay_seq`,
     )
-    .iterate(workspaceId, threadId);
+    .iterate(workspaceId, threadId, floor);
 }

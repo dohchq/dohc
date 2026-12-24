@@ -17,6 +17,8 @@ export function datasetResponseAction(path: string): string | null {
       path,
     );
   if (dataset) return dataset[2] ?? (dataset[1] ? "describe" : "list");
+  if (/^\/sync\/[^/]+\/datasets\/[0-9a-f-]{36}\/imports\/[0-9a-f-]{36}$/.test(path))
+    return "import";
   if (/^\/sync\/[^/]+\/local-apps$/.test(path)) return "local-app";
   return (
     /^\/sync\/[^/]+\/app-publications\/[0-9a-f]{64}\/backend\/(invoke|attempt|upload|file|external)$/.exec(

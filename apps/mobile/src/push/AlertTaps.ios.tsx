@@ -5,6 +5,7 @@ import { useRouter } from "expo-router";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useAccountStores } from "../account/AccountProvider";
 import { Toast } from "../notices/Toast";
+import { useKeyboardCover } from "../notices/useKeyboardCover";
 import type { SignIn } from "../server/account";
 import { serverName } from "../server/origin";
 import { recoverReply, replyOf } from "./alertReply";
@@ -36,6 +37,7 @@ export function AlertTaps() {
     readonly text: string;
     readonly again: boolean;
   } | null>(null);
+  const keyboardHeight = useKeyboardCover();
 
   useEffect(() => {
     if (!response) return;
@@ -118,6 +120,7 @@ export function AlertTaps() {
               }
             : {}),
         }}
+        keyboardHeight={keyboardHeight}
         onClose={() => setLost(null)}
       />
     );
@@ -132,6 +135,7 @@ export function AlertTaps() {
           onPress: () => setAttempt((count) => count + 1),
         },
       }}
+      keyboardHeight={keyboardHeight}
       onClose={() => setFailed(null)}
     />
   );

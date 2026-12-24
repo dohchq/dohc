@@ -297,8 +297,9 @@ function renderMoments(result: CliResultByVerb["moments"]): string {
       .join("");
     return `${change.id} · ${dateTime(change.recordedAtMs)} · ${change.operation} · ${change.path}${agents}${change.operationId ? ` · operation ${change.operationId}` : ""}`;
   });
-  if (result.hasMore)
-    lines.push(`${result.totalAvailable - result.count} more; raise --limit to list them`);
+  const last = result.changes.at(-1);
+  if (result.hasMore && last)
+    lines.push(`There are older changes. Add --before ${last.id} to list them.`);
   return lines.join("\n");
 }
 

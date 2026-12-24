@@ -341,6 +341,8 @@ const momentsArgsSchema = z
     includeFiles: z.boolean().optional(),
     path: z.string().min(1).max(4096).optional(),
     pathPrefix: z.string().min(1).max(4096).optional(),
+    // The id of the change to continue after, toward older ones.
+    before: z.string().min(1).max(500).optional(),
   })
   .strict();
 const momentArgsSchema = z.object({ ...argsBase, id: z.string().min(1).max(500) }).strict();
@@ -1280,7 +1282,7 @@ export const CLI_CAPABILITIES = distinct(
     automationRetry: ["automation.run.retry"],
     automationPress: ["automation.button.press"],
     automationButtons: ["automation.buttons.inspect"],
-    dataset: Object.values(DATASET_CAPABILITIES),
+    dataset: [...new Set(Object.values(DATASET_CAPABILITIES))],
     appPublication: Object.values(APP_PUBLICATION_CAPABILITIES),
     ownerAppResponses: Object.values(APP_RESPONSE_CAPABILITIES),
   } as const,

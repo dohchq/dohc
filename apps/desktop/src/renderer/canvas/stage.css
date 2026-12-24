@@ -17,6 +17,13 @@
     user-select:none;
     & .cv-card {pointer-events:none}
   }
+  /* A cover keeps the pointer off the widgets. Turning their pointer events off restyles
+     everything inside them, which drops a frame as the peek starts and ends. */
+  &[data-cv-peek] {
+    cursor: default;
+    &::after {content:"";position:absolute;inset:0}
+    & .cv-ink-tools {z-index:1}
+  }
   &[data-cv-panning],
   &[data-cv-panning] * {
     cursor: grabbing !important;
@@ -182,24 +189,24 @@
   border-top: 1px solid var(--cv-line);
 }
 
-/* Set on the edges only: an inherited property on the plane would restyle
+/* Set on the edges and selected cards only: an inherited property on the plane would restyle
    every element in every card whenever the zoom crosses a step. */
-.cv-plane[data-cv-handle="1.25"] .cv-edge {
+.cv-plane[data-cv-handle="1.25"] :is(.cv-edge, [data-cv-selected]) {
   --cv-handle: 1.25;
 }
-.cv-plane[data-cv-handle="1.5"] .cv-edge {
+.cv-plane[data-cv-handle="1.5"] :is(.cv-edge, [data-cv-selected]) {
   --cv-handle: 1.5;
 }
-.cv-plane[data-cv-handle="1.75"] .cv-edge {
+.cv-plane[data-cv-handle="1.75"] :is(.cv-edge, [data-cv-selected]) {
   --cv-handle: 1.75;
 }
-.cv-plane[data-cv-handle="2"] .cv-edge {
+.cv-plane[data-cv-handle="2"] :is(.cv-edge, [data-cv-selected]) {
   --cv-handle: 2;
 }
-.cv-plane[data-cv-handle="2.25"] .cv-edge {
+.cv-plane[data-cv-handle="2.25"] :is(.cv-edge, [data-cv-selected]) {
   --cv-handle: 2.25;
 }
-.cv-plane[data-cv-handle="2.5"] .cv-edge {
+.cv-plane[data-cv-handle="2.5"] :is(.cv-edge, [data-cv-selected]) {
   --cv-handle: 2.5;
 }
 
@@ -244,6 +251,31 @@
   border: solid var(--cv-accent);
   border-width: 0 2px 2px 0;
   border-radius: 0 0 100%;
+}
+
+@property --cv-handle {
+  syntax: "<number>";
+  inherits: false;
+  initial-value: 1;
+}
+
+.cv-card[data-cv-selected]:not([data-cv-expanded]) {
+  outline: calc(2px * var(--cv-handle)) solid var(--cv-accent);
+  outline-offset: calc(3px * var(--cv-handle));
+}
+
+.cv-box {
+  position: absolute;
+  top: 0;
+  left: 0;
+  pointer-events: none;
+  border: 1px solid var(--cv-accent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--cv-accent) 9%, transparent);
+
+  &[hidden] {
+    display: none;
+  }
 }
 
 .cv-guide {
@@ -309,6 +341,9 @@
   }
   .cv-card[data-cv-active] {
     outline: 2px solid Highlight;
+  }
+  .cv-card[data-cv-selected]:not([data-cv-expanded]) {
+    outline: 4px double Highlight;
   }
   .cv-guide {
     background: Highlight;

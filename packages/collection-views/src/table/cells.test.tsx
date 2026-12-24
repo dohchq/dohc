@@ -5,7 +5,7 @@ import type { CollectionValue, FieldDefinition } from "@dohc/workspace-contracts
 import type { CollectionQueryExecutor } from "../store";
 import type { CarriedSelection } from "../useAcknowledgedSelection";
 import { CellEditor, FieldCell } from "./cells";
-import { V1_FIELDS, indexedValue, makeQueryResult, makeRecord } from "../testSupport";
+import { V1_FIELDS, deferred, indexedValue, makeQueryResult, makeRecord } from "../testSupport";
 
 afterEach(() => {
   cleanup();
@@ -227,5 +227,124 @@ describe("option picker", () => {
     expect(options()).toEqual(["shipped", "Create ship"]);
     fireEvent.click(option("Create ship"));
     expect(onCreateOption).toHaveBeenLastCalledWith("ship", "ship");
+  });
+});
+
+describe("relation picker on a Collection past its first 500 records", () => {
+  const record = (id: string, title: string, note = "") =>
+    makeRecord(id, [indexedValue("title", title), indexedValue("note", note)]);
+  const first = Array.from({ length: 500 }, (_, index) => record(`task-${index}`, `Task ${index}`));
+  const later = [
+    record("trip", "Plan the trip", "ask about budget"),
+    record("budget", "Budget review"),
+  ];
+  /** Answers as the engine does: pages of the whole Collection, or the records a search finds. */
+  const executor = () =>
+    vi.fn<CollectionQueryExecutor>(async ({ cursor, limit = 100, search: words }) => {
+      const found = [...first, ...later].filter(
+        ({ values }) =>
+          !words ||
+          values.some(({ value }) => String(value).toLowerCase().includes(words.toLowerCase())),
+      );
+      const start = Number(cursor?.recordId ?? 0);
+      const end = start + limit;
+      return makeQueryResult(found.slice(start, end), {
+        nextCursor:
+          end < found.length ? { sortValues: [], recordPath: "", recordId: String(end) } : null,
+      });
+    });
+  const pickerSearch = () => screen.getByRole("textbox", { name: "Search records" });
+  const type = (value: string) => fireEvent.change(pickerSearch(), { target: { value } });
+  const names = () =>
+    screen.getAllByRole("checkbox").map((box) => box.closest("label")!.textContent);
+
+  async function open(relationExecutor: CollectionQueryExecutor, emit = writeEmitter()) {
+    renderEditor({ fieldName: "blocks", value: ["task-1"], emit, relationExecutor });
+    await screen.findByText("The list shows only the first 500 records.");
+    return emit;
+  }
+
+  it("finds a record the list left out, and keeps it and the earlier links once picked", async () => {
+    const emit = await open(executor());
+    type(" Budget ");
+    // It has not looked everywhere yet, so it can't say that nothing matches.
+    expect(screen.queryByText(/No records match/)).toBeNull();
+    await screen.findByRole("checkbox", { name: "Budget review" });
+    // A name that has the words comes before a record with them in another field.
+    expect(names()).toEqual(["Budget review", "Plan the trip"]);
+    expect(screen.queryByText(/shows only the first/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Budget review" }));
+    expect(emit.mock.calls.at(-1)?.[0]).toEqual(["task-1", "budget"]);
+    type("");
+    fireEvent.click(screen.getByRole("checkbox", { name: "Budget review" }));
+    expect(emit.mock.calls.at(-1)?.[0]).toEqual(["task-1"]);
+  });
+
+  it("keeps rows in place as found records are picked and removed", async () => {
+    await open(executor());
+    const click = (name: string) => fireEvent.click(screen.getByLabelText(name));
+    type("budget");
+    await screen.findByText("Budget review");
+    click("Plan the trip");
+    click("Budget review");
+    expect(names()).toEqual(["Budget review", "Plan the trip"]);
+    type("");
+    expect(names().slice(0, 3)).toEqual(["Plan the trip", "Budget review", "Task 0"]);
+    click("Plan the trip");
+    expect(names().slice(0, 3)).toEqual(["Plan the trip", "Budget review", "Task 0"]);
+  });
+
+  it("says nothing matches only after looking through every record", async () => {
+    const query = executor();
+    await open(query);
+    type("nowhere");
+    expect(screen.queryByText(/No records match/)).toBeNull();
+    expect(screen.getByText("Loading records…")).toBeTruthy();
+    expect(await screen.findByText('No records match "nowhere".')).toBeTruthy();
+    expect(query).toHaveBeenLastCalledWith(expect.objectContaining({ search: "nowhere" }));
+  });
+
+  it("asks once for words typed quickly, and drops a late answer to earlier ones", async () => {
+    const answer = executor();
+    const late = deferred<void>();
+    const slow = vi.fn<CollectionQueryExecutor>(async (params) => {
+      const result = await answer(params);
+      if (params.search === "trip") await late.promise;
+      return result;
+    });
+    await open(slow);
+    vi.useFakeTimers();
+    for (const typed of ["t", "tr", "trip"]) type(typed);
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    type("budget");
+    await act(() => vi.advanceTimersByTimeAsync(1000));
+    late.resolve();
+    await act(() => vi.advanceTimersByTimeAsync(0));
+    expect(names()).toEqual(["Budget review", "Plan the trip"]);
+    expect(slow.mock.calls.flatMap(([params]) => params.search ?? [])).toEqual(["trip", "budget"]);
+  });
+
+  it("shows the list again when a search that failed is cleared", async () => {
+    const answer = executor();
+    await open(async (params) => {
+      if (params.search) throw new Error("The search stopped.");
+      return await answer(params);
+    });
+    type("budget");
+    expect(await screen.findByText(/The search stopped\./)).toBeTruthy();
+    type("");
+    expect(names()).toHaveLength(500);
+  });
+
+  it("filters a list that holds every record without asking again", async () => {
+    const query = vi.fn<CollectionQueryExecutor>(async () => makeQueryResult(later));
+    renderEditor({ fieldName: "blocks", value: [], relationExecutor: query });
+    await screen.findByText("Budget review");
+    type("budget");
+    expect(screen.queryByText("Plan the trip")).toBeNull();
+    type("nowhere");
+    expect(screen.getByText('No records match "nowhere".')).toBeTruthy();
+    expect(query).toHaveBeenCalledOnce();
   });
 });

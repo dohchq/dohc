@@ -1,6 +1,6 @@
-import { readFile, readdir } from "node:fs/promises";
+import { mkdir, readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import type { SetAsideDraftChange } from "../ipc/bridgeContract";
 import { setAsideDraftFiles } from "./setAsideDraftFiles";
 import { createTestScratch } from "./testTemp";
@@ -66,4 +66,17 @@ it("moves a draft with a rename after the writes sent before it, and before thos
   ]);
   expect(answers).toEqual([true, null, true]);
   expect(await files.list()).toEqual([{ key, raw: draft("second", "b.md") }]);
+});
+
+it("lists the other drafts when one file cannot be read, and keeps that file", async () => {
+  const { directory, files } = await store();
+  await files.write(key, draft("kept"), null);
+  // Reading a folder fails on every platform.
+  const unread = "00000000-0000-4000-8000-000000000000.json";
+  await mkdir(join(directory, unread));
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+  expect(await files.list()).toEqual([{ key, raw: draft("kept") }]);
+  expect(warn).toHaveBeenCalledOnce();
+  warn.mockRestore();
+  expect(await readdir(directory)).toContain(unread);
 });

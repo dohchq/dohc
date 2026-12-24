@@ -36,8 +36,8 @@ import {
   SquarePen,
   LayoutGrid,
   FileQuestion,
+  FileText,
   MessageCircle,
-  Minus,
   Moon,
   PenLine,
   Pin,
@@ -55,7 +55,6 @@ import {
   Waypoints,
   Palette,
   UserPlus,
-  Maximize,
   Trash2,
   RotateCcw,
   Zap,
@@ -79,11 +78,12 @@ import { bridge } from "../bridge";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
 import { isWorkFileRefused, readError } from "../../ipc/errorWords";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
-import { deferCalendarDate, removedCalendar } from "../collections/calendarDateChoice";
+import { deferCalendarDate } from "../collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "../fieldRemoval";
 import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { closeTopMenu, useDismiss } from "../ui/useDismiss";
+import { ErrorBoundary } from "../ErrorBoundary";
 import { dialogPanel, Overlay } from "../Overlay";
 import { useFocusReturn } from "../ui/focusReturn";
 import { hasBlockingModal, NOT_COLOR_ROW } from "../modalFocus";
@@ -137,7 +137,13 @@ import {
 import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
 import { inkPath } from "../../canvasFolder";
-import { CanvasStage, type CanvasPosition, type CanvasStageHandle } from "./CanvasStage";
+import {
+  canvasHears,
+  CanvasStage,
+  type CanvasPosition,
+  type CanvasStageHandle,
+} from "./CanvasStage";
+import { CanvasZoom } from "./CanvasZoom";
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile, FileWidget } from "./CanvasFile";
 import { IntakeDeliveryMonitor } from "./intakeDeliveryMonitor";
@@ -174,22 +180,43 @@ import {
   type CanvasRecord,
 } from "./canvasStore";
 import { starterTitle } from "@dohc/workspace-contracts/canvas";
-import { browserCardSource, type Card, type WorkCard } from "../../canvasLayout";
-import type { Bounds, CanvasContext, Camera, Move, Placement, Point, Source } from "./types";
+import { browserCardSource, type Card } from "../../canvasLayout";
+import type {
+  Bounds,
+  CanvasContext,
+  Camera,
+  Move,
+  MoveInput,
+  Placement,
+  Point,
+  Source,
+} from "./types";
+import {
+  createCanvasUndo,
+  type CanvasUndo,
+  type SavedThreads,
+  type Side,
+  type Step,
+  type ThreadChange,
+} from "./canvasUndo";
+import { onEditHistory } from "../editHistory";
+import type { EditHistoryCommand } from "../../ipc/channels";
 import {
   appKey,
   changeView,
   moveCards,
   nextZ,
   onNewestPage,
+  overlaps,
   placeCards,
   placement,
   removeCard,
   restoreCard,
+  sameBounds,
   startView,
 } from "./canvasPlacement";
-import { beforeTidy, beside, freeSpace, tidyCards, viewport, world } from "./stageGeometry";
-import { endTypeAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
+import { beside, freeSpace, tidyCards, tidySome, viewport, world } from "./stageGeometry";
+import { endTypeAhead, isTypingAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import "./shell.css";
 
 type CanvasActions = Required<
@@ -296,7 +323,13 @@ function Panel({
           <X size={17} />
         </button>
       </header>
-      {children}
+      <ErrorBoundary
+        scope="panel"
+        resetKeys={[title]}
+        recoveryMessage="The rest of dohc keeps working."
+      >
+        {children}
+      </ErrorBoundary>
     </Overlay>
   );
 }
@@ -475,6 +508,8 @@ const HomeContent = memo(function HomeContent(
     pending: new Set<string>(),
     listeners: new Set<(root: string) => void>(),
   }));
+  const session = useWorkspaceSession();
+  const [undo] = useState(() => createCanvasUndo(session));
   const rebuildRefusal =
     runtime.syncStatus?.engineStoreRefused != null &&
     engineStoreRefusalRecovery(runtime.syncStatus.engineStoreRefused) === "rebuild"
@@ -522,6 +557,7 @@ const HomeContent = memo(function HomeContent(
           initial={opened}
           notice={notice}
           appEdits={appEdits}
+          undo={undo}
           runtime={runtime}
         />
       ) : homeError && rebuildRefusal ? (
@@ -680,11 +716,13 @@ function Desk({
   initial,
   notice,
   appEdits,
+  undo,
   runtime,
 }: Props & {
   initial: Awaited<ReturnType<typeof loadHome>>;
   notice: CanvasContext["notice"];
   appEdits: NonNullable<CanvasContext["appEdits"]>;
+  undo: CanvasUndo;
   runtime: CanvasRuntimeHandle;
 }) {
   const { workspaceId } = workspace;
@@ -769,45 +807,166 @@ function Desk({
     await read;
     while (read !== threadRead.current) await (read = threadRead.current);
   }
-  // Settles once the canvas shows the saved places, or the saves failed.
-  async function moveThreads(canvasId: string, moves: { linkId: string; bounds: Bounds }[]) {
-    const saves = await Promise.allSettled(
-      moves.map((move) => bridge().moveCanvasThread({ workspaceId, canvasId, ...move })),
-    );
-    try {
-      if (saves.some((save) => save.status === "fulfilled")) await readThreads();
-      for (const save of saves) if (save.status === "rejected") throw save.reason;
-    } catch (cause) {
-      if (live.current && selected.current === canvasId)
-        report("Could not move the thread.", cause);
-    }
-  }
-  function removeThread(canvasId: string, linkId: string, bounds: Bounds) {
+  // Takes threads to one side of a step, and settles once the canvas shows what was saved. Undo and Redo leave
+  // alone a thread moved since, and one unlinked too long ago stays gone.
+  async function saveThreads(
+    canvasId: string,
+    changes: readonly ThreadChange[],
+    to: Side,
+    checked = true,
+  ): Promise<SavedThreads> {
     const scope = { workspaceId, canvasId };
-    void bridge()
-      .unlinkCanvasThread({ ...scope, linkId })
-      .then(
-        ({ undoUntil }) => {
-          if (!live.current || selected.current !== canvasId) return;
-          void readThreads();
-          runtime.notices.showSuccess("Removed from canvas. The thread stays in T3 Code.", {
-            until: undoUntil,
-            run: () => {
-              void bridge()
-                .linkCanvasThread({ ...scope, bounds, source: { kind: "undo", linkId } })
-                .then(readThreads, (cause) => {
-                  if (live.current && selected.current === canvasId)
-                    report("Could not restore the thread.", cause);
-                });
-            },
+    const saves = await Promise.allSettled(
+      changes.map(async (change) => {
+        const { linkId } = change;
+        const was = change[to === "before" ? "after" : "before"];
+        const bounds = change[to];
+        if (was && bounds)
+          return bridge().moveCanvasThread({
+            ...scope,
+            linkId,
+            bounds,
+            ...(checked && { from: was }),
           });
-        },
-        (cause) => {
-          if (live.current && selected.current === canvasId)
-            report("Could not remove the thread.", cause);
-        },
-      );
+        if (was) {
+          const removed = await bridge().unlinkCanvasThread({
+            ...scope,
+            linkId,
+            ...(checked && { from: was }),
+          });
+          if (!removed) return false;
+          change.until = removed.undoUntil;
+        } else if (!bounds || Date.now() >= (change.until ?? 0)) return false;
+        else {
+          const source = { kind: "undo" as const, linkId };
+          const link = await bridge().linkCanvasThread({ ...scope, bounds, source });
+          // Someone linked the thread again themselves.
+          return link.id === linkId;
+        }
+        return true;
+      }),
+    );
+    const failed = saves.findIndex((save) => save.status === "rejected");
+    try {
+      if (saves.some((save) => save.status === "fulfilled" && save.value)) await readThreads();
+      const save = saves[failed];
+      if (save?.status === "rejected") throw save.reason;
+    } catch (cause) {
+      const { before, after } = changes[Math.max(0, failed)]!;
+      if (live.current && selected.current === canvasId)
+        report(
+          !(before && after)
+            ? `Could not ${(to === "before" ? before : after) ? "restore" : "remove"} the thread.`
+            : changes.length > 1
+              ? "Could not move all the thread widgets."
+              : "Could not move the thread.",
+          cause,
+        );
+    }
+    return {
+      done: changes.filter((_, i) => {
+        const save = saves[i]!;
+        return save.status === "fulfilled" && save.value;
+      }),
+      failed: changes.filter((_, i) => saves[i]!.status === "rejected"),
+    };
   }
+  // Makes this person's change and keeps it for Undo. A change that came from elsewhere goes through `edit`.
+  // Adding something that opens is not kept: Undo would close an app or web page in use without a word.
+  function change(
+    canvas: string,
+    update: (layout: Layout) => Layout,
+    more: Partial<Omit<Step, "cards">> = {},
+  ) {
+    let cards: Step["cards"] = [];
+    const changed = edit(canvas, (layout) => {
+      const next = update(layout);
+      cards = undo.changes(layout, next).filter(({ before, after }) => {
+        const card = after?.();
+        if (!card || before?.().reference === card.reference || !isKnownCard(card)) return true;
+        // A source placed just now is not resolved yet.
+        const { kind } = sources.current.get(card.reference) ?? sourceFor(card) ?? {};
+        return kind !== "app" && kind !== "browser";
+      });
+      return next;
+    });
+    const step: Step = { threads: [], ...more, cards: changed ? cards : [] };
+    const saving = step.threads.length
+      ? saveThreads(canvas, step.threads, "after", false)
+      : undefined;
+    if (step.cards.length || step.threads.length) undo.record(canvas, step, saving);
+    return { changed, step, saving };
+  }
+  // Says what a change did. Its Undo and the Undo key take back the same step, once.
+  function announce(message: string, canvas: string, step: Step, until?: number) {
+    const run = () => void undo.run(canvas, "before", step);
+    step.dismiss = runtime.notices.showSuccess(
+      message,
+      !step.cards.length && !step.threads.length ? undefined : until ? { run, until } : run,
+    );
+  }
+  function removeWidgets(canvas: string, cards: readonly Card[], threads: ThreadChange[]) {
+    if (cards.length) {
+      setExpanded(null);
+      setActive(null);
+    }
+    const { changed, step, saving } = change(
+      canvas,
+      (layout) => cards.reduce((next, { id }) => removeCard(next, id), layout),
+      { threads },
+    );
+    if (changed) {
+      const keys = new Set(cards.map((c) => appKey(canvas, c.id)));
+      setRunning((all) => all.filter((v) => !keys.has(v.key)));
+      announce("Removed from canvas.", canvas, step);
+    } else
+      void saving?.then(() => {
+        const until = threads.find((thread) => thread.until)?.until;
+        if (until && live.current && selected.current === canvas)
+          announce("Removed from canvas. The thread stays in T3 Code.", canvas, step, until);
+      });
+  }
+  const isOpen = (canvas: string, card: string) =>
+    running.some((v) => v.key === appKey(canvas, card));
+  // Brings what a step changed into view, on the canvas in front.
+  function showStep(canvas: string, step: Step, to: Side) {
+    if (selected.current !== canvas) return;
+    if (step.view !== undefined) {
+      if (to === "before") stage.current?.restore(step.view, "glide");
+      else
+        requestAnimationFrame(() => {
+          if (live.current && selected.current === canvas) stage.current?.fit();
+        });
+      return;
+    }
+    const places = [
+      ...step.cards.flatMap(({ before, after }) => {
+        const card = (to === "before" ? (before ?? after) : (after ?? before))?.();
+        return card ? [card.bounds] : [];
+      }),
+      ...step.threads.flatMap(({ before, after }) => {
+        const bounds = to === "before" ? (before ?? after) : (after ?? before);
+        return bounds ? [bounds] : [];
+      }),
+    ];
+    const { center, size } = viewOf(canvas);
+    const view = { x: center.x - size.width / 2, y: center.y - size.height / 2, ...size };
+    if (!places.length || places.some((place) => overlaps(place, view))) return;
+    const x = Math.min(...places.map((b) => b.x));
+    const y = Math.min(...places.map((b) => b.y));
+    stage.current?.reveal({
+      x,
+      y,
+      width: Math.max(...places.map((b) => b.x + b.width)) - x,
+      height: Math.max(...places.map((b) => b.y + b.height)) - y,
+    });
+  }
+  undo.desk = {
+    edit: (canvas, change) => flushSync(() => edit(canvas, change)),
+    isOpen,
+    saveThreads,
+    show: showStep,
+  };
   const [drawing, setDrawing] = useState<string>();
   const drawHere =
     workspace.mode === "local-first" && !workspace.shareView && !runtime.workspaceStopped;
@@ -883,6 +1042,14 @@ function Desk({
       return page.editor.focus();
     const target = document.activeElement;
     if (!target || target === document.body) page.editor.focus("start");
+  }, []);
+  // Counts each press on the desk and sheet opened, so work that finishes later can tell the person moved on.
+  const departures = useRef(0);
+  // A new list opens on its first row, unless the person has gone elsewhere.
+  const claimCreatedList = useCallback(() => {
+    setFocusFile(undefined);
+    const target = document.activeElement;
+    return !target || target === document.body;
   }, []);
   const [focusRoom, setFocusRoom] = useState<string>();
   const focused = useCallback(() => setFocusRoom(undefined), []);
@@ -1446,6 +1613,9 @@ function Desk({
   }
   function show(next: Sheet) {
     close();
+    departures.current += 1;
+    // A new table must not take focus after this closes. A new note keeps the typing it holds.
+    if (!focusHold.current) setFocusFile(undefined);
     setSheetOwner(selected.current);
     if (next === "history") {
       void refresh();
@@ -1737,74 +1907,48 @@ function Desk({
   }
   function tidy(canvas: string) {
     close();
-    const before = position.current;
-    const moved = new Map<string, { from: Point; to: Point }>();
     const area = viewport({ width: window.innerWidth, height: window.innerHeight });
-    const movedThreads = new Map<string, { from: Bounds; to: Bounds }>();
-    const changed = flushSync(() =>
-      edit(canvas, (layout) => {
-        if (layout.cards.some((c) => !isKnownCard(c))) return layout;
-        const positions = tidyCards([...layout.cards, ...(localThreads ?? [])], area);
-        localThreads?.forEach((link, i) => {
-          const to = positions[layout.cards.length + i]!.bounds;
-          if (link.bounds.x !== to.x || link.bounds.y !== to.y)
-            movedThreads.set(link.id, { from: link.bounds, to });
-        });
-        const cards = layout.cards.map((card, i) => ({ ...card, bounds: positions[i]!.bounds }));
-        cards.forEach(({ id, bounds: to }, i) => {
-          const from = layout.cards[i]!.bounds;
-          if (from.x !== to.x || from.y !== to.y) moved.set(id, { from, to });
-        });
-        return moved.size ? { ...layout, cards } : layout;
-      }),
+    // Two or more selected widgets are tidied where they are, clear of the rest.
+    const picked = new Set(selected.current === canvas ? stage.current?.selected() : []);
+    const some = picked.size > 1;
+    const threads: ThreadChange[] = [];
+    const { step, saving } = flushSync(() =>
+      change(
+        canvas,
+        (layout) => {
+          if (layout.cards.some((c) => !isKnownCard(c))) return layout;
+          const all = [
+            ...layout.cards,
+            ...(localThreads ?? []).map(({ id, bounds }) => ({ id: "thread:" + id, bounds })),
+          ];
+          const places = new Map(
+            (some ? tidySome(all, picked, area) : tidyCards(all, area)).map((c) => [
+              c.id,
+              c.bounds,
+            ]),
+          );
+          for (const { id: linkId, bounds: before } of localThreads ?? []) {
+            const after = places.get("thread:" + linkId);
+            if (after && !sameBounds(before, after)) threads.push({ linkId, before, after });
+          }
+          const cards = layout.cards.map((card) => ({
+            ...card,
+            bounds: places.get(card.id) ?? card.bounds,
+          }));
+          return cards.every((card, i) => sameBounds(card.bounds, layout.cards[i]!.bounds))
+            ? layout
+            : { ...layout, cards };
+        },
+        some ? { threads } : { threads, view: position.current },
+      ),
     );
-    if (!changed && !movedThreads.size) return;
-    const scope = { workspaceId, canvasId: canvas };
-    const saveMoves = async (moves: { linkId: string; bounds: Bounds }[]) => {
-      await Promise.all(moves.map((move) => bridge().moveCanvasThread({ ...scope, ...move })));
-      await readThreads();
+    if (!step.cards.length && !threads.length) return;
+    const look = () => {
+      if (live.current && selected.current === canvas) showStep(canvas, step, "after");
     };
-    const failed = (cause: unknown) => {
-      if (live.current && selected.current === canvas)
-        report("Could not move all the thread widgets.", cause);
-    };
-    const saved = movedThreads.size
-      ? saveMoves([...movedThreads].map(([linkId, { to }]) => ({ linkId, bounds: to }))).catch(
-          failed,
-        )
-      : null;
-    // Reads the threads again, since one may have moved or gone since Tidy.
-    const undoThreads = async () => {
-      await saved;
-      const links = await threadsOn(workspaceId, canvas);
-      await saveMoves(
-        links.flatMap((link) => {
-          const bounds = beforeTidy(link.bounds, movedThreads.get(link.id));
-          return bounds ? [{ linkId: link.id, bounds }] : [];
-        }),
-      );
-    };
-    if (saved)
-      void saved.then(() => {
-        if (live.current && selected.current === canvas)
-          requestAnimationFrame(() => {
-            if (live.current && selected.current === canvas) stage.current?.fit();
-          });
-      });
-    else stage.current?.fit();
-    notice("Tidied the widgets.", () => {
-      if (saved) undoThreads().catch(failed);
-      flushSync(() =>
-        edit(canvas, (layout) => ({
-          ...layout,
-          cards: layout.cards.map((card) => {
-            const bounds = beforeTidy(card.bounds, moved.get(card.id));
-            return bounds ? { ...card, bounds } : card;
-          }),
-        })),
-      );
-      if (selected.current === canvas) stage.current?.restore(before, "glide");
-    });
+    if (saving) void saving.then(look);
+    else look();
+    announce("Tidied the widgets.", canvas, step);
   }
   function canvasActions(record: CanvasRecord): MenuEntry[] {
     const canvas = record.layout.id;
@@ -1982,6 +2126,7 @@ function Desk({
     ) => {
       const fullUrls: string[] = [];
       const visit = intent === "openApp" ? ++openRequest.current : undefined;
+      const departuresBefore = departures.current;
       if (visit !== undefined) setOpeningApp(undefined);
       const pending = (Array.isArray(input) ? input : [input]).flatMap((source): Source[] => {
         if (source.kind !== "browser") return [source];
@@ -2025,7 +2170,7 @@ function Desk({
       const pages: View[] = [];
       let appCard: string | undefined;
       let alreadyPlaced = false;
-      const placedAll = edit(canvas, (now) => {
+      const { changed: placedAll } = change(canvas, (now) => {
         const match = intent === "reference" ? intent : "view";
         // A single new card gets its own free space below. Don't shrink it to fit a stack.
         const single = selected.current === canvas && intent !== "background" && items.length === 1;
@@ -2049,7 +2194,8 @@ function Desk({
         if (focus && selected.current === canvas && intent !== "background") {
           // A newer note took over, and its editor takes focus.
           if (!hold?.replaced) setActive(focus.id);
-          if (intent === "edit" && placed.layout !== now && !hold?.replaced) {
+          const left = !hold && departures.current !== departuresBefore;
+          if (intent === "edit" && placed.layout !== now && !hold?.replaced && !left) {
             // Library returns focus to Add. Space must not reopen it while the editor loads.
             const target = document.activeElement;
             if (target instanceof HTMLElement && target.matches(".cv-add-button, .cv-stage"))
@@ -2187,40 +2333,19 @@ function Desk({
     }
     if (!live.current) return;
     sources.current.set(reference, chosen);
-    // The source and view a widget shows. Its place and size stay as they are.
-    const pointed = (card: WorkCard, shown: Pick<WorkCard, "reference" | "view">): WorkCard => {
-      const { view: _view, ...rest } = card;
-      return { ...rest, reference: shown.reference, ...(shown.view ? { view: shown.view } : {}) };
-    };
-    let before: WorkCard | undefined;
-    edit(target.canvas, (now) => ({
+    // The widget shows another source and view. Its place and size stay as they are.
+    let found = false;
+    const { step } = change(target.canvas, (now) => ({
       ...now,
       cards: now.cards.map((card) => {
         if (card.id !== target.card || !isWorkCard(card)) return card;
-        before = card;
-        return pointed(card, {
-          reference,
-          view: chosen.kind === "table" ? chosen.view : undefined,
-        });
+        found = true;
+        const { view: _view, ...rest } = card;
+        const view = chosen.kind === "table" ? chosen.view : undefined;
+        return { ...rest, reference, ...(view ? { view } : {}) };
       }),
     }));
-    if (!before) return;
-    const previous = before;
-    const undo = () =>
-      edit(target.canvas, (now) => ({
-        ...now,
-        cards: now.cards.map((card) =>
-          card.id === previous.id && isWorkCard(card) && card.reference === reference
-            ? pointed(card, previous)
-            : card,
-        ),
-      }));
-    // Undo would close an app the person may have started using, without
-    // the warning Remove gives, so an app keeps its place.
-    notice(
-      "Changed the widget to " + sourceName(chosen) + ".",
-      chosen.kind === "app" ? undefined : undo,
-    );
+    if (found) announce("Changed the widget to " + sourceName(chosen) + ".", target.canvas, step);
   }
   const section = sheet === "settings" ? (runtime.syncSettings ? "sync" : settingsPage) : sheet;
   const showingAgents = section === "agents" || section === "add-agent";
@@ -2515,8 +2640,10 @@ function Desk({
     report,
     viewOf,
     threadsToClear,
-    moveThreads,
-    removeThread,
+    change,
+    announce,
+    removeWidgets,
+    isOpen,
     startRunning,
     openApp,
     showAppAccess,
@@ -2525,6 +2652,7 @@ function Desk({
     retryLookup: lookup.retry,
     matchLanded,
     focusCreatedFile,
+    claimCreatedList,
     focused,
     cancelAppOpen,
     openRequest,
@@ -2538,6 +2666,12 @@ function Desk({
   };
   const layerDeskRef = useRef<LayerDeskBridge>(layerDesk);
   layerDeskRef.current = layerDesk;
+  const undoKey = useEffectEvent((command: EditHistoryCommand) => {
+    if (!id || !canvasHears(document.activeElement) || sheet || expanded || drawing) return false;
+    if (hasBlockingModal() || stage.current?.moving() || isTypingAhead()) return false;
+    return undo.run(id, command === "undo" ? "before" : "after");
+  });
+  useEffect(() => onEditHistory(document.body, undoKey), []);
   // Warm the hot Library / Ctrl+K modal chunk after initial paint settles so
   // first open stays immediate while keeping startup JS small.
   useEffect(() => {
@@ -2623,6 +2757,7 @@ function Desk({
     <div
       className="cv-desk"
       onPointerDownCapture={(event) => {
+        departures.current += 1;
         if (focusFile) setFocusFile(undefined);
         if (!(event.target as Element).closest("button:disabled")) navigateOnCreate.current = false;
       }}
@@ -2884,38 +3019,7 @@ function Desk({
               <PenLine size={16} />
             </button>
           )}
-          <button
-            className="cv-icon"
-            aria-label="Zoom out"
-            title="Zoom out"
-            onClick={() => stage.current?.zoomBy(1 / 1.2)}
-          >
-            <Minus size={16} />
-          </button>
-          <button
-            ref={zoomLabel}
-            id="cv-reset"
-            title="Reset zoom"
-            onClick={() => stage.current?.reset()}
-          >
-            {`${Math.round(camera.zoom * 100)}%`}
-          </button>
-          <button
-            className="cv-icon"
-            aria-label="Zoom in"
-            title="Zoom in"
-            onClick={() => stage.current?.zoomBy(1.2)}
-          >
-            <Plus size={16} />
-          </button>
-          <button
-            className="cv-icon"
-            title="Fit to canvas · Shift+1"
-            aria-label="Fit to canvas"
-            onClick={() => stage.current?.fit()}
-          >
-            <Maximize size={15} />
-          </button>
+          <CanvasZoom stage={stage} label={zoomLabel} zoom={camera.zoom} />
         </CanvasFooter>
       )}
       {!runtime.workspaceStopped && (
@@ -3486,8 +3590,14 @@ interface LayerDeskBridge {
   report: CanvasContext["report"];
   viewOf: (canvas: string) => { center: Point; size: Pick<Bounds, "width" | "height"> };
   threadsToClear: (canvas: string) => Promise<readonly CanvasThreadLink[]>;
-  moveThreads: (canvasId: string, moves: { linkId: string; bounds: Bounds }[]) => Promise<void>;
-  removeThread: (canvasId: string, linkId: string, bounds: Bounds) => void;
+  change: (
+    canvas: string,
+    update: (layout: Layout) => Layout,
+    more?: Partial<Omit<Step, "cards">>,
+  ) => { changed: boolean; step: Step; saving: Promise<unknown> | undefined };
+  announce: (message: string, canvas: string, step: Step) => void;
+  isOpen: (canvas: string, card: string) => boolean;
+  removeWidgets: (canvas: string, cards: readonly Card[], threads: ThreadChange[]) => void;
   startRunning: (target: View) => void;
   openApp: (canvas: string, card: string, root: string, direct: boolean) => void;
   showAppAccess: (root: string) => void;
@@ -3496,6 +3606,7 @@ interface LayerDeskBridge {
   retryLookup: () => Promise<void>;
   matchLanded: (nonce: number) => void;
   focusCreatedFile: (page: PageEditor | null) => void;
+  claimCreatedList: () => boolean;
   focused: () => void;
   cancelAppOpen: () => void;
   openRequest: RefObject<number>;
@@ -3627,7 +3738,6 @@ const CanvasLayer = memo(function CanvasLayer({
   actions,
   deskRef,
 }: CanvasLayerProps) {
-  const session = useWorkspaceSession();
   const canvas = record.layout.id;
   const folder = canvasFolder(canvas);
   const contextForCard = useMemo<CanvasContext>(
@@ -3776,15 +3886,16 @@ const CanvasLayer = memo(function CanvasLayer({
     [canvas, visible, deskRef],
   );
   const onMove = useCallback(
-    (moves: readonly Move[]) => {
-      const d = deskRef.current;
+    (moves: readonly Move[], input: MoveInput) => {
       const places = new Map(moves.map(({ id, to }) => [id, to]));
-      const threads = moves.flatMap(({ id, to }) => {
+      const threads = moves.flatMap(({ id, from, to }) => {
         const link = threadsByKey?.get(id);
-        return link ? [{ linkId: link.id, bounds: to }] : [];
+        return link && !sameBounds(from, to) ? [{ linkId: link.id, before: from, after: to }] : [];
       });
-      d.edit(canvas, (v) => moveCards(v, places));
-      if (threads.length) return d.moveThreads(canvas, threads);
+      return deskRef.current.change(canvas, (v) => moveCards(v, places), {
+        threads,
+        nudge: input === "key",
+      }).saving;
     },
     [canvas, threadsByKey, deskRef],
   );
@@ -3802,7 +3913,7 @@ const CanvasLayer = memo(function CanvasLayer({
       const threads = await d.threadsToClear(target);
       const { center, size } = d.viewOf(target);
       let present = false;
-      const added = d.edit(target, (layout) => {
+      const { changed, step } = d.change(target, (layout) => {
         const bounds = freeSpace([...layout.cards, ...threads], card.bounds, center, size);
         const next = restoreCard(layout, {
           ...card,
@@ -3814,17 +3925,8 @@ const CanvasLayer = memo(function CanvasLayer({
         return next;
       });
       if (present) return d.notice("This widget is already on " + tab.title + ".");
-      if (!added) return;
-      d.notice(
-        "Added to " + tab.title + ". The original stayed here.",
-        source.kind === "app" || source.kind === "browser"
-          ? undefined
-          : () =>
-              deskRef.current.edit(target, (layout) => {
-                const copy = layout.cards.find((c) => c.id === copyId);
-                return copy?.reference === card.reference ? removeCard(layout, copyId) : layout;
-              }),
-      );
+      if (changed)
+        d.announce("Added to " + tab.title + ". The original stayed here.", target, step);
     },
     [canvas, visible, cards, sourceFor, deskRef],
   );
@@ -3833,27 +3935,21 @@ const CanvasLayer = memo(function CanvasLayer({
     [deskRef],
   );
   const onRemove = useCallback(
-    (ids: readonly string[]) => {
+    (all: readonly string[], input?: "key") => {
       const d = deskRef.current;
-      for (const id of ids) {
-        const link = threadsByKey?.get(id);
-        if (link) d.removeThread(canvas, link.id, link.bounds);
-      }
-      const removed = cards.filter((c) => ids.includes(c.id));
-      if (!removed.length) return;
-      const keys = new Set(removed.map((c) => appKey(canvas, c.id)));
-      d.setExpanded(null);
-      d.setActive(null);
-      const restores = removed.map((card) => removedCalendar(session, canvas, card));
-      d.edit(canvas, (v) => removed.reduce((next, { id }) => removeCard(next, id), v));
-      d.setRunning((all) => all.filter((v) => !keys.has(v.key)));
-      d.notice("Removed from canvas.", () =>
-        deskRef.current.edit(canvas, (v) =>
-          restores.reduce((next, restore) => restoreCard(next, restore()), v),
-        ),
+      // A key gives no warning, so an app or web page in use stays.
+      const ids = input ? all.filter((id) => !d.isOpen(canvas, id)) : all;
+      if (!ids.length) return;
+      d.removeWidgets(
+        canvas,
+        cards.filter((c) => ids.includes(c.id)),
+        ids.flatMap((id) => {
+          const link = threadsByKey?.get(id);
+          return link ? [{ linkId: link.id, before: link.bounds, after: null }] : [];
+        }),
       );
     },
-    [canvas, cards, threadsByKey, deskRef, session],
+    [canvas, cards, threadsByKey, deskRef],
   );
   const onAppAccess = useCallback((root: string) => deskRef.current.showAppAccess(root), [deskRef]);
   const onPublish = useCallback((path: string) => deskRef.current.showPublish(path), [deskRef]);
@@ -4097,6 +4193,11 @@ const CanvasLayer = memo(function CanvasLayer({
           focused={visible && activeId === p.id}
           visible={visible && (!expandedId || expandedId === p.id)}
           onTitle={d.namesFor.current.get(key)}
+          claimFirstRow={
+            visible && focusFileHere === p.id && activeId === p.id && !sheetOpenHere
+              ? d.claimCreatedList
+              : undefined
+          }
         />
       );
     },
@@ -4191,6 +4292,10 @@ const CanvasLayer = memo(function CanvasLayer({
                 </button>
               </>
             )}
+            <button className="cv-btn" onClick={() => void createMarkdown(contextForCard)}>
+              <FileText size={15} />
+              Note
+            </button>
             <button className="cv-btn" onClick={() => contextForCard.open({ kind: "room" })}>
               <MessageCircle size={15} />
               Room

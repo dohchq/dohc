@@ -205,7 +205,10 @@ export function phoneCanShow(
   );
 }
 
-export function isOwnAgentMessage(message: PushMessage, userId: string): boolean {
+export function isOwnAgentMessage(
+  message: Pick<PushMessage, "authorKind" | "authorUserId">,
+  userId: string,
+): boolean {
   return message.authorKind === "agent" && message.authorUserId === userId;
 }
 

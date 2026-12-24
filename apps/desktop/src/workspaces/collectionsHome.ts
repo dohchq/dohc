@@ -75,6 +75,7 @@ export function signedOutServer(): OwnerDatasetData & DatasetReplicaSource {
     reconcileAttempt: true,
     cancelAttempt: true,
     approvedArtifacts: true,
+    approvedRevision: true,
     invoke: true,
     invokeMany: true,
     upload: true,

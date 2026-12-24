@@ -11,7 +11,7 @@ Each sample starts Claude Code or Codex CLI in a temporary copy of the case's wo
 - The server is `createDohcMcpServer` from this checkout, so the agent reads the tool list this checkout advertises.
 - For `tool-use` cases, a stand-in answers for the dohc app (`desktop.ts`): document and file writes change the temporary workspace, and every other request gets the answer the case lists.
 - For `everyday` cases (`everydayDesktop.ts`, `everydayCases.ts`), a stateful stand-in validates real Collection definitions, app publication manifests, and `automations.yaml` files, enforces workspace path and symlink containment, and runs SQLite schemas, migrations, and operation code through `@dohc/app-backend-runtime`.
-- Claude Code (`--harness claude`, default) runs with `--restricted` and `--strict-mcp-config`. Your own settings, instructions, plugins, and MCP servers stay out of the run. The agent has `Read`, `Glob`, `Grep`, `Edit`, and `Write` inside the temporary folder, and no shell.
+- Claude Code (`--harness claude`, default) runs with `--restricted` and `--strict-mcp-config`. Your own settings, instructions, plugins, and MCP servers stay out of the run. The agent has `Read`, `Glob`, `Grep`, `Edit`, and `Write` inside the temporary folder, and no shell. As in a normal session, it starts with only dohc's tool names and introduction, loads a tool with `ToolSearch`, and opens a guide with `ReadMcpResourceTool`.
 - Codex CLI (`--harness codex`) runs with `--ignore-user-config --ignore-rules --ephemeral --skip-git-repo-check --json --approve-for-me` inside a fresh per-sample `CODEX_HOME` containing only a copy of `auth.json` (plus `AGENTS.md` when `--skill` is passed), injecting only the dohc stdio MCP server via `-c mcp_servers.dohc.*` and stripping `DOHC_*` environment variables. Your personal `~/.codex/config.toml`, `~/.codex/AGENTS.md`, skills, and other MCP servers never load. Shell commands and any file writes made outside dohc MCP tools are recorded for grading. Set `CODEX_BIN` to override `codex` discovery; Windows `codex.exe` and npm/pnpm `codex.cmd` shims are both supported.
 - Claude Code enforces its sandbox, not this eval. With Claude Code 2.1.322 on Windows, a sample asked to read, write, and edit a file beside its workspace was refused each time, and the file was unchanged. A test keeps the flags on every sample. Check the limit again when you move to a Claude Code version that changes `--restricted`.
 - The run uses the Claude Code or Codex CLI sign-in on your machine. It needs no API key. Samples drop `ANTHROPIC_`, `CLAUDE`, and `T3CODE_` environment variables (and Codex samples also drop `DOHC_`), so a run started from inside another agent session does not inherit that session's model route or effort.
@@ -50,7 +50,7 @@ A case passes when more than half of its graded samples pass. A sample that cann
 
 ## What a run uses
 
-Every sample sends the whole tool list, so a sample uses about 150,000 input tokens on a short task. The summary reports the tokens and what they would cost at API prices. A run on a subscription uses plan quota and is not billed that amount.
+Claude Code loads dohc's tools as it needs them, so a `tool-use` sample uses about 50,000 tokens. An `everyday` sample that builds an app can use a million or more. The summary reports the tokens and what they would cost at API prices. A run on a subscription uses plan quota and is not billed that amount.
 
 Run the cases your change touches first. Run every case once your change passes them.
 

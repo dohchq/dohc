@@ -20,6 +20,14 @@ it.each([500, 503])("keeps %s outages retryable without exposing details", async
   expect(await result.json()).toEqual(linkRefusalBody("link_unavailable"));
 });
 
+it("keeps the time a busy server asked to wait", async () => {
+  const result = await normalizeLinkRefusal(
+    Response.json({}, { status: 503, headers: { "retry-after": "2" } }),
+    "/sync/link/share",
+  );
+  expect(result.headers.get("retry-after")).toBe("2");
+});
+
 // Only the relay's own verified answer passes, and only on a live route.
 it.each(["link_live_stopped", "link_live_starting"] as const)(
   "lets a live route say why editing is not live: %s",
