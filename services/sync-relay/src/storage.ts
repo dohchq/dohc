@@ -165,6 +165,7 @@ import {
 import * as automationHostStorage from "./storage/automationHosts";
 import * as automationWorkspaceStorage from "./storage/automationWorkspaces";
 import * as accountWorkspaceStorage from "./storage/accountWorkspaces";
+import { listOpenQuestions } from "./storage/openQuestions";
 import * as operationRecordStorage from "./storage/operationRecords";
 import * as chatWakeStorage from "./storage/chatWakes";
 import * as accountFeedStorage from "./storage/accountFeed";
@@ -1424,6 +1425,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   listAccountWorkspaces(userId: string) {
     return accountWorkspaceStorage.listAccountWorkspaces(this, userId);
+  }
+
+  listOpenQuestions(userId: string) {
+    return listOpenQuestions(this, userId);
   }
 
   showsOnPhone(userId: string, workspaceId: string) {
