@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { glow } from "../reducedMotion";
+import { textHash } from "../textHash";
 import { SeenWidgetContext, type SeenCanvas, type SeenWidget } from "./seen";
 
 // How much of the light has to have been on screen for the change to count as shown.
@@ -36,6 +37,8 @@ export function SeenWidgetProvider(props: { seen: SeenCanvas; id: string; childr
         return !card || card.dataset.cvId === id;
       },
       file: (token) => seen.file(id, token),
+      links: (links) => seen.links(id, links),
+      picture: (path, token) => seen.show(id, `picture:${textHash(path).toString(36)}`, token),
     }),
     [seen, id],
   );

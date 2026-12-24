@@ -45,12 +45,17 @@ type Widget = Entry & {
   elsewhere?: { at: number; later?: ReturnType<typeof setTimeout> };
 };
 
+/** How a link in a note looks, and the file it leads to. `own`: that is the note itself. */
+export type NoteLink = { looks: string; file?: string | undefined; own: boolean };
+
 /** Fingerprints by message id. What hangs from a message has its id and a slash in front. */
 export type Items = Readonly<Record<string, string>>;
 
 const APP_SAVE_MS = 250;
 // Edits closer together than this are one change, such as a person typing on another computer.
 const RUN_MS = 2_000;
+
+const hash = (text: string) => textHash(text).toString(36);
 
 const PREFIX = "dohc:seen:";
 let beats = 0;
@@ -84,6 +89,24 @@ export class SeenCanvas {
     if (widget.next.get(part) === value) return;
     widget.next.set(part, value);
     this.due(id, widget);
+  }
+
+  /**
+   * The other notes this widget's note links to, each with how its link looks here. A link is
+   * compared only with itself, so adding or removing one says nothing.
+   */
+  links(id: string, links: ReadonlyMap<string, NoteLink>): void {
+    const widget = this.widget(id);
+    const parts = new Map([...links].map(([target, link]) => [`link:${hash(target)}`, link]));
+    for (const part of Object.keys(widget.shown))
+      if (part.startsWith("link:") && !parts.has(part)) {
+        delete widget.shown[part];
+        widget.next.delete(part);
+        this.save(id, widget);
+      }
+    for (const [part, { looks, file, own }] of parts)
+      this.show(id, part, hash(looks), own || (!!file && widget.mine.delete(file)));
+    this.settle(id, widget);
   }
 
   /** Someone else's change that has no value to compare, such as an agent's work in this widget. */
@@ -190,7 +213,7 @@ export class SeenCanvas {
     this.answer(id, widget, () => {
       const last = widget.items.get(part);
       widget.items.set(part, items);
-      const value = textHash(JSON.stringify(Object.entries(items).sort())).toString(36);
+      const value = hash(JSON.stringify(Object.entries(items).sort()));
       const came = Object.keys(items).filter((key) => items[key] !== last?.[key]);
       const gone = Object.keys(last ?? {}).filter((key) => !(key in items));
       const changed = slides && came.length ? came : [...came, ...gone];
@@ -413,6 +436,9 @@ export interface SeenWidget {
   /** Whether an edit made in this window was made in this widget: the person is in no other one. */
   here(): boolean;
   file(token: string): void;
+  links(links: ReadonlyMap<string, NoteLink>): void;
+  /** A picture inside this widget's note loaded with this token, or could not be shown. */
+  picture(path: string, token: string): void;
 }
 
 /** The widget this component is drawn in. Null outside a canvas. */
@@ -425,7 +451,7 @@ export function useSeenFields(
   rules: string | undefined,
 ): void {
   const widget = useSeenWidget();
-  const fields = table && textHash(JSON.stringify([table.name, table.fields])).toString(36);
+  const fields = table && hash(JSON.stringify([table.name, table.fields]));
   useEffect(() => {
     if (fields && rules) widget?.fields(fields, rules);
   }, [widget, fields, rules]);

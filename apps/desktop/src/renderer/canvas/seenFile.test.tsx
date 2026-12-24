@@ -1,11 +1,12 @@
 // @vitest-environment jsdom
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useRef } from "react";
 import * as Y from "yjs";
 import { ENGINE_SOURCED_ORIGIN } from "../collab/engineYDocProvider";
 import { SeenWidgetProvider } from "./ChangeGlow";
 import { SeenCanvas } from "./seen";
-import { SeenGone, useSeenDoc, useSeenFile } from "./seenFile";
+import { SeenGone, useSeenDoc, useSeenFile, useSeenPictures } from "./seenFile";
 
 let token: string | null = "1";
 vi.mock("../bridge", () => ({
@@ -149,4 +150,94 @@ it("lights when a live editor never says what changed its file", async () => {
   expect(lit()).toBe(false);
   await pass(2_000);
   expect(lit()).toBe(true);
+});
+
+const linked = (looks: Record<string, string>, own = false) =>
+  seen.links("a", new Map(Object.entries(looks).map(([to, look]) => [to, { looks: look, own }])));
+
+it("lights a note whose link looks different, not one that gained or lost a link", () => {
+  linked({ plan: "Plan", team: "Team" });
+  linked({ plan: "Plan" });
+  linked({ plan: "Plan", team: "Our team" });
+  expect(lit()).toBe(false);
+  linked({ plan: "plan (missing)", team: "Our team" });
+  expect(lit()).toBe(true);
+  linked({ team: "Our team" });
+  expect(lit()).toBe(false);
+});
+
+it("stays still when a missing link is opened here, which makes its note", () => {
+  linked({ plan: "plan (missing)" });
+  seen.mine("a", ["notes/plan.md"]);
+  const link = (looks: string) => new Map([["plan", { looks, file: "notes/plan.md", own: false }]]);
+  seen.links("a", link("plan"));
+  expect(lit()).toBe(false);
+  seen.links("a", link("Other"));
+  expect(lit()).toBe(true);
+});
+
+it("lights a note whose link changed while it was closed, and not for its own name", async () => {
+  linked({ plan: "Plan" });
+  await pass();
+  seen = new SeenCanvas("home", "canvas");
+  linked({ plan: "Plan" }, true);
+  linked({ plan: "New plan" }, true);
+  expect(lit()).toBe(false);
+  await pass();
+  seen = new SeenCanvas("home", "canvas");
+  linked({ plan: "Old plan" });
+  expect(lit()).toBe(true);
+});
+
+function Note({ src }: { src: string }) {
+  const note = useRef<HTMLDivElement>(null);
+  useSeenPictures("w", note);
+  return (
+    <div ref={note}>
+      <img alt="chart" src={src} />
+    </div>
+  );
+}
+function draw(src = "dohc-file://w/pics/a%20b.png") {
+  const view = render(
+    <SeenWidgetProvider seen={seen} id="a">
+      <Note src={src} />
+    </SeenWidgetProvider>,
+  );
+  const picture = view.getByAltText("chart");
+  const done = async (event: "load" | "error") => {
+    fireEvent(picture, new Event(event));
+    await pass();
+  };
+  return { view, done };
+}
+
+it("lights a note whose picture is another one, or can't be shown, once it is drawn again", async () => {
+  const first = draw();
+  await first.done("load");
+  await first.done("load");
+  expect(lit()).toBe(false);
+  first.view.unmount();
+  token = "2";
+  const second = draw();
+  expect(lit()).toBe(false);
+  await second.done("load");
+  expect(lit()).toBe(true);
+  seen.seen("a");
+  await second.done("error");
+  expect(lit()).toBe(true);
+});
+
+it("keeps what it knew when a picture's file can't be read, and leaves out pictures from the web", async () => {
+  const { done, view } = draw();
+  await done("load");
+  token = null;
+  await done("load");
+  token = "gone";
+  await done("load");
+  view.unmount();
+  const web = draw("https://example.com/a.png");
+  await web.done("load");
+  await web.done("error");
+  expect(lit()).toBe(false);
 });

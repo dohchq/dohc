@@ -1,6 +1,7 @@
 import { documentWords } from "@dohc/interface-words/documents";
 import { hasPrimaryModifier, shortcutText } from "../shortcuts/shortcutRegistry";
-import { useSeenDoc } from "./canvas/seenFile";
+import { useSeenWidget } from "./canvas/seen";
+import { useSeenDoc, useSeenPictures } from "./canvas/seenFile";
 import { COMMAND_ROWS } from "./commands/commandRows";
 import { PENDING_SHARE } from "@dohc/workspace-contracts/save-state";
 import { RecordButtonsRow, type RecordHistoryTarget } from "./collections/RecordButtonsRow";
@@ -796,6 +797,7 @@ export function MarkdownView(props: {
     },
     [],
   );
+  const seen = useSeenWidget();
   const navigate = (literal: string, kind: "wikilink" | "markdown") => {
     const identity = navigationIdentity.current;
     const nonce = (linkNavigationNonce.current = nextLinkNavigation());
@@ -818,6 +820,7 @@ export function MarkdownView(props: {
               exclusive: true,
             });
             targetPath = created.path;
+            seen?.mine(created.path);
           } catch (error) {
             if (!isPathTaken(error)) throw error;
           }
@@ -1105,6 +1108,7 @@ export function MarkdownView(props: {
   // above the editor, which is where a frontmatter search hit actually lives.
   const engineDocPaneRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<HTMLDivElement | null>(null);
+  useSeenPictures(props.workspaceId, viewRef);
   // Where the person is in the read view. The editor that replaces it opens at
   // the same place. `at` names the block at the top of the pane. `top`, the
   // pane's offset at its last scroll, stands in where no block has a place.
