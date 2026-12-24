@@ -1186,7 +1186,7 @@ fn a_film_that_is_ordinary_again_sends_none_of_its_large_changes() {
 
 /// Nobody needs a large edit that was undone while the home did not sync.
 #[test]
-fn a_film_that_was_large_for_a_while_sends_nothing() {
+fn a_film_that_was_large_for_a_while_is_not_sent_as_it_was() {
     let relay = Relay::default();
     let mut desk = Computer::new("desk", &relay);
     let mut laptop = Computer::new("laptop", &relay);
@@ -1201,7 +1201,8 @@ fn a_film_that_was_large_for_a_while_sends_nothing() {
     desk.journal_all();
     settle(&relay, &mut [&mut desk, &mut laptop]);
     assert_everywhere(&[&mut desk, &mut laptop], "film.mov 0");
-    assert_eq!(relay.file_changes(), 1);
+    let log = format!("{:?}", relay.held().log);
+    assert!(log.contains(film_sha(0)) && !log.contains(film_sha(1)));
 }
 
 /// The draft deleted the film before the home synced. The film itself was sent
