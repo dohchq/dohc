@@ -8,73 +8,103 @@ import { Toast } from "../notices/Toast";
 import { useKeyboardCover } from "../notices/useKeyboardCover";
 import type { SignIn } from "../server/account";
 import { serverName } from "../server/origin";
-import { recoverReply, replyOf } from "./alertReply";
+import { recoverReply, replyOf, type RecoveredReply } from "./alertReply";
 import { openTap, tapData, type AlertsState } from "./alerts";
 
 const UNAVAILABLE: AlertsState = { status: "unavailable" };
 const none = { subscribe: () => () => undefined, state: () => UNAVAILABLE };
 
+interface TappedReply {
+  readonly data: unknown;
+  readonly reply: { readonly id: string; readonly text: string };
+  /** Its words in a sign-in's drafts, added once however often it is looked at. */
+  recovered: {
+    readonly signIn: SignIn;
+    readonly words: Promise<RecoveredReply | null>;
+  } | null;
+}
+
 export function AlertTaps() {
   const router = useRouter();
   const response = Notifications.useLastNotificationResponse();
-  const { signIn, alerts, workspaceList, chooseWorkspace, outbox, drafts } = useAccountStores();
-  const outboxReady = useSyncExternalStore(
-    outbox.subscribe,
-    () => outbox.state().status === "ready",
+  const { account, signIn, alerts, workspaceList, chooseWorkspace, outbox, drafts } =
+    useAccountStores();
+  const outboxStatus = useSyncExternalStore(outbox.subscribe, () => outbox.state().status);
+  const signedOut = useSyncExternalStore(
+    account.subscribe,
+    () => account.state().status === "signed-out",
   );
   const alertsState = useSyncExternalStore((alerts ?? none).subscribe, (alerts ?? none).state);
   const handled = useRef<string | null>(null);
-  const recovered = useRef<{
-    readonly tap: string;
-    readonly signIn: SignIn;
-    readonly words: Promise<string | null>;
-  } | null>(null);
+  /** The unsent replies whose alerts were tapped, which iOS then took down, until their words are on disk. */
+  const tapped = useRef(new Map<string, TappedReply>());
   const [failed, setFailed] = useState<ServerProblemKind | null>(null);
   const [attempt, setAttempt] = useState(0);
-  /** The phone couldn't read what says whose reply the alert holds. */
+  const keyboardHeight = useKeyboardCover();
+  /** The phone couldn't read what says whose reply an alert holds, or what it keeps. */
   const [unread, setUnread] = useState(false);
-  /** A reply that wasn't sent, whose question this phone can't open, or can't yet. */
+  /** A reply that wasn't sent, whose question this phone can't open, or can't yet, or whose words it can't save. */
   const [lost, setLost] = useState<{
     readonly signIn: SignIn;
     readonly text: string;
     readonly again: boolean;
+    readonly kept: boolean;
   } | null>(null);
-  const keyboardHeight = useKeyboardCover();
 
   useEffect(() => {
-    if (!response) return;
+    // Sign out forgets them, as it does the drafts.
+    if (signedOut) tapped.current.clear();
+    const taken = response && response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER;
     // Kept, it would hide a tap on the chat's next alert, which Apple gives the same identifier.
-    if (response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER)
-      return Notifications.clearLastNotificationResponse();
-    const { request, date } = response.notification;
-    const tap = `${request.identifier} ${date}`;
-    if (!signIn || handled.current === tap) return;
-    const reply = replyOf(request);
-    if (reply && !outboxReady) return;
-    const data = tapData(request);
-    // Kept before anything the server answers, so the words outlast the alert this tap took down, and once, so Try
-    // again doesn't bring back what the person has since changed or sent.
-    if (recovered.current?.tap !== tap || recovered.current.signIn !== signIn) {
+    if (taken) Notifications.clearLastNotificationResponse();
+    const request = response && !taken ? response.notification.request : null;
+    const tap = request && response ? `${request.identifier} ${response.notification.date}` : null;
+    const data = request && tapData(request);
+    const reply = request && replyOf(request);
+    // Held before anything here can wait, since the next tap replaces this one.
+    if (reply && !signedOut && handled.current !== tap && !tapped.current.has(reply.id))
+      tapped.current.set(reply.id, { data, reply, recovered: null });
+    if (!signIn) return;
+    if (outboxStatus !== "ready") {
+      if (outboxStatus === "failed" && tapped.current.size > 0) setUnread(true);
+      if (reply) return;
+    }
+    const recover = (each: TappedReply) => {
+      if (each.recovered?.signIn === signIn) return each.recovered.words;
       const generation = async () => (await alerts?.savedGeneration()) ?? null;
-      const words = reply
-        ? recoverReply({ signIn, outbox, drafts, data, reply, generation })
-        : Promise.resolve(null);
-      const made = { tap, signIn, words };
-      recovered.current = made;
+      const words = recoverReply({ signIn, outbox, drafts, generation, ...each });
+      const made = { signIn, words };
+      each.recovered = made;
       // Whose words they are isn't known yet, so the next look asks again.
       words.catch(() => {
-        if (recovered.current === made) recovered.current = null;
+        if (each.recovered === made) each.recovered = null;
       });
-    }
-    const { words } = recovered.current;
+      return words;
+    };
+    if (outboxStatus === "ready")
+      for (const [id, each] of tapped.current) {
+        if (id === reply?.id) continue;
+        void (async () => {
+          const words = await recover(each);
+          if (!signIn.isCurrent()) return;
+          if (!words || (await words.save())) return void tapped.current.delete(id);
+          setLost({ signIn, text: words.text, again: true, kept: false });
+        })().catch(() => {
+          if (signIn.isCurrent()) setUnread(true);
+        });
+      }
+    if (!tap || handled.current === tap) return;
+    // Kept before anything the server answers, so the words outlast the alert this tap took down, and once, so Try
+    // again doesn't bring back what the person has since changed or sent.
+    const mine = reply && tapped.current.get(reply.id);
+    const words = mine ? recover(mine) : Promise.resolve(null);
     if (alertsState.status === "loading") return;
     handled.current = tap;
     setFailed(null);
     setLost(null);
     setUnread(false);
-    const generation = () => alerts?.generation() ?? null;
     void (async () => {
-      let unsent: string | null;
+      let unsent: RecoveredReply | null;
       try {
         unsent = await words;
       } catch {
@@ -82,15 +112,28 @@ export function AlertTaps() {
         handled.current = null;
         return setUnread(true);
       }
+      const kept = unsent === null || (await unsent.save());
+      // Alerts doesn't read it again by itself after a read that failed.
+      const saved = (await alerts?.savedGeneration().catch(() => null)) ?? null;
+      if (handled.current !== tap || !signIn.isCurrent()) return;
+      if (unsent && !kept) {
+        handled.current = null;
+        return setLost({ signIn, text: unsent.text, again: true, kept });
+      }
+      const text = unsent?.text ?? null;
+      const generation = () => alerts?.generation() ?? saved;
       const target = await openTap(signIn, data, generation, workspaceList);
       if (handled.current !== tap || !signIn.isCurrent()) return;
       if (target === null || target === "offline" || target === "server-busy") {
         handled.current = null;
-        return unsent === null ? setFailed(target) : setLost({ signIn, text: unsent, again: true });
+        return text === null
+          ? setFailed(target)
+          : setLost({ signIn, text, again: true, kept: true });
       }
       Notifications.clearLastNotificationResponse();
+      if (reply) tapped.current.delete(reply.id);
       if (target === "home") {
-        if (unsent !== null) setLost({ signIn, text: unsent, again: false });
+        if (text !== null) setLost({ signIn, text, again: false, kept: true });
         return router.navigate("/home");
       }
       chooseWorkspace(target.workspaceId);
@@ -101,12 +144,13 @@ export function AlertTaps() {
           thread: "1",
           workspace: target.workspaceId,
           message: target.messageId,
-          ...(unsent === null ? {} : { answer: target.messageId }),
+          ...(text === null ? {} : { answer: target.messageId }),
         },
       });
     })();
   }, [
     response,
+    signedOut,
     signIn,
     alerts,
     alertsState,
@@ -115,22 +159,30 @@ export function AlertTaps() {
     chooseWorkspace,
     router,
     outbox,
-    outboxReady,
+    outboxStatus,
     drafts,
   ]);
+
+  const again = () => {
+    setFailed(null);
+    setLost(null);
+    setUnread(false);
+    outbox.wake();
+    setAttempt((count) => count + 1);
+  };
 
   if (lost && lost.signIn === signIn)
     return (
       <Toast
         message={{
           tone: "failure",
-          title: chatWords.replyNotSent,
+          title: lost.kept ? chatWords.replyNotSent : chatWords.replyNotKept,
           body: lost.text,
           ...(lost.again
             ? {
                 action: {
                   label: noticesWords.tryAgain,
-                  onPress: () => setAttempt((count) => count + 1),
+                  onPress: again,
                 },
               }
             : {}),
@@ -147,7 +199,7 @@ export function AlertTaps() {
           title: accountWords.savedUnreadable,
           action: {
             label: noticesWords.tryAgain,
-            onPress: () => setAttempt((count) => count + 1),
+            onPress: again,
           },
         }}
         keyboardHeight={keyboardHeight}
@@ -162,7 +214,7 @@ export function AlertTaps() {
         title: accountWords.problem(failed, serverName(signIn.origin)),
         action: {
           label: noticesWords.tryAgain,
-          onPress: () => setAttempt((count) => count + 1),
+          onPress: again,
         },
       }}
       keyboardHeight={keyboardHeight}

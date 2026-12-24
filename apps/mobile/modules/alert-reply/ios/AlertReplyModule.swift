@@ -101,9 +101,7 @@ final class AlertReplies: NSObject, NotificationDelegate {
     show(id, entry, alert, after: nil) { shown in
       // iOS shows this one at once and keeps the one still to show, though both have one identifier. That one stays only
       // if iOS refused this one.
-      if shown {
-        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [alertPrefix + id])
-      }
+      if shown { self.unschedule(id) }
       end()
     }
   }
@@ -161,17 +159,23 @@ final class AlertReplies: NSObject, NotificationDelegate {
     let trigger = after.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
     let request = UNNotificationRequest(identifier: alertPrefix + id, content: content, trigger: trigger)
     UNUserNotificationCenter.current().add(request) { error in
-      // Ended meanwhile, as by a Sign out, whose own withdrawal may have run before iOS had this one.
+      // Ended meanwhile, as by a Sign out, whose own withdrawal may have run before iOS had this one. One still to show
+      // goes alone: the reply may have ended with an alert that shows already.
       let live = self.lock.withLock { self.held[id] != nil }
-      if !live { self.withdraw(id) }
+      if !live {
+        if trigger == nil { self.withdraw(id) } else { self.unschedule(id) }
+      }
       done(live && error == nil)
     }
   }
 
+  private func unschedule(_ id: String) {
+    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [alertPrefix + id])
+  }
+
   private func withdraw(_ id: String) {
-    let center = UNUserNotificationCenter.current()
-    center.removePendingNotificationRequests(withIdentifiers: [alertPrefix + id])
-    center.removeDeliveredNotifications(withIdentifiers: [alertPrefix + id])
+    unschedule(id)
+    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: [alertPrefix + id])
   }
 
   /// iOS is about to suspend the app, after the alert has shown. A reply JavaScript took stays held, to end if it runs

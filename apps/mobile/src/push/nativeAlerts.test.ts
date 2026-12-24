@@ -79,24 +79,24 @@ describe("clearing alerts", () => {
     cleared.length = 0;
   });
 
-  it("waits while the saved sign-in can't be read, until it is given up or a Sign out may be pending", () => {
-    cleared.length = 0;
-    const locked = account({ status: "loading" });
-    clearAlertsAtSignOut(locked);
-    locked.move({ status: "unreadable", what: "sign-in" });
-    locked.move({ status: "signed-in", signIn: {} as never });
-    expect(cleared).toEqual([]);
-
-    const abandoned = account({ status: "loading" });
-    clearAlertsAtSignOut(abandoned);
-    abandoned.move({ status: "unreadable", what: "sign-in" });
-    abandoned.move(out(null));
-    expect(cleared).toEqual(["alerts", "last tap", "unregister"]);
-
-    cleared.length = 0;
-    const damaged = account({ status: "loading" });
-    clearAlertsAtSignOut(damaged);
-    damaged.move({ status: "unreadable", what: "sign-out" });
-    expect(cleared).toEqual(["alerts", "last tap", "unregister"]);
-  });
+  // A reply can start dohc, and one failed read then must not take its words.
+  it.each(["sign-in", "sign-out"] as const)(
+    "waits while the phone can't read its %s, until it can, or a Sign out is pending, or it is given up",
+    (what) => {
+      const launch = () => {
+        cleared.length = replies.length = 0;
+        const launched = account({ status: "loading" });
+        clearAlertsAtSignOut(launched);
+        launched.move({ status: "unreadable", what });
+        expect([...cleared, ...replies]).toEqual([]);
+        return launched;
+      };
+      launch().move({ status: "signed-in", signIn: {} as never });
+      expect([...cleared, ...replies]).toEqual([]);
+      launch().move(out(null));
+      expect(cleared).toEqual(["alerts", "last tap", "unregister"]);
+      launch().move(out("failed"));
+      expect(cleared).toEqual(["alerts", "last tap", "unregister"]);
+    },
+  );
 });

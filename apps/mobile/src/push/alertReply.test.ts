@@ -282,7 +282,9 @@ describe("a reply typed in a question's alert", () => {
     // Beside what the person is typing there, and on disk by the time it's shown, so dohc can close.
     const place = draftPlace(signIn, "w1", "t1", "reply");
     drafts.edit({ place, epoch: drafts.epoch() }, "About lunch");
-    await expect(recover({ owner: ownerOf(signIn), generation: 3 })).resolves.toBe("Tuesday");
+    const recovered = await recover({ owner: ownerOf(signIn), generation: 3 });
+    expect(recovered?.text).toBe("Tuesday");
+    await expect(recovered?.save()).resolves.toBe(true);
     f.disk.crash();
     expect(kept()).toEqual([
       { workspace_id: "w1", chat_id: "t1", lane: "reply", text: "Tuesday\n\nAbout lunch" },
@@ -323,6 +325,24 @@ describe("a reply typed in a question's alert", () => {
     await sending;
     expect(f.alert.says).toBe(replyWaiting);
     expect(f.outbox.state().records).toHaveLength(1);
+  });
+
+  it.each<[string, (disk: KeptDisk) => void]>([
+    ["its delete failed but stood", (d) => (d.failCommits = { match: /DELETE/, lands: true })],
+    ["what it deleted couldn't be emptied from the disk", (d) => (d.failCheckpoints = 1)],
+  ])("gives its words back when a Sign out failed and %s", async (_, fail) => {
+    const f = await phone();
+    f.server.on("POST", WRITE, () => new Promise<Answer>(() => {}));
+    const sending = f.send();
+    await vi.waitFor(() => expect(f.alert.says).toBe(replyWaiting));
+    fail(f.disk);
+    await expect(f.outbox.signOut(async () => undefined)).rejects.toThrow();
+    f.disk.failCommits = null;
+    await sending;
+    expect(f.outbox.state()).toMatchObject({ deletion: "failed", records: [] });
+    expect(f.alert.says).toBe(replyMaybeSent);
+    // An alert whose reply the outbox keeps doesn't hold the words.
+    expect(f.shown.at(-1)).not.toHaveProperty("kept");
   });
 
   it("comes back only from an alert this phone made, not from one a server sent", () => {

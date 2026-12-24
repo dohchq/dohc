@@ -804,7 +804,9 @@ reply is still sending after that, so it is true whenever the app ends. It never
 person typed. A tap keeps them as a draft of that chat and shows them, only to the account that wrote
 them, and only from an alert the phone made itself, never from a field in one a server sent.
 
-The end of a sign-in takes down every alert at once, and no words of a reply show after it. A Sign out
+The end of a sign-in takes down every alert at once, and no words of a reply show after it. While
+the phone can't read its sign-in, or whether a Sign out is pending, the alerts stay, and no reply is
+sent and no words are shown. A Sign out
 deletes a reply the outbox keeps, with the rest of the account's messages. When the server ended the
 session, the outbox keeps it for the next sign-in to that account, as it keeps any message, and an
 alert without the words says the reply may not have been sent.
