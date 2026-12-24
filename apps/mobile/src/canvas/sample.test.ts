@@ -11,6 +11,7 @@ import { canvasCreation } from "./connected/create";
 import { connectedCanvases, shownCards } from "./connected/model";
 import { canvasSources } from "./sources/sources";
 import { sampleCanvases, sampleCanvasOps } from "./sample";
+import { widgetChanges } from "./sources/changes";
 
 describe("sample canvas launch", () => {
   it.each([null, "canvas-empty"])(
@@ -233,7 +234,7 @@ describe("sample canvas launch", () => {
     const absent = weekend!.layout.cards[1]!.reference;
     expect(plans!.layout.cards.some((c) => c.reference === shared)).toBe(true);
     const client = createSampleClient(sampleScope.origin, sampleCanvasOps);
-    const work = await readWorkReferences(
+    const { references: work } = await readWorkReferences(
       client,
       sampleScope.workspaceId,
       [shared, absent],
@@ -253,6 +254,7 @@ describe("sample canvas launch", () => {
           data,
           signIn: { client, isCurrent: () => true },
           push,
+          changes: widgetChanges(data),
           android: false,
           closeLibrary: vi.fn(),
           loadBrowser: vi.fn(),

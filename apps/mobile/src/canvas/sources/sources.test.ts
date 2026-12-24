@@ -10,13 +10,14 @@ import { createScopedEnds } from "../../pages/pageLive";
 import { A, answerLaunch, signedIn, version } from "../../server/testApps";
 import { deferred, testServer, type Answer } from "../../server/testServer";
 import { createReadCache, type View, type ViewState } from "../../server/workspaceData";
-import { canvasSources, type Canvas } from "./sources";
+import { widgetChanges } from "./changes";
+import { canvasSources, shownSources, type Canvas } from "./sources";
 
 const path = "/sync/ws-1/ops/workReferences";
 const ref = (n: number) => String(n).padStart(43, "r");
-const reply = (references: Record<string, unknown>): Answer => ({
+const reply = (references: Record<string, unknown>, cursor?: string): Answer => ({
   status: 200,
-  body: { ok: true, result: { ok: true, references } },
+  body: { ok: true, result: { ok: true, references }, cursor },
 });
 const note = { kind: "file", path: "shop/Price.md", objectId: "original" };
 const list = { kind: "collection", name: "Stock", datasetId: "inventory", tableId: "items" };
@@ -63,6 +64,7 @@ function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], andr
   const host = {
     signIn,
     data,
+    changes: widgetChanges(data),
     apps,
     lists: true,
     android,
@@ -81,7 +83,7 @@ function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], andr
     void actions.refresh();
     return stop;
   };
-  return { ...actions, start, changed, browser, ...host, held, server, session, runner };
+  return { ...actions, start, changed, browser, ...host, host, held, server, session, runner };
 }
 
 it("shows loading before the first lookup returns, including on return to the canvas", () => {
@@ -647,4 +649,169 @@ it("shows a placed Document Collection as a Collection and opens it in its works
   expect(received).toEqual([{ ...scope, path: folder }]);
   expect(s.openList).not.toHaveBeenCalled();
   stop();
+});
+
+const at = (file: typeof note, id: string) => ({ ...file, change: { id } });
+const edited = (...files: string[]) => ({ files, fileListUnchanged: true }) as const;
+
+it("marks a file changed since the last look, asks once though the feed then names it, and clears it when its work opens", async () => {
+  const s = setup([
+    { id: "one", reference: ref(1) },
+    { id: "two", reference: ref(2) },
+  ]);
+  s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+  s.server.on("POST", path, reply({ [ref(1)]: at(note, "m2"), [ref(2)]: list }, "0.9.0"));
+  const close = s.start();
+  // The feed goes on from where it stopped, so it names a change this lookup already holds: before its answer, or after.
+  s.follow(edited("original"), "0.8.0");
+  await vi.waitFor(() => expect(s.change("one")).toMatchObject({ landed: false }));
+  s.follow(edited("original"), "0.9.0");
+  await Promise.resolve();
+  expect(s.server.calls).toHaveLength(1);
+  expect(s.change("two")).toBeNull();
+  s.saw(["one", "two"]);
+  expect(s.change("one")).toMatchObject({ landed: true });
+  expect(s.held.get("widgetsSeen")).toEqual({ [ref(1)]: "m2" });
+  await s.open("one");
+  expect(s.push).toHaveBeenCalledOnce();
+  expect(s.change("one")).toBeNull();
+  close();
+});
+
+it("asks again when a file changes while its lookup is on its way", async () => {
+  const s = setup();
+  s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+  const slow = deferred<Answer>();
+  s.server.on("POST", path, () => slow.promise, reply({ [ref(1)]: at(note, "m2") }, "0.6.0"));
+  const close = s.start();
+  s.follow(edited("original"), "0.6.0");
+  slow.resolve(reply({ [ref(1)]: at(note, "m1") }, "0.5.0"));
+  await vi.waitFor(() => expect(s.change("one")).not.toBeNull());
+  expect(s.server.calls).toHaveLength(2);
+  close();
+});
+
+it("asks about only the placed files the feed names, and again about one it couldn't ask", async () => {
+  const other = { ...note, path: "shop/Hours.md", objectId: "hours" };
+  const s = setup([
+    { id: "one", reference: ref(1) },
+    { id: "two", reference: ref(2) },
+    { id: "three", reference: ref(3) },
+  ]);
+  const slow = deferred<Answer>();
+  s.server.on(
+    "POST",
+    path,
+    reply({ [ref(1)]: at(note, "a1"), [ref(2)]: at(other, "b1"), [ref(3)]: list }, "0.1.0"),
+    () => slow.promise,
+    { status: 503 },
+    reply({ [ref(2)]: at(other, "b2") }, "0.4.0"),
+  );
+  const close = s.start();
+  await vi.waitFor(() => expect(s.source("two").kind).toBe("page"));
+  s.follow({ chats: ["chat"] }, "0.2.0");
+  s.follow(edited("unplaced"), "0.2.0");
+  expect(s.server.calls).toHaveLength(1);
+  s.follow(edited("original"), "0.2.0");
+  s.follow(edited("hours"), "0.3.0");
+  slow.resolve(reply({ [ref(1)]: at(note, "a2") }, "0.2.0"));
+  await vi.waitFor(() => expect(s.server.calls).toHaveLength(3));
+  expect(s.change("one")).not.toBeNull();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(s.change("two")).toBeNull();
+  s.follow(edited("unplaced"), "0.4.0");
+  await vi.waitFor(() => expect(s.change("two")).not.toBeNull());
+  const asked = (n: number) => ({ canvas: true, references: [ref(n)] });
+  expect(s.server.calls.slice(1).map((c) => c.body)).toEqual([asked(1), asked(2), asked(2)]);
+  close();
+  s.follow(edited("original"), "0.5.0");
+  expect(s.server.calls).toHaveLength(4);
+});
+
+it("doesn't count a change as seen behind its spinner, nor use up one that a tap found", async () => {
+  const s = setup();
+  s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+  const slow = deferred<Answer>();
+  s.server.on("POST", path, reply({ [ref(1)]: at(note, "m1") }, "0.1.0"), () => slow.promise);
+  const close = s.start();
+  await vi.waitFor(() => expect(s.source("one").kind).toBe("page"));
+  const tap = s.open("one");
+  expect(s.source("one")).toEqual({ kind: "loading" });
+  s.changes.take(new Map([[ref(1), { id: "m2" }]]));
+  s.saw(["one"]);
+  expect(s.held.get("widgetsSeen")).toEqual({ [ref(1)]: "m1" });
+  slow.resolve(reply({ [ref(1)]: at(note, "m2") }, "0.2.0"));
+  await tap;
+  expect(s.push).toHaveBeenCalledOnce();
+  expect(s.change("one")).toMatchObject({ landed: false });
+  close();
+});
+
+it.each(["", " though the app left and came back", " though its layout changed"])(
+  "counts nothing as seen while a web page covers the canvas%s",
+  async (meanwhile) => {
+    const cards: Canvas["cards"] = [
+      { id: "one", reference: ref(1) },
+      { id: "web", reference: "browser", browser: { url: "https://example.org/", title: "Shop" } },
+    ];
+    const s = setup(cards);
+    s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+    s.server.on("POST", path, () => reply({ [ref(1)]: at(note, "m2") }, "0.1.0"));
+    const closed = deferred<void>();
+    s.browser.openBrowserAsync.mockImplementation(() => closed.promise);
+    let now: ReturnType<typeof canvasSources> = s;
+    let close = s.start();
+    const visit = s.open("web");
+    await vi.waitFor(() => expect(s.browser.openBrowserAsync).toHaveBeenCalledOnce());
+    if (meanwhile) {
+      close();
+      if (meanwhile.includes("layout"))
+        now = canvasSources({ workspaceId: "ws-1", instance: 4, cards }, s.host, s.changed);
+      close = now.start();
+      void now.refresh();
+    }
+    await vi.waitFor(() => expect(now.change("one")).not.toBeNull());
+    now.saw(["one"]);
+    expect(s.changes.browsing()).toBe(true);
+    expect(now.change("one")).toMatchObject({ landed: false });
+    expect(s.held.get("widgetsSeen")).toEqual({ [ref(1)]: "m1" });
+    closed.resolve();
+    await visit;
+    expect(s.changes.browsing()).toBe(false);
+    now.saw(["one"]);
+    expect(now.change("one")).toMatchObject({ landed: true });
+    close();
+  },
+);
+
+it("hears the sheet under a web page close while the canvas is locked, and counts changes once it is back", async () => {
+  const s = setup([
+    { id: "one", reference: ref(1) },
+    { id: "web", reference: "browser", browser: { url: "https://example.org/", title: "Shop" } },
+  ]);
+  s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+  s.server.on("POST", path, () => reply({ [ref(1)]: at(note, "m2") }, "0.1.0"));
+  // iOS never says that a page closed when its sheet takes it along.
+  s.browser.openBrowserAsync.mockImplementation(() => new Promise(() => {}));
+  let close = s.start();
+  void s.open("web");
+  await vi.waitFor(() => expect(s.browser.openBrowserAsync).toHaveBeenCalledOnce());
+  close();
+  // Locked: no canvas is drawn, and the page is still over the screen until its sheet closes.
+  const locked = shownSources(null, s.changes);
+  expect(locked.browsing()).toBe(true);
+  locked.sheetClosed();
+  expect(locked.browsing()).toBe(false);
+  const back = canvasSources(
+    { workspaceId: "ws-1", instance: 4, cards: [{ id: "one", reference: ref(1) }] },
+    s.host,
+    s.changed,
+  );
+  close = back.start();
+  void back.refresh();
+  await vi.waitFor(() => expect(back.change("one")).not.toBeNull());
+  back.saw(["one"]);
+  expect(back.change("one")).toMatchObject({ landed: true });
+  expect(s.held.get("widgetsSeen")).toEqual({ [ref(1)]: "m2" });
+  close();
 });

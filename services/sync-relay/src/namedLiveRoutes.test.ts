@@ -1,3 +1,4 @@
+import { captureOwnerLiveFrameHost } from "./namedLiveFrameHost";
 import { selfHostLiveProfile } from "./selfHostLiveProfile";
 import { createLiveConnectionAdmission } from "./liveConnectionAdmission";
 import { once } from "node:events";
@@ -26,6 +27,11 @@ import { relayError } from "./errors";
 import { observeRelayWrites } from "./relayWriteChanges";
 import { type NamedFrameNativeHost } from "./namedLiveFrameHost.js";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
+
+vi.mock(import("./namedLiveFrameHost"), async (load) => {
+  const actual = await load();
+  return { ...actual, captureOwnerLiveFrameHost: vi.fn(actual.captureOwnerLiveFrameHost) };
+});
 
 it("refuses desktop cross-account, scope, Origin, cookie, and host changes", async () => {
   const f = await fixture(limits, false, undefined, false, true);
@@ -417,6 +423,22 @@ describe("an owner's phone", () => {
     if (name === "an expired ticket") f.setTime(31_000);
     expect(await f.connect(token, "", headers).status).toBe(404);
     expect(f.native.client.openLiveAppliedSync).not.toHaveBeenCalled();
+  });
+
+  it("takes only the person's own edits from a phone, as from their browser", async () => {
+    const captured = vi.mocked(captureOwnerLiveFrameHost);
+    for (const [from, headers] of [
+      [phoneScope, phoneHeaders],
+      [browserScope, browserHeaders],
+    ] as const) {
+      const f = await phoneFixture();
+      captured.mockClear();
+      const { token } = await mintPhone(f, from);
+      expect(await f.connect(token, "", headers).status).toBe(101);
+      expect(captured).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ personOnly: true }),
+      );
+    }
   });
 
   describe("and browser", () => {

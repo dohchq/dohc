@@ -621,7 +621,10 @@ export function createSampleWorkspace(demo: string | null): WorkspaceData & { op
     retry: nothing,
     refresh: () => Promise.resolve(),
     invalidate: nothing,
-    save: nothing,
+    save(view, value) {
+      reads.set(view.id, value);
+      states.delete(view.id);
+    },
     feed: () => FEED,
     subscribeFeed: () => nothing,
     subscribeChanges: () => nothing,
