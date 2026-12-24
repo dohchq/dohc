@@ -475,7 +475,9 @@ function View(props: SharedWorkspaceViewProps) {
             errorKind: outcome.errorKind,
           });
           if (background) throw error;
-          reportShellError("dohc could not refresh the shared view.", error, retry);
+          if (outcome.errorKind === "file-arriving")
+            reportShellFailure({ tone: "warning", message: outcome.errorMessage });
+          else reportShellError("dohc could not refresh the shared view.", error, retry);
           return "stale";
         }
         if (outcome.askRoom) setRoomChecks((n) => n + 1);

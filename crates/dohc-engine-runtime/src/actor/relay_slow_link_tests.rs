@@ -6,6 +6,9 @@ use dohc_engine_sync::{FileParts, ReplicationEnvelope};
 use std::time::Duration;
 use tokio::time::Instant;
 
+#[path = "relay_slow_share_tests.rs"]
+mod relay_slow_share_tests;
+
 /// The app's deadline for one request, and its shortest wait after a failure.
 const DEADLINE: Duration = Duration::from_secs(30);
 const BACKOFF: Duration = Duration::from_secs(5);
@@ -20,6 +23,8 @@ struct SlowLink {
     carried: Mutex<usize>,
     /// Refuses this file once.
     refused: Mutex<Option<usize>>,
+    /// The next file fails once its bytes are here.
+    fails_at_end: Mutex<bool>,
     /// How many files download now, and the most that ever did.
     at_once: Mutex<(usize, usize)>,
     /// How long the log takes to answer.
@@ -45,6 +50,7 @@ impl SlowLink {
             link: tokio::sync::Mutex::default(),
             carried: Mutex::default(),
             refused: Mutex::default(),
+            fails_at_end: Mutex::default(),
             at_once: Mutex::default(),
             log_takes: Mutex::default(),
             log_asked: Mutex::default(),
@@ -99,6 +105,31 @@ impl SlowLink {
         }
     }
 
+    fn share_page(&self) -> ShareViewResponse {
+        let page = self.page();
+        let ops = page.ops.into_iter().map(|mut op| {
+            let path = format!("notes/photo-{}.jpg", op.origin_seq);
+            op.payload["path"] = path.clone().into();
+            op.payload["payloadAfterPath"] = path.into();
+            dohc_engine_sync::ShareReplicationEnvelope {
+                origin_id: op.origin_id,
+                origin_seq: op.origin_seq,
+                op_kind: op.op_kind,
+                payload: op.payload,
+                recorded_at_ms: op.recorded_at_ms,
+            }
+        });
+        ShareViewResponse {
+            work_references: Vec::new(),
+            next_reference_after: None,
+            reference_has_more: false,
+            ops: ops.collect(),
+            next_cursor: page.next_cursor,
+            has_more: false,
+            reach_signatures: None,
+        }
+    }
+
     async fn download(
         &self,
         sha256: &str,
@@ -142,6 +173,9 @@ impl SlowLink {
             *self.carried.lock().unwrap() += chunk.len();
         }
         self.at_once.lock().unwrap().0 -= 1;
+        if std::mem::take(&mut *self.fails_at_end.lock().unwrap()) {
+            return Err(RelayError::ServerBusy);
+        }
         Ok(BlobDownloadResponse {
             bytes: file.to_vec(),
             parts: None,
@@ -164,6 +198,18 @@ impl SlowLink {
                 Ok(RelayIoResponse::DownloadBlobs(BlobDownloadBatchResponse {
                     results,
                 }))
+            }
+            RelayIoRequest::ShareViewPull(_) => {
+                Ok(RelayIoResponse::ShareViewPull(self.share_page()))
+            }
+            RelayIoRequest::ShareBlobs(requests) => {
+                // As many as the client downloads together.
+                let together = (KIB * KIB / self.files[0].len()).max(1);
+                let mut results = Vec::new();
+                for request in requests.iter().take(together) {
+                    results.push(self.download(&request.sha256, None).await);
+                }
+                Ok(RelayIoResponse::ShareBlobs(results))
             }
             other => panic!("unexpected request: {other:?}"),
         }

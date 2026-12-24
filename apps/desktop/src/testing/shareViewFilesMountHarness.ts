@@ -5,6 +5,7 @@ import {
   mountStoreWorkspaceIdFor,
   shareViewFilesMountProjection,
 } from "../workspaces/shareMounts";
+import { openedLocalState } from "./preparedLocalState";
 import type { ShareMountRecord } from "../workspaces/registryStore";
 import {
   createShareViewFiles,
@@ -179,6 +180,7 @@ function emptyMountStore(): CaptureVersionedTextStore {
     readTextFile: async () => null,
     readBinaryFile: async () => null,
     getMoment: async () => ({ payload: { before: null } }),
+    makeWritesDurable: async () => undefined,
   } as unknown as CaptureVersionedTextStore;
 }
 
@@ -203,6 +205,7 @@ function preparedMount(hostRoot: string, label: string): PreparedShareViewFilesM
 function mountMutationOwner(input: {
   target: PreparedShareViewFilesMount;
   initiallyRegistered: boolean;
+  pull?: Parameters<typeof createShareViewFiles>[0]["pull"];
 }) {
   let registered = input.initiallyRegistered;
   const requested = {
@@ -220,10 +223,13 @@ function mountMutationOwner(input: {
         ? input.target
         : null,
     openStore: () => emptyMountStore(),
-    resolveRelay: async () => null,
-    pull: async () => {
-      throw new Error("Unexpected pull");
-    },
+    resolveRelay: async () =>
+      input.pull ? { baseUrl: input.target.relayUrl!, token: "token" } : null,
+    pull:
+      input.pull ??
+      (async () => {
+        throw new Error("Unexpected pull");
+      }),
     recordRefusals: async () => undefined,
     updateUnsavedPaths: async () => {
       throw new Error("Mounted shares have no unsaved paths");
@@ -235,6 +241,12 @@ function mountMutationOwner(input: {
     },
     createMount: async (owner) => {
       await shareViewFilesMountProjection(owner).create();
+      if (input.pull) {
+        await openedLocalState({
+          workspaceId: input.target.storeWorkspaceId,
+          rootPath: input.target.rootPath,
+        });
+      }
       registered = true;
     },
     removeMount: async (owner) => {
@@ -249,11 +261,13 @@ function mountMutationOwner(input: {
 export async function createShareMountDirectoryThroughOwnerForTest(
   hostRoot: string,
   label: string,
+  pull?: Parameters<typeof createShareViewFiles>[0]["pull"],
 ): Promise<void> {
   const target = preparedMount(hostRoot, label);
   const { files } = mountMutationOwner({
     target,
     initiallyRegistered: false,
+    ...(pull ? { pull } : {}),
   });
   await withExclusiveWorkspaceOperation(hostRoot, (_changed, lease) => files.mount(lease, target));
 }

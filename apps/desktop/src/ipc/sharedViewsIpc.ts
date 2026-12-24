@@ -834,7 +834,8 @@ export function registerSharedViewsIpcHandlers<
     // A membership kept from before levels were listed reads them first.
     if (lacksReach(workspaceId))
       await followShareViewReach(workspaceId, rootPath, relay, () => undefined);
-    for (let attempt = 0; ; attempt += 1) {
+    let attempt = 0;
+    for (;;) {
       const reconciled = await withStaleSensitiveWorkspaceOperation(rootPath, (lease) =>
         shareViewFiles.reconcile(
           lease,
@@ -849,6 +850,8 @@ export function registerSharedViewsIpcHandlers<
       }
       const outcome = reconciled.outcome;
       if ("ok" in outcome && !outcome.ok) {
+        // A share opens with every file it has.
+        if (outcome.errorKind === "file-arriving") continue;
         throw new Error(outcome.errorMessage);
       }
       if (outcome.status === "ended") {
@@ -860,7 +863,7 @@ export function registerSharedViewsIpcHandlers<
         throw new AccessUpdatingError();
       }
       if (
-        attempt > 0 ||
+        attempt++ > 0 ||
         (await followShareViewReach(workspaceId, rootPath, relay, () => undefined)) !== "installed"
       ) {
         throw new Error("the workspace's access changed while it was being read");

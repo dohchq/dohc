@@ -18,6 +18,7 @@ import {
 } from "@dohc/workspace-core";
 import {
   SharedFileReadOnlyError,
+  SharedFileArrivingError,
   ShareUnavailableError,
   type PullShareViewResult,
   type ShareViewRefusal,
@@ -1259,7 +1260,14 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
             }
             assertSameTarget(prepared, registered);
             assertActiveTarget(registered);
-            const reconciled = await reconcileWithOwner(lease, registered, "refresh", owner);
+            const refresh = (): Promise<ShareViewReconcileOutcome> =>
+              reconcileWithOwner(lease, registered, "refresh", owner).catch((error: unknown) => {
+                const failure = error instanceof SetAsideRefreshError ? error.failure : error;
+                // A share is added with every file it has.
+                if (failure instanceof SharedFileArrivingError) return refresh();
+                throw error;
+              });
+            const reconciled = await refresh();
             if (reconciled.kind !== "refresh" || "ok" in reconciled.outcome) {
               throw new Error("Share mount refresh returned an invalid result.");
             }

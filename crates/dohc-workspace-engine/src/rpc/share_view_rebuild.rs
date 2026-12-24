@@ -775,8 +775,15 @@ impl EngineService {
                     "share.view.rebuild",
                 )
                 .await?;
-            let RelayOperationOutcome::ShareViewPulled(pulled) = pulled else {
-                return Err(WireError::new(ErrorCode::Internal, "unexpected pull outcome").into());
+            let pulled = match pulled {
+                RelayOperationOutcome::ShareViewPulled(pulled) => pulled,
+                // What arrived is stored. The next pull goes on.
+                RelayOperationOutcome::FilesArriving => continue,
+                _ => {
+                    return Err(
+                        WireError::new(ErrorCode::Internal, "unexpected pull outcome").into(),
+                    );
+                }
             };
             if let Some(served) = pulled.reach_changed {
                 return Ok(Err(json!({

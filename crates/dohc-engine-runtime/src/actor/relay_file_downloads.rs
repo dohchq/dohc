@@ -293,7 +293,7 @@ impl FileDownloads {
 }
 
 /// Whether the server lets this account read nothing more here.
-fn ends_access(error: &RuntimeError) -> bool {
+pub(super) fn ends_access(error: &RuntimeError) -> bool {
     matches!(
         error,
         RuntimeError::Relay(
