@@ -46,7 +46,7 @@ export function glow(el: Element) {
   });
 }
 
-/** An edge that lights as `frames` say. With reduced motion it is lit evenly, for `stillMs`. */
+/** A light that moves and fades as `frames` say. With reduced motion it is lit evenly, for `stillMs`. */
 export function flash(el: Element, frames: Keyframe[], ms: number, stillMs: number) {
   if (typeof el.animate !== "function") return null;
   return prefersReducedMotion()

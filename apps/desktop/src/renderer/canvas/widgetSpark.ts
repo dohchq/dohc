@@ -1,6 +1,6 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { bridge } from "../bridge";
-import { animate, flash, prefersReducedMotion } from "../reducedMotion";
+import { flash, prefersReducedMotion } from "../reducedMotion";
 import type { Placement } from "./types";
 import type { SeenCanvas } from "./seen";
 import { createSparks, type Sparks } from "./sparks";
@@ -83,7 +83,9 @@ export function drawSpark(plane: HTMLElement, from: string, to: string): void {
     { opacity: 1, offset: 0.6 },
     { opacity: 0 },
   ];
-  add("cv-spark-edge", b, (light) => flash(light, arrive, ALL_MS, STILL_MS));
+  // The same edge as the change light, which comes on with it.
+  const whole = { ...b, y: b.y - BAR, height: b.height + BAR };
+  add("cv-spark-edge", whole, (light) => flash(light, arrive, ALL_MS, STILL_MS));
   if (prefersReducedMotion()) return;
   const [x1, x2] = nearest(a.x, a.width, b.x, b.width);
   const [y1, y2] = nearest(a.y, a.height, b.y, b.height);
@@ -100,14 +102,19 @@ export function drawSpark(plane: HTMLElement, from: string, to: string): void {
     "cv-spark",
     { x: x1 - dx - length / 2, y: y1 - dy - thick / 2, width: length, height: thick },
     (light) =>
-      animate(
+      // At an even speed. Slowing down would leave most of a short way too quick to see.
+      flash(
         light,
         [
-          { transform: turn },
-          { transform: `translate(${x2 - x1 + 2 * dx}px, ${y2 - y1 + 2 * dy}px) ${turn}` },
+          { transform: turn, opacity: 1 },
+          { opacity: 1, offset: 0.7 },
+          {
+            transform: `translate(${x2 - x1 + 2 * dx}px, ${y2 - y1 + 2 * dy}px) ${turn}`,
+            opacity: 0,
+          },
         ],
-        "move",
-        { duration: TRAVEL_MS },
+        TRAVEL_MS,
+        STILL_MS,
       ),
   );
 }

@@ -18,6 +18,7 @@ import {
   placeCanvasTable,
   waitForWorkspaceFile,
   writeWorkspaceFiles,
+  type TempWorkspace,
 } from "./helpers/workspace";
 
 const appRoot = "shop";
@@ -118,6 +119,30 @@ async function inApp({ app }: LaunchedDesktopApp, widget: Locator, script: strin
   );
 }
 
+/** Asks for the shop's Collection as dohc's command line does. */
+const askShop = <T>(temp: TempWorkspace, actor: "human" | "agent", request: object) =>
+  sendCliRequest(
+    {
+      protocolVersion: CLI_PROTOCOL_VERSION,
+      verb: "dataset",
+      args: { cwd: temp.rootPath, actor, request },
+    } as Parameters<typeof sendCliRequest>[0],
+    { stateDir: temp.homeDir },
+  ) as Promise<T>;
+
+/** Lets the shop keep its Collection here, then opens it to the app. */
+async function approveShop(page: Page, temp: TempWorkspace, workspaceId: string) {
+  const { preparationId, revision } = await askShop<{
+    preparationId: string;
+    revision: { revisionSha256: string };
+  }>(temp, "human", { action: "prepare", workspaceId, descriptorPath: datasetPath });
+  const { revisionSha256 } = revision;
+  expect(
+    await askShop(temp, "human", { action: "approve", workspaceId, preparationId, revisionSha256 }),
+  ).toMatchObject({ kind: "approved" });
+  await approveAppInWindow(page, workspaceId, appRoot);
+}
+
 test("a sale in an app travels to the list beside it, and nothing else does", async () => {
   test.setTimeout(240_000);
   const temp = await createTempWorkspace();
@@ -157,7 +182,7 @@ test("a sale in an app travels to the list beside it, and nothing else does", as
     for (const path of [`${appRoot}/app.publish.json`, `${appRoot}/app.tsx`, datasetPath])
       await waitForWorkspaceFile(page, workspaceId, path);
     await waitForCliEndpoint(temp.homeDir);
-    await approveAppInWindow(page, workspaceId, appRoot);
+    await approveShop(page, temp, workspaceId);
     await createCanvas(page);
     const shopId = await (await placeCanvasApp(page, appRoot)).getAttribute("data-cv-id");
     const shop = page.locator(`[data-cv-id="${shopId}"]`);
@@ -195,23 +220,14 @@ test("a sale in an app travels to the list beside it, and nothing else does", as
     await createRecord(sales, "Mine");
     await page.keyboard.press("Escape");
     await expect(rows(sales, "Mine")).toHaveCount(1);
-    const cli = (request: object) =>
-      sendCliRequest(
-        {
-          protocolVersion: CLI_PROTOCOL_VERSION,
-          verb: "dataset",
-          args: { cwd: temp.rootPath, actor: "agent", request },
-        } as Parameters<typeof sendCliRequest>[0],
-        { stateDir: temp.homeDir },
-      ) as Promise<unknown>;
-    const { dataset } = (await cli({ action: "describe", workspaceId, datasetPath })) as {
+    const { dataset } = await askShop<{
       dataset: {
         revision: number;
         revisionSha256: string;
         operations: { operationId: string; name: string }[];
       };
-    };
-    await cli({
+    }>(temp, "agent", { action: "describe", workspaceId, datasetPath });
+    await askShop(temp, "agent", {
       action: "invoke",
       workspaceId,
       datasetPath,
