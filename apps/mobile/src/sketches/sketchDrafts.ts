@@ -45,10 +45,18 @@ export interface SketchDrafts {
   count(signIn: SignIn): Promise<number>;
 }
 
-/** The draft to give a canvas: with the strokes set aside too when no other canvas of the sketch is open. */
-export function draftFor(kept: KeptSketch | null, alone: boolean): SketchDraft | null {
+/**
+ * The draft to give a canvas: with the strokes set aside too when no other canvas of the sketch is open, except any that
+ * the scene it goes over already has.
+ */
+export function draftFor(
+  kept: KeptSketch | null,
+  alone: boolean,
+  scene: readonly ElementSnapshot[],
+): SketchDraft | null {
   if (!kept) return null;
-  const aside = alone ? (kept.aside ?? []) : [];
+  const known = new Set(scene.map((e) => e.id));
+  const aside = alone ? (kept.aside ?? []).filter((e) => !known.has(e.id)) : [];
   const elements = [...kept.elements, ...aside];
   const base = { ...kept.base, ...Object.fromEntries(aside.map((e) => [e.id, null])) };
   return elements.length ? { elements, base } : null;
@@ -121,14 +129,17 @@ export function createSketchDrafts({
   const saved = new WeakMap<SignIn, Map<string, Set<string>>>();
   let again: ReturnType<typeof setTimeout> | undefined;
 
+  /** `kept` with only the strokes set aside that still count: none without room, and none seen on the server. */
+  function current(signIn: SignIn, id: string, { aside = [], ...draft }: KeptSketch): KeptSketch {
+    const onServer = saved.get(signIn)?.get(id);
+    const left = aside.filter((e) => !onServer?.has(e.id));
+    return left.length && hasRoom() ? { ...draft, aside: left } : draft;
+  }
+
   /** What the row becomes once `newest` is written over `row`. */
   function over(row: KeptSketch | null, id: string, { signIn, kept, had }: Waiting): KeptSketch {
-    const { aside: waited = [], ...draft } = kept;
-    const onServer = saved.get(signIn)?.get(id);
-    const aside = [...waited, ...(row ? othersIn(row, had) : [])].filter(
-      (e) => !onServer?.has(e.id),
-    );
-    return aside.length && hasRoom() ? { ...draft, aside } : draft;
+    const aside = [...(kept.aside ?? []), ...(row ? othersIn(row, had) : [])];
+    return current(signIn, id, { ...kept, aside });
   }
 
   /** Writes the sketch's newest, whichever call asks, so a slow disk skips the ones before it. */
@@ -168,10 +179,16 @@ export function createSketchDrafts({
   return {
     async read(signIn, workspaceId, objectId) {
       const key = [signIn.origin, signIn.userId, workspaceId, objectId];
-      const newest = waiting.get(JSON.stringify(key));
-      if (newest?.signIn === signIn) return isEmpty(newest.kept) ? null : newest.kept;
-      const [row] = await store.read(ROW, key);
-      return row ? parse(row.draft) : null;
+      const id = JSON.stringify(key);
+      const newest = waiting.get(id);
+      let kept = newest?.signIn === signIn ? newest.kept : null;
+      if (!kept) {
+        const [row] = await store.read(ROW, key);
+        if (!row) return null;
+        kept = parse(row.draft);
+      }
+      const now = current(signIn, id, kept);
+      return isEmpty(now) ? null : now;
     },
     write(signIn, workspaceId, objectId, draft, had) {
       const key = [signIn.origin, signIn.userId, workspaceId, objectId];

@@ -66,6 +66,11 @@ class Page {
     this.say({ kind: "dirty", dirty: true });
     this.postDraft(this.handed?.turn ?? null);
   }
+  /** Moves a stroke, which the page posts a little later. */
+  move(id: string) {
+    this.strokes = this.strokes.map((e) => (e.id === id ? { ...e, version: e.version + 1 } : e));
+    this.say({ kind: "dirty", dirty: true });
+  }
   postDraft(turn: number | null) {
     if (turn !== null) this.say({ kind: "draft", turn, ...this.draft() });
   }
@@ -74,6 +79,9 @@ class Page {
   }
   ids() {
     return this.strokes.map((each) => each.id);
+  }
+  versions() {
+    return this.strokes.map((each) => `${each.id}@${each.version}`);
   }
 }
 
@@ -191,11 +199,14 @@ let server: {
   slow?: Promise<void>;
   down?: boolean;
   reads: number;
+  /** The strokes it holds. */
+  scene: Stroke[];
   lost: string[];
   saved: string[][];
   saving?: Promise<void>;
 };
 let shown: boolean;
+let hasRoom: boolean;
 let screen: HTMLElement;
 let listeners: Set<() => void>;
 let unmount: (() => Promise<void>) | null = null;
@@ -217,7 +228,8 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   disk = keptDisk();
-  server = { objectId: "sketch", reads: 0, lost: [], saved: [] };
+  server = { objectId: "sketch", reads: 0, scene: [], lost: [], saved: [] };
+  hasRoom = true;
   world.objectId = undefined;
   world.path = "Plan.excalidraw";
   world.pages = [];
@@ -239,27 +251,30 @@ async function launch(load = true): Promise<Page> {
   listeners = new Set();
   const client = {
     async send(_method: string, url: string, read: (body: unknown) => unknown, body: unknown) {
-      const scene = {
+      const scene = () => ({
         ok: true,
         path: "Plan.excalidraw",
         objectId: server.objectId,
-        elements: [],
+        elements: server.scene,
         appState: {},
         files: {},
         missingAssets: 0,
         ...(server.readOnly ? { readOnly: true } : {}),
-      };
+      });
       if (url.endsWith("/saveSketch")) {
         const { elements } = body as { elements: Stroke[] };
         server.saved.push(elements.map((each) => each.id));
         await server.saving;
-        return read({ ok: true, result: { ...scene, lostElementIds: server.lost } });
+        const took = elements.filter((each) => !server.lost.includes(each.id));
+        const ids = new Set(took.map((each) => each.id));
+        server.scene = [...server.scene.filter((each) => !ids.has(each.id)), ...took];
+        return read({ ok: true, result: { ...scene(), lostElementIds: server.lost } });
       }
       if (!url.endsWith("/readSketch")) throw new Error(`Not in this test: ${url}`);
       server.reads += 1;
       await server.slow;
       if (server.down) throw new ServerError("offline");
-      const result = server.refusal ? { ok: false, refusal: server.refusal } : scene;
+      const result = server.refusal ? { ok: false, refusal: server.refusal } : scene();
       return read({ ok: true, cursor: "0.1.0", result });
     },
   } as unknown as ServerClient;
@@ -288,7 +303,7 @@ async function launch(load = true): Promise<Page> {
   world.sketchDrafts = createSketchDrafts({
     store: disk.launch(),
     held: () => false,
-    hasRoom: () => true,
+    hasRoom: () => hasRoom,
   });
   world.open = createOpenWorkspace({ signIn, list, cache: createReadCache() });
   await mount();
@@ -820,4 +835,66 @@ it.each(["discarded", "erased"])("lets a stroke it gave back go once it's %s", a
     await settle();
     expect((await launch()).ids()).toEqual(["stroke"]);
   }
+});
+
+it("gives back only what fits today while the phone is almost full", async () => {
+  hasRoom = false;
+  disk.failWrites = /sketch_drafts/;
+  const { back } = await drawAbove();
+  await back();
+  const again = await reopen();
+  expect(again.ids()).toEqual(["stroke"]);
+  disk.failWrites = null;
+  await draw(again, "later");
+  expect((await launch()).ids()).toEqual(["stroke", "later"]);
+});
+
+it("never puts an old copy back over a stroke it has seen saved, before the phone has written that", async () => {
+  await draw(await launch(), "bottom");
+  const middle = await openAbove();
+  await draw(middle.upper, "stroke");
+  const top = await openAbove();
+  top.upper.move("stroke");
+  await save();
+  expect(kept()).toEqual([]);
+  const release = disk.holdCommits();
+  await top.back();
+  await act(async () => sketchPool.lost(middle.upper.id));
+  await middle.back();
+  const again = await reopen();
+  release();
+  expect(again.versions()).toEqual(["bottom@1"]);
+});
+
+it("never puts an old copy back over a stroke in the scene it opens with", async () => {
+  const lower = await launch();
+  await draw(lower, "stroke");
+  const { upper } = await openAbove();
+  await draw(upper, "newer");
+  const saveUpper = world.save;
+  await draw(lower, "later");
+  upper.move("newer");
+  world.save = saveUpper;
+  disk.failWrites = /sketch_drafts/;
+  await save();
+  expect(server.scene.map((each) => `${each.id}@${each.version}`)).toEqual(["stroke@1", "newer@2"]);
+  disk.failWrites = null;
+  expect((await launch()).ids()).toEqual(["stroke", "later"]);
+});
+
+it("gives them back only with a scene read for them", async () => {
+  const { back } = await drawAbove();
+  await back();
+  // Read beside another canvas, which closes before this one's page starts.
+  const close = unmount!;
+  await mount();
+  await settle();
+  const alone = world.pages.at(-1) as Page;
+  const last = unmount!;
+  await close();
+  unmount = last;
+  await act(async () => alone.start());
+  await settle();
+  expect(alone.ids()).toEqual(["stroke"]);
+  expect((await reopen()).ids()).toEqual(["stroke", "newer"]);
 });

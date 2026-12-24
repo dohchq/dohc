@@ -155,8 +155,9 @@ it("sets aside a stroke that the canvas writing never had, for the next to open 
   expect(await drafts().count(me)).toBe(1);
   relaunch();
   const kept = await home(drafts(), me);
-  expect(draftFor(kept, true)).toEqual(draft("y"));
-  expect(draftFor(kept, false)).toBeNull();
+  expect(draftFor(kept, true, [])).toEqual(draft("y"));
+  expect(draftFor(kept, true, [stroke("y")])).toBeNull();
+  expect(draftFor(kept, false, [])).toBeNull();
   upper(null);
   expect(await row()).toBeNull();
 });
@@ -182,20 +183,41 @@ it("sets aside no stroke that was erased, saved, or only changed", async () => {
   lower(draft("x"));
   await row();
   drafts().onServer(me, "home", "sketch", [stroke("y")]);
+  expect(await home(drafts(), me)).toEqual(draft("x"));
   lower(draft("x"));
   expect(await row()).toEqual(draft("x"));
 });
 
 it("keeps only the canvas's own draft while the phone is almost full", async () => {
-  const { fill, lower, row, upper } = twice();
+  const { drafts, fill, lower, me, row, upper } = twice();
   upper(draft("x", "y"));
   await row();
   lower(draft("x"));
   expect(await row()).toEqual(ASIDE);
   fill();
+  expect(await home(drafts(), me)).toEqual(draft("x"));
   lower(draft("x"));
   expect(await row()).toEqual(draft("x"));
 });
+
+it.each(["is almost full", "has seen the stroke on the server"])(
+  "reads and counts what a waiting write will leave when the phone %s",
+  async (why) => {
+    const { disk, drafts, fill, lower, me, row, upper } = twice();
+    if (why === "is almost full") fill();
+    else drafts().onServer(me, "home", "sketch", [stroke("y")]);
+    disk.failWrites = /sketch_drafts/;
+    upper(draft("x", "y"));
+    lower(draft("x"));
+    expect(await home(drafts(), me)).toEqual(draft("x"));
+    lower(null);
+    expect(await home(drafts(), me)).toBeNull();
+    expect(await drafts().count(me)).toBe(0);
+    disk.failWrites = null;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(await row()).toBeNull();
+  },
+);
 
 it.each([
   ["fails", null],
