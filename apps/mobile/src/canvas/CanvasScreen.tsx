@@ -73,6 +73,8 @@ const Arrange = lazy(() => import("./Arrange"));
 
 /** How long after the canvas last moved to check which changed widgets it shows. */
 const LOOK_MS = 100;
+/** How long a screen or sheet takes to slide off the canvas. A card that settled under it would settle unseen. */
+const UNCOVER_MS = 500;
 
 function Paper() {
   const theme = useTheme();
@@ -320,8 +322,9 @@ function Overview() {
   const [menuOpen, setMenuOpen] = useState(false);
   const uncovered =
     visible && sheet === null && captureFrom === null && !arranging && !menuOpen && !busy;
+  const cleared = useRef(false);
   const look = useLatest(() => {
-    if (!uncovered || !shownLayout) return;
+    if (!cleared.current || !shownLayout) return;
     const ids = rows.flatMap((row) => {
       const at = place.rows.get(row[0]!.id);
       return at && onScreen(at, place) ? row.map((card) => card.id) : [];
@@ -337,6 +340,17 @@ function Overview() {
     }, LOOK_MS);
   }, [look]);
   useEffect(lookSoon);
+  useEffect(() => {
+    if (!uncovered) return;
+    const timer = setTimeout(() => {
+      cleared.current = true;
+      lookSoon();
+    }, UNCOVER_MS);
+    return () => {
+      clearTimeout(timer);
+      cleared.current = false;
+    };
+  }, [uncovered, lookSoon]);
   useEffect(
     () => () => {
       if (looking.current) clearTimeout(looking.current);
