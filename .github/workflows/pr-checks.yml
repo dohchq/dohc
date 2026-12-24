@@ -335,6 +335,8 @@ jobs:
               - 'apps/desktop/scripts/require-e2e-engine.mjs'
               # The gate and reader test Node tests import the Node pin table.
               - 'apps/desktop/scripts/pinned-node.mjs'
+              # The desktop close policy imports the shutdown budgets.
+              - 'apps/desktop/src/shutdownBudgets.ts'
               # shards.test.mjs plans the native proofs from this list of files.
               - 'services/share-web/vitest.self-host-native.config.ts'
 

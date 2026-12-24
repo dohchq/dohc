@@ -743,6 +743,27 @@ it("restores only the approved removal's exact predecessor once, with its origin
   });
 });
 
+it("checks for other versions again at approval, including archived versions", async () => {
+  const f = await withNotes();
+  const review = await f.remove();
+  expect(review.unusedField).toBe(f.fieldId);
+  const [main] = await f.adapter.listVersions({ workspaceId: "w" });
+  const draft = {
+    ...main!,
+    id: "draft",
+    kind: "named" as const,
+    name: "Draft",
+    madeFromVersionId: "main",
+  };
+  f.adapter.listVersions = async ({ includeArchived }) =>
+    includeArchived ? [main!, { ...draft, archivedAtMs: 2 }] : [main!];
+  await expect(f.apply(review)).rejects.toThrow(/review/i);
+  expect(f.host.approvedArtifacts(id(1)).cursor).toEqual(review.expected);
+  expect((await f.remove()).unusedField).toBeUndefined();
+  f.adapter.listVersions = async () => [main!, draft];
+  expect((await f.remove()).unusedField).toBeUndefined();
+});
+
 it("checks grants inside the journal transaction when approving a restore", async () => {
   const f = await withNotes();
   const removal = await f.remove();

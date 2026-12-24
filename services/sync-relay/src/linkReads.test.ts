@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { createReceivedIdentity } from "./receivedIdentity";
+import { TokenBucketLimiter } from "@dohc/service-http";
 
 import { filesFromAccumulator, foldLogOps, type RelayOp } from "../../share-web/viewer/src/model";
 import { afterEach, describe, expect, it } from "vitest";
@@ -600,6 +601,18 @@ describe("relay capability reads", () => {
         ),
       ),
     ).toBe(unknown);
+  });
+
+  it("rate-limits only after capability authentication", async () => {
+    const storage = await newStorage();
+    const limiter = new TokenBucketLimiter(1, 0.000_001, 10);
+    const h = handler(storage, { linkReadRateLimiter: limiter });
+    const seeded = await seed(h);
+    expect((await h(linkRequest(UNKNOWN_CAPABILITY, "/sync/link/share"))).status).toBe(404);
+    expect((await h(linkRequest(seeded.capability, "/sync/link/share"))).status).toBe(200);
+    const limited = await h(linkRequest(seeded.capability, "/sync/link/share"));
+    expect(limited.status).toBe(429);
+    expect(await json(limited)).toMatchObject({ code: "link_read_rate_limited" });
   });
 
   it("supports weak-aware ETag/304 on link share, current, and blob reads and fails closed after revoke or change", async () => {

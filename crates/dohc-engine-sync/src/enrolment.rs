@@ -1563,6 +1563,58 @@ mod tests {
     }
 
     #[test]
+    fn export_storage_failure_rolls_back_the_pull_cursor_and_attempt() {
+        let (_scratch, _, mut store) = open_store();
+        seed_main(&mut store);
+        seed_retained_artifact(&mut store);
+        store.write_with(&NoFaults, |tx| {
+            tx.execute("INSERT INTO sync_relay_push_state VALUES ('ws','local',-1)", [])
+                .map_err(SyncError::persist)?;
+            originate_live_ydoc_base_in_tx(tx, &DocKey::new("ws", "main", "seed-object").unwrap(), 100)?;
+            tx.execute_batch("CREATE TRIGGER fail_export BEFORE INSERT ON replication_log \
+                WHEN NEW.op_kind='moment.append' BEGIN SELECT RAISE(ABORT,'storage write failed'); END;")
+                .map_err(SyncError::persist)?;
+            Ok::<_, SyncError>(())
+        }).expect("prepare export write failure");
+        let result = crate::commit_relay_cursor(
+            &mut store,
+            "ws",
+            &crate::RelayCursor {
+                cursor: 1,
+                replication_epoch: "epoch".into(),
+                stream_identity: "stream".into(),
+                bootstrap_complete: true,
+                settlement_report_id: None,
+                ordinary_pull: None,
+            },
+            &NoFaults,
+            &crate::NoLiveLeases,
+            101,
+        );
+        assert!(matches!(result, Err(SyncError::Storage(_))));
+        assert!(
+            crate::read_relay_cursor(&store, "ws")
+                .expect("cursor")
+                .is_none()
+        );
+        let attempted: Option<String> = store
+            .read_with(|conn| {
+                conn.query_row(
+                    "SELECT export_attempt_moment_id FROM ydoc_docs",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .expect("attempt");
+        assert!(attempted.is_none());
+        assert_eq!(
+            local_ops(&store).len(),
+            1,
+            "only the committed base remains"
+        );
+    }
+
+    #[test]
     fn enrollment_does_not_export_an_unproved_or_live_bound_retained_head() {
         for invalidate in [
             "UPDATE ydoc_docs SET seed_source_sha256=NULL",

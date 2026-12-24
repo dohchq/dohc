@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createServer, type AddressInfo } from "node:net";
@@ -11,6 +11,28 @@ import { fileURLToPath } from "node:url";
 
 const SERVICE_ROOT = fileURLToPath(new URL("../", import.meta.url));
 const SECRET = "test-secret-with-at-least-32-characters";
+
+test("refuses to start in production without a database address", () => {
+  const result = spawnSync(process.execPath, ["--import", "tsx", "src/main.ts"], {
+    cwd: SERVICE_ROOT,
+    env: {
+      ...process.env,
+      NODE_ENV: "production",
+      POSTGRES_URL: "   ",
+      BETTER_AUTH_SECRET: SECRET,
+      DOHC_TEST_AUTH: undefined,
+    },
+    encoding: "utf8",
+    windowsHide: true,
+    // tsx compiles main.ts on startup. A loaded run passed 20 s, so this
+    // matches sync-relay's 45 s tsx startup bound, inside the 60 s test.
+    timeout: 45_000,
+  });
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /POSTGRES_URL must be set outside development\/test/);
+  assert.doesNotMatch(result.stdout, /listening/);
+}, 60_000);
 
 // Runs against the development Postgres (`pnpm dev:postgres`) in a throwaway
 // schema, so signing out unverified accounts cannot touch another suite's.

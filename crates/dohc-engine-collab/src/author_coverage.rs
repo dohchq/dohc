@@ -1281,6 +1281,13 @@ pub fn record_settlement_in(
     Ok(())
 }
 
+/// Test fixtures: consume the interval as a settle whose file write is still
+/// queued, without building the queued job.
+#[cfg(any(test, feature = "test-support"))]
+pub fn reserve_for_test_in(conn: &Connection, key: &DocKey) -> Result<(), CollabError> {
+    advance(conn, key, true, false)
+}
+
 /// Consume the current interval with its boundary, reserving a materialization attempt if needed.
 pub(crate) fn advance_in(
     conn: &Connection,

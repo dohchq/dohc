@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, onTestFinished } from "vitest";
 import * as Y from "yjs";
 import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
 import type { CollectionQueryFilter, CollectionRecord } from "@dohc/workspace-contracts/collection";
@@ -550,7 +550,7 @@ async function world(options: {
       ),
     );
   // A new executor over the same engine, files, and saved runs, as after a restart.
-  const makeExecutor = () =>
+  const makeExecutor = (extra: Partial<CollectionAutomationsOptions> = {}) =>
     new CollectionAutomations({
       withEngine: async (work) => await work(engine),
       withRecordWrites: recordWrites,
@@ -625,6 +625,7 @@ async function world(options: {
       withDatasetHost: async () => null,
       // Undo writes through the same seam as the runs, as it does on a desktop.
       withUndoWrites: recordWrites,
+      ...extra,
     });
   const executor = makeExecutor();
 
@@ -674,6 +675,7 @@ async function world(options: {
     root,
     executor,
     makeExecutor,
+    engine,
     records,
     claims,
     journaled,
@@ -833,6 +835,69 @@ describe("personal automation steps", () => {
 });
 
 describe("Collection automations", () => {
+  it("refuses to apply a saved change, with the reason, once the person can no longer edit the shared file", async () => {
+    const w = await world({
+      automations: {
+        Tasks:
+          "  - id: finish\n    name: Finish\n    when: {field-changed: Status, to: Done}\n    do: [{set: {Note: saved}}]\n",
+      },
+    });
+    const record = w.addRecord("Tasks", "one", { Status: "Done", Note: "draft" });
+    const claim = w.claim("collection:Tasks#finish", record);
+    // The shared host did not accept the run's write to the shared file.
+    w.engine.sharedFileUpdateStates = async (writes) => writes.map(() => "not-accepted");
+    const executor = w.makeExecutor({
+      withRecordWrites: async (_signal, work) =>
+        work({
+          setFields: async () => ({
+            replaced: { Note: "draft" },
+            kept: {},
+            sharedFileUpdates: {
+              Note: {
+                outboxId: "outbox-one",
+                appendKey: "write/Note",
+                nativeHeadSequence: 2,
+                binding: {
+                  workspaceId: "workspace",
+                  mainVersionId: "main",
+                  objectId: record.id,
+                  lineageClaimId: "a".repeat(64),
+                  currentPath: record.path,
+                  selectorPaths: ["Tasks"],
+                  restoreFenceGeneration: 0,
+                },
+              },
+            },
+          }),
+          create: async () => {
+            throw new Error("No added record");
+          },
+        }),
+      withUndoWrites: async () => {
+        throw new Error("The shared file is unavailable. Restore access, then try again.");
+      },
+    });
+    onTestFinished(() => executor.dispose());
+    await executor.open();
+    await w.settledClaim(claim);
+
+    expect(
+      await executor.applySharedChange({
+        automationId: claim.automationId,
+        claimId: claim.claimId,
+        recordId: record.id,
+        field: "Note",
+      }),
+    ).toEqual({
+      status: "refused",
+      reason: "The shared file is unavailable. Restore access, then try again.",
+    });
+    expect(w.fieldsOf(record)).toMatchObject({ Note: "draft" });
+    expect(await executor.listedRun(claim.automationId, claim.claimId)).toMatchObject({
+      sharedSettlementNotAccepted: true,
+    });
+  });
+
   it("switches off an automation after three runs in a row time out, and says so in the failure", async () => {
     const timingOut: Parameters<typeof createAutomationFormulaEvaluator>[0] = () => ({
       evaluate: async (_scope, formulas) =>

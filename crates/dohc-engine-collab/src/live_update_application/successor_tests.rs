@@ -458,28 +458,6 @@ fn write_unchecked(f: &mut Fixture, sql: &str) {
     raw.execute_batch(sql).unwrap();
 }
 
-fn quarantine(f: &mut Fixture, reason: &str) {
-    let outbox_id: String = f
-        .store
-        .read_with(|conn| {
-            conn.query_row("SELECT outbox_id FROM owner_ydoc_outboxes", [], |r| {
-                r.get(0)
-            })
-        })
-        .unwrap();
-    owner_outbox::quarantine(
-        &mut f.store,
-        "workspace",
-        owner_outbox::OwnerOutboxQuarantineInput {
-            outbox_id,
-            reason: reason.into(),
-            observed_binding: None,
-        },
-        5,
-    )
-    .unwrap();
-}
-
 fn reopen(f: &mut Fixture) {
     f.store = EngineStore::open(&f._scratch.join("engine.db"), 0).unwrap();
 }

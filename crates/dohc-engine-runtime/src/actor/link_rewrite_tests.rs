@@ -294,45 +294,6 @@ impl Fixture {
             .await
             .unwrap()
     }
-    async fn undo(
-        &self,
-    ) -> Result<super::super::history_operations::HistoryUndoResult, RuntimeError> {
-        self.actor
-            .history_undo_in_turns(
-                self.ws.clone(),
-                OP.into(),
-                format!("{}-undo", self.ws),
-                None,
-                self.root.to_path_buf(),
-                Arc::new(NoFaults),
-                10,
-                [Arc::default(), self.serial.clone()],
-                Arc::new(()),
-                None,
-                CancellationToken::new(),
-            )
-            .await
-    }
-    async fn publish(&self) {
-        let _capture = self.capture.clone().lock_owned().await;
-        let jobs = self
-            .actor
-            .history_operation_pending_jobs(self.ws.clone(), OP.into())
-            .await
-            .unwrap();
-        for job in jobs {
-            self.actor
-                .materialize_replay_selected_for_fence(
-                    self.root.to_path_buf(),
-                    self.ws.clone(),
-                    Arc::new(()),
-                    vec![job],
-                    9,
-                )
-                .await
-                .unwrap();
-        }
-    }
     async fn restart(&mut self) {
         let supervisor = self.supervisor.clone();
         tokio::task::spawn_blocking(move || supervisor.close_all())

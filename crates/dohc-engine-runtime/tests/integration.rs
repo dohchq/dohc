@@ -70,11 +70,15 @@ mod ydoc_author_coverage;
 mod ydoc_base_conflict_freeze;
 #[path = "ydoc_base_origination.rs"]
 mod ydoc_base_origination;
+#[path = "ydoc_drain_windows.rs"]
+mod ydoc_drain_windows;
 #[path = "ydoc_open_drain.rs"]
 mod ydoc_open_drain;
 #[path = "ydoc_open_unsettled.rs"]
 mod ydoc_open_unsettled;
 #[path = "ydoc_pristine_settlement.rs"]
 mod ydoc_pristine_settlement;
+#[path = "ydoc_settle_rebind.rs"]
+mod ydoc_settle_rebind;
 #[path = "ydoc_settle_temp.rs"]
 mod ydoc_settle_temp;

@@ -1409,6 +1409,29 @@ describe("CLI socket server", () => {
         },
       );
 
+      it("doesn't hand a run a Room's request when sharing starts as it is counted", async () => {
+        const home = await homeListing({});
+        const { message } = await ownerAsks("@agent restock the mugs");
+        await dispatchStore.recordTrigger({
+          workspaceId: WORKSPACE_ID,
+          triggerMessageId: message.id,
+          threadId: message.threadId,
+          agentId: "default",
+        });
+        const claim = await dispatchStore.claimNextPending(WORKSPACE_ID, { agentId: "default" });
+        holdRun(claim!.run.runId);
+        const cover = dispatchStore.coverDeliveredRequests.bind(dispatchStore);
+        const covered: string[] = [];
+        vi.spyOn(dispatchStore, "coverDeliveredRequests").mockImplementation(async (input) => {
+          covered.push(...input.messageIds);
+          await home.relist({ grants: [share()] });
+          return cover(input);
+        });
+        const watch = await invoke("watch", { cwd: workspaceRoot, actor: "agent", timeoutMs: 0 });
+        expect(covered).toContain(message.id);
+        expect(ids(watch.messages)).not.toContain(cliMessageId(message.id));
+      });
+
       it("hands a waiting watch a Room's request a listing after a pull, not a paced minute later", async () => {
         const home = await homeListing({});
         const { thread } = await ownerAsks();

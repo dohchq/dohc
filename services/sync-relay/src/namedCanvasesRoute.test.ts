@@ -1,7 +1,7 @@
 import { TokenBucketLimiter } from "@dohc/service-http";
 import type { AccountSession } from "@dohc/workspace-auth/session";
 import { canvasFolder, inkPath, marker, newCanvas } from "@dohc/workspace-contracts/canvas";
-import { BrowserCanvases } from "@dohc/workspace-contracts/canvas-view";
+import { BrowserCanvases, MAX_BROWSER_LAYOUT_BYTES } from "@dohc/workspace-contracts/canvas-view";
 import { afterEach, expect, it } from "vitest";
 import { errorResponse } from "./errors";
 import { createNamedCanvasesRoute, NAMED_CANVASES_PATH } from "./namedCanvasesRoute";
@@ -338,6 +338,26 @@ it("skips a canvas it can name but not read, and opens the next", async () => {
   const answer = await open();
   expect(answer.canvas).toMatchObject({ layout: { title: "Older" } });
   expect(answer.canvases[0]).toEqual({ id: ids.trip, status: "unreadable" });
+});
+
+it("refuses a home whose layouts together are too large to read", async () => {
+  const { storage, call } = await fixture();
+  // Rows straight into storage, for a size a client could never push.
+  storage.db
+    .prepare(
+      "INSERT INTO sync_relay_blobs (workspace_id, sha256, byte_length, content) VALUES (?, 'large', ?, ?)",
+    )
+    .run(ws, MAX_BROWSER_LAYOUT_BYTES, Buffer.from("large"));
+  storage.db
+    .prepare(
+      `INSERT INTO sync_relay_current_files
+       SELECT workspace_id, version_id, ?, 'large', 'text', state_relay_seq
+         FROM sync_relay_current_files WHERE workspace_id = ? AND path = ?`,
+    )
+    .run(marker(crypto.randomUUID()), ws, marker(ids.trip));
+  const { status, text } = await call();
+  expect(status).toBe(413);
+  expect(text).toContain(`${MAX_BROWSER_LAYOUT_BYTES} bytes`);
 });
 
 it("answers nothing once the session ends or the account is fenced before the read", async () => {
