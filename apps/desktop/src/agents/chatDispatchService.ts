@@ -29,6 +29,7 @@ import type { OwedRunNotices } from "./owedRunNotices";
 import {
   assertPrivateRoom,
   canvasTitleOffer,
+  homeRoom,
   offersCanvasTitle,
   ownRoomMessage,
   roomChannel,
@@ -41,6 +42,8 @@ import {
   type Room,
   type RoomWorkspace,
 } from "../workspaces/room";
+import { readRoomLayout } from "../workspaces/roomLayout";
+import { isCanvasFolder } from "../canvasFolder";
 import { agentMemoryId, type AgentMemory, type MemoryTurn } from "./agentMemory";
 import { randomBytes, randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
@@ -58,6 +61,7 @@ import type {
   AgentDispatchClaim,
   AgentDispatchRecord,
   AgentRunRecord,
+  ChatChannel,
   LinkedChatStore,
 } from "@dohc/workspace-contracts/engine";
 import type { Agent, AgentRunLogsSettings, AgentWithLaunch } from "../settings/userSettings";
@@ -147,16 +151,19 @@ function endedRunTitle(
   }[outcome];
 }
 
-// "Atlas didn't reply in "Plan day 2"" or "Atlas replied in #trip". What
+// "Atlas didn't reply in "Plan day 2"" or "Atlas replied in #trip". A post
+// and a canvas go by their titles, any other group by its name. What
 // happened comes first and the place last, so a clamp cuts only its name.
-type RunPlace = { post: string } | { group: string } | null;
-function runNoticeTitle(what: string, place: RunPlace): string {
+type RunPlace = { title: string } | { group: string };
+const placeWords = (place: RunPlace, maxChars: number): string =>
+  "title" in place ? `"${cutText(place.title, maxChars)}"` : `#${cutText(place.group, maxChars)}`;
+function runNoticeTitle(what: string, place: RunPlace | null): string {
   if (place === null) return what;
-  const room = NOTICE_TITLE_MAX_CHARS - [...`${what} in ""`].length;
-  return "post" in place
-    ? `${what} in "${cutText(place.post, room)}"`
-    : `${what} in #${cutText(place.group, room)}`;
+  return `${what} in ${placeWords(place, NOTICE_TITLE_MAX_CHARS - [...`${what} in ""`].length)}`;
 }
+
+// A notice refuses control characters, which a canvas's title may hold.
+const oneLine = (text: string) => text.replace(/[\s\u0000-\u001f\u007f]+/gu, " ").trim();
 
 const REPLY_EXCERPT_MAX_CHARS = 160;
 const REPLY_EXCERPT_READ_CHARS = 2000;
@@ -1281,19 +1288,47 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     return { ...words, nextStep };
   }
 
+  // A group by its name, and a canvas's Room by the title on the canvas's tab.
+  // The Room's own name keeps the canvas's first title and its id, so without
+  // a title to read, the id is left out.
+  async function groupPlace(
+    workspace: ChatDispatchWorkspace,
+    channel: ChatChannel,
+  ): Promise<RunPlace> {
+    const { workspaceId, rootPath } = workspace;
+    try {
+      const room = await homeRoom(
+        options.roomWorkspace?.(workspaceId) ?? null,
+        { thread: { lane: "chat" }, channel },
+        () =>
+          options.chatStoreFor(workspace).getChannelWireId({ workspaceId, channelId: channel.id }),
+      );
+      const canvas = room && (await readRoomLayout(rootPath, room.folder, room.wireId));
+      const title = canvas && oneLine(canvas.layout.title);
+      if (title) return { title };
+    } catch {
+      // Its name serves.
+    }
+    const { name, folderPath } = channel;
+    const id = isCanvasFolder(folderPath) ? folderPath!.slice("canvas-".length) : null;
+    const ending = id && [` ${id}`, ` ${id.slice(0, 12)}`].find((each) => name.endsWith(each));
+    return { group: oneLine(ending ? name.slice(0, -ending.length) : name) };
+  }
+
   // Where the run answered: a post by its title, a group's conversation by
   // the group. The agent's own chat needs no place, since its name leads the
   // title. Null when the read fails: the notice still goes.
-  async function runPlace(workspace: ChatDispatchWorkspace, threadId: string): Promise<RunPlace> {
+  async function runPlace(
+    workspace: ChatDispatchWorkspace,
+    threadId: string,
+  ): Promise<RunPlace | null> {
     try {
       const { thread, channel } = await options
         .chatStoreFor(workspace)
         .getThread({ workspaceId: workspace.workspaceId, threadId });
       const title = thread.lane === "posts" ? thread.title.replace(/\s+/gu, " ").trim() : "";
-      if (title) return { post: title };
-      return channel?.kind === "channel"
-        ? { group: channel.name.replace(/\s+/gu, " ").trim() }
-        : null;
+      if (title) return { title };
+      return channel?.kind === "channel" ? await groupPlace(workspace, channel) : null;
     } catch (error) {
       reportError(error);
       return null;
@@ -1315,7 +1350,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
 
   // What the person opens to resume, named as chat names it and cut short: a
   // post by its title, a conversation by its place, the agent's current name
-  // in its DM and #group elsewhere. Its group lets Open land on it.
+  // in its DM and the group or canvas elsewhere. Its group lets Open land on it.
   async function pausedThread(
     workspace: ChatDispatchWorkspace,
     threadId: string,
@@ -1332,7 +1367,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           ? `"${clip(thread.title.replace(/\s+/gu, " ").trim() || threadId)}"`
           : channel.kind === "agent"
             ? `"${clip((await agentName(channel.agentId)) ?? channel.name)}"`
-            : `#${clip(channel.name)}`;
+            : placeWords(await groupPlace(workspace, channel), NOTICE_NAME_MAX_CHARS);
       return { place, ...(channel ? { channelId: channel.id } : {}) };
     } catch (error) {
       reportError(error);
