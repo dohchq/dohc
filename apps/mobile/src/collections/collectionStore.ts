@@ -79,8 +79,8 @@ export interface FieldEdit {
   readonly from: Omit<FieldChange, "idempotencyKey">;
   /** What the list, table and record were called then, since the list may not be readable when it's saved. */
   readonly names: ChangeNames;
-  /** The unsent change of the field that the editor starts from. Save replaces no other. */
-  readonly corrects: string | null;
+  /** The unsent change of the field that the editor starts from, or an ID of its own. Save replaces no other change. */
+  readonly id: string;
 }
 
 /** What came of Save in a field's editor. Only `taken` keeps the change; after any other the editor stays. */
@@ -90,6 +90,8 @@ export type Taken =
   | "gone"
   /** The phone holds another change to the record, which has to save or go first. */
   | "earlier"
+  /** The change the editor started from, or sent, was discarded or saved since. */
+  | "settled"
   /** The list was restored since the change this would replace: the person must agree first. */
   | "restored"
   /** The same, where nothing can tell whether it was. */
@@ -111,8 +113,9 @@ export interface RecordForm {
  * `restored`: the list is of another history than the form, so nothing was sent and the person must agree first.
  * `unchecked`: the same, where nothing can tell whether it is.
  * `busy`: another new record of the table is still saving, so nothing was sent.
+ * `discarded`: the unsent record the form opened on, or sent, is gone, so the form sends nothing more.
  */
-export type Created = "opened" | "saved" | "kept" | "restored" | "unchecked" | "busy";
+export type Created = "opened" | "saved" | "kept" | "restored" | "unchecked" | "busy" | "discarded";
 
 /** A new record per table, or a deletion per record; a saved deletion stays until its record shows again. */
 export type RecordAction = (
@@ -384,6 +387,9 @@ export function createWorkspaceCollections(
   const recordReads = requestGenerations();
   /** The new records that saved, by their form's ID, so a form still open never adds its record again. */
   const added = new Set<string>();
+  // The forms and editors that opened on an unsent change or have sent one. Without that change they send nothing: only
+  // it says what must be asked first.
+  const used = new Set<string>();
   // Which record the person last asked for. Unlike `recordReads`, reading a restored list again doesn't end it.
   const recordAsks = requestGenerations();
   const listeners = new Set<() => void>();
@@ -1124,7 +1130,8 @@ export function createWorkspaceCollections(
       if (!takes(key, fieldId)) return null;
       // The editor shows the unsaved text, not a value read since, so saving it again must not pass over that value.
       const unsaved = last && last.state.kind !== "saved" ? last.change : null;
-      const kept = last?.kept;
+      const id = last?.kept?.id ?? crypto.randomUUID();
+      if (last?.kept) used.add(id);
       return {
         field,
         from: {
@@ -1149,13 +1156,14 @@ export function createWorkspaceCollections(
           ),
           fields: [{ fieldId: field.fieldId, name: field.name, type: field.type }],
         },
-        corrects: kept?.id ?? null,
+        id,
       };
     },
-    change({ field, from, names, corrects }, value, relationLabels, fileNames, agreed) {
+    change({ field, from, names, id }, value, relationLabels, fileNames, agreed) {
       const key = recordKey(from.datasetId, from.tableId, from.recordId);
       const last = all().changes.get(key)?.kept;
-      if (isLive() && last && last.id !== corrects) return "earlier";
+      if (isLive() && last && last.id !== id) return "earlier";
+      if (isLive() && !last && used.has(id)) return "settled";
       if (!takes(key, from.fieldId)) return isLive() && last ? "earlier" : "gone";
       const now = view?.datasetId === from.datasetId ? view : null;
       // The list was restored, or its server stopped or started naming its history, since the editor opened.
@@ -1172,6 +1180,7 @@ export function createWorkspaceCollections(
         ...unkept([field], { [field.fieldId]: value }),
       };
       const send = sender();
+      used.add(id);
       if (last)
         return new Promise((taken) => {
           void kept
@@ -1308,6 +1317,9 @@ export function createWorkspaceCollections(
       const { datasetId, tableId, description } = view ?? {};
       if (!isLive() || !datasetId || !tableId || !description) return null;
       const last = unsent().find((each) => each.id === id && each.change.kind === "create");
+      // Its line was showing a record that has saved or been discarded since.
+      if (id !== undefined && !last) return null;
+      if (last) used.add(last.id);
       return {
         id: last?.id ?? crypto.randomUUID(),
         datasetId,
@@ -1329,6 +1341,7 @@ export function createWorkspaceCollections(
       if (now.datasetId !== form.datasetId || table.tableId !== form.tableId) return "kept";
       const existing = all().actions.get(newRecordKey(now.datasetId, table.tableId));
       const last = unsent().find((each) => each.id === form.id);
+      if (!last && used.has(form.id)) return "discarded";
       if (existing?.state.kind === "saving") return "busy";
       // One that may have saved waits for Try again, Discard, or for the person to check the list. Without values, one
       // the phone hadn't read when the person asked is the same record.
@@ -1357,6 +1370,7 @@ export function createWorkspaceCollections(
         ...labels,
         ...unkept(table.createFields, values ?? {}),
       };
+      used.add(form.id);
       return land(
         form.id,
         submission.request,

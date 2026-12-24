@@ -75,7 +75,7 @@ export async function tryAgain(collections: WorkspaceCollections, id: string): P
 }
 
 /** The key of the unsent change `id`, which a yes to replacing it covers. */
-export const keyOf = (collections: WorkspaceCollections, id: string | null) =>
+export const keyOf = (collections: WorkspaceCollections, id: string) =>
   collections.unsent().find((each) => each.id === id)?.change.request.idempotencyKey;
 
 /** Adds the form's record, first asking when the list was, or may have been, restored since. */
@@ -89,6 +89,7 @@ export async function addRecord(
 ): Promise<Created> {
   const added = await collections.create(form, values, shown, agreedTo);
   if (added === "busy") Alert.alert(collectionWords.otherRecordSaving);
+  if (added === "discarded") Alert.alert(collectionWords.recordDiscarded);
   if (added !== "restored" && added !== "unchecked") return added;
   const history = collections.view()?.description?.history;
   const replaces = keyOf(collections, form.id);

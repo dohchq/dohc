@@ -159,10 +159,15 @@ async function launch(
     },
     /** Fills in the form, on the unsent record if there is one, as the new-record button opens it. */
     add: (name: string, file?: string) =>
-      collections.create(collections.newRecord(collections.unsent()[0]?.id)!, {
-        "f-name": name,
-        ...(file ? { "f-file": file } : {}),
-      }),
+      collections.create(
+        collections.newRecord(
+          collections.unsent().find(({ change }) => change.kind === "create")?.id,
+        )!,
+        {
+          "f-name": name,
+          ...(file ? { "f-file": file } : {}),
+        },
+      ),
     settled: () =>
       until(
         () =>
@@ -1338,3 +1343,92 @@ it.each([FIRST, null])(
     expect(list.names()).toEqual(["Maya", "Mia"]);
   },
 );
+
+it.each([
+  ["a refusal", null, false, false],
+  ["a refusal", FIRST, false, false],
+  ["a refusal on Try again", null, true, false],
+  ["a refusal on Try again", FIRST, true, false],
+  ["a refusal, from the form that sent it", null, false, true],
+  ["a refusal on Try again, from the form that sent it", null, true, true],
+] as const)(
+  "sends nothing from a form whose unsent record was discarded after %s (history named: %s)",
+  async (_, history, retried, sentIt) => {
+    const list = listServer(history);
+    const phone = await launch(keptDisk(), list);
+    const { collections } = phone;
+    const first = collections.newRecord()!;
+    list.next = retried ? "lose-request" : "refuse";
+    expect(await collections.create(first, { "f-name": "Mia" })).toBe("kept");
+    if (retried) {
+      list.next = "refuse";
+      await collections.sendAgain(first.id, true);
+    }
+    const form = sentIt ? first : collections.newRecord(first.id)!;
+    const key = phone.key();
+    const sent = list.sent.length;
+    expect(await collections.discardUnsent(first.id)).toBe(true);
+    list.next = "save";
+    expect(await collections.create(form, { "f-name": "Mia" })).toBe("discarded");
+    list.restore();
+    await collections.reload();
+    // Not even with a yes given for the discarded record.
+    expect(await collections.create(form, { "f-name": "Mia" }, {}, key)).toBe("discarded");
+    expect(collections.newRecord(first.id), "nor from its line").toBeNull();
+    expect(list.sent).toHaveLength(sent);
+    expect(await collections.create(collections.newRecord()!, { "f-name": "Mia" })).toBe("opened");
+  },
+);
+
+it.each([
+  ["a refusal", null, false, false],
+  ["a refusal", FIRST, false, false],
+  ["a refusal on Try again", null, true, false],
+  ["a refusal on Try again", FIRST, true, false],
+  ["a refusal, from the editor that sent it", null, false, true],
+  ["a refusal on Try again, from the editor that sent it", null, true, true],
+] as const)(
+  "sends nothing from an editor whose unsent change was discarded after %s (history named: %s)",
+  async (_, history, retried, sentIt) => {
+    const list = listServer(history);
+    const phone = await launch(keptDisk(), list);
+    const { collections } = phone;
+    collections.openRecord(collections.view()!.rows[0]!);
+    const first = collections.edit("f-name")!;
+    list.next = retried ? "lose-request" : "refuse";
+    expect(await collections.change(first, "Maya")).toBe("taken");
+    await phone.settled();
+    if (retried) {
+      list.next = "refuse";
+      await collections.sendAgain(phone.unsent()[0]!.id, true);
+      await collections.reloadRecord();
+      expect(collections.reopen([...collections.changes().values()][0]!)).toBe(true);
+    }
+    const editor = sentIt ? first : collections.edit("f-name")!;
+    const key = phone.key();
+    const sent = list.sent.length;
+    expect(await collections.discardUnsent(phone.unsent()[0]!.id)).toBe(true);
+    list.next = "save";
+    expect(await collections.change(editor, "Maya")).toBe("settled");
+    list.restore();
+    expect(await collections.change(editor, "Maya", undefined, undefined, key)).toBe("settled");
+    expect(list.sent).toHaveLength(sent);
+    expect(await collections.change(collections.edit("f-name")!, "Maya")).toBe("taken");
+    await until(() => list.sent.length === sent + 1);
+  },
+);
+
+it("sends nothing from an editor whose unsent change Try again saved", async () => {
+  const list = listServer(null);
+  const phone = await launch(keptDisk(), list);
+  const { collections } = phone;
+  collections.openRecord(collections.view()!.rows[0]!);
+  const first = collections.edit("f-name")!;
+  list.next = "lose-request";
+  expect(await collections.change(first, "Maya")).toBe("taken");
+  await phone.settled();
+  list.next = "save";
+  expect(await collections.sendAgain(phone.unsent()[0]!.id, true)).toBe("saved");
+  expect(await collections.change(first, "Mia")).toBe("settled");
+  expect(list.names()).toEqual(["Maya"]);
+});

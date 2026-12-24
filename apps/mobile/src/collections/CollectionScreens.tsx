@@ -632,7 +632,12 @@ function Records({
               entry={entry}
               cause={problemText}
               onRetry={() => retry(tryAgain(collections, entry.id))}
-              onDiscard={() => void collections.discardUnsent(entry.id)}
+              onDiscard={() =>
+                void collections.discardUnsent(entry.id).then((done) => {
+                  // The form goes with its record.
+                  if (done) setForm((now) => (now?.id === entry.id ? null : now));
+                })
+              }
             />
           )}
           onAgreed={setForm}

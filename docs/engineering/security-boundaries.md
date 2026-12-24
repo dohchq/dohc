@@ -723,7 +723,9 @@ stops naming one, it sends nothing. The person checks the list, then enters the
 change again or discards it. An editor or new-record form also remembers the
 history it opened under, and asks before sending to a list restored since. When
 a change names no history, Try again asks first. Entering an unsent change again
-asks when the change or its server names none.
+asks when the change or its server names none. Once an unsent change is gone, an
+editor or form that opened on it or sent it sends nothing more, and Discard
+inside a new-record form closes the form.
 
 An unsent change shows on its own list and record. Home keeps a row for a list
 the server no longer names while the phone holds an unsent change to it.

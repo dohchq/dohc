@@ -86,7 +86,7 @@ export function FieldEditorScreen() {
       onSave={async (next, nextLabels, nextFiles) => {
         const taken = await store.change(edit, next, nextLabels, nextFiles);
         if (taken !== "restored" && taken !== "unchecked") return taken;
-        const replaces = keyOf(store, edit.corrects);
+        const replaces = keyOf(store, edit.id);
         const agreed = await confirm({
           title: collectionWords.saveRestoredTitle,
           message:
@@ -181,7 +181,9 @@ function Editor(props: {
             ? collectionWords.recordMissing
             : done === "earlier"
               ? collectionWords.earlierChange
-              : collectionWords.correctionNotKept,
+              : done === "settled"
+                ? collectionWords.changeSettled
+                : collectionWords.correctionNotKept,
         );
         return;
       }

@@ -46,6 +46,10 @@ export const collectionWords = {
     "This phone still holds an earlier change to this record. Copy what you entered, then go back and finish or discard that one first.",
   changedRecordGone:
     "This record is no longer in the list. You can still copy or discard your change.",
+  changeSettled:
+    "The unsent change you were editing was saved or discarded, so nothing was sent. Go back and open the field again.",
+  recordDiscarded:
+    "This unsent record was discarded, so nothing was sent. Start a new record to add it.",
   otherRecordSaving: "dohc is still saving another new record. Try again in a moment.",
   saveRestoredTitle: "Save this change?",
   saveRestoredBody:
