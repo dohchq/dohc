@@ -15,6 +15,7 @@ import {
 } from "../icons";
 import { memo, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import {
+  Alert,
   ActivityIndicator,
   AppState,
   FlatList,
@@ -158,6 +159,10 @@ function widgetSummary(target: TableTarget, table: CollectionTable, view: Collec
   return { heading, parts };
 }
 
+/** Whether the table's form can still take what the new record holds. Without fields, it would add an empty one. */
+const entersAgain = ({ request }: KeptChange["change"], table: CollectionTable) =>
+  table.createFields.length > 0 || !("values" in request && request.values);
+
 function Records({
   collections,
   datasetId,
@@ -241,12 +246,17 @@ function Records({
     else added((await addRecord(collections, next)) === "opened");
   };
   const enterAgain = async ({ id, change }: KeptChange) => {
-    if (change.kind === "edit") return added(await collections.openUnsent(id));
+    if (change.kind === "edit") {
+      const done = await collections.openUnsent(id);
+      if (done === "gone") Alert.alert(collectionWords.changedRecordGone);
+      return added(done === "opened");
+    }
     if (collections.view()?.tableId !== change.request.tableId)
       await collections.chooseTable(change.request.tableId);
     const now = collections.view();
     const into = now?.description?.tables.find((table) => table.tableId === now.tableId);
-    if (into?.tableId !== change.request.tableId || !into.canCreate) return;
+    if (into?.tableId !== change.request.tableId || !into.canCreate || !entersAgain(change, into))
+      return;
     await startRecord(into.createFields.length > 0, id);
   };
   /** The changes that haven't saved, whether or not the list or their records can be read. */
@@ -263,10 +273,13 @@ function Records({
           const { change } = entry;
           const reachable =
             view?.description?.tables.some(
-              ({ tableId, canCreate }) =>
-                tableId === change.request.tableId &&
-                (change.kind === "edit" ||
-                  (canCreate && (!target?.kind || tableId === view.tableId))),
+              (table) =>
+                table.tableId === change.request.tableId &&
+                (change.kind === "edit"
+                  ? table.canRead
+                  : table.canCreate &&
+                    entersAgain(change, table) &&
+                    (!target?.kind || table.tableId === view.tableId)),
             ) === true;
           return (
             <KeptChangeLine
@@ -287,7 +300,7 @@ function Records({
                           : entry.check || !change.names.fields.length
                             ? collectionWords.addAgain
                             : collectionWords.edit,
-                      run: () => void enterAgain(entry),
+                      run: () => enterAgain(entry),
                     }
                   : undefined
               }
@@ -608,6 +621,7 @@ function Records({
               onDiscard={() => void collections.discardUnsent(entry.id)}
             />
           )}
+          onAgreed={setForm}
           onClose={() => setForm(null)}
           onCreated={added}
         />
@@ -748,7 +762,7 @@ export function RecordScreen() {
         onDiscard={() => void collections.discard(key)}
         enter={
           onReload && (kept.check || stale)
-            ? { label: collectionWords.reload, run: onReload }
+            ? { label: collectionWords.reload, run: async () => onReload() }
             : undefined
         }
       />

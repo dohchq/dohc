@@ -70,6 +70,8 @@ export function NewRecordSheet(props: {
     kept: KeptChange,
     retry: (sending: Promise<Again>) => Promise<void>,
   ) => React.ReactNode;
+  /** The person agreed to add it to the list as restored, so the form doesn't ask again. */
+  readonly onAgreed: (form: RecordForm) => void;
   readonly onClose: () => void;
   readonly onCreated: (opened: boolean) => void;
 }) {
@@ -170,7 +172,9 @@ export function NewRecordSheet(props: {
       haptics.refused();
       return;
     }
-    await finish(addRecord(collections, form, values, { relationLabels: labels, fileNames }));
+    await finish(
+      addRecord(collections, form, values, { relationLabels: labels, fileNames }, props.onAgreed),
+    );
     const now = collections.unsent().find((each) => each.id === form.id)?.change;
     // Closing loses nothing once the record is kept as it was entered.
     if (now?.kind === "create" && JSON.stringify(now.request.values) === JSON.stringify(values))

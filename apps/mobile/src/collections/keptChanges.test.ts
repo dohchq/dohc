@@ -188,7 +188,7 @@ it.each<[string, Next, string]>([
   const list = listServer();
   const before = await launch(disk, list);
   list.next = next;
-  expect(before.edit("Maya")).toBe(true);
+  expect(before.edit("Maya")).toBe("taken");
   await before.settled();
   await until(() => {
     const [row] = disk.sql("SELECT refusal FROM list_changes");
@@ -470,7 +470,7 @@ it("drops an opened record and its editor when the list was restored", async () 
   ]);
   expect(collections.view()!.opened).toBeNull();
   expect(collections.changes().size, "no Undo reaches the restored list").toBe(0);
-  expect(await collections.change(editor, "Mia")).toBe(false);
+  expect(await collections.change(editor, "Mia")).toBe("gone");
   expect(list.names()).toEqual(["a0"]);
 });
 
@@ -489,9 +489,9 @@ it("lets an edit refused on Try again be entered over the row as it is now", asy
   expect(collections.edit("f-name"), "not under a new key while it may have saved").toBeNull();
   expect(await collections.sendAgain(entry!.id)).toBe("kept");
   expect(phone.unsent()).toMatchObject([{ state: "unconfirmed", check: true }]);
-  expect(await collections.openUnsent(entry!.id)).toBe(true);
+  expect(await collections.openUnsent(entry!.id)).toBe("opened");
   expect(collections.reopen([...collections.changes().values()][0]!)).toBe(true);
-  expect(await collections.change(collections.edit("f-name")!, "Maya")).toBe(true);
+  expect(await collections.change(collections.edit("f-name")!, "Maya")).toBe("taken");
   await until(() => phone.unsent().length === 0);
   expect(list.names()).toEqual(["Maya"]);
 });
@@ -783,7 +783,7 @@ it("sends nothing from an editor opened before the server named the list's histo
   const editor = collections.edit("f-name")!;
   list.history = FIRST;
   await collections.reload();
-  expect(await collections.change(editor, "Maya")).toBe(false);
+  expect(await collections.change(editor, "Maya")).toBe("gone");
   expect(list.sent).toEqual([]);
 });
 
@@ -845,7 +845,12 @@ it("enters a refused edit again over the restored record, never by the version i
   await collections.reload();
   collections.openRecord(collections.view()!.rows[0]!);
   expect([...collections.changes().values()]).toMatchObject([{ reread: true }]);
-  expect(collections.edit("f-name")!.from).toMatchObject({ expectedVersion: 1, history: RESTORED });
+  const editor = collections.edit("f-name")!;
+  expect(editor.from).toMatchObject({ expectedVersion: 1, history: RESTORED });
+  expect(await collections.change(editor, "Maya"), "not without asking").toBe("restored");
+  expect(list.sent).toHaveLength(1);
+  expect(await collections.change({ ...editor, restored: false }, "Maya")).toBe("taken");
+  await until(() => list.names()[0] === "Maya");
 });
 
 it("keeps an unanswered edit through a restart and saves it once with Try again", async () => {
@@ -898,7 +903,7 @@ it("keeps an edit readable when the list can't be read as it's saved", async () 
   const editor = collections.edit("f-name")!;
   collections.close(D);
   list.next = "lose-request";
-  expect(collections.change(editor, "Maya")).toBe(true);
+  expect(collections.change(editor, "Maya")).toBe("taken");
   await phone.settled();
   disk.crash();
   const after = await launch(disk, list);
@@ -967,7 +972,7 @@ it("opens an edit's record without leaving the widget it's shown in", async () =
   await phone.settled();
   const target = { tableId: "t-people", kind: "table" as const };
   await phone.collections.open(D, target);
-  expect(await phone.collections.openUnsent(phone.unsent()[0]!.id)).toBe(true);
+  expect(await phone.collections.openUnsent(phone.unsent()[0]!.id)).toBe("opened");
   expect(phone.collections.view()!.target).toBe(target);
   expect(phone.collections.view()!.opened?.record.id).toBe("a0");
 });
@@ -997,4 +1002,71 @@ it("shows the version its copy holds after a correction and a Discard both repor
   await kept.again(place, only().id, lose);
   expect(only()).toMatchObject({ change: mia, why: { kind: "otherVersion" } });
   expect(sent, "the phone's version wasn't sent unseen").toHaveLength(1);
+});
+
+it("never replaces an earlier refused edit that the editor didn't show", async () => {
+  const disk = keptDisk();
+  const list = listServer();
+  const before = await launch(disk, list);
+  list.next = "refuse";
+  before.edit("Maya");
+  await until(() => disk.sql("SELECT refusal FROM list_changes")[0]?.refusal != null);
+  disk.crash();
+  disk.failReads = TABLE;
+  const { collections, unsent } = await launch(disk, list);
+  collections.openRecord(collections.view()!.rows[0]!);
+  const editor = collections.edit("f-name")!;
+  disk.failReads = null;
+  await collections.reload();
+  await until(() => unsent().length === 1);
+  expect(await collections.change(editor, "Mia")).toBe("earlier");
+  expect(unsent()).toMatchObject([{ change: { request: { value: "Maya" } } }]);
+  expect(list.sent).toHaveLength(1);
+});
+
+it("shows the newest of a record's edits when the phone reads an earlier one late", async () => {
+  const disk = keptDisk();
+  const list = listServer();
+  const before = await launch(disk, list);
+  list.next = "lose-request";
+  before.edit("Maya");
+  await before.settled();
+  disk.crash();
+  disk.failReads = TABLE;
+  const after = await launch(disk, list);
+  after.edit("Mia");
+  await after.settled();
+  disk.failReads = null;
+  await after.collections.reload();
+  await until(() => after.unsent().length === 2);
+  expect(
+    after.unsent().map(({ change }) => "value" in change.request && change.request.value),
+  ).toEqual(["Maya", "Mia"]);
+  expect([...after.collections.changes().values()]).toMatchObject([{ change: { value: "Mia" } }]);
+});
+
+it("keeps a refused record's values when its table takes none any more", async () => {
+  const list = listServer();
+  const { collections, add, unsent } = await launch(keptDisk(), list);
+  list.next = "refuse";
+  await add("Maya");
+  list.next = "save";
+  expect(await collections.create(collections.newRecord(unsent()[0]!.id)!)).toBe("kept");
+  expect(unsent()).toMatchObject([{ change: { request: { values: { "f-name": "Maya" } } } }]);
+  expect(list.sent).toHaveLength(1);
+});
+
+it("says so when an unsent edit's record is gone, or another new record is still saving", async () => {
+  const list = listServer();
+  const phone = await launch(keptDisk(), list);
+  const { collections } = phone;
+  list.next = "lose-request";
+  phone.edit("Maya");
+  await phone.settled();
+  list.rows = [];
+  expect(await collections.openUnsent(phone.unsent()[0]!.id)).toBe("gone");
+  const first = phone.add("Mia");
+  await Promise.resolve();
+  expect(await collections.create(collections.newRecord()!, { "f-name": "Mina" })).toBe("busy");
+  await first;
 });

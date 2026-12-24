@@ -11,7 +11,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { HeaderButton as AndroidHeaderButton } from "../AndroidHeader";
 import { useAccountStores } from "../account/AccountProvider";
 import { useLatest } from "../useLatest";
-import { askDiscardEdits } from "../confirm";
+import { askDiscardEdits, confirm } from "../confirm";
 import type {
   CollectionField,
   RecordCursor,
@@ -29,7 +29,7 @@ import {
   type Draft,
   type EditorKind,
 } from "./collectionFields";
-import { recordKey, type WorkspaceCollections } from "./collectionStore";
+import { recordKey, type Taken, type WorkspaceCollections } from "./collectionStore";
 import { FieldInput, useAttachmentUpload } from "./FieldInput";
 import { RelationPicker } from "./RelationPicker";
 import { SpringPressable } from "../SpringPressable";
@@ -82,7 +82,18 @@ export function FieldEditorScreen() {
       reread={reread}
       initialLabels={labels}
       initialFiles={fileNames}
-      onSave={(next, nextLabels, nextFiles) => store.change(edit, next, nextLabels, nextFiles)}
+      onSave={async (next, nextLabels, nextFiles) => {
+        const taken = await store.change(edit, next, nextLabels, nextFiles);
+        if (taken !== "restored") return taken;
+        const agreed = await confirm({
+          title: collectionWords.saveRestoredTitle,
+          message: collectionWords.saveRestoredBody,
+          confirm: collectionWords.save,
+        });
+        return agreed
+          ? store.change({ ...edit, restored: false }, next, nextLabels, nextFiles)
+          : taken;
+      }}
     />
   );
 }
@@ -116,7 +127,7 @@ function Editor(props: {
     value: RecordValue,
     relationLabels?: Readonly<Record<string, string>>,
     fileNames?: Readonly<Record<string, string>>,
-  ): boolean | Promise<boolean>;
+  ): Promise<Taken>;
 }) {
   const { store, datasetId, tableId, recordId, revision, revisionSha256, field, kind } = props;
   const theme = useTheme();
@@ -132,6 +143,7 @@ function Editor(props: {
   const upload = useAttachmentUpload({ store, tableId, revision, revisionSha256, onUploaded });
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   const sent = useRef(false);
+  const [saving, setSaving] = useState(false);
   const [startDraft] = useState(() => JSON.stringify(draft));
   const typed = upload.uploadingField !== null || JSON.stringify(draft) !== startDraft;
   usePreventRemove(typed && !leaving, ({ repeat }) => {
@@ -154,11 +166,19 @@ function Editor(props: {
         kind === "attachment" ? files : undefined,
       );
       sent.current = true;
-      if (!(await taken)) {
+      setSaving(true);
+      const done = await taken.finally(() => setSaving(false));
+      if (done !== "taken") {
         sent.current = false;
+        // The person was asked, and said no.
+        if (done === "restored") return;
         haptics.refused();
         Alert.alert(
-          taken === false ? collectionWords.recordMissing : collectionWords.correctionNotKept,
+          done === "gone"
+            ? collectionWords.recordMissing
+            : done === "earlier"
+              ? collectionWords.earlierChange
+              : collectionWords.correctionNotKept,
         );
         return;
       }
@@ -190,12 +210,12 @@ function Editor(props: {
         <HeaderButton
           label={collectionWords.save}
           onPress={() => void headerActions.current.save()}
-          disabled={uploading}
+          disabled={uploading || saving}
           strong
         />
       ),
     }),
-    [field.name, theme, router, uploading, headerActions],
+    [field.name, theme, router, uploading, saving, headerActions],
   );
   const header = <Stack.Screen options={options} />;
   const held = props.reread
@@ -224,6 +244,7 @@ function Editor(props: {
           labels={labels}
           load={loadRelations}
           onChange={(next, nextLabels) => {
+            if (sent.current) return;
             setDraft(next);
             setLabels(nextLabels);
           }}
@@ -248,6 +269,7 @@ function Editor(props: {
           field={field}
           draft={draft}
           onChange={setDraft}
+          disabled={saving}
           onSubmit={() => void save()}
           inlineDate
           autoFocus

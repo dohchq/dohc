@@ -461,6 +461,7 @@ export function createKeptChanges({
           );
           if (reads.get(key) !== read) return;
           let whole = true;
+          const since = [...entries];
           for (const row of rows) {
             const id = String(row.entry_id);
             if (entries.has(id) || leaving.has(id)) continue;
@@ -484,6 +485,11 @@ export function createKeptChanges({
                 waiting: false,
                 late: false,
               });
+          }
+          // Read late, as after a failed read, they still come before the changes made since.
+          for (const [id, entry] of since) {
+            entries.delete(id);
+            entries.set(id, entry);
           }
           read.state = whole ? "read" : "unread";
         } catch {

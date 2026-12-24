@@ -34,7 +34,7 @@ export const collectionWords = {
   changeCopyUnread:
     "dohc could not check this phone's copy of this change, so it didn't send it. Try again.",
   notSentSigningOut:
-    "dohc didn't finish signing out, so it didn't keep or send this change. Copy it before you sign out again.",
+    "dohc didn't finish signing out, so it didn't send this change. Copy it before you sign out again.",
   changeNotDeleted: "dohc could not delete this change from this phone. Try again.",
   keepOpen: "This phone hasn't kept this change. Keep dohc open until it saves.",
   keepOpenFile: "This phone doesn't keep changes with files. Keep dohc open until it saves.",
@@ -42,6 +42,14 @@ export const collectionWords = {
   sendUncheckedTitle: "Send this change again?",
   sendUncheckedBody:
     "dohc can't check whether this Collection was restored since you made this change. If it was, the change could be made twice.",
+  earlierChange:
+    "This phone still holds an earlier change to this record. Copy what you entered, then go back and finish or discard that one first.",
+  changedRecordGone:
+    "This record is no longer in the list. You can still copy or discard your change.",
+  otherRecordSaving: "dohc is still saving another new record. Try again in a moment.",
+  saveRestoredTitle: "Save this change?",
+  saveRestoredBody:
+    "This Collection was restored, or its server changed, since you made this change. Check that it still belongs on this record.",
   addRestoredTitle: "Add this record?",
   addRestoredBody:
     "This Collection was restored, or its server changed, since you started this record. Check that the record still belongs in it.",

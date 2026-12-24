@@ -486,11 +486,11 @@ describe("a record's change", () => {
     const { server, collections } = await onRecord();
     server.on("POST", EDIT, ok({ saved: { version: 2, priorValue: "a0" } }));
     const edit = collections.edit("f-name")!;
-    expect(collections.change(edit, "Maya")).toBe(true);
+    expect(collections.change(edit, "Maya")).toBe("taken");
     await answered(collections);
     const again = collections.edit("f-name")!;
     collections.stop();
-    expect(collections.change(again, "Maya R")).toBe(false);
+    expect(collections.change(again, "Maya R")).toBe("gone");
     expect(edits(server)).toHaveLength(1);
   });
 

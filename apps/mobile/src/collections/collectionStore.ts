@@ -78,7 +78,23 @@ export interface FieldEdit {
   readonly from: Omit<FieldChange, "idempotencyKey">;
   /** What the list, table and record were called then, since the list may not be readable when it's saved. */
   readonly names: ChangeNames;
+  /** The unsent change of the field that the editor starts from. Save replaces no other. */
+  readonly corrects: string | null;
+  /** The list was restored since that change, and nothing has said so. Save asks first. */
+  readonly restored: boolean;
 }
+
+/** What came of Save in a field's editor. Only `taken` keeps the change; after any other the editor stays. */
+export type Taken =
+  | "taken"
+  /** The home closed since, or the list was restored and its record with it. */
+  | "gone"
+  /** The phone holds another change to the record, which has to save or go first. */
+  | "earlier"
+  /** The list was restored since the change the editor started from: the person must agree first. */
+  | "restored"
+  /** The phone couldn't replace its copy, so it sent nothing. */
+  | "notReplaced";
 
 /** A new record's form as it opened. */
 export interface RecordForm {
@@ -90,8 +106,11 @@ export interface RecordForm {
   readonly history: string | undefined;
 }
 
-/** `restored`: the list is of another history than the form, so nothing was sent and the person must agree first. */
-export type Created = "opened" | "saved" | "kept" | "restored";
+/**
+ * `restored`: the list is of another history than the form, so nothing was sent and the person must agree first.
+ * `busy`: another new record of the table is still saving, so nothing was sent.
+ */
+export type Created = "opened" | "saved" | "kept" | "restored" | "busy";
 
 /** A new record per table, or a deletion per record; a saved deletion stays until its record shows again. */
 export type RecordAction = (
@@ -247,16 +266,15 @@ export interface WorkspaceCollections {
   /** A field of the open record as its editor starts, or null when the phone can't change it. */
   edit(fieldId: string): FieldEdit | null;
   /**
-   * Sends `value` as `edit` opened it. False when it took nothing: the home closed since, the list was restored, or the
-   * record's last change blocks this one (`changeBlocks`). A correction of a change the phone keeps resolves once it has
-   * replaced that one, or false when the phone couldn't replace it, and then nothing was sent.
+   * Sends `value` as `edit` opened it, unless it says why not. A correction of a change the phone keeps resolves once
+   * it has replaced that one.
    */
   change(
     edit: FieldEdit,
     value: RecordValue,
     relationLabels?: Readonly<Record<string, string>>,
     fileNames?: Readonly<Record<string, string>>,
-  ): boolean | Promise<boolean>;
+  ): Taken | Promise<Taken>;
   uploadAttachment(
     input: Omit<AttachmentUpload, "datasetId" | "revision" | "revisionSha256"> & {
       readonly revision?: number;
@@ -302,8 +320,8 @@ export interface WorkspaceCollections {
   sendAgain(id: string, agreed?: boolean): Promise<Again>;
   /** Discards one. False when the phone still has it. */
   discardUnsent(id: string): Promise<boolean>;
-  /** Opens an edit's record over the list on screen, whose view stays. True once open. */
-  openUnsent(id: string): Promise<boolean>;
+  /** Opens an edit's record over the list on screen, whose view stays. `gone` when the list no longer has it. */
+  openUnsent(id: string): Promise<"opened" | "gone" | "failed">;
   stop(): void;
 }
 
@@ -377,7 +395,10 @@ export function createWorkspaceCollections(
       const now = state === "saving" ? { kind: state } : (refusal ?? failed(entry));
       if (change.kind === "create") {
         const { request } = change;
-        allActions.set(newRecordKey(request.datasetId, request.tableId), {
+        const key = newRecordKey(request.datasetId, request.tableId);
+        // Of several, the one that's saving shows, or else the newest.
+        if (allActions.get(key)?.state.kind === "saving") continue;
+        allActions.set(key, {
           kind: "create",
           request,
           state: now,
@@ -845,21 +866,25 @@ export function createWorkspaceCollections(
     }
   }
 
-  /** Opens a record of the list on screen, whichever of its tables shows. True once open. */
-  async function show(datasetId: string, tableId: string, id: RecordId): Promise<boolean> {
+  /** Opens a record of the list on screen, whichever of its tables shows. */
+  async function show(
+    datasetId: string,
+    tableId: string,
+    id: RecordId,
+  ): Promise<"opened" | "gone" | "failed"> {
     const table = view?.description?.tables.find((table) => table.tableId === tableId);
-    if (view?.datasetId !== datasetId || !table) return false;
+    if (view?.datasetId !== datasetId || !table) return "failed";
     const request = recordReads.next();
     const lands = () => isLive() && recordReads.isLatest(request) && view?.datasetId === datasetId;
     try {
       const answer = await operations.record(datasetId, table, id);
-      if (!lands()) return false;
+      if (!lands()) return "failed";
       if (answer.history !== view?.description?.history) {
         // The list was restored since it was read.
         void read("refresh", true);
-        return false;
+        return "failed";
       }
-      if (!answer.record) return false;
+      if (!answer.record) return "gone";
       forget(recordKey(datasetId, tableId, id));
       update(datasetId, {
         opened: {
@@ -869,11 +894,11 @@ export function createWorkspaceCollections(
           relations: answer.relations,
         },
       });
-      return true;
+      return "opened";
     } catch (error) {
       const cause = shownProblem(error);
       if (lands() && cause) update(datasetId, { problem: { cause, more: false } });
-      return false;
+      return "failed";
     }
   }
 
@@ -1040,7 +1065,7 @@ export function createWorkspaceCollections(
       await this.open(datasetId);
       if (view?.datasetId === datasetId && view.tableId !== tableId)
         await this.chooseTable(tableId);
-      return show(datasetId, tableId, id);
+      return (await show(datasetId, tableId, id)) === "opened";
     },
     closeRecord: () => void recordReads.next(),
     changes: () => all().changes,
@@ -1063,6 +1088,7 @@ export function createWorkspaceCollections(
       if (!takes(key, fieldId)) return null;
       // The editor shows the unsaved text, not a value read since, so saving it again must not pass over that value.
       const unsaved = last && last.state.kind !== "saved" ? last.change : null;
+      const kept = last?.kept;
       return {
         field,
         from: {
@@ -1087,15 +1113,22 @@ export function createWorkspaceCollections(
           ),
           fields: [{ fieldId: field.fieldId, name: field.name, type: field.type }],
         },
+        corrects: kept?.id ?? null,
+        restored:
+          kept !== undefined &&
+          kept.why?.kind !== "historyChanged" &&
+          kept.change.request.history !== description.history,
       };
     },
-    change({ field, from, names }, value, relationLabels, fileNames) {
+    change({ field, from, names, corrects, restored }, value, relationLabels, fileNames) {
       const key = recordKey(from.datasetId, from.tableId, from.recordId);
-      if (!takes(key, from.fieldId)) return false;
+      const last = all().changes.get(key)?.kept;
+      if (isLive() && last && last.id !== corrects) return "earlier";
+      if (!takes(key, from.fieldId)) return isLive() && last ? "earlier" : "gone";
       const now = view?.datasetId === from.datasetId ? view : null;
       // The list was restored, or its server stopped or started naming its history, since the editor opened.
-      if (now?.description && now.description.history !== from.history) return false;
-      const last = all().changes.get(key)?.kept;
+      if (now?.description && now.description.history !== from.history) return "gone";
+      if (last && restored) return "restored";
       const submission: Submission = {
         kind: "edit",
         request: { ...from, value, idempotencyKey: crypto.randomUUID() },
@@ -1110,14 +1143,14 @@ export function createWorkspaceCollections(
         return new Promise((taken) => {
           void kept
             .replace(place, last.id, submission, (change) => {
-              taken(true);
+              taken("taken");
               return send(change);
             })
-            .then(() => taken(false));
+            .then(() => taken("notReplaced"));
         });
       changes = new Map([...changes].filter(([each]) => each !== key));
       void kept.submit(place, submission, send);
-      return true;
+      return "taken";
     },
     uploadAttachment(input, signal) {
       const description = view?.description;
@@ -1241,7 +1274,7 @@ export function createWorkspaceCollections(
     newRecord(id) {
       const { datasetId, tableId, description } = view ?? {};
       if (!isLive() || !datasetId || !tableId || !description) return null;
-      const last = id ? unsent().find((each) => each.id === id) : undefined;
+      const last = unsent().find((each) => each.id === id && each.change.kind === "create");
       return {
         id: last?.id ?? crypto.randomUUID(),
         datasetId,
@@ -1262,10 +1295,12 @@ export function createWorkspaceCollections(
       if (now.datasetId !== form.datasetId || table.tableId !== form.tableId) return "kept";
       const existing = all().actions.get(newRecordKey(now.datasetId, table.tableId));
       const last = unsent().find((each) => each.id === form.id);
+      if (existing?.state.kind === "saving") return "busy";
       // One that may have saved waits for Try again, Discard, or for the person to check the list. Without values, one
       // the phone hadn't read when the person asked is the same record.
       if (last ? last.state !== "refused" && !last.check : existing && !values) return "kept";
-      if (existing?.state.kind === "saving") return "kept";
+      // The rules may take no values any more. Adding it without them would drop what the person entered.
+      if (last?.change.kind === "create" && last.change.request.values && !values) return "kept";
       if (form.history !== description.history) return "restored";
       const submission: Submission = {
         kind: "create",
@@ -1370,7 +1405,7 @@ export function createWorkspaceCollections(
     discardUnsent: (id) => kept.discard(place, id),
     async openUnsent(id) {
       const change = unsent().find((each) => each.id === id)?.change;
-      if (change?.kind !== "edit") return false;
+      if (change?.kind !== "edit") return "failed";
       const { datasetId, tableId, recordId } = change.request;
       return show(datasetId, tableId, recordId);
     },
