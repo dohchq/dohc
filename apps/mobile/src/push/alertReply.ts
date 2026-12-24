@@ -119,22 +119,29 @@ async function verifiedAnswer(
 /**
  * Keeps an unsent reply's words in its chat's draft, with any already there, and gives them to show once they are on
  * disk. Null when the outbox keeps the reply, which its chat shows, or when another account wrote it. An alert shown
- * before dohc ran names its registration. Each call adds the words again, so a tap makes one.
+ * before dohc ran names its registration. It asks the server nothing. Each call adds the words again, so a tap makes one.
  */
 export async function recoverReply(options: {
-  readonly signIn: Pick<SignIn, "origin" | "userId">;
+  readonly signIn: SignIn;
   readonly outbox: Pick<Outbox, "state">;
-  readonly drafts: Pick<DraftStore, "epoch" | "edit" | "leave" | "save">;
+  readonly drafts: Pick<DraftStore, "load" | "epoch" | "edit" | "leave" | "save">;
   readonly data: unknown;
   readonly reply: { readonly id: string; readonly text: string };
-  readonly generation: () => number | null;
+  /** The registration saved on this phone. */
+  readonly generation: () => Promise<number | null>;
 }): Promise<string | null> {
   const { signIn, outbox, drafts, data, reply, generation } = options;
   if (!isFields(data)) return null;
   if (outbox.state().records.some((record) => record.operationId === reply.id)) return null;
   const { owner, workspaceId, threadId } = data;
-  if (owner === undefined ? data.generation !== generation() : owner !== ownerOf(signIn))
-    return null;
+  const own =
+    owner === undefined
+      ? data.generation === (await generation().catch(() => null))
+      : owner === ownerOf(signIn);
+  if (!own) return null;
+  // The store saves a draft only once it has read the account's. If it can't yet, it saves this one when it has.
+  await drafts.load(signIn).catch(() => undefined);
+  if (!signIn.isCurrent()) return null;
   if (text(workspaceId, 256) && text(threadId, 256)) {
     const place = draftPlace(signIn, workspaceId, threadId, "reply");
     const holder = { place, epoch: drafts.epoch() };

@@ -44,23 +44,25 @@ export function AlertTaps() {
       return Notifications.clearLastNotificationResponse();
     const { request, date } = response.notification;
     const tap = `${request.identifier} ${date}`;
-    if (!signIn || handled.current === tap || alertsState.status === "loading") return;
+    if (!signIn || handled.current === tap) return;
     const reply = replyOf(request);
     if (reply && !outboxReady) return;
-    handled.current = tap;
-    setFailed(null);
-    setLost(null);
-    const generation = () => alerts?.generation() ?? null;
     const data = tapData(request);
-    // Kept before anything that can fail, so the words outlast the alert this tap took down, and once, so Try again
-    // doesn't bring back what the person has since changed or sent.
+    // Kept before anything the server answers, so the words outlast the alert this tap took down, and once, so Try
+    // again doesn't bring back what the person has since changed or sent.
     if (recovered.current?.tap !== tap || recovered.current.signIn !== signIn) {
+      const generation = async () => (await alerts?.savedGeneration()) ?? null;
       const words = reply
         ? recoverReply({ signIn, outbox, drafts, data, reply, generation })
         : Promise.resolve(null);
       recovered.current = { tap, signIn, words };
     }
     const { words } = recovered.current;
+    if (alertsState.status === "loading") return;
+    handled.current = tap;
+    setFailed(null);
+    setLost(null);
+    const generation = () => alerts?.generation() ?? null;
     void (async () => {
       const unsent = await words;
       const target = await openTap(signIn, data, generation, workspaceList);

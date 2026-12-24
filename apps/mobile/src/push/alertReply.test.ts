@@ -257,7 +257,7 @@ describe("a reply typed in a question's alert", () => {
 
   it("is kept as its chat's draft by a tap, for the account that wrote it, unless the outbox keeps it", async () => {
     const f = await phone();
-    const signIn = { origin: f.server.origin, userId: "u-1" } as SignIn;
+    const signIn = { origin: f.server.origin, userId: "u-1", isCurrent: () => true } as SignIn;
     const drafts = createDraftStore({ store: f.disk.launch(), held: () => false });
     await drafts.load(signIn);
     const kept = () => f.disk.sql("SELECT workspace_id, chat_id, lane, text FROM message_drafts");
@@ -268,7 +268,7 @@ describe("a reply typed in a question's alert", () => {
         drafts,
         data: { ...DATA, ...data },
         reply: { id, text: "Tuesday" },
-        generation: () => 4,
+        generation: async () => 4,
       });
     await f.send();
     await expect(recover({ owner: ownerOf(signIn) }, "reply-1")).resolves.toBeNull();
