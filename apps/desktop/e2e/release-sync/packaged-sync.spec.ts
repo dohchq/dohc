@@ -15,7 +15,7 @@ import {
   RELAY_API_VERSION,
   RELAY_API_VERSION_HEADER,
 } from "@dohc/workspace-contracts/relay-values";
-import { chromium, expect, test, type Browser, type Locator, type Page } from "@playwright/test";
+import { chromium, expect, test, type Browser, type Page } from "@playwright/test";
 import { mailLinks } from "../../../../services/workspace-api/e2e/smtpCapture";
 import type { DohcDesktopBridge } from "../../src/ipc/bridgeContract";
 import { DOCUMENT_END } from "../helpers/keys";
@@ -298,6 +298,7 @@ test.afterEach(async ({}, info) => {
           .catch(() => say("no screenshot of the browser"));
     say(`server output, without requests that worked:\n${server?.output()}`);
   }
+  await Promise.all(chrome.contexts().map((context) => context.close()));
   for (const pc of running.splice(0)) {
     if (pc.errors.length) say(`${pc.name}: page errors: ${pc.errors.join(" | ").slice(0, 600)}`);
     await stop(pc);
@@ -362,11 +363,11 @@ async function askToConnect(pc: Computer, browserPage: Page) {
  * Unfolds the password form. The page then moves the cursor to the form's first field, and text
  * typed before that lands in the wrong one.
  */
-async function openPasswordForm(page: Page, first: Locator) {
+async function openPasswordForm(page: Page) {
   const fold = page.locator("details.password:not([open]) > summary");
   if (!(await fold.isVisible())) return;
   await fold.click();
-  await expect(first).toBeFocused();
+  await expect(page.locator("details.password input").first()).toBeFocused();
 }
 
 async function signUp(page: Page, account: { email: string; password: string }) {
@@ -383,7 +384,7 @@ async function signUp(page: Page, account: { email: string; password: string }) 
   await expect(page).toHaveURL(/\/account\/sign-up/);
   // The form does nothing until the page's script has loaded.
   await page.waitForLoadState("load");
-  await openPasswordForm(page, page.getByLabel(/^name$/i));
+  await openPasswordForm(page);
   await page.getByLabel(/^name$/i).fill("Ana");
   await page.getByLabel(/^email$/i).fill(account.email);
   await page.getByLabel(/^password$/i).fill(account.password);
@@ -428,9 +429,7 @@ async function homeInChrome(account: { email: string; password: string }, title:
   const context = await chrome.newContext({ viewport: { width: 1280, height: 800 } });
   const page = await context.newPage();
   await page.goto(`${server.origin}/workspaces`);
-  const email = page.getByLabel("Email", { exact: true });
-  await openPasswordForm(page, email);
-  await email.fill(account.email);
+  await page.getByLabel("Email", { exact: true }).fill(account.email);
   await page.getByLabel("Password", { exact: true }).fill(account.password);
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.locator(".cv-bar h1")).toHaveText(title, { timeout: 60_000 });
@@ -449,6 +448,11 @@ async function pageInChrome(chromePage: Page, name: string, text: string) {
   await expect(editor).toBeVisible({ timeout: 60_000 });
   return editor;
 }
+
+const EARLIER_WORK = {
+  "Trip.md": "# Trip\n\nWritten before the update.\n",
+  "Costs.csv": "item,cost\ntrain,40\n",
+};
 
 /** Turns on sync in the previous release, whose first run and settings can differ from this one's. */
 async function syncFromPrevious(
@@ -476,8 +480,8 @@ async function syncFromPrevious(
   } else await current.click();
   await ready(page);
   const home = await homeOf(page);
-  writeFileSync(join(home.rootPath, "Trip.md"), "# Trip\n\nWritten before the update.\n");
-  writeFileSync(join(home.rootPath, "Costs.csv"), "item,cost\ntrain,40\n");
+  for (const [name, text] of Object.entries(EARLIER_WORK))
+    writeFileSync(join(home.rootPath, name), text);
   if (early) {
     await page.getByTestId("activity-settings").click();
     await page.getByTestId("settings-nav-cloud").click();
@@ -509,14 +513,14 @@ test("a home synced by the previous release still syncs after the update", async
     const joined = await joinHome(two, person, account);
     expect(joined.workspaceId).toBe(home.workspaceId);
     await within("the previous release's work on the second computer", 180, () =>
-      ["Trip.md", "Costs.csv"].every(
-        (name) => read(join(joined.rootPath, name)) === read(join(home.rootPath, name)),
+      Object.entries(EARLIER_WORK).every(([name, text]) =>
+        [home.rootPath, joined.rootPath].every((root) => read(join(root, name)) === text),
       ),
     );
     return { ...home, other: joined.rootPath };
   });
   const files = await settledFiles(home.rootPath);
-  expect(await stop(updated), "the previous release closed by itself").toBe(true);
+  expect(await stop(updated), "how the previous release quit").toBe("clean");
   // Written while the app is closed for its update.
   writeFileSync(join(home.other, "During.md"), "Written during the update.\n");
 
@@ -526,6 +530,8 @@ test("a home synced by the previous release still syncs after the update", async
   expect((await homeOf(page)).workspaceId).toBe(home.workspaceId);
   const now = filesIn(home.rootPath);
   for (const [name, hash] of Object.entries(files)) expect(now[name], name).toBe(hash);
+  for (const [name, text] of Object.entries(EARLIER_WORK))
+    for (const root of [home.rootPath, home.other]) expect(read(join(root, name)), name).toBe(text);
   // Nobody signs in again.
   await within("work from during the update arrives", 180, () =>
     read(join(home.rootPath, "During.md")).includes("Written during the update."),
@@ -537,6 +543,8 @@ test("a home synced by the previous release still syncs after the update", async
   await within("an edit after the update reaches the second computer", 180, () =>
     read(join(home.other, "Trip.md")).includes("Written after the update."),
   );
+  // Until the home's own canvas is drawn, createCanvas can take it for the new one.
+  await expect(page.locator("[data-current-canvas] .cv-stage")).toBeVisible({ timeout: 60_000 });
   const title = await createCanvas(page);
   await placeCanvasFile(page, "Trip.md");
   await createRecord(await createCanvasList(page, "Packing"), "Row tent");

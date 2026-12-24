@@ -69,6 +69,7 @@ jobs:
           name: unsigned-macos-package
           path: apps/desktop/release/dohc-*-mac-arm64.zip
           if-no-files-found: error
+          overwrite: true
           retention-days: 7
 
   sync:

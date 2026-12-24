@@ -696,7 +696,7 @@ The check passes when the confirmations in steps 4, 5, and 6 all hold.
 
 ## What the release workflow proves
 
-Every workflow job runs on a fresh GitHub-hosted runner with a pinned image, `windows-2025` or `ubuntu-24.04`.
+Every workflow job runs on a fresh GitHub-hosted runner with a pinned image: `windows-2025`, `ubuntu-24.04`, or `macos-15`.
 Windows and Linux packages build in parallel on separate machines.
 The workflow runs the release helper tests and the desktop release smoke.
 Each package job then checks its files and its packaged app before it uploads them.
@@ -716,8 +716,8 @@ For a local smoke with another package path, set `DOHC_SMOKE_PACKAGE_DIRECTORY` 
 After the packages are built, `Packaged sync` jobs run them against a sync server built from the same commit.
 `Publish` needs every one of them to pass, on each system. They also run in dry runs.
 If GitHub has no free Mac runner, the macOS job stays queued and `Publish` waits for it. The run's page says so.
-The [scheduled nightly job](#publish-nightlies-on-a-schedule) waits up to 6 hours for the run. If the run publishes after that, the job adds the macOS files the next night.
-No input publishes without the macOS check. The release owner can decide to, by merging a change that takes `packaged-sync-mac` out of what `Publish` needs, and must put it back after that release.
+The [scheduled nightly job](#publish-nightlies-on-a-schedule) waits up to 6 hours for the whole run, including the 22-list report. If the run publishes after that, the job adds the macOS files the next night.
+No input publishes without the macOS check. The release owner can decide to, by merging a change that removes the `packaged-sync-mac` job, takes it out of what `Publish` needs, and takes it out of `gates` in [`gate.test.mjs`](../../tools/release-sync/gate.test.mjs). Put all three back after that release.
 The jobs are in [`packaged-sync.yml`](../../.github/workflows/packaged-sync.yml) and [`packaged-sync-mac.yml`](../../.github/workflows/packaged-sync-mac.yml).
 The journeys are in [`packaged-sync.spec.ts`](../../apps/desktop/e2e/release-sync/packaged-sync.spec.ts).
 

@@ -113,23 +113,28 @@ export async function start(pc: Computer): Promise<Page> {
   return pc.page;
 }
 
-/** Quits as a person's Quit does, and answers whether the app closed by itself. */
-export async function stop(pc: Computer): Promise<boolean> {
+/** Quits as a person's Quit does, and answers how the app ended: "clean", or what went wrong. */
+export async function stop(pc: Computer): Promise<string> {
   const child = pc.child;
-  if (!child || child.exitCode !== null || child.signalCode !== null) return true;
+  const ending = () =>
+    child?.exitCode === 0 ? "clean" : `exit code ${child?.exitCode}, signal ${child?.signalCode}`;
+  if (!child) return "never started";
+  if (child.exitCode !== null || child.signalCode !== null)
+    return `it had already ended: ${ending()}`;
   const exited = new Promise<boolean>((resolve) => child.once("exit", () => resolve(true)));
   // The connection can drop before it answers, so only the exit is awaited.
   void pc.browser
     ?.newBrowserCDPSession()
     .then((session) => session.send("Browser.close"))
     .catch(() => undefined);
-  const clean = await Promise.race([exited, delay(20_000, false)]);
-  if (!clean) {
+  const closed = await Promise.race([exited, delay(20_000, false)]);
+  const ended = closed ? ending() : "it did not quit within 20 s";
+  if (!closed) {
     if (process.platform === "win32")
       execFileSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore" });
     else child.kill("SIGKILL");
     await Promise.race([exited, delay(15_000)]);
   }
   await Promise.race([pc.browser?.close().catch(() => undefined), delay(5_000)]);
-  return clean;
+  return ended;
 }

@@ -78,8 +78,8 @@ jobs:
             Linux) export ending='-linux-x86_64.AppImage' ;;
           esac
           tags="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" --jq \
-            '.[] | select((.draft or .prerelease) | not) | select(any(.assets[].name; endswith(env.ending))) | .tag_name')"
-          tag="${tags%%$'\n'*}"
+            '.[] | select((.draft or .prerelease) | not) | select(any(.assets[].name; endswith(env.ending))) | .published_at + " " + .tag_name')"
+          tag="$(sort <<< "$tags" | tail -n 1 | cut -d' ' -f2)"
           [[ -n "$tag" ]] || { echo "::error::No stable release has a file that ends in $ending."; exit 1; }
           echo "Updating from $tag."
           gh release download "$tag" --pattern "dohc-*$ending" --dir "$RUNNER_TEMP/previous"

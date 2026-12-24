@@ -102,9 +102,10 @@ export function trustInEngineCopy(shipped, copy, caPem) {
     throw new Error(`The engine holds ${REPLACED_ROOT}'s key more than once.`);
   to.copy(bytes, at);
   writeFileSync(copy, bytes, { mode: 0o755 });
-  // Putting the root's key back must give the shipped engine again.
-  from.copy(bytes, at);
-  if (createHash("sha256").update(bytes).digest("hex") !== before)
+  // Putting the root's key back in the written file must give the shipped engine again.
+  const written = readFileSync(copy);
+  from.copy(written, at);
+  if (createHash("sha256").update(written).digest("hex") !== before)
     throw new Error("The engine copy differs from the shipped engine beyond the root key.");
   return { shippedSha256: before, offset: at, bytes: to.length };
 }
