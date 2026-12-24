@@ -1634,6 +1634,50 @@ describe("the warning says what is so, whoever can act on it", () => {
     stop();
   });
 
+  it.each(["on its way", "not confirmed"])(
+    "when only the form from before it went has room, the change is %s and the session ran out",
+    async (state) => {
+      const { a, pc, slowly, words } = await opened();
+      const file = slowly();
+      a.queue.enqueue(create("Lisbon"));
+      await pass();
+      const [save] = file.puts("Lisbon"),
+        { key } = save!.change.put[0]!;
+      await save!.answers({ notKept: [{ key, reason: "full" }], gone: [] });
+      a.sent[0]!.answer.reject(refused("offline"));
+      await pass();
+      a.page.sync({ ...a, offline: true });
+      await pass();
+      const [earlier] = file.puts("Lisbon");
+      a.page.sync({ ...a, offline: false });
+      await pass(SAVE_WAIT_MS + 100);
+      if (state === "not confirmed") a.sent[1]!.answer.reject(new Error("lost"));
+      await turn(stay("A", { expired: true }));
+      await earlier!.works();
+      expect(pc.entries()[0]).not.toHaveProperty("sentRequest");
+      expect([words(), tableDelivery("w")]).toEqual([[notKept], "attention"]);
+      await turn(stay("A"));
+      await file.recovers();
+      expect(pc.entries()[0]).toHaveProperty("sentRequest");
+      expect(words()).toEqual([]);
+    },
+  );
+
+  it("of a removal that failed while signed out, which the sync mark says as a copy opens", async () => {
+    const { a, copy, slowly, words } = await opened(["Lisbon"]);
+    const file = slowly();
+    discard(a.queue, "Lisbon");
+    await pass();
+    await turn(become(null));
+    for (const call of file.calls) await call.fails();
+    const marks: unknown[] = [];
+    const stop = subscribeToTableChanges(() => marks.push(tableDelivery("w")));
+    copy();
+    await pass();
+    expect([words(), marks.at(-1)]).toEqual([[notRemoved], "attention"]);
+    stop();
+  });
+
   it("of a removal that failed while the server has yet to answer the change", async () => {
     const { a, copy, slowly, words } = await opened([]);
     a.queue.enqueue(create("Lisbon"));

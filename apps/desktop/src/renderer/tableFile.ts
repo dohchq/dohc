@@ -265,8 +265,12 @@ export class TableFile {
         if (full.has(key)) note.unfit = json;
         else {
           note.saved = json;
-          fits = note.unfit !== undefined || fits;
-          delete note.unfit;
+          if (note.unfit !== undefined) {
+            fits = true;
+            if (!note.out && note.trouble === undefined && note.unfit !== json)
+              note.trouble = note.unfit;
+            delete note.unfit;
+          }
           // Unless something still out may replace it, and no newer save that goes well follows.
           if (note.trouble === json && (holds(note, json) || (note.out && !note.out.slow)))
             delete note.trouble;
@@ -352,6 +356,7 @@ export class TableFile {
     this.said = words;
     this.unsay = () => reports.onSettled?.(identity);
     reports.onError(words, cause ?? new Error(words), () => this.tryAgain(), identity);
+    tellTableChanges();
   }
   quiet(): void {
     this.unsay?.();
