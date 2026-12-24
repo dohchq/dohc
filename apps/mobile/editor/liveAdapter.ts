@@ -74,7 +74,7 @@ export function createLiveAdapter(options: {
         const made = createNamedLiveProvider(
           message.limits.provider,
           { workspaceId: message.workspaceId, objectId: message.objectId },
-          undefined,
+          { kind: "account", accountId: message.accountId },
           successor ?? undefined,
         );
         unsubscribe = made.subscribe(() => {

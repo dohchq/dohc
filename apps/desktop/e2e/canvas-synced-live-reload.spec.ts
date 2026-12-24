@@ -14,6 +14,7 @@ import { startServerProxy } from "./helpers/selfHostOnboarding";
 import { sharedDatasetViewerOrigin } from "./helpers/sharedDatasetBrowser";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
+  approveAppInWindow,
   cleanupDesktopWorkspace,
   createCanvas,
   createTempWorkspace,
@@ -257,15 +258,7 @@ test("@canvas-synced-live-reload keeps rebuilding a private app while someone ed
           revisionSha256: preparedDataset.revision.revisionSha256,
         }),
       ).toMatchObject({ kind: "approved" });
-      const prepared = await cli<{ approvalId: string; candidateDigest: string }>(
-        "app",
-        "prepareLocal",
-        { appRoot: APP },
-      );
-      await cli("app", "approve", {
-        approvalId: prepared.approvalId,
-        candidateDigest: prepared.candidateDigest,
-      });
+      await approveAppInWindow(page, workspaceId, APP);
     });
 
     await createCanvas(page);

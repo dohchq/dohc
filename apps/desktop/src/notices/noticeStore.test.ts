@@ -454,7 +454,11 @@ it("says a note still needs saving beside held and other refusals", async () => 
     target: { path: "notes/plan.md" },
   });
   expect(byId.get("pending")!.detail!.split("\n")[0]).toBe("markdown-save-pending");
-  expect(byId.get("held")).toMatchObject({ kind: "markdown-write-held" });
+  expect(byId.get("held")).toMatchObject({
+    kind: "markdown-write-held",
+    title: "Held a change to held.md",
+    body: "Saving it might also change parts dohc cannot show.",
+  });
   expect(byId.get("other")!.body).toContain("Review the file, then try sync again.");
   await store.mark([byId.get("pending")!], "dismissed", null);
   expect(dismissRefusal).toHaveBeenCalledWith(WORKSPACE, "pending", [local]);

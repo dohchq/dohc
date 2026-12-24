@@ -2,7 +2,7 @@ import { chatWords } from "@dohc/interface-words/notices";
 import { useEffect, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { sampleCanvasOps } from "../canvas/sample";
+import { changingCanvasOps, sampleCanvasOps } from "../canvas/sample";
 import {
   createSampleOutbox,
   createSampleWakes,
@@ -48,14 +48,15 @@ const nothing = () => undefined;
 
 const data = createSampleWorkspace(demoMode);
 
+const canvasOps = demoMode === "canvas-changes" ? changingCanvasOps(Date.now) : sampleCanvasOps;
+
 const signIn: SignIn = {
   origin: sampleScope.origin,
   userId: sampleScope.accountId,
   email: "you@sample.dohc.invalid",
   client: createSampleClient(
     sampleScope.origin,
-    (name, args) =>
-      data.ops(name, args) ?? samplePageOps(name, args) ?? sampleCanvasOps(name, args),
+    (name, args) => data.ops(name, args) ?? samplePageOps(name, args) ?? canvasOps(name, args),
     createSampleRelay(sampleScope.workspaceId),
   ),
   accountName: () => Promise.resolve(chatWords.you),

@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { parseAppPublicationCandidate } from "@dohc/security-contract/app-publication";
-import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
+import type { AppApprover } from "./appApproval";
 import type { JournalDb } from "@dohc/app-backend-runtime/journal";
 import type {
   LocalAppPrepared,
@@ -52,7 +52,7 @@ export function createLocalUnconnectedApps(options: {
     activate(
       prepared: LocalAppPrepared,
       signal: AbortSignal,
-      agent: ApprovalAgent | null | undefined,
+      by: AppApprover,
       expectedAuthorityRevision: number | undefined,
       displace: (displaced: LocalAppRow | undefined, commit: () => void) => void,
     ) {
@@ -69,7 +69,7 @@ export function createLocalUnconnectedApps(options: {
           resourceId: "",
           publicationId,
           prepared,
-          agent,
+          by,
           ...(expectedAuthorityRevision === undefined ? {} : { expectedAuthorityRevision }),
         },
         signal,

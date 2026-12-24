@@ -30,7 +30,7 @@ import { DatasetChangedError } from "@dohc/app-backend-runtime/dataset-error";
 import { LocalStateUnavailableError } from "./workspaceLocalState";
 import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
 import { hasGeneratedDatasetSources } from "./datasetFieldMigration";
-import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
+import type { AppApprover } from "./appApproval";
 import type {
   LocalAppStore,
   LocalAppRow,
@@ -309,7 +309,7 @@ export function createLocalDatasetApps(options: {
     async activate(
       prepared: LocalAppPrepared,
       signal: AbortSignal,
-      agent?: ApprovalAgent | null,
+      by: AppApprover,
       expectedAuthorityRevision?: number,
     ) {
       options.assertCurrent();
@@ -354,7 +354,7 @@ export function createLocalDatasetApps(options: {
           resourceId,
           publicationId,
           prepared,
-          agent,
+          by,
           ...(expectedAuthorityRevision === undefined ? {} : { expectedAuthorityRevision }),
         },
         signal,

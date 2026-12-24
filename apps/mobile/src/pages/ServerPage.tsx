@@ -1071,6 +1071,7 @@ function PageScreen(props: {
       createPageLive({
         client: signIn.client,
         workspaceId: data.workspaceId,
+        accountId: signIn.userId,
         path,
         post,
         expectedObjectId,

@@ -787,7 +787,7 @@ fn settle_head(store: &mut EngineStore, key: &DocKey, path: &str) {
                 99,
                 400,
                 None,
-                None,
+                dohc_engine_sync::NoteCheck::reporting(None),
             )
         })
         .expect("settle");

@@ -1201,15 +1201,23 @@ describe.skipIf(engine.missing)(
           { reference: "browser", z: 4 },
         ]);
         const reference = saved.cards[1]!.reference;
-        const resolve = () =>
-          readWorkReferences(
-            client,
-            workspaceId,
-            [reference],
-            new AbortController().signal,
-            "canvas",
-          );
-        expect(await resolve()).toEqual({ [reference]: source });
+        const resolve = async () =>
+          (
+            await readWorkReferences(
+              client,
+              workspaceId,
+              [reference],
+              new AbortController().signal,
+              "canvas",
+            )
+          ).references;
+        // The phone saved this page, so its latest change is the reader's own.
+        const placed = await resolve();
+        expect(placed).toEqual({
+          [reference]: { ...source, change: { id: expect.any(String), by: { kind: "you" } } },
+        });
+        const at = placed[reference];
+        const created = at?.kind === "file" ? at.change?.id : undefined;
         const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
         await relay.pull((apply) => desktopCapture.runRelaySync(apply));
         expect(JSON.parse(await readFile(join(desktopRoot, canvas.path), "utf8"))).toEqual(saved);
@@ -1304,7 +1312,14 @@ describe.skipIf(engine.missing)(
             expectedObjectId: page.objectId,
           }),
         ).toMatchObject({ ok: true });
-        expect(await resolve()).toEqual({ [reference]: { ...source, path: "New.md" } });
+        // A rename is a newer change, and the phone made this one too.
+        expect(await resolve()).toEqual({
+          [reference]: {
+            ...source,
+            path: "New.md",
+            change: { id: expect.not.stringMatching(created!), by: { kind: "you" } },
+          },
+        });
         expect(
           await phone.arrangeCanvas({
             ...edit,

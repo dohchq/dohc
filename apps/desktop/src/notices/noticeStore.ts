@@ -981,7 +981,7 @@ export function createNoticeStore(deps: {
                 : newerFormat
                   ? `${document?.path ? name : "This note"} uses a newer format than this version of dohc reads. dohc kept the change it received. Update dohc.`
                   : markdownHeld
-                    ? "Saving it would also change parts dohc cannot show."
+                    ? "Saving it might also change parts dohc cannot show."
                     : savePending
                       ? "The file still needs saving. dohc kept your edits. Open the note to save them."
                       : attributionRefused
