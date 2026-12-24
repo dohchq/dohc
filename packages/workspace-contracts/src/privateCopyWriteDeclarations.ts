@@ -120,7 +120,7 @@ export const PRIVATE_COPY_WRITE_DECLARATIONS = {
       tool: "dohc_update_private_copy",
       hints: "change",
       description:
-        "Bring the workspace's file changes and today's records into the private copy called name. Changes to different lines combine. Where both changed the same lines, the copy keeps its file and conflicts lists it: settle each with dohc_resolve_private_copy. The workspace's records replace the copy's, unless it was made empty. Owner workspace only.",
+        "Bring the workspace's file changes and today's records into the private copy called name. Changes to different lines combine. Where both changed the same lines, the copy keeps its file and conflicts lists it: settle each with dohc_resolve_private_copy. The workspace's records replace the copy's, unless it was made empty. recordsLeftOut lists what didn't come, and the copy keeps the records it had there. Owner workspace only.",
     },
   },
   privateCopyReview: {
