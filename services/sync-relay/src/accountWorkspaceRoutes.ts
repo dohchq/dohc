@@ -9,6 +9,7 @@ import type { SyncRelayStorage } from "./storage";
 import type { OwnerLiveSockets } from "./namedLiveRoutes";
 
 export type AccountWorkspaceRoute =
+  | { route: "account-open-questions" }
   | { route: "account-workspaces" }
   | { route: "account-workspace"; workspaceId: string }
   | { route: "account-workspace-last-seen"; workspaceId: string };
@@ -18,6 +19,8 @@ export const ACCOUNT_WORKSPACE_MAX_BODY_BYTES = 1024;
 
 /** Parses `/sync/account/...` after its first two segments. */
 export function parseAccountRoute(parts: readonly string[]): AccountWorkspaceRoute {
+  if (parts[2] === "open-questions" && parts.length === 3)
+    return { route: "account-open-questions" };
   if (parts[2] !== "workspaces") throw notFound();
   if (parts.length === 3) return { route: "account-workspaces" };
   if (parts.length === 4) {
@@ -63,8 +66,9 @@ export async function bearerAccountSession(
 
 /**
  * The workspaces a signed-in account owns, and whether each shows on its
- * phones. Only a Bearer session reaches them. A workspace the account doesn't
- * own answers exactly as one that does not exist.
+ * phones, and, for a phone, the open questions its own agents asked in them.
+ * Only a Bearer session reaches them. A workspace the account doesn't own
+ * answers exactly as one that does not exist.
  */
 export function createAccountWorkspaceRoutes(options: {
   storage: SyncRelayStorage;
@@ -87,6 +91,21 @@ export function createAccountWorkspaceRoutes(options: {
     request: Request,
     route: AccountWorkspaceRoute,
   ): Promise<Response> {
+    if (route.route === "account-open-questions") {
+      if (request.method !== "GET") throw relayError("method_not_allowed");
+      const caller = await sessionOf(request);
+      if (caller.clientKind !== "phone") throw notFound();
+      if (options.limiter && !options.limiter.allow(caller.sessionId, nowMs())) {
+        throw new RelayError(
+          "server_busy",
+          "This sign-in is asking faster than your server answers. Try again shortly.",
+        );
+      }
+      // Nothing is awaited between the sign-in's check and the answer.
+      return jsonResponse({ ok: true, ...storage.listOpenQuestions(caller.userId) }, 200, {
+        "cache-control": "private, no-store",
+      });
+    }
     if (route.route === "account-workspace-last-seen") {
       if (request.method !== "GET" && request.method !== "PUT") {
         throw relayError("method_not_allowed");
@@ -142,14 +161,19 @@ export function createAccountWorkspaceRoutes(options: {
       const fileWritesAvailable = options.fileWritesAvailable?.() ?? false;
       return conditionalJsonResponse(request, {
         ok: true,
-        workspaces: storage.listAccountWorkspaces(userId).map((workspace) => ({
-          ...workspace,
-          fileWritesAvailable:
+        workspaces: storage.listAccountWorkspaces(userId).map((workspace) => {
+          const writes =
             fileWritesAvailable &&
             workspace.role === "owner" &&
             workspace.showOnPhone &&
-            workspace.canOpen,
-        })),
+            workspace.canOpen;
+          return {
+            ...workspace,
+            fileWritesAvailable: writes,
+            // Older servers have no captureInboxPhoto, so a phone sends a photo only where this says so.
+            ...(writes && { photoCaptureAvailable: true }),
+          };
+        }),
       });
     }
     if (request.method !== "PATCH") throw relayError("method_not_allowed");

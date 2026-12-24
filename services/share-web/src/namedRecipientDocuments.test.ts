@@ -293,3 +293,21 @@ it.each(["workspace", "named:other-grant"])(
     expect(await response.json()).toEqual({ ok: false, error: "not found" });
   },
 );
+
+it.each([
+  ["is busy", async () => new Response("busy", { status: 503 })],
+  ["limits the account", async () => Response.json({ ok: false }, { status: 429 })],
+  ["cannot be reached", () => Promise.reject(new Error("connection refused"))],
+])("asks the page to try again when the relay %s", async (_, answer) => {
+  const web = createNamedRecipientDocumentsClient({
+    relayUrl: "https://relay.test",
+    publicOrigin: origin,
+    exchangeKey,
+    limits,
+    browserLimits,
+    fetchRelay: answer,
+  });
+  const response = await web(request());
+  expect(response.status).toBe(503);
+  expect(await response.json()).toEqual({ ok: false, error: "unavailable" });
+});

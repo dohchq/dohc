@@ -1759,6 +1759,7 @@ export async function listChanges(
     includeFiles?: boolean;
     path?: string;
     pathPrefix?: string;
+    before?: string;
   } = {},
 ) {
   return requestCli(ctx, "moments", {

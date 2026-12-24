@@ -458,3 +458,87 @@ test("@canvas-feel a dragged tab follows the pointer, scrolls its row and lands 
     await cleanupDesktopWorkspace(desktop, workspace);
   }
 });
+
+test("@canvas-feel holding Z shows the whole canvas over a running app, and letting go returns or goes to a widget", async () => {
+  test.setTimeout(120_000);
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    const heard = `<!doctype html><title>Demo</title><main style="height:100vh">Demo</main><script>
+      window.moves = 0; addEventListener("pointermove", () => window.moves++);</script>`;
+    await writeWorkspaceFiles(workspace, [
+      { path: "Garden.md", contents: "# Garden plan\n" },
+      { path: "demo/index.html", contents: heard },
+    ]);
+    desktop = await launchDesktopApp({ workspace });
+    const { app, page } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    await page.getByRole("button", { name: "New canvas", exact: true }).click();
+    const garden = await placeCanvasFile(page, "Garden.md");
+    const demo = await placeCanvasApp(page, "demo");
+    await expect(demo.getByTestId("app-view-webview")).toBeVisible();
+    // Work close to the app, with the note out of view.
+    const stage = page.locator("[data-current-canvas] .cv-stage");
+    await demo.locator(".cv-grip").focus();
+    await page.keyboard.press("Shift+Digit2");
+    await cameraStill(page);
+    const plane = page.locator("[data-current-canvas] .cv-plane");
+    const view = () => plane.evaluate((element: HTMLElement) => element.style.transform);
+    const saved = await view();
+    const box = (await stage.boundingBox())!;
+    const middle = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    const moves = () =>
+      app.evaluate(async ({ webContents }) => {
+        let total = 0;
+        for (const contents of webContents.getAllWebContents())
+          if (contents.getType() === "webview")
+            for (const frame of contents.mainFrame.framesInSubtree)
+              total += Number(await frame.executeJavaScript("window.moves ?? 0"));
+        return total;
+      });
+    const nudge = async () => {
+      await page.mouse.move(middle.x, middle.y);
+      await page.mouse.move(middle.x + 6, middle.y);
+      return moves();
+    };
+    // An app still loading can lose the question, so ask again.
+    await expect(async () => expect(await nudge()).toBeGreaterThan(0)).toPass({ timeout: 30_000 });
+
+    await page.keyboard.down("z");
+    await expect.poll(view).not.toBe(saved);
+    await cameraStill(page);
+    await expect(garden).toBeInViewport({ ratio: 1 });
+    await expect(demo).toBeInViewport({ ratio: 1 });
+    const before = await moves();
+    const over = async (x: number, y: number) => {
+      await page.mouse.move(x - 12, y);
+      await page.mouse.move(x, y, { steps: 4 });
+    };
+    const shown = (await demo.boundingBox())!;
+    await over(shown.x + shown.width / 2, shown.y + shown.height / 2);
+    await expect(demo).toHaveCSS("outline-style", "solid");
+    expect(await moves()).toBe(before);
+    await page.keyboard.press("Escape");
+    await expect.poll(view).toBe(saved);
+    await page.keyboard.up("z");
+    await expect(demo).toHaveCSS("outline-style", "none");
+
+    await page.keyboard.down("z");
+    await expect.poll(view).not.toBe(saved);
+    await cameraStill(page);
+    const note = (await garden.boundingBox())!;
+    await over(note.x + note.width / 2, note.y + note.height / 2);
+    await expect(garden).toHaveCSS("outline-style", "solid");
+    await page.keyboard.up("z");
+    await cameraStill(page);
+    const arrived = (await garden.boundingBox())!;
+    expect(Math.abs(arrived.x + arrived.width / 2 - middle.x)).toBeLessThan(2);
+    expect(arrived.width).toBeGreaterThan(note.width);
+    // The app works again under the pointer.
+    await page.keyboard.press("Shift+Digit2");
+    await cameraStill(page);
+    await expect.poll(nudge).toBeGreaterThan(before);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});

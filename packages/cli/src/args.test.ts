@@ -854,3 +854,33 @@ it("needs a preview's token to trash or keep an ended share's copy, and prints w
   ])
     expect(text).toContain(part);
 });
+
+it("names the change that lists older ones", () => {
+  expect(parseCliArguments(["history", "list", "--before", "change-1"])).toMatchObject({
+    verb: "moments",
+    before: "change-1",
+  });
+  expect(() => parseCliArguments(["history", "list", "--before", " "])).toThrow(
+    "--before must not be empty",
+  );
+  const change = (id: string) => ({
+    id,
+    recordedAtMs: 1,
+    source: "workspace-engine" as const,
+    operation: "write" as const,
+    path: "notes.md",
+    versionId: "main",
+    fileCount: 1 as const,
+  });
+  const result = {
+    changes: [change("change-3"), change("change-2")],
+    count: 2,
+    totalAvailable: 3,
+    hasMore: true,
+    cursorMs: 1,
+  };
+  expect(renderCliResult("moments", result).split("\n").at(-1)).toBe(
+    "There are older changes. Add --before change-2 to list them.",
+  );
+  expect(renderCliResult("moments", { ...result, hasMore: false })).not.toContain("--before");
+});

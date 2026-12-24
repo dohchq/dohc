@@ -25,6 +25,7 @@ import { agentToolDriver, type ToolLaunch } from "./agentToolDriver";
 import type { MemoryTurn } from "./agentMemory";
 import { resolveDohcNodeExecutable } from "./dohcNodeExecutable";
 import type { CodexConfigFiles } from "./codexRunConfig";
+import { spawnRunnerGroup } from "./runnerGroup";
 
 export const RUNNER_KILL_GRACE_MS = 10_000;
 
@@ -75,6 +76,7 @@ function defaultSpawnRunner(
   command: string,
   args: string[],
   options: RunnerSpawnOptions,
+  reportError: (error: unknown) => void,
 ): RunnerProcess {
   const spawnOptions: SpawnOptions = {
     cwd: options.cwd,
@@ -84,7 +86,7 @@ function defaultSpawnRunner(
     windowsHide: options.windowsHide,
     ...(options.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
   };
-  const child = spawn(command, args, spawnOptions);
+  const child = spawnRunnerGroup(command, args, spawnOptions, reportError);
   // A runner that exits before reading its prompt breaks this pipe. That is
   // the runner's outcome, reported through its exit code and log, not a
   // dispatch-time crash.
@@ -357,7 +359,8 @@ export function createChatRunnerProcess(
     options.spawnRunner ??
     (platform === "win32"
       ? (command, args, spawnOptions) => spawnOwnedRunner(runOwner(), command, args, spawnOptions)
-      : defaultSpawnRunner);
+      : (command, args, spawnOptions) =>
+          defaultSpawnRunner(command, args, spawnOptions, reportError));
 
   function runOwner(): WindowsProbeOwner {
     try {

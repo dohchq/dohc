@@ -57,6 +57,7 @@ import {
   runPhoneSketchOperation,
   SAVE_SKETCH_MAX_BODY_BYTES,
 } from "./phoneSketches";
+import { MAX_INBOX_IMAGE_BYTES } from "@dohc/workspace-contracts/inbox";
 import {
   PHONE_SHARE_FILE_LINK,
   runPhoneShareFileLink,
@@ -77,13 +78,24 @@ export type AccountOperationRoute = {
 };
 
 const ACCOUNT_OPERATION_MAX_BODY_BYTES = 256 * 1024;
+/** Incoming's image limit as base64, the text that a capture without one can hold, and the JSON around them. */
+const CAPTURE_PHOTO_MAX_BODY_BYTES =
+  4 * Math.ceil(MAX_INBOX_IMAGE_BYTES / 3) + ACCOUNT_OPERATION_MAX_BODY_BYTES + 1024;
+/**
+ * How many photo captures this server takes in at once, in all and for one account. Each counts as its whole body limit,
+ * about 7 MiB, from before its body is read until its answer. A phone sends one at a time.
+ */
+const MAX_PHOTOS_IN_FLIGHT = 8;
+const MAX_ACCOUNT_PHOTOS_IN_FLIGHT = 2;
 
 export function accountOperationMaxBodyBytes(operation: string): number {
   return operation === "uploadFile"
     ? UPLOAD_FILE_MAX_BODY_BYTES
-    : operation === "saveSketch" || operation === "drawCanvas"
-      ? SAVE_SKETCH_MAX_BODY_BYTES
-      : ACCOUNT_OPERATION_MAX_BODY_BYTES;
+    : operation === "captureInboxPhoto"
+      ? CAPTURE_PHOTO_MAX_BODY_BYTES
+      : operation === "saveSketch" || operation === "drawCanvas"
+        ? SAVE_SKETCH_MAX_BODY_BYTES
+        : ACCOUNT_OPERATION_MAX_BODY_BYTES;
 }
 // How long the arguments take to arrive.
 const BODY_RECEIPT_MS = 10_000;
@@ -269,10 +281,31 @@ export function createAccountOperationRoute(options: {
     return caller;
   };
 
+  const photosInFlight = new Map<string, number>();
+  const admitPhoto = (accountId: string) => {
+    const mine = photosInFlight.get(accountId) ?? 0;
+    const all = [...photosInFlight.values()].reduce((sum, count) => sum + count, 0);
+    if (mine >= MAX_ACCOUNT_PHOTOS_IN_FLIGHT || all >= MAX_PHOTOS_IN_FLIGHT)
+      throw new RelayError(
+        "server_busy",
+        mine >= MAX_ACCOUNT_PHOTOS_IN_FLIGHT
+          ? `This account is sending ${mine} photos, and your server takes ${MAX_ACCOUNT_PHOTOS_IN_FLIGHT} at once from one. Try again shortly.`
+          : `Your server is taking in ${all} photos, the most it takes at once. Try again shortly.`,
+      );
+    photosInFlight.set(accountId, mine + 1);
+    return () => {
+      const left = photosInFlight.get(accountId)! - 1;
+      if (left > 0) photosInFlight.set(accountId, left);
+      else photosInFlight.delete(accountId);
+    };
+  };
+
   const respond = async (
     request: Request,
     route: AccountOperationRoute,
     readSignal: AbortSignal | undefined,
+    /** What to run once the answer is ready. */
+    done: (() => void)[],
   ): Promise<Response> => {
     const feed = route.operation === "changes" && request.method === "GET";
     const wakeFeed = route.operation === "wakeChanges" && request.method === "GET";
@@ -509,21 +542,22 @@ export function createAccountOperationRoute(options: {
         signal: request.signal,
       });
     }
+    if (route.operation === "captureInboxPhoto") done.push(admitPhoto(caller.userId));
     const maxBodyBytes = accountOperationMaxBodyBytes(route.operation);
     const bodyReceiptMs =
-      route.operation === "uploadFile"
+      route.operation === "uploadFile" || route.operation === "captureInboxPhoto"
         ? UPLOAD_BODY_RECEIPT_MS
         : route.operation === "saveSketch" || route.operation === "drawCanvas"
           ? SAVE_SKETCH_BODY_RECEIPT_MS
           : BODY_RECEIPT_MS;
+    const late = AbortSignal.timeout(bodyReceiptMs);
     let args: unknown;
     try {
-      args = await readBoundedJson(
-        request,
-        maxBodyBytes,
-        AbortSignal.any([request.signal, AbortSignal.timeout(bodyReceiptMs)]),
-      );
+      args = await readBoundedJson(request, maxBodyBytes, AbortSignal.any([request.signal, late]));
     } catch (error) {
+      // A slow connection can try again, where a phone takes a 400 as final.
+      if (late.aborted)
+        throw new RelayError("server_busy", "Your request took too long to arrive. Try again.");
       throw error instanceof RangeError
         ? relayError("payload_too_large")
         : badRequest("request body must be valid JSON");
@@ -749,15 +783,20 @@ export function createAccountOperationRoute(options: {
     request: Request,
     route: AccountOperationRoute,
   ): Promise<Response> {
-    if (
-      request.method === "POST" &&
-      (isAccountOperation(route.operation) ||
-        route.operation === "searchWorkspace" ||
-        route.operation === PHONE_WORK_REFERENCES)
-    )
-      return await withAccountReadDeadline(request.signal, (signal) =>
-        respond(request, route, signal),
-      );
-    return await respond(request, route, undefined);
+    const done: (() => void)[] = [];
+    try {
+      if (
+        request.method === "POST" &&
+        (isAccountOperation(route.operation) ||
+          route.operation === "searchWorkspace" ||
+          route.operation === PHONE_WORK_REFERENCES)
+      )
+        return await withAccountReadDeadline(request.signal, (signal) =>
+          respond(request, route, signal, done),
+        );
+      return await respond(request, route, undefined, done);
+    } finally {
+      for (const end of done) end();
+    }
   };
 }

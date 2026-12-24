@@ -2171,6 +2171,7 @@ export function createSyncRelayHandler({
         ...(recheckDesktopHttpApproval ? { recheckDesktopHttpApproval } : {}),
       });
     },
+    "account-open-questions": respondToAccountWorkspaces,
     "account-workspaces": respondToAccountWorkspaces,
     "phone-canvases": respondToPhoneCanvas,
     "phone-canvas": respondToPhoneCanvas,

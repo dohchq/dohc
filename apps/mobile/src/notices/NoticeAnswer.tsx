@@ -1,13 +1,14 @@
 import { chatWords } from "@dohc/interface-words/notices";
 import { SymbolView } from "expo-symbols";
-import { useContext, useMemo, useState } from "react";
-import { AccessibilityInfo, StyleSheet, Text, View } from "react-native";
+import { useContext, useMemo, useState, type Ref } from "react";
+import { AccessibilityInfo, StyleSheet, Text, View, type ViewInstance } from "react-native";
 import { KeyboardController } from "react-native-keyboard-controller";
 import { useBackCloses } from "../backCloses";
 import { Composer } from "../conversation/Composer";
 import type { Lanes, SubmitOutcome } from "../conversation/conversationWrites";
 import { DecisionCard, statusOf } from "../conversation/DecisionCard";
 import { haptics } from "../haptics";
+import { Landed } from "../Landed";
 import { LocalFooter } from "../conversation/MessageRow";
 import { PollDrafts } from "../conversation/pollDrafts";
 import { ReplyContext, replyLabel, type ReplyTo } from "../conversation/ReplyContext";
@@ -46,7 +47,23 @@ export function AnswerStatus({ answer }: { answer: NoticeAnswerView }) {
   );
 }
 
-export function NoticeAnswer({ answer }: { answer: NoticeAnswerView }) {
+/**
+ * `stackedAs` is the question's draft key on Needs you, whose card is the question: it stays in full, answered or not,
+ * its draft outlives the visit, and Skip stands in for Cancel reply.
+ */
+export function NoticeAnswer({
+  answer,
+  stackedAs,
+  landing = false,
+  questionRef,
+}: {
+  answer: NoticeAnswerView;
+  stackedAs?: string;
+  /** Its answer has just gone, and the next question is about to take its place, so it offers no Discard. */
+  landing?: boolean;
+  /** The question's own element, for VoiceOver's focus. */
+  questionRef?: Ref<ViewInstance>;
+}) {
   const theme = useTheme();
   const { question, decision, editing, actions } = answer;
   const [problem, setProblem] = useState<string | null>(null);
@@ -92,32 +109,50 @@ export function NoticeAnswer({ answer }: { answer: NoticeAnswerView }) {
   const open = editing !== null && question !== null;
   const polls = decision.options.length > 0;
   const drafts = useContext(PollDrafts);
-  const pollDraftKey = open ? `notice:${editing}:${question.id}` : undefined;
+  const stacked = stackedAs !== undefined;
+  const pollDraftKey = stackedAs ?? (open ? `notice:${editing}:${question.id}` : undefined);
+  // Text left when another answer won, or before its question was read again.
+  const fieldless = !open || (polls && choices.blocked);
+  const left = stacked && fieldless && answer.marks.length === 0 ? answer.draft().trim() : "";
   const cancelPoll = () => {
     if (pollDraftKey) drafts?.clear(pollDraftKey);
     void KeyboardController.dismiss();
     answer.cancel();
   };
-  useBackCloses(open && polls, cancelPoll);
+  useBackCloses(open && polls && !stacked, cancelPoll);
   return (
     <View style={styles.answer}>
-      {open ? (
+      {question && (open || stacked) ? (
         <View
+          ref={questionRef}
           accessible
           accessibilityLabel={`${question.authorName}. ${question.body}`}
-          style={[styles.question, { borderLeftColor: theme.line }]}
+          style={stacked ? styles.stacked : [styles.question, { borderLeftColor: theme.line }]}
         >
           <Text style={[styles.author, { color: theme.ink }]}>{question.authorName}</Text>
           <Text style={[styles.body, { color: theme.ink }]}>{question.body}</Text>
         </View>
       ) : null}
-      {open && polls ? <ReplyContext to={to} onCancel={cancelPoll} /> : null}
+      {open && polls && !stacked ? <ReplyContext to={to} onCancel={cancelPoll} /> : null}
       <DecisionCard
         message={asked}
         decision={decision}
         {...(pollDraftKey ? { draftKey: pollDraftKey } : {})}
+        keepsDraft={stacked}
         {...(open && polls ? { answers: choices } : {})}
       />
+      {left ? (
+        <>
+          <Text selectable style={[styles.body, { color: theme.ink }]}>
+            {left}
+          </Text>
+          {answer.current && decision.state.kind !== "open" ? (
+            <Text style={[styles.body, { color: theme.danger }]} accessibilityRole="alert">
+              {chatWords.answerClosed}
+            </Text>
+          ) : null}
+        </>
+      ) : null}
       {answer.wakes ? (
         <WakeState
           wakes={answer.wakes.wakes}
@@ -125,7 +160,16 @@ export function NoticeAnswer({ answer }: { answer: NoticeAnswerView }) {
           onRetry={answer.wakes.retry}
         />
       ) : null}
-      {answer.marks.map((mark) => (
+      {stacked && !open && !decision.options.includes(answer.marks.at(-1)?.body ?? "")
+        ? answer.marks.slice(-1).map((mark) => (
+            <Landed key={mark.operationId}>
+              <Text style={[styles.mine, { color: theme.ink, backgroundColor: theme.mine }]}>
+                {mark.body}
+              </Text>
+            </Landed>
+          ))
+        : null}
+      {(landing ? [] : answer.marks).map((mark) => (
         <LocalFooter
           key={mark.operationId}
           mark={mark}
@@ -146,7 +190,7 @@ export function NoticeAnswer({ answer }: { answer: NoticeAnswerView }) {
           replyTo={to}
           closed={answer.answerable || !answer.current ? null : chatWords.answerClosed}
           initialText={answer.draft()}
-          onCancelReply={answer.cancel}
+          {...(stacked ? {} : { onCancelReply: answer.cancel })}
           onSubmit={(_kind, body) => answer.submit(body)}
           onText={answer.keepDraft}
           onCleared={() => {
@@ -165,6 +209,16 @@ const styles = StyleSheet.create({
   status: { flexDirection: "row", alignItems: "center", gap: 5, marginTop: 4 },
   statusText: { fontSize: 15, fontWeight: "600" },
   question: { gap: 2, paddingLeft: 10, borderLeftWidth: 3 },
+  stacked: { gap: 4 },
+  mine: {
+    alignSelf: "flex-end",
+    fontSize: 17,
+    lineHeight: 22,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 16,
+    overflow: "hidden",
+  },
   author: { fontSize: 15, fontWeight: "600" },
   body: { fontSize: 17, lineHeight: 22 },
 });
