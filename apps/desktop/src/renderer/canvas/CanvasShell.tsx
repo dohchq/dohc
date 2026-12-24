@@ -1125,44 +1125,53 @@ function Desk({
   // The canvas opens before the home's files are read. Until they are, no
   // file, folder or drawing may be called missing.
   const filesPending = !listed;
-  // Reading the whole home can take a while. A change during that first read
-  // reads again once it ends, since restarting it for each change could keep
-  // it from ever ending.
+  // Reading the whole home can take a while. Until a read ends that no change
+  // overtook, a change reads again once the one running ends, since restarting
+  // it for each change could keep it from ever ending.
   const firstRead = useRef({
     running: filesPending,
     again: false,
-    // What it listed, when a change may have come too late for it.
+    // What a read listed, when a change may have come too late for it.
     overtaken: null as typeof listed,
+    settled: !filesPending,
   });
   // No read has yet listed everything: one is running, or owed.
   const filesUnsettled =
     filesPending || firstRead.current.again || listed === firstRead.current.overtaken;
   const { retry: readFiles } = existing;
   const [inkLooks, lookForInk] = useReducer((looks: number) => looks + 1, 0);
+  const inkLook = useRef("");
   const refresh = useCallback(async () => {
-    if (!firstRead.current.running) return readFiles();
-    firstRead.current.again = true;
-    lookForInk();
+    const first = firstRead.current;
+    if (!first.settled) lookForInk();
+    first.again = first.running;
+    if (!first.running) return readFiles();
   }, [readFiles]);
-  const canvasesListed = useRef(!filesPending);
   useLayoutEffect(() => {
-    if (canvasesListed.current || !listed) return;
+    const first = firstRead.current;
+    if (first.settled) {
+      // This read is newer than any drawing looked up by name.
+      if (inkLook.current) lookForInk();
+      inkLook.current = "";
+      return;
+    }
+    if (!listed) return;
     // The read that follows can name a canvas added during this one.
-    canvasesListed.current = !filesUnsettled;
-    if (!filesUnsettled) firstRead.current.overtaken = null;
+    first.settled = !filesUnsettled;
+    if (first.settled) first.overtaken = null;
     // The canvas being made has its marker before its Room.
     const making = inFlight.current ? creatingPlan.current?.id : undefined;
     addListed(listedCanvases(listed.files).filter((canvas) => canvas !== making));
   }, [listed, addListed]);
   useLayoutEffect(() => {
     const first = firstRead.current;
-    first.running = filesPending && !existing.error;
-    if (first.running || !first.again) return;
+    first.running = filesUnsettled && !existing.error;
+    if (!first.again) return;
     first.again = false;
     first.overtaken = listed;
     lookForInk();
     void readFiles();
-  }, [filesPending, existing.error]);
+  }, [listed, filesUnsettled, existing.error]);
   useEffect(() => {
     if (!filesUnsettled) clearReport(FILES_UNREAD);
     else if (existing.error)
@@ -1572,8 +1581,8 @@ function Desk({
         if (paths) held.current.push(...named.filter((p) => shown.has(p)));
       }
       if (!paths || e.pathSetChanged || paths.length) {
-        // The first read can end before the scheduled one is due.
-        if (firstRead.current.running) firstRead.current.again = true;
+        // The read running can end before the scheduled one is due.
+        if (!firstRead.current.settled) firstRead.current.again = true;
         listing.schedule();
       }
       if (!paths || e.pathSetChanged || paths.some(changesLists)) setSourcesChanging(true);
@@ -2351,8 +2360,11 @@ function Desk({
     [files],
   );
   // Until the files are settled, the canvas shown looks up its drawing by name.
+  // The read that settles them can be older than that answer, which holds until
+  // the next read.
+  if (filesUnsettled) inkLook.current = `${inkLooks}:${path}`;
   const inkFile = useWorkspaceQuery(session, {
-    key: "ink:" + (filesUnsettled ? `${inkLooks}:${path}` : ""),
+    key: "ink:" + inkLook.current,
     manual: !filesUnsettled || !path,
     load: async () => ({
       path: path!,
@@ -2365,7 +2377,9 @@ function Desk({
   const hasInk = (ink: string) =>
     filesUnsettled
       ? (inkLooked.current.get(ink) ?? (filePaths.has(ink) || undefined))
-      : filePaths.has(ink);
+      : inkFile.value?.path === ink
+        ? inkFile.value.found
+        : filePaths.has(ink);
   // Points an unavailable widget at the source chosen in its place, such as
   // a file renamed or moved outside dohc. The widget keeps its spot and view.
   async function pointWidgetAt(target: { canvas: string; card: string }, chosen: Source) {
@@ -3198,7 +3212,7 @@ function Desk({
                   : ctx
               }
               noRoom={!!relink}
-              fileRead={listed ? undefined : existing}
+              fileRead={filesUnsettled ? existing : undefined}
               close={close}
               initialSection={quick}
               search={sheet === "find"}

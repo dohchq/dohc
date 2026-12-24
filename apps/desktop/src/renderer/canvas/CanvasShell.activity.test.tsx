@@ -404,6 +404,61 @@ it("keeps a drawing found after the first read passed it, until the next read en
   expect(screen.getByTestId("drawing")).toBeTruthy();
 });
 
+/** Opens the home, lets a change overtake the first read, and holds the read that follows. */
+async function openDuringSecondRead() {
+  let release = () => {};
+  const walk = new Promise<void>((resolve) => (release = resolve));
+  const home = await openHome([], undefined, { walk });
+  await home.after(() => home.notifyRenderer({ workspaceId: HOME.workspaceId }));
+  let end = () => {};
+  home.held.walk = new Promise<void>((resolve) => (end = resolve));
+  expect(await home.after(release)).toMatchObject({ walks: 1 });
+  return { ...home, end: () => end() };
+}
+
+it.each(["just before", "only after"])(
+  "keeps a drawing found after the second read passed it, when that read ends and its notice comes %s",
+  async (notice) => {
+    const home = await openDuringSecondRead();
+    const drawing = inkPath(canvasFolder(home.layouts[1]!.id));
+    home.texts.set(drawing, "{}");
+    expect(screen.queryByTestId("drawing")).toBeNull();
+    await home.after(() => fireEvent.keyDown(window, { code: "Digit2", ctrlKey: true }));
+    expect(screen.getByTestId("drawing")).toBeTruthy();
+
+    const notify = () => home.notifyRenderer({ workspaceId: HOME.workspaceId });
+    let settle = () => {};
+    if (notice === "just before")
+      await home.after(async () => {
+        notify();
+        await vi.advanceTimersByTimeAsync(150);
+        home.held.walk = new Promise<void>((resolve) => (settle = resolve));
+        home.end();
+      });
+    else await home.after(home.end);
+    expect(screen.getByTestId("drawing")).toBeTruthy();
+    if (notice === "only after") await home.after(notify);
+    await home.after(settle);
+    expect(screen.getByTestId("drawing")).toBeTruthy();
+
+    home.texts.delete(drawing);
+    await home.after(notify);
+    expect(screen.queryByTestId("drawing")).toBeNull();
+  },
+);
+
+it("says Loading, not No matches, while a change that overtook the first read is read", async () => {
+  const home = await openDuringSecondRead();
+  fireEvent.keyDown(window, { key: "k", ctrlKey: true });
+  const search = await screen.findByRole("textbox", { name: "Search this home" });
+  fireEvent.change(search, { target: { value: "sourdough" } });
+  await home.after(() => undefined);
+  expect(screen.getByText("Loading…")).toBeTruthy();
+  expect(screen.queryByText("No matches")).toBeNull();
+  await home.after(home.end);
+  expect(screen.queryByText("Loading…")).toBeNull();
+});
+
 it("keeps a deleted drawing gone when the first read still lists it", async () => {
   let release = () => {};
   const walk = new Promise<void>((resolve) => (release = resolve));

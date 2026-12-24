@@ -167,7 +167,7 @@ type PickerProps = {
   preview?: (path: string, match?: ScrollTarget, landed?: (nonce: number) => void) => ReactNode;
   // A canvas has one Room, so a widget can't be replaced by it.
   noRoom?: boolean;
-  // The first read of the home's files, while `ctx.files` doesn't have them yet.
+  // The first read of the home's files, until `ctx.files` has them all.
   fileRead?: Pick<WorkspaceQuery<unknown>, "value" | "pending" | "error" | "retry">;
 };
 
@@ -911,7 +911,9 @@ export function CanvasAdd({
     ...(fileRead && (browsing || library || (drafted && drafted !== "browser")) ? [fileRead] : []),
   ];
   // A read again after a change keeps its list, so only a first read says Loading.
-  const pending = queries.some((query) => query.pending && query.value === undefined);
+  const pending = queries.some((query) =>
+    query === fileRead ? query.error === null : query.pending && query.value === undefined,
+  );
   const freshKind = listKind ?? suggestion?.kind;
   const existingList =
     suggestion?.name &&
@@ -1133,7 +1135,7 @@ export function CanvasAdd({
         <div className="cv-add-body">
           <NewBrowser key={section} ctx={ctx} close={close} initial={address} />
         </div>
-      ) : drafted && fileRead ? (
+      ) : drafted && fileRead && !fileRead.value ? (
         // A list's name must be free among the home's files and folders.
         <div className="cv-add-body">
           {fileRead.error === null ? <p role="status">Loading…</p> : readErrors}
