@@ -1663,6 +1663,21 @@ describe("the warning says what is so, whoever can act on it", () => {
     },
   );
 
+  it("not when only the earlier form has room while the form about to go is saved again", async () => {
+    const all = await opened([], { offline: true }),
+      file = all.slowly(),
+      { first, second, third } = await threeSaves(all, file);
+    all.a.page.sync({ ...all.a, offline: false });
+    await pass();
+    await first.works();
+    const { key } = second.change.put[0]!;
+    await second.answers({ notKept: [{ key, reason: "full" }], gone: [] });
+    await third.works();
+    expect([all.words(), tableDelivery("w")]).toEqual([[], "pending"]);
+    await file.recovers();
+    expect(all.pc.entries()).toEqual([...all.a.queue.wanted().values()]);
+  });
+
   it("of a removal that failed while signed out, which the sync mark says as a copy opens", async () => {
     const { a, copy, slowly, words } = await opened(["Lisbon"]);
     const file = slowly();
