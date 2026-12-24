@@ -184,6 +184,17 @@ export interface CloudSyncEngine {
 
 const DRAIN_EMPTY_PASS_LIMIT = 8;
 
+// Asking whether a server is back costs it nothing while it is away, so a long
+// outage doesn't lengthen the wait after it ends. A server that answers with a
+// failure still gets the longer waits.
+const MAX_UNREACHABLE_WAIT_MS = 30_000;
+
+// A held read rejects as `fetch` does when nothing answers, or with the status
+// of a gateway whose server is away.
+const neverReachedServer = (error: unknown) =>
+  error instanceof TypeError ||
+  (error instanceof Error && "status" in error && (error.status === 502 || error.status === 504));
+
 type PushOutcome = { ran?: boolean; hasMore: boolean; sent?: number; held?: number };
 
 // While another computer listens, the first edit uploads at once and steady
@@ -217,6 +228,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   const debounceMs = options.debounceMs ?? 1500;
   const initialBackoffMs = options.initialBackoffMs ?? 5000;
   const maxBackoffMs = options.maxBackoffMs ?? 5 * 60_000;
+  const longestWait = (unreachable: boolean) =>
+    unreachable ? Math.min(maxBackoffMs, MAX_UNREACHABLE_WAIT_MS) : maxBackoffMs;
   const nowMs = options.nowMs ?? (() => Date.now());
 
   let syncing = false;
@@ -301,7 +314,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         },
       },
       initialDelayMs: initialBackoffMs,
-      maxDelayMs: maxBackoffMs,
+      maxDelayMs: (error) => longestWait(neverReachedServer(error)),
       watched: setWatched,
       changed: (since) => {
         // The pass that pulls this change restarts the wait.
@@ -542,7 +555,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     if (stopped || authExpired || backoffTimer !== undefined) return;
     const keepDueAtMs = options?.keepDueAtMs ?? null;
     const delay = keepDueAtMs === null ? nextBackoffMs : Math.max(0, keepDueAtMs - Date.now());
-    if (!options?.manual) nextBackoffMs = Math.min(maxBackoffMs, nextBackoffMs * 2);
+    const maxMs = longestWait(syncFailure?.cause === "server-unreachable");
+    if (!options?.manual) nextBackoffMs = Math.min(maxMs, nextBackoffMs * 2);
     backoffDueAtMs = Date.now() + delay;
     retryQueued = true;
     backoffTimer = setTimeout(() => {

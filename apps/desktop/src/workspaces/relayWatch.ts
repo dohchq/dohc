@@ -16,7 +16,8 @@ export function startRelayWatch(input: {
     recheck(since: number, signal: AbortSignal): Promise<RelayLogChange>;
   };
   initialDelayMs: number;
-  maxDelayMs: number;
+  // The longest wait after a read that failed with this error. A stuck cursor has none.
+  maxDelayMs: (error?: unknown) => number;
   // The log moved past `since`. The watch waits for the next cursor.
   changed: (since: number) => void;
   // A read failed. The watch backs off and reads again, unless this stops it.
@@ -78,6 +79,7 @@ export function startRelayWatch(input: {
       let since: number | undefined;
       let backoff = false;
       let delayMs = input.initialDelayMs;
+      let failure: unknown;
       // When the current backoff ends. A probe that fails before then says
       // nothing new about the outage, so the read it displaced stays where it
       // was and the delay does not grow. A probe that ends later took that
@@ -105,7 +107,7 @@ export function startRelayWatch(input: {
           const nowMs = performance.now();
           if (dueAtMs === undefined || dueAtMs <= nowMs) {
             dueAtMs = nowMs + delayMs;
-            delayMs = Math.min(input.maxDelayMs, delayMs * 2);
+            delayMs = Math.min(input.maxDelayMs(failure), delayMs * 2);
           }
           yield* untilNext(dueAtMs - nowMs);
           if (next !== undefined) continue;
@@ -120,10 +122,12 @@ export function startRelayWatch(input: {
           reportWatch(false);
           backoff = true;
           failing = true;
-          input.failed(Cause.squash(result.cause));
+          failure = Cause.squash(result.cause);
+          input.failed(failure);
         } else {
           reportWatch(result.value.watched);
           failing = false;
+          failure = undefined;
           // The relay counted `known` rows as ours, but an upload may have
           // added rows since. The recheck answers exactly. A failed one fails
           // like a read, and counts as a change.

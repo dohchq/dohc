@@ -10,7 +10,7 @@ import {
 } from "@dohc/workspace-contracts/relay";
 import { DaemonRefusalError } from "@dohc/workspace-engine-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { RelayLimitReachedError } from "./engineRelayClient";
+import { RelayBusyError, RelayLimitReachedError } from "./engineRelayClient";
 import { createRelaySyncEngine, type RelaySyncOperations } from "./relaySyncEngine";
 import { type RelayLogChange } from "./relayLogWait";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
@@ -1180,6 +1180,74 @@ describe("relaySyncEngine", () => {
     await sync.retryNow({ countsAsAttempt: true });
     expect(heard).toEqual([true, false]);
     await sync.stop();
+  });
+
+  describe("a long outage", () => {
+    beforeEach(() => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+    const TEN_MINUTES = 10 * 60_000;
+    // Between two of the longest waits, so an early try is the new limit and not chance.
+    const OUTAGE = 11 * 60_000;
+    // The app's own waits, not the short ones the other tests pass.
+    const start = async (waitForChange?: (since: number) => Promise<RelayLogChange>) => {
+      const sync = createRelaySyncEngine({
+        rootDir: "/tmp/workspace",
+        relay: { baseUrl: "http://relay.test", token: "token" },
+        capture: capture(),
+        onChange: vi.fn(),
+        operations: mockOperations(),
+        ...(waitForChange ? { waitForChange } : {}),
+      });
+      await sync.start();
+      return sync;
+    };
+
+    it("syncs within 30 seconds of the server's return", async () => {
+      const sync = await start();
+      const push = pushMock.getMockImplementation()!;
+      const pull = pullMock.getMockImplementation()!;
+      pushMock.mockRejectedValue(new RelayUnreachableError());
+      pullMock.mockRejectedValue(new RelayUnreachableError());
+      await sync.retryNow({ countsAsAttempt: true });
+      await vi.advanceTimersByTimeAsync(OUTAGE);
+      expect(sync.snapshot().syncFailure?.cause).toBe("server-unreachable");
+      pushMock.mockImplementation(push);
+      pullMock.mockImplementation(pull);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(sync.snapshot().syncFailure).toBeNull();
+      await sync.stop();
+    });
+
+    it("still waits minutes for a server that answers with a failure", async () => {
+      const sync = await start();
+      pullMock.mockRejectedValue(new RelayBusyError());
+      await sync.retryNow({ countsAsAttempt: true });
+      await vi.advanceTimersByTimeAsync(TEN_MINUTES);
+      const tried = pullMock.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(pullMock.mock.calls.length - tried).toBeLessThanOrEqual(1);
+      await sync.stop();
+    });
+
+    it.each([
+      ["nothing answers", new TypeError("fetch failed"), 20],
+      ["a gateway answers for it", Object.assign(new Error("failed (502)"), { status: 502 }), 20],
+      ["it answers with a failure", Object.assign(new Error("failed (500)"), { status: 500 }), 2],
+    ])("waits for changes again soon when %s", async (_case, error, readsInTenMinutes) => {
+      const wait = vi.fn(async (_since: number): Promise<RelayLogChange> => {
+        throw error;
+      });
+      const sync = await start(wait);
+      await vi.advanceTimersByTimeAsync(TEN_MINUTES);
+      wait.mockClear();
+      await vi.advanceTimersByTimeAsync(TEN_MINUTES);
+      expect(Math.abs(wait.mock.calls.length - readsInTenMinutes)).toBeLessThanOrEqual(1);
+      await sync.stop();
+    });
   });
 
   describe("receiving again after an outage nobody edited through", () => {
