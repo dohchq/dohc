@@ -744,6 +744,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
     path: props.path,
     refusal: engine.sharedWaiting ?? editingStopped(engine),
     available: engine.available,
+    editable: !readOnly,
     retry: retryEngineOpen,
   });
   // Derived, never stored. The hook keys its outcome to the request that

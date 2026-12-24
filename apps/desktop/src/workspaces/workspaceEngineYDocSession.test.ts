@@ -327,8 +327,6 @@ function daemonSessions(): EngineWorkspaceSessions {
             },
           };
         }
-        if (request.method === YDOC_METHOD.settle)
-          saved.push(String((answered.result as Record<string, JsonValue>).content));
         if (request.method === YDOC_METHOD.settle && blockedMaterialization) {
           return {
             ...answered,
@@ -452,6 +450,7 @@ beforeEach(async () => {
   ydoc = new YdocLoopbackEngine({
     projectRichdoc: (doc) => documentMarkdown(Y.encodeStateAsUpdate(doc)),
     materialize: ({ path, content }) => {
+      saved.push(content);
       if (!blockedMaterialization) writeFileSync(join(root, path), content, "utf8");
     },
   });

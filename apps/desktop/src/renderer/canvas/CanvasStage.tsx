@@ -51,7 +51,9 @@ import { ChangeGlow, SeenWidgetProvider } from "./ChangeGlow";
 import type { SeenCanvas } from "./seen";
 import { useCardMotion } from "./cardMotion";
 import { usePeek } from "./peek";
+import { flyToTab } from "./tabFlight";
 import type { Bounds, Camera, Move, MoveInput, Placement, Point } from "./types";
+import { isMain } from "../../canvasLayout";
 import { overlaps, widgetSize } from "./canvasPlacement";
 import { isTypingAhead } from "./typeAhead";
 import { WidgetFrame } from "./WidgetSettings";
@@ -87,7 +89,7 @@ interface Props {
   onExitFocus?(): void;
   wheelZoom?: boolean;
   onShowRecords?(id: string): void;
-  onAppAccess?(appRoot: string): void;
+  onAppAccess?(appRoot: string, versionId?: string): void;
   onPublish?(appRoot: string): void;
   onRoomSettings?(): void;
   placements: readonly Placement[];
@@ -110,7 +112,8 @@ interface Props {
   onMove?(moves: readonly Move[], input: MoveInput): void | Promise<unknown>;
   // Which widgets onMove takes. Without it, onMove takes every one.
   canMove?(id: string): boolean;
-  onReuse?(id: string, canvas: string): void;
+  // Answers true once the canvas has it too.
+  onReuse?(id: string, canvas: string): Promise<true | void>;
   onExpand(id: string): void;
   // A key gives no warning, so it leaves behind what the canvas mustn't close without one.
   onRemove?(ids: readonly string[], input?: "key"): void;
@@ -483,7 +486,7 @@ function CanvasStageInner(props: Props) {
         .map((p) => ({
           p,
           body: (
-            <SeenWidgetProvider seen={seen} id={p.id}>
+            <SeenWidgetProvider seen={seen} id={p.seenAs ?? p.id}>
               {renderBody(p)}
             </SeenWidgetProvider>
           ),
@@ -698,10 +701,10 @@ function CanvasStageInner(props: Props) {
     );
   }
 
-  // The widgets on screen, which a drag can line up with. A click, the modifier
-  // and a canvas tab leave the widget exactly where the pointer puts it.
-  function neighbors(g: Gesture, tab?: HTMLElement) {
-    if (!g.placement || g.free || tab || travel.current <= CLICK_PX) return [];
+  // The widgets on screen, which a drag can line up with. A click and the
+  // modifier leave the widget exactly where the pointer puts it.
+  function neighbors(g: Gesture) {
+    if (!g.placement || g.free || travel.current <= CLICK_PX) return [];
     const { width, height } = rect();
     const { zoom } = g.camera;
     const view = {
@@ -803,6 +806,7 @@ function CanvasStageInner(props: Props) {
     stray(g, point);
     if (g.box) return drawBox(g, point);
     const tab = tabAt(g, point);
+    const crossed = !g.tab !== !tab;
     if (g.tab !== tab) {
       g.tab?.removeAttribute("data-cv-reuse");
       g.tab = tab;
@@ -814,14 +818,19 @@ function CanvasStageInner(props: Props) {
         tab?.setAttribute("data-cv-reuse", "");
     }
     // A tab adds another placement. Show where the original will stay.
-    const next = preview(g, tab ? g.start : point, neighbors(g, tab));
+    const next = tab
+      ? { id: g.placement!.id, bounds: g.saved!, guides: [] }
+      : preview(g, point, neighbors(g));
     if (next.camera) {
       draftCamera.current = next.camera;
       markMoving();
       paint(next.camera);
     } else if (next.id && next.bounds) {
+      const was = draftCards.current?.get(next.id);
       draftCards.current = placesOf(g, next.bounds);
       showCards(draftCards.current);
+      // It goes home over a tab, and back to the pointer when it leaves.
+      if (crossed && was) cardMotion.jump(next.id, was, next.bounds);
       showGuides(g.camera, next.guides);
       if (!g.edge && travel.current > CLICK_PX) {
         const longest = Math.max(next.bounds.width, next.bounds.height) * g.camera.zoom;
@@ -855,6 +864,7 @@ function CanvasStageInner(props: Props) {
     if (!g) return;
     gesture.current = null;
     if (at) stray(g, at);
+    if (g.placement && (!at || !active())) cardMotion.stop(g.placement.id);
     showGuides(g.camera, []);
     lift(null);
     g.tab?.removeAttribute("data-cv-reuse");
@@ -884,9 +894,14 @@ function CanvasStageInner(props: Props) {
       // A click that slips moves none of them.
       if (g.placement) return;
     }
-    const tab = tabAt(g, at)?.dataset.cvTab;
+    const tab = tabAt(g, at);
     if (g.placement && tab) {
-      props.onReuse?.(g.placement.id, tab);
+      const { id } = g.placement;
+      void props.onReuse?.(id, tab.dataset.cvTab!).then((added) => {
+        const element = cardElements.current.get(id);
+        const expanded = stage.current?.hasAttribute("data-cv-has-expanded");
+        if (added && element && active() && !expanded) flyToTab(element, tab);
+      });
       return;
     }
     const near = neighbors(g);
@@ -1446,15 +1461,15 @@ function CanvasStageInner(props: Props) {
           const b = p.bounds;
           const actions: MenuEntry[] = [];
           if (p.source?.kind === "app" && props.onAppAccess) {
-            const appRoot = p.source.path;
+            const { path: appRoot, versionId } = p.source;
             actions.push({
               id: "access",
               label: "App access",
               icon: <ShieldCheck size={15} />,
-              onSelect: () => props.onAppAccess?.(appRoot),
+              onSelect: () => props.onAppAccess?.(appRoot, versionId),
             });
           }
-          if (p.source?.kind === "app" && props.onPublish) {
+          if (p.source?.kind === "app" && isMain(p.source.versionId) && props.onPublish) {
             const appRoot = p.source.path;
             actions.push({
               id: "publish",
@@ -1572,7 +1587,7 @@ function CanvasStageInner(props: Props) {
               {seen && (
                 <ChangeGlow
                   seen={seen}
-                  id={p.id}
+                  id={p.seenAs ?? p.id}
                   open={props.visible !== false && (!expandedId || expanded)}
                 />
               )}

@@ -2,6 +2,7 @@ import { createContext, use, useEffect, useLayoutEffect } from "react";
 import { z } from "zod";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type { AppData } from "../../ipc/bridgeContract";
+import { isMain, type Source } from "../../canvasLayout";
 import { textHash } from "../textHash";
 import {
   answered,
@@ -75,6 +76,21 @@ type Placed = { id: string; reference?: string };
 
 /** How a link in a note looks, and the file it leads to. `own`: that is the note itself. */
 export type NoteLink = { looks: string; file?: string | undefined; own: boolean };
+
+/**
+ * What a widget is kept under. Each version has its own copy of a file or app, and its own record of
+ * it. Lists, conversations and web pages are the same in every version.
+ */
+export function seenAs(id: string, source: Source | undefined, version: string | undefined) {
+  const shared =
+    isMain(version) ||
+    id.startsWith("thread:") ||
+    source?.kind === "table" ||
+    source?.kind === "room" ||
+    source?.kind === "browser";
+  return shared ? id : id + inVersion(version!);
+}
+const inVersion = (version: string) => "@" + hash(version);
 
 /** Fingerprints by message id. What hangs from a message has its id and a slash in front. */
 export type Items = Readonly<Record<string, string>>;
@@ -304,10 +320,14 @@ export class SeenCanvas {
   }
 
   /** An Undo or Redo of that restarts the widget too. */
-  repointed(before: readonly Placed[], after: readonly Placed[]): void {
+  repointed(
+    before: readonly Placed[],
+    after: readonly Placed[],
+    as: (card: Placed) => string = ({ id }) => id,
+  ): void {
     const was = new Map(before.map((card) => [card.id, card.reference]));
-    for (const { id, reference } of after)
-      if (was.has(id) && was.get(id) !== reference) this.restart(id);
+    for (const card of after)
+      if (was.has(card.id) && was.get(card.id) !== card.reference) this.restart(as(card));
   }
 
   /**
@@ -530,10 +550,12 @@ export class SeenCanvas {
     this.settle(id, widget);
   }
 
-  /** Drops what is kept for widgets no longer on this canvas. */
-  keep(ids: ReadonlySet<string>): void {
-    for (const id of this.widgets.keys()) if (!ids.has(id)) this.widgets.delete(id);
-    forget((key) => key.startsWith(this.prefix) && !ids.has(key.slice(this.prefix.length)));
+  /** Drops what is kept for widgets no longer on this canvas, as `version` has it. */
+  keep(ids: ReadonlySet<string>, version?: string): void {
+    const gone = (id: string) =>
+      !ids.has(id) && (isMain(version) ? !id.includes("@") : id.endsWith(inVersion(version!)));
+    for (const id of this.widgets.keys()) if (gone(id)) this.widgets.delete(id);
+    forget((key) => key.startsWith(this.prefix) && gone(key.slice(this.prefix.length)));
   }
 
   /** The canvas is gone. What is still open on it saves nothing more. */
@@ -692,13 +714,16 @@ function closeCanvases(gone: (home: string, canvas: string) => boolean) {
   }
 }
 
-/** Drops what is kept for canvases no longer in this home, for everyone who has opened it here. */
+/**
+ * Drops what is kept for canvases no longer in this home, for everyone who has opened it here. A
+ * version can still have one that Main has not.
+ */
 export function keepSeenCanvases(home: string, kept: ReadonlySet<string>): void {
   closeCanvases((each, canvas) => each.split("@")[0] === home && !kept.has(canvas));
   forget((key) => {
     if (!key.startsWith(PREFIX) || key.endsWith(FIRST)) return false;
-    const [each, canvas] = key.slice(PREFIX.length).split(":");
-    return each!.split("@")[0] === home && !kept.has(canvas!);
+    const [each, canvas, ...id] = key.slice(PREFIX.length).split(":");
+    return each!.split("@")[0] === home && !kept.has(canvas!) && !id.join(":").includes("@");
   });
 }
 

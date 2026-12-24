@@ -24,6 +24,7 @@ import { createNamedRecipientChatClient } from "./namedRecipientChat";
 import { createNamedRecipientDocumentsClient } from "./namedRecipientDocuments";
 import { createWorkspaceListClient } from "./workspaceList";
 import { createWorkspaceSearchClient } from "./workspaceSearch";
+import { createAccountDevicesClient } from "./accountDevices";
 import type { NamedLiveBrowserLimits } from "@dohc/ydoc-projection/named-live-browser-transport";
 import { createHash, randomBytes } from "node:crypto";
 import { readFile } from "node:fs/promises";
@@ -92,7 +93,12 @@ import { createPersonalAgentClient } from "./personalAgentClient";
 import { createPersonalLiveClient } from "./personalLiveClient";
 import { COLLECTION_WRITES_PATH, MAX_COLLECTION_WRITE_ENVELOPE_BYTES } from "./collectionWrites";
 import { viewerPage, WORKSPACES_PATH } from "../viewer/src/pages";
-import { WORKSPACE_SEARCH_API, WORKSPACES_API } from "../viewer/src/workspacesWire";
+import {
+  ACCOUNT_DEVICE_REMOVE_API,
+  ACCOUNT_DEVICES_API,
+  WORKSPACE_SEARCH_API,
+  WORKSPACES_API,
+} from "../viewer/src/workspacesWire";
 import { canvasInvitationPathShareId } from "@dohc/workspace-contracts/deep-links";
 import { serveCanvasInvitationPage } from "./canvasInvitationPage";
 import { serveWorkLinkPage } from "./workLinkPage";
@@ -1160,6 +1166,15 @@ export function createShareWebApplication({
     : undefined;
   const workspaceSearch = namedBrowserSessionLimits
     ? createWorkspaceSearchClient({
+        relayUrl,
+        publicOrigin: accountAuth!.publicOrigin,
+        exchangeKey: relayExchangeKey!,
+        limits: namedBrowserSessionLimits,
+        fetchRelay,
+      })
+    : undefined;
+  const accountDevices = namedBrowserSessionLimits
+    ? createAccountDevicesClient({
         relayUrl,
         publicOrigin: accountAuth!.publicOrigin,
         exchangeKey: relayExchangeKey!,
@@ -2529,7 +2544,14 @@ export function createShareWebApplication({
       return response(result.body, { status: result.status, headers: result.headers });
     }
 
-    // The workspaces page lists what the signed-in account owns.
+    if (pathname === ACCOUNT_DEVICES_API || pathname === ACCOUNT_DEVICE_REMOVE_API) {
+      mark(pathname);
+      if (!accountDevices) return refused();
+      const result = await accountDevices(request);
+      return response(result.body, { status: result.status, headers: result.headers });
+    }
+
+    // The workspaces page lists what the signed-in account owns, and the devices it is signed in on.
     if (request.method === "GET" && pathname === WORKSPACES_PATH) {
       mark(pathname);
       if (!workspaceList) return refused();

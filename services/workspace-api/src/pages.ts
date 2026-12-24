@@ -393,7 +393,7 @@ ${
 }
 ${newHere(undefined, serverName)}
 ${STATUS}
-<p class="links"><a href="/account/forgot-password">Change your password</a><a href="/device">Connect a device</a></p>
+<p class="links"><a href="/account/forgot-password">Change your password</a><a href="/device">Connect a device</a><a href="/workspaces#devices">Signed-in devices</a></p>
 <button type="button" id="sign-out" class="secondary">Sign out</button>`,
   });
 }

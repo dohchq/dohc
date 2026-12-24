@@ -13,13 +13,23 @@ import { isValid } from "date-fns/isValid";
 import { parse } from "date-fns/parse";
 import { startOfWeek } from "date-fns/startOfWeek";
 import { enUS } from "date-fns/locale/en-US";
-import type { CollectionRecord, CollectionSchema } from "@dohc/workspace-contracts";
+import type {
+  CollectionRecord,
+  CollectionSchema,
+  CollectionValue,
+} from "@dohc/workspace-contracts";
 import { deriveColumns } from "../columns";
 import { DATE_VALUE_FORMAT, day, nearestDay } from "./dates";
 import { recordLabel } from "../recordLabel";
 import { fieldDisplayText } from "../table/cells";
 import type { CollectionCellChange, TableCellStatus, TableCellStatuses } from "../table/TableView";
-import { NO_STATUSES, shownValue, StatusMark, useStatusesChange } from "../table/TableView";
+import {
+  NO_STATUSES,
+  seenValue,
+  shownValue,
+  StatusMark,
+  useStatusesChange,
+} from "../table/TableView";
 import { optionColor, optionTone } from "../values";
 import "react-big-calendar/lib/css/react-big-calendar.css";
 import "react-big-calendar/lib/addons/dragAndDrop/styles.css";
@@ -81,6 +91,8 @@ export interface CalendarRecordEvent {
   end: Date;
   dotClass?: string;
   status?: TableCellStatus;
+  /** The stored date the person sees it at. A drag keeps the event it picked up. */
+  seen: CollectionValue;
 }
 
 const localizer = dateFnsLocalizer({
@@ -284,7 +296,15 @@ export function CalendarView({
           dotClass = optionTone(optionColor(selectField, selectIndexed.value)).dot;
         }
       }
-      dated.push({ record, title, start, end: start, dotClass, status: dateStatus });
+      dated.push({
+        record,
+        title,
+        start,
+        end: start,
+        dotClass,
+        status: dateStatus,
+        seen: seenValue(dateField, dateEntry, dateStatus),
+      });
     }
     return { events: dated, undated: missing };
   }, [records, dateField, titleField, selectField, personLabel, statuses, changes]);
@@ -315,9 +335,15 @@ export function CalendarView({
       const day = args.start instanceof Date ? args.start : new Date(args.start);
       if (!isValid(day)) return;
       const value = format(day, DATE_VALUE_FORMAT);
-      const { record, start } = args.event;
+      const { record, start, seen } = args.event;
       if (value === format(start, DATE_VALUE_FORMAT)) return;
-      onCellChange({ recordId: record.id, recordPath: record.path, field: dateField, value });
+      onCellChange({
+        recordId: record.id,
+        recordPath: record.path,
+        field: dateField,
+        value,
+        openedOn: seen,
+      });
     },
     [dateField, onCellChange],
   );

@@ -129,7 +129,12 @@ export async function createSharedViewsIpcHarness(
     currentSession: () => (rendererSession ? session : undefined),
     withPhysicalOperation: (id, work) => authorities.withOperation(id, work),
   });
-  const cache = new CredentialSessionCache<CloudCredentials>();
+  // As main ends it with each credential change.
+  let credentialLifetime = new AbortController();
+  const cache = new CredentialSessionCache<CloudCredentials>(() => {
+    credentialLifetime.abort();
+    credentialLifetime = new AbortController();
+  });
   cache.set(credentials);
   // As main loads them: each load starts a new credential generation.
   const load = vi.fn<() => Promise<CloudCredentials | null>>(async () => {
@@ -148,6 +153,7 @@ export async function createSharedViewsIpcHarness(
   const workspaceOperation = vi.fn(withRendererWorkspaceOperation);
   const fetchAccess = vi.fn<Dependencies["fetchShareViewAccess"]>(async () => ({ access: "edit" }));
   const readRoom = vi.fn<Dependencies["readLinkedRoom"]>(async () => null);
+  const followRoom = vi.fn<Dependencies["followLinkedRoom"]>(async () => false);
   const sendRoomPosts = vi.fn<Dependencies["sendLinkedRoomPosts"]>(async () => undefined);
   const moveWidgets = vi.fn<Dependencies["moveReceivedWidgets"]>(async () => true);
   const fetchReach = vi.fn<Dependencies["fetchShareViewReach"]>(async () => {
@@ -301,6 +307,8 @@ export async function createSharedViewsIpcHarness(
     fetchShareViewInfo: fetchInfo,
     fetchShareViewAccess: fetchAccess,
     readLinkedRoom: readRoom,
+    followLinkedRoom: followRoom,
+    currentCredentialLifetime: () => credentialLifetime.signal,
     sendLinkedRoomPosts: sendRoomPosts,
     moveReceivedWidgets: moveWidgets,
     fetchShareViewReach: fetchReach,
@@ -376,6 +384,7 @@ export async function createSharedViewsIpcHarness(
     narrow,
     fetchAccess,
     readRoom,
+    followRoom,
     sendRoomPosts,
     moveWidgets,
     fetchReach,

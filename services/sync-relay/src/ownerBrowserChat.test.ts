@@ -462,3 +462,61 @@ describe("the owner's Chats and Comments in a browser", () => {
     expect(await refusalBytes(await write())).toBe(unknown);
   });
 });
+
+it("reads and answers a file's Comments where Main has it, whatever a version did with it", async () => {
+  const { h } = await commented();
+  const sha = await putBlob(h, OWNER, WORKSPACE, "the plan");
+  const changed = (objectId: string, path: string, before: string | null) =>
+    logOp("moment.append", {
+      momentId: `version-${objectId}-${path}`,
+      versionId: "draft",
+      objectId,
+      path,
+      recordedAtMs: 1,
+      operation: before === null ? "write" : "rename",
+      payloadBeforePath: before,
+      payloadBeforeBlobSha256: before === null ? null : sha,
+      payloadAfterPath: path,
+      payloadAfterBlobSha256: sha,
+      metadata: { origin: "user" },
+    });
+  await ownerAppend(h, [
+    changed("object-docs/plan.md", "docs/plan.md", null),
+    changed("object-docs/plan.md", ".env", "docs/plan.md"),
+    changed("object-new", "docs/plan.md", null),
+  ]);
+  const read = await json(await ownerChat(h, comments("docs/plan.md")));
+  expect((read.messages as { messageId: string }[]).map((each) => each.messageId)).toEqual([
+    "msg-plan",
+  ]);
+  const reply = ownerPost({ path: "docs/plan.md", threadId: "c-plan" });
+  expect((await ownerChat(h, "messages", OWNER, reply)).status).toBe(200);
+});
+
+it("keeps the owner's own Comments when the server didn't take a move of the file", async () => {
+  const { h, storage } = await commented();
+  const older = await putBlob(h, OWNER, WORKSPACE, "an older plan");
+  await ownerAppend(h, [
+    logOp("moment.append", {
+      momentId: "stale-move",
+      versionId: "main",
+      objectId: "object-docs/plan.md",
+      path: ".env",
+      recordedAtMs: 1,
+      operation: "rename",
+      payloadBeforePath: "docs/plan.md",
+      // Made from an older file.
+      payloadBeforeBlobSha256: older,
+      payloadAfterPath: ".env",
+      payloadAfterBlobSha256: older,
+      metadata: { origin: "user" },
+    }),
+  ]);
+  expect(storage.ownerReach(WORKSPACE).objectPath("object-docs/plan.md")).toBe("docs/plan.md");
+  const read = await json(await ownerChat(h, comments("docs/plan.md")));
+  expect((read.messages as { messageId: string }[]).map((each) => each.messageId)).toEqual([
+    "msg-plan",
+  ]);
+  const reply = ownerPost({ path: "docs/plan.md", threadId: "c-plan" });
+  expect((await ownerChat(h, "messages", OWNER, reply)).status).toBe(200);
+});

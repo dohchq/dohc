@@ -13,7 +13,7 @@ The `dohc/*` modules are [MIT licensed](https://github.com/dohchq/dohc/blob/main
 | `react`, `react/jsx-runtime` | React 19 hooks and JSX runtime |
 | `react-dom`, `react-dom/client` | ReactDOM (`createRoot`, `createPortal`) |
 | `dohc/app` | MessageChannel backend client, hooks, and host helpers (`AppProvider`, `useApp`, `useDatasetQuery`, `useDatasetPages`, `useDatasetMutation`, `createAppClient`, `mutationKey`, `appBudget`, `copyText`, `print`, `notice`, `useAppUser`, `AppBackendError`) |
-| `dohc/ui` | Optional light and dark themed layout, data, and form components (`AppShell`, `PageHeader`, `Grid`, `Stack`, `Card`, `StatCard`, `Tabs`, `DataTable`, `Badge`, `ProgressBar`, `Callout`, `EmptyState`, `Skeleton`, `Button`, `Field`, `Input`, `Select`, `Textarea`, `DateField`, `Checkbox`, `Modal`, plus currency/number/percent/date formatters). `Button`, `Checkbox`, `Input`, `Select`, and `Textarea` accept `ref`. `Tone` supports `"neutral"`, `"info"`, `"success"`, `"warning"`, and `"danger"`. `Badge` supports `dot`, `Button` supports `loading` and `iconOnly`, `Field` supports `required` and wires `aria-invalid` on errors, `Checkbox` supports `description`, and `Modal` supports `description` and `size` (`"sm" \| "md" \| "lg"`). `DateField` takes and returns `YYYY-MM-DD`, with optional `min` and `max`: ArrowUp and ArrowDown step one day, and `onChange` gets `""` while the text is not a real date inside the bounds |
+| `dohc/ui` | Optional light and dark themed layout, data, and form components (`AppShell`, `PageHeader`, `Grid`, `Stack`, `Card`, `StatCard`, `Tabs`, `DataTable`, `Badge`, `ProgressBar`, `Callout`, `EmptyState`, `Skeleton`, `Button`, `Field`, `Input`, `Select`, `Textarea`, `DateField`, `Checkbox`, `Modal`, plus currency/number/percent/date formatters). `playEffect` marks a change, a finished action, or a refusal ([Effects](#effects)). `Button`, `Checkbox`, `Input`, `Select`, and `Textarea` accept `ref`. `Tone` supports `"neutral"`, `"info"`, `"success"`, `"warning"`, and `"danger"`. `Badge` supports `dot`, `Button` supports `loading` and `iconOnly`, `Field` supports `required` and wires `aria-invalid` on errors, `Checkbox` supports `description`, and `Modal` supports `description` and `size` (`"sm" \| "md" \| "lg"`). `DateField` takes and returns `YYYY-MM-DD`, with optional `min` and `max`: ArrowUp and ArrowDown step one day, and `onChange` gets `""` while the text is not a real date inside the bounds |
 | `dohc/charts` | Responsive SVG charts with light and dark tokens: interactive `LineChart`, `BarChart`, and `DonutChart` (single-tab-stop arrow-key navigation), plus non-interactive `Sparkline`. `LineChart` supports `curve="smooth"` (default `"linear"`) and `markerIndex`, which draws a rule at one label, such as a replay's current step |
 | `dohc/icons` | A curated set of [Lucide](https://lucide.dev) icons as React components (for example `Plus`, `Trash2`, `X`, `ZoomIn`, `PanelRight`, `Play`, `Receipt`, `CalendarDays`). Only the icons an app imports end up in its bundle |
 | `dohc/money` | Exact money in whole minor units (cents): `formatCents(123400, { currency: "EUR", locale: "de-DE" })` gives `1.234,00 €` without floating-point rounding, and `parseCents("$1,234.50")` gives `123450`, or `null` for text that isn't an exact amount |
@@ -139,6 +139,48 @@ createRoot(document.getElementById("root")!).render(
 
 When a reload fails, `data` and `revision` keep the last good answer and `error` says why, so a page that calls `reload()` on a timer keeps showing data through one failed request. `data` clears when the operation, input, or Collection changes.
 
+## Effects
+
+dohc marks a change, a finished action, and a refusal with short effects on its canvas and lists. `dohc/ui` has the same three for your app. They are opt-in: an app that uses none of them looks as it did before.
+
+**The one rule:** play an effect only for something that really happened, on the thing it happened to. Never play one on load, on a timer, or to draw attention. When time alone makes something true, such as an item turning overdue while the page is open, call `playEffect(element, "changed")` yourself: dohc and `outsideChanges` only know about changed data. An effect adds to the words on screen, such as an error message, and never replaces them.
+
+| Effect | Means | Looks like |
+| --- | --- | --- |
+| `"changed"` | Someone or something else changed this value | One soft tint that fades in 0.9 s |
+| `"done"` | The action the person took here finished | A quick settle into place |
+| `"refused"` | The action the person took here was refused | A shake of a few pixels |
+
+With reduced motion, each one holds a still tint or outline for 1.5 s instead.
+
+```tsx
+import { useDatasetMutation, useDatasetQuery } from "dohc/app";
+import { Button, DataTable, Field, Input, playEffect } from "dohc/ui";
+
+const expenses = useDatasetQuery<ExpenseRow[]>("listExpenses");
+
+// Marks the cells that differ when someone else changes the list.
+<DataTable rows={expenses.data ?? []} outsideChanges={expenses.outsideChanges} {...table} />;
+
+// Shakes the control each time `refusals` goes up. Raise it when a submit is refused because of this field.
+<Field label="Amount" error={error} refusal={refusals}>
+  <Input value={amount} onChange={(event) => setAmount(event.target.value)} />
+</Field>;
+
+// Anything else: pass the element.
+playEffect(saveButton.current, "done");
+```
+
+- `outsideChanges`, from `useDatasetQuery` and `useDatasetPages`, is `{ count, waiting, source }`. `count` goes up when a newer answer holds a change this app did not make itself. The first answer never counts, and `count` starts at 0 again when the operation, input, or Collection changes, which gives it another `source`. `waiting` is true while the answer shown may hold one and a write of the app's own is still out.
+- `count` covers any change to the Collection, so this query's answer can be the same as before. `DataTable` compares the rows and marks only what differs. Compare your own values the same way before you call `playEffect(element, "changed")`, with the values from before `waiting` became true.
+- Send writes with `useDatasetMutation`, or give `client.invoke` a key. Send reads with a query hook or `client.read`. A write without a key counts as someone else's change, and a read with its own key can hide one.
+- When one answer brings the app's own write and someone else's together, or someone else's lands while the app's own write is still out, both are marked. So is an own write that timed out or was cancelled but still saved. The app's own write that changes nothing can hide someone else's change saved at the same moment.
+- `DataTable` marks a whole row when it is new, or when no column's `sortValue` or `key` shows the difference. It marks the table once when more than 6 cells or rows differ, or when rows only left it. A change to a row the search hides counts too, and its mark waits until the row shows.
+- Pass `playEffect` one small element, such as a value, a button, or a row. A `"changed"` tint on an input or image marks the box around it.
+- The tint is the element's `::after`, and the element is `position: relative` while it shows. For an element that has its own `::after` or holds absolutely positioned content, pass a wrapper.
+- A `"changed"` effect waits until its element can be seen, such as when its tab opens or the page is visible again, and then plays once.
+- Override `--kit-changed` to use another tint.
+
 ## Paged reads
 
 `useDatasetPages` reads every page of an operation that pages with `nextCursor`, such as a generated row-list read (`ExpensePage` is defined in [Typed rows and operations](#typed-rows-and-operations)). It sends `input` for the first page, then `{ ...input, after: nextCursor }` until `nextCursor` is `null`, and returns the pages in order. It has the same options, live updates, and `reload` as `useDatasetQuery`.
@@ -158,7 +200,7 @@ const rows = useMemo(() => data?.flatMap((page) => page.rows) ?? [], [data]);
 
 ## Minimal `app.publish.json`
 
-`version` is the app level: the oldest dohc features the app needs. Set it to 5, the current level. An older dohc refuses the app and asks the person to update dohc instead of failing to build it. See [app level](workspace-file-versions.md#app-level).
+`version` is the app level: the oldest dohc features the app needs. Set it to 6, the current level. An older dohc refuses the app and asks the person to update dohc instead of failing to build it. See [app level](workspace-file-versions.md#app-level).
 
 `inputs` and `packageMap` are optional. When `inputs` is omitted, dohc includes the supported source files in the app folder and leaves out `app.publish.json`, `dataset.json`, co-located Collection schemas and operations, strict Collection subfolders, top-level `changes/` and `revisions/`, `collection.yaml`, `automations.yaml`, `package.json`, `dohc.json`, `tsconfig*.json`, `*.test.*`, `*.spec.*`, dotfiles, and `node_modules`. Relative script imports without extensions (for example `./Summary` or `./date.utils`) resolve unambiguously across `.tsx`, `.ts`, `.jsx`, `.js`, and `index.*`.
 
@@ -166,7 +208,7 @@ A Collection binding can name operations directly and omit `revision` and `revis
 
 ```json
 {
-  "version": 5,
+  "version": 6,
   "entryPath": "main.tsx",
   "dataset": {
     "kind": "dataset",
@@ -182,7 +224,7 @@ An app can bind between 1 and 16 Collections on the same host by replacing `data
 
 ```json
 {
-  "version": 5,
+  "version": 6,
   "entryPath": "main.tsx",
   "datasets": {
     "expenses": {

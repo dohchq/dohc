@@ -202,7 +202,7 @@ it("lets a press catch a thrown widget midway", () => {
 });
 
 it("drops a widget on a canvas tab however fast it arrives", () => {
-  const onReuse = vi.fn();
+  const onReuse = vi.fn(async () => undefined);
   const { toss, onMove } = setup(undefined, { onReuse });
   const tab = document.body.appendChild(document.createElement("button"));
   tab.dataset.cvTab = "other";

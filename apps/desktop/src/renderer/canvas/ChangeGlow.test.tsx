@@ -9,6 +9,7 @@ import {
   keepSeenHomes,
   seenCanvas,
   seenHome,
+  seenAs,
   useSeenCanvas,
   useStandIns,
   seenOrStandIn,
@@ -783,6 +784,42 @@ it("starts a widget over that was pointed elsewhere before it was known who look
   view.unmount();
   render(<Desk home="pointed" canvas="p" />);
   expect(known.beat("a")).toBe(0);
+});
+
+it("keeps what each version shows apart, so opening another one lights nothing", async () => {
+  const seen = seenCanvas("versions", "c");
+  const file = { kind: "file", path: "a.md" } as const;
+  const there = seenAs("a", file, "v1");
+  expect([seenAs("a", file, "main"), seenAs("a", file, undefined)]).toEqual(["a", "a"]);
+  seen.file("a", "main text");
+  seen.file(there, "its text");
+  seen.file("a", "main text");
+  await saved();
+  expect([seen.beat("a"), seen.beat(there)]).toEqual([0, 0]);
+  // What an agent changes in either is news there alone.
+  seen.file(there, "new text");
+  expect(seen.beat("a")).toBe(0);
+  expect(seen.beat(there)).toBeGreaterThan(0);
+  // A canvas or widget that only one of them has stays known while the other is open.
+  await saved();
+  seen.keep(new Set(["b"]));
+  keepSeenCanvases("versions", new Set());
+  const again = seenCanvas("versions", "c");
+  again.file(there, "newer text");
+  expect(again.beat(there)).toBeGreaterThan(0);
+  again.file("a", "main text");
+  await saved();
+  again.keep(new Set([seenAs("b", file, "v1")]), "v1");
+  expect(Object.keys(localStorage).filter((key) => key.includes("versions"))).toEqual([
+    "dohc:seen:versions:c:a",
+  ]);
+});
+
+it("has one record of what every version shares", () => {
+  const table = { kind: "table", path: "t", tableId: "t", datasetId: "d" } as const;
+  for (const source of [table, { kind: "room" }] as const)
+    expect(seenAs("a", source, "v1")).toBe("a");
+  expect(seenAs("thread:a", undefined, "v1")).toBe("thread:a");
 });
 
 const listed = (seen: SeenCanvas, revision: number, name: string, asked = performance.now()) =>

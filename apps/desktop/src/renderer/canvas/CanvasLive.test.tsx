@@ -130,6 +130,133 @@ it("stops an Open request on earlier decisions, list access, repairs or a retire
   expect(publishOwnerApp).not.toHaveBeenCalledWith(expect.objectContaining({ action: "approve" }));
 });
 
+it("opens another version's app as that version's preview, never through Main's approval", async () => {
+  const ctx = { workspaceId: "home", files: [], report: vi.fn() } as unknown as CanvasContext;
+  const appView = vi.fn(async ({ viewId }: { viewId: string }) => ({ kind: "unapproved", viewId }));
+  const publishOwnerApp = vi.fn(() => new Promise(() => undefined));
+  vi.stubGlobal("dohcDesktop", {
+    appView,
+    publishOwnerApp,
+    onAppViewEvent: () => () => {},
+    getSitePackage: async () => ({ root: "garden", title: "Garden" }),
+    onLocalAppsChanged: () => () => {},
+  });
+  const app = (versionId?: string): Placement => ({
+    id: "slot",
+    source: { kind: "app", path: "garden", ...(versionId && { versionId }) },
+    bounds: { x: 0, y: 0, width: 500, height: 400 },
+    z: 1,
+  });
+  const show = (placement: Placement) => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasLive expanded={false} ctx={ctx} placement={placement} focused visible />
+    </WorkspaceSessionProvider>
+  );
+  const opened = (versionId: string) =>
+    expect(appView).toHaveBeenLastCalledWith(
+      expect.objectContaining({ action: "open", versionId }),
+    );
+  const { rerender } = render(show(app("draft")));
+  await screen.findByRole("button", { name: "App access" });
+  opened("draft");
+  expect(publishOwnerApp).not.toHaveBeenCalled();
+  rerender(show(app()));
+  await vi.waitFor(() => opened("main"));
+  await vi.waitFor(() =>
+    expect(publishOwnerApp).toHaveBeenCalledWith(expect.objectContaining({ versionId: "main" })),
+  );
+});
+
+it("closes an open app review when the version changes, so nobody approves the one before", async () => {
+  const ctx = { workspaceId: "home", files: [], report: vi.fn() } as unknown as CanvasContext;
+  const asked: { action: string; versionId?: string; approvalId?: string }[] = [];
+  vi.stubGlobal("dohcDesktop", {
+    appView: async ({ viewId }: { viewId: string }) => ({ kind: "unapproved", viewId }),
+    publishOwnerApp: async (input: (typeof asked)[number]) => {
+      asked.push(input);
+      if (input.action === "checkLocal")
+        return { kind: "localChecked", review: "first", approval: null, staged: null, ended: [] };
+      return new Promise(() => undefined);
+    },
+    onAppViewEvent: () => () => {},
+    getSitePackage: async () => ({ root: "garden", title: "Garden" }),
+    onLocalAppsChanged: () => () => {},
+  });
+  const show = (versionId: string) => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasLive
+        expanded={false}
+        ctx={ctx}
+        placement={{
+          id: "slot",
+          source: { kind: "app", path: "garden", versionId },
+          bounds: { x: 0, y: 0, width: 500, height: 400 },
+          z: 1,
+        }}
+        focused
+        visible
+      />
+    </WorkspaceSessionProvider>
+  );
+  const prepared = (versionId: string) =>
+    asked.some((input) => input.action === "prepareLocal" && input.versionId === versionId);
+  const { rerender } = render(show("draft"));
+  fireEvent.click(await screen.findByRole("button", { name: "App access" }));
+  await vi.waitFor(() => expect(prepared("draft")).toBe(true));
+  rerender(show("later"));
+  await vi.waitFor(() => expect(screen.queryByTestId("app-publication-dialog")).toBeNull());
+  fireEvent.click(await screen.findByRole("button", { name: "App access" }));
+  await vi.waitFor(() => expect(prepared("later")).toBe(true));
+});
+
+it("drops an Open that is still being prepared when the version changes", async () => {
+  const ctx = { workspaceId: "home", files: [], report: vi.fn() } as unknown as CanvasContext;
+  const preparing = deferred<{ kind: "prepared"; local: true; approvalId: string }>();
+  const publishOwnerApp = vi.fn(async (input: { action: string; opening?: unknown }) => {
+    if (input.action === "checkLocal") return { kind: "localChecked", approval: null, ended: [] };
+    if (input.opening === "inspect")
+      return { kind: "openingAccess", capabilities: [], candidateDigest: "b".repeat(64) };
+    if (input.action === "prepareLocal") return preparing.promise;
+    return {};
+  });
+  vi.stubGlobal("dohcDesktop", {
+    appView: async ({ viewId }: { viewId: string }) => ({ kind: "unapproved", viewId }),
+    publishOwnerApp,
+    onAppViewEvent: () => () => {},
+    getSitePackage: async () => ({ root: "garden", title: "Garden" }),
+    onLocalAppsChanged: () => () => {},
+  });
+  const show = (versionId?: string) => (
+    <WorkspaceSessionProvider workspaceId="home">
+      <CanvasLive
+        expanded={false}
+        ctx={ctx}
+        placement={{
+          id: "slot",
+          source: { kind: "app", path: "garden", ...(versionId && { versionId }) },
+          bounds: { x: 0, y: 0, width: 500, height: 400 },
+          z: 1,
+        }}
+        focused
+        visible
+      />
+    </WorkspaceSessionProvider>
+  );
+  const { rerender } = render(show());
+  fireEvent.click(await screen.findByRole("button", { name: "Open app" }));
+  rerender(show("draft"));
+  await screen.findByRole("button", { name: "App access" });
+  preparing.resolve({ kind: "prepared", local: true, approvalId: "one" });
+  await vi.waitFor(() =>
+    expect(publishOwnerApp).toHaveBeenLastCalledWith({
+      action: "cancel",
+      workspaceId: "home",
+      approvalId: "one",
+    }),
+  );
+  expect(publishOwnerApp).not.toHaveBeenCalledWith(expect.objectContaining({ action: "approve" }));
+});
+
 it("keeps list storage recovery on the placed app that needs it, out of Apps discovery", async () => {
   const ctx = { workspaceId: "home", files: [], report: vi.fn() } as unknown as CanvasContext;
   const refusal = { kind: "unclaimed", words: "Choose a computer." } as const;

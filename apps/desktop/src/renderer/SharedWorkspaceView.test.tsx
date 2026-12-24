@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useContext, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   RefreshSharedViewPayload,
@@ -16,6 +17,7 @@ import type { RefreshCauses } from "./refreshCauses";
 import { reportTextSave } from "./shell/useDocumentSaveNotices";
 import { registerPendingEditorDraft } from "./pendingEditorDrafts";
 import { RecoveryCloseGuard } from "./RecoveryCloseGuard";
+import { ShareEditStands } from "./shell/shareAccessCheck";
 import { SharedWorkspaceView } from "./SharedWorkspaceView";
 import { collectionChangesAdmitted } from "./collectionChangeShells";
 import { bridgeMock } from "./workbench/chatBridgeMock.testHarness";
@@ -62,6 +64,7 @@ vi.mock("./FileInspector", () => ({
       data-level={props.levelMark?.label}
       title={props.levelMark?.title}
     >
+      <EditStands />
       {/* A page's [[Steps#plan]] link, as the page reports it. */}
       <button
         type="button"
@@ -267,6 +270,16 @@ function show(
   );
 }
 const inspector = () => screen.getByTestId("inspector");
+// What a page asks before it blames a lost connection.
+function EditStands() {
+  const ask = useContext(ShareEditStands);
+  const [answer, setAnswer] = useState<boolean | null>(null);
+  return (
+    <button type="button" onClick={() => void ask?.().then(setAnswer)}>
+      {answer === null ? "Edit stands?" : `Edit stands: ${answer}`}
+    </button>
+  );
+}
 
 beforeEach(() => {
   fakes.clear();
@@ -373,6 +386,26 @@ it("takes writes back as soon as an access check reads a lower level", async () 
   await waitFor(() => expect(inspector().dataset.editable).toBe("false"));
   expect(screen.getByTestId("shared-view-banner").dataset.access).toBe("comment");
   expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, expect.stringContaining("changed"));
+});
+
+it("knows Edit still stands for someone whose edits reach only some folders", async () => {
+  fake("checkSharedViewAccess").mockResolvedValue({ status: "current", access: "view" });
+  render(show(withShare({ access: "view", membership: true, canSendChanges: true })));
+  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+  fireEvent.click(screen.getByRole("button", { name: "Edit stands?" }));
+  expect(await screen.findByText("Edit stands: true")).toBeTruthy();
+});
+
+it("says who changed this person's access and to what, once for each change", async () => {
+  fake("checkSharedViewAccess").mockResolvedValue({ status: "current", access: "view" });
+  const view = render(show(withShare({ access: "edit" })));
+  const notices = () => screen.queryByTestId("notices")?.textContent ?? "";
+  await waitFor(() => expect(notices()).toContain("Grace changed your access to View."));
+  expect(screen.getByTestId("shared-view-banner").dataset.access).toBe("view");
+  // The registry then says the same, which is no second change.
+  view.rerender(show(withShare({ access: "view" })));
+  await act(async () => undefined);
+  expect(notices().split("changed your access")).toHaveLength(2);
 });
 
 it("lists the files again and rereads the open file after a Refresh that changed files", async () => {

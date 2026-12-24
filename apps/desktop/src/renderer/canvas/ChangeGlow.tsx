@@ -79,7 +79,7 @@ export function SeenWidgetProvider(props: {
       edited: (here, sha256) => seen.edited(id, here, sha256),
       here: () => {
         const card = document.activeElement?.closest<HTMLElement>("[data-cv-id]");
-        return !card || card.dataset.cvId === id;
+        return !card || card.dataset.cvId === id.split("@")[0];
       },
       typed: () => seen.typed(id),
       leaving: (end) => seen.leaving(id, end),

@@ -3,7 +3,7 @@
 use crate::conflicts::{
     ConflictChoice, ConflictFileState, ConflictMetadata, ConflictStatus, TextConflict,
     WriteBinaryFile, check_or_supersede_open_merge_conflict, enqueue_delete, enqueue_write,
-    insert_text_conflict_if_absent, load_text_conflict_in_tx, write_binary_file_in_tx,
+    insert_text_conflict_if_absent, load_text_conflict_in_tx, write_binary_file_with_reuse_in_tx,
 };
 use crate::error::DomainError;
 use crate::records::{
@@ -14,8 +14,9 @@ use crate::store::{
     VersionedTextStore, delete_result_from_moment, delete_text_in_tx, get_file_object, get_moment,
     hash_fields, lookup_request, record_merge_request, refuse_tracking_recorded_file,
     require_unarchived_version, validate_delete_input, validate_path, validate_write_input,
-    write_result_from_moment, write_text_in_tx,
+    write_result_from_moment, write_revived_text_in_tx, write_text_in_tx,
 };
+use crate::synced_deletion::refuse_synced_deletion_revival;
 use dohc_engine_storage::text;
 use dohc_engine_storage::{
     FaultInjector, Preimage, StorageError, TxnOutcome, is_large_file, track_large_file,
@@ -399,9 +400,17 @@ impl VersionedTextStore<'_> {
 
             if !live_sides_binary && comparison_sides_equal(&comparison.current, &comparison.base) {
                 if let Some(incoming) = &comparison.incoming {
-                    let write_input = merge_write_input(input, &incoming.snapshot.text);
-                    validate_write_input(&write_input)?;
-                    let write = write_text_in_tx(tx, &write_input)?;
+                    let mut write_input = merge_write_input(input, &incoming.snapshot.text);
+                    let write = if keeps_identity(tx, input, &comparison)? {
+                        write_input
+                            .object_id
+                            .clone_from(&incoming.snapshot.object_id);
+                        validate_write_input(&write_input)?;
+                        write_revived_text_in_tx(tx, &write_input)?
+                    } else {
+                        validate_write_input(&write_input)?;
+                        write_text_in_tx(tx, &write_input)?
+                    };
                     let preimage = comparison
                         .current
                         .as_ref()
@@ -450,14 +459,19 @@ impl VersionedTextStore<'_> {
                         current.map(|side| side.snapshot.object_id.as_str()),
                     )?;
                 }
-                write_binary_file_in_tx(
+                let kept = keeps_identity(tx, input, &comparison)?;
+                write_binary_file_with_reuse_in_tx(
                     tx,
                     &WriteBinaryFile {
                         workspace_id: input.workspace_id.clone(),
                         version_id: input.target_version_id.clone(),
                         // A path the target already holds keeps its object
-                        // identity; this id binds only a new target path.
-                        object_id: input.object_id.clone(),
+                        // identity. This id binds only a new target path.
+                        object_id: if kept {
+                            incoming.snapshot.object_id.clone()
+                        } else {
+                            input.object_id.clone()
+                        },
                         path: input.path.clone(),
                         binary_sha256: incoming.snapshot.blob_sha256.clone(),
                         moment_id: input.moment_id.clone(),
@@ -468,6 +482,7 @@ impl VersionedTextStore<'_> {
                         materialize: Some(preimage),
                         now_ms: input.now_ms,
                     },
+                    kept,
                 )?;
                 let moment = get_moment(tx, &input.workspace_id, &input.moment_id)?.ok_or(
                     DomainError::StateCorrupt {
@@ -1716,6 +1731,45 @@ fn select_side(
         binary,
         byte_length,
     }))
+}
+
+/// Whether a file that is new to the target version arrives under its own
+/// object ID, as it would in a fork. It can't while the target version still
+/// holds that object at another path, or when a synced deletion there forbids
+/// bringing it back. Then the write mints `input.object_id`.
+fn keeps_identity(
+    tx: &Transaction<'_>,
+    input: &MergeTextFileFromVersion,
+    comparison: &VersionedTextComparison,
+) -> Result<bool, DomainError> {
+    let (None, Some(incoming)) = (&comparison.current, &comparison.incoming) else {
+        return Ok(false);
+    };
+    let object_id = incoming.snapshot.object_id.as_str();
+    let bound: bool = tx
+        .query_row(
+            "SELECT EXISTS (SELECT 1 FROM path_aliases \
+               WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3) \
+             OR EXISTS (SELECT 1 FROM snapshots \
+               WHERE workspace_id = ?1 AND version_id = ?2 AND object_id = ?3)",
+            params![input.workspace_id, input.target_version_id, object_id],
+            |row| row.get(0),
+        )
+        .map_err(DomainError::sql_corrupt)?;
+    if bound {
+        return Ok(false);
+    }
+    match refuse_synced_deletion_revival(
+        tx,
+        &input.workspace_id,
+        &input.target_version_id,
+        object_id,
+        None,
+    ) {
+        Ok(()) => Ok(true),
+        Err(DomainError::SyncedDeletionRevivalRefused) => Ok(false),
+        Err(error) => Err(error),
+    }
 }
 
 fn merge_write_input(input: &MergeTextFileFromVersion, text: &str) -> WriteText {

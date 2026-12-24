@@ -84,9 +84,69 @@ describe("a received canvas's Room on this device", () => {
   it("reads the Room by pulling only, and says the chat changed when the pull brought some", async () => {
     const { room, client, changed } = sync();
     await expect(room.read("view")).resolves.toEqual(ROOM);
-    expect(client.pullSharedChannel).toHaveBeenCalledWith(CHANNEL);
+    expect(client.pullSharedChannel).toHaveBeenCalledWith(expect.objectContaining(CHANNEL));
     expect(client.pushSharedChannel).not.toHaveBeenCalled();
     expect(changed).toHaveBeenCalledWith("view");
+  });
+
+  it("waits for news from where its last read ended, and reads only when there is some", async () => {
+    const { sync: rooms, resolve, client } = sync();
+    const relay = { resolve, client };
+    const read = () => rooms.read("view", relay);
+    const wait = vi.fn(async () => false);
+    const { signal } = new AbortController();
+    // A view that shows no Room waits on none.
+    expect(await rooms.follow("view", wait, read, signal)).toBe(false);
+    expect(wait).not.toHaveBeenCalled();
+    await read();
+    expect(await rooms.follow("view", wait, read, signal)).toBe(false);
+    expect(wait).toHaveBeenCalledWith("room-share", 1, expect.any(Function));
+    expect(client.pullSharedChannel).toHaveBeenCalledOnce();
+    wait.mockResolvedValue(true);
+    expect(await rooms.follow("view", wait, read, signal)).toBe(true);
+    expect(client.pullSharedChannel).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads nothing once the wait that brought news is no longer wanted", async () => {
+    const { sync: rooms, resolve, client } = sync();
+    const relay = { resolve, client };
+    await rooms.read("view", relay);
+    const end = new AbortController();
+    const read = vi.fn(async () => undefined);
+    const news = async () => {
+      end.abort();
+      return true;
+    };
+    expect(await rooms.follow("view", news, read, end.signal)).toBe(false);
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  it("goes on from where its last wait got to, and gives the read its signal", async () => {
+    const { sync: rooms, resolve, client } = sync();
+    await rooms.read("view", { resolve, client });
+    const { signal } = new AbortController();
+    const since: number[] = [];
+    const wait = async (_share: string, from: number, reached: (since: number) => void) => {
+      since.push(from);
+      reached(from + 5);
+      return from > 1;
+    };
+    const read = vi.fn(async () => undefined);
+    await rooms.follow("view", wait, read, signal);
+    await rooms.follow("view", wait, read, signal);
+    expect(since).toEqual([1, 6]);
+    expect(read).toHaveBeenCalledExactlyOnceWith(signal);
+  });
+
+  it("shows the messages a stopped read had already brought in", async () => {
+    const { sync: rooms, resolve, client, changed } = sync();
+    const stopped = client.pullSharedChannel as unknown as ReturnType<typeof vi.fn>;
+    stopped.mockImplementationOnce(async ({ onApplied }: { onApplied?: () => void }) => {
+      onApplied?.();
+      throw new DOMException("Aborted", "AbortError");
+    });
+    await expect(rooms.read("view", { resolve, client })).rejects.toThrow("Aborted");
+    expect(changed).toHaveBeenCalledExactlyOnceWith("view");
   });
 
   it("shows a post as waiting until it's sent, then as sent", async () => {

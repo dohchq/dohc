@@ -212,6 +212,12 @@ export function createCanvasUndo(session: WorkspaceSession) {
       hold(c, c.saving ? c.saving.then(go) : go());
       return true;
     },
+    // The steps belong to the version they were made in. One still waiting for a save finds nothing left to do.
+    clear() {
+      for (const { before, after } of canvases.values())
+        for (const step of [...before.splice(0), ...after.splice(0)]) step.dismiss?.();
+      canvases.clear();
+    },
   };
 
   // Makes a nudge part of the one before it, unless Undo or Redo was pressed in between.

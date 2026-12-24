@@ -110,6 +110,7 @@ function renderRoot(registry: Workspace[], openFailure: Error) {
       workspaceSynced: false,
     })),
     listWorkspaceFiles: vi.fn(async () => ({ files: [], folders: [] })),
+    listWorkspaceVersions: vi.fn(async () => ({ versions: [], activeVersionId: "main" })),
     listChatChannels: vi.fn(async () => ({ channels: [], fileThreads: [] })),
     listCollections: vi.fn(async () => ({ collections: [] })),
     listShareProposals: vi.fn(async () => ({ proposals: [] })),

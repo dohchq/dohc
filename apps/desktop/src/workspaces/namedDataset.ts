@@ -36,6 +36,8 @@ export function createNamedDatasetData(input: {
   relayJson(credentials: CloudCredentials, path: string, init: RequestInit): Promise<unknown>;
   offline?: {
     cache: NamedDatasetPageCache;
+    /** An answer about one Collection showed that this person's access, or some Collection's rules, changed. */
+    onAccessChanged?(): void;
     relayResponse(
       credentials: CloudCredentials,
       path: string,
@@ -101,7 +103,7 @@ export function createNamedDatasetData(input: {
     ...managed,
   };
   if (!input.offline) return exposed;
-  const { cache, relayResponse } = input.offline;
+  const { cache, relayResponse, onAccessChanged } = input.offline;
   const current = () => {
     input.signal.throwIfAborted();
     input.assertCurrent();
@@ -118,6 +120,8 @@ export function createNamedDatasetData(input: {
     read: (remote: OwnerDatasetData) => Promise<T>,
     parse: (value: unknown) => T,
     save: boolean,
+    // Whether the caller asked for something other than what the refusal is about, so it must hear of it.
+    tellsRefusal = false,
   ) {
     current();
     const epoch = await cache.begin();
@@ -141,6 +145,7 @@ export function createNamedDatasetData(input: {
           if ([401, 403, 404, 409].includes(response.status)) {
             await cache.clear();
             if (response.status === 409) await readDatasetResponse(response, action, input.signal);
+            if (tellsRefusal) onAccessChanged?.();
             throw Error("Collection access or rules changed. Reconnect and refresh this view.");
           }
           if (!response.ok)
@@ -150,7 +155,9 @@ export function createNamedDatasetData(input: {
             throw Error(
               "The sharing server cannot save permitted pages. Update the server and try again.",
             );
-          await cache.accept(fingerprint, epoch);
+          const accessChanged = await cache.accept(fingerprint, epoch);
+          // A list of the Collections already carries what changed.
+          if (accessChanged && action !== "list") onAccessChanged?.();
           const value = await readDatasetResponse(response, action, input.signal);
           current();
           return value;
@@ -179,15 +186,18 @@ export function createNamedDatasetData(input: {
       return { value: parse(page.value), copy: copy(page.savedAtMs) };
     }
   }
-  const inspect: NonNullable<OwnerDatasetData["inspect"]> = async (datasetId) => {
+  const inspectFor = async (datasetId: string, tellsRefusal: boolean) => {
     const result = await request(
       ["describe", datasetId],
       (remote) => remote.describe(datasetId),
       parseDatasetDescription,
       true,
+      tellsRefusal,
     );
     return { dataset: result.value, copy: result.copy };
   };
+  const inspect: NonNullable<OwnerDatasetData["inspect"]> = (datasetId) =>
+    inspectFor(datasetId, false);
   return {
     async list(page) {
       const result = await request(
@@ -209,7 +219,7 @@ export function createNamedDatasetData(input: {
       const description = await cache.peek(["describe", invocation.datasetId]);
       const dataset = description
         ? parseDatasetDescription(description)
-        : (await inspect(invocation.datasetId)).dataset;
+        : (await inspectFor(invocation.datasetId, true)).dataset;
       const eligible =
         dataset.revision === invocation.revision &&
         dataset.revisionSha256 === invocation.revisionSha256 &&
@@ -232,6 +242,7 @@ export function createNamedDatasetData(input: {
         },
         (value) => DatasetInvocationResult.parse(value),
         eligible,
+        true,
       );
       current();
       invocation.signal?.throwIfAborted();

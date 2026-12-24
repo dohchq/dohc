@@ -61,6 +61,24 @@ type FileDialogOptions = {
   filters?: { name: string; extensions: string[] }[];
 };
 
+/**
+ * Runs `work` with the open version, and refuses its result when the version changed meanwhile,
+ * also when it changed back.
+ * A read takes its file's turn, and whoever holds that may be waiting for the version lock, so
+ * the lock is held only to ask which version is open.
+ */
+export async function atOneVersion<T>(
+  openVersion: () => Promise<{ versionId: string | null; changes?: number }>,
+  work: (activeVersionId: string | null) => Promise<T>,
+): Promise<T> {
+  const before = await openVersion();
+  const result = await work(before.versionId);
+  const after = await openVersion();
+  if (after.versionId !== before.versionId || after.changes !== before.changes)
+    throw peekVersionMismatchError();
+  return result;
+}
+
 export function createWorkspaceFilesIpc<
   Sender,
   Event extends { sender: Sender },
@@ -114,6 +132,7 @@ export function createWorkspaceFilesIpc<
   ensureOwnedProjectionCurrent(workspace: Workspace, path: string): Promise<void>;
   renderHtmlToPdf(html: string): Promise<Uint8Array>;
   notifyRenderer(input: { workspaceId: string }): void;
+  /** Runs a read with the open version, and refuses when that changes meanwhile (`atOneVersion`). */
   withVersionLock?: <Result>(
     workspace: Workspace,
     work: (activeVersionId: string | null) => Promise<Result>,

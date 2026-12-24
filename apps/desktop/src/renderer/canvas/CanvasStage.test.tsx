@@ -45,7 +45,7 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
   const rendered = vi.fn();
   const stageCommits = vi.fn();
   const move = vi.fn();
-  const reuse = vi.fn();
+  const reuse = vi.fn(async () => undefined);
   const onCamera = vi.fn();
   const onDropFiles = vi.fn();
   const onNewNote = vi.fn();

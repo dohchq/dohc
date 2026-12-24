@@ -321,6 +321,7 @@ describe("what the host allows and has not confirmed", () => {
       field: "title",
       text: "Typed",
       value: "Typed",
+      openedOn: "Task a",
     });
     typeInto(0, 1, "12");
     rerender({
@@ -332,6 +333,7 @@ describe("what the host allows and has not confirmed", () => {
       field: "estimate",
       text: "12",
       value: 12,
+      openedOn: expect.anything(),
     });
     fireEvent.click(cell(0, 0));
     fireEvent.keyDown(screen.getByRole("grid"), { key: "F2" });
@@ -343,6 +345,7 @@ describe("what the host allows and has not confirmed", () => {
       field: "title",
       text: "x",
       value: "x",
+      openedOn: "Task b",
     });
     expect(onDraftAbandoned).toHaveBeenCalledTimes(3);
     expect(onCellChange).toHaveBeenCalledOnce();
@@ -378,6 +381,25 @@ describe("what the host allows and has not confirmed", () => {
     );
     expect(press("Tab")).toBe(false);
     expect(cell(0, 1).getAttribute("aria-selected")).toBe("true");
+  });
+
+  it("says a cleared value was not saved, and uses it again only over the value shown beside it", () => {
+    const { store } = statusStore({
+      "rec-a:title": {
+        state: "refused",
+        value: null,
+        reason: "This record changed first.",
+        stored: true,
+        conflict: true,
+        dismiss: vi.fn(),
+      },
+    });
+    const { cell, onCellChange } = setup({ cellStatuses: store });
+    expect(cell(0, 0).textContent).toMatch(/^Task aNot saved: Empty/);
+    fireEvent.click(within(cell(0, 0)).getByRole("button", { name: "Use mine" }));
+    expect(onCellChange).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ field: "title", value: null, openedOn: "Task a" }),
+    );
   });
 
   it("lets the host draw a cell and its editor, and never opens its own editor there", () => {
