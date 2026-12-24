@@ -5,8 +5,8 @@ import type { WorkspaceSummary as Workspace } from "../ipc/bridgeContract";
 import { DEFAULT_USER_SETTINGS } from "../settings/userSettings";
 
 // React keeps the setTimeout it finds as it loads. Here its delayed timers
-// never run, so a screen React holds back for a moment never shows at all,
-// however fast or slow the computer is.
+// never run and `open` stops its clock, so a screen React holds back for a
+// moment never shows at all, however fast or slow the computer is.
 await vi.hoisted(async () => {
   const real = globalThis.setTimeout;
   globalThis.setTimeout = ((run: () => void, ms?: number) =>
@@ -52,11 +52,18 @@ let code: { asked: boolean; load: () => void; fail: () => void };
 async function open({ file, exported, open: workspace, windowRole }: (typeof screens)[number]) {
   vi.doMock(file, async () => {
     code.asked = true;
-    await new Promise<void>((resolve, reject) => {
-      code.load = resolve;
-      code.fail = () => reject(new Error("The code did not load."));
+    const loaded = await new Promise<boolean>((resolve) => {
+      code.load = () => resolve(true);
+      code.fail = () => resolve(false);
     });
-    return { [exported]: () => <div data-testid="screen" /> };
+    const Screen = () => <div data-testid="screen" />;
+    return {
+      // Thrown here, because vitest replaces the message of an error thrown above.
+      get [exported]() {
+        if (!loaded) throw new Error("The code did not load.");
+        return Screen;
+      },
+    };
   });
   vi.stubGlobal("dohcDesktop", {
     windowRole: windowRole ?? "workspace",
@@ -66,15 +73,11 @@ async function open({ file, exported, open: workspace, windowRole }: (typeof scr
     listNotices: async () => ({ account: null, notices: [] }),
     takeWorkspacePathOpenFailures: async () => [],
     readOldWindowState: async () => null,
-    getUpdateState: () => new Promise(() => {}),
     takeConnectServerRequest: async () => null,
     getShareHandoffStatus: async () => ({ status: "idle" }),
     onNoticesChanged: () => () => undefined,
     onWorkspacePathOpenFailed: () => () => undefined,
-    onSignInNotEnded: () => () => undefined,
     onOldWindowStateChanged: () => () => undefined,
-    onMenuCommand: () => () => undefined,
-    onUpdateState: () => () => undefined,
     onCloudSessionChanged: () => () => undefined,
     onAgentColorChanged: () => () => undefined,
     onUserSettingsChanged: () => () => undefined,
@@ -85,6 +88,7 @@ async function open({ file, exported, open: workspace, windowRole }: (typeof scr
   });
   const { DesktopRoot } = await import("./DesktopRoot");
   const { AppErrorBoundary } = await import("./ErrorBoundary");
+  vi.spyOn(performance, "now").mockReturnValue(performance.now());
   render(
     <AppErrorBoundary>
       <DesktopRoot />
@@ -117,7 +121,8 @@ describe.each(screens)("opening $name", (opened) => {
     vi.spyOn(console, "error").mockImplementation(() => undefined);
     await open(opened);
     code.fail();
-    expect(await screen.findByTestId("app-crash-screen")).toBeTruthy();
+    const recovery = await screen.findByTestId("app-crash-screen");
+    expect(recovery.textContent).toContain("The code did not load.");
     expect(screen.queryByTestId("screen")).toBeNull();
   });
 });

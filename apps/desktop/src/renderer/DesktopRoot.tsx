@@ -4,7 +4,7 @@ import {
   clearAgentColorOverrides,
 } from "./workbench/actorPresentation";
 import { useRequestSequence } from "./useRequestSequence";
-import { useCallback, useContext, useEffect, useId, useRef, useState } from "react";
+import { Fragment, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import {
   DesktopUserSettingsResult,
   ShareHandoffStatus,
@@ -751,7 +751,9 @@ export function DesktopRoot() {
       <ReactionStoreProvider workspaceId={workspace?.workspaceId ?? null}>
         <PendingSendsProvider workspaceId={workspace?.workspaceId ?? null}>
           {!workspace ? (
-            <>
+            // The key closes a link dialog opened here once a home opens. Left
+            // open, it would cover the home's own dialogs as they take the keyboard.
+            <Fragment key="first-run">
               <CanvasFirstRun
                 onWorkspaceCreated={(next) => openWorkspace(next, "first-canvas")}
                 onWorkspaceReady={openWorkspace}
@@ -759,7 +761,7 @@ export function DesktopRoot() {
                 onUserSettingsChange={acceptUserSettings}
               />
               {linksOverlay}
-            </>
+            </Fragment>
           ) : oldWindow ? (
             <StandaloneNotices>
               <div className="relative">
