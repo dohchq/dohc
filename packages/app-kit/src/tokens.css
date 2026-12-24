@@ -15,6 +15,7 @@
     --kit-selected: color-mix(in srgb, var(--kit-ink) 14%, transparent);
     --kit-skeleton: color-mix(in srgb, var(--kit-ink) 11%, transparent);
     --kit-scrim: rgba(28, 27, 24, 0.32);
+    --kit-changed: var(--kit-accent);
     --kit-info: #23528c;
     --kit-success: #2d5e43;
     --kit-warning: #785314;

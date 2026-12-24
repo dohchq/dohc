@@ -127,7 +127,8 @@ export function ServerHome() {
   const [canCreateSketch, setCanCreateSketch] = useState(false);
   useEffect(() => {
     setCreatingCollection(false);
-    setCapturing(false);
+    // A new capture has its own home, so only a draft of the last workspace goes with it.
+    setCapturing((shown) => shown === true);
   }, [data?.workspaceId, data?.instance]);
   // A workspace switch closes the sheet, so the page is made in the workspace that opened it.
   const openCreate = () =>
@@ -231,22 +232,22 @@ export function ServerHome() {
         </ScrollView>
       )}
       {lifecycle.sheet}
+      {canEditFiles || capturing === true ? (
+        <QuickCaptureSheet
+          open={capturing !== false}
+          draft={typeof capturing === "object" ? capturing : null}
+          onClose={() => setCapturing(false)}
+        />
+      ) : null}
       {canEditFiles ? (
-        <>
-          <QuickCaptureSheet
-            open={capturing !== false}
-            draft={typeof capturing === "object" ? capturing : null}
-            onClose={() => setCapturing(false)}
-          />
-          <NewDocumentCollectionSheet
-            open={creatingCollection}
-            onClose={() => setCreatingCollection(false)}
-            onCreated={(folder) => {
-              setCreatingCollection(false);
-              if (data) router.push(fileRoute("document-collection", data.workspaceId, folder));
-            }}
-          />
-        </>
+        <NewDocumentCollectionSheet
+          open={creatingCollection}
+          onClose={() => setCreatingCollection(false)}
+          onCreated={(folder) => {
+            setCreatingCollection(false);
+            if (data) router.push(fileRoute("document-collection", data.workspaceId, folder));
+          }}
+        />
       ) : null}
     </>
   );

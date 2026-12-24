@@ -1,7 +1,7 @@
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import { MAX_INBOX_TITLE_CHARS, validateInboxUrl } from "@dohc/workspace-contracts/inbox";
 import { haptics } from "../haptics";
-import { usePreventRemove, useRouter } from "expo-router";
+import { useLocalSearchParams, usePreventRemove, useRouter } from "expo-router";
 import {
   useEffect,
   useLayoutEffect,
@@ -16,21 +16,22 @@ import { pressOpacity, ripple, TOUCH } from "../touch";
 import { useAccountStatus, useAccountStores } from "../account/AccountProvider";
 import { workspaceName } from "../chats/workspaceName";
 import { useShowing } from "../conversation/useVisible";
-import { Plus } from "../icons";
+import { ChevronDown, Plus } from "../icons";
 import { useLatest } from "../useLatest";
 import {
   CAPTURE_MAX_BODY_BYTES,
   capturePayloadBytes,
   type QueuedCapture,
 } from "../server/captureQueue";
-import { canWriteFiles, newFileRequestId } from "../server/fileWrites";
-import { askDiscardEdits } from "../confirm";
+import { newFileRequestId } from "../server/fileWrites";
+import { askDiscardEdits, choose, dismissChoices } from "../confirm";
 import { ENTER_MS } from "../motion";
 import { sampleBuild } from "../sampleBuild";
 import { SpringPressable } from "../SpringPressable";
 import { useTheme } from "../theme";
 import { captureFields } from "./captureFields";
 import { SheetFrame, SheetModal } from "./FileNameSheet";
+import type { SharedItem } from "./sharedText";
 import {
   keepUnsent,
   settleUnsent,
@@ -43,6 +44,8 @@ const noSubscribe = () => () => {};
 interface CaptureProps {
   readonly open: boolean;
   readonly draft?: QueuedCapture | null;
+  /** What another app shared, to start from. */
+  readonly shared?: SharedItem | null;
   readonly onClose: () => void;
 }
 
@@ -66,7 +69,14 @@ export function CaptureScreen() {
     if (router.canGoBack()) router.back();
     else router.replace("/");
   };
-  const form = useCaptureForm({ open: true, onClose: () => setLeaving(() => leave) })!;
+  const { sharedText } = useAccountStores();
+  const { shared: id } = useLocalSearchParams<{ shared?: string }>();
+  const [shared] = useState(() => (id ? sharedText.get(Number(id)) : null));
+  // The form holds it now.
+  useEffect(() => {
+    if (shared) sharedText.remove(shared.id);
+  }, [shared, sharedText]);
+  const form = useCaptureForm({ open: true, shared, onClose: () => setLeaving(() => leave) })!;
   usePreventRemove((form.dirty || form.saving) && !leaving, ({ repeat }) => {
     if (form.saving) return;
     void askDiscardEdits().then((discard) => {
@@ -86,6 +96,7 @@ type CaptureForm = Omit<ComponentProps<typeof SheetModal>, "open"> & {
 function useCaptureForm(props: CaptureProps): CaptureForm | null {
   const { open, onClose } = props;
   const draft = open ? props.draft : null;
+  const shared = props.shared ?? null;
   const theme = useTheme();
   const { data, signIn, captureQueue, unsentCaptures } = useAccountStores();
   const { workspaces, currentWorkspaceId, choosingWorkspace } = useAccountStatus();
@@ -111,20 +122,27 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   const [request, setRequest] = useState<string | null>(null);
   // It stays with the home it was typed for, whichever home opens meanwhile.
   const [home, setHome] = useState<CaptureHome | null>(null);
+  const [chosen, setChosen] = useState(false);
   if (
     open &&
     current &&
+    !chosen &&
+    !(shared?.unclaimed && !home) &&
     current.workspaceId !== home?.id &&
     (draft ? current.workspaceId === draft.workspaceId : !home || !(dirty || request))
   )
     setHome({ id: current.workspaceId, name: workspaceName(current) });
+  const homes =
+    workspaces.status === "ready"
+      ? workspaces.workspaces.filter(
+          (w) => w.showOnPhone && w.canOpen && (sampleBuild || w.fileWritesAvailable),
+        )
+      : [];
+  // The queue sends to any home. The open one also has to be answering.
   const writable =
-    live &&
-    signIn?.isCurrent() &&
-    !!data &&
-    current?.workspaceId === data.workspaceId &&
-    home?.id === data.workspaceId &&
-    (sampleBuild || canWriteFiles(data, current));
+    !!signIn?.isCurrent() &&
+    homes.some((w) => w.workspaceId === home?.id) &&
+    (home?.id !== currentWorkspaceId || (live && data?.workspaceId === home?.id));
   const allowed = useLatest(writable);
   // From a cold launch the note can be typed before the phone has read which home is open.
   const opening = workspaces.status === "loading" || choosingWorkspace;
@@ -134,14 +152,25 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   );
   const pending = useRef(false);
   const queued = useRef(false);
+  const choosing = useRef(false);
+  // The menu names this account's homes, so it goes with the form.
+  useEffect(
+    () => () => {
+      if (!choosing.current) return;
+      choosing.current = false;
+      dismissChoices();
+    },
+    [open],
+  );
   useLayoutEffect(() => {
     pending.current = false;
     queued.current = false;
     // Clear on dismissal so the next native input mounts blank and editable for autofocus.
-    const kept = open && !draft && signIn ? takeUnsent(unsentCaptures, captureQueue, signIn) : null;
+    const kept =
+      open && !draft && !shared && signIn ? takeUnsent(unsentCaptures, captureQueue, signIn) : null;
     const start: UnsentCapture = kept ?? {
-      note: draft?.body ?? "",
-      title: draft?.title ?? "",
+      note: draft?.body ?? shared?.text ?? "",
+      title: draft?.title ?? shared?.title ?? "",
       link: draft?.url ?? "",
       home: null,
       request: draft?.stage === "withheld" ? draft.requestId : null,
@@ -152,18 +181,20 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     setDetails(!!(start.title || start.link));
     setSaving(false);
     setHome(start.home);
+    setChosen(false);
     setError(
       draft?.stage === "withheld" ? workspaceWords.captureCouldntKeep : (draft?.reason ?? null),
     );
     setRequest(start.request);
-    if (!open || draft || !signIn) return;
+    // What another app shared goes with its sign-in, as it does before a form holds it.
+    if (!open || draft || shared || !signIn) return;
     const { epoch } = unsentCaptures;
     return () => {
       // The server ending the session takes the form down without asking. The same account finds its note again.
       if (!signIn.isCurrent() && !queued.current && typed.current)
         keepUnsent(unsentCaptures, captureQueue, signIn, typed.current, epoch);
     };
-  }, [open, draft, signIn, unsentCaptures, captureQueue, typed]);
+  }, [open, draft, shared, signIn, unsentCaptures, captureQueue, typed]);
 
   if (!open) return null;
 
@@ -177,7 +208,7 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
   };
 
   const submit = async () => {
-    if (pending.current || !allowed.current || !data?.isOpen() || !signIn?.isCurrent()) return;
+    if (pending.current || !allowed.current || !home || !signIn?.isCurrent()) return;
     const stillOpen = showing();
     if (!stillOpen()) return;
     const fields = captureFields({ note, title, link });
@@ -204,18 +235,18 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
     try {
       await captureQueue.enqueue({
         ...fields,
-        workspaceId: data.workspaceId,
+        workspaceId: home.id,
         requestId,
         ...(draft ? { replaces: [draft.requestId] } : {}),
       });
       queued.current = true;
-      if (!stillOpen() && !draft)
+      if (!stillOpen() && !draft && !shared)
         settleUnsent(unsentCaptures, captureQueue, signIn, requestId, true);
       if (!stillOpen() || !signIn.isCurrent()) return;
       haptics.landed();
       onClose();
     } catch {
-      if (!stillOpen() && !draft)
+      if (!stillOpen() && !draft && !shared)
         settleUnsent(unsentCaptures, captureQueue, signIn, requestId, false);
       if (!stillOpen() || !signIn.isCurrent()) return;
       pending.current = false;
@@ -223,6 +254,31 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
       fail(workspaceWords.captureCouldntKeep);
     }
   };
+
+  // A try already kept belongs to its home, and so does a draft.
+  const movable = !draft && !request && !saving && homes.some((w) => w.workspaceId !== home?.id);
+  const chooseHome = async () => {
+    const options = homes.map((w) => ({ label: workspaceName(w) }));
+    const stillOpen = showing();
+    choosing.current = true;
+    const picked = await choose({
+      title: workspaceWords.captureChooseHome,
+      options,
+      menu: true,
+    });
+    choosing.current = false;
+    if (!stillOpen() || pending.current) return;
+    const to = picked === null ? null : homes[picked];
+    if (!to) return;
+    setChosen(true);
+    setHome({ id: to.workspaceId, name: workspaceName(to) });
+  };
+  const unavailable = !writable && !opening && (home !== null || homes.length === 0);
+  const destination = home
+    ? workspaceWords.captureTo(home.name)
+    : homes.length > 0 && shared?.unclaimed
+      ? workspaceWords.captureChooseHome
+      : null;
 
   const inputStyle = [
     styles.input,
@@ -244,10 +300,21 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
         keyboardShouldPersistTaps="handled"
         automaticallyAdjustKeyboardInsets
       >
-        {home ? (
-          <Text style={[styles.to, { color: theme.muted }]}>
-            {workspaceWords.captureTo(home.name)}
-          </Text>
+        {destination && movable ? (
+          <SpringPressable
+            onPress={() => void chooseHome()}
+            android_ripple={ripple(theme)}
+            style={({ pressed }) => [styles.more, pressOpacity(pressed)]}
+            accessibilityRole="button"
+            accessibilityHint={home ? workspaceWords.captureChooseHome : undefined}
+          >
+            <Text style={[styles.to, styles.choice, { color: home ? theme.muted : theme.accent }]}>
+              {destination}
+            </Text>
+            <ChevronDown size={16} color={theme.muted} strokeWidth={2} />
+          </SpringPressable>
+        ) : destination ? (
+          <Text style={[styles.to, { color: theme.muted }]}>{destination}</Text>
         ) : null}
         <TextInput
           value={note}
@@ -308,9 +375,9 @@ function useCaptureForm(props: CaptureProps): CaptureForm | null {
             </Text>
           </SpringPressable>
         )}
-        {error || !(writable || opening) ? (
+        {error || unavailable ? (
           <Text style={[styles.error, { color: theme.danger }]} accessibilityRole="alert">
-            {writable || opening ? error : workspaceWords.captureUnavailable}
+            {unavailable ? workspaceWords.captureUnavailable : error}
           </Text>
         ) : null}
       </ScrollView>
@@ -334,6 +401,7 @@ const styles = StyleSheet.create({
   },
   moreText: { fontSize: 17, flexShrink: 1 },
   to: { fontSize: 15, lineHeight: 20 },
+  choice: { flexShrink: 1 },
   label: { fontSize: 13, fontWeight: "600", marginTop: 4 },
   input: {
     fontSize: 17,

@@ -283,6 +283,8 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error, versionNam
   return {
     writes,
     clearCanvases,
+    texts,
+    folders: layouts.map((layout) => canvasFolder(layout.id)),
     after,
     apps,
     open,
@@ -441,6 +443,42 @@ it("keeps a file change broad when a status change shares its batch", async () =
     home.statusChanged(home.entry);
   });
   expect(reads).toMatchObject({ layouts: 3, walks: 1 });
+});
+
+it("shows a background an agent writes, reloads it when the file changes and lets the person put a style over it", async () => {
+  const home = await openHome();
+  const shown = () =>
+    document.querySelector("[data-current-canvas] .cv-backdrop img")?.getAttribute("src");
+  const current = document.querySelector<HTMLElement>("[data-current-canvas]")!;
+  const picture = `canvas-${current.dataset.currentCanvas}/canvas.background.svg`;
+  expect(shown()).toBeUndefined();
+  home.texts.set(picture, "<svg/>");
+  const saved = (pathSetChanged: boolean) => () =>
+    home.notifyRenderer({ workspaceId: HOME.workspaceId, paths: [picture], pathSetChanged });
+  await home.after(saved(true));
+  const first = shown();
+  expect(first).toContain(`dohc-file://home/${picture}?v=`);
+  await home.after(saved(false));
+  const second = shown();
+  expect(second).toContain(picture);
+  expect(second).not.toBe(first);
+  await home.after(() => home.statusChanged(home.entry));
+  expect(shown()).toBe(second);
+  await home.after(() => home.notifyRenderer({ workspaceId: HOME.workspaceId }));
+  expect(shown()).not.toBe(second);
+
+  const title = current.getAttribute("aria-label")!;
+  const choose = async (style: string) => {
+    fireEvent.contextMenu(screen.getByRole("button", { name: title }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Canvas style", hidden: true }));
+    fireEvent.click(await screen.findByRole("button", { name: style, hidden: true }));
+  };
+  await choose("Dusk");
+  expect(shown()).toBeUndefined();
+  expect(current.dataset.paper).toBe("Dusk");
+  await choose("Custom");
+  expect(shown()).toContain(picture);
+  expect(current.dataset.paper).toBe("Dusk");
 });
 
 it("takes back a widget's move and removal with the Undo key, but not while a text field has focus", async () => {

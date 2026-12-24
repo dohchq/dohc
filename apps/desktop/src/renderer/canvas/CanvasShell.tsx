@@ -138,6 +138,8 @@ import {
 import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
 import { inkPath } from "../../canvasFolder";
+import { backgroundPictureUrl, CanvasBackground } from "./CanvasBackground";
+import { copyCanvasBackground } from "./copyCanvasBackground";
 import {
   canvasHears,
   CanvasStage,
@@ -181,7 +183,7 @@ import {
   workReferences,
   type CanvasRecord,
 } from "./canvasStore";
-import { starterTitle } from "@dohc/workspace-contracts/canvas";
+import { canvasBackground, starterTitle } from "@dohc/workspace-contracts/canvas";
 import { browserCardSource, isMain, type Card } from "../../canvasLayout";
 import type {
   Bounds,
@@ -258,6 +260,8 @@ const Preferences = z.object({
   current: z.uuid().optional(),
   wheelZoom: z.boolean().optional(),
   styles: z.record(z.uuid(), z.enum(palette)).optional(),
+  // Canvases showing their style here instead of their own background.
+  plain: z.array(z.uuid()).optional(),
   order: z.array(z.uuid()).optional(),
   pinned: z.array(z.uuid()),
   settled: z.array(z.uuid()),
@@ -1065,6 +1069,8 @@ function Desk({
   const focused = useCallback(() => setFocusRoom(undefined), []);
   const [revision, setRevision] = useState(0);
   const [changedFiles, setChangedFiles] = useState<Record<string, number>>({});
+  // Moves when any file may have changed, without saying which.
+  const [anyFile, setAnyFile] = useState(0);
   // The Library preview of a file also rereads once the file is gone.
   const [goneFiles, setGoneFiles] = useState<Record<string, number>>({});
   const recovery = recoveries.find((r) => r.draft.id === id);
@@ -1557,6 +1563,7 @@ function Desk({
         else statusChanged.current = true;
       }
       if (!activityAffectsFiles(e)) return;
+      if (!e.paths) setAnyFile((n) => n + 1);
       refreshLayouts(e.paths);
       const paths = e.paths?.filter((p) => !markerId(p));
       const shown = new Set<string>();
@@ -1827,10 +1834,16 @@ function Desk({
       setPendingPlan(undefined);
       insert(result);
       const style = source && prefs.styles?.[source.id];
+      const background = source && backgroundOf(source.id);
+      if (background)
+        void copyCanvasBackground(workspaceId, background, canvasFolder(plan.id)).catch((cause) => {
+          if (live.current) report("Couldn’t copy the background to " + plan.title + ".", cause);
+        });
       setPrefs((p) => ({
         ...p,
         order: [...(p.order ?? []), plan.id],
         styles: style ? { ...p.styles, [plan.id]: style } : p.styles,
+        plain: source && p.plain?.includes(source.id) ? [...p.plain, plan.id] : p.plain,
       }));
       if (navigateOnCreate.current) {
         select(plan.id);
@@ -2066,6 +2079,24 @@ function Desk({
   const positions = new Map(prefs.order?.map((canvas, i) => [canvas, i]));
   // A tab's swatch, its paper and the style picker all read the same answer.
   const styleFor = (canvas: string) => prefs.styles?.[canvas] ?? "Paper";
+  const filePaths = useMemo(
+    () => new Set(files.flatMap((f) => (f.kind === "file" ? [f.path] : []))),
+    [files],
+  );
+  const backgroundOf = (canvas: string) => canvasBackground(canvasFolder(canvas), filePaths);
+  const fileRevision = (path: string) =>
+    [runtime.versionEpoch, anyFile, changedFiles[path] ?? 0].join(".");
+  const backgroundPicture = (canvas: string) => {
+    const picture = backgroundOf(canvas)?.picture;
+    return picture && backgroundPictureUrl(workspaceId, picture, fileRevision(picture));
+  };
+  // A canvas's own background, unless this person chose a style over it.
+  const shownBackground = (canvas: string) =>
+    prefs.plain?.includes(canvas) ? undefined : backgroundOf(canvas);
+  const backdropKind = (canvas: string) => {
+    const background = shownBackground(canvas);
+    return background && (background.page ? "live" : "still");
+  };
   const ordered = allRecords
     .map((record) => ({
       record,
@@ -2078,7 +2109,7 @@ function Desk({
           ? "Settled"
           : null,
       pinned: pinnedSet.has(record.layout.id),
-      style: styleFor(record.layout.id),
+      style: shownBackground(record.layout.id) ? ("Custom" as const) : styleFor(record.layout.id),
     }))
     .sort(
       (a, b) =>
@@ -2353,10 +2384,6 @@ function Desk({
   );
   const ctx = current && context(current);
   const path = ctx && inkPath(ctx.folder);
-  const filePaths = useMemo(
-    () => new Set(files.flatMap((f) => (f.kind === "file" ? [f.path] : []))),
-    [files],
-  );
   const hasInk = !!path && filePaths.has(path);
   // Points an unavailable widget at the source chosen in its place, such as
   // a file renamed or moved outside dohc. The widget keeps its spot and view.
@@ -2805,6 +2832,7 @@ function Desk({
       }}
       data-cv-focus={id && focusMode ? "" : undefined}
       data-cv-paper={id && styleFor(id)}
+      data-cv-backdrop={id && backdropKind(id)}
     >
       <IntakeDeliveryMonitor
         workspace={workspace}
@@ -2819,6 +2847,7 @@ function Desk({
         const inkHere = visible ? hasInk : filePaths.has(inkPath(canvasFolder(canvas)));
         const openingAppHere =
           openingApp && openingApp.key.startsWith(canvas + "/") ? openingApp : undefined;
+        const background = shownBackground(canvas);
         return (
           <CanvasLayer
             key={canvas}
@@ -2827,6 +2856,9 @@ function Desk({
             warmHere={warmHere}
             onUnsavedInk={onUnsavedInk}
             style={styleFor(canvas)}
+            backgroundPage={background?.page}
+            backgroundPageRevision={background?.page ? fileRevision(background.page) : ""}
+            backgroundPicture={background && backgroundPicture(canvas)}
             camera={cameraFor(canvas)}
             wheelZoom={prefs.wheelZoom}
             activeId={visible ? active : null}
@@ -3090,12 +3122,23 @@ function Desk({
           {targeted?.action === "style" && targetLayout && (
             <Panel title="Canvas style" close={close}>
               <CanvasStyle
-                current={styleFor(targetLayout.id)}
+                current={shownBackground(targetLayout.id) ? "Custom" : styleFor(targetLayout.id)}
+                custom={
+                  backgroundOf(targetLayout.id) && { picture: backgroundPicture(targetLayout.id) }
+                }
                 change={(style) => {
-                  setPrefs((before) => ({
-                    ...before,
-                    styles: { ...before.styles, [targetLayout.id]: style },
-                  }));
+                  const canvas = targetLayout.id;
+                  const custom = !!backgroundOf(canvas);
+                  setPrefs((before) => {
+                    const plain = before.plain?.filter((other) => other !== canvas);
+                    return style === "Custom"
+                      ? { ...before, plain }
+                      : {
+                          ...before,
+                          styles: { ...before.styles, [canvas]: style },
+                          plain: custom ? [...(plain ?? []), canvas] : plain,
+                        };
+                  });
                   close();
                 }}
               />
@@ -3686,6 +3729,9 @@ type CanvasLayerProps = {
   warmHere: boolean;
   onUnsavedInk: (canvas: string, unsaved: boolean) => void;
   style: string;
+  backgroundPage: string | undefined;
+  backgroundPageRevision: string;
+  backgroundPicture: string | undefined;
   camera: Camera;
   wheelZoom: boolean | undefined;
   activeId: string | null;
@@ -3747,6 +3793,9 @@ const CanvasLayer = memo(function CanvasLayer({
   warmHere,
   onUnsavedInk,
   style,
+  backgroundPage,
+  backgroundPageRevision,
+  backgroundPicture,
   camera,
   wheelZoom,
   offerHistory,
@@ -4304,17 +4353,42 @@ const CanvasLayer = memo(function CanvasLayer({
       deskRef,
     ],
   );
+  const background = useMemo(
+    () =>
+      backgroundPage || backgroundPicture ? (
+        <CanvasBackground
+          workspaceId={workspaceId}
+          picture={backgroundPicture}
+          page={backgroundPage}
+          pageRevision={backgroundPageRevision}
+          play
+          onScreen={visible && !expandedId}
+          report={report}
+        />
+      ) : undefined,
+    [
+      workspaceId,
+      backgroundPicture,
+      backgroundPage,
+      backgroundPageRevision,
+      visible,
+      expandedId,
+      report,
+    ],
+  );
   return (
     <div
       hidden={!visible}
       inert={!visible}
       data-paper={style}
+      data-cv-backdrop={background && (backgroundPage ? "live" : "still")}
       role="region"
       aria-label={record.layout.title}
       data-current-canvas={visible ? canvas : undefined}
     >
       <CanvasStage
         ref={stageRef}
+        background={background}
         visible={visible}
         loading={loading}
         placements={placements}

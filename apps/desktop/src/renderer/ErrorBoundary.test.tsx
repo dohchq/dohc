@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ErrorBoundary, installGlobalErrorReporters } from "./ErrorBoundary";
+import { resetGuardedExits } from "./RecoveryCloseGuard";
 
 function Bomb({ when = true }: { when?: boolean }) {
   if (when) throw new Error("kaboom in a view");
@@ -16,6 +17,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  resetGuardedExits();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });

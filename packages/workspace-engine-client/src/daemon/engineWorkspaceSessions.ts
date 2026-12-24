@@ -474,11 +474,14 @@ export class EngineWorkspaceSessions {
     this.workspaceOpenDeadlineMs = deadline ?? WORKSPACE_OPEN_DEADLINE_MS;
   }
 
-  /** Checks publication without opening a workspace or calling the daemon. */
-  hasAvailableClient(): boolean {
+  /**
+   * Checks publication without opening a workspace or calling the daemon. Given
+   * a client, whether that one is still published.
+   */
+  hasAvailableClient(client?: EngineDaemonClient): boolean {
     try {
-      this.source.currentClient();
-      return true;
+      const available = this.source.currentClient();
+      return client === undefined || available === client;
     } catch {
       return false;
     }

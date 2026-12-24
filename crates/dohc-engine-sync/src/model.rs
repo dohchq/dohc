@@ -5,6 +5,19 @@ use serde::{Deserialize, Serialize};
 pub const MAX_WIRE_INTEGER: i64 = (1_i64 << 53) - 1;
 /// One PAGE of the continuous replication lane. Not the submit bound.
 pub const MAX_PUSH_OPS_PER_BATCH: usize = 500;
+/// Where an append stops taking ops. A workspace's stays within it unless its
+/// first op alone is larger, and a share's can pass it by one op. It counts the
+/// ops, not the references sent beside them. An append goes in one request,
+/// which must finish in the 10 seconds a push leaves for it
+/// (`PUSH_PRE_APPEND_BUDGET`): 512 KiB does at 0.42 Mbit/s, and a batch that
+/// doesn't would be sent again unchanged. The relay itself takes 21 MiB.
+pub(crate) const MAX_PUSH_BATCH_BYTES: usize = 512 * 1024;
+/// What an op adds to an append beside its kind and payload, rounded up.
+const PUSH_OP_OVERHEAD_BYTES: usize = 128;
+
+pub(crate) fn push_op_bytes(op_kind: &str, payload_bytes: usize) -> usize {
+    op_kind.len() + payload_bytes + PUSH_OP_OVERHEAD_BYTES
+}
 pub const MAX_PULL_OPS: usize = 500;
 /// How many net-changed files one share submit carries.
 ///

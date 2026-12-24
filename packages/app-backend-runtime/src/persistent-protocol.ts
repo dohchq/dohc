@@ -244,6 +244,8 @@ export type PersistentWorkerMessage = PersistentReply | PersistentProgress | { r
 export class PersistentRuntimeError extends Error {
   /** Set by the supervisor when this failure makes the dataset wait before it reopens. */
   retryAfterMs?: number;
+  /** Set when full storage is the reason: the host's words for it, which callers may see. */
+  storageFull?: string;
   constructor(
     readonly code: string,
     message: string,

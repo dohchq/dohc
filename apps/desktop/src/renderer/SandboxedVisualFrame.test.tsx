@@ -38,6 +38,7 @@ describe("SandboxedVisualFrame", () => {
     const frame = await screen.findByTitle("chart.html");
     expect(frame.getAttribute("src")).toBe(urlOf(1));
     expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame.getAttribute("allow")).toBe("focus-without-user-activation *; autoplay *");
     expect(frame.getAttribute("referrerpolicy")).toBe("no-referrer");
     expect(opens(bridge)).toEqual([
       { action: "open", workspaceId: "ws-1", kind: "file", html: "<p>hi</p>" },

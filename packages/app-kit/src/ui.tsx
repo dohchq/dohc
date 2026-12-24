@@ -16,6 +16,10 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import type { OutsideChanges } from "./app";
+import { markWhenSeen, playEffect } from "./effects";
+
+export { playEffect, type Effect } from "./effects";
 
 export type Tone = "neutral" | "info" | "success" | "warning" | "danger";
 
@@ -451,14 +455,37 @@ export interface FieldProps {
   readonly htmlFor?: string;
   readonly hint?: string;
   readonly error?: string;
+  /** Raise it each time a submit is refused because of this field, and its control shakes once. */
+  readonly refusal?: number;
   readonly required?: boolean;
   readonly children: ReactNode;
 }
 
 const NON_CONTROL_TAGS = new Set(["div", "span", "section", "fieldset", "p", "ul", "ol"]);
 
-export function Field({ label, htmlFor, hint, error, required = false, children }: FieldProps) {
+export function Field({
+  label,
+  htmlFor,
+  hint,
+  error,
+  refusal = 0,
+  required = false,
+  children,
+}: FieldProps) {
   const messageId = useId();
+  const field = useRef<HTMLDivElement>(null);
+  const refusals = useRef(refusal);
+  useEffect(() => {
+    if (refusal > refusals.current)
+      playEffect(
+        field.current?.querySelector("label")?.control ??
+          field.current?.querySelector("input, select, textarea") ??
+          field.current?.querySelector("button") ??
+          field.current,
+        "refused",
+      );
+    refusals.current = refusal;
+  }, [refusal]);
   let enhancedChildren = children;
   if (
     isValidElement<{
@@ -488,7 +515,7 @@ export function Field({ label, htmlFor, hint, error, required = false, children 
   }
 
   return (
-    <div className="kit-field">
+    <div ref={field} className="kit-field">
       <label className={cx("kit-field-label", required && "kit-field-required")} htmlFor={htmlFor}>
         {label}
       </label>
@@ -827,6 +854,89 @@ export interface DataTableProps<T> {
   readonly emptyTitle?: string;
   readonly emptyDescription?: string;
   readonly onRowClick?: (row: T) => void;
+  /** `outsideChanges` of the query these rows come from. When its count goes up, the cells that differ are marked. */
+  readonly outsideChanges?: OutsideChanges;
+}
+
+const MAX_MARKS = 6;
+
+function cellValue<T>(row: T, column: DataTableColumn<T>): unknown {
+  return column.sortValue ? column.sortValue(row) : (row as Record<string, unknown>)[column.key];
+}
+
+/** Compares the data in two rows. Functions and elements an app keeps in a row are not data. */
+function sameData(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b) || (typeof a === "function" && typeof b === "function")) return true;
+  if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
+  if (isValidElement(a) && isValidElement(b)) return true;
+  if (a instanceof Date || b instanceof Date)
+    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
+  const [left, right] = [a as Record<string, unknown>, b as Record<string, unknown>];
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every((key) => Object.hasOwn(right, key) && sameData(left[key], right[key]))
+  );
+}
+
+/** Something to mark once it is seen: a cell, or the whole table. */
+type Mark<T> = {
+  // `whole`: the change is about the row, whose cells have one of these each.
+  readonly at: { readonly row: string; readonly column: string; readonly whole: boolean } | "table";
+  /** Whether `rows` still hold the change. `row` is the marked cell's own, if it is there. */
+  readonly holds: (row: T | undefined, rows: readonly T[]) => boolean;
+  /** The marked cell's row when the person last saw the cell. None when the row is new. */
+  readonly was?: T;
+  element?: Element | null;
+  stop?: () => void;
+};
+
+type TableSort = { readonly key: string; readonly direction: "asc" | "desc" };
+
+/** What a search looks through in each row. */
+function searchTexts<T>(
+  rows: readonly T[],
+  columns: readonly DataTableColumn<T>[],
+  searchText: ((row: T) => string) | undefined,
+): string[] {
+  return rows.map((row) =>
+    (searchText
+      ? searchText(row)
+      : columns
+          .map((column) => {
+            const value = cellValue(row, column);
+            return value === null || value === undefined ? "" : String(value);
+          })
+          .join(" ")
+    ).toLowerCase(),
+  );
+}
+
+/** The rows a table shows, in order. */
+function arrange<T>(
+  rows: readonly T[],
+  texts: readonly string[] | null,
+  search: string,
+  sort: TableSort | null,
+  columns: readonly DataTableColumn<T>[],
+): T[] {
+  const filtered = texts ? rows.filter((_row, index) => texts[index]!.includes(search)) : [...rows];
+  const column = sort && columns.find((item) => item.key === sort.key);
+  if (!column) return filtered;
+  const read = (row: T) => cellValue(row, column) as string | number | null | undefined;
+  return filtered.sort((a, b) => {
+    const av = read(a);
+    const bv = read(b);
+    if (av === bv) return 0;
+    if (av === null || av === undefined) return 1;
+    if (bv === null || bv === undefined) return -1;
+    const cmp =
+      typeof av === "number" && typeof bv === "number"
+        ? av - bv
+        : String(av).localeCompare(String(bv), undefined, { numeric: true });
+    return sort.direction === "asc" ? cmp : -cmp;
+  });
 }
 
 const INTERACTIVE_CELL_SELECTOR =
@@ -843,54 +953,153 @@ export function DataTable<T>({
   emptyTitle = "Nothing here yet",
   emptyDescription,
   onRowClick,
+  outsideChanges,
 }: DataTableProps<T>) {
+  const table = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLTableSectionElement>(null);
+  // The rows last shown with nothing left to judge in them.
+  const judged = useRef({ rows, count: outsideChanges?.count, source: outsideChanges?.source });
+  const marks = useRef(new Map<string, Mark<T>>());
   const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<{ key: string; direction: "asc" | "desc" } | null>(null);
+  const [sort, setSort] = useState<TableSort | null>(null);
 
   const trimmed = query.trim().toLowerCase();
   const searching = trimmed !== "";
   // Each row's search text is built and lowercased once per set of rows, not on every key press.
   const haystacks = useMemo(
-    () =>
-      searching
-        ? rows.map((row) =>
-            (searchText
-              ? searchText(row)
-              : columns
-                  .map((column) => {
-                    const value = column.sortValue
-                      ? column.sortValue(row)
-                      : (row as Record<string, unknown>)[column.key];
-                    return value === null || value === undefined ? "" : String(value);
-                  })
-                  .join(" ")
-            ).toLowerCase(),
-          )
-        : null,
+    () => (searching ? searchTexts(rows, columns, searchText) : null),
     [columns, rows, searchText, searching],
   );
-  const visible = useMemo(() => {
-    const filtered = haystacks
-      ? rows.filter((_row, index) => haystacks[index]!.includes(trimmed))
-      : [...rows];
-    if (!sort) return filtered;
-    const column = columns.find((item) => item.key === sort.key);
-    if (!column) return filtered;
-    const read = (row: T) =>
-      column.sortValue ? column.sortValue(row) : (row as Record<string, unknown>)[column.key];
-    return filtered.sort((a, b) => {
-      const av = read(a);
-      const bv = read(b);
-      if (av === bv) return 0;
-      if (av === null || av === undefined) return 1;
-      if (bv === null || bv === undefined) return -1;
-      const cmp =
-        typeof av === "number" && typeof bv === "number"
-          ? av - bv
-          : String(av).localeCompare(String(bv), undefined, { numeric: true });
-      return sort.direction === "asc" ? cmp : -cmp;
-    });
-  }, [columns, haystacks, rows, sort, trimmed]);
+  const visible = useMemo(
+    () => arrange(rows, haystacks, trimmed, sort, columns),
+    [columns, haystacks, rows, sort, trimmed],
+  );
+
+  useLayoutEffect(() => {
+    const last = judged.current;
+    const { count, source } = outsideChanges ?? {};
+    const pending = marks.current;
+    const stop = (id: string) => {
+      pending.get(id)?.stop?.();
+      pending.delete(id);
+    };
+    /** One mark for the table, in place of its cells' marks. `before`: what undoes the change. */
+    const markTable = (before: readonly T[] | null) => {
+      if (pending.has("table")) return;
+      for (const id of [...pending.keys()]) stop(id);
+      const holds = (_row: T | undefined, now: readonly T[]) => !before || !sameData(before, now);
+      pending.set("table", { at: "table", holds });
+    };
+    const now = { rows, count, source };
+    if (source !== last.source) {
+      // Another query's rows have nothing to do with the ones before.
+      for (const id of [...pending.keys()]) stop(id);
+      judged.current = now;
+    } else if (count === undefined || last.count === undefined) judged.current = now;
+    else if (!loading && !outsideChanges?.waiting) {
+      judged.current = now;
+      if (count > last.count) {
+        const found = compare(last.rows);
+        if (found === "table") markTable(pending.size === 0 ? last.rows : null);
+        else if (!pending.has("table"))
+          for (const [id, mark] of found) {
+            stop(id);
+            pending.set(id, mark);
+          }
+      }
+    }
+    if (pending.size === 0) return;
+    // Waiting marks follow their cells through a reload, a sort and a search, and go away when
+    // the change they are about does. Until it is known whose the newest change is, they stay.
+    const keyed = new Map(rows.map((row, at) => [rowKey(row, at), row]));
+    const held = (mark: Mark<T>) =>
+      !loading &&
+      (mark.at === "table" ||
+        columns.some(({ key }) => mark.at !== "table" && key === mark.at.column)) &&
+      mark.holds(mark.at === "table" ? undefined : keyed.get(mark.at.row), rows);
+    if (!loading && !outsideChanges?.waiting) {
+      for (const [id, mark] of pending) if (!held(mark)) stop(id);
+      // Changes from several answers can wait together. More than a few show as one.
+      const changes = new Set(
+        [...pending].map(([id, { at }]) => (at !== "table" && at.whole ? at.row : id)),
+      );
+      if (changes.size > MAX_MARKS) markTable(null);
+    }
+    const places = new Map(visible.map((row, at) => [row, at]));
+    for (const [id, mark] of pending) {
+      const { at } = mark;
+      let element: Element | null = null;
+      if (held(mark)) {
+        const place = at === "table" ? undefined : places.get(keyed.get(at.row)!);
+        if (at === "table") element = table.current;
+        else if (place !== undefined)
+          element =
+            body.current!.rows[place]!.cells[columns.findIndex(({ key }) => key === at.column)]!;
+      }
+      if (element === mark.element) continue;
+      mark.stop?.();
+      mark.element = element;
+      mark.stop = element
+        ? markWhenSeen(element, () => {
+            if (pending.get(id) === mark) pending.delete(id);
+          })
+        : undefined;
+    }
+  });
+  useEffect(() => {
+    const pending = marks.current;
+    return () => {
+      for (const { stop } of pending.values()) stop?.();
+      pending.clear();
+    };
+  }, []);
+
+  /** What differs from `before`. A row the search hides counts too, and its mark waits. */
+  function compare(before: readonly T[]): Map<string, Mark<T>> | "table" {
+    const texts = searching ? searchTexts(before, columns, searchText) : null;
+    const shown = arrange(before, texts, trimmed, sort, columns);
+    const old = new Map(before.map((row, at) => [rowKey(row, at), row]));
+    const wasShown = new Set(shown);
+    const isShown = new Set(visible);
+    const found = new Map<string, Mark<T>>();
+    let changes = 0;
+    let seen = 0;
+    let left = false;
+    for (const [at, row] of rows.entries()) {
+      const key = rowKey(row, at);
+      const last = old.get(key);
+      old.delete(key);
+      if (last !== undefined && wasShown.has(last) && !isShown.has(row)) left = true;
+      const cells =
+        last === undefined
+          ? []
+          : columns.filter((column) => !sameData(cellValue(last, column), cellValue(row, column)));
+      const whole = cells.length === 0;
+      if (whole && last !== undefined && sameData(last, row)) continue;
+      const more = whole ? 1 : cells.length;
+      changes += more;
+      if (isShown.has(row)) seen += more;
+      if (changes > MAX_MARKS) return "table";
+      // Safari can't place a tint on a table row, so its cells get one each.
+      for (const column of whole ? columns : cells) {
+        const id = JSON.stringify([key, column.key]);
+        const waiting = marks.current.get(id);
+        const was = waiting ? waiting.was : last;
+        const same = (a: T, b: T) =>
+          whole ? sameData(a, b) : sameData(cellValue(a, column), cellValue(b, column));
+        found.set(id, {
+          at: { row: key, column: column.key, whole: whole || was === undefined },
+          was,
+          // A new row stays new whatever is edited in it. Any other change is over when the value
+          // is replaced, or is back to what the person last saw.
+          holds: (now) =>
+            now !== undefined && (was === undefined || (same(now, row) && !same(now, was))),
+        });
+      }
+    }
+    // What is left in `old` was removed. `left`: a row is no longer shown.
+    return seen === 0 && (old.size > 0 || left) ? "table" : found;
+  }
 
   const toggleSort = (key: string) => {
     setSort((current) => {
@@ -917,96 +1126,98 @@ export function DataTable<T>({
           </div>
         </div>
       ) : null}
-      {loading ? (
-        <Stack gap={8}>
-          <Skeleton height={32} />
-          <Skeleton height={32} />
-          <Skeleton height={32} />
-        </Stack>
-      ) : visible.length === 0 ? (
-        <EmptyState
-          title={trimmed && rows.length > 0 ? "No matching rows" : emptyTitle}
-          description={trimmed && rows.length > 0 ? "Try a different filter." : emptyDescription}
-        />
-      ) : (
-        <div className="kit-table-wrap">
-          <table className="kit-table">
-            <thead>
-              <tr>
-                {columns.map((column) => {
-                  const active = sort?.key === column.key ? sort.direction : null;
-                  const sortable = Boolean(column.sortValue);
-                  return (
-                    <th
-                      key={column.key}
-                      className={column.align === "right" ? "kit-table-right" : undefined}
-                      aria-sort={
-                        active === "asc" ? "ascending" : active === "desc" ? "descending" : "none"
-                      }
-                    >
-                      {sortable ? (
-                        <button
-                          type="button"
-                          className="kit-table-sort"
-                          onClick={() => toggleSort(column.key)}
-                        >
-                          <span>{column.header}</span>
-                          <Glyph name={active ?? "sort"} size={13} />
-                        </button>
-                      ) : (
-                        column.header
-                      )}
-                    </th>
-                  );
-                })}
-              </tr>
-            </thead>
-            <tbody>
-              {visible.map((row, index) => (
-                <tr
-                  key={rowKey(row, index)}
-                  className={onRowClick ? "kit-table-row-clickable" : undefined}
-                  tabIndex={onRowClick ? 0 : undefined}
-                  onClick={
-                    onRowClick
-                      ? (event) => {
-                          const interactive =
-                            event.target instanceof Element
-                              ? event.target.closest(INTERACTIVE_CELL_SELECTOR)
-                              : null;
-                          if (interactive && event.currentTarget.contains(interactive)) return;
-                          onRowClick(row);
+      <div ref={table} className="kit-table-frame">
+        {loading ? (
+          <Stack gap={8}>
+            <Skeleton height={32} />
+            <Skeleton height={32} />
+            <Skeleton height={32} />
+          </Stack>
+        ) : visible.length === 0 ? (
+          <EmptyState
+            title={trimmed && rows.length > 0 ? "No matching rows" : emptyTitle}
+            description={trimmed && rows.length > 0 ? "Try a different filter." : emptyDescription}
+          />
+        ) : (
+          <div className="kit-table-wrap">
+            <table className="kit-table">
+              <thead>
+                <tr>
+                  {columns.map((column) => {
+                    const active = sort?.key === column.key ? sort.direction : null;
+                    const sortable = Boolean(column.sortValue);
+                    return (
+                      <th
+                        key={column.key}
+                        className={column.align === "right" ? "kit-table-right" : undefined}
+                        aria-sort={
+                          active === "asc" ? "ascending" : active === "desc" ? "descending" : "none"
                         }
-                      : undefined
-                  }
-                  onKeyDown={
-                    onRowClick
-                      ? (event) => {
-                          if (event.target !== event.currentTarget) return;
-                          if (event.key === "Enter" || event.key === " ") {
-                            event.preventDefault();
+                      >
+                        {sortable ? (
+                          <button
+                            type="button"
+                            className="kit-table-sort"
+                            onClick={() => toggleSort(column.key)}
+                          >
+                            <span>{column.header}</span>
+                            <Glyph name={active ?? "sort"} size={13} />
+                          </button>
+                        ) : (
+                          column.header
+                        )}
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+              <tbody ref={body}>
+                {visible.map((row, index) => (
+                  <tr
+                    key={rowKey(row, index)}
+                    className={onRowClick ? "kit-table-row-clickable" : undefined}
+                    tabIndex={onRowClick ? 0 : undefined}
+                    onClick={
+                      onRowClick
+                        ? (event) => {
+                            const interactive =
+                              event.target instanceof Element
+                                ? event.target.closest(INTERACTIVE_CELL_SELECTOR)
+                                : null;
+                            if (interactive && event.currentTarget.contains(interactive)) return;
                             onRowClick(row);
                           }
-                        }
-                      : undefined
-                  }
-                >
-                  {columns.map((column) => (
-                    <td
-                      key={column.key}
-                      className={column.align === "right" ? "kit-table-right" : undefined}
-                    >
-                      {column.render
-                        ? column.render(row)
-                        : String((row as Record<string, unknown>)[column.key] ?? "")}
-                    </td>
-                  ))}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+                        : undefined
+                    }
+                    onKeyDown={
+                      onRowClick
+                        ? (event) => {
+                            if (event.target !== event.currentTarget) return;
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              onRowClick(row);
+                            }
+                          }
+                        : undefined
+                    }
+                  >
+                    {columns.map((column) => (
+                      <td
+                        key={column.key}
+                        className={column.align === "right" ? "kit-table-right" : undefined}
+                      >
+                        {column.render
+                          ? column.render(row)
+                          : String((row as Record<string, unknown>)[column.key] ?? "")}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
     </div>
   );
 }

@@ -31,12 +31,14 @@ import { createUnsentCaptures, type UnsentCaptures } from "../home/unsentCapture
 import { DamagedKept } from "../conversation/DamagedKept";
 import { useOutboxState } from "../conversation/useOutbox";
 import { createPageDrafts, type PageDrafts } from "../pages/pageDrafts";
+import { SharedText } from "../../modules/capture-shortcut";
+import { createSharedText, type SharedTextStore } from "../home/sharedText";
 import { createScopedEnds, type ScopedEnds } from "../pages/pageLive";
 import { createAccount, type Account, type AccountState, type SignIn } from "../server/account";
 import { clearBinaryCacheOnSignInChange, clearBinaryFileCache } from "../server/binaryFiles";
 import { createCacheRows, type CacheRows } from "../server/cacheRows";
 import { createCaptureQueue, type CaptureQueue } from "../server/captureQueue";
-import { createCacheDatabase, createKeptDatabase } from "../server/keptDatabase";
+import { createCacheDatabase, createKeptDatabase, keptHasRoom } from "../server/keptDatabase";
 import { pictureFiles } from "../server/pictureFiles";
 import { openNow } from "../server/keptStore";
 import {
@@ -77,6 +79,8 @@ export interface AccountStores {
   /** Chat writes waiting for the server. Only the composer adds to it. */
   readonly outbox: Outbox;
   readonly captureQueue: CaptureQueue;
+  /** What other apps shared into dohc, waiting to be added. In memory only. */
+  readonly sharedText: SharedTextStore;
   readonly data: WorkspaceData | null;
   /** The account's Notices, whichever workspace is open. */
   readonly notices: NoticeStore | null;
@@ -168,7 +172,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [outbox] = useState(() => createOutbox({ store: kept }));
   const [drafts] = useState(() => createDraftStore({ store: kept, held: outbox.holding }));
   const [unsentCaptures] = useState(createUnsentCaptures);
-  const [sketchDrafts] = useState(() => createSketchDrafts({ store: kept, held: outbox.holding }));
+  const [sketchDrafts] = useState(() =>
+    createSketchDrafts({ store: kept, held: outbox.holding, hasRoom: keptHasRoom }),
+  );
   const [pageDrafts] = useState(() => createPageDrafts({ store: kept, held: outbox.holding }));
   const openRef = useRef<ReturnType<typeof createOpenWorkspace> | null>(null);
   const [captureQueue] = useState(() =>
@@ -184,6 +190,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       },
     }),
   );
+  const [sharedText] = useState(() => createSharedText(SharedText));
   const [account] = useState(() =>
     createAccount({
       store: secureSignInStore,
@@ -232,6 +239,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => outbox.follow(account), [account, outbox]);
   useEffect(() => captureQueue.follow(account), [account, captureQueue]);
+  useEffect(() => sharedText.follow(account), [account, sharedText]);
   const deletion = useSyncExternalStore(outbox.subscribe, () => outbox.state().deletion);
   useEffect(() => {
     // Only a return to the front tries again: going to the background asks for nothing iOS would end anyway.
@@ -431,6 +439,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     signIn,
     outbox,
     captureQueue,
+    sharedText,
     data,
     notices,
     wakes,
