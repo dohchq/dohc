@@ -90,6 +90,35 @@ describe("CollectionActionDialog", () => {
     await screen.findByText("Action completed");
     expect(new Set(invoke.mock.calls.map(([request]) => request.idempotencyKey)).size).toBe(1);
   });
+  // Another person changed the Collection's fields, and the page read them.
+  const changed = { ...dataset, revision: 2, revisionSha256: "b".repeat(64) };
+  it("still says that an action may have run after the Collection changes, and keeps its key", async () => {
+    const invoke = vi
+      .fn<CollectionActionDialogProps["invoke"]>()
+      .mockRejectedValueOnce(new Error("lost"))
+      .mockResolvedValue({ result: { winner: "Alice" } });
+    const { props, rerender } = setup({ invoke });
+    fireEvent.click(screen.getByRole("button", { name: "Run action" }));
+    await screen.findByText("Action not confirmed");
+    rerender(<CollectionActionDialog {...props} dataset={changed} />);
+    expect(screen.getByText("Action not confirmed")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Run action" })).toBe(null);
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByText("Action completed");
+    expect(invoke.mock.calls[1]![0]).toEqual(invoke.mock.calls[0]![0]);
+  });
+  it("shows the answer of an action that was running when the Collection changed", async () => {
+    const answer = deferred<{ result: AppBackendJson }>();
+    const invoke = vi.fn<CollectionActionDialogProps["invoke"]>(() => answer.promise);
+    const { props, rerender } = setup({ invoke });
+    fireEvent.click(screen.getByRole("button", { name: "Run action" }));
+    rerender(<CollectionActionDialog {...props} dataset={changed} />);
+    expect(screen.queryByRole("button", { name: "Run action" })).toBe(null);
+    answer.resolve({ result: { winner: "Alice" } });
+    await screen.findByText("Action completed");
+    expect(invoke.mock.calls[0]![1].aborted).toBe(false);
+    expect(invoke).toHaveBeenCalledOnce();
+  });
   it.each([
     ["the first try, which dohc never sent", [refusal({ nothingSent: true })]],
     ["a retry the Collection refused", [new Error("lost"), refusal({})]],

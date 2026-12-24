@@ -27,7 +27,8 @@ export interface CollectionActionDialogProps {
 export function CollectionActionDialog(props: CollectionActionDialogProps) {
   return (
     <ScopedAction
-      key={JSON.stringify([props.workspaceId, props.dataset, props.operationId])}
+      // Not the whole description: it can change while an action runs, and one that may have run stays on screen.
+      key={JSON.stringify([props.workspaceId, props.dataset.datasetId, props.operationId])}
       {...props}
     />
   );
