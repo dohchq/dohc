@@ -41,6 +41,7 @@ import {
   copyIntoWorkspace,
   importDroppedPaths,
   importHolds,
+  listFolder,
   screenDroppedPaths,
   screenPickedPaths,
   MAX_ZIP_ENTRIES,
@@ -300,14 +301,16 @@ export function createWorkspaceFilesIpc<
       const listing =
         input.filePath !== undefined
           ? await lookupOwnedWorkspaceFilesFor(workspace, [input.filePath])
-          : canUseCachedFileListing && !canUseCachedFileListing(workspace)
-            ? await listOwnedWorkspaceFilesFor(workspace)
-            : await workspaceFileListings.list({
-                workspaceId: workspace.workspaceId,
-                attachmentId: workspace.attachmentId,
-                allowCached: input.allowCached === true,
-                load: async () => await listOwnedWorkspaceFilesFor(workspace),
-              });
+          : input.folderPath !== undefined
+            ? await listFolder(workspace.rootPath, input.folderPath)
+            : canUseCachedFileListing && !canUseCachedFileListing(workspace)
+              ? await listOwnedWorkspaceFilesFor(workspace)
+              : await workspaceFileListings.list({
+                  workspaceId: workspace.workspaceId,
+                  attachmentId: workspace.attachmentId,
+                  allowCached: input.allowCached === true,
+                  load: async () => await listOwnedWorkspaceFilesFor(workspace),
+                });
       const visibility = await readWorkspaceListingVisibility(workspace);
       if (input.includeListDelivery && !workspace.shareView && visibility.status === "ready") {
         const policy = prepareVisibilityPolicy(visibility.rules);

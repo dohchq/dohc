@@ -4,7 +4,7 @@ import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { isPathTaken, shouldRecheckShareAccess, withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import type { NewRecordOptions } from "../CollectionPage";
-import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
+import { nextPagePath, pageFileStem, pathsInFolder } from "../workbench/new-file-name";
 
 export function documentCollectionFolder(path: string): string | null {
   if (!path.endsWith("/collection.yaml")) return null;
@@ -16,6 +16,8 @@ export function useCreateCollectionRecord(params: {
   workspaceId: string;
   files: readonly WorkspaceFileEntry[];
   folders?: readonly string[];
+  // The home's files are still being read, so `files` doesn't have them yet.
+  filesPending?: boolean;
   onOpenPath: (path: string) => void;
   onRefreshFiles?: () => unknown;
   report: (fallback: string, error: unknown, retry?: (() => void) | null) => void;
@@ -28,6 +30,7 @@ export function useCreateCollectionRecord(params: {
     workspaceId,
     files,
     folders,
+    filesPending = false,
     onOpenPath,
     onRefreshFiles,
     report,
@@ -70,11 +73,13 @@ export function useCreateCollectionRecord(params: {
     ) => {
       const platform = bridge().platform;
       const stem = options.title === undefined ? "Untitled" : pageFileStem(options.title, platform);
+      const unread = filesPending ? await pathsInFolder(workspaceId, collectionPath) : [];
       const reserve = () => {
         const occupied = new Set(
           [
             ...files.map((file) => file.path),
             ...(folders ?? []),
+            ...unread,
             ...pendingRecordPaths.current,
           ].map((entry) => entry.toLowerCase()),
         );
@@ -212,7 +217,7 @@ export function useCreateCollectionRecord(params: {
         if (!made) pendingRecordPaths.current.delete(reservedPath);
       }
     },
-    [files, folders, isShareView, onOpenPath, onRefreshFiles, report, workspaceId],
+    [files, folders, filesPending, isShareView, onOpenPath, onRefreshFiles, report, workspaceId],
   );
 
   return create;

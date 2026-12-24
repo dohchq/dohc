@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { isPathTaken } from "../../ipc/errorWords";
-import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
+import { nextPagePath, pageFileStem, pathsInFolder } from "../workbench/new-file-name";
 import { bridge } from "../bridge";
 import { isContextMenuKey } from "../ui/keys";
 import { Menu, type MenuEntry } from "../ui/Menu";
@@ -87,8 +87,9 @@ export async function createMarkdown(
   options: { title?: string; initialText?: string; at?: Point } = {},
 ) {
   const hold = holdTypeAhead();
+  const unread = ctx.filesPending ? await pathsInFolder(ctx.workspaceId, ctx.folder) : [];
   const used = new Set(
-    [...ctx.files.map((f) => f.path), ...ctx.folders].map((path) => path.toLowerCase()),
+    [...ctx.files.map((f) => f.path), ...ctx.folders, ...unread].map((path) => path.toLowerCase()),
   );
   for (;;) {
     const path = nextPagePath(ctx.folder, options.title ?? "Untitled", used, bridge().platform);

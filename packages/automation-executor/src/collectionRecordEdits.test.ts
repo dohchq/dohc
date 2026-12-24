@@ -17,6 +17,7 @@ import { DaemonRefusalError, YdocOwnerDraftPendingError } from "@dohc/workspace-
 import { derivedRecordId } from "./recordIds";
 import { createTestScratch } from "./testScratch";
 import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
+import { VersionedTextStoreError } from "@dohc/workspace-contracts/engine";
 import { newRun } from "./collectionAutomationRun";
 import {
   undoCollectionAutomationRuns,
@@ -724,6 +725,18 @@ describe("createCollectionRecord", () => {
     await expect(readFile(join(root, "tasks", "two.md"), "utf8")).resolves.toBe(other);
     expect(context.openedPaths).toEqual([]);
     expect(engine.listeners.size).toBe(0);
+  });
+
+  it("does not call a name taken when the folder refuses every name", async () => {
+    const root = await createTestScratch("dohc-collection-edits-");
+    const { session } = fakeSession();
+    const context = contextFor(root, session, fakeEngine().overrides);
+    const refused = new VersionedTextStoreError("target-path-exists", "tasks/two.md exists");
+    vi.spyOn(context, "createFile").mockRejectedValue(refused);
+
+    await expect(
+      createCollectionRecord(context, { collectionPath: "tasks", name: "two", author: AGENT }),
+    ).rejects.toBe(refused);
   });
 
   it("keeps a late read from the old workspace out of the next workspace's creation", async () => {

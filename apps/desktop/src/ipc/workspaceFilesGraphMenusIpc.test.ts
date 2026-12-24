@@ -382,6 +382,22 @@ describe("registered workspace file handlers", () => {
   });
 });
 
+it("names one folder's files without listing the home", async () => {
+  const h = await harness();
+  await mkdir(join(h.workspace.rootPath, "tasks", "Done.md"), { recursive: true });
+  await writeFile(join(h.workspace.rootPath, "tasks", "Untitled.md"), "");
+  await expect(
+    h.invoke(workspaceFileOperations.listWorkspaceFiles.channel, {
+      workspaceId: "workspace",
+      folderPath: "tasks",
+    }),
+  ).resolves.toMatchObject({
+    files: [{ path: "tasks/Untitled.md", kind: "file" }],
+    folders: ["tasks", "tasks/Done.md"],
+  });
+  expect(h.listing).not.toHaveBeenCalled();
+});
+
 describe("opening a file externally", () => {
   const bytes = new Uint8Array([7, 1, 2, 3, 0, 255]);
   const open = (h: Awaited<ReturnType<typeof harness>>, relativePath: string) =>

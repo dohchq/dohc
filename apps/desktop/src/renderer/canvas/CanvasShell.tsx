@@ -998,6 +998,7 @@ function Desk({
     if (canvasesListed.current || !listed) return;
     // The read that follows can name a canvas added during this one.
     canvasesListed.current = !filesUnsettled;
+    if (!filesUnsettled) firstRead.current.overtaken = null;
     // The canvas being made has its marker before its Room.
     const making = inFlight.current ? creatingPlan.current?.id : undefined;
     addListed(listedCanvases(listed.files).filter((canvas) => canvas !== making));
@@ -1017,7 +1018,7 @@ function Desk({
       report("Couldn’t read the files in this home.", existing.error, readFiles, FILES_UNREAD);
   }, [filesPending, existing.error]);
   // An unavailable canvas may use the field, and only the files name them all.
-  useFieldRemovalBlocker(() => filesPending || !!creatingPlan.current || !!appEdits.pending.size);
+  useFieldRemovalBlocker(() => filesUnsettled || !!creatingPlan.current || !!appEdits.pending.size);
   // Content-only saves trigger a fresh listing IPC; keep array identities when nothing changed.
   const nextFiles = listed?.files ?? EMPTY_FILES;
   const stableFiles = useRef(nextFiles);
@@ -2243,7 +2244,9 @@ function Desk({
   if (inkFile.value) inkLooked.current.set(inkFile.value.path, inkFile.value.found);
   // Undefined until it is known whether the canvas has a drawing.
   const hasInk = (ink: string) =>
-    filePaths.has(ink) || (filesUnsettled ? inkLooked.current.get(ink) : false);
+    filesUnsettled
+      ? (inkLooked.current.get(ink) ?? (filePaths.has(ink) || undefined))
+      : filePaths.has(ink);
   // Points an unavailable widget at the source chosen in its place, such as
   // a file renamed or moved outside dohc. The widget keeps its spot and view.
   async function pointWidgetAt(target: { canvas: string; card: string }, chosen: Source) {

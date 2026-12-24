@@ -2,7 +2,7 @@ import { mkdir, open, readdir, stat, symlink, writeFile } from "node:fs/promises
 import { dirname, join } from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createTestScratch } from "./testTemp";
-import { listFilePaths, listFiles } from "./workspaceFiles";
+import { listFilePaths, listFiles, listFolder } from "./workspaceFiles";
 
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
@@ -104,6 +104,23 @@ describe("scoped file listings", () => {
       folders: complete.folders.filter(matches),
     });
     expect(paths).toEqual(scoped.files.map((file) => file.path));
+  });
+
+  it("names what is directly in a folder without reading any file or other folder", async () => {
+    const listed = await listFolder(root, "notes");
+    expect(listed.files.map((file) => file.path)).toEqual([
+      "notes/a.md",
+      "notes/wallet.sqlite",
+      "notes/z.mdx",
+    ]);
+    expect(listed.folders).toEqual(["notes", "notes/deep", "notes/empty"]);
+    expect(vi.mocked(readdir).mock.calls.map(([path]) => path)).toEqual([
+      root,
+      join(root, "notes"),
+    ]);
+    expect(stat).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    expect(await listFolder(root, "../outside")).toEqual({ files: [], folders: [] });
   });
 
   it("reads only ancestors and direct file metadata for a shallow folder request", async () => {

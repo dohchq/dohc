@@ -86,6 +86,25 @@ it.each(["\n", "\r\n\r\n", "\n\n\n"])(
   },
 );
 
+it("names a new note from its folder while the home's files are unread", async () => {
+  const create = vi.fn(async ({ relativePath }: { relativePath: string }) => ({
+    path: relativePath,
+  }));
+  const ctx = { ...context(create), filesPending: true };
+  const files = ["untitled", "Untitled 2"].map((name) => ({ path: `canvas-1/${name}.md` }));
+  const listWorkspaceFiles = vi.fn(async (_input: unknown) => ({ files, folders: [] }));
+  vi.stubGlobal("dohcDesktop", {
+    platform: "linux",
+    createWorkspaceFile: create,
+    listWorkspaceFiles,
+  });
+  await createMarkdown(ctx);
+  expect(create.mock.calls.map(([input]) => input.relativePath)).toEqual([
+    "canvas-1/Untitled 3.md",
+  ]);
+  expect(listWorkspaceFiles).toHaveBeenCalledWith({ workspaceId: "ws", folderPath: "canvas-1" });
+});
+
 function type(text: string) {
   for (const key of text) fireEvent.keyDown(document.body, { key });
 }

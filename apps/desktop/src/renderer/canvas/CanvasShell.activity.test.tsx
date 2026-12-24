@@ -58,7 +58,12 @@ afterEach(() => {
 async function openHome(
   cards: Card[] = [],
   firstLookupError?: Error,
-  held: { lookup?: Promise<void>; walk?: Promise<void>; file?: Promise<void> } = {},
+  held: {
+    lookup?: Promise<void>;
+    walk?: Promise<void>;
+    file?: Promise<void>;
+    drawings?: boolean;
+  } = {},
 ) {
   const layouts = ["Fair", "Shop", "Notes"].map((title, index) => ({
     ...newCanvas(title),
@@ -71,6 +76,7 @@ async function openHome(
       JSON.stringify(layout),
     ]),
   );
+  if (held.drawings) for (const { id } of layouts) texts.set(inkPath(canvasFolder(id)), "{}");
   const reads = { layouts: 0, listings: 0, walks: 0, runs: 0, links: 0 };
   const known = new Map<string, string>();
   const failing = new Set<string>();
@@ -396,6 +402,20 @@ it("keeps a drawing found after the first read passed it, until the next read en
   expect(screen.getByTestId("drawing")).toBeTruthy();
   await home.after(settle);
   expect(screen.getByTestId("drawing")).toBeTruthy();
+});
+
+it("keeps a deleted drawing gone when the first read still lists it", async () => {
+  let release = () => {};
+  const walk = new Promise<void>((resolve) => (release = resolve));
+  const home = await openHome([], undefined, { walk, drawings: true });
+  expect(screen.getByTestId("drawing")).toBeTruthy();
+  for (const { id } of home.layouts) home.texts.delete(inkPath(canvasFolder(id)));
+  await home.after(() => home.notifyRenderer({ workspaceId: HOME.workspaceId }));
+  expect(screen.queryByTestId("drawing")).toBeNull();
+
+  home.held.walk = new Promise<void>(() => {});
+  expect(await home.after(release)).toMatchObject({ walks: 1 });
+  expect(screen.queryByTestId("drawing")).toBeNull();
 });
 
 it("rereads every layout and the listing after a sync pass that may have changed files", async () => {

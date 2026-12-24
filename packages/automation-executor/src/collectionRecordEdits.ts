@@ -785,6 +785,8 @@ async function createRecordFile(
         : (error as NodeJS.ErrnoException | null)?.code === "EEXIST";
     if (!collision && !committed) throw error;
     const existing = await fileRecordId(context, requestedPath).catch((readError: unknown) => {
+      // Nothing has the name, so the folder refuses every name.
+      if (!committed && isFileNotFound(readError)) throw error;
       if (!committed || isFileNotFound(readError)) return undefined;
       throw readError;
     });

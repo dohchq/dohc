@@ -368,6 +368,11 @@ export async function listFilePaths(rootPath: string, scope: WorkspaceFileListin
   return files.map((file) => file.path);
 }
 
+/** The names directly in one folder. Opens no file, so a folder of thousands answers quickly. */
+export function listFolder(rootPath: string, path: string) {
+  return readListing(rootPath, { path, recursive: false }, "paths");
+}
+
 export function listFiles(rootPath: string, options: ListingOptions = {}) {
   return readListing(rootPath, options, "entries");
 }

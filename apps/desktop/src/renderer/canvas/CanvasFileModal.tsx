@@ -112,6 +112,7 @@ export function CanvasFileModal(props: {
     workspaceId,
     files,
     folders,
+    filesPending,
     onOpenPath: props.onOpenPath,
     onRefreshFiles: props.onRefreshFiles,
     report: reportCollectionError,

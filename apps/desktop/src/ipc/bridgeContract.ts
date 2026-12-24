@@ -787,6 +787,8 @@ export type RetryOwnerLiveSharePayload = z.infer<typeof RetryOwnerLiveSharePaylo
 export const ListWorkspaceFilesPayload = WorkspaceIdPayload.extend({
   includeListDelivery: z.literal(true).optional(),
   filePath: PATH_STRING.optional(),
+  // Only the names directly in this folder, read without the rest of the home.
+  folderPath: PATH_STRING.optional(),
   // Activity refreshes may reuse main's last complete listing. Every other
   // caller omits this and forces a disk/share walk, so direct mutations and
   // the Explorer's explicit refresh cannot observe a pre-watcher cache.

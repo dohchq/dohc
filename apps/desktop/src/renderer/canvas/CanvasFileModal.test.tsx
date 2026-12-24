@@ -216,8 +216,14 @@ describe("CanvasFileModal", () => {
     expect(onOpenToEdit).toHaveBeenCalledTimes(1);
   });
 
-  it("numbers a new record past files that are there but not read yet", async () => {
-    const there = new Set(["Untitled", "Untitled 2"]);
+  it.each([
+    { folder: "answers", files: 1_000, tries: 2 },
+    { folder: "can't be read", files: 2, tries: 4 },
+  ])("numbers new records past unread files when their folder $folder", async (each) => {
+    const taken = Array.from({ length: each.files }, (_, i) =>
+      i ? `Untitled ${i + 1}` : "Untitled",
+    );
+    const there = new Set(taken);
     const createCollectionRecord = vi.fn(async ({ name }: { name: string }) => {
       const path = `tasks/${name}.md`;
       if (there.has(name))
@@ -227,11 +233,20 @@ describe("CanvasFileModal", () => {
       there.add(name);
       return { path, recordId: name, delivery: "local" as const };
     });
+    const listWorkspaceFiles = vi.fn(async (_input: unknown) => {
+      if (each.folder !== "answers") throw new Error("unreadable");
+      const paths = taken.map((name) => `tasks/${name.toLowerCase()}.md`);
+      return {
+        files: paths.slice(1).map((path) => ({ path, kind: "file" })),
+        folders: paths.slice(0, 1),
+      };
+    });
     const report = vi.fn();
     vi.stubGlobal("dohcDesktop", {
       ...NO_COMMENTS,
       platform: "win32",
       createCollectionRecord,
+      listWorkspaceFiles,
     });
     render(
       <CanvasFileModal
@@ -256,7 +271,14 @@ describe("CanvasFileModal", () => {
         mocks.onNewRecord?.("tasks", undefined, { open: false }),
       ]);
     });
-    expect([...there]).toEqual(["Untitled", "Untitled 2", "Untitled 3", "Untitled 4"]);
+    expect([...there].slice(each.files)).toEqual(
+      [1, 2].map((next) => `Untitled ${each.files + next}`),
+    );
+    expect(createCollectionRecord).toHaveBeenCalledTimes(each.tries);
+    expect(listWorkspaceFiles).toHaveBeenCalledWith({
+      workspaceId: "ws-col-unread",
+      folderPath: "tasks",
+    });
     expect(report).not.toHaveBeenCalled();
   });
 
