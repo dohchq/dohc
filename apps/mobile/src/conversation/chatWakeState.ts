@@ -536,11 +536,10 @@ export function createChatWakes(options: {
    */
   function takeRuns(runs: WorkspaceRuns, answer: PhoneAgentRuns, sentAt: number) {
     const now = performance.now();
-    const late = now - sentAt;
     const until = new Map(
       answer.active.map((run) => [
         run.runId,
-        Math.max(runs.until.get(run.runId) ?? 0, now + run.leaseMs - late),
+        Math.max(runs.until.get(run.runId) ?? 0, sentAt + run.leaseMs),
       ]),
     );
     const active = answer.active.filter((run) => until.get(run.runId)! > now);

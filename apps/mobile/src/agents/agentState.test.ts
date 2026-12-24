@@ -125,8 +125,8 @@ function world() {
       this.answers(...(stage === null ? [] : [[messageId, stage] as const]));
     },
     /** All the answers the outbox holds, oldest first. */
-    answers(...held: (readonly [messageId: string, stage: string])[]) {
-      answers = held.map(([messageId, stage], index) => ({
+    answers(...held: (readonly [messageId: string, stage: string, fields?: object])[]) {
+      answers = held.map(([messageId, stage, fields], index) => ({
         origin: "https://dohc.test",
         accountId: "ana",
         workspaceId: "w1",
@@ -144,6 +144,7 @@ function world() {
         withheld: false,
         pendingSinceMs: null,
         result: null,
+        ...fields,
       })) as unknown as OutboxState["records"];
       publish();
     },
@@ -304,4 +305,29 @@ it("counts an answer that went through after one that failed", () => {
   expect(w.says(), "until a list from after it").toBeNull();
   w.asks([]);
   expect(w.says()).toBeNull();
+});
+
+it("stays quiet through a lost connection for any answer that may have gone, or goes by itself", () => {
+  const w = world();
+  w.asks([question("q-1")]);
+  const quiet = [
+    ["queued", { attempted: false }],
+    ["queued", { attempted: false, held: "offline" }],
+    ["sending", {}],
+    // The server saved it, and its answer was lost.
+    ["sending", { held: "offline" }],
+    ["stalled", { held: "server-unavailable" }],
+    ["sending", { withheld: true }],
+  ] as const;
+  for (const [stage, fields] of quiet) {
+    w.answers(["q-1", stage, fields]);
+    // A list read meanwhile may be from before the server had it.
+    w.asks([question("q-1")]);
+    expect(w.says(), `${stage} ${JSON.stringify(fields)}`).toBeNull();
+  }
+  // Never tried, and waiting for the person to send it.
+  const waiting = world();
+  waiting.asks([question("q-1")]);
+  waiting.answers(["q-1", "queued", { attempted: false, withheld: true }]);
+  expect(waiting.says()).toBe("Needs you");
 });

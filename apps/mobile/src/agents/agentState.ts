@@ -90,14 +90,15 @@ export function createAgentStates(options: {
   function followAnswers() {
     const state = outbox.state();
     const next = new Map<string, "sending" | "saved">();
-    // One that wasn't sent answers nothing, but takes nothing from another that was.
+    // One the server refused, or that waits for the person and was never tried, answers nothing, but takes nothing from
+    // another that does. Any other may be on the server already, or gets there with nothing more from the person.
     if (state?.status === "ready")
       for (const record of state.records) {
         const { origin, accountId, workspaceId: at, write, stage } = record;
         if (origin !== scope.origin || accountId !== scope.accountId || at !== workspaceId)
           continue;
         if (write.operation !== "reply" || !write.args.resolves) continue;
-        if (stage === "refused" || record.withheld || record.held) continue;
+        if (stage === "refused" || (record.withheld && !record.attempted)) continue;
         const { messageId } = write.args.resolves;
         if (stage === "saved" || next.get(messageId) !== "saved")
           next.set(messageId, stage === "saved" ? "saved" : "sending");
