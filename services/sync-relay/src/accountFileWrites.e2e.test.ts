@@ -1866,6 +1866,75 @@ describe.skipIf(engine.missing)(
     );
 
     it(
+      "still lists and restores a page deleted on the phone when a computer's offline edit arrives later",
+      async () => {
+        const stack = await startRealStack();
+        const { desktop, relay, desktopCapture } = await openDesktop(stack);
+        const push = async () => {
+          for (let more = true; more;) more = (await relay.push()).hasMore;
+        };
+        const path = "notes/late.md";
+        const file = { workspaceId: WORKSPACE, versionId: "main", path };
+        const onDesktop = <T>(work: (files: VersionedLiveAdapter) => Promise<T>) =>
+          desktop.sessions.run(desktop.workspace, async ({ client, workspace: handle }) =>
+            work(new VersionedLiveAdapter(client, handle, { workspaceId: WORKSPACE })),
+          );
+        const write = async (text: string) =>
+          (
+            await onDesktop((files) =>
+              files.writeTextFile({ ...file, text, publish: true, metadata: { origin: "api" } }),
+            )
+          ).object.id;
+        const deleted = async () =>
+          (
+            await stack.phoneOp<{
+              files: { path: string; objectId: string; deleteMomentId: string; blocked?: string }[];
+            }>("deletedFiles", {})
+          ).files;
+
+        const objectId = await write("Before the delete\n");
+        await push();
+        const removed = await stack.phoneOp<{ ok: boolean; deleteMomentId?: string }>(
+          "deleteFile",
+          { path, expectedObjectId: objectId, requestId: "late-delete" },
+        );
+        expect(removed).toMatchObject({ ok: true });
+        // The computer has not heard of the delete.
+        await write("Edited offline\n");
+        await push();
+
+        const rows = await deleted();
+        expect(rows).toEqual([
+          expect.objectContaining({ path, objectId, deleteMomentId: removed.deleteMomentId }),
+        ]);
+        expect(rows[0]).not.toHaveProperty("blocked");
+        expect(
+          await stack.phoneOp("restoreDeletedFile", {
+            path,
+            objectId,
+            deleteMomentId: rows[0]!.deleteMomentId,
+            requestId: "late-restore",
+          }),
+        ).toMatchObject({ ok: true, objectId });
+        expect((await stack.phoneOp<{ text?: string }>("readText", { path })).text).toContain(
+          "Before the delete",
+        );
+        expect(await deleted()).toEqual([]);
+        // The computer keeps the offline edit, in a conflict for the person to settle.
+        await relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        expect(await onDesktop((files) => files.readTextFile(file))).toMatchObject({
+          objectId,
+          text: "Edited offline\n",
+        });
+        const { conflicts } = await onDesktop((files) =>
+          files.listTextConflicts({ workspaceId: WORKSPACE, status: "open" }),
+        );
+        expect(conflicts.map((conflict) => conflict.path)).toContain(path);
+      },
+      4 * REAL_DAEMON_DEADLINE_MS,
+    );
+
+    it(
       "Proofs 3-4 (PR 8c): restoreDeletedFile preserves objectId, re-seeds live lineage for immediate live editing, restores sketches, is idempotent, and maps occupied/unavailable refusals",
       async () => {
         const stack = await startRealStack();

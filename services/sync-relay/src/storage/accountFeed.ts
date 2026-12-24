@@ -149,9 +149,10 @@ export function accountFeedFilePaths(
 }
 
 /**
- * Pages whose newest row on main since the last restore is a delete, newest
- * first. A row says only that a device deleted the page: a delete that lost to
- * someone's edit leaves the page in place, so the server's copy decides.
+ * Pages deleted on main since the last stream reset, newest delete first. A
+ * row says only that a device deleted the page. It may be back since, and an
+ * edit that arrived later may not have brought it back, so the server's copy
+ * decides.
  */
 export function accountDeletedPageRows(
   storage: StorageContext,
@@ -165,7 +166,7 @@ export function accountDeletedPageRows(
        WHERE d.workspace_id = ? AND d.version_id = 'main' AND d.path IS NULL AND d.relay_seq < ?
          AND d.relay_seq > (SELECT COALESCE(epoch_log_floor, 0) FROM sync_relay_workspaces WHERE workspace_id = d.workspace_id)
          AND NOT EXISTS (SELECT 1 FROM sync_relay_object_moments later WHERE later.workspace_id = d.workspace_id
-           AND later.version_id = 'main' AND later.object_id = d.object_id AND later.relay_seq > d.relay_seq)
+           AND later.version_id = 'main' AND later.object_id = d.object_id AND later.path IS NULL AND later.relay_seq > d.relay_seq)
          AND (SELECT lower(p.path) LIKE '%.md' FROM sync_relay_object_moments p WHERE p.workspace_id = d.workspace_id
            AND p.version_id = 'main' AND p.object_id = d.object_id AND p.path IS NOT NULL
            ORDER BY p.relay_seq DESC LIMIT 1)
