@@ -360,6 +360,8 @@ import {
   createWorkspaceRootApproval,
   registerWorkspaceRegistryIpcHandlers,
   registerOpenWorkspaceIpcHandler,
+  folderSegment,
+  freeFolder,
 } from "./ipc/workspaceRegistryIpc";
 import { createAppLifecycle } from "./appLifecycle";
 import { captureOpenPathFailureTarget } from "./window/openPathFailureTarget";
@@ -389,6 +391,8 @@ import { createCanvasShareActions } from "./ipc/canvasShareActions";
 import { createMessageDeleteAction } from "./ipc/messageDeleteAction";
 import { removeDirectCache } from "./workspaces/directCacheCleanup";
 import { createEndedCopies, type ShareStanding } from "./workspaces/endedCopy";
+import { WorkspaceCopyStoppedError } from "./workspaces/copyWorkspaceFiles";
+import { createPrivateCopies, mergeQuestionBox } from "./workspaces/privateCopies";
 import { isInsideOrUnknown } from "./security/pathContainment";
 import { readSharedViewProjectionDebt } from "./workspaces/sharedView";
 import {
@@ -1029,6 +1033,7 @@ import {
 import { createCanvasBuildCheck, ownRoomMessage, type RoomWorkspace } from "./workspaces/room";
 import { createOwedRunNotices } from "./agents/owedRunNotices";
 import { agentMemoryId, createAgentMemory } from "./agents/agentMemory";
+import { createRecentAgentWork } from "./agents/recentAgentWork";
 import { createRunModels } from "./agents/runModels";
 import { agentToolDriver } from "./agents/agentToolDriver";
 import { launchProfile, profileTool } from "./agents/agentToolCatalog";
@@ -3343,6 +3348,100 @@ const endedCopies = createEndedCopies({
   logError: (message, error) => console.warn(message, error),
 });
 
+// Private copies of this computer's workspaces. dohc copy runs them. A person
+// approves each merge here.
+const privateCopies = createPrivateCopies({
+  file: () => join(stateDir(), "private-copies.json"),
+  workspaceRoots: () => listWorkspaces().map((entry) => entry.rootPath),
+  workspace: async (workspaceId) => {
+    const entry = findWorkspace(workspaceId);
+    if (!entry)
+      throw new WorkspaceCopyStoppedError(
+        "This copy's workspace isn't on dohc's list. Open its folder in dohc, then try again.",
+      );
+    if (shareViewIsPresent(entry.shareView))
+      throw new WorkspaceCopyStoppedError("Only the owner of this workspace can copy it.");
+    if (entry.joinBootstrapPending)
+      throw new WorkspaceCopyStoppedError(
+        "This workspace hasn't finished its first sync, so it isn't all here to copy.",
+      );
+    const { workspace } = await requireEngineCapture(entry, "Versions");
+    const read = async <T>(work: (engine: VersionedLiveAdapter) => Promise<T>): Promise<T> => {
+      const answer = await withEngineAdapter(workspace, async (adapter) => ({
+        value: await work(adapter),
+      }));
+      if (!answer) throw new Error("dohc could not read this workspace. Restart dohc.");
+      return answer.value;
+    };
+    const active = await read((adapter) => adapter.getActiveVersion({ workspaceId }));
+    if (active && active.id !== "main")
+      throw new WorkspaceCopyStoppedError(
+        "Private copies work with Main. Run dohc version switch main in the workspace, then try again.",
+      );
+    return {
+      workspaceId,
+      name: basename(workspace.rootPath),
+      rootPath: workspace.rootPath,
+      read,
+      write: (approved) =>
+        withPhysicalWorkspaceOperation(workspaceId, (operation) =>
+          workspaceVersions.mergeCopy(operation, approved),
+        ),
+    };
+  },
+  // Beside dohc's own folder, never in it: that folder can be a workspace.
+  freeFolder: async (workspaceName, name) => {
+    const segment = folderSegment(name);
+    return segment === null
+      ? null
+      : freeFolder(
+          join(effectiveHome(), "dohc-copies", folderSegment(workspaceName) ?? "Workspace"),
+          segment,
+        );
+  },
+  createFolder: async (rootPath) =>
+    (
+      await createWorkspaceFolderWithFreshness({
+        rootPath,
+        homeDir: effectiveHome(),
+        stateDir: stateDir(),
+        computer: thisComputer(),
+        kind: "personal",
+        newFolderOnly: true,
+      })
+    ).workspace,
+  copyFolder: (copy) =>
+    movableWorkspaceFolder({ ...copy, homeDir: effectiveHome(), stateDir: stateDir() }),
+  openFolder: async ({ workspaceId, rootPath }, work) => {
+    await desktopEngine.startup;
+    const sessions = desktopEngine.sessions;
+    if (!sessions) throw new Error("dohc could not open the copy. Restart dohc.");
+    const folder = { workspaceId, rootPath, attachmentId: Symbol(workspaceId) };
+    try {
+      return await sessions.run(folder, (binding) =>
+        work(new VersionedLiveAdapter(binding.client, binding.workspace, { workspaceId })),
+      );
+    } finally {
+      await sessions.closeWorkspace(folder);
+    }
+  },
+  askToMerge: async (question) => {
+    const window =
+      desktopWindows.workspaceWindows
+        .answering()
+        .find(
+          ({ webContents }) =>
+            rendererWorkspaceSessions.current(webContents)?.workspaceId ===
+            question.workspace.workspaceId,
+        ) ?? liveWorkspaceWindow();
+    const { response } = await showMessageBox(mergeQuestionBox(question), window);
+    return response === 0;
+  },
+  person: localPerson,
+  trashItem: (path) => shell.trashItem(path),
+  now: Date.now,
+});
+
 // The files of an ended copy its share may not hold: deliveries the server
 // never confirmed, what earlier steps recorded, and files on disk that differ
 // from the copy's store. Every read leaves the copy as it is.
@@ -5335,6 +5434,7 @@ const canvasBuildCheck = createCanvasBuildCheck({
     return capture ? (await capture.listVersions()).activeVersionId : null;
   },
 });
+const recentAgentWork = createRecentAgentWork();
 const chatDispatchService = createChatDispatchService({
   roomWorkspace: roomHome,
   listRoomShares: (workspaceId, signal) => shareRosters.forRoom(workspaceId, signal),
@@ -5405,6 +5505,8 @@ const chatDispatchService = createChatDispatchService({
     windowEmit.chatDispatchPaused({ paused });
   },
   onRunUpdated: notifyStatusChanged,
+  onRunEnded: ({ workspaceId }, { threadId, ...run }) =>
+    recentAgentWork.runEnded(workspaceId, threadId, run),
   onRunFinished: ({ workspaceId }, channelId) =>
     windowEmit.agentRunFinished({ workspaceId, channelId }),
   setRunAttribution: (workspace, run) =>
@@ -8564,6 +8666,15 @@ const chatWrites = createChatWrites({
   betweenDispatchScans: (workspaceId, write) =>
     chatDispatchService.betweenScans(workspaceId, write),
   notifyRenderer: (workspaceId) => notifyRenderer({ workspaceId, chatChanged: true }),
+  agentPosted: (workspaceId, threadId, messageId) => {
+    // The run at work there already shows, and its own end says how it went.
+    const run = withWorkspaceAttachment({ workspaceId }, (lease) =>
+      workspaceActivity.agentRun(lease.state.activity),
+    );
+    const shows =
+      run?.threadId === threadId && !recentAgentWork.hasEnded(workspaceId, run.agentRunId);
+    if (!shows) recentAgentWork.posted(workspaceId, threadId, messageId);
+  },
   currentPathOf: async (workspaceId, objectId) => {
     const workspace = findWorkspace(workspaceId);
     if (!workspace) return null;
@@ -8960,6 +9071,7 @@ const cliOptions = (doors: AgentDoors): CliOptions => ({
   },
   serverAccount: serverAccountDeletion,
   endedCopies,
+  privateCopies,
   dataset: doors.dataset,
   ownerAppPublication: doors.ownerAppPublication,
   ownerAppResponses: doors.ownerAppResponses,
@@ -9144,6 +9256,7 @@ const ownerPendingShare = createOwnerPendingShare({
 const engineYDocSessionIpc = createEngineYDocSessionIpc({
   localPersonId: localUserId,
   onLiveEditsPaused: (workspaceId, path) => ownerLive.noteOwnerLiveEditsPaused(workspaceId, path),
+  onAgentEditShown: (workspaceId, path) => windowEmit.agentEditShown({ workspaceId, path }),
   livePaused: (workspaceId, binding) => holdsRoom(ownerLive.ownerLivePauses(workspaceId), binding),
   onOwnerOpened: (workspaceId, path) => ownerLive.ownerOpenedLiveDocument(workspaceId, path),
   onOwnerEdit: (workspaceId) => ownerLive.ownerEditLanded(workspaceId),
@@ -10635,6 +10748,7 @@ const openPathOpener = createOpenPathOpener<WorkspaceSummary, BrowserWindow>({
     return confirmed;
   },
   register: async (rootPath) => {
+    await privateCopies.refuseOpening(rootPath);
     const created = await createWorkspaceFolder({
       rootPath,
       homeDir: effectiveHome(),
@@ -11264,6 +11378,7 @@ function registerIpcHandlers(): AgentDoors {
     rootPath: string,
     event?: IpcMainInvokeEvent,
   ): Promise<boolean> => {
+    await privateCopies.refuseOpening(rootPath);
     if (
       await matchesRegisteredWorkspaceRoot(
         rootPath,
@@ -14647,11 +14762,21 @@ function registerIpcHandlers(): AgentDoors {
       await createFolder(workspace.rootPath, folderPath);
     },
     rememberRunModel: runModels.remember,
-    liveThreadIdForWorkspace: (workspaceId) =>
+    liveRunForWorkspace: (workspaceId) =>
       withWorkspaceAttachment({ workspaceId }, (lease) => {
         const run = workspaceActivity.agentRun(lease.state.activity);
-        return run && run.dispatch !== "self-test" ? (run.threadId ?? null) : null;
+        return run?.threadId &&
+          run.dispatch !== "self-test" &&
+          !recentAgentWork.hasEnded(workspaceId, run.agentRunId)
+          ? { runId: run.agentRunId, threadId: run.threadId }
+          : null;
       }) ?? null,
+    recentAgentWork: recentAgentWork.list,
+    forwardedThreadIds: (workspaceId) =>
+      agentThreads()
+        .lines(workspaceId)
+        .filter(({ state, uncheckedSinceMs }) => state === "working" && !uncheckedSinceMs)
+        .map(({ chatThreadId }) => chatThreadId),
     subscribeChatWrites,
   });
 

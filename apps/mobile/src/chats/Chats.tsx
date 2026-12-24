@@ -14,6 +14,7 @@ import {
 } from "react-native";
 import { useAccount, useSignIn } from "../account/AccountProvider";
 import type { AgentState } from "../agents/agentState";
+import { Sight } from "../agents/Sight";
 import { useAgentStates } from "../agents/useAgentStates";
 import { unsentChats } from "../conversation/outboxMessages";
 import { useOutboxState } from "../conversation/useOutbox";
@@ -251,14 +252,24 @@ export function ServerChats() {
 }
 
 /** An agent's own chat already names it, so its row says "Working" while only that agent works there. */
-function rowAgents(group: ChatGroup, { kind, name, agentId, text }: AgentState) {
+function rowAgents(group: ChatGroup, { kind, name, agentId, text, finish }: AgentState) {
+  const ends = finish !== undefined && { agentFinish: finish };
   if (
     agentId !== undefined &&
     group.channelWireId !== undefined &&
     agentIdForChannelWireId(group.channelWireId) === agentId
   )
-    return { agentKind: kind, agentText: agentStateWords.workingHere };
-  return { agentKind: kind, agentText: text, ...(name !== undefined && { agentName: name }) };
+    return {
+      agentKind: kind,
+      agentText: kind === "done" ? agentStateWords.doneHere : agentStateWords.workingHere,
+      ...ends,
+    };
+  return {
+    agentKind: kind,
+    agentText: text,
+    ...(name !== undefined && { agentName: name }),
+    ...ends,
+  };
 }
 
 const SECTIONS: readonly {
@@ -449,18 +460,20 @@ export function ChatsScreen({
       <ChatsHeader workspace={current} scrolled={scrolled} />
       {notice}
       {showList ? (
-        <LegendList
-          data={items}
-          keyExtractor={keyOf}
-          getItemType={typeOf}
-          estimatedItemSize={44}
-          recycleItems
-          scrollEventThrottle={32}
-          onScroll={onScroll}
-          contentContainerStyle={{ paddingTop: 0, paddingBottom: insets.bottom + 24 }}
-          {...(refresh ?? {})}
-          renderItem={renderItem}
-        />
+        <Sight>
+          <LegendList
+            data={items}
+            keyExtractor={keyOf}
+            getItemType={typeOf}
+            estimatedItemSize={44}
+            recycleItems
+            scrollEventThrottle={32}
+            onScroll={onScroll}
+            contentContainerStyle={{ paddingTop: 0, paddingBottom: insets.bottom + 24 }}
+            {...(refresh ?? {})}
+            renderItem={renderItem}
+          />
+        </Sight>
       ) : null}
     </View>
   );

@@ -308,6 +308,11 @@ interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
   // channel this message landed in instead of waiting for the sync rotation.
   onMessagePosted(workspace: ChatDispatchWorkspace, threadId: string): void;
   onRunUpdated?(workspace: ChatDispatchWorkspace): void;
+  // How a run ended, once that is known. It can come again for the same run.
+  onRunEnded?(
+    workspace: ChatDispatchWorkspace,
+    run: { id: string; threadId: string; finished: boolean; endedAtMs: number },
+  ): void;
   // A run that ended since this service started did its work and replied.
   // Told once a run, as soon as that is known.
   onRunFinished?(workspace: ChatDispatchWorkspace, channelId: string): void;
@@ -618,6 +623,25 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     }
   }
 
+  function reportRunEnd(
+    workspace: ChatDispatchWorkspace,
+    run: Pick<AgentRunRecord, "runId" | "threadId">,
+    finished: boolean,
+    endedAtMs: number,
+  ): void {
+    try {
+      options.onRunEnded?.(workspace, {
+        id: run.runId,
+        threadId: run.threadId,
+        finished,
+        endedAtMs,
+      });
+    } catch (error) {
+      reportError(error);
+    }
+    notifyRunUpdated(workspace);
+  }
+
   function enqueue<Result>(
     workspaceId: string,
     task: () => Promise<Result>,
@@ -901,7 +925,8 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         if (live.channelId && !quietEnd && intent.kind === "complete" && intent.exitCode === 0)
           cleanExits.set(live.claim.run.runId, live.channelId);
         notifyRunUpdated(live.workspace);
-        if (!quietEnd) await settleRunNotice(live.workspace, live.claim.run.runId);
+        if (quietEnd) reportRunEnd(live.workspace, live.claim.run, true, nowMs());
+        else await settleRunNotice(live.workspace, live.claim.run.runId);
       } catch (error) {
         reportError(error);
         scheduleRecoveryScan(live.workspace);
@@ -1085,6 +1110,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
           // After a restart, no in-memory check is left to mark it failed.
           if (outcome === "no-reply") await markRunFailureHandled(workspace, run);
         }
+        reportRunEnd(workspace, run, outcome === "finished", run.endedAtMs);
         await noticeRun(workspace, run, outcome, reply, repliedHere);
       }
       await notices.owed.remove(workspaceId, runId);

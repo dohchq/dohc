@@ -1,6 +1,7 @@
 import { testAgent } from "../testing/agentSettings";
 import { testRoomHome } from "../workspaces/testRoomHome";
 import type { AgentModel } from "../agents/agentToolCatalog";
+import type { RecentThreadWork } from "../agents/recentAgentWork";
 import { createChatLinksReader } from "../workspaces/chatLinks";
 import { chatOperations } from "./chatOperations";
 import { createTestScratchSync } from "../workspaces/testTemp";
@@ -22,7 +23,10 @@ type ScopeKind = "local" | "view" | "comment" | "edit" | "ended";
 type Event = { sender: { trusted: boolean } };
 type Operation = { workspace: RegistryEntry; assertCurrent(): void };
 
-function fixture(kind: ScopeKind = "local") {
+function fixture(
+  kind: ScopeKind = "local",
+  liveRunForWorkspace: () => { runId: string; threadId: string } | null = () => null,
+) {
   const stateDirectory = createTestScratchSync("chats-ipc-settings-");
   const workspace: RegistryEntry = {
     workspaceId: "workspace",
@@ -92,6 +96,8 @@ function fixture(kind: ScopeKind = "local") {
   const roomPostDelivery = vi.fn<
     (workspaceId: string, messageId: string) => "waiting" | "not-sent" | "withheld" | undefined
   >(() => undefined);
+  const recentAgentWork = vi.fn((_workspaceId: string): RecentThreadWork[] => []);
+  const forwardedThreadIds = vi.fn((_workspaceId: string): string[] => []);
   const storeMethods = {
     createThread: vi.fn<DesktopLinkedChatStore["createThread"]>(async () => thread),
     getThread: vi.fn<DesktopLinkedChatStore["getThread"]>(async () => ({
@@ -447,7 +453,9 @@ function fixture(kind: ScopeKind = "local") {
     automationCollectionOf: () => () => null,
     ensureGroupFolder,
     rememberRunModel,
-    liveThreadIdForWorkspace: () => null,
+    liveRunForWorkspace,
+    recentAgentWork,
+    forwardedThreadIds,
     subscribeChatWrites: () => () => undefined,
   });
   async function invoke(channel: string, payload: unknown, event: Event = { sender }) {
@@ -457,6 +465,8 @@ function fixture(kind: ScopeKind = "local") {
   }
   return {
     invoke,
+    recentAgentWork,
+    forwardedThreadIds,
     roomPostDelivery,
     workspace,
     message,
@@ -729,6 +739,63 @@ describe("listChatChannels Room sharing", () => {
     delete (h.workspace as { shareRoster?: unknown }).shareRoster;
     h.workspace.remote = { ownerUserId: "owner", serverUrl: "https://relay.test" };
     expect(await roomShared(h)).toBe(true);
+  });
+});
+
+describe("what agents did in each Room", () => {
+  const row = (id: string) => ({
+    id,
+    workspaceId: "workspace",
+    name: id,
+    slug: id,
+    kind: "channel" as const,
+    type: "both" as const,
+    purpose: "",
+    createdAtMs: 1,
+    updatedAtMs: 1,
+    threadCount: 1,
+    unreadCount: 0,
+  });
+  const run = (id: string, endedAtMs: number) => ({ id, finished: true, endedAtMs });
+  async function read(kind: ScopeKind, live?: string) {
+    const h = fixture(kind, () => (live ? { runId: "now", threadId: live } : null));
+    h.storeMethods.listChannels.mockResolvedValue([row("busy"), row("forwarded"), row("still")]);
+    h.storeMethods.findThreadChannelId.mockImplementation(async ({ threadId }) =>
+      threadId === "file" ? null : threadId.split("/")[0]!,
+    );
+    h.recentAgentWork.mockReturnValue([
+      { threadId: "busy/a", lastRun: run("new", 20) },
+      { threadId: "busy/b", lastRun: run("old", 10), lastPost: { id: "m", atMs: 15 } },
+      { threadId: "file", lastPost: { id: "n", atMs: 15 } },
+    ]);
+    h.forwardedThreadIds.mockReturnValue(["forwarded/a"]);
+    const { chats } = (await h.invoke(chatOperations.listChatUnread.channel, {
+      workspaceId: "workspace",
+    })) as { chats: { channelId: string; agentWork?: unknown }[] };
+    return Object.fromEntries(chats.map(({ channelId, agentWork }) => [channelId, agentWork]));
+  }
+
+  it("names the newest run and post of a Room's threads, and a forwarded message at work", async () => {
+    expect(await read("local")).toEqual({
+      busy: { forwarded: false, lastRun: run("new", 20), lastPost: { id: "m", atMs: 15 } },
+      forwarded: { forwarded: true },
+      still: undefined,
+    });
+  });
+
+  it("names the run at work, beside what is recent there", async () => {
+    const { busy, still } = await read("local", "busy/a");
+    expect(busy).toMatchObject({ runId: "now", lastRun: { id: "new" }, lastPost: { id: "m" } });
+    expect(still).toBeUndefined();
+    expect((await read("local", "still/a")).still).toEqual({ runId: "now", forwarded: false });
+  });
+
+  it("says nothing of it in a received share", async () => {
+    expect(await read("view", "busy/a")).toEqual({
+      busy: undefined,
+      forwarded: undefined,
+      still: undefined,
+    });
   });
 });
 

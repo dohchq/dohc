@@ -61,7 +61,7 @@ fn profiles_fresh_small_file_scan() {
                 size: file.size,
                 sha256: file.sha256.clone(),
                 mtime_ms: file.mtime_ms,
-                file_identity: None,
+                file_identity: file.file_identity,
             },
         )
     }));

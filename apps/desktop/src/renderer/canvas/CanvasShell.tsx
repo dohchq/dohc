@@ -128,6 +128,9 @@ import {
   type QuickSection,
   palette,
 } from "./CanvasFooter";
+import { AgentLightsContext } from "./AgentLight";
+import type { AgentLights } from "./agentLights";
+import { createAgentWatch } from "./agentWatch";
 import { CanvasFileIcon } from "./CanvasArtwork";
 import { CanvasThread, CanvasThreadPicker, type ThreadDrafts } from "./CanvasThreads";
 import { CollectionFieldMarksProvider } from "../collections/collectionFieldMarks";
@@ -1192,8 +1195,30 @@ function Desk({
   // Keep the last answer while chat activity rereads, so Running doesn't flicker away.
   const status = useWorkspaceQuery(session, {
     key: "runs",
-    load: () => bridge().listChatUnread({ workspaceId }),
+    load: async (signal) => {
+      try {
+        const answer = await bridge().listChatUnread({ workspaceId });
+        if (!signal.aborted) agentWatch.rooms(answer);
+        return answer;
+      } catch (error) {
+        if (!signal.aborted) agentWatch.roomsFailed();
+        throw error;
+      }
+    },
   });
+  const readRooms = useRef(status.retry);
+  readRooms.current = status.retry;
+  const agentWatch = useMemo(
+    () =>
+      createAgentWatch({
+        api: bridge(),
+        workspaceId,
+        sources: () => sources.current.values(),
+        readRooms: () => void readRooms.current(),
+      }),
+    [workspaceId],
+  );
+  useEffect(() => agentWatch.start(), [agentWatch]);
   const readRevision = useRef(revision);
   useEffect(() => {
     if (readRevision.current === revision) return;
@@ -1320,6 +1345,7 @@ function Desk({
     // answer replaces the entire cache, including unavailable references.
     if (resolved) sources.current = new Map(resolved);
   }, [resolved]);
+  useEffect(() => agentWatch.placed(), [agentWatch, resolved, localThreads]);
   // A file becomes large when it is placed, so a new list of placed files asks again.
   const placedFiles = [...(resolved?.values() ?? [])]
     .flatMap((source) => (source?.kind === "file" ? [source.path] : []))
@@ -2958,6 +2984,7 @@ function Desk({
             inkHere={inkHere}
             canAsk={canAskFor(record)}
             canExitFocus={visible && focusMode && !list && !menu}
+            agentLights={agentWatch.lights}
             localThreads={visible ? (localThreads ?? undefined) : undefined}
             loading={visible && localThreads === undefined && threads.error === null}
             threadsPending={visible ? threads.pending : false}
@@ -3839,6 +3866,7 @@ type CanvasLayerProps = {
   inkHere: boolean;
   canAsk: boolean;
   canExitFocus: boolean;
+  agentLights: AgentLights;
   localThreads: readonly CanvasThreadLink[] | undefined;
   loading: boolean;
   threadsPending: boolean;
@@ -3907,6 +3935,7 @@ const CanvasLayer = memo(function CanvasLayer({
   inkHere,
   canAsk,
   canExitFocus,
+  agentLights,
   localThreads,
   loading,
   threadsPending,
@@ -4042,6 +4071,11 @@ const CanvasLayer = memo(function CanvasLayer({
     }
     return next;
   }, [record.layout.cards, cards, sourceFor, visible, activeId, localThreads, versionId]);
+  const roomId = record.channel.id;
+  const lightsHere = useMemo(
+    () => ({ lights: agentLights, canvasId: canvas, roomId }),
+    [agentLights, canvas, roomId],
+  );
   const threadsByKey = useMemo(() => {
     if (!localThreads?.length) return null;
     const map = new Map<string, CanvasThreadLink>();
@@ -4503,37 +4537,39 @@ const CanvasLayer = memo(function CanvasLayer({
       aria-label={record.layout.title}
       data-current-canvas={visible ? canvas : undefined}
     >
-      <CanvasStage
-        ref={stageRef}
-        background={background}
-        visible={visible}
-        loading={loading}
-        seen={seen}
-        placements={placements}
-        ink={ink}
-        camera={camera}
-        wheelZoom={wheelZoom}
-        activeId={activeId}
-        expandedId={expandedId}
-        onExitFocus={onExitFocus}
-        zoomLabel={zoomLabel}
-        onCamera={onCamera}
-        onFocus={onFocus}
-        onMove={onMove}
-        onReuse={onReuse}
-        onExpand={onExpand}
-        onRemove={onRemove}
-        onAppAccess={onAppAccess}
-        onPublish={onPublish}
-        onShowRecords={onShowRecords}
-        onRoomSettings={contextForCard.openSettings}
-        onDropFiles={onDropFiles}
-        onNewNote={onNewNote}
-        onPaste={onPaste}
-        dropLabel={"Copy to " + record.layout.title}
-        renderTitle={renderTitle}
-        renderBody={renderBody}
-      />
+      <AgentLightsContext value={lightsHere}>
+        <CanvasStage
+          ref={stageRef}
+          background={background}
+          visible={visible}
+          loading={loading}
+          seen={seen}
+          placements={placements}
+          ink={ink}
+          camera={camera}
+          wheelZoom={wheelZoom}
+          activeId={activeId}
+          expandedId={expandedId}
+          onExitFocus={onExitFocus}
+          zoomLabel={zoomLabel}
+          onCamera={onCamera}
+          onFocus={onFocus}
+          onMove={onMove}
+          onReuse={onReuse}
+          onExpand={onExpand}
+          onRemove={onRemove}
+          onAppAccess={onAppAccess}
+          onPublish={onPublish}
+          onShowRecords={onShowRecords}
+          onRoomSettings={contextForCard.openSettings}
+          onDropFiles={onDropFiles}
+          onNewNote={onNewNote}
+          onPaste={onPaste}
+          dropLabel={"Copy to " + record.layout.title}
+          renderTitle={renderTitle}
+          renderBody={renderBody}
+        />
+      </AgentLightsContext>
       {visible && threadsError && (
         <button
           className="cv-btn cv-thread-retry"

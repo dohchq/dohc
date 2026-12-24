@@ -186,4 +186,17 @@ describe("DesktopRoot routing and links", () => {
     await screen.findByTestId("shared-workspace-view");
     expect(screen.queryByTestId("canvas-shell")).toBeNull();
   });
+
+  it("closes a link dialog opened on first run once a home opens", async () => {
+    const h = setup();
+    h.replace([]);
+    Object.assign(window.dohcDesktop!, {
+      takeConnectServerRequest: async () => "https://drive.example.com",
+    });
+    render(<DesktopRoot />);
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+    act(() => h.activate(workspace("a")));
+    await screen.findByTestId("canvas-shell");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
 });

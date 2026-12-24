@@ -55,6 +55,7 @@ import { flyToTab } from "./tabFlight";
 import type { Bounds, Camera, Move, MoveInput, Placement, Point } from "./types";
 import { isMain } from "../../canvasLayout";
 import { overlaps, widgetSize } from "./canvasPlacement";
+import { AgentLight } from "./AgentLight";
 import { isTypingAhead } from "./typeAhead";
 import { WidgetFrame } from "./WidgetSettings";
 import type { MenuEntry } from "../ui/Menu";
@@ -1595,6 +1596,12 @@ function CanvasStageInner(props: Props) {
                   </ErrorBoundary>
                 </ToastClearanceEnabled>
               </WidgetFrame>
+              <AgentLight
+                id={p.id}
+                source={p.source}
+                privateThread={p.privateThread}
+                zoom={expanded ? 1 : camera.zoom}
+              />
               {seen && (
                 <ChangeGlow
                   seen={seen}

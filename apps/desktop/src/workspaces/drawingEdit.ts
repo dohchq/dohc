@@ -35,7 +35,7 @@ export async function editDrawing(
 ): Promise<DrawingWrite> {
   let opened = false;
   const edited = sessions.editLiveDocument(
-    { workspaceId: input.workspaceId, path: input.path, kind: "scene" },
+    { workspaceId: input.workspaceId, path: input.path, kind: "scene", origin: input.origin },
     async (provider, path, session): Promise<DrawingWrite> => {
       opened = true;
       const settleNow = provider.settleNow;

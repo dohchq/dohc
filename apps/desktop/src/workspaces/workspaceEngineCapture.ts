@@ -24,6 +24,7 @@ import type { RecordEditSession } from "@dohc/automation-executor/collection-rec
 import { isCaptureRecoveryOrigin } from "@dohc/workspace-contracts/engine";
 import { loadMarkdownFrontmatter } from "@dohc/ydoc-projection/frontmatter";
 import { errorMessage } from "./workspaceError";
+import { writeApprovedFiles, type ApprovedFiles } from "./privateCopyFiles";
 import {
   HistoryStillPausedError,
   livePageBody,
@@ -769,6 +770,9 @@ export interface WorkspaceEngineCapture {
     resolution: WorkspaceVersionConflictResolution,
     pair?: { sourceVersionId: string; targetVersionId: string },
   ): Promise<WorkspaceVersionConflictResolveOutcome>;
+  // Writes the files a person approved from a private copy. Nothing is written
+  // unless every file is still as they saw it.
+  writeApprovedFiles(approved: ApprovedFiles): Promise<KeptPages>;
   // History reads: the active version's moment timeline and one
   // moment's full payload. Reads drain the capture chain first so the
   // timeline the UI paints always includes the batch whose onRecorded
@@ -8089,6 +8093,31 @@ export function createWorkspaceEngineCapture(
 
     updateVersionFromMain(versionId) {
       return mergeVersionPair(versionId, false);
+    },
+
+    writeApprovedFiles(approved) {
+      return enqueueVersionChange("merge a private copy", async () => {
+        const policy = await readPolicyForTask();
+        for (const step of approved.steps)
+          if (step.change !== "deleted") assertEngineWritablePath(step.path, policy);
+        const engine = await engineStore();
+        const versionId = await activeVersionIdOf(engine);
+        if (versionId !== ENGINE_MAIN_VERSION_ID)
+          throw new Error("Switch the workspace to Main before merging a private copy.");
+        await closePagesForVersionChange("Saved latest edits before merging");
+        // Look at the folder itself: the watcher can be behind another program.
+        await engine.reconcileCapture?.();
+        await engine.flushCapture?.();
+        await writeApprovedFiles(
+          engine,
+          { workspaceId, versionId, rootPath, assertPublished: requirePublishedWrite },
+          approved,
+        );
+        // Collections and links find the new files together. The files are in
+        // even if this fails, and the watcher looks again.
+        await engine.reconcileCapture?.().catch(() => undefined);
+        return {};
+      });
     },
 
     setVersionArchived(versionId, archived) {

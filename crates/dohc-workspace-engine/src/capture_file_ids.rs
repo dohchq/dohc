@@ -10,11 +10,12 @@
 //!   mtime, so no identity applies either.
 //! * The file names the workspace and the identity of the workspace's root
 //!   folder. A home restored or copied to another folder or disk has another
-//!   root, and the whole file is ignored. When the root's identity cannot be
-//!   read, the file is written with no root and no entries.
+//!   root, and the whole file is ignored, so the next scan reads every file
+//!   again. When the root's identity cannot be read, the file is written with
+//!   no root and no entries.
 //! * It keeps the entries the stat hints keep that have an identity: settled,
 //!   ordinary content, never a secret or narrowed path. Reads and writes are
-//!   best effort under the same size bound, a link is refused, and a write
+//!   best effort under a size bound, a link is refused, and a write
 //!   goes to a pending file renamed into place.
 //! * The stat hints keep their format, and an older engine ignores this file.
 //!
@@ -49,6 +50,13 @@ pub(crate) const FILE_IDS_FILE_NAME: &str = "capture-file-ids";
 const FILE_IDS_PENDING_NAME: &str = "capture-file-ids.pending";
 const MAGIC: &[u8; 8] = b"DOHCFID\0";
 const FORMAT_VERSION: u32 = 1;
+/// Room for every file whose stat hint fits in that file: about 645,000 at
+/// most, each 25 bytes longer here. A file left out is read at every open.
+const MAX_FILE_IDS_FILE_BYTES: u64 = 48 * 1024 * 1024;
+const _: () = assert!(
+    MAX_STAT_HINTS_FILE_BYTES + (MAX_STAT_HINTS_FILE_BYTES / 52 + 1) * IDENTITY_BYTES as u64
+        <= MAX_FILE_IDS_FILE_BYTES
+);
 const MAX_ENTRIES: usize = 1_000_000;
 const MAX_WORKSPACE_ID_BYTES: usize = 1_024;
 const MAX_PATH_BYTES: usize = dohc_engine_files::policy::MAX_CANONICAL_WORKSPACE_PATH_BYTES;
@@ -184,7 +192,7 @@ pub(crate) fn encode(
             return None;
         }
         total_len = total_len.checked_add((ENTRY_FIXED_BYTES + path.len()) as u64)?;
-        if total_len > MAX_STAT_HINTS_FILE_BYTES {
+        if total_len > MAX_FILE_IDS_FILE_BYTES {
             return None;
         }
     }
@@ -213,7 +221,7 @@ pub(crate) fn encode(
 /// but an exact, intact, current-format file for this workspace and root
 /// decodes to `None`.
 pub(crate) fn decode(bytes: &[u8], workspace_id: &str, root: FileIdentity) -> Option<FileIds> {
-    if bytes.len() as u64 > MAX_STAT_HINTS_FILE_BYTES {
+    if bytes.len() as u64 > MAX_FILE_IDS_FILE_BYTES {
         return None;
     }
     let body_len = bytes.len().checked_sub(DIGEST_BYTES)?;
@@ -229,7 +237,7 @@ pub(crate) fn decode(bytes: &[u8], workspace_id: &str, root: FileIdentity) -> Op
     if id_len > MAX_WORKSPACE_ID_BYTES || reader.take(id_len)? != workspace_id.as_bytes() {
         return None;
     }
-    if take_identity(&mut reader)? != Some(root) {
+    if take_identity(&mut reader)?.is_none_or(|saved| saved.replaced_by(root)) {
         return None;
     }
     let count = reader.u32()? as usize;
@@ -278,7 +286,7 @@ pub(crate) fn read_file_ids(
     workspace_id: &str,
     root: FileIdentity,
 ) -> (FileIds, Option<[u8; 32]>) {
-    match read_sidecar(store_folder, FILE_IDS_FILE_NAME) {
+    match read_sidecar(store_folder, FILE_IDS_FILE_NAME, MAX_FILE_IDS_FILE_BYTES) {
         Ok(Some(bytes)) => match decode(&bytes, workspace_id, root) {
             Some(file_ids) => (file_ids, digest_of(&bytes)),
             None => {
@@ -304,5 +312,6 @@ pub(crate) fn write_file_ids(store_folder: &Path, encoded: &[u8]) -> std::io::Re
         FILE_IDS_FILE_NAME,
         FILE_IDS_PENDING_NAME,
         encoded,
+        MAX_FILE_IDS_FILE_BYTES,
     )
 }

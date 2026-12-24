@@ -3243,6 +3243,18 @@ export const ListChatUnreadResult = z.object({
       title: z.string().min(1).max(CHAT_CHANNEL_NAME_MAX).optional(),
       folderPath: PATH_STRING.optional(),
       activeRun: z.boolean().optional(),
+      // What agents did in it in the last minute, and whether a thread the
+      // person linked is working on its message. Absent in a received share.
+      agentWork: z
+        .object({
+          runId: z.string().min(1).optional(),
+          forwarded: z.boolean(),
+          lastRun: z
+            .object({ id: z.string().min(1), finished: z.boolean(), endedAtMs: z.number() })
+            .optional(),
+          lastPost: z.object({ id: z.string().min(1), atMs: z.number() }).optional(),
+        })
+        .optional(),
     }),
   ),
 });
@@ -8850,6 +8862,17 @@ export const CanvasThreadView = z.strictObject({
   finishedAtMs: z.strictObject({ main: z.array(z.number()), child: z.array(z.number()) }),
 });
 export type CanvasThreadView = z.infer<typeof CanvasThreadView>;
+// What agents do in a linked thread, and in the subagents under it.
+export const CanvasThreadWork = z.strictObject({
+  linkId: z.uuid(),
+  working: z.boolean(),
+  runIds: z.array(z.string()),
+  // The newest run seen to end since dohc began to look.
+  lastRun: z
+    .strictObject({ id: z.string(), finished: z.boolean(), endedAtMs: z.number() })
+    .optional(),
+});
+export type CanvasThreadWork = z.infer<typeof CanvasThreadWork>;
 export const canvasThreadOperations = {
   listCanvasThreads: {
     capabilityId: "agent.thread.canvas.read",
@@ -8858,6 +8881,17 @@ export const canvasThreadOperations = {
     payload: z.strictObject(CanvasThreadScope),
     // null means this account cannot use private threads here. An owner with none gets [].
     result: z.array(CanvasThreadLink).nullable(),
+    guard: "active-workspace",
+    inactiveMessage: "Open this home to use its agent threads.",
+  },
+  readCanvasThreadWork: {
+    capabilityId: "agent.thread.canvas.read",
+    scope: "workspace",
+    channel: "desktop:read-canvas-thread-work",
+    // `fresh` shares no answer that another read got just before.
+    payload: z.strictObject({ workspaceId: z.string().min(1), fresh: z.boolean().optional() }),
+    // Every thread linked to a canvas of this home.
+    result: z.array(CanvasThreadWork),
     guard: "active-workspace",
     inactiveMessage: "Open this home to use its agent threads.",
   },
@@ -10223,6 +10257,12 @@ export const windowEvents = {
   collectionAutomationsChanged: {
     channel: "desktop:collection-automations-changed",
     payload: WorkspaceIdPayload,
+    audience: "workspace",
+  },
+  // An agent's edit reached an open page or drawing, before History has it.
+  agentEditShown: {
+    channel: "desktop:agent-edit-shown",
+    payload: z.strictObject({ workspaceId: WORKSPACE_ID, path: PATH_STRING }),
     audience: "workspace",
   },
   // A change to a Collection's fields or rules applied, from any window or
