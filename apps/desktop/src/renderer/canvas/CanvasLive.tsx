@@ -423,17 +423,18 @@ function CanvasApp({
   ]);
   const temporary = view.state.status === "open" && view.state.temporary;
   const automatic = view.state.status === "open" && view.state.autoUpdate;
-  const launch = view.state.status === "open" ? view.state.launch : undefined;
-  const started = useRef<number | undefined>(undefined);
-  // The launch whose automatic live reload has answered or run out of time, whether it turned on or not.
-  const [answered, setAnswered] = useState<number | undefined>(undefined);
+  const launch = view.state.status === "open" ? view.state.launch : 0;
+  const started = useRef(0);
+  // The latest launch whose automatic live reload has answered or run out of time, whether it turned on or not. An
+  // earlier launch can answer after a later one has run out of time.
+  const [answered, setAnswered] = useState(0);
   const { framed, liveReload, toggleLiveReload } = view;
   useEffect(() => {
     if (!automatic || !framed || started.current === launch) return;
     started.current = launch;
     void (async () => {
       if (!liveReload) await toggleLiveReload();
-      if (started.current === launch) setAnswered(launch);
+      setAnswered((latest) => Math.max(latest, launch));
     })();
   }, [automatic, framed, launch, liveReload, toggleLiveReload]);
   // An app whose page never finishes loading never starts live reload, so its changes still need the check.

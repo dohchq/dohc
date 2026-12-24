@@ -106,10 +106,12 @@ it("offers the update for an app whose page never finishes loading", async () =>
 });
 
 it("keeps offering the update when an earlier launch's live reload answers late", async () => {
+  vi.useFakeTimers();
   const { rerender } = render(widget());
+  view.framed = false;
   view.state = { ...view.state, launch: 2 };
   rerender(widget(false));
-  await act(async () => attempts[1]!());
+  await act(() => vi.advanceTimersByTimeAsync(10_000));
   expect(screen.getByRole("button", { name: "Review update" })).toBeTruthy();
   await act(async () => attempts[0]!());
   expect(screen.getByRole("button", { name: "Review update" })).toBeTruthy();
