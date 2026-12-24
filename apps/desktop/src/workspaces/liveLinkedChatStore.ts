@@ -9,7 +9,7 @@ import {
   type ChatFeedPage,
   type LinkedChatStore,
 } from "@dohc/workspace-contracts/engine";
-import type { OpenQuestions } from "@dohc/workspace-contracts/open-questions";
+import type { HomeOpenQuestions } from "@dohc/workspace-contracts/open-questions";
 import type {
   EngineWorkspace,
   EngineWorkspaceRunOptions,
@@ -28,7 +28,7 @@ export interface DesktopLinkedChatStore extends LinkedChatStore {
   listOpenQuestions(input: {
     workspaceId: string;
     ownerUserId: string | null;
-  }): Promise<OpenQuestions>;
+  }): Promise<HomeOpenQuestions>;
 }
 
 export interface DesktopLinkedChatStoreOptions {

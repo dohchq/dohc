@@ -2484,11 +2484,16 @@ export class ChatsLoopbackEngine implements EngineTransport {
         (left, right) => right.createdAtMs - left.createdAtMs || compareText(right.id, left.id),
       );
     return jsonResult({
-      questions: asked.slice(0, OPEN_QUESTIONS_MAX).map((message) => ({
-        threadId: message.threadId,
-        messageId: message.id,
-        askedAtMs: message.createdAtMs,
-      })),
+      questions: asked.slice(0, OPEN_QUESTIONS_MAX).map((message) => {
+        const thread = state.threads.get(message.threadId);
+        return {
+          threadId: message.threadId,
+          messageId: message.id,
+          askedAtMs: message.createdAtMs,
+          channelId: thread?.channelId ?? null,
+          lane: thread?.lane ?? "posts",
+        };
+      }),
       truncated: asked.length > OPEN_QUESTIONS_MAX,
     });
   }

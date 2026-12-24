@@ -29,6 +29,7 @@
 
 mod deleted;
 mod dispatch;
+mod open_questions;
 mod pending_replay;
 mod reactions;
 mod receipts;
@@ -40,6 +41,7 @@ pub use deleted::{
     MESSAGE_TOMBSTONE_OP_KIND, deleted_message, erase_deleted_message, insert_deleted_message,
     record_message_delete,
 };
+pub use open_questions::{OPEN_QUESTIONS_MAX, OpenQuestion, OpenQuestions};
 pub use pending_replay::{
     replay_pending_chat_coordinates_for_change, replay_ready_pending_chat_coordinates,
 };

@@ -1130,6 +1130,10 @@ impl EngineService {
                 self.chats_decisions_list_for_thread(&ctx, request.workspace, request.params)
                     .await?
             }
+            "chats.decisions.listOpen" => {
+                self.chats_decisions_list_open(&ctx, request.workspace, request.params)
+                    .await?
+            }
             "chats.reactions.set" => {
                 self.chats_reactions_set(
                     &ctx,

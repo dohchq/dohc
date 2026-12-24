@@ -850,6 +850,41 @@ account's workspaces, and says its list is cut short when there are more.
 
 See the [open question tests](../../services/sync-relay/src/openQuestions.test.ts).
 
+## A home lists its own agents' questions on this computer
+
+The desktop's `listOpenQuestions` reads one home from the engine on this
+computer, with no account and no network. The window names only the workspace.
+The main process reads the account that owns it from its own records, and
+refuses a received share or a joined workspace.
+
+A question counts only when an agent wrote it, and its message has the owner's
+account or none. The relay admits a message's author account from the signed-in
+sender and refuses a message without one. The engine never sends a message with
+no account, so one was written on this computer. A display name never counts.
+So a question asked by a recipient of a share, or by that person's agent, is
+left out.
+
+Also left out are deleted and answered questions, chats on hidden files, direct
+messages, and Groups joined from another person's share, whose own relay vouches
+for their authors. A file counts as hidden by its paths now, or once deleted by
+its last path and the paths its chats recorded. The answer doesn't say what a
+rule left out.
+
+The answer holds IDs, the time asked and the thread's place, and none of the
+question's words. It authorizes nothing. As on the phone, a share recipient who
+can write to a Room can send a valid decision that marks a question open or
+resolved.
+
+Each read walks at most 100,000 of the workspace's decisions, looks up at most
+10,000 open ones and lists 200. Past any of these it says its list is cut short.
+
+The CLI and MCP don't offer this list. Their chat reads already show the open
+questions in the chats an agent reads, and a list across a home would tell any
+agent run what every other agent is waiting for.
+
+See the [engine tests](../../crates/dohc-engine-domain/tests/chats_open_questions.rs)
+and the [bridge tests](../../apps/desktop/src/ipc/chatsIpc.test.ts).
+
 ## A phone answers an agent's question from its alert
 
 An iPhone can send a reply typed in an alert, without opening dohc. iOS asks for the phone to be

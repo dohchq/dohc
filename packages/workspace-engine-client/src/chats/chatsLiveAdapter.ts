@@ -18,7 +18,7 @@ import type {
   ChatThreadLane,
 } from "@dohc/workspace-contracts/engine";
 import type { ChatWorkReport } from "@dohc/workspace-contracts/chat-work";
-import type { OpenQuestions } from "@dohc/workspace-contracts/open-questions";
+import type { HomeOpenQuestions } from "@dohc/workspace-contracts/open-questions";
 import {
   CHATS_METHOD,
   decodeChatsResult,
@@ -566,7 +566,7 @@ export class ChatsLiveAdapter {
   async listOpenQuestions(input: {
     workspaceId: string;
     ownerUserId: string | null;
-  }): Promise<OpenQuestions> {
+  }): Promise<HomeOpenQuestions> {
     this.assertWorkspace(input.workspaceId);
     const { questions, truncated } = await this.request(CHATS_METHOD.decisionsListOpen, {
       ownerUserId: input.ownerUserId,

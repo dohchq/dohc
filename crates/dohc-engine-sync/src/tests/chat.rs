@@ -1725,3 +1725,65 @@ fn a_pulled_message_naming_agents_to_wake_starts_no_run() {
     assert_eq!(messages, 1, "the pulled message is kept");
     assert_eq!(runs, 0, "a pulled message must not start an agent run");
 }
+
+/// The questions a home owned by `owner` lists.
+fn open_questions(engine: &mut EngineStore) -> Vec<String> {
+    dohc_engine_domain::LinkedChatStore::new(engine)
+        .open_questions("ws", Some("owner"))
+        .expect("open questions")
+        .questions
+        .into_iter()
+        .map(|question| question.message_id)
+        .collect()
+}
+
+#[test]
+fn a_home_lists_its_agents_questions_from_another_computer_until_one_is_answered_there() {
+    let (_scratch, _path, mut engine) = open_store();
+    imported_chat_fixture(&mut engine, "peer");
+    let mut seq = 3;
+    let mut apply = |engine: &mut EngineStore, origin: &str, kind: &str, payload| {
+        let op = envelope(origin, seq, kind, payload);
+        seq += 1;
+        apply_chat_envelope(engine, &op, &NoFaults).expect("apply");
+    };
+    for (id, account) in [
+        ("asked", "owner"),
+        ("deleted", "owner"),
+        ("recipients", "recipient"),
+    ] {
+        let mut message = message_append(id, "thread-imported", "Ship it?");
+        message["authorKind"] = json!("agent");
+        message["authorUserId"] = json!(account);
+        apply(&mut engine, "peer", "chat.message.append", message);
+        apply(
+            &mut engine,
+            "peer",
+            "chat.decision.set",
+            json!({
+                "threadId": "thread-imported", "messageId": id, "state": "open", "atMs": 30,
+            }),
+        );
+    }
+    assert_eq!(open_questions(&mut engine), ["deleted", "asked"]);
+
+    let delete = envelope(
+        DELETE_ORIGIN,
+        0,
+        "chat.message.delete",
+        message_delete("deleted", "thread-imported"),
+    );
+    apply_chat_envelope(&mut engine, &delete, &NoFaults).expect("delete");
+    assert_eq!(open_questions(&mut engine), ["asked"]);
+
+    apply(
+        &mut engine,
+        "peer",
+        "chat.decision.set",
+        json!({
+            "threadId": "thread-imported", "messageId": "asked", "state": "resolved",
+            "atMs": 40, "resolvedByMessageId": "message-imported",
+        }),
+    );
+    assert_eq!(open_questions(&mut engine), Vec::<String>::new());
+}

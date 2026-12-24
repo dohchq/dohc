@@ -19,10 +19,23 @@ export const OpenQuestion = z.object({
 });
 export type OpenQuestion = z.output<typeof OpenQuestion>;
 
+const listOf = <Question extends z.ZodType>(question: Question) =>
+  z.object({
+    questions: z.array(question).max(OPEN_QUESTIONS_MAX),
+    /** There are, or may be, more than it lists. Never say nothing needs the person from a list cut short. */
+    truncated: z.boolean(),
+  });
+
 /** The open questions one read found, the last asked first. */
-export const OpenQuestions = z.object({
-  questions: z.array(OpenQuestion).max(OPEN_QUESTIONS_MAX),
-  /** There are, or may be, more than it lists. Never say nothing needs the person from a list cut short. */
-  truncated: z.boolean(),
-});
+export const OpenQuestions = listOf(OpenQuestion);
 export type OpenQuestions = z.output<typeof OpenQuestions>;
+
+/** An open question in a home on this computer, with where its thread is. The phone's list doesn't say. */
+const HomeOpenQuestion = OpenQuestion.extend({
+  /** The thread's Group or agent chat, or null for a chat on a file. */
+  channelId: id.nullable(),
+  lane: z.enum(["posts", "chat"]),
+});
+/** The open questions in one home on this computer, the last asked first. */
+export const HomeOpenQuestions = listOf(HomeOpenQuestion);
+export type HomeOpenQuestions = z.output<typeof HomeOpenQuestions>;
