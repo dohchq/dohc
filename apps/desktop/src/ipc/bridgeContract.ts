@@ -6556,7 +6556,10 @@ export const LiveDraftRecoveryRecord = z
   })
   .strict();
 export type LiveDraftRecoveryRecord = z.infer<typeof LiveDraftRecoveryRecord>;
-export const LiveDraftRecoveryChangedEvent = z.object({ workspaceId: WORKSPACE_ID }).strict();
+export const LiveDraftRecoveryChangedEvent = z
+  // `kept` names a page whose unsaved text a version change just set aside.
+  .object({ workspaceId: WORKSPACE_ID, kept: PATH_STRING.optional() })
+  .strict();
 export type LiveDraftRecoveryChangedEvent = z.infer<typeof LiveDraftRecoveryChangedEvent>;
 const SET_ASIDE_DRAFT_KEY = z
   .string()
