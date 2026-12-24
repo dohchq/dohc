@@ -102,6 +102,7 @@ function phoneWorkspace(workspace: AccountWorkspace): PhoneWorkspace {
     color: markColor(workspace.workspaceId),
     canOpen: workspace.canOpen,
     fileWritesAvailable: workspace.fileWritesAvailable,
+    deletedFilesAvailable: workspace.deletedFilesAvailable,
     sections: [],
   };
 }

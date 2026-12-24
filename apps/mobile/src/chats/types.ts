@@ -44,5 +44,7 @@ export interface PhoneWorkspace {
   readonly canOpen?: boolean;
   /** Whether the server supports owner file lifecycle writes for this workspace. */
   readonly fileWritesAvailable?: boolean;
+  /** Whether the server lists this workspace's deleted pages. */
+  readonly deletedFilesAvailable?: boolean;
   readonly sections: readonly ChatSection[];
 }
