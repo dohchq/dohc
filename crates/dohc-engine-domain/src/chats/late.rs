@@ -339,9 +339,7 @@ pub(super) fn take_covered_late_messages(
 ///
 /// `page` names the messages the record's mark read, some of which may already
 /// be stored here as late, and those the relay took after it, which whoever
-/// made the mark had not seen. `waited_from` is the relay's place for a record
-/// that waited here while later ones applied: what the relay took after it is
-/// unread too.
+/// made the mark had not seen.
 ///
 /// Answers the first named message this copy does not hold yet. The caller
 /// parks the record on it and applies the record again when it arrives.
@@ -350,7 +348,6 @@ pub fn apply_account_thread_read(
     cell: &AccountThreadReadCell<'_>,
     late_message_ids: Option<&[String]>,
     page: &PageReads,
-    waited_from: Option<i64>,
 ) -> Result<Option<String>, DomainError> {
     let before: Option<((i64, String), bool)> = tx
         .query_row(
@@ -383,26 +380,13 @@ pub fn apply_account_thread_read(
         let arrived_later = page
             .late
             .get(&(cell.account_user_id.to_owned(), cell.thread_id.to_owned()));
-        let passed = match waited_from {
-            Some(relay_seq) => {
-                let from = before.as_ref().map(|(place, _)| place);
-                taken_after(tx, cell, from, relay_seq)?
-            }
-            None => Vec::new(),
-        };
-        let late = arrived_later
-            .into_iter()
-            .flatten()
-            .map(|id| &**id)
-            .chain(passed.iter().map(String::as_str))
-            .collect();
         // One at or before a mark that kept late messages already has its
         // row, or was read.
         let (after_at_ms, after_id) = before
             .filter(|(_, keeps_late)| *keeps_late)
             .map(|(place, _)| place)
             .unzip();
-        for message_id in without_read_in_page(tx, cell, late, page)? {
+        for message_id in unread_of_page(tx, cell, arrived_later, page)? {
             tx.prepare_cached(
                 "INSERT OR IGNORE INTO chat_late_messages \
                  (workspace_id, reader_kind, reader_id, thread_id, message_id, created_at_ms) \
@@ -455,58 +439,27 @@ pub(super) fn read_named_messages(
     Ok(missing)
 }
 
-/// The messages stored here that a mark moves past, `from` the place before
-/// it, though the relay took them after the mark at `relay_seq`.
-fn taken_after(
+/// Those of a page's late messages that no mark set here has read yet.
+fn unread_of_page<'a>(
     tx: &Transaction<'_>,
     cell: &AccountThreadReadCell<'_>,
-    from: Option<&(i64, String)>,
-    relay_seq: i64,
-) -> Result<Vec<String>, DomainError> {
-    let (from_at_ms, from_id) = from.map_or((i64::MIN, ""), |(at_ms, id)| (*at_ms, id.as_str()));
-    tx.prepare_cached(
-        "SELECT message_id FROM chat_messages \
-         WHERE workspace_id = ?1 AND thread_id = ?2 \
-           AND (created_at_ms, message_id) > (?3, ?4) \
-           AND (created_at_ms, message_id) < (?5, ?6) AND relay_seq > ?7",
-    )
-    .map_err(DomainError::sql_corrupt)?
-    .query_map(
-        params![
-            cell.workspace_id,
-            cell.thread_id,
-            from_at_ms,
-            from_id,
-            cell.created_at_ms,
-            cell.message_id,
-            relay_seq
-        ],
-        |row| row.get(0),
-    )
-    .map_err(DomainError::sql_corrupt)?
-    .collect::<Result<_, _>>()
-    .map_err(DomainError::sql_corrupt)
-}
-
-/// Those of `late` that no mark of the page set here has read yet.
-fn without_read_in_page<'a>(
-    tx: &Transaction<'_>,
-    cell: &AccountThreadReadCell<'_>,
-    mut late: BTreeSet<&'a str>,
+    late: Option<&'a BTreeSet<Arc<str>>>,
     page: &PageReads,
-) -> Result<BTreeSet<&'a str>, DomainError> {
+) -> Result<Vec<&'a Arc<str>>, DomainError> {
+    let Some(late) = late else {
+        return Ok(Vec::new());
+    };
+    let mut read = BTreeSet::new();
     for mark in &page.marks {
         if mark.account_user_id == cell.account_user_id
             && mark.thread_id == cell.thread_id
-            && mark.read.iter().any(|id| late.contains(&**id))
+            && !mark.read.is_disjoint(late)
             && has_applied(tx, cell.workspace_id, mark)?
         {
-            for id in &mark.read {
-                late.remove(&**id);
-            }
+            read.extend(&mark.read);
         }
     }
-    Ok(late)
+    Ok(late.iter().filter(|id| !read.contains(id)).collect())
 }
 
 /// Read the messages of its page that a record's mark read, where they are

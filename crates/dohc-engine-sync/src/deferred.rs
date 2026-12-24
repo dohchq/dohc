@@ -581,19 +581,23 @@ pub fn waiting_versions(
     })
 }
 
-/// Whether `op` waited here. Its row stays until the pass that applies it
-/// has reported.
-pub(crate) fn is_retained(
-    tx: &rusqlite::Transaction<'_>,
-    op: &ReplicationEnvelope,
-) -> Result<bool, SyncError> {
-    tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM relay_deferred_ops
-         WHERE workspace_id=?1 AND origin_id=?2 AND origin_seq=?3)",
-        params![op.workspace_id, op.origin_id, op.origin_seq],
-        |row| row.get(0),
-    )
-    .map_err(SyncError::corrupt)
+/// The retained ops of one kind still to apply.
+pub(crate) fn waiting_of_kind(
+    conn: &Connection,
+    workspace: &str,
+    op_kind: &str,
+) -> Result<Vec<ReplicationEnvelope>, SyncError> {
+    conn.prepare_cached(&format!(
+        "SELECT d.envelope_json FROM relay_deferred_ops d WHERE d.workspace_id=?1
+         AND json_extract(d.envelope_json,'$.opKind')=?2 AND {UNAPPLIED}"
+    ))
+    .map_err(SyncError::corrupt)?
+    .query_map(params![workspace, op_kind], |row| row.get::<_, String>(0))
+    .map_err(SyncError::corrupt)?
+    .map(|encoded| {
+        serde_json::from_str(&encoded.map_err(SyncError::corrupt)?).map_err(SyncError::corrupt)
+    })
+    .collect()
 }
 
 pub(crate) fn has_unapplied(store: &EngineStore, workspace: &str) -> Result<bool, RelayError> {

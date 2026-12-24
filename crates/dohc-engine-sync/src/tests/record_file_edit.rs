@@ -1,5 +1,5 @@
 use super::chat::{account_thread_mark, imported_chat_fixture, seed_owner_account};
-use super::late_messages::{at_relay, post, read, unread};
+use super::late_messages::{in_thread, post, read, second_thread, unread};
 use super::*;
 use dohc_engine_collab::{
     ContentKind, DocKey, LeaseRegistry, LocalAppend, MarkerCreation, Regime, WriterDocCache, Ydoc,
@@ -780,53 +780,174 @@ fn a_crash_between_a_held_save_and_the_next_file_loses_nothing() {
     assert_eq!(moments(&b, "packing-saved"), 1);
 }
 
-/// D's read waits with D's Apollo save. The relay took a message with an
-/// earlier time after it, so whoever made the read had not seen that one.
-#[test]
-fn a_read_waiting_on_a_conflict_leaves_a_later_message_unread() {
-    let (planned, flown) = (md(PLANNED), md(FLOWN));
-    let splashed = format!("{flown}\nSplashed down.\n");
-    let (_a_scratch, mut a) = device("device-a");
-    let created = a_creates_apollo(&mut a, &planned);
-    let (_d_scratch, mut d) = device("device-d");
-    hydrate(&mut d, &[SCHEMA, &planned]);
-    for op in &created {
-        deliver(&mut d, op, &NoLiveLeases).expect("D pulls A's record");
-    }
-    let (_b_scratch, _b_path, mut b) = device_b(&created, &planned);
-    seed_owner_account(&mut b, "owner");
-    imported_chat_fixture(&mut b, "peer");
-    b_opens(&mut b, &richdoc(&planned), &planned, &[NOTES]);
-    let flown_op = a_saves(&mut a, RECORD, RECORD_PATH, &flown, "apollo-flown", 30);
-    pull(&mut b, 2, std::slice::from_ref(&flown_op), &[&flown]);
-    let splashed_op = a_saves(
-        &mut d,
-        RECORD,
-        RECORD_PATH,
-        &splashed,
-        "apollo-splashed",
-        50,
-    );
-    let read_seq = splashed_op.origin_seq + 1;
-    // Written offline, so its record is the oldest of the page.
-    let mut late = post("cy-laptop", 0, "late", 1_000);
-    late.recorded_at_ms = 1;
-    let ops = [
-        splashed_op,
-        post("ana-laptop", 0, "seen", 1_500),
-        post("ana-phone", 0, "newer", 2_000),
-        read("device-d", read_seq, (2_000, "newer"), &[]),
-        late,
-    ];
-    let ops: Vec<_> = (4..).zip(ops).map(|(at, op)| at_relay(at, op)).collect();
-    assert!(pull(&mut b, 3, &ops, &[&splashed]), "D's work waits");
-    assert_eq!(account_thread_mark(&b, "thread-imported"), None);
+/// B with Apollo in conflict, and D's later save of Apollo, which waits there
+/// with everything D recorded after it. The relay's next place is 4.
+struct Waiting {
+    b: EngineStore,
+    save: ReplicationEnvelope,
+    saved: String,
+    next: i64,
+    _scratch: ScratchDir,
+}
 
-    resolve(&mut b, ResolveConflictKind::KeepCurrent);
-    assert!(!pull(&mut b, 8, &[], &[]), "nothing waits");
+impl Waiting {
+    fn new() -> Self {
+        let (planned, flown) = (md(PLANNED), md(FLOWN));
+        let saved = format!("{flown}\nSplashed down.\n");
+        let (_a_scratch, mut a) = device("device-a");
+        let created = a_creates_apollo(&mut a, &planned);
+        let (_d_scratch, mut d) = device("device-d");
+        hydrate(&mut d, &[SCHEMA, &planned]);
+        for op in &created {
+            deliver(&mut d, op, &NoLiveLeases).expect("D pulls A's record");
+        }
+        let (scratch, _path, mut b) = device_b(&created, &planned);
+        seed_owner_account(&mut b, "owner");
+        imported_chat_fixture(&mut b, "peer");
+        b_opens(&mut b, &richdoc(&planned), &planned, &[NOTES]);
+        let flown_op = a_saves(&mut a, RECORD, RECORD_PATH, &flown, "apollo-flown", 30);
+        pull(&mut b, 2, std::slice::from_ref(&flown_op), &[&flown]);
+        let save = a_saves(&mut d, RECORD, RECORD_PATH, &saved, "apollo-splashed", 50);
+        Self {
+            b,
+            save,
+            saved,
+            next: 4,
+            _scratch: scratch,
+        }
+    }
+
+    /// D's nth record after its save.
+    fn from_d(&self, nth: i64, mut op: ReplicationEnvelope) -> ReplicationEnvelope {
+        op.origin_id.clone_from(&self.save.origin_id);
+        op.origin_seq = self.save.origin_seq + nth;
+        op
+    }
+
+    /// Pulls one page in relay order, each record with the time it was made,
+    /// which is the order the page applies in. Answers whether work waits.
+    fn pull(&mut self, page: Vec<(i64, ReplicationEnvelope)>) -> bool {
+        let from = self.next - 1;
+        let ops: Vec<_> = (self.next..)
+            .zip(page)
+            .map(|(relay_seq, (made_at_ms, mut op))| {
+                op.relay_seq = Some(relay_seq);
+                op.recorded_at_ms = made_at_ms;
+                op
+            })
+            .collect();
+        self.next += i64::try_from(ops.len()).unwrap();
+        pull(&mut self.b, from, &ops, &[&self.saved])
+    }
+
+    /// Resolves Apollo, so what D recorded applies with the next page.
+    fn resolve(&mut self) {
+        resolve(&mut self.b, ResolveConflictKind::KeepCurrent);
+    }
+}
+
+/// A read waits with D's Apollo save, or for a message that does. The relay
+/// took a message with an earlier time after it, so whoever made the read had
+/// not seen that one.
+#[test]
+fn a_read_that_waited_leaves_a_later_message_unread() {
+    for read_waits_itself in [true, false] {
+        let mut home = Waiting::new();
+        let newer = post("ana-phone", 0, "newer", 2_000);
+        let mark = read("my-laptop", 0, (2_000, "newer"), &[]);
+        let (newer, mark) = if read_waits_itself {
+            (newer, home.from_d(1, mark))
+        } else {
+            (home.from_d(1, newer), mark)
+        };
+        let page = vec![
+            (50, home.save.clone()),
+            (60, post("ana-laptop", 0, "seen", 1_500)),
+            (70, newer),
+            (80, mark),
+            // Written offline, so its record is the oldest of the page.
+            (1, post("cy-laptop", 0, "late", 1_000)),
+        ];
+        assert!(home.pull(page), "D's work waits");
+        assert_eq!(account_thread_mark(&home.b, "thread-imported"), None);
+
+        home.resolve();
+        assert!(!home.pull(Vec::new()), "nothing waits");
+        assert_eq!(
+            account_thread_mark(&home.b, "thread-imported"),
+            Some((2_000, "newer".to_owned()))
+        );
+        assert_eq!(unread(&mut home.b).0, 1, "only the later message");
+    }
+}
+
+/// The message a read names waits for its thread, which D made and which waits
+/// with D's save. The read arrives once nothing holds it.
+#[test]
+fn a_read_through_a_message_that_waited_leaves_a_later_one_unread() {
+    let mut home = Waiting::new();
+    let thread = home.from_d(1, second_thread());
+    let page = vec![
+        (50, home.save.clone()),
+        (51, thread),
+        (60, in_thread(post("ana-laptop", 0, "seen", 2_000))),
+        (61, read("my-laptop", 0, (20, "message-imported"), &[])),
+    ];
+    assert!(home.pull(page), "D's work waits");
+    assert_eq!(unread(&mut home.b).0, 0);
+
+    home.resolve();
+    let page = vec![
+        (80, in_thread(read("my-laptop", 1, (2_000, "seen"), &[]))),
+        (70, in_thread(post("cy-laptop", 0, "late", 1_000))),
+    ];
+    assert!(!home.pull(page), "nothing waits");
     assert_eq!(
-        account_thread_mark(&b, "thread-imported"),
-        Some((2_000, "newer".to_owned()))
+        account_thread_mark(&home.b, "thread-2"),
+        Some((2_000, "seen".to_owned()))
     );
-    assert_eq!(unread(&mut b).0, 1, "only the later message");
+    assert_eq!(unread(&mut home.b).0, 1, "only the later message");
+}
+
+/// The owner posts after a late message they had not seen. Their post reads
+/// the thread through itself and names no late message. An earlier read that
+/// still waits, or applies with it, shows that the message was late.
+#[test]
+fn a_post_after_a_read_that_waits_leaves_a_late_message_unread() {
+    for (pages, resolves_first) in [(1, true), (1, false), (2, true), (2, false)] {
+        let mut home = Waiting::new();
+        let seen = home.from_d(1, post("ana-laptop", 0, "seen", 2_000));
+        let page = vec![
+            (50, home.save.clone()),
+            (60, seen),
+            (70, read("my-laptop", 0, (2_000, "seen"), &[])),
+        ];
+        assert!(home.pull(page), "D's work waits");
+        let late = (80, post("cy-laptop", 0, "late", 1_000));
+        let mut mine = post("my-phone", 0, "mine", 3_000);
+        mine.payload["authorUserId"] = json!("owner");
+        let posted = [(90, mine), (91, read("my-phone", 1, (3_000, "mine"), &[]))];
+        if resolves_first {
+            home.resolve();
+        }
+        if pages == 1 {
+            home.pull(std::iter::once(late).chain(posted).collect());
+        } else {
+            home.pull(vec![late]);
+            home.pull(posted.into());
+        }
+        if !resolves_first {
+            home.resolve();
+        }
+        assert!(!home.pull(Vec::new()), "nothing waits");
+        assert_eq!(
+            account_thread_mark(&home.b, "thread-imported"),
+            Some((3_000, "mine".to_owned()))
+        );
+        assert_eq!(
+            unread(&mut home.b).0,
+            1,
+            "only the late message: {pages} pages, resolves first: {resolves_first}"
+        );
+    }
 }

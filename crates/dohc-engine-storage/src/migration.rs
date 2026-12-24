@@ -3911,7 +3911,8 @@ pub(crate) static BASELINE_MIGRATIONS: &[Migration] = &[
     // keeps late messages, so an upgrade changes no count. A mark set by a
     // record that names no late messages sets keeps_late to 0. A pulled message
     // and a parked record keep the relay's place for them, so a mark that
-    // waited here can tell which messages the relay took after it.
+    // waited here can tell which messages the relay took after it. One parked
+    // before the update is at or before the pull cursor.
     Migration {
         ordinal: 124,
         id: "v2-chat-late-messages",
@@ -3941,10 +3942,11 @@ CREATE INDEX chat_account_thread_read_state_by_thread
     ON chat_account_thread_read_state(workspace_id, thread_id);
 CREATE INDEX chat_agent_read_state_by_thread
     ON chat_agent_read_state(workspace_id, thread_id);
-ALTER TABLE chat_messages
-    ADD COLUMN relay_seq INTEGER CHECK (relay_seq IS NULL OR relay_seq >= 0);
-ALTER TABLE chat_pending_replication
-    ADD COLUMN relay_seq INTEGER CHECK (relay_seq IS NULL OR relay_seq >= 0);
+ALTER TABLE chat_messages ADD COLUMN relay_seq INTEGER;
+ALTER TABLE chat_pending_replication ADD COLUMN relay_seq INTEGER;
+UPDATE chat_pending_replication SET relay_seq = (
+    SELECT CAST(c.cursor AS INTEGER) FROM sync_relay_cursors c
+    WHERE c.workspace_id = chat_pending_replication.workspace_id);
 ";
 
 const V2_HISTORY_REFERENCE_INDEXES_DDL: &str = "\
@@ -6440,7 +6442,7 @@ mod tests {
             ),
             (
                 "v2-chat-late-messages",
-                "6162976f1407faf7ec6b0897b6ee651d3ba1c120a4da4728f634ed720cd9a545",
+                "70c6b5991b3578081e7d788bbf034b366dbce447b192d82e182b5117cecc6534",
             ),
         ];
         assert_eq!(BASELINE_MIGRATIONS.len(), pinned.len());
@@ -7395,12 +7397,34 @@ mod tests {
             "INSERT INTO chat_account_thread_read_state \
                (workspace_id,account_user_id,thread_id,last_read_created_at_ms, \
                 last_read_message_id,updated_at_ms,origin_id,origin_seq) \
-             VALUES ('ws','owner','t-1',20,'m-2',30,'peer',1);",
+             VALUES ('ws','owner','t-1',20,'m-2',30,'peer',1); \
+             INSERT INTO sync_relay_cursors \
+               (workspace_id,cursor,replication_epoch,stream_identity) \
+             VALUES ('ws','41','epoch','stream'); \
+             INSERT INTO chat_pending_replication \
+               (workspace_id,origin_id,origin_seq,dependency_kind,dependency_id) VALUES \
+               ('ws','peer',2,'thread-read-message','m-3'), \
+               ('local','peer',2,'thread-read-message','m-3');",
         )
         .unwrap();
         assert_eq!(
             run_migrations(&mut conn, &BASELINE_MIGRATIONS[..=before], &ctx, &NoFaults).unwrap(),
             MigrationOutcome::Applied { newly_applied: 1 }
+        );
+        // What waits already came before everything still to be pulled.
+        let parked: Vec<(String, Option<i64>)> = conn
+            .prepare(
+                "SELECT workspace_id,relay_seq FROM chat_pending_replication \
+                 ORDER BY workspace_id",
+            )
+            .unwrap()
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            parked,
+            [("local".to_owned(), None), ("ws".to_owned(), Some(41))]
         );
         let mark: (i64, String, i64) = conn
             .query_row(

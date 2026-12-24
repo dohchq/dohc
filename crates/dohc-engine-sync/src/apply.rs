@@ -2674,13 +2674,6 @@ fn apply_thread_read(
             });
         }
     }
-    // One that waited behind a conflict applies after records the relay took
-    // later.
-    let waited_from = if crate::deferred::is_retained(tx, op)? {
-        op.relay_seq
-    } else {
-        None
-    };
     let missing = apply_account_thread_read(
         tx,
         &AccountThreadReadCell {
@@ -2695,7 +2688,6 @@ fn apply_thread_read(
         },
         p.late_message_ids.as_deref(),
         page,
-        waited_from,
     )
     .map_err(|error| map_chat_rule(error, "chat thread read could not be stored"))?;
     match missing {

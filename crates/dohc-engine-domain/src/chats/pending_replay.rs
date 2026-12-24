@@ -528,7 +528,7 @@ fn replay_pending_chat_operation(
                     // Every chat change tries it again. Once it waits only for
                     // a late message it names, its mark is set.
                     let missing = if operation.dependency_id == payload.last_read_message_id {
-                        apply_account_thread_read(tx, &cell, late, page, operation.relay_seq)?
+                        apply_account_thread_read(tx, &cell, late, page)?
                     } else {
                         read_named_messages(tx, &cell, late.unwrap_or_default())?
                     };

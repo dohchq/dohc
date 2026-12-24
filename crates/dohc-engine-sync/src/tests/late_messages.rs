@@ -50,7 +50,7 @@ fn apply(engine: &mut EngineStore, ops: impl IntoIterator<Item = ReplicationEnve
     }
 }
 
-fn second_thread() -> ReplicationEnvelope {
+pub(super) fn second_thread() -> ReplicationEnvelope {
     envelope(
         "ana-desktop",
         0,
@@ -65,7 +65,7 @@ fn second_thread() -> ReplicationEnvelope {
     )
 }
 
-fn in_thread(mut op: ReplicationEnvelope) -> ReplicationEnvelope {
+pub(super) fn in_thread(mut op: ReplicationEnvelope) -> ReplicationEnvelope {
     op.payload["threadId"] = json!("thread-2");
     op
 }
@@ -1275,36 +1275,6 @@ fn a_read_that_waits_for_two_late_messages_reads_both() {
         apply(&mut engine, [post("ana-laptop", 1, order[1], 1_100)]);
         assert_eq!(unread(&mut engine).0, 0, "{order:?}");
     }
-}
-
-pub(super) fn at_relay(relay_seq: i64, mut op: ReplicationEnvelope) -> ReplicationEnvelope {
-    op.relay_seq = Some(relay_seq);
-    op
-}
-
-/// A read that waits for the message it names applies after messages the
-/// relay took later. Whoever made it had not seen those.
-#[test]
-fn a_read_that_waited_for_its_message_leaves_later_arrivals_unread() {
-    let (_scratch, mut engine) = unread_thread();
-    apply(
-        &mut engine,
-        [
-            at_relay(4, post("ana-laptop", 0, "seen", 1_500)),
-            at_relay(6, read("my-laptop", 0, (2_000, "newer"), &[])),
-            at_relay(7, post("cy-laptop", 0, "late", 1_000)),
-        ],
-    );
-    assert_eq!(account_thread_mark(&engine, THREAD), None);
-    apply(
-        &mut engine,
-        [at_relay(5, post("ana-phone", 0, "newer", 2_000))],
-    );
-    assert_eq!(
-        account_thread_mark(&engine, THREAD),
-        Some((2_000, "newer".to_owned()))
-    );
-    assert_eq!(unread(&mut engine).0, 1, "only the later arrival");
 }
 
 #[test]
