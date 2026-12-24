@@ -57,7 +57,7 @@ export function SearchScreen() {
   const [generations] = useState(requestGenerations);
   const abortRef = useRef<AbortController | null>(null);
   const visible = useVisible();
-  const paused = useRef(false);
+  const unanswered = useRef(false);
 
   const runSearch = useCallback(
     (raw: string) => {
@@ -76,6 +76,7 @@ export function SearchScreen() {
       const token = generations.next();
       const controller = new AbortController();
       abortRef.current = controller;
+      unanswered.current = true;
       setLoading(true);
       setProblem(null);
       setPreparing(wait.answers === 0 ? null : "waiting");
@@ -100,6 +101,7 @@ export function SearchScreen() {
       ).then(
         (found) => {
           if (stale()) return;
+          unanswered.current = false;
           setPreparing(found === "unprepared" ? "gave-up" : null);
           if (found !== "unprepared") setMatched({ workspaceId, query: trimmed, answer: found });
           setLoading(false);
@@ -107,6 +109,7 @@ export function SearchScreen() {
         },
         (error: unknown) => {
           if (stale()) return;
+          unanswered.current = false;
           setPreparing(null);
           setLoading(false);
           const next = shownProblem(error);
@@ -126,23 +129,20 @@ export function SearchScreen() {
     abortRef.current?.abort();
     generations.next();
   }, [workspaceId, data?.instance, generations, wait]);
+  // A home can take minutes to get ready, long enough for the phone to lock. Nothing is asked while nobody can see it,
+  // and words still without an answer are asked once they come back.
+  useEffect(() => {
+    unanswered.current = true;
+  }, [query, runSearch]);
   useEffect(() => {
     if (!query.trim()) return runSearch("");
+    if (!visible || !unanswered.current) return;
     const timer = setTimeout(() => runSearch(query), 200);
     return () => clearTimeout(timer);
-  }, [query, runSearch]);
-  // A home can take minutes to get ready, long enough for the phone to lock. The search stops while nobody can see it,
-  // and starts again when they come back.
+  }, [query, runSearch, visible]);
   useEffect(() => {
-    if (!visible) {
-      if (!loading) return;
-      abortRef.current?.abort();
-      paused.current = true;
-    } else if (paused.current) {
-      paused.current = false;
-      runSearch(query);
-    }
-  }, [visible, loading, query, runSearch]);
+    if (!visible) abortRef.current?.abort();
+  }, [visible]);
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const ui = deriveSearchUiState({ workspaceId, query, loading, matched, problem, preparing });

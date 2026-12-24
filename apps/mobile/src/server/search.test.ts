@@ -49,7 +49,7 @@ it("keeps asking while the server gets the home ready, then answers by itself", 
 });
 
 it("never takes the server's own wait for a slow connection", async () => {
-  const s = search(preparing, found);
+  const s = search();
   s.server.on("POST", PATH, async () => {
     await new Promise((resolve) => setTimeout(resolve, 5_000));
     return preparing;
@@ -58,6 +58,7 @@ it("never takes the server's own wait for a slow connection", async () => {
   await vi.advanceTimersByTimeAsync(5_500);
   expect(s.waiting).toHaveBeenCalledTimes(1);
   expect(s.client.slowLink?.()).toBe(false);
+  s.stop.abort();
 });
 
 it("survives a lost network or one busy answer while it waits, but not two, and never retries a search that wasn't waiting", async () => {
