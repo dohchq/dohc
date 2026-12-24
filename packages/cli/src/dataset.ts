@@ -805,10 +805,14 @@ export function isReceivedListRequest(
  * The desktop window's requests, which carry a file's bytes rather than base64.
  * A received share holds no dataset.json for a list its owner granted, so its
  * window reads and uses that list by id. Main refuses these anywhere else.
+ * `account` is whose change it is, or null while nobody was signed in. Main refuses a change to a list on a
+ * server as `other_account`, unsent, unless that account is signed in.
  */
+const madeBy = { account: z.string().max(200).nullable().optional() };
 export const DesktopDatasetRequest = z.union([
   z.discriminatedUnion("action", [
-    datasetAction({ ...uploadFields, bytes: rawBytes }),
+    datasetAction({ ...uploadFields, bytes: rawBytes, ...madeBy }),
+    datasetAction({ ...DATASET_RULE_OPTIONS.invokeMany.shape, ...madeBy }),
     // Only a window can account for its unsaved editors before asking for the shortcut.
     datasetAction({
       ...DATASET_RULE_OPTIONS.prepareSchemaChange.shape,
@@ -823,6 +827,7 @@ export const DesktopDatasetRequest = z.union([
     datasetAction({
       ...DATASET_RULE_OPTIONS.invoke.shape,
       onlyHere: z.literal(true).optional(),
+      ...madeBy,
     }),
     historyRestoreRequest.extend({
       undoRemoval: identity.optional(),
@@ -836,17 +841,22 @@ export const DesktopDatasetRequest = z.union([
         | typeof historyRestoreRequest
         | typeof uploadRequest
         | typeof DATASET_RULE_OPTIONS.invoke
+        | typeof DATASET_RULE_OPTIONS.invokeMany
         | typeof DATASET_RULE_OPTIONS.prepareSchemaChange
         | typeof DATASET_RULE_OPTIONS.approveMigration
       > =>
         option !== historyRestoreRequest &&
         option !== uploadRequest &&
         option !== DATASET_RULE_OPTIONS.invoke &&
+        option !== DATASET_RULE_OPTIONS.invokeMany &&
         option !== DATASET_RULE_OPTIONS.prepareSchemaChange &&
         option !== DATASET_RULE_OPTIONS.approveMigration,
     ),
   ]),
-  ReceivedListRequest,
+  z.discriminatedUnion("action", [
+    ReceivedListRequest.options[0],
+    ReceivedListRequest.options[1].extend(madeBy),
+  ]),
 ]);
 export type DesktopDatasetRequest = z.infer<typeof DesktopDatasetRequest>;
 const preparationWarnings = z.array(z.string().min(1).max(512)).max(64).optional();

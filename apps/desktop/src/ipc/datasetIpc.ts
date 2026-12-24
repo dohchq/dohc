@@ -41,9 +41,17 @@ import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifac
 import { generateDatasetFormSources } from "../workspaces/datasetFormGenerator";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import { datasetOwnerOnlyError, FieldReviewRequiredError } from "./errorWords";
-import { isAppBackendRuntimeError } from "@dohc/app-backend-runtime";
+import {
+  AppBackendRuntimeError,
+  isAppBackendRuntimeError,
+  type AppOperationRefusal,
+} from "@dohc/app-backend-runtime";
 import { datasetRevisionsCompatibleWithSources } from "@dohc/app-backend-runtime/dataset-host";
-import type { OwnerDatasetData, RemoteDatasetData } from "../workspaces/remoteDataset";
+import {
+  failedBeforeServer,
+  type OwnerDatasetData,
+  type RemoteDatasetData,
+} from "../workspaces/remoteDataset";
 import type { NamedDatasetData } from "../workspaces/namedDataset";
 import {
   approveLocalDatasetMigration,
@@ -138,6 +146,21 @@ const NAMED_ACTIONS: readonly string[] = [
   "approval",
 ];
 
+// What a change's page hears when nothing ran, so it keeps the change as it was.
+const OTHER_ACCOUNT: AppOperationRefusal = {
+  code: "other_account",
+  message: "This change was made in another account. It waits until that account signs in.",
+};
+const MOVED: AppOperationRefusal = {
+  code: "moved",
+  message: "This Collection is on a server now. Try again.",
+};
+
+/** A window's request, and apart from it the account whose change it is, which nothing below may take for authority. */
+function parseRequest(raw: unknown): DesktopDatasetRequest & { account?: string | null } {
+  return DesktopDatasetRequest.parse(raw);
+}
+
 class DatasetScopeError extends Error {
   constructor(cause: unknown) {
     super(cause instanceof Error ? cause.message : String(cause), { cause });
@@ -159,6 +182,8 @@ export function createDatasetHandler<
   /** Resolves the dataset's current authority. Remote failures must never fall back to local writes. */
   dataForWorkspace?(workspace: W, signal: AbortSignal): Promise<OwnerDatasetData>;
   currentCredentialGeneration?(): number;
+  /** The account whose session main would send a change with, or null. */
+  signedInAccount?(): string | null;
   receivedListData?(operation: O, request: ReceivedListRequest): Promise<NamedDatasetData>;
   namedDataForWorkspace?(workspace: W, signal: AbortSignal): Promise<NamedDatasetData>;
   /** Where the Owner approves a Collection's rules on its server, or null where this computer keeps them. */
@@ -249,7 +274,7 @@ export function createDatasetHandler<
    * and carries its run's chain on.
    */
   return async (caller: Caller, raw: unknown, agent: LocalDatasetAgent | null = null) => {
-    const request = DesktopDatasetRequest.parse(raw);
+    const { account, ...request } = parseRequest(raw);
     const key = dependencies.callerKey ? dependencies.callerKey(caller) : caller;
     if (request.action === "cancelInvoke") {
       // A dialog can unmount after its window switches workspaces. Only signal a request this sender registered.
@@ -274,11 +299,28 @@ export function createDatasetHandler<
         throw new Error("Too many Collection requests are running. Wait for one to finish.");
       invocations.set(invocationId, invocation);
     }
+    const onlyHere = request.action === "invoke" && "onlyHere" in request && request.onlyHere;
+    // The data a change goes through holds one sign-in and refuses once that changes, so asking on arrival and
+    // right before it sends is enough. A list on this computer takes its change whoever is signed in.
+    const notTheirs = () =>
+      account !== undefined &&
+      !onlyHere &&
+      (account === null || dependencies.signedInAccount?.() !== account);
+    const assertTheirs = () => {
+      if (notTheirs()) throw new AppBackendRuntimeError(OTHER_ACCOUNT);
+    };
+    const refusalOf = (error: unknown): AppOperationRefusal | null => {
+      if (isAppBackendRuntimeError(error)) return error.refusal;
+      if (!failedBeforeServer(error)) return null;
+      if (onlyHere) return MOVED;
+      return notTheirs() ? OTHER_ACCOUNT : null;
+    };
     let formFailure: ((error: unknown) => CreationPartial) | undefined;
     let formPartial: CreationPartial | undefined;
     // Preparing a change reads the files as they are now, so it settles disk edits first.
     const capturesFirst = request.action === "prepareMigration" || request.action === "askToApply";
     try {
+      assertTheirs();
       return await dependencies.withWorkspaceOperation(
         caller,
         request.workspaceId,
@@ -490,6 +532,7 @@ export function createDatasetHandler<
               return { kind: "types-written" as const, path, revision: description.revision };
             }
             if (input.action === "upload") {
+              assertTheirs();
               const result = await data.upload(input);
               current();
               return { kind: "uploaded" as const, ...result };
@@ -502,6 +545,7 @@ export function createDatasetHandler<
             if (input.action === "invoke") {
               try {
                 invokeSignal.throwIfAborted();
+                assertTheirs();
                 const { place, ...invoked } = await data.invoke({ ...input, signal: invokeSignal });
                 current();
                 return {
@@ -511,8 +555,8 @@ export function createDatasetHandler<
                 };
               } catch (error) {
                 current();
-                if (isAppBackendRuntimeError(error))
-                  return { kind: "refused" as const, ...error.refusal };
+                const refusal = refusalOf(error);
+                if (refusal) return { kind: "refused" as const, ...refusal };
                 throw error;
               }
             }
@@ -1595,6 +1639,7 @@ export function createDatasetHandler<
               )
             )
               throw new Error("Choose an editable Collection file field.");
+            assertTheirs();
             const result = await data.upload({ ...input, signal: operation.signal });
             current();
             return { kind: "uploaded" as const, ...result };
@@ -1863,6 +1908,7 @@ export function createDatasetHandler<
           if (input.action === "invoke") {
             try {
               invokeSignal.throwIfAborted();
+              assertTheirs();
               const { place, ...invoked } = await data.invoke({
                 ...input,
                 signal: invokeSignal,
@@ -1876,14 +1922,15 @@ export function createDatasetHandler<
               };
             } catch (error) {
               current();
-              if (isAppBackendRuntimeError(error))
-                return { kind: "refused" as const, ...error.refusal };
+              const refusal = refusalOf(error);
+              if (refusal) return { kind: "refused" as const, ...refusal };
               throw error;
             }
           }
           if (input.action === "invokeMany") {
             if (!data.invokeMany)
               throw new Error("Changing many records at once is unavailable for this Collection.");
+            assertTheirs();
             const batch = await data.invokeMany({
               ...input,
               signal: operation.signal,
@@ -1975,6 +2022,8 @@ export function createDatasetHandler<
     } catch (error) {
       if (formPartial) return formPartial;
       if (formFailure) return formFailure(new DatasetScopeError(error));
+      const refusal = request.action === "invoke" ? refusalOf(error) : null;
+      if (refusal) return { kind: "refused" as const, ...refusal };
       throw error;
     } finally {
       if (invocationId) invocations.delete(invocationId);

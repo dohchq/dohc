@@ -148,6 +148,8 @@ export const OfflineCollectionWritesReadResult = z
     serverOnline: z.boolean(),
     otherEpoch: z.array(z.string().uuid()),
     gone: z.array(z.string().uuid()),
+    /** Read with nobody signed in: what the page sends to discard one of these changes. */
+    copyToken: z.string().optional(),
   })
   .strict();
 

@@ -4,13 +4,13 @@ import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-aut
 import { type SourceCreationProgress } from "../workspaces/datasetSourceCreation";
 import { invalidateDatasetAddresses } from "../workspaces/datasetAddress";
 import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
-import { expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { isDatasetOwnerOnly, readError } from "./errorWords";
 import { createDatasetHandler } from "./datasetIpc";
 import { type LocalDatasetHost } from "../workspaces/localDatasetHost";
 import { type AppDatasetCapability, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
-import type { OwnerDatasetData } from "../workspaces/remoteDataset";
+import { reachingServer, type OwnerDatasetData } from "../workspaces/remoteDataset";
 import type { NamedDatasetData } from "../workspaces/namedDataset";
 import { DatasetResult, type DatasetPlace } from "@dohc/cli/dataset";
 import { PersistentRuntimeError } from "@dohc/app-backend-runtime/persistent";
@@ -34,6 +34,8 @@ function fixture(
     | "withMainVersionLock"
     | "governanceForWorkspace"
     | "callerKey"
+    | "signedInAccount"
+    | "dataForWorkspace"
   > = {},
 ) {
   const abort = new AbortController();
@@ -616,3 +618,121 @@ function appCandidate(appRoot: string, capabilities: AppDatasetCapability[]) {
     capabilities,
   };
 }
+
+describe("a change and the account it was made in", () => {
+  const change = {
+    action: "invoke",
+    workspaceId: "workspace",
+    datasetPath: "data/dataset.json",
+    operationId: datasetId,
+    revision: 1,
+    revisionSha256: "a".repeat(64),
+    input: {},
+    idempotencyKey: "typed",
+  };
+  const answer = { result: [], revision: 1, replayed: false };
+  function home(signedIn: string | null, data?: () => Promise<OwnerDatasetData>) {
+    const state = { signedIn };
+    const invoke = vi.fn(async (_input: object) => answer);
+    const invokeMany = vi.fn(async (_input: object) => ({ rows: [] }));
+    const upload = vi.fn();
+    const f = fixture(undefined, undefined, undefined, undefined, undefined, {
+      signedInAccount: () => state.signedIn,
+      dataForWorkspace:
+        data ?? (async () => ({ invoke, invokeMany, upload }) as unknown as OwnerDatasetData),
+    });
+    return { ...f, state, invoke, invokeMany, upload };
+  }
+
+  it.each([["ben"], [null]])("sends nothing of ana's while %s is signed in", async (signedIn) => {
+    const f = home(signedIn);
+    expect(await f.handler("window", { ...change, account: "ana" })).toMatchObject({
+      kind: "refused",
+      code: "other_account",
+    });
+    const { input: _, idempotencyKey: __, ...many } = change;
+    await expect(
+      f.handler("window", {
+        ...many,
+        action: "invokeMany",
+        rows: [{ input: {}, idempotencyKey: "row" }],
+        account: "ana",
+      }),
+    ).rejects.toThrow("another account");
+    for (const send of [f.invoke, f.invokeMany, f.upload]) expect(send).not.toHaveBeenCalled();
+  });
+
+  it("sends nothing made while signed out to a list on a server", async () => {
+    const f = home(null);
+    expect(await f.handler("window", { ...change, account: null })).toMatchObject({
+      kind: "refused",
+      code: "other_account",
+    });
+    expect(f.invoke).not.toHaveBeenCalled();
+  });
+
+  it("sends the account's own change, and never its name", async () => {
+    const f = home("ana");
+    expect(await f.handler("window", { ...change, account: "ana" })).toMatchObject({
+      kind: "invoked",
+    });
+    expect(f.invoke.mock.calls[0]![0]).not.toHaveProperty("account");
+  });
+
+  it("asks again right before it sends, after its last wait", async () => {
+    const invoke = vi.fn(async () => answer);
+    const f = home("ana", async () => {
+      f.state.signedIn = "ben";
+      return { invoke } as unknown as OwnerDatasetData;
+    });
+    expect(await f.handler("window", { ...change, account: "ana" })).toMatchObject({
+      kind: "refused",
+      code: "other_account",
+    });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("knows nothing ran when the session went before the list's server was reached", async () => {
+    const f = home("ana", () =>
+      reachingServer(async () => {
+        f.state.signedIn = null;
+        throw Error("Sign in to your server first.");
+      }),
+    );
+    expect(await f.handler("window", { ...change, account: "ana" })).toMatchObject({
+      kind: "refused",
+      code: "other_account",
+    });
+    // Still signed in, the failure is its own.
+    const offline = home("ana", () =>
+      reachingServer(async () => {
+        throw Error("Offline.");
+      }),
+    );
+    await expect(offline.handler("window", { ...change, account: "ana" })).rejects.toThrow(
+      "Offline.",
+    );
+  });
+
+  it.each([["ben"], [null]])(
+    "says a list moved before it asks who is signed in, with %s signed in",
+    async (signedIn) => {
+      const f = home(signedIn, () =>
+        reachingServer(async () => {
+          throw Error("Sign in to the account that synced this workspace.");
+        }),
+      );
+      expect(
+        await f.handler("window", { ...change, account: "ana", onlyHere: true }),
+      ).toMatchObject({ kind: "refused", code: "moved" });
+    },
+  );
+
+  it("still runs a change to a list on this computer after another account signed in", async () => {
+    const f = home("ben");
+    expect(
+      await f.handler("window", { ...change, account: "ana", onlyHere: true }),
+    ).toMatchObject({ kind: "invoked" });
+    expect(f.invoke).toHaveBeenCalledOnce();
+  });
+});

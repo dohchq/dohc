@@ -4687,7 +4687,17 @@ export const CloudStatusPayload = z.object({
 });
 export type CloudStatusPayload = z.infer<typeof CloudStatusPayload>;
 
+/** Whose work the window shows, as main decides it: see workspaces/windowAccount.ts. */
+export const WindowAccountAnswer = z.object({
+  account: z.string().nullable(),
+  expired: z.boolean(),
+  relay: z.string().nullable(),
+  changes: z.number().int().nonnegative(),
+  answer: z.number().int().positive(),
+});
+
 export const CloudStatusResult = z.object({
+  account: WindowAccountAnswer.optional(),
   ownPresentation: ActorPresentation.optional(),
   connected: z.boolean(),
   // The signed-in account (server and user id), as onCloudSessionChanged names it. Read from this computer.
@@ -9941,6 +9951,7 @@ export const CloudSessionChangedEvent = z
     sessionKey: z.string().nullable().catch(null),
     phase: z.enum(["changing", "ready"]).catch("changing"),
     settled: z.boolean().catch(false),
+    account: WindowAccountAnswer.optional().catch(undefined),
   })
   .catch({ sessionKey: null, phase: "changing", settled: false });
 export type CloudSessionChangedEvent = z.infer<typeof CloudSessionChangedEvent>;

@@ -1,3 +1,4 @@
+import type { z } from "zod";
 import { withWorkspaceSyncTransition } from "../workspaces/stopWorkspaceSync";
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import { shareViewWriterOf } from "../workspaces/shareWriteGate";
@@ -17,6 +18,7 @@ import {
   CloudStatusPayload,
   CloudStatusResult,
   SyncStatusResult,
+  type WindowAccountAnswer,
   WorkspaceSummary,
 } from "./bridgeContract";
 import {
@@ -85,11 +87,14 @@ export function registerCloudIpcHandlers<
     "start" | "poll" | "status" | "logout" | "credentials" | "completedAttempt"
   >;
   clearCachedCredentials(): void;
+  /** The same, for signing out, which leaves the windows nobody's. */
+  signOutCachedCredentials(): void;
   clearAccountCaches?: () => Promise<void>;
   refreshCredentialCache(): Promise<void>;
   warmCredentialCache(): Promise<void>;
   currentCredentials(): CloudCredentials | null;
   sessionChanging(): boolean;
+  windowAccount(): z.infer<typeof WindowAccountAnswer>;
   localInstallationId(): string;
   loadAndCacheCurrentCredentials(): Promise<CloudCredentials | null>;
   closeAllRelayTransportWorkspaces(options?: { accountChanged?: boolean }): Promise<void>;
@@ -176,6 +181,7 @@ export function registerCloudIpcHandlers<
     assertTrustedSender,
     cloudLogin,
     clearCachedCredentials,
+    signOutCachedCredentials,
     refreshCredentialCache,
     warmCredentialCache,
     currentCredentials,
@@ -294,6 +300,7 @@ export function registerCloudIpcHandlers<
       ...status,
       ...(sessionKey === null ? {} : { sessionKey }),
       settled: !dependencies.sessionChanging(),
+      account: dependencies.windowAccount(),
       ownPresentation: ownActorPresentation(
         dependencies.localInstallationId(),
         currentCredentials(),
@@ -326,7 +333,7 @@ export function registerCloudIpcHandlers<
   registerHandler(CHANNELS.cloudLogout, async (event) => {
     assertTrustedSender(event);
     await runCloudLogoutTransition({
-      clearCachedCredentials: () => clearCachedCredentials(),
+      clearCachedCredentials: () => signOutCachedCredentials(),
       logout: () => cloudLogin().logout(),
       clearAccountCaches: dependencies.clearAccountCaches,
       stopEngines: () => activity.stopEngines(),

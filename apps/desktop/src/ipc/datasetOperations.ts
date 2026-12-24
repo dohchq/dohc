@@ -12,6 +12,10 @@ import {
 } from "./offlineCollectionWritesContract";
 import type { OperationTable } from "./operationTable";
 
+// The account the asking page is open for. Main answers only while it is signed in, or, signed out, about the
+// copy it shows then, whose `copyToken` lets that page discard a change and nothing more.
+const OfflineWritesAccount = z.string().max(200).nullable();
+
 export const datasetOperations = {
   dataset: {
     capabilityIdsByAction: DATASET_CAPABILITIES,
@@ -44,6 +48,7 @@ export const datasetOperations = {
     payload: WorkspaceIdPayload.extend({
       datasetId: z.string().uuid(),
       tableId: z.string().min(1).max(200),
+      account: OfflineWritesAccount,
       verifyKeys: z.array(z.string().uuid()).max(5000).optional(),
     }).strict(),
     result: OfflineCollectionWritesReadResult,
@@ -57,6 +62,8 @@ export const datasetOperations = {
     payload: WorkspaceIdPayload.extend({
       datasetId: z.string().uuid(),
       tableId: z.string().min(1).max(200),
+      account: OfflineWritesAccount,
+      copyToken: z.string().max(100).optional(),
       change: OfflineCollectionWritesDelta,
     }).strict(),
     result: OfflineCollectionWritesSaveResult,

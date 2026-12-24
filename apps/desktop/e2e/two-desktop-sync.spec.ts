@@ -944,8 +944,11 @@ test("@two-client a reopened offline list keeps a rejected value without replaci
     }, workspaceId);
     const pending = (page: Page) =>
       page.evaluate(
-        async (address) =>
-          (await window.dohcDesktop!.readOfflineCollectionWrites(address)).writes.length,
+        async (address) => {
+          const account = (await window.dohcDesktop!.cloudStatus({})).account?.account ?? null;
+          return (await window.dohcDesktop!.readOfflineCollectionWrites({ ...address, account }))
+            .writes.length;
+        },
         address,
       );
     right = await joinWorkspace(second, workspaceId, relay.baseUrl);

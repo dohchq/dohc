@@ -1126,6 +1126,18 @@ export function onServer(data: OwnerDatasetData, host: string): OwnerDatasetData
   };
 }
 
+const unsent = new WeakSet<Error>();
+/** Marks a failure to reach a Collection's server before anything was sent there, so a change knows nothing ran. */
+export async function reachingServer<T>(work: () => Promise<T>): Promise<T> {
+  try {
+    return await work();
+  } catch (error) {
+    if (error instanceof Error) unsent.add(error);
+    throw error;
+  }
+}
+export const failedBeforeServer = (error: unknown) => error instanceof Error && unsent.has(error);
+
 /** Sends each Collection's work to the data `target` gives for it, and the list to `list`. */
 export function routeEachDataset(
   target: (datasetId: string) => Promise<Parameters<typeof createDatasetAuthorityRouter>[0]>,
