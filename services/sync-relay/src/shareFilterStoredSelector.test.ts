@@ -7,5 +7,7 @@ it("refuses a stored share that names a secret file", () => {
     paths: ["notes/plan.md"],
     versionId: null,
   });
+  // Accepted selectors are remembered. A refused one must be refused again.
+  expect(parseStoredAnyShareSelectorJson(stored("notes/.env"))).toBeNull();
   expect(parseStoredAnyShareSelectorJson(stored("notes/.env"))).toBeNull();
 });
