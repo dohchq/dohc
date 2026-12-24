@@ -19,6 +19,7 @@ import { addChatFiles } from "../workbench/chatAttachments";
 import { hasBlockingModal } from "../modalFocus";
 import { useRequestSequence } from "../useRequestSequence";
 import { useColorScheme } from "../useColorScheme";
+import type { Retry } from "../ErrorBoundary";
 import { pointExcalidrawAtAppFonts } from "../excalidrawFonts";
 import { preloadableLazy } from "../preloadableLazy";
 import { bridge } from "../bridge";
@@ -668,7 +669,7 @@ export function CanvasInk(props: Props) {
 }
 
 // Stands in for a drawing that failed to show, where its messages go.
-export function InkFailed(props: { active: boolean; close: () => void; retry: () => void }) {
+export function InkFailed(props: { active: boolean; close: () => void; retry: Retry }) {
   return (
     <div
       className="cv-ink-tools cv-glass"
@@ -677,8 +678,8 @@ export function InkFailed(props: { active: boolean; close: () => void; retry: ()
       data-drawing={props.active ? "" : undefined}
     >
       <span role="alert">The drawing ran into a problem.</span>
-      <button className="cv-btn" onClick={props.retry}>
-        Try again
+      <button className="cv-btn" onClick={props.retry.run}>
+        {props.retry.label}
       </button>
       {props.active && (
         <button

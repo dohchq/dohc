@@ -37,9 +37,17 @@ function errorMessage(error: unknown): string {
   return String(error);
 }
 
+// Chromium keeps a view's failed load and gives it to every later try until
+// the window reloads, so only a reload can try it again.
+const failedToLoad = (error: unknown) =>
+  error instanceof TypeError &&
+  error.message.startsWith("Failed to fetch dynamically imported module");
+
 function arraysDiffer(a: ReadonlyArray<unknown>, b: ReadonlyArray<unknown>): boolean {
   return a.length !== b.length || a.some((value, index) => !Object.is(value, b[index]));
 }
+
+export type Retry = { label: string; run: () => void };
 
 type ErrorBoundaryProps = {
   // Names the island in logs and testids ("widget", "drawing", "dialog").
@@ -56,7 +64,7 @@ type ErrorBoundaryProps = {
   // A dialog island's way out, where the loaded dialog puts its own.
   closeControl?: ReactNode;
   // Puts the card somewhere else, or shows something in its place.
-  fallback?: (card: ReactNode, retry: () => void) => ReactNode;
+  fallback?: (card: ReactNode, retry: Retry) => ReactNode;
   children: ReactNode;
 };
 
@@ -87,6 +95,10 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   override render(): ReactNode {
     if (!this.state.hasError) return this.props.children;
+    const unloaded = failedToLoad(this.state.error);
+    const retry: Retry = unloaded
+      ? { label: "Reload dohc", run: requestGuardedReload }
+      : { label: "Try again", run: this.reset };
     const card = (
       <div
         data-testid={`error-boundary-${this.props.scope}`}
@@ -97,7 +109,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
       >
         <span className="text-sm font-semibold text-ink">This view ran into a problem</span>
         <span className="max-w-md break-words text-xs leading-relaxed text-muted">
-          {errorMessage(this.state.error)}
+          {unloaded ? "It didn’t load. Reload dohc to try again." : errorMessage(this.state.error)}
         </span>
         <span className="max-w-md text-[12px] text-subtle">
           {this.props.recoveryMessage ?? (
@@ -107,15 +119,15 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         <SecondaryButton
           size="compact"
           data-testid={`error-boundary-${this.props.scope}-retry`}
-          onClick={this.reset}
+          onClick={retry.run}
           className="mt-1"
         >
-          Try again
+          {retry.label}
         </SecondaryButton>
         {this.props.closeControl}
       </div>
     );
-    return this.props.fallback ? this.props.fallback(card, this.reset) : card;
+    return this.props.fallback ? this.props.fallback(card, retry) : card;
   }
 }
 
