@@ -1017,6 +1017,7 @@ import {
 import { createCanvasBuildCheck, ownRoomMessage, type RoomWorkspace } from "./workspaces/room";
 import { createOwedRunNotices } from "./agents/owedRunNotices";
 import { agentMemoryId, createAgentMemory } from "./agents/agentMemory";
+import { createRecentAgentWork } from "./agents/recentAgentWork";
 import { createRunModels } from "./agents/runModels";
 import { agentToolDriver } from "./agents/agentToolDriver";
 import { launchProfile, profileTool } from "./agents/agentToolCatalog";
@@ -5305,6 +5306,7 @@ const canvasBuildCheck = createCanvasBuildCheck({
     return capture ? (await capture.listVersions()).activeVersionId : null;
   },
 });
+const recentAgentWork = createRecentAgentWork();
 const chatDispatchService = createChatDispatchService({
   roomWorkspace: roomHome,
   listRoomShares: (workspaceId, signal) => shareRosters.forRoom(workspaceId, signal),
@@ -5375,6 +5377,8 @@ const chatDispatchService = createChatDispatchService({
     windowEmit.chatDispatchPaused({ paused });
   },
   onRunUpdated: notifyStatusChanged,
+  onRunEnded: ({ workspaceId }, { threadId, ...run }) =>
+    recentAgentWork.runEnded(workspaceId, threadId, run),
   setRunAttribution: (workspace, run) =>
     withWorkspaceAttachmentAsync(workspace, async (lease) => {
       const workspaceId = workspace.workspaceId;
@@ -8516,6 +8520,13 @@ const chatWrites = createChatWrites({
   betweenDispatchScans: (workspaceId, write) =>
     chatDispatchService.betweenScans(workspaceId, write),
   notifyRenderer: (workspaceId) => notifyRenderer({ workspaceId, chatChanged: true }),
+  agentPosted: (workspaceId, threadId, messageId) => {
+    // The run at work there already shows, and its own end says how it went.
+    const run = withWorkspaceAttachment({ workspaceId }, (lease) =>
+      workspaceActivity.agentRun(lease.state.activity),
+    );
+    if (run?.threadId !== threadId) recentAgentWork.posted(workspaceId, threadId, messageId);
+  },
   currentPathOf: async (workspaceId, objectId) => {
     const workspace = findWorkspace(workspaceId);
     if (!workspace) return null;
@@ -9096,6 +9107,7 @@ const ownerPendingShare = createOwnerPendingShare({
 const engineYDocSessionIpc = createEngineYDocSessionIpc({
   localPersonId: localUserId,
   onLiveEditsPaused: (workspaceId, path) => ownerLive.noteOwnerLiveEditsPaused(workspaceId, path),
+  onAgentEditShown: (workspaceId, path) => windowEmit.agentEditShown({ workspaceId, path }),
   livePaused: (workspaceId, binding) => holdsRoom(ownerLive.ownerLivePauses(workspaceId), binding),
   onOwnerOpened: (workspaceId, path) => ownerLive.ownerOpenedLiveDocument(workspaceId, path),
   onOwnerEdit: (workspaceId) => ownerLive.ownerEditLanded(workspaceId),
@@ -14526,8 +14538,18 @@ function registerIpcHandlers(): AgentDoors {
     liveThreadIdForWorkspace: (workspaceId) =>
       withWorkspaceAttachment({ workspaceId }, (lease) => {
         const run = workspaceActivity.agentRun(lease.state.activity);
-        return run && run.dispatch !== "self-test" ? (run.threadId ?? null) : null;
+        return run &&
+          run.dispatch !== "self-test" &&
+          !recentAgentWork.hasEnded(workspaceId, run.agentRunId)
+          ? (run.threadId ?? null)
+          : null;
       }) ?? null,
+    recentAgentWork: recentAgentWork.list,
+    forwardedThreadIds: (workspaceId) =>
+      agentThreads()
+        .lines(workspaceId)
+        .filter(({ state, uncheckedSinceMs }) => state === "working" && !uncheckedSinceMs)
+        .map(({ chatThreadId }) => chatThreadId),
     subscribeChatWrites,
   });
 

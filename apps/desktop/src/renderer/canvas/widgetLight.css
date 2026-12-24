@@ -1,0 +1,17 @@
+/* An agent is at work in this widget. A shadow draws only outside its own box, so
+   this never covers the widget, a web page in it, or a click. */
+.cv-light {
+  position: absolute;
+  inset: 46px 0 0;
+  border-radius: var(--cv-radius);
+  pointer-events: none;
+  opacity: 0.7;
+  box-shadow:
+    0 0 0 calc(2px * var(--cv-light-scale, 1)) var(--dohc-agent),
+    0 0 calc(18px * var(--cv-light-scale, 1)) calc(3px * var(--cv-light-scale, 1))
+      color-mix(in srgb, var(--dohc-agent) 55%, transparent);
+
+  .cv-card[data-cv-expanded] > & {
+    inset: 0;
+  }
+}

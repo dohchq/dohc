@@ -168,6 +168,7 @@ interface Fixture {
   killCalls: Array<{ pid: number; signal: NodeJS.Signals }>;
   postedWorkspaces: string[];
   runUpdatedWorkspaces: string[];
+  runEnds: { id: string; threadId: string; finished: boolean; endedAtMs: number }[];
   syncRequests: string[];
   syncWorkspaces: ChatDispatchWorkspace[];
   presence: ChatDispatchPresenceInput[];
@@ -512,6 +513,7 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
   const { spawnRunner, spawnCalls, killCalls, killProcessGroup } = fakeRunner();
   const postedWorkspaces: string[] = [];
   const runUpdatedWorkspaces: string[] = [];
+  const runEnds: Fixture["runEnds"] = [];
   const syncRequests: string[] = [];
   const syncWorkspaces: ChatDispatchWorkspace[] = [];
   const presence: ChatDispatchPresenceInput[] = [];
@@ -608,6 +610,7 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
       : {}),
     onMessagePosted: (dispatchWorkspace) => postedWorkspaces.push(dispatchWorkspace.workspaceId),
     onRunUpdated: (dispatchWorkspace) => runUpdatedWorkspaces.push(dispatchWorkspace.workspaceId),
+    onRunEnded: (_workspace, run) => runEnds.push(run),
     setRunAttribution: async (dispatchWorkspace, run) => {
       attributions.push({ workspaceId: dispatchWorkspace.workspaceId, run });
       await options.setRunAttribution?.(dispatchWorkspace.workspaceId, run);
@@ -685,6 +688,7 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     killCalls,
     postedWorkspaces,
     runUpdatedWorkspaces,
+    runEnds,
     syncRequests,
     syncWorkspaces,
     presence,
@@ -961,6 +965,9 @@ describe("chatDispatchService", () => {
       failureHandled: false,
     });
     expect(fixture.runUpdatedWorkspaces).toContain(WORKSPACE_ID);
+    expect(fixture.runEnds).toMatchObject([
+      { id: firstClaim.run.runId, threadId: first.threadId, finished: true },
+    ]);
     const firstMessages = await fixture.chat.listMessages({
       workspaceId: WORKSPACE_ID,
       threadId: first.threadId,
@@ -2834,6 +2841,23 @@ describe("chatDispatchService", () => {
     await fixture.service.scanWorkspace(WORKSPACE_ID);
     expect(fixture.service.endRunQuietly(WORKSPACE_ID, runId, threadId)).toBe("not-running");
     expect(await fixture.dispatch.getRunRecord(runId)).toMatchObject({ failureHandled: true });
+    expect(fixture.runEnds).toMatchObject([{ id: runId, threadId, finished: false }]);
+  });
+
+  it.each([
+    ["with nothing to report", 0, true, true],
+    ["with an error", 1, false, false],
+  ])("reports how a run ended %s", async (_name, exitCode, quiet, finished) => {
+    const fixture = await createFixture({ runner: { command: "", profile: quietProfile } });
+    const { threadId, runId, process } = await startAutomationRun(fixture);
+    if (quiet) expect(fixture.service.endRunQuietly(WORKSPACE_ID, runId, threadId)).toBeNull();
+    expect(fixture.runEnds).toEqual([]);
+    process.emitExit(exitCode);
+    await vi.waitFor(() =>
+      expect(fixture.runEnds).toEqual([
+        { id: runId, threadId, finished, endedAtMs: expect.any(Number) },
+      ]),
+    );
   });
 
   it("reports a self-test as busy, not failed, while another check holds the workspace", async () => {

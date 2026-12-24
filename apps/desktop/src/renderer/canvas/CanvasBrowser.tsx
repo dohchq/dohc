@@ -23,6 +23,7 @@ import { ipcErrorMessage } from "../ipcError";
 import { openLinkExternally } from "../linkActivation";
 import type { MenuItem } from "../ui/Menu";
 import { cleanStartPageUrl, normalizeBrowserUrl, safeBrowserTitle } from "./browserUrl";
+import { usePageLight } from "./AgentLight";
 import { clipBrowserToNote } from "./CanvasFooter";
 import { appendRoomDraft } from "./CanvasRoom";
 import { WidgetActions } from "./WidgetSettings";
@@ -176,6 +177,7 @@ function LiveBrowser(props: Props) {
   latest.current = props;
   const url = blank(nav?.url) ? launch.url : nav!.url;
   const ready = !!opened && "partition" in opened;
+  usePageLight(placement.id, nav?.control === "agent" && !nav.crashed);
   const here = useRef({ url, title: nav?.title, launch: launch.url, dead: true });
   here.current = { url, title: nav?.title, launch: launch.url, dead: !ready || !!nav?.crashed };
   useEffect(() => {

@@ -219,12 +219,12 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
     return () => document.removeEventListener("visibilitychange", hide);
   }, []);
   useEffect(() => {
-    if (pending || failed) return;
+    if (pending) return;
     const timer = window.setInterval(
       () => {
         if (!document.hidden) void retry();
       },
-      view?.status === "running" ? 5000 : 15000,
+      !failed && view?.status === "running" ? 5000 : 15000,
     );
     return () => window.clearInterval(timer);
   }, [retry, pending, failed, view?.status]);

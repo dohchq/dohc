@@ -1,0 +1,184 @@
+import type { WorkspaceActivityEvent } from "../../ipc/bridgeContract";
+import type { bridge } from "../bridge";
+import { isFresh } from "./agentLights";
+
+/** Joins the changes of one burst, and keeps reads apart while more keep coming. */
+const SOON_MS = 250;
+/** Waits before each further try at a read that failed. By the end, no change is fresh. */
+const RETRY_MS = [1_000, 2_000, 4_000, 10_000, 10_000, 10_000, 10_000, 10_000, 10_000];
+
+type Api = Pick<ReturnType<typeof bridge>, "listEngineMoments" | "dataset">;
+
+/**
+ * Finds the changes an agent made to files and lists, for the light around the
+ * widgets that show them. A change event says that something changed and not
+ * who changed it, so each event leads to one read of History. Only a change
+ * made since this began, and made just now, counts: anything older, such as a
+ * late sync, is not an agent at work.
+ */
+export function createAgentChanges(deps: {
+  api: Api;
+  workspaceId: string;
+  /** Where a list on a canvas is, or undefined for one that is on none. */
+  listPath(datasetId: string): string | undefined;
+  onFile(path: string): void;
+  onList(datasetId: string, tableId: string): void;
+}) {
+  const { api, workspaceId } = deps;
+  const startedAtMs = Date.now();
+  const counts = (atMs: number) => atMs >= startedAtMs && isFresh(atMs, Date.now());
+  const seen = new Map<string, number>();
+  const revisions = new Map<string, number>();
+  // A list's only table. Null for a list with more, where the change's table isn't known.
+  const onlyTable = new Map<string, string | null>();
+  let stopped = false;
+  const timers = new Set<ReturnType<typeof setTimeout>>();
+
+  // One read at a time for each source. A change during a read leads to one more.
+  function reader(read: () => Promise<boolean>) {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let reading = false;
+    let again = false;
+    let failures = 0;
+    const plan = (ms: number) => {
+      if (stopped) return;
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timers.delete(timer);
+      }
+      timer = setTimeout(() => {
+        timers.delete(timer!);
+        timer = undefined;
+        void run();
+      }, ms);
+      timers.add(timer);
+    };
+    async function run() {
+      reading = true;
+      again = false;
+      const done = await read().catch(() => false);
+      reading = false;
+      const wait = done ? undefined : RETRY_MS[failures];
+      failures = wait === undefined ? 0 : failures + 1;
+      if (again) plan(SOON_MS);
+      else if (wait !== undefined) plan(wait);
+    }
+    return () => {
+      if (reading) again = true;
+      else if (timer === undefined || failures > 0) plan(SOON_MS);
+    };
+  }
+
+  const files = reader(async () => {
+    let cursor;
+    do {
+      const page = await api.listEngineMoments({ workspaceId, limit: 50, cursor });
+      if (stopped) return true;
+      if ("status" in page) return page.status !== "updating";
+      for (const { id, path, authors, recordedAtMs } of page.moments) {
+        if (seen.has(id) || !counts(recordedAtMs)) continue;
+        seen.set(id, recordedAtMs);
+        if (authors?.some(({ kind }) => kind === "agent")) deps.onFile(path);
+      }
+      const last = page.moments.at(-1);
+      cursor =
+        last && counts(last.recordedAtMs) && page.nextCursor !== null ? page.nextCursor : undefined;
+    } while (cursor);
+    for (const [id, atMs] of seen) if (!counts(atMs)) seen.delete(id);
+    return true;
+  });
+
+  async function tableOf(datasetId: string, datasetPath: string): Promise<string | null> {
+    const known = onlyTable.get(datasetId);
+    if (known !== undefined) return known;
+    const answer = await api.dataset({
+      workspaceId,
+      datasetPath,
+      expectedDatasetId: datasetId,
+      action: "describe",
+    });
+    if (answer.kind !== "description") throw new Error("dohc could not read this list.");
+    const { tables } = answer.dataset;
+    const only = tables.length === 1 ? tables[0]!.tableId : null;
+    onlyTable.set(datasetId, only);
+    return only;
+  }
+
+  async function readList(datasetId: string): Promise<boolean> {
+    const datasetPath = deps.listPath(datasetId);
+    if (datasetPath === undefined) return true;
+    const last = revisions.get(datasetId) ?? 0;
+    let head = last;
+    let byAgent = false;
+    let beforeRevision: number | undefined;
+    do {
+      const page = await api.dataset({
+        workspaceId,
+        datasetPath,
+        expectedDatasetId: datasetId,
+        action: "history",
+        limit: 50,
+        ...(beforeRevision === undefined ? {} : { beforeRevision }),
+      });
+      if (stopped) return true;
+      if (page.kind !== "history") return false;
+      head = Math.max(head, page.headRevision);
+      for (const entry of page.entries)
+        if (
+          entry.revision > last &&
+          entry.recordedAtMs !== null &&
+          counts(entry.recordedAtMs) &&
+          !entry.automation &&
+          (entry.by?.kind === "agent" || entry.approvalAgent)
+        )
+          byAgent = true;
+      const oldest = page.entries.at(-1);
+      // Revisions are in order and times are not, so a list read before goes back to where that read ended.
+      const more =
+        oldest &&
+        (last > 0 ? oldest.revision > last + 1 : counts(oldest.recordedAtMs ?? 0)) &&
+        !byAgent;
+      beforeRevision = more ? (page.nextBeforeRevision ?? undefined) : undefined;
+    } while (beforeRevision !== undefined);
+    const tableId = byAgent ? await tableOf(datasetId, datasetPath) : null;
+    revisions.set(datasetId, head);
+    if (tableId !== null && !stopped) deps.onList(datasetId, tableId);
+    return true;
+  }
+  const lists = new Map<string, () => void>();
+  // Changed lists that were on no canvas. An agent can fill a new list just before it places it.
+  const unplaced = new Set<string>();
+
+  function listChanged(datasetId: string, fields = false): void {
+    if (fields) onlyTable.delete(datasetId);
+    if (deps.listPath(datasetId) === undefined) {
+      unplaced.add(datasetId);
+      return;
+    }
+    unplaced.delete(datasetId);
+    const read = lists.get(datasetId) ?? reader(() => readList(datasetId));
+    lists.set(datasetId, read);
+    read();
+  }
+
+  return {
+    /** Something in the workspace changed. */
+    changed(event: WorkspaceActivityEvent): void {
+      const { workspaceId: of, ...what } = event;
+      if (of !== undefined && of !== workspaceId) return;
+      // Chat says who wrote on its own.
+      if (what.chatChanged && !what.namedPaths && !what.paths && !what.pathSetChanged) return;
+      files();
+    },
+    /** A list's records changed, or its `fields` did. */
+    listChanged,
+    /** The canvases may show other lists now. */
+    placed(): void {
+      for (const datasetId of [...unplaced]) listChanged(datasetId);
+    },
+    stop(): void {
+      stopped = true;
+      for (const timer of timers) clearTimeout(timer);
+    },
+  };
+}

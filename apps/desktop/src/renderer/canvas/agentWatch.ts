@@ -1,0 +1,226 @@
+import type { Placement } from "../../canvasPlacement";
+import type { Source } from "../../canvasLayout";
+import type { ListChatUnreadResult } from "../../ipc/bridgeContract";
+import type { bridge } from "../bridge";
+import { createAgentChanges } from "./agentChanges";
+import { createAgentLights, isFresh, showsFile, type AgentLights, type Light } from "./agentLights";
+
+const THREADS_MS = 5_000;
+/** Waits after each read in a row that failed. The last one repeats. */
+const RETRY_MS = [1_000, 2_000, 4_000, 10_000];
+const retryIn = (failures: number) => RETRY_MS[Math.min(failures, RETRY_MS.length) - 1]!;
+
+const FILE = "file:";
+export const pageKey = (canvasId: string, placementId: string) => `page:${canvasId}/${placementId}`;
+const listKey = (datasetId: string, tableId: string) => `list:${datasetId}/${tableId}`;
+
+/** The light for one widget. */
+export function lightOf(
+  lights: AgentLights,
+  at: { canvasId: string; roomId: string },
+  { id, source, privateThread }: Pick<Placement, "id" | "source" | "privateThread">,
+): Light {
+  if (privateThread) return lights.get(id);
+  switch (source?.kind) {
+    case "room":
+      return lights.get("room:" + at.roomId);
+    case "browser":
+      return lights.get(pageKey(at.canvasId, id));
+    case "table":
+      return lights.get(listKey(source.datasetId, source.tableId));
+    case "file":
+    case "app": {
+      const { kind, path } = source;
+      return lights.find(
+        (key) => key.startsWith(FILE) && showsFile(kind, path, key.slice(FILE.length)),
+      );
+    }
+    default:
+      return lights.get("");
+  }
+}
+
+type Run = { id: string; finished: boolean; endedAtMs: number };
+
+/**
+ * Watches one home for agents at work, and lights the widgets they work in.
+ * The first answer of each kind says only what is true now, so opening a home
+ * replays nothing.
+ */
+export function createAgentWatch(deps: {
+  api: ReturnType<typeof bridge>;
+  workspaceId: string;
+  /** What the canvases show. */
+  sources(): Iterable<Source>;
+  /** Reads the Rooms again. The answer comes to `rooms`. */
+  readRooms(): void;
+}) {
+  const { api, workspaceId } = deps;
+  const lights = createAgentLights();
+  const changes = createAgentChanges({
+    api,
+    workspaceId,
+    listPath(datasetId) {
+      for (const source of deps.sources())
+        if (source.kind === "table" && source.datasetId === datasetId) return source.path;
+    },
+    onFile: (path) => lights.hold(FILE + path),
+    onList: (datasetId, tableId) => lights.hold(listKey(datasetId, tableId)),
+  });
+  let started = false;
+
+  // Lights the runs in one kind of place, and marks one that began and ended between two reads.
+  function runs() {
+    const ended = new Map<string, string>();
+    let live = new Set<string>();
+    let first = true;
+    return {
+      read(now: readonly { key: string; working: boolean; lastRun?: Run | undefined }[]) {
+        const working = new Set<string>();
+        const here = new Set<string>();
+        for (const { key, working: on, lastRun } of now) {
+          here.add(key);
+          const fresh = lastRun !== undefined && ended.get(key) !== lastRun.id && !first;
+          if (lastRun) ended.set(key, lastRun.id);
+          if (on) working.add(key);
+          else if (fresh && !live.has(key) && isFresh(lastRun.endedAtMs, Date.now()))
+            lights.hold(key);
+          lights.live(key, "run", on, fresh && lastRun.finished);
+        }
+        for (const key of live) if (!here.has(key)) lights.live(key, "run", false);
+        live = working;
+        first = false;
+      },
+      // Nobody knows now, which is not a run that ended.
+      lose() {
+        for (const key of live) lights.live(key, "run", false);
+        live = new Set();
+      },
+    };
+  }
+
+  const roomRuns = runs();
+  let forwarded = new Set<string>();
+  let posts: Map<string, string> | undefined;
+  let roomFailures = 0;
+  let roomTimer: ReturnType<typeof setTimeout> | undefined;
+  function forward(now: Set<string>): void {
+    for (const key of forwarded) if (!now.has(key)) lights.live(key, "forward", false);
+    for (const key of now) lights.live(key, "forward", true);
+    forwarded = now;
+  }
+  function rooms({ chats }: ListChatUnreadResult): void {
+    clearTimeout(roomTimer);
+    roomFailures = 0;
+    const byRoom = new Map<string, ListChatUnreadResult["chats"][number]>();
+    for (const chat of chats) if (!byRoom.has(chat.channelId)) byRoom.set(chat.channelId, chat);
+    const rows = [...byRoom].map(([id, chat]) => ({ key: "room:" + id, chat }));
+    const known = posts;
+    posts = new Map(known);
+    for (const { key, chat } of rows) {
+      const post = chat.agentWork?.lastPost;
+      if (!post) continue;
+      if (known && known.get(key) !== post.id && isFresh(post.atMs, Date.now())) lights.hold(key);
+      posts.set(key, post.id);
+    }
+    roomRuns.read(
+      rows.map(({ key, chat }) => ({
+        key,
+        working: !!chat.activeRun,
+        lastRun: chat.agentWork?.lastRun,
+      })),
+    );
+    forward(new Set(rows.filter(({ chat }) => chat.agentWork?.forwarded).map(({ key }) => key)));
+  }
+  function roomsFailed(): void {
+    roomFailures += 1;
+    if (roomFailures > 1) {
+      roomRuns.lose();
+      forward(new Set());
+    }
+    clearTimeout(roomTimer);
+    if (started) roomTimer = setTimeout(() => deps.readRooms(), retryIn(roomFailures));
+  }
+
+  const threadRuns = runs();
+  let threadFailures = 0;
+  let threadTimer: ReturnType<typeof setTimeout> | undefined;
+  let reading: symbol | undefined;
+  async function readThreads(): Promise<void> {
+    clearTimeout(threadTimer);
+    if (!started || document.hidden) return;
+    const read = (reading = Symbol());
+    const work = await api.readCanvasThreadWork({ workspaceId }).catch(() => null);
+    if (reading !== read) return;
+    let next: number | undefined;
+    if (work) {
+      threadFailures = 0;
+      threadRuns.read(work.map(({ linkId, ...of }) => ({ key: "thread:" + linkId, ...of })));
+      // With no thread linked there is nothing to watch until one is.
+      if (work.length) next = THREADS_MS;
+    } else {
+      threadFailures += 1;
+      if (threadFailures > 1) threadRuns.lose();
+      next = retryIn(threadFailures);
+    }
+    if (next !== undefined) threadTimer = setTimeout(() => void readThreads(), next);
+  }
+
+  return {
+    lights,
+    rooms,
+    roomsFailed,
+    /** The canvas shown, or what is on it, changed. */
+    placed(): void {
+      changes.placed();
+      void readThreads();
+    },
+    start(): () => void {
+      started = true;
+      const mine = (event: { workspaceId?: string | undefined }) =>
+        event.workspaceId === undefined || event.workspaceId === workspaceId;
+      const visibility = () => {
+        if (document.hidden) {
+          // Threads are not read while hidden, so what they do is not known.
+          clearTimeout(threadTimer);
+          reading = undefined;
+          threadRuns.lose();
+        } else {
+          deps.readRooms();
+          void readThreads();
+        }
+      };
+      document.addEventListener("visibilitychange", visibility);
+      const stops = [
+        () => document.removeEventListener("visibilitychange", visibility),
+        api.onWorkspaceActivity((event) => changes.changed(event)),
+        api.onAgentEditShown((event) => {
+          if (mine(event)) lights.hold(FILE + event.path);
+        }),
+        api.onCollectionRecordsChanged((event) => {
+          if (mine(event)) changes.listChanged(event.datasetId);
+        }),
+        api.onCollectionRulesChanged((event) => {
+          if (mine(event)) changes.listChanged(event.datasetId, true);
+        }),
+        api.onCollectionCopyChanged((event) => {
+          if (mine(event) && event.datasetId) changes.listChanged(event.datasetId, true);
+        }),
+        api.onAgentThreadLines((event) => {
+          if (mine(event)) deps.readRooms();
+        }),
+      ];
+      void readThreads();
+      return () => {
+        started = false;
+        reading = undefined;
+        for (const stop of stops) stop();
+        clearTimeout(roomTimer);
+        clearTimeout(threadTimer);
+        changes.stop();
+        lights.dispose();
+      };
+    },
+  };
+}
+export type AgentWatch = ReturnType<typeof createAgentWatch>;

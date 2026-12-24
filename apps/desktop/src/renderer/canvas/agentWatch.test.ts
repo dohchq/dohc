@@ -1,0 +1,255 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { Source } from "../../canvasLayout";
+import { HOLD_MS } from "./agentLights";
+import { createAgentWatch, lightOf, type AgentWatch } from "./agentWatch";
+
+const at = { canvasId: "c", roomId: "r" };
+const heard = new Map<string, (event: object) => void>();
+const readCanvasThreadWork = vi.fn();
+const listEngineMoments = vi.fn();
+const dataset = vi.fn();
+const readRooms = vi.fn();
+const api = new Proxy({ readCanvasThreadWork, listEngineMoments, dataset } as never, {
+  get: (known, name: string) =>
+    name in (known as object)
+      ? known[name]
+      : (listener: (event: object) => void) => {
+          heard.set(name, listener);
+          return () => heard.delete(name);
+        },
+});
+let sources: Source[];
+let watch: AgentWatch;
+let stop: () => void;
+let hidden = false;
+
+const lit = (source: Source | null, id = "p") => lightOf(watch.lights, at, { id, source });
+const room = () => lit({ kind: "room" });
+const thread = () =>
+  lightOf(watch.lights, at, { id: "thread:t", source: null, privateThread: true });
+const run = (id: string, finished = true, ago = 0) => ({
+  id,
+  finished,
+  endedAtMs: Date.now() - ago,
+});
+const row = (activeRun: boolean, agentWork = {}) => ({
+  chats: [
+    {
+      channelId: "r",
+      kind: "channel" as const,
+      unreadCount: 0,
+      activeRun,
+      agentWork: { forwarded: false, ...agentWork },
+    },
+  ],
+});
+const work = (working: boolean, lastRun?: object) => [{ linkId: "t", working, lastRun }];
+const wait = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+const show = (visible: boolean) => {
+  hidden = !visible;
+  document.dispatchEvent(new Event("visibilitychange"));
+};
+function open() {
+  watch = createAgentWatch({ api, workspaceId: "w", sources: () => sources, readRooms });
+  stop = watch.start();
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.resetAllMocks();
+  hidden = false;
+  vi.spyOn(document, "hidden", "get").mockImplementation(() => hidden);
+  sources = [];
+  readCanvasThreadWork.mockResolvedValue([]);
+  open();
+});
+afterEach(() => {
+  stop();
+  vi.useRealTimers();
+});
+
+it("lights a Room whose run was already going when the home opened, and pulses when it finishes", () => {
+  watch.rooms(row(true));
+  expect(room().lit).toBe(true);
+  watch.rooms(row(false, { lastRun: run("1") }));
+  expect(room()).toEqual({ lit: false, succeeded: true });
+});
+
+it("ends a Room's failed or stopped run without the pulse", () => {
+  watch.rooms(row(true));
+  watch.rooms(row(false, { lastRun: run("1", false) }));
+  expect(room()).toEqual({ lit: false, succeeded: false });
+});
+
+it("replays nothing that ended or was posted before the home opened", () => {
+  watch.rooms(row(false, { lastRun: run("1"), lastPost: { id: "m", atMs: Date.now() } }));
+  watch.rooms(row(false, { lastRun: run("1"), lastPost: { id: "m", atMs: Date.now() } }));
+  expect(room().lit).toBe(false);
+});
+
+it("marks a Room run that began and ended between two reads", async () => {
+  watch.rooms(row(false));
+  watch.rooms(row(false, { lastRun: run("1") }));
+  expect(room().lit).toBe(true);
+  await wait(HOLD_MS);
+  expect(room()).toEqual({ lit: false, succeeded: false });
+});
+
+it("lights a Room for an agent's post, and while a linked thread has its message", async () => {
+  watch.rooms(row(false));
+  watch.rooms(row(false, { lastPost: { id: "m", atMs: Date.now() } }));
+  expect(room().lit).toBe(true);
+  watch.rooms(row(false, { forwarded: true, lastPost: { id: "m", atMs: Date.now() } }));
+  await wait(HOLD_MS * 10);
+  expect(room().lit).toBe(true);
+  heard.get("onAgentThreadLines")!({ workspaceId: "w", revision: 1, lines: [] });
+  expect(readRooms).toHaveBeenCalledOnce();
+  watch.rooms(row(false));
+  expect(room().lit).toBe(false);
+});
+
+it("puts a Room's light out when it can no longer be read, and on again when it can", async () => {
+  watch.rooms(row(true));
+  watch.roomsFailed();
+  expect(room().lit).toBe(true);
+  await wait(1_000);
+  expect(readRooms).toHaveBeenCalledTimes(1);
+  watch.roomsFailed();
+  expect(room()).toEqual({ lit: false, succeeded: false });
+  watch.rooms(row(true));
+  expect(room().lit).toBe(true);
+  watch.rooms({ chats: [] });
+  expect(room().lit).toBe(false);
+});
+
+it("lights a thread at work, from the first read to the pulse", async () => {
+  readCanvasThreadWork.mockResolvedValue(work(true));
+  await wait(5_000);
+  watch.placed();
+  await wait(0);
+  expect(thread().lit).toBe(true);
+  readCanvasThreadWork.mockResolvedValue(work(false, run("1")));
+  await wait(5_000);
+  expect(thread()).toEqual({ lit: false, succeeded: true });
+});
+
+it("marks a thread's run that was shorter than the time between reads", async () => {
+  readCanvasThreadWork.mockResolvedValue(work(false));
+  watch.placed();
+  await wait(0);
+  readCanvasThreadWork.mockResolvedValue(work(false, run("1", true, 4_000)));
+  await wait(5_000);
+  expect(thread().lit).toBe(true);
+  await wait(HOLD_MS);
+  expect(thread().lit).toBe(false);
+});
+
+it("asks about threads only while one is linked and the window shows", async () => {
+  await wait(60_000);
+  expect(readCanvasThreadWork).toHaveBeenCalledTimes(1);
+  readCanvasThreadWork.mockResolvedValue(work(true));
+  watch.placed();
+  await wait(10_000);
+  expect(readCanvasThreadWork).toHaveBeenCalledTimes(4);
+  show(false);
+  expect(thread()).toEqual({ lit: false, succeeded: false });
+  await wait(60_000);
+  expect(readCanvasThreadWork).toHaveBeenCalledTimes(4);
+  show(true);
+  await wait(0);
+  expect(thread().lit).toBe(true);
+  expect(readRooms).toHaveBeenCalledOnce();
+});
+
+it("drops an answer about threads that arrives once the window is hidden", async () => {
+  let answer = (_: unknown) => {};
+  readCanvasThreadWork.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  watch.placed();
+  show(false);
+  answer(work(true));
+  await wait(0);
+  expect(thread().lit).toBe(false);
+});
+
+it("puts a thread's light out once T3 Code can't be read twice, and keeps trying", async () => {
+  readCanvasThreadWork.mockResolvedValue(work(true));
+  watch.placed();
+  await wait(0);
+  readCanvasThreadWork.mockRejectedValue(new Error("gone"));
+  await wait(5_000);
+  expect(thread().lit).toBe(true);
+  await wait(1_000);
+  expect(thread()).toEqual({ lit: false, succeeded: false });
+  readCanvasThreadWork.mockResolvedValue(work(true));
+  await wait(2_000);
+  expect(thread().lit).toBe(true);
+});
+
+it("lights every widget an agent's file change shows in", async () => {
+  listEngineMoments.mockResolvedValue({
+    moments: [
+      {
+        id: "1",
+        path: "Shop/index.html",
+        authors: [{ kind: "agent" }],
+        recordedAtMs: Date.now(),
+      },
+    ],
+    nextCursor: null,
+  });
+  heard.get("onWorkspaceActivity")!({ workspaceId: "w" });
+  await wait(250);
+  expect(lit({ kind: "file", path: "Shop/index.html" }).lit).toBe(true);
+  expect(lit({ kind: "app", path: "Shop" }).lit).toBe(true);
+  expect(lit({ kind: "file", path: "Shop/collection.yaml" }).lit).toBe(true);
+  expect(lit({ kind: "app", path: "Sho" }).lit).toBe(false);
+  expect(lit(null).lit).toBe(false);
+  await wait(HOLD_MS);
+  expect(lit({ kind: "app", path: "Shop" }).lit).toBe(false);
+});
+
+it("lights an open note or drawing as the agent's edit appears", () => {
+  heard.get("onAgentEditShown")!({ workspaceId: "other", path: "a.excalidraw" });
+  expect(lit({ kind: "file", path: "a.excalidraw" }).lit).toBe(false);
+  heard.get("onAgentEditShown")!({ workspaceId: "w", path: "a.excalidraw" });
+  expect(lit({ kind: "file", path: "a.excalidraw" }).lit).toBe(true);
+});
+
+it.each(["onCollectionRecordsChanged", "onCollectionRulesChanged", "onCollectionCopyChanged"])(
+  "lights the list an agent changed after %s, and no other table",
+  async (event) => {
+    const table = (tableId: string): Source => ({
+      kind: "table",
+      path: "l.dataset",
+      datasetId: "l",
+      tableId,
+    });
+    sources = [table("t")];
+    dataset.mockImplementation(async ({ action }) =>
+      action === "describe"
+        ? { kind: "description", dataset: { tables: [{ tableId: "t" }] } }
+        : {
+            kind: "history",
+            headRevision: 1,
+            entries: [{ revision: 1, recordedAtMs: Date.now(), by: { kind: "agent" } }],
+            nextBeforeRevision: null,
+          },
+    );
+    heard.get(event)!({ workspaceId: "w", datasetId: "l" });
+    await wait(250);
+    expect(lit(table("t")).lit).toBe(true);
+    expect(lit(table("u")).lit).toBe(false);
+  },
+);
+
+it("stops listening and reading when the home closes", async () => {
+  readCanvasThreadWork.mockResolvedValue(work(true));
+  watch.placed();
+  await wait(0);
+  stop();
+  expect(heard.size).toBe(0);
+  const reads = readCanvasThreadWork.mock.calls.length;
+  await wait(60_000);
+  expect(readCanvasThreadWork).toHaveBeenCalledTimes(reads);
+});

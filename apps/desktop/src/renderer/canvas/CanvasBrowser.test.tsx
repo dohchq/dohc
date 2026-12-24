@@ -4,6 +4,8 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { appViewLimitError, type BrowserViewEvent } from "../../ipc/bridgeContract";
 import type { MenuEntry, MenuItem } from "../ui/Menu";
+import { AgentLightsContext } from "./AgentLight";
+import { createAgentLights } from "./agentLights";
 import { CanvasBrowser } from "./CanvasBrowser";
 import type { CanvasContext } from "./types";
 import { WidgetFrame } from "./WidgetSettings";
@@ -446,6 +448,30 @@ it("says a page could not navigate, and keeps an IME's Escape for the IME", asyn
   fireEvent.keyDown(address, { key: "Escape", isComposing: true });
   expect(address.value).toBe("example.org");
   expect(document.activeElement).toBe(address);
+});
+
+it("lights a page while an agent controls it, and not once it crashes or closes", async () => {
+  const lights = createAgentLights();
+  const at = { lights, canvasId: "c", roomId: "r" };
+  const lit = () => lights.find((key) => key.startsWith("page:c/")).lit;
+  const url = "https://example.com/";
+  const { unmount } = render(
+    <AgentLightsContext value={at}>{browser(context(), { running: true })}</AgentLightsContext>,
+  );
+  await act(async () => {});
+  act(() => state(url));
+  expect(lit()).toBe(false);
+  act(() => state(url, { control: "agent" }));
+  expect(lit()).toBe(true);
+  act(() => state(url, { control: "human" }));
+  expect(lit()).toBe(false);
+  act(() => state(url, { control: "agent" }));
+  act(() => state(url, { control: "agent", crashed: true }));
+  expect(lit()).toBe(false);
+  act(() => state(url, { control: "agent" }));
+  expect(lit()).toBe(true);
+  unmount();
+  expect(lit()).toBe(false);
 });
 
 it("asks only the person to sign in, and shows when an agent is using the page", async () => {

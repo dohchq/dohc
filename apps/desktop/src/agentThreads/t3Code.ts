@@ -1258,3 +1258,61 @@ export async function canvasChildren(
     more: page.nextCursor !== null,
   };
 }
+
+const ActivityPage = z.object({
+  threads: z.array(
+    z.object({
+      threadId: z.string(),
+      parentThreadId: z.string().nullish(),
+      relationshipToParent: z.string().nullish(),
+      status: z.string(),
+      latestRunId: z.string().nullish(),
+      waitingForInput: z.boolean().nullish(),
+      updatedAt: z.string(),
+    }),
+  ),
+  nextCursor: z.number().nullable(),
+});
+export interface T3CodeThreadActivity {
+  threadId: string;
+  // The thread this one is a subagent of, or null.
+  subagentOf: string | null;
+  status: string;
+  runId: string | null;
+  waiting: boolean;
+  updatedAtMs: number;
+}
+const AT_WORK = ["preparing", "starting", "running"];
+/** One page of what a project's threads are doing, newest activity first. No titles leave this call. */
+export async function listT3CodeThreadActivity(
+  session: T3CodeSession,
+  input: { projectId: string; atWork: boolean; cursor?: number },
+  signal?: AbortSignal,
+): Promise<{ threads: T3CodeThreadActivity[]; nextCursor: number | null }> {
+  const page = shaped(
+    ActivityPage,
+    await session.call(
+      "t3_thread_list",
+      {
+        projectId: input.projectId,
+        includeSubagents: true,
+        limit: input.atWork ? 100 : 25,
+        ...(input.atWork ? { statuses: AT_WORK } : {}),
+        ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+      },
+      signal,
+    ),
+  );
+  return {
+    threads: page.threads.map((thread) => ({
+      threadId: thread.threadId,
+      subagentOf:
+        thread.relationshipToParent === "subagent" ? (thread.parentThreadId ?? null) : null,
+      status: thread.status,
+      runId: thread.latestRunId ?? null,
+      waiting: thread.waitingForInput === true,
+      updatedAtMs: Date.parse(thread.updatedAt),
+    })),
+    nextCursor: page.nextCursor,
+  };
+}

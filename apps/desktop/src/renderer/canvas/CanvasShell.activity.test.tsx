@@ -34,6 +34,7 @@ Element.prototype.scrollIntoView = () => undefined;
 
 const { CanvasShell } = await import("./CanvasShell");
 const { PendingSendsProvider } = await import("../workbench/pendingSends");
+const { ReactionStoreProvider } = await import("../workbench/reactionStore");
 
 const HOME: WorkspaceSummary = {
   workspaceId: "home",
@@ -67,7 +68,7 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
   const reads = { layouts: 0, listings: 0, walks: 0, runs: 0, links: 0 };
   const known = new Map<string, string>();
   const failing = new Set<string>();
-  const held: { lookup?: Promise<void> } = {};
+  const held: { lookup?: Promise<void>; activeRun?: boolean; lastRun?: object } = {};
   const cache = new WorkspaceFileListingCache();
   const attachment = Symbol("home");
   const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
@@ -126,7 +127,16 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
     },
     listChatUnread: async () => {
       reads.runs += 1;
-      return { chats: [] };
+      const { activeRun = false, lastRun } = held;
+      return {
+        chats: layouts.map(({ roomId }) => ({
+          channelId: roomId,
+          kind: "channel",
+          unreadCount: 0,
+          activeRun,
+          agentWork: { forwarded: false, lastRun },
+        })),
+      };
     },
   };
   vi.stubGlobal(
@@ -182,13 +192,15 @@ async function openHome(cards: Card[] = [], firstLookupError?: Error) {
   });
   render(
     <PendingSendsProvider workspaceId={HOME.workspaceId}>
-      <CanvasShell
-        workspace={HOME}
-        workspaces={[HOME]}
-        settings={null}
-        accountDeletion={{ attach: () => () => undefined, reviewing: () => false } as never}
-        refreshWorkspaceRegistry={async () => [HOME]}
-      />
+      <ReactionStoreProvider workspaceId={HOME.workspaceId}>
+        <CanvasShell
+          workspace={HOME}
+          workspaces={[HOME]}
+          settings={null}
+          accountDeletion={{ attach: () => () => undefined, reviewing: () => false } as never}
+          refreshWorkspaceRegistry={async () => [HOME]}
+        />
+      </ReactionStoreProvider>
     </PendingSendsProvider>,
   );
   const settle = () => act(async () => void (await vi.advanceTimersByTimeAsync(3_000)));
@@ -304,6 +316,23 @@ it("looks again after a lookup that failed for one widget, when the status chang
   home.failing.clear();
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 1 });
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
+});
+
+it("lights the Room an agent works in, and no other widget, until its run ends", async () => {
+  const room = { ...card, id: "00000000-0000-4000-8000-000000000003", reference: "room" };
+  const home = await openHome([card, room]);
+  const lit = () =>
+    [...document.querySelectorAll("[data-current-canvas] .cv-light")].map(
+      (light) => light.closest<HTMLElement>(".cv-card")!.dataset.cvId,
+    );
+  expect(lit()).toEqual([]);
+  home.held.activeRun = true;
+  await home.after(() => home.statusChanged(home.entry));
+  expect(lit()).toEqual([room.id]);
+  home.held.activeRun = false;
+  home.held.lastRun = { id: "1", finished: true, endedAtMs: Date.now() };
+  await home.after(() => home.statusChanged(home.entry));
+  await waitFor(() => expect(lit()).toEqual([]));
 });
 
 it("rereads every layout and the listing after a sync pass that may have changed files", async () => {

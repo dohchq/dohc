@@ -48,6 +48,7 @@ import { useCardMotion } from "./cardMotion";
 import { usePeek } from "./peek";
 import type { Bounds, Camera, Move, MoveInput, Placement, Point } from "./types";
 import { widgetSize } from "./canvasPlacement";
+import { AgentLight } from "./AgentLight";
 import { WidgetFrame } from "./WidgetSettings";
 import type { MenuEntry } from "../ui/Menu";
 import { CanvasInk, type InkProps } from "./CanvasInkLayer";
@@ -1374,6 +1375,12 @@ function CanvasStageInner(props: Props) {
               >
                 <ToastClearanceEnabled value={expanded}>{body}</ToastClearanceEnabled>
               </WidgetFrame>
+              <AgentLight
+                id={p.id}
+                source={p.source}
+                privateThread={p.privateThread}
+                zoom={expanded ? 1 : camera.zoom}
+              />
               {!expanded &&
                 onMove &&
                 edges.map((edge) => (

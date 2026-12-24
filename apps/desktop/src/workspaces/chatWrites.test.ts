@@ -210,6 +210,7 @@ function fixture() {
     ),
     scanChatDispatch: vi.fn(async () => undefined),
     notifyRenderer: vi.fn(),
+    agentPosted: vi.fn(),
   };
   // Where each file sits now: the file the tests comment on sits in plans.
   const currentPathOf = vi.fn(
@@ -1962,6 +1963,21 @@ describe("chat writes", () => {
     ).rejects.toThrow("Chats are read-only in this shared view.");
     expectNothingWritten(test);
   });
+});
+
+it("reports an agent's new message, and not a person's", async () => {
+  const test = fixture();
+  await test.writeEach.send();
+  expect(test.effects.agentPosted).not.toHaveBeenCalled();
+  const { thread, message } = await test.writeEach.start();
+  expect(test.effects.agentPosted.mock.calls).toEqual([["workspace", thread.id, message.id]]);
+  const reply = await test.writes.sendMessage(test.place, {
+    writer: AGENT,
+    threadId: "thread",
+    body: "Done",
+    resolveAttachments: test.attachments,
+  });
+  expect(test.effects.agentPosted).toHaveBeenLastCalledWith("workspace", "thread", reply.id);
 });
 
 describe("ActorKey local admission", () => {

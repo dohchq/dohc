@@ -4,6 +4,7 @@ import {
   answerT3CodeQuestion,
   canvasConversation,
   canvasChildren,
+  listT3CodeThreadActivity,
   listT3CodeModels,
   listT3CodeProjects,
   listT3CodeThreads,
@@ -67,6 +68,10 @@ export interface T3CodeConnection extends AgentThreadTool {
     parent: string,
     signal?: AbortSignal,
   ): ReturnType<typeof canvasChildren>;
+  activity(
+    input: Parameters<typeof listT3CodeThreadActivity>[1],
+    signal?: AbortSignal,
+  ): ReturnType<typeof listT3CodeThreadActivity>;
   startThread(input: Parameters<typeof startT3CodeThread>[1]): Promise<{ id: string }>;
   thread(threadId: string, signal?: AbortSignal): Promise<T3CodeThreadState>;
   /** Where one run of a thread stands, asked by its id. */
@@ -199,6 +204,7 @@ export function createT3CodeConnection(dependencies: {
     conversation: (id, signal) => use((session) => canvasConversation(session, id, signal)),
     children: (projectId, parent, signal) =>
       use((session) => canvasChildren(session, projectId, parent, signal)),
+    activity: (input, signal) => use((session) => listT3CodeThreadActivity(session, input, signal)),
     startThread: (input) => use((session) => startT3CodeThread(session, input)),
     thread: (threadId, signal) => use((session) => readT3CodeThread(session, threadId, signal)),
     run: (threadId, runId, signal) =>

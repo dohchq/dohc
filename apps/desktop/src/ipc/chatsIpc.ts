@@ -1,4 +1,5 @@
 import type { AgentModel } from "../agents/agentToolCatalog";
+import type { RecentThreadWork } from "../agents/recentAgentWork";
 import { othersAuthorName } from "../workspaces/shareAuthorName";
 import type { createChatLinksReader } from "../workspaces/chatLinks";
 import { agentColorsForPresentation } from "../settings/userSettingsStore";
@@ -24,6 +25,7 @@ import {
   ListChatThreadAttachmentsResult,
   ListChatChannelsResult,
   ListChatUnreadResult,
+  type ChatUnreadRow,
   ListChatFollowsResult,
   SetChatFollowResult,
   ListPersonalChatFeedResult,
@@ -289,6 +291,9 @@ export function registerChatsIpcHandlers<
     agentId: string,
   ): Promise<void>;
   liveThreadIdForWorkspace(workspaceId: string): string | null;
+  recentAgentWork(workspaceId: string): readonly RecentThreadWork[];
+  // The chat threads whose forwarded message an agent's own thread is working on.
+  forwardedThreadIds(workspaceId: string): readonly string[];
 }) {
   const {
     registerHandler,
@@ -1066,7 +1071,7 @@ export function registerChatsIpcHandlers<
   // Local rows only, without the shared-channel pass or General's creation:
   // the tab strip asks after every workspace change.
   const listChatUnread: ChatHandler<"listChatUnread"> = async (input, { operation }) => {
-    const { workspace, store } = await requireChatScope(operation.workspace.workspaceId);
+    const { workspace, store, kind } = await requireChatScope(operation.workspace.workspaceId);
     operation.assertCurrent();
     const { workspaceId } = workspace;
     const channels = await store.listChannels({ workspaceId });
@@ -1076,6 +1081,26 @@ export function registerChatsIpcHandlers<
     if (threadId !== null) {
       activeChannelId = await store.findThreadChannelId({ workspaceId, threadId });
       operation.assertCurrent();
+    }
+    const agentWork = new Map<string, NonNullable<ChatUnreadRow["agentWork"]>>();
+    if (kind === "workspace") {
+      const forwarded = new Set(dependencies.forwardedThreadIds(workspaceId));
+      const recent = new Map(
+        dependencies.recentAgentWork(workspaceId).map((work) => [work.threadId, work]),
+      );
+      for (const id of new Set([...forwarded, ...recent.keys()])) {
+        const channelId = await store.findThreadChannelId({ workspaceId, threadId: id });
+        operation.assertCurrent();
+        if (channelId === null) continue;
+        const { lastRun, lastPost } = recent.get(id) ?? {};
+        const was = agentWork.get(channelId);
+        agentWork.set(channelId, {
+          forwarded: was?.forwarded || forwarded.has(id),
+          lastRun:
+            (was?.lastRun?.endedAtMs ?? 0) > (lastRun?.endedAtMs ?? 0) ? was?.lastRun : lastRun,
+          lastPost: (was?.lastPost?.atMs ?? 0) > (lastPost?.atMs ?? 0) ? was?.lastPost : lastPost,
+        });
+      }
     }
     return ListChatUnreadResult.parse({
       chats: channels
@@ -1088,6 +1113,7 @@ export function registerChatsIpcHandlers<
           title: channel.name,
           ...(channel.folderPath !== undefined ? { folderPath: channel.folderPath } : {}),
           ...(channel.id === activeChannelId ? { activeRun: true } : {}),
+          ...(agentWork.has(channel.id) ? { agentWork: agentWork.get(channel.id) } : {}),
         })),
     });
   };
