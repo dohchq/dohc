@@ -123,6 +123,43 @@ it("retries a busy reconcile during background open without rejecting or reporti
   }
 });
 
+it("keeps every definition held while the engine has no version to list", async () => {
+  const store = createAutomationRunStore(
+    testStoreFolder(await createTestScratch("dohc-no-version-yet-")),
+  );
+  await store.saveReachVerdicts({
+    verdicts: [],
+    hostRecord: 0,
+    unproven: [],
+    unprovenAll: true,
+    unprovenFolders: [],
+    unprovenPaths: [],
+    pending: null,
+    taken: null,
+  });
+  const { executor, evaluator, engine } = emptyExecutor(store);
+  const versions: Array<{ id: string }> = [];
+  Object.assign(engine, {
+    listVersions: async () => versions,
+    listTextFileMetadata: async () => [],
+  });
+  const heldAfterPull = async () => {
+    executor.relayAnswered();
+    // Queued behind the listing the pull asks for.
+    await executor.resyncFileObservation();
+    return (await store.readReachVerdicts()).unprovenAll;
+  };
+  try {
+    await executor.open();
+    expect(await heldAfterPull()).toBe(true);
+    versions.push({ id: "main" });
+    expect(await heldAfterPull()).toBe(false);
+  } finally {
+    await executor.dispose();
+    await evaluator.close();
+  }
+});
+
 it("opens once the workspace opens, after an open that came first could not read the run store", async () => {
   const store = createAutomationRunStore(
     testStoreFolder(await createTestScratch("dohc-open-before-workspace-")),
