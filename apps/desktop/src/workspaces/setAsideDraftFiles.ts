@@ -1,7 +1,7 @@
 import { mkdir, readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
-import { atomicWriteFile } from "../atomicReplaceFile";
+import { atomicWriteFile, retryWhileWindowsBusy } from "../atomicReplaceFile";
 import type { SetAsideDraftChange, SetAsideDraftFile } from "../ipc/bridgeContract";
 import type { PendingTreeChange } from "../renderer/workbench/file-tree-optimistic";
 import { movedSetAsideDraft } from "./movedSetAsideDraft";
@@ -78,18 +78,23 @@ export function setAsideDraftFiles(
       }
       return work.size > 0;
     },
+    /** Every draft that can be read. A file that cannot be read stays, and the rest still show. */
     async list(): Promise<SetAsideDraftFile[]> {
       const files: SetAsideDraftFile[] = [];
       for (const name of await names()) {
-        const unfinished = UNFINISHED_WRITE.exec(name);
-        if (unfinished && Number(unfinished[1]) !== process.pid) {
-          await rm(join(directory, name), { force: true });
-          continue;
+        try {
+          const unfinished = UNFINISHED_WRITE.exec(name);
+          if (unfinished && Number(unfinished[1]) !== process.pid) {
+            await rm(join(directory, name), { force: true });
+            continue;
+          }
+          const key = DRAFT_FILE.exec(name)?.[1];
+          if (key === undefined) continue;
+          const raw = await onFile(key, () => retryWhileWindowsBusy(() => read(key)));
+          if (raw !== null) files.push({ key, raw });
+        } catch (error) {
+          console.warn(`[desktop] set-aside drafts: skipped ${name}:`, error);
         }
-        const key = DRAFT_FILE.exec(name)?.[1];
-        if (key === undefined) continue;
-        const raw = await onFile(key, () => read(key));
-        if (raw !== null) files.push({ key, raw });
       }
       return files;
     },

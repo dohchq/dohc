@@ -16,6 +16,7 @@ export function TextViewActions(props: {
   controls?: ReactNode;
   saveState: SaveState;
   truncated?: boolean;
+  notUtf8?: boolean;
   readOnly?: boolean;
 }) {
   return (
@@ -28,7 +29,15 @@ export function TextViewActions(props: {
           truncate
           quietWhenCalm
           state={props.saveState}
-          shown={props.readOnly ? "read-only" : props.truncated ? "too-large" : props.saveState}
+          shown={
+            props.readOnly
+              ? "read-only"
+              : props.notUtf8
+                ? "read-only-unavailable"
+                : props.truncated
+                  ? "too-large"
+                  : props.saveState
+          }
         />
       }
     />
@@ -48,6 +57,7 @@ export function TextEditorView({
   workspaceId,
   path,
   truncated,
+  notUtf8,
   readOnly,
   reopenKey,
   switchReadPending,
@@ -72,6 +82,7 @@ export function TextEditorView({
   workspaceId: string;
   path: string;
   truncated?: boolean;
+  notUtf8?: boolean;
   readOnly?: boolean;
   localBuffer: SharedLocalDocument;
   // Search-result landing for read-only text views: scroll the
@@ -84,6 +95,7 @@ export function TextEditorView({
   // Shown in place of the editor, which stays mounted to keep its undo history.
   renderPreview?: (draft: string) => ReactNode;
 }) {
+  const locked = truncated || notUtf8 || readOnly;
   const editor = useAutosavedTextDraft({
     body,
     contentHash,
@@ -93,7 +105,7 @@ export function TextEditorView({
     refreshAfterConflict,
     workspaceId,
     path,
-    disabled: truncated || readOnly,
+    disabled: locked,
     reopenKey,
     switchReadPending,
     switchUnresyncedRef,
@@ -108,6 +120,7 @@ export function TextEditorView({
         controls={controls}
         saveState={editor.saveState}
         truncated={truncated}
+        notUtf8={notUtf8}
         readOnly={readOnly}
       />
       {preview}
@@ -119,7 +132,7 @@ export function TextEditorView({
             valueRevision={editor.valueRevision}
             language={language}
             path={path}
-            readOnly={truncated || readOnly}
+            readOnly={locked}
             scrollLine={scrollLine}
             onScrollLineApplied={onScrollLineApplied}
             onChange={editor.setDraft}

@@ -48,7 +48,7 @@ import {
 } from "./phoneDocumentCollections";
 import { bearerAccountSession } from "./accountWorkspaceRoutes";
 import type { ChatWakeWaits } from "./chatWakeRoutes";
-import { badRequest, notFound, RelayError, relayError } from "./errors";
+import { badRequest, isServerBusy, notFound, RelayError, relayError } from "./errors";
 import type { PhonePages } from "./phonePages";
 import { runPhoneSearch } from "./phoneSearch";
 import {
@@ -242,7 +242,10 @@ export function createAccountOperationRoute(options: {
     const answer = await listRosterGrants(workspaceId, (path) => read(owner, path));
     return answer.kind === "answered" ? answer.listing : null;
   };
-  const session = async (request: Request, browser = false) => {
+  const session = async (from: Request, browser: boolean, signal = from.signal) => {
+    // A check that is given up on leaves its account's line.
+    const request =
+      signal === from.signal ? from : new Request(from.url, { headers: from.headers, signal });
     if (!browser) return bearerAccountSession(storage, options.resolveAccountSession, request);
     const cookie = request.headers.get("cookie");
     if (
@@ -255,8 +258,8 @@ export function createAccountOperationRoute(options: {
       .resolveAccountSession(
         new Request(request.url, { headers: { cookie }, signal: request.signal }),
       )
-      .catch(() => {
-        throw notFound();
+      .catch((error: unknown) => {
+        throw isServerBusy(error) ? error : notFound();
       });
     if (caller.clientKind !== "browser" || accountIsFenced(storage, caller.userId))
       throw notFound();
@@ -276,7 +279,9 @@ export function createAccountOperationRoute(options: {
     const page = route.operation === "openPage";
     const browser = page && !request.headers.has("authorization");
     const checkSignIn = () =>
-      readSignal ? untilAborted(session(request, browser), readSignal) : session(request, browser);
+      readSignal
+        ? untilAborted(session(request, browser, readSignal), readSignal)
+        : session(request, browser);
     const caller = await checkSignIn();
     if (page && !browser && caller.clientKind !== "phone") throw notFound();
     if (

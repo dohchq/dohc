@@ -8,6 +8,7 @@
     "./appAuth": "./src/appAuth.ts",
     "./betterAuth": "./src/betterAuth.ts",
     "./session": "./src/session.ts",
+    "./signInTurns": "./src/signInTurns.ts",
     "./signUp": "./src/signUp.ts",
     "./smtp": "./src/smtp.ts",
     "./accountDeletion": "./src/accountDeletion.ts",

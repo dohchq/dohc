@@ -1,5 +1,5 @@
 import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
-import { atomicReplaceFile } from "../atomicReplaceFile";
+import { atomicReplaceFile, retryWhileWindowsBusy } from "../atomicReplaceFile";
 import { join } from "node:path";
 import type { ScheduleRecord } from "@dohc/automation-executor/automation-scheduler";
 
@@ -77,7 +77,10 @@ export function createScheduleRecords(directory: string) {
       return write;
     },
 
-    /** Every readable record. One dohc cannot read is removed. */
+    /**
+     * Every readable record. A file that is not a record is removed. One that
+     * could not be read is kept for the next start.
+     */
     async readAll(): Promise<Array<{ workspaceId: string; record: ScheduleRecord }>> {
       let names: string[];
       try {
@@ -89,12 +92,15 @@ export function createScheduleRecords(directory: string) {
       for (const name of names) {
         if (!name.endsWith(".json")) continue;
         const file = join(directory, name);
-        const parsed = parseScheduleRecord(await readFile(file, "utf8").catch(() => ""));
-        if (parsed === null || fileOf(parsed.workspaceId) !== file) {
-          await rm(file, { force: true });
-          continue;
+        try {
+          const parsed = parseScheduleRecord(
+            await retryWhileWindowsBusy(() => readFile(file, "utf8")),
+          );
+          if (parsed !== null && fileOf(parsed.workspaceId) === file) records.push(parsed);
+          else await rm(file, { force: true });
+        } catch (error) {
+          console.warn(`[desktop] Schedules: skipped the record ${name}:`, error);
         }
-        records.push(parsed);
       }
       return records;
     },

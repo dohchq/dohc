@@ -565,6 +565,19 @@ describe("mcp tools operate on allowed paths", () => {
     });
   });
 
+  it("import_data refuses a file that isn't UTF-8 and creates no database", async () => {
+    await withWorkspace(async (ctx) => {
+      await writeFile(
+        join(ctx.root, "people.csv"),
+        Buffer.from("id,name\n1,Jos\u00e9\n", "latin1"),
+      );
+      const args = { sourcePath: "people.csv", databasePath: "p.sqlite", tableName: "p" };
+      const refused = await importData(ctx, args);
+      expect(refused).toMatchObject({ ok: false, reason: expect.stringContaining("UTF-8") });
+      await expect(readFile(join(ctx.root, "p.sqlite"))).rejects.toThrow("ENOENT");
+    });
+  });
+
   it("query_database refuses anything but a single read-only SELECT", async () => {
     await withWorkspace(async (ctx) => {
       await writeFile(join(ctx.root, "people.csv"), "id,name\n1,Ada\n");

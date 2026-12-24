@@ -1,4 +1,6 @@
-import { expect, it, vi } from "vitest";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
+import { expect, it, onTestFinished, vi } from "vitest";
 import {
   advertisedCapabilityTools,
   PINNED_LEVELS,
@@ -6,7 +8,7 @@ import {
   type PinnedTool,
 } from "./capabilityExposure.fixture";
 import mainTools from "./toolsList.main.json";
-import { parseArgs } from "./server";
+import { createDohcMcpServer, parseArgs } from "./server";
 
 it.each(PINNED_LEVELS)("preserves main tools/list output for %s", async (level) => {
   // Hand-reviewed baseline, each tool once with the share levels that list it. A PR that adds
@@ -24,6 +26,20 @@ it.each(PINNED_LEVELS)("preserves main tools/list output for %s", async (level) 
     expect(schema.properties.body).not.toHaveProperty("maxLength");
   }
   expect(await advertisedCapabilityTools(level === "owner" ? undefined : level)).toEqual(expected);
+});
+
+it("refuses a bad UUID, though the list leaves out its pattern", async () => {
+  const server = createDohcMcpServer({ root: "/w", home: "/h" });
+  const client = new Client({ name: "bad-uuid", version: "1" });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  onTestFinished(() => server.close());
+  const refused = await client.callTool({
+    name: "dohc_remove_widget",
+    arguments: { widgetId: "not-a-uuid", revision: "0".repeat(64) },
+  });
+  expect(refused.isError).toBe(true);
+  expect(JSON.stringify(refused.content)).toContain("Invalid UUID");
 });
 
 it("sends no one to the retired Live documents screen in tool descriptions", async () => {

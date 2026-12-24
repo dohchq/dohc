@@ -33,11 +33,12 @@ import {
 } from "@dohc/workspace-auth/appAuth";
 import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
 import { accountStoreGuard } from "@dohc/workspace-auth/accountStore";
+import { createSignInTurns } from "@dohc/workspace-auth/signInTurns";
 import { createSmtpSender, smtpSettingsFromEnv } from "@dohc/workspace-auth/smtp";
 import { SHARE_INVITATION_EMAIL_TIMEOUT_MS } from "./shareInvitationEmail";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   canonicalIpAddress,
   fatal,
@@ -75,6 +76,7 @@ import { parseDeviceControlLimits } from "@dohc/live-session-contract/device-con
 import { startPublicationOperator } from "./appPublicationOperator";
 import { operatorSecretPath, operatorSocketPath } from "./appPublicationOperatorProtocol";
 import { openRelayDeployment } from "./relayDeployment";
+import { restartAfterFailedWrite } from "./restartAfterFailedWrite";
 import { checkReaderConfig } from "./readerConfig";
 import { startServiceLiveHost, deleteConfiguredServiceWorkspaceRoots } from "./serviceLiveHost";
 import { startEngineProjection } from "./engineProjection";
@@ -108,6 +110,7 @@ import {
   type RelayServerWork,
   type RelayServerWorkHost,
 } from "./relay";
+import { relayError } from "./errors";
 import { serverLogLine } from "./serverLogWords";
 import { createStartTimeline } from "./startTimeline";
 import { resealWorkspaceSecrets, workspaceSecretKeyring } from "./workspaceSecretCrypto";
@@ -502,11 +505,20 @@ const accountResolvers: {
         secret,
       });
       const credentialFence = createPostgresCredentialFence(pool);
+      const turns = createSignInTurns({
+        pool,
+        sessionCookie: (await auth.$context).authCookies.sessionToken.name,
+        busy(cause) {
+          if (cause !== undefined)
+            console.error("[sync-relay] A sign-in check could not finish.", serverLogLine(cause));
+          return relayError("server_busy");
+        },
+      });
       return {
-        actor: createSessionActorResolver(auth),
-        session: createAccountSessionResolver(auth),
-        phoneCapableSession: createPhoneCapableAccountSessionResolver(auth),
-        sessions: createPostgresAccountSessions(pool),
+        actor: createSessionActorResolver(auth, turns),
+        session: createAccountSessionResolver(auth, turns),
+        phoneCapableSession: createPhoneCapableAccountSessionResolver(auth, turns),
+        sessions: createPostgresAccountSessions(pool, turns),
         credentialFence,
       };
     })();
@@ -559,6 +571,21 @@ const deployment = deploymentConfig
   ? openRelayDeployment(deploymentConfig, storageOptions, expectedNamespace)
   : undefined;
 const storage = deployment?.storage ?? openSyncRelayStorage(dbPath, storageOptions);
+let shuttingDown = false;
+const copiesRoot = process.env.DOHC_RELAY_SERVICE_HOST_ROOT;
+restartAfterFailedWrite({
+  storage,
+  folders: [
+    ...(deployment?.directories ?? [dirname(resolve(dbPath))]),
+    // A start also writes here.
+    ...(copiesRoot ? [copiesRoot] : []),
+  ],
+  shuttingDown: () => shuttingDown,
+  checkEveryMs:
+    nodeEnv === "test" && process.env.SYNC_RELAY_TEST_RESTART_CHECK_MS
+      ? Number(process.env.SYNC_RELAY_TEST_RESTART_CHECK_MS)
+      : undefined,
+});
 if (secretKeyring && secretKeys?.trim()) {
   const counts = resealWorkspaceSecrets(storage, secretKeyring);
   console.log(
@@ -1170,7 +1197,6 @@ console.log(`SYNC_RELAY_LISTENING host=${host} port=${actualPort}`);
 if (testAuthSeam) console.log("[sync-relay] SYNC_RELAY_TEST_AUTH seam ENABLED (dev/test only)");
 
 // The first SIGINT or SIGTERM stops new work, closes the relay, then what it ran on, then exits.
-let shuttingDown = false;
 const shutdown = (): void => {
   if (shuttingDown) return;
   shuttingDown = true;

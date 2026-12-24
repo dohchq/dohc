@@ -20,6 +20,7 @@ import { basename, dirname, join, relative, sep } from "node:path";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
+import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import { meetsEnginePathBounds, validateUserMaterializePath } from "@dohc/workspace-core";
 import {
@@ -660,10 +661,15 @@ export async function moveWorkspacePathByHand(
       );
       if (warning) throw new AccessChangeError(warning);
     }
-    if ((await stat(join(operation.workspace.rootPath, prepared.physicalFromPath))).isDirectory()) {
-      if (!options.capture) {
-        throw historyOff(prepared.physicalFromPath, "move", true);
-      }
+    const folder = (
+      await stat(join(operation.workspace.rootPath, prepared.physicalFromPath))
+    ).isDirectory();
+    if (folder && !options.capture) throw historyOff(prepared.physicalFromPath, "move", true);
+    // Where the disk ignores case, capture keeps History's name for a folder that
+    // changes only its case, so the move below records each file.
+    const onlyCase =
+      pathCollisionKey(prepared.physicalFromPath) === pathCollisionKey(prepared.physicalToPath);
+    if (folder && options.capture && !onlyCase) {
       assertMoveDocumentKind(prepared.physicalFromPath, prepared.physicalToPath, "rename");
       const finishRename = await options.capture.beginFileRename(
         prepared.physicalFromPath,

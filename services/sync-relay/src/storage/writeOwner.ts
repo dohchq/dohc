@@ -10,9 +10,15 @@ export interface RelayContinuity {
 
 const MARKER = "sync_relay_continuity";
 
+/** Another writer changed the relay's history. Restarting would let the two take turns, each accepting the other's. */
+export class RelayHistoryChangedError extends Error {
+  override name = "RelayHistoryChangedError";
+}
+
 /** Owns the sole synchronous write transaction and the lifetime of its responses. */
 export class RelayWriteOwner {
   readonly #unavailable = new AbortController();
+  #failure: unknown;
   #writing = false;
   #stamp: number;
   #nonce: string;
@@ -35,6 +41,11 @@ export class RelayWriteOwner {
 
   get unavailable(): AbortSignal {
     return this.#unavailable.signal;
+  }
+
+  /** The failed write that made storage unavailable. Undefined after a normal close. */
+  get failure(): unknown {
+    return this.#failure;
   }
 
   captureStanding(): () => void {
@@ -80,10 +91,8 @@ export class RelayWriteOwner {
             `UPDATE ${MARKER} SET stamp=?,nonce=?,previous_nonce=? WHERE singleton=1 AND stamp=? AND nonce=?`,
           )
           .run(stamp, nonce, this.#nonce, previous, this.#nonce);
-        if (Number(updated.changes) !== 1) {
-          this.invalidate();
-          throw new Error("Relay continuity marker changed.");
-        }
+        if (Number(updated.changes) !== 1)
+          throw new RelayHistoryChangedError("Relay continuity marker changed.");
       }
       committing = true;
       const commitAt = timed ? performance.now() : 0;
@@ -110,14 +119,18 @@ export class RelayWriteOwner {
       }
       return result;
     } catch (error) {
+      let uncertain = committing || error instanceof RelayHistoryChangedError;
       if (began) {
         try {
           this.db.exec("ROLLBACK");
         } catch {
-          this.invalidate();
+          uncertain = true;
         }
       }
-      if (committing) this.invalidate();
+      if (uncertain) {
+        this.#failure ??= error;
+        this.invalidate();
+      }
       throw error;
     } finally {
       this.#writing = false;

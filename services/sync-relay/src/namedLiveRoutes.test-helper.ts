@@ -500,7 +500,12 @@ export async function fixture(
           const bytes: Buffer[] = [];
           response.on("data", (chunk) => bytes.push(Buffer.from(chunk)));
           response.once("end", () =>
-            resolve(new Response(Buffer.concat(bytes), { status: response.statusCode })),
+            resolve(
+              new Response(Buffer.concat(bytes), {
+                status: response.statusCode,
+                headers: response.headers as Record<string, string>,
+              }),
+            ),
           );
           response.once("error", reject);
         },

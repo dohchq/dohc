@@ -1,3 +1,4 @@
+import { documentWords } from "@dohc/interface-words/documents";
 import { activityAffectsFiles, ISLAND_APP_ROOT } from "./ipc/bridgeConstants";
 import { createChatLinksReader } from "./workspaces/chatLinks";
 import { workspaceRootForOperation, workspaceRootsMatch } from "./workspaces/workspaceRootsMatch";
@@ -3909,7 +3910,8 @@ function recoverOutageTyping(
   if (existing) return existing;
   const pending = (async () => {
     await testCaptureSeams().beforeTypingImport?.();
-    return importTypingCheckpoints(
+    let unread = false;
+    await importTypingCheckpoints(
       join(stateDir(), "live-draft-recovery"),
       workspace.workspaceId,
       async (input) => {
@@ -3928,6 +3930,7 @@ function recoverOutageTyping(
         return result;
       },
       (failure) => {
+        if (!failure.checkpointId) unread = true;
         if (current()) reportTypingRecoveryFailure(workspace.workspaceId, failure);
       },
       (path, checkpointId, result) => {
@@ -3938,6 +3941,13 @@ function recoverOutageTyping(
         }
       },
     );
+    // Every file could be read this time, so an earlier failure to read one ends.
+    if (
+      !unread &&
+      current() &&
+      typingRecoveryFailures.get(workspace.workspaceId)?.delete("import:")
+    )
+      notifyRenderer({ workspaceId: workspace.workspaceId });
   })()
     .catch((error) => {
       if (current())
@@ -6048,7 +6058,11 @@ async function watchRecordedSchedules(): Promise<void> {
   for (const { workspaceId, record } of await scheduleRecords.readAll()) {
     const workspace = findWorkspace(workspaceId);
     if (workspace === null || workspace.shareView !== undefined)
-      await scheduleRecords.save(workspaceId, null);
+      await scheduleRecords
+        .save(workspaceId, null)
+        .catch((error: unknown) =>
+          console.warn(`[desktop] Schedules: remove the record of "${workspaceId}":`, error),
+        );
     else automationScheduler.watch(workspaceId, record);
   }
   await refreshDispatchTray();
@@ -6276,9 +6290,13 @@ function resumeRunNow(): void {
       );
       if (note !== null) console.warn(`[desktop] Run now for "${intent.notice.noticeId}": ${note}`);
     }
-  })().finally(() => {
-    resumingRunNow = null;
-  });
+  })()
+    .catch((error: unknown) =>
+      console.warn("[desktop] Run now: read what was left unfinished:", error),
+    )
+    .finally(() => {
+      resumingRunNow = null;
+    });
 }
 
 // The last window closed and dohc stays in the tray for its schedules: a
@@ -6664,7 +6682,10 @@ async function readWorkspaceSecrets(
     return {
       kind: "unavailable",
       storage: "server",
-      message: "This server is not configured for workspace secrets.",
+      message:
+        (listed.body as { code?: unknown } | null)?.code === "server_busy"
+          ? "Your server is busy. Try again later."
+          : "This server is not configured for workspace secrets.",
     };
   }
   if (listed.status !== 200) {
@@ -7439,6 +7460,9 @@ function createCollectionAutomationsFor(
         const capture = activity.engineCaptureFor(workspaceId);
         if (!capture || operation.workspace.shareView !== undefined)
           return writeWorkspaceText(rootPath, path, text, expectedContentHash);
+        const current = await readWorkspaceTextIfPresent(rootPath, path);
+        if (current?.contentHash === expectedContentHash && !current.truncated && current.notUtf8)
+          throw new Error(documentWords.notUtf8);
         const result = await writeWorkspaceFilesAs(
           operation,
           [
@@ -7772,6 +7796,8 @@ function transferSession(workspace: RegistryEntry, signal: AbortSignal) {
     currentCredentialGeneration: () => credentialCacheGeneration,
     relayStream: relayShareJsonWithCredentials,
     signal,
+    holdAnnouncements: () =>
+      collectionAutomationsOf(workspace.workspaceId)?.holdMoveAnnouncements(),
   };
 }
 // The automations panel, buttons and presses ask here. None of them waits for an unfinished move or resumes a stopped
@@ -8271,8 +8297,8 @@ const localDatasetHostFor = async (
           automations?.notifyClaimed();
           if (failed) automations?.failuresChanged();
         },
-        onDatasetsChanged: () => {
-          collectionAutomationsOf(workspace.workspaceId)?.datasetsChanged();
+        onDatasetsChanged: (change) => {
+          collectionAutomationsOf(workspace.workspaceId)?.datasetsChanged(change);
           phoneAppSender?.datasetsChanged(workspace.workspaceId);
         },
         onAppsChanged: () => {
@@ -11852,7 +11878,7 @@ function registerIpcHandlers(): AgentDoors {
         : null;
     },
     withoutEditors: (workspace, path, change) =>
-      engineYDocSessionIpc.withLiveEditingChange(workspace.attachmentId, path, change),
+      engineYDocSessionIpc.withLiveEditingChange(workspace, path, change),
     ownerLiveQuarantines: (workspace) => ownerLive.ownerLiveQuarantines(workspace.workspaceId),
     unwrittenOwnerLiveReleases: (workspace) =>
       ownerLive.unwrittenOwnerLiveReleases(workspace.workspaceId),

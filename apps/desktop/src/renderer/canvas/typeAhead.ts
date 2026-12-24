@@ -43,6 +43,9 @@ export function holdTypeAhead(): TypeAheadHold {
   return hold;
 }
 
+/** Whether typing is held for a note that is still opening. */
+export const isTypingAhead = () => held !== null;
+
 /** Ends the current hold as a press anywhere does, and drops its text. */
 export function endTypeAhead(): void {
   held?.end();

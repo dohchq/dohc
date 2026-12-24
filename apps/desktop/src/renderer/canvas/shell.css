@@ -163,10 +163,7 @@
   & span {max-width:155px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
   &[aria-current] {background:var(--cv-hover);font-weight:600}
   &[data-cv-reuse] {box-shadow:inset 0 0 0 2px var(--cv-accent);background:var(--cv-hover)}
-  &[data-drop] {position:relative}
-  &[data-drop]::after {content:"";position:absolute;width:3px;height:22px;background:var(--cv-accent);border-radius:2px}
-  &[data-drop=before]::after {left:0}
-  &[data-drop=after]::after {right:0}
+  &[data-cv-held] {position:relative;z-index:1;cursor:grabbing;transition:none;transform:none;background:var(--cv-card);box-shadow:inset 0 0 0 1px var(--cv-line)}
   & i {width:19px;height:15px;border-radius:4px;background:linear-gradient(146deg,#ffcd87 43%,#fb7c34 44% 66%,#c63819 67%)}
   & [data-swatch=Mint] {background:linear-gradient(146deg,#c4e69d 43%,#59b49c 44% 66%,#266555 67%)}
   & [data-swatch=Dusk] {background:linear-gradient(146deg,#3e3564 43%,#8b78d4 44% 66%,#6253ad 67%)}
@@ -188,7 +185,7 @@
   & .cv-tabs {padding-inline:2px;margin-inline:-2px;scroll-padding-inline:2px}
   /* Only the current tab shows, as its own pill. The others keep their places,
      so revealing them on hover never moves the tab under the pointer. */
-  & .cv-strip:not(:hover,:has(:focus-visible,[aria-expanded=true])) {
+  & .cv-strip:not(:hover,:has(:focus-visible,[aria-expanded=true],[data-cv-held])) {
     background:transparent;box-shadow:none;backdrop-filter:none;pointer-events:none;
     /* Room inside the scrolling row for the pill's ring and shadow. */
     & .cv-tabs {padding-block:3px 17px;margin-block:-3px -17px}
@@ -199,7 +196,7 @@
     /* Keep these in the tab order while focus moves between controls. */
     & :is(.cv-btn:not([aria-current]),.cv-new,.cv-all) {opacity:0;pointer-events:none}
   }
-  & .cv-strip:is(:hover,:has(:focus-visible,[aria-expanded=true])) .cv-more-tabs {opacity:0}
+  & .cv-strip:is(:hover,:has(:focus-visible,[aria-expanded=true],[data-cv-held])) .cv-more-tabs {opacity:0}
   /* Only the Focus toggle shows, as its own pill. The zoom keeps its space,
      so showing it on hover never squeezes the tabs. */
   & .cv-dock:not(:hover,:has(:focus-visible,.cv-zoom>.cv-btn)) {

@@ -90,9 +90,14 @@ export function memoryStore(initial: StoredSignIn | null = null) {
   let saving: Promise<void> | null = null;
   let loading: Promise<void> | null = null;
   let failingClears = 0;
+  let failingLoads = 0;
   const store: SignInStore = {
     async load() {
       if (loading) await loading;
+      if (failingLoads > 0) {
+        failingLoads -= 1;
+        throw new Error("keychain refused the read");
+      }
       return value;
     },
     async save(next) {
@@ -135,6 +140,10 @@ export function memoryStore(initial: StoredSignIn | null = null) {
         loading = null;
         held.release();
       };
+    },
+    /** The next `count` loads fail. */
+    failLoads(count: number) {
+      failingLoads = count;
     },
     /** The next `count` clears fail. */
     failClears(count: number) {

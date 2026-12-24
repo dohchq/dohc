@@ -20,7 +20,10 @@ import type {
   RunRecord,
 } from "./case";
 
-const BUILT_IN_TOOLS = "Read,Glob,Grep,Edit,Write";
+// ToolSearch loads dohc's tools as they are needed, and the resource tools open its guides.
+// People have all three, and without them a sample reads every tool and can open no guide.
+const BUILT_IN_TOOLS =
+  "Read,Glob,Grep,Edit,Write,ToolSearch,ListMcpResourcesTool,ReadMcpResourceTool";
 const MCP_PREFIX = "mcp__dohc__";
 
 export interface SampleUsage {

@@ -111,23 +111,26 @@ it("reports a refusal only for the relay's own answer, not on a session to renew
   // It can be asked again: a server put back in order answers.
   expect(await f.source.capture()).toMatchObject({ head: f.head });
 });
-it("retries a throttled chunk once and cancels a waiting read", async () => {
-  const f = fixture();
-  const chunk = { record: f.checkpoint, offset: 0, length: 3 };
-  f.relayResponse.mockResolvedValueOnce(new Response(null, { status: 429 }));
-  expect(await f.source.blob(chunk)).toEqual(new Uint8Array([1, 2, 3]));
-  expect(f.relayResponse).toHaveBeenCalledTimes(2);
+it.each([429, 503])(
+  "retries a chunk refused with %s once and cancels a waiting read",
+  async (status) => {
+    const f = fixture();
+    const chunk = { record: f.checkpoint, offset: 0, length: 3 };
+    f.relayResponse.mockResolvedValueOnce(new Response(null, { status }));
+    expect(await f.source.blob(chunk)).toEqual(new Uint8Array([1, 2, 3]));
+    expect(f.relayResponse).toHaveBeenCalledTimes(2);
 
-  const waiting = Promise.withResolvers<void>();
-  f.relayResponse.mockResolvedValueOnce(
-    new Response(new ReadableStream({ cancel: () => waiting.resolve() }), { status: 429 }),
-  );
-  const pending = expect(f.source.blob(chunk)).rejects.toMatchObject({ name: "AbortError" });
-  await waiting.promise;
-  f.controller.abort();
-  await pending;
-  expect(f.relayResponse).toHaveBeenCalledTimes(3);
-});
+    const waiting = Promise.withResolvers<void>();
+    f.relayResponse.mockResolvedValueOnce(
+      new Response(new ReadableStream({ cancel: () => waiting.resolve() }), { status }),
+    );
+    const pending = expect(f.source.blob(chunk)).rejects.toMatchObject({ name: "AbortError" });
+    await waiting.promise;
+    f.controller.abort();
+    await pending;
+    expect(f.relayResponse).toHaveBeenCalledTimes(3);
+  },
+);
 it("rejects cursor substitution and oversized bodies", async () => {
   const f = fixture();
   f.relayResponse.mockResolvedValueOnce(

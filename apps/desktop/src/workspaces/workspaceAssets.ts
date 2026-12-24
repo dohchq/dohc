@@ -6,6 +6,8 @@ import {
   validateUserReadPath,
   validateUserWritePath,
 } from "@dohc/workspace-core";
+import { documentWords } from "@dohc/interface-words/documents";
+import { isUtf8 } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
 import type { FileHandle } from "node:fs/promises";
 import { link, lstat, mkdir, open, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -467,7 +469,8 @@ export function prepareWorkspaceFileRead(
 const MAX_TEXT_BYTES = WORKSPACE_TEXT_EDITOR_MAX_BYTES;
 
 export type WorkspaceTextReadResult =
-  | { text: string; truncated: false; contentHash: string }
+  // Text decoded from bytes that aren't UTF-8 has lost characters, so no save may write it.
+  | { text: string; truncated: false; contentHash: string; notUtf8?: true }
   | { text: string; truncated: true; contentHash: null };
 
 export type WorkspaceTextWriteResult =
@@ -497,6 +500,7 @@ export function workspaceTextReadResultFromBytes(
     text: content.toString("utf8"),
     truncated: false,
     contentHash: hashContent(content),
+    ...(isUtf8(content) ? {} : { notUtf8: true as const }),
   };
 }
 
@@ -852,6 +856,27 @@ export async function readCurrentContentHash(target: string): Promise<string | n
   }
 }
 
+/**
+ * Refuses a text save over the bytes `expectedContentHash` names when they
+ * aren't UTF-8. Any other bytes pass, for the save's own hash check to answer.
+ */
+export async function refuseSaveOverNonUtf8(
+  target: string,
+  expectedContentHash: string,
+): Promise<void> {
+  const current = await readTextTarget(target).catch((error: unknown) => {
+    if (isMissingTargetError(error)) return null;
+    throw error;
+  });
+  if (
+    current &&
+    !current.truncated &&
+    current.notUtf8 &&
+    current.contentHash === expectedContentHash
+  )
+    throw new Error(documentWords.notUtf8);
+}
+
 const atomicTextWriter = createAtomicTextWriter({
   now: Date.now,
   uniqueId: randomUUID,
@@ -888,7 +913,10 @@ const orderedWorkspaceTextAccess = createOrderedWorkspaceTextAccess({
     }
   },
   readTarget: readTextTarget,
-  writeTarget: atomicTextWriter,
+  writeTarget: async (target, text, expectedContentHash) => {
+    await refuseSaveOverNonUtf8(target, expectedContentHash);
+    return atomicTextWriter(target, text, expectedContentHash);
+  },
   scheduler: workspaceOperationScheduler,
 });
 

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { Card } from "@dohc/workspace-contracts/canvas";
-import { act, cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WorkspaceActivityEvent, WorkspaceSummary } from "../../ipc/bridgeContract";
 import {
@@ -321,4 +321,43 @@ it("keeps a file change broad when a status change shares its batch", async () =
     home.statusChanged(home.entry);
   });
   expect(reads).toMatchObject({ layouts: 3, walks: 1 });
+});
+
+it("takes back a widget's move and removal with the Undo key, but not while a text field has focus", async () => {
+  await openHome([card]);
+  const canvas = document.querySelector<HTMLElement>("[data-current-canvas]")!;
+  const widget = () => canvas.querySelector<HTMLElement>(`[data-cv-id="${card.id}"]`);
+  const at = () => widget()?.style.transform;
+  const press = async (key: string, more: KeyboardEventInit = {}) => {
+    fireEvent.keyDown(document.activeElement!, { key, code: key, ...more });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(300)));
+  };
+  const undo = () => press("z", { code: "KeyZ", ctrlKey: true });
+  const redo = () => press("y", { code: "KeyY", ctrlKey: true });
+  const start = at();
+  act(() => widget()!.querySelector<HTMLElement>(".cv-grip")!.focus());
+  await press("ArrowRight");
+  await press("ArrowRight");
+  const moved = at();
+  expect(moved).not.toBe(start);
+
+  const field = document.body.appendChild(document.createElement("input"));
+  act(() => field.focus());
+  await undo();
+  expect(at()).toBe(moved);
+  field.remove();
+
+  await undo();
+  expect(at()).toBe(start);
+  await redo();
+  expect(at()).toBe(moved);
+
+  fireEvent.click(widget()!.querySelector('[aria-label="Widget settings"]')!);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Remove from canvas", hidden: true }));
+  await waitFor(() => expect(widget()).toBeNull());
+  expect(screen.getByText("Removed from canvas.")).toBeTruthy();
+  await undo();
+  expect(at()).toBe(moved);
+  // Its notice's Undo is used up.
+  expect(screen.queryByText("Removed from canvas.")).toBeNull();
 });

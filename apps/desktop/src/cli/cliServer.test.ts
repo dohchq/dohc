@@ -3233,6 +3233,15 @@ describe("CLI socket server", () => {
       expect((await saved()).cards).toEqual([movedNote]);
     });
 
+    it("refuses to change a canvas whose layout file isn't UTF-8", async () => {
+      const bytes = Buffer.from(JSON.stringify({ ...layout, title: "José" }), "latin1");
+      await writeFile(target, bytes);
+      const widget = { ...owner(), widgetId: list.id, revision: await revisionOf(list.id) };
+      await expect(invokeAny("canvasRemove", widget)).rejects.toThrow("UTF-8");
+      expect(writes).toBe(0);
+      expect(await readFile(target)).toEqual(bytes);
+    });
+
     it("refuses a widget of another canvas, the Room, web pages and cards it does not know", async () => {
       const otherId = "22222222-2222-4222-8222-222222222222";
       const other = `canvas-${otherId}`;
@@ -8025,6 +8034,27 @@ describe("CLI socket server", () => {
       workspaceId: WORKSPACE_ID,
       objectId: "object_commented",
     });
+  });
+
+  it("reads every message of a conversation too long to show as one document", async () => {
+    const thread = await context.store.createThread({
+      workspaceId: WORKSPACE_ID,
+      linkedFile: { objectId: "object_commented", pathHint: "notes/commented.md" },
+    });
+    const bodies = ["a", "b", "c"].map((letter) => letter.repeat(20 * 1024));
+    for (const body of bodies) {
+      await context.store.sendMessage({
+        authorActorKey: null,
+        workspaceId: WORKSPACE_ID,
+        threadId: thread.id,
+        author: { kind: "human", displayName: "Sam" },
+        body,
+      });
+    }
+    const read = await invoke("chat", { cwd: workspaceRoot, actor: "agent", threadId: thread.id });
+    if (!read.ok || !("thread" in read)) throw new Error("expected a thread");
+    expect(read.messages.map((message) => message.body)).toEqual(bodies);
+    expect(read.projection.text).toContain("too long to show as one document");
   });
 
   it("joins the sync a read of the same target started, and starts its own for another target", async () => {

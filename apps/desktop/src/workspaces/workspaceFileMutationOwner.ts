@@ -42,6 +42,7 @@ import {
   resolveWorkspaceMaterializePath,
   withExclusiveWorkspaceOperation,
   readCurrentContentHash,
+  refuseSaveOverNonUtf8,
   withOrderedWorkspaceTargetPathInLease,
   withStaleSensitiveWorkspaceOperation,
   writeWorkspaceAssetInLease,
@@ -760,16 +761,20 @@ async function saveTextAs(
       rootPath,
       lease,
       realTarget,
-      async () =>
+      async () => {
+        await refuseSaveOverNonUtf8(realTarget, expectedContentHash);
         // Text the file already holds needs no write, and History no new row.
-        (!localMainOnly &&
-          contentHash === expectedContentHash &&
-          (await readCurrentContentHash(realTarget)) === contentHash) ||
-        writeAsPerson(capture, rootPath, realTarget, text, person, {
-          expectedContentHash,
-          signal,
-          ...(localMainOnly && { expectedVersionId: "main" }),
-        }),
+        return (
+          (!localMainOnly &&
+            contentHash === expectedContentHash &&
+            (await readCurrentContentHash(realTarget)) === contentHash) ||
+          writeAsPerson(capture, rootPath, realTarget, text, person, {
+            expectedContentHash,
+            signal,
+            ...(localMainOnly && { expectedVersionId: "main" }),
+          })
+        );
+      },
     );
     if (!written) return null;
     return { status: "written", contentHash };

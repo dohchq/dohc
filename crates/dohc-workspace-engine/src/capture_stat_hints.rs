@@ -90,6 +90,11 @@ impl StatHints {
         self.entries.len()
     }
 
+    /// The hinted files, in path order.
+    pub(crate) fn paths(&self) -> impl Iterator<Item = &str> {
+        self.entries.keys().map(String::as_str)
+    }
+
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

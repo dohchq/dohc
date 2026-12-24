@@ -88,6 +88,78 @@ test("@canvas-feel a dragged widget lines up one gap beside its neighbor, except
   }
 });
 
+test("@canvas-feel the Undo and Redo keys take back moves and removals, and typing keeps its own", async () => {
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [{ path: "Garden.md", contents: "# Garden plan\n" }]);
+    desktop = await launchDesktopApp({ workspace });
+    const { app, page } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    await page.getByRole("button", { name: "New canvas", exact: true }).click();
+    const garden = await placeCanvasFile(page, "Garden.md");
+    await cameraStill(page);
+    const grip = garden.locator(".cv-grip");
+    const undo = () => page.keyboard.press("ControlOrMeta+z");
+    const redo = () =>
+      page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+z" : "Control+y");
+    const notice = page.getByTestId("workspace-shell-notice");
+    const start = await placed(garden);
+
+    const box = (await grip.boundingBox())!;
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(x + 90, y + 60, { steps: 8 });
+    // A press while a widget is held does nothing.
+    await undo();
+    await page.mouse.up();
+    const dragged = await placed(garden);
+    expect(dragged).not.toEqual(start);
+    for (let i = 0; i < 5; i++) await grip.press("ArrowDown");
+    const nudged = await placed(garden);
+    expect(nudged.y).toBeGreaterThan(dragged.y);
+
+    // Typing in the note takes back typing, and leaves the canvas alone.
+    const editor = garden.getByTestId("markdown-editor");
+    await editor.getByText("Garden plan").click();
+    await expect(editor).toBeFocused();
+    await page.keyboard.press("End");
+    await page.keyboard.type(" for spring");
+    await expect(editor).toContainText("Garden plan for spring");
+    await undo();
+    await expect(editor).not.toContainText("for spring");
+    expect(await placed(garden)).toEqual(nudged);
+
+    // The five presses are one step, and the drag before them another.
+    await grip.focus();
+    await undo();
+    await expect.poll(() => placed(garden)).toEqual(dragged);
+    await undo();
+    await expect.poll(() => placed(garden)).toEqual(start);
+    await redo();
+    await expect.poll(() => placed(garden)).toEqual(dragged);
+
+    await garden.getByRole("button", { name: "Widget settings" }).click();
+    await page.getByRole("menuitem", { name: "Remove from canvas" }).click();
+    await expect(garden).toHaveCount(0);
+    await expect(notice).toContainText("Removed from canvas.");
+    // Edit > Undo does the same as the key, and uses up the notice.
+    await app.evaluate(({ BrowserWindow, Menu }) => {
+      const edit = Menu.getApplicationMenu()!.items.find((item) => item.label === "Edit")!;
+      const item = edit.submenu!.items.find((entry) => entry.label === "Undo")!;
+      const [window] = BrowserWindow.getAllWindows();
+      item.click(undefined, window, window!.webContents);
+    });
+    await expect(garden).toHaveCount(1);
+    expect(await placed(garden)).toEqual(dragged);
+    await expect(notice).toHaveCount(0);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
 test("@canvas-feel an app and a web page keep running while Tidy, Undo, expand and restore move them", async () => {
   test.setTimeout(120_000);
   const server = createServer((_request, response) => {
@@ -176,6 +248,16 @@ test("@canvas-feel an app and a web page keep running while Tidy, Undo, expand a
     expect(await seen()).toBeGreaterThan(3);
     await kept();
     await button("Undo").click();
+    await expect.poll(() => Promise.all(guests.map(placed))).toEqual(before);
+    await still();
+    await kept();
+    // The keys do the same, without restarting either.
+    await demo.locator(".cv-grip").focus();
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+z" : "Control+y");
+    await expect.poll(() => Promise.all(guests.map(placed))).not.toEqual(before);
+    await still();
+    await kept();
+    await page.keyboard.press("ControlOrMeta+z");
     await expect.poll(() => Promise.all(guests.map(placed))).toEqual(before);
     await still();
     await kept();
@@ -293,6 +375,85 @@ test("@canvas-feel a tick and a sent message land once, and never again on a can
     await expect(boxes).toBeVisible();
     await waitForVisibleAnimations(page);
     expect(await seen()).toEqual(["dohc-landed", "dohc-settle"]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
+test("@canvas-feel a dragged tab follows the pointer, scrolls its row and lands where it is dropped", async () => {
+  test.setTimeout(120_000);
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    desktop = await launchDesktopApp({ workspace });
+    const { page } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    const row = page.locator(".cv-tabs");
+    const tabs = row.locator("[data-cv-tab]");
+    const names = () => tabs.locator("span").allTextContents();
+    const add = page.getByRole("button", { name: "New canvas", exact: true });
+    const hidden = () => row.evaluate((nav) => nav.scrollWidth - nav.clientWidth);
+    for (let count = 1; count < 5 || (await hidden()) < 200; count++) {
+      await add.click();
+      await expect(tabs).toHaveCount(count);
+      expect(count).toBeLessThan(40);
+    }
+    const made = await names();
+    const current = page.locator("[data-current-canvas]");
+    const open = await current.getAttribute("data-current-canvas");
+    await row.evaluate((nav) => nav.scrollTo(0, 0));
+    const box = async (at: number) => (await tabs.nth(at).boundingBox())!;
+    const middle = async (at: number) => {
+      const { x, y, width, height } = await box(at);
+      return { x: x + width / 2, y: y + height / 2 };
+    };
+    const still = () => waitForVisibleAnimations(page);
+
+    // The tab stays under the pointer and its neighbors make room before the drop.
+    const from = await middle(0);
+    const second = await box(1);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    const to = (await middle(2)).x;
+    await page.mouse.move(to, from.y, { steps: 8 });
+    await still();
+    expect(Math.abs((await middle(0)).x - to)).toBeLessThan(1);
+    expect((await box(1)).x).toBeLessThan(second.x);
+    await page.mouse.up();
+    const moved = [made[1], made[2], made[0], ...made.slice(3)];
+    await expect.poll(names).toEqual(moved);
+    // Dropping a tab doesn't open its canvas.
+    expect(await current.getAttribute("data-current-canvas")).toBe(open);
+
+    // Held at the end, the row scrolls until its last tab, and Escape puts everything back.
+    await row.evaluate((nav) => nav.scrollTo(0, 0));
+    await still();
+    const start = await middle(0);
+    const edges = (await row.boundingBox())!;
+    const drag = async () => {
+      // Focus mode shows only the current tab until the pointer is on it.
+      await row.locator("[aria-current]").hover();
+      await row.evaluate((nav) => nav.scrollTo(0, 0));
+      await still();
+      await page.mouse.move(start.x, start.y);
+      await page.mouse.down();
+      await page.mouse.move(edges.x + edges.width - 4, start.y, { steps: 8 });
+      // Focus mode has 2 px of its own past the last tab.
+      await expect
+        .poll(() => row.evaluate((nav) => nav.scrollWidth - nav.clientWidth - nav.scrollLeft))
+        .toBeLessThan(4);
+    };
+    await page.getByRole("button", { name: "Focus mode", exact: true }).click();
+    const focus = page.locator("[data-cv-focus]");
+    await drag();
+    await page.keyboard.press("Escape");
+    await page.mouse.up();
+    expect(await names()).toEqual(moved);
+    await expect(focus).toHaveCount(1);
+    await drag();
+    await page.mouse.up();
+    await expect.poll(names).toEqual([...moved.slice(1), moved[0]]);
+    await expect(focus).toHaveCount(1);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }
