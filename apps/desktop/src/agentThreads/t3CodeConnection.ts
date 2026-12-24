@@ -30,6 +30,15 @@ import {
 } from "./t3Code";
 import { T3CodeSignInNotKept, type T3CodeSignInStore } from "./t3CodeSignInStore";
 
+// What these say is about one thread, run or question, and not about the session.
+const ABOUT_ONE_THREAD: readonly string[] = [
+  "thread-gone",
+  "run-gone",
+  "needs-more-access",
+  "question-answered",
+  "question-closed",
+];
+
 // dohc's one connection to T3 Code on this computer: the kept sign-in, and a
 // session opened with it when a call needs one. A session ends on T3 Code's
 // side when T3 Code restarts or the person revokes dohc there, so a call that
@@ -152,9 +161,9 @@ export function createT3CodeConnection(dependencies: {
     try {
       return await call(await current);
     } catch (error) {
-      // A thread that is gone says nothing about the session, which others may be using.
-      const gone = error instanceof T3CodeError && error.problem === "thread-gone";
-      if (opening === current && !gone) drop();
+      // Other calls may be using the session, so it ends only when it may be at fault.
+      const fine = error instanceof T3CodeError && ABOUT_ONE_THREAD.includes(error.problem);
+      if (opening === current && !fine) drop();
       // T3 Code no longer takes this sign-in, so dohc keeps it no longer.
       if (error instanceof T3CodeError && error.problem === "not-allowed" && made === changes)
         await change(() => store.clear());

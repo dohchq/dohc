@@ -8799,7 +8799,8 @@ export const canvasThreadOperations = {
     capabilityId: "agent.thread.canvas.read",
     scope: "workspace",
     channel: "desktop:read-canvas-thread-work",
-    payload: z.strictObject({ workspaceId: z.string().min(1) }),
+    // `fresh` shares no answer that another read got just before.
+    payload: z.strictObject({ workspaceId: z.string().min(1), fresh: z.boolean().optional() }),
     // Every thread linked to a canvas of this home.
     result: z.array(CanvasThreadWork),
     guard: "active-workspace",

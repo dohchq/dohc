@@ -167,10 +167,71 @@ test("a short run is still found when T3 Code could not say when it ended at fir
   wait();
   put("a", { runId: "quick" });
   ends("a");
+  wait(2_000);
   look.mockRejectedValueOnce(new T3CodeError("refused", "Not now."));
-  expect((await read("a")).get("a")).toEqual({ working: false, runIds: [] });
-  wait(20_000);
+  for (let reads = 0; reads < 3; reads += 1) {
+    expect((await read("a")).get("a")).toEqual({ working: false, runIds: [] });
+    wait();
+  }
   expect((await read("a")).get("a")).toMatchObject({ lastRun: { id: "quick", finished: true } });
+});
+
+test("a run that ended in a long gap is found once T3 Code answers about its thread", async () => {
+  put("a", { updatedAtMs: 1 });
+  const { read, look } = reader();
+  await read("a");
+  wait(60_000);
+  put("a", { runId: "quick" });
+  ends("a");
+  wait(600_000);
+  look.mockRejectedValueOnce(new T3CodeError("refused", "Not now."));
+  for (let reads = 0; reads < 3; reads += 1) {
+    expect((await read("a")).get("a")).toEqual({ working: false, runIds: [] });
+    wait();
+  }
+  expect((await read("a")).get("a")).toMatchObject({ lastRun: { id: "quick", finished: true } });
+});
+
+test("a subagent's short run is found once T3 Code says what it works under", async () => {
+  put("a", { updatedAtMs: 1 });
+  put("middle", { subagentOf: "a", updatedAtMs: 1 });
+  const { read, look } = reader();
+  await read("a");
+  wait();
+  put("deep", { subagentOf: "middle", runId: "quick" });
+  ends("deep");
+  wait(2_000);
+  look.mockRejectedValueOnce(new T3CodeError("refused", "Not now."));
+  for (let reads = 0; reads < 3; reads += 1) {
+    expect((await read("a")).get("a")).toEqual({ working: false, runIds: [] });
+    wait();
+  }
+  expect((await read("a")).get("a")).toMatchObject({ lastRun: { id: "quick", finished: true } });
+});
+
+test("a thread still waits on the person when T3 Code won't say, and is not asked on every read", async () => {
+  put("a", { status: "running", runId: "r1", prompt: true });
+  const { read, thread } = reader();
+  await read("a");
+  wait(15_000);
+  thread.mockRejectedValue(new T3CodeError("refused", "Not now."));
+  expect((await read("a")).get("a")).toMatchObject({ working: false });
+  wait();
+  expect((await read("a")).get("a")).toMatchObject({ working: false });
+  expect(thread).toHaveBeenCalledTimes(2);
+  put("a", { runId: "r2" });
+  wait();
+  expect((await read("a")).get("a")).toMatchObject({ working: true });
+});
+
+test("a fresh read shares no answer from before it", async () => {
+  put("a", { status: "running", runId: "r1" });
+  const { read, readOf } = reader();
+  await read("a");
+  wait(1_000);
+  ends("a");
+  expect((await read("a")).get("a")).toMatchObject({ working: true });
+  expect((await readOf(["a"], ["a"], true)).get("a")).toMatchObject({ working: false });
 });
 
 test("a thread that is gone hides no other, after a gap or before one", async () => {
@@ -245,6 +306,7 @@ test("a home reads only the projects of its own threads, and misses none of anot
   wait();
   put("theirs", { runId: "quick" });
   ends("theirs");
+  wait(1_000);
   await readOf(["mine"], all);
   expect(activity.mock.calls.every(([{ projectId }]) => projectId === "p")).toBe(true);
   wait();

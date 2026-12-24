@@ -144,6 +144,30 @@ it("replays no older change of a list when its canvas is opened", async () => {
   expect(reads()).toBe(0);
 });
 
+it.each([
+  ["a change it left alone", 30_000, 0],
+  ["a person's change just before", 28_000, 2_000],
+])("lights no older agent change of a list after %s", async (_, first, then) => {
+  const old = entry(1);
+  lists([old]);
+  changes.listChanged("placed later");
+  await vi.advanceTimersByTimeAsync(first);
+  if (then) changes.listChanged("placed later");
+  await vi.advanceTimersByTimeAsync(then);
+  placed.add("placed later");
+  changes.placed();
+  lists([entry(2, human), old]);
+  changes.listChanged("placed later");
+  await vi.advanceTimersByTimeAsync(SOON);
+  expect(reads()).toBe(1);
+  expect(onList).not.toHaveBeenCalled();
+  lists([entry(3), entry(2, human), old]);
+  changes.listChanged("placed later");
+  await vi.advanceTimersByTimeAsync(SOON);
+  expect(onList).toHaveBeenCalledOnce();
+  placed.delete("placed later");
+});
+
 it("reports the table of a list an agent changed, back to the last revision it read", async () => {
   lists([entry(2, human), entry(1, human)]);
   changes.listChanged("l");

@@ -30,6 +30,8 @@ export function createAgentChanges(deps: {
   const counts = (atMs: number) => atMs >= startedAtMs && isFresh(atMs, Date.now());
   const seen = new Map<string, number>();
   const revisions = new Map<string, number>();
+  // When a list came onto a canvas. What an agent did to it long before that is not news.
+  const listSince = new Map<string, number>();
   // A list's only table. Null for a list with more, where the change's table isn't known.
   const onlyTable = new Map<string, string | null>();
   let stopped = false;
@@ -109,6 +111,7 @@ export function createAgentChanges(deps: {
     const datasetPath = deps.listPath(datasetId);
     if (datasetPath === undefined) return true;
     const last = revisions.get(datasetId) ?? 0;
+    const since = listSince.get(datasetId) ?? 0;
     let head: number | undefined;
     let byAgent = false;
     let beforeRevision: number | undefined;
@@ -129,6 +132,7 @@ export function createAgentChanges(deps: {
         if (
           entry.revision > last &&
           entry.recordedAtMs !== null &&
+          entry.recordedAtMs >= since &&
           counts(entry.recordedAtMs) &&
           !entry.automation &&
           (entry.by?.kind === "agent" || entry.approvalAgent)
@@ -157,7 +161,7 @@ export function createAgentChanges(deps: {
       unplaced.set(datasetId, Date.now());
       return;
     }
-    unplaced.delete(datasetId);
+    if (unplaced.delete(datasetId)) listSince.set(datasetId, Date.now() - HOLD_MS);
     const read = lists.get(datasetId) ?? reader(() => readList(datasetId));
     lists.set(datasetId, read);
     read();
@@ -177,9 +181,9 @@ export function createAgentChanges(deps: {
     placed(): void {
       for (const [datasetId, atMs] of [...unplaced]) {
         if (deps.listPath(datasetId) === undefined) continue;
-        unplaced.delete(datasetId);
         // An older change is one the person missed, not one to light now.
         if (Date.now() - atMs <= HOLD_MS) listChanged(datasetId);
+        else if (unplaced.delete(datasetId)) listSince.set(datasetId, Date.now() - HOLD_MS);
       }
     },
     stop(): void {

@@ -70,21 +70,33 @@ export function createAgentWatch(deps: {
     onList: (datasetId, tableId) => lights.hold(listKey(datasetId, tableId)),
   });
   let started = false;
-  let shownAtMs = 0;
+  const openedAtMs = Date.now();
+  let shownAtMs = openedAtMs;
   // Nobody could see it, so it gets no light once the window is back.
   const unseen = (atMs: number) => document.hidden || atMs < shownAtMs;
   function mark(key: string, atMs: number): void {
+    // Its report came late. What was done before the home opened is not replayed.
+    if (atMs < openedAtMs) return;
     if (unseen(atMs)) deps.missed?.(key);
     else if (isFresh(atMs, Date.now())) lights.hold(key);
   }
 
-  // Lights the runs in one kind of place, and marks one that began and ended between two reads.
-  function runs() {
-    const ended = new Map<string, string>();
+  // Lights the runs in one kind of place, and marks one that ended while its light was out.
+  // With `endsLate`, how a run went can come after the read that says it is over.
+  function runs(endsLate: boolean) {
+    const ended = new Map<string, Run>();
     // The runs last seen at work in each place, also after they ended.
     const watched = new Map<string, readonly string[]>();
     let live = new Set<string>();
     let first = true;
+    let readAtMs = 0;
+    // A place seen for the first time can bring the end of an old run with it.
+    const isNew = (key: string, run: Run) => {
+      const was = ended.get(key);
+      if (was) return was.id !== run.id && was.endedAtMs <= run.endedAtMs;
+      return places.has(key) || (run.endedAtMs >= readAtMs && isFresh(run.endedAtMs, Date.now()));
+    };
+    let places = new Set<string>();
     return {
       read(
         now: readonly {
@@ -98,13 +110,14 @@ export function createAgentWatch(deps: {
         const here = new Set<string>();
         for (const { key, working: on, runIds, lastRun } of now) {
           here.add(key);
-          const over = first || ended.get(key) === lastRun?.id ? undefined : lastRun;
-          if (lastRun) ended.set(key, lastRun.id);
+          const news = !!lastRun && isNew(key, lastRun);
+          if (lastRun && (news || !ended.has(key))) ended.set(key, lastRun);
+          const over = news && !first ? lastRun : undefined;
           const seen = !!over && !!watched.get(key)?.includes(over.id);
           if (on) {
             working.add(key);
             watched.set(key, runIds);
-          } else if (over && (unseen(over.endedAtMs) || (!live.has(key) && !seen)))
+          } else if (over && (unseen(over.endedAtMs) || (!live.has(key) && !(endsLate && seen))))
             mark(key, over.endedAtMs);
           // Only the end of a run this window watched, as it happens, is a success to show.
           const succeeded =
@@ -113,19 +126,22 @@ export function createAgentWatch(deps: {
         }
         for (const key of live) if (!here.has(key)) lights.live(key, "run", false);
         live = working;
+        places = here;
         first = false;
+        readAtMs = Date.now();
       },
       // Nobody knows now, which is not a run that ended.
       lose() {
         for (const key of live) lights.live(key, "run", false);
         live = new Set();
+        watched.clear();
       },
     };
   }
 
-  const roomRuns = runs();
+  const roomRuns = runs(true);
   let forwarded = new Set<string>();
-  let posts: Map<string, string> | undefined;
+  let posts: Map<string, { id: string; atMs: number }> | undefined;
   let roomFailures = 0;
   let roomTimer: ReturnType<typeof setTimeout> | undefined;
   function forward(now: Set<string>): void {
@@ -144,8 +160,10 @@ export function createAgentWatch(deps: {
     for (const { key, chat } of rows) {
       const post = chat.agentWork?.lastPost;
       if (!post) continue;
-      if (known && known.get(key) !== post.id) mark(key, post.atMs);
-      posts.set(key, post.id);
+      const was = known?.get(key);
+      if (was && (was.id === post.id || was.atMs > post.atMs)) continue;
+      if (known) mark(key, post.atMs);
+      posts.set(key, post);
     }
     roomRuns.read(
       rows.map(({ key, chat }) => ({
@@ -167,15 +185,17 @@ export function createAgentWatch(deps: {
     if (started) roomTimer = setTimeout(() => deps.readRooms(), retryIn(roomFailures));
   }
 
-  const threadRuns = runs();
+  const threadRuns = runs(false);
   let threadFailures = 0;
   let threadTimer: ReturnType<typeof setTimeout> | undefined;
   let reading: symbol | undefined;
-  async function readThreads(): Promise<void> {
+  async function readThreads(fresh = false): Promise<void> {
     clearTimeout(threadTimer);
     if (!started || document.hidden) return;
     const read = (reading = Symbol());
-    const work = await api.readCanvasThreadWork({ workspaceId }).catch(() => null);
+    const work = await api
+      .readCanvasThreadWork({ workspaceId, ...(fresh ? { fresh } : {}) })
+      .catch(() => null);
     if (reading !== read) return;
     let next: number | undefined;
     if (work) {
@@ -213,7 +233,8 @@ export function createAgentWatch(deps: {
         } else {
           shownAtMs = Date.now();
           deps.readRooms();
-          void readThreads();
+          // An answer from before the window was hidden can show a run that has ended.
+          void readThreads(true);
         }
       };
       document.addEventListener("visibilitychange", visibility);

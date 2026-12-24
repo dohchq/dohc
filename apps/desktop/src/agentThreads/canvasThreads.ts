@@ -119,7 +119,7 @@ export function createCanvasThreads(deps: {
       if (!(await owns(scope, operation))) return null;
       return rows.filter((row) => here(scope, row)).map(placement);
     },
-    async readCanvasThreadWork({ workspaceId }, { operation }) {
+    async readCanvasThreadWork({ workspaceId, fresh }, { operation }) {
       const owns = async () => {
         operation.assertCurrent();
         const owner = await deps.owns(workspaceId);
@@ -131,7 +131,7 @@ export function createCanvasThreads(deps: {
       const mine = rows.filter((row) => row.workspaceId === workspaceId);
       if (!mine.length) return [];
       const threads = (of: LocalLink[]) => [...new Set(of.map((row) => row.threadId))].sort();
-      const work = await threadWork.read(threads(mine), threads(rows));
+      const work = await threadWork.read(threads(mine), threads(rows), fresh);
       if (!(await owns())) return [];
       return mine.map(({ id, threadId }) => ({
         linkId: id,

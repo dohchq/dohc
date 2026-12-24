@@ -141,7 +141,7 @@ it("marks a thread's run that was shorter than the time between reads", async ()
   readCanvasThreadWork.mockResolvedValue(work(false));
   watch.placed();
   await wait(0);
-  readCanvasThreadWork.mockResolvedValue(work(false, run("1", true, 4_000)));
+  readCanvasThreadWork.mockResolvedValue(work(false, run("1", true, -1_000)));
   await wait(5_000);
   expect(thread().lit).toBe(true);
   await wait(HOLD_MS);
@@ -298,4 +298,59 @@ it("tries again when the first read of the Rooms failed before it began", async 
   stop = watch.start();
   await wait(1_000);
   expect(readRooms).toHaveBeenCalledOnce();
+});
+
+it("marks a thread's run that ended after its light went out", async () => {
+  readCanvasThreadWork.mockResolvedValue(work(true));
+  watch.placed();
+  await wait(0);
+  readCanvasThreadWork.mockResolvedValue(work(false));
+  await wait(5_000);
+  expect(thread().lit).toBe(false);
+  readCanvasThreadWork.mockResolvedValue(work(false, run("1")));
+  await wait(5_000);
+  expect(thread().lit).toBe(true);
+});
+
+it("marks a run that ended while nobody could say how it went", async () => {
+  watch.rooms(row(true));
+  watch.roomsFailed();
+  watch.roomsFailed();
+  expect(room().lit).toBe(false);
+  watch.rooms(row(false, { lastRun: run("1") }));
+  expect(room().lit).toBe(true);
+});
+
+it("asks for a fresh answer about threads when the window is back", async () => {
+  readCanvasThreadWork.mockResolvedValue(work(true));
+  watch.placed();
+  await wait(0);
+  expect(readCanvasThreadWork).toHaveBeenLastCalledWith({ workspaceId: "w" });
+  show(false);
+  show(true);
+  expect(readCanvasThreadWork).toHaveBeenLastCalledWith({ workspaceId: "w", fresh: true });
+});
+
+it("leaves work from before the home opened alone when its report comes late", () => {
+  watch.rooms(row(false));
+  watch.rooms(
+    row(false, { lastRun: run("1", true, 1_000), lastPost: { id: "m", atMs: Date.now() - 1_000 } }),
+  );
+  expect(room().lit).toBe(false);
+  expect(missed).not.toHaveBeenCalled();
+});
+
+it("takes an older run or post for no new one, and a new link's last run for no missed one", async () => {
+  await wait(1_000);
+  const old = { lastRun: run("1"), lastPost: { id: "m1", atMs: Date.now() } };
+  await wait(1_000);
+  watch.rooms(row(false, { lastRun: run("2"), lastPost: { id: "m2", atMs: Date.now() } }));
+  readCanvasThreadWork.mockResolvedValue(work(false, run("1")));
+  await wait(3_600_000);
+  show(false);
+  show(true);
+  await wait(0);
+  watch.rooms(row(false, old));
+  expect(room().lit).toBe(false);
+  expect(missed).not.toHaveBeenCalled();
 });
