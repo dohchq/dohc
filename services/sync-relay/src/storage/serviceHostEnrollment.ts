@@ -2513,6 +2513,7 @@ export function setServiceHostEnrollmentEnabled(
 export type RetireIdleServiceHostEnrollmentResult =
   | { readonly status: "active" }
   | { readonly status: "unsettled" }
+  | { readonly status: "shared" }
   | { readonly status: "none"; readonly release: () => void }
   | {
       readonly status: "retired";
@@ -2624,6 +2625,16 @@ function clearDrainedDeletedInTx(
   return true;
 }
 
+/** Whether the server hosts this document for people it is shared with to edit, not only its owner. */
+export function isLiveForSharing(
+  storage: StorageContext,
+  workspaceId: string,
+  objectId: string,
+): boolean {
+  const current = readByObject(storage, workspaceId, objectId);
+  return current !== null && !current.retired && coveredByEditGrant(storage, current);
+}
+
 export function retireIdleServiceHostEnrollment(
   storage: StorageContext,
   input: {
@@ -2634,6 +2645,8 @@ export function retireIdleServiceHostEnrollment(
     prepared?: ServiceHostRetirementPreparation;
     drainNow?: boolean;
     hold?: boolean;
+    /** Leaves a document alone while people it is shared with can edit it live. */
+    unlessShared?: boolean;
     nowMs: number;
     guard(): void;
   },
@@ -2649,6 +2662,8 @@ export function retireIdleServiceHostEnrollment(
         (workspaceId, objectId) => {
           if (liveEditors(storage).connected({ workspaceId, objectId }))
             return { status: "active" };
+          if (input.unlessShared && isLiveForSharing(storage, workspaceId, objectId))
+            return { status: "shared" };
           if (hasPendingLiveState(storage.db, workspaceId, objectId))
             return { status: "unsettled" };
           const current = readByObject(storage, workspaceId, objectId);

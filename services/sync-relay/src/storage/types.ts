@@ -966,6 +966,7 @@ export interface SyncRelayStorage {
   setServiceHostEnrollmentEnabled(
     input: import("./serviceHostEnrollment").SetServiceHostEnrollmentEnabledInput,
   ): import("./serviceHostEnrollment").ServiceHostEnrollment | null;
+  isLiveForSharing(workspaceId: string, objectId: string): boolean;
   retireIdleServiceHostEnrollment(
     input: Parameters<typeof import("./serviceHostEnrollment").retireIdleServiceHostEnrollment>[1],
   ): import("./serviceHostEnrollment").RetireIdleServiceHostEnrollmentResult;
@@ -2236,6 +2237,7 @@ export interface SyncRelayStorage {
     versionId: string;
     blobSha256?: string;
   }): ObjectMomentRow | null;
+  hasObjectMoment(input: { workspaceId: string; objectId: string; momentId: string }): boolean;
   // Store one submit. `submitId` is idempotent per share: a retried POST
   // returns `created: false` and the proposal it already made, so a lost
   // response can never become two proposals for one intent.

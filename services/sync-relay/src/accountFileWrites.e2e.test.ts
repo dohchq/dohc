@@ -33,6 +33,7 @@ import {
   openEngineYdocProviderSession,
 } from "@dohc/workspace-engine-client";
 import { documentEditUpdate } from "@dohc/ydoc-projection";
+import { setFrontmatterValue } from "@dohc/ydoc-projection/frontmatter-map";
 
 import { readWorkReferences } from "../../../apps/mobile/src/server/workspaceReads";
 import { fileWriteOperations } from "../../../apps/mobile/src/server/fileWrites";
@@ -589,6 +590,7 @@ async function startRealStack(
     root,
     origin,
     storage,
+    copies: () => copies!,
     selfHost: () => selfHost!,
     rooms: () => rooms!,
     phoneOp,
@@ -1861,6 +1863,294 @@ describe.skipIf(engine.missing)(
         expect(
           stack.storage.accountDeletedPageRows({ workspaceId: WORKSPACE, before: 1e9, limit: 50 }),
         ).toEqual([]);
+      },
+      4 * REAL_DAEMON_DEADLINE_MS,
+    );
+
+    it(
+      "lists, reads, restores and undoes an earlier version of a page, with the computer off",
+      async () => {
+        const stack = await startRealStack();
+        const path = "notes/plan.md";
+        type Versions = {
+          ok: boolean;
+          refusal?: string;
+          headMomentId: string;
+          versions: { momentId: string; savedAtMs: number }[];
+        };
+        const { objectId } = await stack.phoneOp<{ objectId: string }>("createPage", {
+          path,
+          requestId: "versions-create",
+        });
+        const page = { path, objectId };
+        const type = async (text: string) => {
+          const live = await stack.openPhoneLive(path);
+          await live.editMarkdown(text);
+          await live.waitSettled(text);
+          await live.disconnect();
+        };
+        const list = () => stack.phoneOp<Versions>("pageVersions", page);
+        const text = async (momentId: string) =>
+          (
+            await stack.phoneOp<{ ok: boolean; text?: string }>("readPageVersion", {
+              ...page,
+              momentId,
+            })
+          ).text;
+        const current = async () =>
+          (await stack.phoneOp<{ text?: string }>("readText", { path })).text;
+        const restore = (momentId: string, expectedHeadMomentId: string, requestId: string) =>
+          stack.phoneOp<{ ok: boolean; refusal?: string; restoredMomentId?: string }>(
+            "restorePageVersion",
+            { ...page, momentId, expectedHeadMomentId, requestId },
+          );
+
+        await type("First plan");
+        await type("Second plan");
+        const listed = await list();
+        const texts = await Promise.all(listed.versions.map((one) => text(one.momentId)));
+        expect(texts[0]).toContain("First plan");
+        expect(texts[0]).not.toContain("Second plan");
+        const first = listed.versions[0]!;
+
+        // Someone typing in the page stops a restore, and so does an edit made since the list was read.
+        const typing = await stack.openPhoneLive(path);
+        expect(await restore(first.momentId, listed.headMomentId, "while-open")).toMatchObject({
+          ok: false,
+          refusal: "live-active",
+        });
+        await typing.disconnect();
+        await type("Third plan");
+        expect(await restore(first.momentId, listed.headMomentId, "stale-head")).toMatchObject({
+          ok: false,
+          refusal: "stale-object",
+        });
+        expect(await current()).toContain("Third plan");
+
+        const newest = await list();
+        const latest = (await current())!;
+        const restored = await restore(first.momentId, newest.headMomentId, "versions-restore");
+        expect(restored).toEqual({
+          ok: true,
+          ...page,
+          restoredMomentId: expect.any(String),
+        });
+        expect(await current()).toBe(texts[0]);
+        // A lost answer: the same request again changes nothing and answers the same, even once reopened.
+        const reopened = await stack.openPhoneLive(path);
+        expect(await restore(first.momentId, newest.headMomentId, "versions-restore")).toEqual(
+          restored,
+        );
+        expect(reopened.provider.state().status).toBe("live");
+        await reopened.disconnect();
+
+        // The text it replaced is the newest version, and restoring that undoes it.
+        const after = await list();
+        expect(after.versions[0]!.momentId).toBe(restored.restoredMomentId);
+        expect(await text(restored.restoredMomentId!)).toBe(latest);
+        expect(
+          await restore(restored.restoredMomentId!, after.headMomentId, "versions-undo"),
+        ).toMatchObject({ ok: true });
+        expect(await current()).toBe(latest);
+        await type("Typed after the undo");
+
+        // Another page's history, and an unknown version, answer nothing.
+        const other = await stack.phoneOp<{ objectId: string }>("createPage", {
+          path: "notes/other.md",
+          requestId: "versions-other",
+        });
+        expect(
+          await stack.phoneOp("pageVersions", { path, objectId: other.objectId }),
+        ).toMatchObject({ ok: false, refusal: "not-found" });
+        expect(
+          await stack.phoneOp("readPageVersion", {
+            path: "notes/other.md",
+            objectId: other.objectId,
+            momentId: first.momentId,
+          }),
+        ).toMatchObject({ ok: false, refusal: "restore-unavailable" });
+
+        // Shared for editing: it stays live for them, and says so.
+        await stack.openPhoneLive(path).then((live) => live.disconnect());
+        const grantId = "versions-grant";
+        stack.storage.createShare({
+          share: {
+            shareId: "versions-share",
+            workspaceId: WORKSPACE,
+            granterUserId: OWNER,
+            selectorJson: JSON.stringify({ paths: [path], versionId: null }),
+            createdAtMs: 1,
+          },
+          grant: {
+            grantId,
+            shareId: "versions-share",
+            principalKind: "user",
+            principalUserId: "guest-1",
+            principalEmail: null,
+            access: "edit",
+            generation: 1,
+            status: "active",
+            createdAtMs: 1,
+            revokedAtMs: null,
+            parentGrantId: null,
+          },
+        });
+        const shared = await list();
+        expect(shared.versions.length).toBeGreaterThan(0);
+        expect(
+          await restore(shared.versions[0]!.momentId, shared.headMomentId, "while-shared"),
+        ).toMatchObject({ ok: false, refusal: "live-shared" });
+        expect(
+          stack.storage.readServiceHostEnrollmentByObjectId(WORKSPACE, objectId),
+        ).toMatchObject({ retired: false });
+
+        // A rename starts the list again, under either name.
+        stack.storage.db
+          .prepare(
+            "UPDATE sync_relay_share_grants SET status='revoked',revoked_at_ms=2 WHERE grant_id=?",
+          )
+          .run(grantId);
+        expect(
+          await stack.phoneOp("renameFile", {
+            fromPath: path,
+            toPath: "notes/renamed.md",
+            expectedObjectId: objectId,
+            requestId: "versions-rename",
+          }),
+        ).toMatchObject({ ok: true });
+        expect(await list()).toMatchObject({ ok: false, refusal: "not-found" });
+        expect(
+          await stack.phoneOp<Versions>("pageVersions", { path: "notes/renamed.md", objectId }),
+        ).toMatchObject({ ok: true, versions: [] });
+      },
+      4 * REAL_DAEMON_DEADLINE_MS,
+    );
+
+    it.each([
+      ["saved", "after"],
+      ["saved", "before"],
+      ["unsaved", "after"],
+      ["unsaved", "before"],
+    ] as const)(
+      "keeps a computer's %s offline typing that reaches the server %s a phone restores an earlier version",
+      async (typed, arrives) => {
+        const stack = await startRealStack();
+        const { desktop, relay, desktopCapture } = await openDesktop(stack);
+        const push = async () => {
+          for (let more = true; more;) more = (await relay.push()).hasMore;
+        };
+        const pull = () => relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        const path = "notes/late-typing.md";
+        const file = { workspaceId: WORKSPACE, versionId: "main", path };
+        const onDesktop = <T>(work: (files: VersionedLiveAdapter) => Promise<T>) =>
+          desktop.sessions.run(desktop.workspace, async ({ client, workspace: handle }) =>
+            work(new VersionedLiveAdapter(client, handle, { workspaceId: WORKSPACE })),
+          );
+        const earlier = "---\nstatus: draft\nowner: ana\n---\n\nAlpha\n\nBravo\n";
+        const { object } = await onDesktop((files) =>
+          files.writeTextFile({
+            ...file,
+            text: earlier,
+            publish: true,
+            metadata: { origin: "api" },
+          }),
+        );
+        const type = async (change: (doc: Y.Doc) => void, unsaved = false) => {
+          const session = await desktopCapture.openYDocSession({
+            path,
+            contentKind: "richdoc",
+            onRemoteUpdate: () => undefined,
+          });
+          const copy = new Y.Doc();
+          Y.applyUpdate(copy, session.initialUpdate);
+          const before = Y.encodeStateVector(copy);
+          change(copy);
+          const update = Y.encodeStateAsUpdate(copy, before);
+          await new Promise<void>((journaled) =>
+            session.applyLocalUpdate(
+              update,
+              journaled,
+              unsaved ? { settleDelayMs: 600_000 } : undefined,
+            ),
+          );
+          if (!unsaved) await session.close();
+          return session;
+        };
+        const edit = (doc: Y.Doc, find: string, replacement: string) =>
+          Y.applyUpdate(
+            doc,
+            documentEditUpdate(
+              Y.encodeStateAsUpdate(doc),
+              { find, replacement },
+              { keepBlocks: false },
+            )!,
+          );
+        await type((doc) => edit(doc, "Bravo", "Bravo changed\n\nCharlie extra\n\nDelta extra"));
+        await push();
+        const page = { path, objectId: object.id };
+        const { headMomentId, versions } = await stack.phoneOp<{
+          headMomentId: string;
+          versions: { momentId: string }[];
+        }>("pageVersions", page);
+
+        // Typed inside a paragraph the restore removes, with a property it puts back.
+        const session = await type((doc) => {
+          edit(doc, "Charlie extra", "Charlie typed offline extra");
+          setFrontmatterValue(doc, "status", "final");
+        }, typed === "unsaved");
+        const onComputer = async () => (await onDesktop((files) => files.readTextFile(file)))?.text;
+        const saved = await onComputer();
+        if (typed === "unsaved") expect(saved).not.toContain("typed offline");
+        else expect(saved).toContain("typed offline");
+        const replica = stack.copies().replica(WORKSPACE)!;
+        const restore = () =>
+          stack.phoneOp("restorePageVersion", {
+            ...page,
+            momentId: versions[0]!.momentId,
+            expectedHeadMomentId: headMomentId,
+            requestId: "restore-over-typing",
+          });
+        if (arrives === "before") {
+          // It lands once the server's copy has stopped taking changes in for the restore.
+          const paused = replica.withSyncPaused!;
+          const held = vi.spyOn(replica, "withSyncPaused").mockImplementation((work, signal) =>
+            paused(async () => {
+              const done = await work();
+              await push();
+              return done;
+            }, signal),
+          );
+          expect(await restore()).toMatchObject({ ok: true });
+          expect(held).toHaveBeenCalledOnce();
+        } else expect(await restore()).toMatchObject({ ok: true });
+        const settle = async () => {
+          for (let round = 0; round < 2; round += 1) {
+            await push();
+            await pull();
+          }
+        };
+        await settle();
+        if (typed === "unsaved") {
+          expect(await onComputer()).not.toContain("typed offline");
+          await session.close();
+          await settle();
+        }
+
+        expect((await stack.phoneOp<{ text?: string }>("readText", { path })).text).toBe(earlier);
+        const typedText = earlier
+          .replace("draft", "final")
+          .replace("Bravo", "Bravo changed\n\nCharlie typed offline extra\n\nDelta extra");
+        expect(await onComputer()).toBe(typedText);
+        const { conflicts } = await onDesktop((files) =>
+          files.listTextConflicts({ workspaceId: WORKSPACE, status: "open" }),
+        );
+        expect(conflicts).toMatchObject([
+          {
+            path,
+            current: { snapshot: { text: typedText } },
+            incoming: { snapshot: { text: earlier } },
+          },
+        ]);
       },
       4 * REAL_DAEMON_DEADLINE_MS,
     );

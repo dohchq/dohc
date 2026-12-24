@@ -602,6 +602,20 @@ export function latestMainMoment(
   };
 }
 
+/** Whether the relay's log has this change to the object. */
+export function hasObjectMoment(
+  storage: StorageContext,
+  input: { workspaceId: string; objectId: string; momentId: string },
+): boolean {
+  return (
+    storage.db
+      .prepare(
+        "SELECT 1 FROM sync_relay_object_moments WHERE workspace_id = ? AND object_id = ? AND moment_id = ? LIMIT 1",
+      )
+      .get(input.workspaceId, input.objectId, input.momentId) !== undefined
+  );
+}
+
 export function hostedSeedSource(
   storage: Pick<SyncRelayStorage, "objectMoment" | "currentFileBlobSha256">,
   document: { workspaceId: string; objectId: string; path: string },

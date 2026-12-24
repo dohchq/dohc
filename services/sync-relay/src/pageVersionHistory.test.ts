@@ -1,0 +1,123 @@
+import { describe, expect, it } from "vitest";
+import { LIVE_MARKDOWN_MAX_BYTES } from "@dohc/live-session-contract/limits";
+import { MAX_PAGE_VERSIONS, readPageHistory } from "./pageVersionHistory";
+
+type Files = Parameters<typeof readPageHistory>[0];
+type Moment = Awaited<ReturnType<Files["listMoments"]>>["moments"][number];
+
+const path = "notes/plan.md";
+
+/** A page whose text is `now`, and its changes newest first. Each names the text it replaced. */
+function history(now: string, changes: Partial<Moment>[], file: object = {}) {
+  const moments = changes.map(
+    (change, index) =>
+      ({
+        momentId: `m${index}`,
+        momentOrder: 10_000 - index,
+        recordedAtMs: 10_000 - index,
+        operation: "write",
+        path,
+        beforePresent: true,
+        beforeContentKind: "text",
+        beforeByteLength: 5,
+        metadataOrigin: "ydoc",
+        syncRecordOnly: false,
+        ...change,
+      }) as Moment,
+  );
+  const files = {
+    readTextFile: async () => ({
+      objectId: "page",
+      contentKind: "text",
+      text: now,
+      byteLength: 5,
+      blobSha256: now,
+      ...file,
+    }),
+    listMoments: async ({
+      limit,
+      beforeMomentOrder = Infinity,
+    }: {
+      limit: number;
+      beforeMomentOrder?: number;
+    }) => {
+      const page = moments.filter((one) => one.momentOrder < beforeMomentOrder).slice(0, limit);
+      const last = page.at(-1);
+      return {
+        moments: page,
+        nextBeforeMomentOrder: last && last !== moments.at(-1) ? last.momentOrder : null,
+      };
+    },
+  } as unknown as Files;
+  return readPageHistory(files, {
+    workspaceId: "home",
+    path,
+    objectId: "page",
+    signal: new AbortController().signal,
+  });
+}
+const listed = async (...args: Parameters<typeof history>) =>
+  (await history(...args))?.versions.map((one) => [one.momentId, one.blobSha256, one.savedAtMs]);
+
+describe("a page's earlier versions", () => {
+  it("names each text by the change that replaced it, dated when it was saved", async () => {
+    const changes = [
+      { beforeBlobSha256: "b" },
+      { beforeBlobSha256: "a" },
+      { beforePresent: false, beforeBlobSha256: null },
+    ];
+    expect(await listed("c", changes)).toEqual([
+      ["m0", "b", 9_999],
+      ["m1", "a", 9_998],
+    ]);
+    expect((await history("c", changes))?.head).toEqual({ momentId: "m0", momentOrder: 10_000 });
+  });
+
+  it("leaves out the text it has now, repeats, and changes that never touched it", async () => {
+    expect(
+      await listed("c", [
+        { beforeBlobSha256: "x", syncRecordOnly: true },
+        { beforeBlobSha256: "b" },
+        { beforeBlobSha256: "b" },
+        { beforeBlobSha256: "c" },
+        { beforeBlobSha256: "big", beforeByteLength: LIVE_MARKDOWN_MAX_BYTES + 1 },
+        { beforeBlobSha256: "a" },
+        { beforePresent: false, beforeBlobSha256: null },
+      ]),
+    ).toEqual([
+      ["m1", "b", 9_998],
+      ["m5", "a", 9_994],
+    ]);
+  });
+
+  it.each<[string, Partial<Moment>]>([
+    ["a rename", { operation: "rename", beforePath: "private/plan.md" }],
+    ["a write that moved it", { beforePath: "private/plan.md" }],
+    ["a change at another path", { path: "private/plan.md" }],
+    ["a delete", { operation: "delete" }],
+    ["its creation", { beforePresent: false }],
+  ])("stops at %s", async (_what, boundary) => {
+    expect(
+      await listed("c", [
+        { beforeBlobSha256: "b" },
+        { beforeBlobSha256: "hidden", ...boundary },
+        { beforeBlobSha256: "older" },
+      ]),
+    ).toEqual([["m0", "b", 9_999]]);
+  });
+
+  it("reads past one page of history, up to its limit", async () => {
+    const versions = await listed(
+      "now",
+      Array.from({ length: 2_000 }, (_, index) => ({ beforeBlobSha256: `text-${index}` })),
+    );
+    expect(versions).toHaveLength(MAX_PAGE_VERSIONS);
+    expect(versions?.at(-1)?.[0]).toBe(`m${MAX_PAGE_VERSIONS - 1}`);
+  });
+
+  it("answers nothing for another object or a page too large to open", async () => {
+    const changes = [{ beforeBlobSha256: "b" }, { beforePresent: false, beforeBlobSha256: null }];
+    expect(await history("c", changes, { objectId: "other" })).toBeNull();
+    expect(await history("c", changes, { text: null })).toBeNull();
+  });
+});
