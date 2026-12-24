@@ -10,9 +10,10 @@ import {
 } from "@dohc/workspace-contracts/relay";
 import { DaemonRefusalError } from "@dohc/workspace-engine-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { RelayLimitReachedError } from "./engineRelayClient";
+import { RelayBusyError, RelayLimitReachedError } from "./engineRelayClient";
 import { createRelaySyncEngine, type RelaySyncOperations } from "./relaySyncEngine";
-import { type RelayLogChange } from "./relayLogWait";
+import { createRelayLogWait, type RelayLogChange } from "./relayLogWait";
+import { assertServerKeepsWorkspace, probeRelayWorkspace } from "./relayWorkspaceProbe";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
 import { join } from "node:path";
 import type { RosterAnswer } from "@dohc/automation-executor/roster-listing";
@@ -1180,6 +1181,184 @@ describe("relaySyncEngine", () => {
     await sync.retryNow({ countsAsAttempt: true });
     expect(heard).toEqual([true, false]);
     await sync.stop();
+  });
+
+  describe("a long outage", () => {
+    beforeEach(() => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+    });
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+    const TEN_MINUTES = 10 * 60_000;
+    // Between two of the longest waits, so an early try is the new limit and not chance.
+    const OUTAGE = 11 * 60_000;
+    // The app's own waits, not the short ones the other tests pass.
+    const start = async (
+      waitForChange?: (since: number, signal: AbortSignal) => Promise<RelayLogChange>,
+    ) => {
+      const sync = createRelaySyncEngine({
+        rootDir: "/tmp/workspace",
+        relay: { baseUrl: "http://relay.test", token: "token" },
+        capture: capture(),
+        onChange: vi.fn(),
+        operations: mockOperations(),
+        ...(waitForChange ? { waitForChange } : {}),
+      });
+      await sync.start();
+      return sync;
+    };
+
+    it("syncs within 30 seconds of the server's return", async () => {
+      const sync = await start();
+      const push = pushMock.getMockImplementation()!;
+      const pull = pullMock.getMockImplementation()!;
+      pushMock.mockRejectedValue(new RelayUnreachableError());
+      pullMock.mockRejectedValue(new RelayUnreachableError());
+      await sync.retryNow({ countsAsAttempt: true });
+      await vi.advanceTimersByTimeAsync(OUTAGE);
+      expect(sync.snapshot().syncFailure?.cause).toBe("server-unreachable");
+      pushMock.mockImplementation(push);
+      pullMock.mockImplementation(pull);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(sync.snapshot().syncFailure).toBeNull();
+      await sync.stop();
+    });
+
+    it("tries every 30 seconds while the server is away, and no more often", async () => {
+      const sync = await start();
+      pullMock.mockRejectedValue(new RelayUnreachableError());
+      await sync.retryNow({ countsAsAttempt: true });
+      await vi.advanceTimersByTimeAsync(TEN_MINUTES);
+      const tried = pullMock.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(TEN_MINUTES);
+      expect(pullMock.mock.calls.length - tried).toBe(20);
+      await sync.stop();
+    });
+
+    it("limits only the waits for a server that is away", async () => {
+      const sync = await start();
+      const failWith = async (error: Error, cause: string) => {
+        pullMock.mockRejectedValue(error);
+        for (let second = 0; second <= 300; second++) {
+          if (sync.snapshot().syncFailure?.cause === cause) return;
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+        throw new Error(`Never failed with ${cause}.`);
+      };
+      const triesIn = async (ms: number) => {
+        const tried = pullMock.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(ms);
+        return pullMock.mock.calls.length - tried;
+      };
+      pullMock.mockRejectedValue(new RelayBusyError());
+      await sync.retryNow({ countsAsAttempt: true });
+      await vi.advanceTimersByTimeAsync(TEN_MINUTES);
+      expect(await triesIn(TEN_MINUTES)).toBe(2);
+      // The first try that can't reach it already gets the short wait.
+      await failWith(new RelayUnreachableError(), "server-unreachable");
+      expect(await triesIn(30_000)).toBe(1);
+      // A server that is back but busy gets the long one again.
+      await failWith(new RelayBusyError(), "server-busy");
+      expect(await triesIn(4 * 60_000)).toBe(0);
+      await sync.stop();
+    });
+
+    it("doesn't keep a busy server's long wait once a retry can't reach it", async () => {
+      const sync = await start();
+      pullMock.mockRejectedValue(new RelayBusyError());
+      await sync.retryNow({ countsAsAttempt: true });
+      await vi.advanceTimersByTimeAsync(OUTAGE);
+      pullMock.mockRejectedValue(new RelayUnreachableError());
+      await sync.retryNow({ countsAsAttempt: true });
+      const tried = pullMock.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(pullMock.mock.calls.length - tried).toBe(1);
+      await sync.stop();
+    });
+
+    it("doesn't keep a refused read's long wait once reconnecting can't reach the server", async () => {
+      let error: Error = Object.assign(new Error("busy"), { status: 503, away: false });
+      const waiting = vi.fn(async (): Promise<RelayLogChange> => {
+        throw error;
+      });
+      const sync = await start(waiting);
+      await vi.advanceTimersByTimeAsync(OUTAGE);
+      error = new TypeError("fetch failed");
+      waiting.mockClear();
+      await sync.reconnect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waiting).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(waiting).toHaveBeenCalledTimes(2);
+      await sync.stop();
+    });
+
+    it("knows a gateway's answer while it claims the workspace again", async () => {
+      const sync = await start();
+      pushMock.mockRejectedValue(new RelayIdentityMissingError());
+      claimMock.mockImplementation(() =>
+        assertServerKeepsWorkspace((signal) =>
+          probeRelayWorkspace({
+            workspaceId: "ws",
+            relay: {
+              baseUrl: "http://relay.test",
+              token: "token",
+              fetch: async () => new Response(null, { status: 503 }),
+            },
+            signal,
+          }),
+        ),
+      );
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(sync.snapshot().syncFailure?.cause).toBe("server-unreachable");
+      await sync.stop();
+    });
+
+    // The server knew the workspace before it went away, so the held read itself gets the answer.
+    const answering = (held: () => Promise<Response>) =>
+      createRelayLogWait({
+        workspaceId: "ws",
+        relay: {
+          baseUrl: "http://relay.test",
+          token: "token",
+          fetch: (async (url: string) =>
+            url.includes("/bootstrap")
+              ? Response.json({
+                  ok: true,
+                  hasContent: true,
+                  replicationEpoch: null,
+                  streamIdentity: null,
+                })
+              : held()) as unknown as typeof fetch,
+        },
+      });
+    it.each([
+      ["nothing answers", answering(() => Promise.reject(new TypeError("fetch failed"))), 20],
+      [
+        "nothing answers in time",
+        () => Promise.reject(new DOMException("The operation timed out.", "TimeoutError")),
+        20,
+      ],
+      [
+        "a gateway answers for it",
+        answering(async () => new Response("<h1>Unavailable</h1>", { status: 503 })),
+        20,
+      ],
+      [
+        "it answers that it is busy",
+        answering(async () => Response.json({ ok: false, code: "server_busy" }, { status: 503 })),
+        2,
+      ],
+    ])("waits for changes again soon only when it is away: %s", async (_case, wait, reads) => {
+      const waiting = vi.fn((since: number, signal: AbortSignal) => wait(since, signal));
+      const sync = await start(waiting);
+      await vi.advanceTimersByTimeAsync(TEN_MINUTES);
+      waiting.mockClear();
+      await vi.advanceTimersByTimeAsync(TEN_MINUTES);
+      expect(waiting).toHaveBeenCalledTimes(reads);
+      await sync.stop();
+    });
   });
 
   describe("receiving again after an outage nobody edited through", () => {
