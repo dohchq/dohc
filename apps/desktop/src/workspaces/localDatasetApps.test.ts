@@ -267,7 +267,7 @@ async function fixture(
     );
   }
   const app = await prepareApp("app");
-  const published = await host.apps.activate(app, new AbortController().signal);
+  const published = await host.apps.activate(app, new AbortController().signal, { window: true });
   const invocation = (name = "Alex", key = "submit-one") => ({
     authorityRevision: published.authorityRevision,
     operation: "submit",
@@ -397,6 +397,7 @@ describe("local approved dataset apps", () => {
     const other = await f.host.apps.activate(
       await f.prepareApp("other"),
       new AbortController().signal,
+      { window: true },
     );
     const envelope = {
       authorityRevision: invocation.authorityRevision,
@@ -425,7 +426,9 @@ describe("local approved dataset apps", () => {
       }),
     ).rejects.toThrow(/Another submission/);
     await expect(
-      f.host.apps.activate(await f.prepareApp("replacement"), new AbortController().signal),
+      f.host.apps.activate(await f.prepareApp("replacement"), new AbortController().signal, {
+        window: true,
+      }),
     ).rejects.toThrow(/response is pending/);
     expect(
       await f.host.apps.request(other.publicationId, "attempt", {
@@ -474,12 +477,14 @@ describe("local approved dataset apps", () => {
     const cap = forged.candidate.capabilities[0];
     if (cap?.kind !== "dataset") throw Error();
     cap.operations[0]!.readOnly = true;
-    await expect(f.host.apps.activate(forged, new AbortController().signal)).rejects.toThrow();
+    await expect(
+      f.host.apps.activate(forged, new AbortController().signal, { window: true }),
+    ).rejects.toThrow();
     const broken = structuredClone(f.app);
     broken.files[0]!.bytes[0] ^= 1;
-    await expect(f.host.apps.activate(broken, new AbortController().signal)).rejects.toThrow(
-      /bundle files changed/,
-    );
+    await expect(
+      f.host.apps.activate(broken, new AbortController().signal, { window: true }),
+    ).rejects.toThrow(/bundle files changed/);
     expect(f.host.apps.browserPublication(f.published.publicationId).authorityRevision).toBe(
       f.published.authorityRevision,
     );
@@ -490,7 +495,9 @@ describe("local approved dataset apps", () => {
     const f = await fixture(() => run);
     const native = { datasetId: id(1), revision: 1, revisionSha256: f.revision.revisionSha256 };
     const activate = async (root: string) =>
-      f.host.apps.activate(await f.prepareApp(root), new AbortController().signal);
+      f.host.apps.activate(await f.prepareApp(root), new AbortController().signal, {
+        window: true,
+      });
     const apps = {
       app: f.published,
       other: await activate("other"),
@@ -626,6 +633,7 @@ describe("an app the owner runs as a share link's visitor", () => {
     const ownerOnly = await f.host.apps.activate(
       await f.prepareApp("owner-only", [id(12), id(7)], [id(4)]),
       new AbortController().signal,
+      { window: true },
     );
     const visitor = { user: { appUserId: "preview-a", email: "visitor-a@example.com" } };
     const bytes = Buffer.from("%PDF-");
@@ -663,6 +671,7 @@ describe("an app the owner runs as a share link's visitor", () => {
     const app = await f.host.apps.activate(
       await f.prepareApp("visitors", [id(6), id(7), id(10), id(11)], [id(4)]),
       new AbortController().signal,
+      { window: true },
     );
     const a = { user: { appUserId: "preview-a", email: "visitor-a@example.com" } },
       b = { user: { appUserId: "preview-b", email: "visitor-b@example.com" } },
@@ -705,6 +714,7 @@ describe("an app the owner runs as a share link's visitor", () => {
     const app = await f.host.apps.activate(
       await f.prepareApp("visitors", [id(10), id(11)], [id(4)]),
       new AbortController().signal,
+      { window: true },
     );
     const life = new AbortController();
     const launcher = await createLocalAppLaunchHost({
@@ -837,7 +847,9 @@ describe("local app write attribution", () => {
   it("wakes parked /events on external writes, enforces readOnly on query reads, and aborts cleanly on withdrawal", async () => {
     const f = await fixture();
     const readWriteApp = await f.prepareApp("app-live", [id(6), id(7)]);
-    const published = await f.host.apps.activate(readWriteApp, new AbortController().signal);
+    const published = await f.host.apps.activate(readWriteApp, new AbortController().signal, {
+      window: true,
+    });
     const lifetime = new AbortController();
     let subscribedCount = 0;
     const watchedBackend = {
