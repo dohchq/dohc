@@ -5,8 +5,8 @@ use super::materialization::{
     end_superseded_writes, replay_pending_materializations, rollback_job_matches_active,
 };
 use super::switch_files::{
-    SkippedFile, VersionSwitch, finish_active_version_on_store, is_secret_switch_job,
-    switch_blocks, target_kind, unwritten_files,
+    SkippedFile, SwitchBlock, VersionSwitch, finish_active_version_on_store, is_secret_switch_job,
+    switch_blocks, target_kind, unwritten_files, waiting_write_blocks,
 };
 use crate::error::RuntimeError;
 use crate::search::{read_engine_search_policy, resolve_effective_policy};
@@ -739,7 +739,13 @@ fn run_relay_batch(
     )?;
     let failed_jobs = replay.failed + selected.len().saturating_sub(replay.selected_seen);
     if failed_jobs > 0 {
-        return Err(RuntimeError::ActiveVersionMaterializationIncomplete { failed_jobs });
+        let mut blocked = waiting_write_blocks(store, workspace_id, root_dir, &replay.failed_jobs)?;
+        blocked.retain(|file| file.block != SwitchBlock::Unwritten);
+        if blocked.is_empty() {
+            return Err(RuntimeError::ActiveVersionMaterializationIncomplete { failed_jobs });
+        }
+        blocked.sort_by(|a, b| a.path.cmp(&b.path));
+        return Err(RuntimeError::PageFilesBlocked(blocked));
     }
     Ok(())
 }

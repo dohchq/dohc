@@ -1841,6 +1841,7 @@ const SYNC_STATUS_BASE_FIELDS = {
         "limit-reached",
         "claim-refused",
         "workspace-unavailable",
+        "files-blocked",
         "unknown",
       ]),
       detail: z.string(),

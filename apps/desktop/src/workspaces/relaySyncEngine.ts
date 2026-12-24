@@ -16,14 +16,22 @@ import {
   type OwnerAdmissionPending,
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
-import { DaemonRefusalError } from "@dohc/workspace-engine-client";
+import { DaemonRefusalError, VersionFilesError } from "@dohc/workspace-engine-client";
 import { EngineWorkspaceShuttingDownError } from "@dohc/workspace-engine-client/daemon";
+import { syncBlockedWords } from "../cli/versionFilesWords";
 import { RelayBusyError, RelayLimitReachedError } from "./engineRelayClient";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
 import { pushWithIdentity } from "./pushWithIdentity";
 import { startRelayWatch } from "./relayWatch";
 import { relayIsAway } from "./relayWorkspaceProbe";
 import type { RelayLogChange } from "./relayLogWait";
+
+// The files a received change waits for, once a person can free them.
+function blockedFilesWords(error: unknown): string | null {
+  for (let at = error; at instanceof Error; at = at.cause)
+    if (at instanceof VersionFilesError) return syncBlockedWords(at.outcome);
+  return null;
+}
 
 export interface RelaySyncOperations {
   claim(): Promise<void>;
@@ -116,9 +124,10 @@ export interface CloudSyncEngineOptions {
 // that it is busy, which a later pass fixes by itself; "claim-refused" names a
 // refused setup; "workspace-unavailable" means the server answered that it
 // doesn't have the workspace for this account, whether it lost its storage or
-// access ended, and sync retries in case it comes back. Other failures are
-// "unknown"; their detail is the only
-// account of them. One failure runs from the first failed
+// access ended, and sync retries in case it comes back; "files-blocked" means
+// a received change can't be written because of files here that a person can
+// free, and its detail names them. Other failures are "unknown"; their detail
+// is the only account of them. One failure runs from the first failed
 // pass (`sinceMs`) until a pass succeeds, and `attempts` counts its failed
 // passes, so a surface can tell a blip from an outage.
 export interface CloudSyncFailure {
@@ -128,6 +137,7 @@ export interface CloudSyncFailure {
     | "limit-reached"
     | "claim-refused"
     | "workspace-unavailable"
+    | "files-blocked"
     | "unknown";
   detail: string;
   sinceMs: number;
@@ -602,6 +612,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
     if (claimRefused) {
       claimRefusal = error;
     }
+    const blocked = blockedFilesWords(error);
     setSyncFailure({
       cause: claimRefused
         ? "claim-refused"
@@ -613,12 +624,12 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
               ? "workspace-unavailable"
               : error instanceof RelayLimitReachedError
                 ? "limit-reached"
-                : "unknown",
+                : blocked !== null
+                  ? "files-blocked"
+                  : "unknown",
       detail: claimRefused
         ? error.message
-        : error instanceof Error
-          ? `${error.name}: ${error.message}`
-          : String(error),
+        : (blocked ?? (error instanceof Error ? `${error.name}: ${error.message}` : String(error))),
       sinceMs: syncFailure?.sinceMs ?? nowMs(),
       attempts: syncFailure ? syncFailure.attempts + (countsAsAttempt ? 1 : 0) : 1,
     });

@@ -8,7 +8,7 @@ import {
   type PullWorkspaceFromRelayResult,
   type RelayMaterializedPath,
 } from "@dohc/workspace-contracts/relay";
-import { DaemonRefusalError } from "@dohc/workspace-engine-client";
+import { DaemonRefusalError, VersionFilesError } from "@dohc/workspace-engine-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RelayBusyError, RelayLimitReachedError } from "./engineRelayClient";
 import { createRelaySyncEngine, type RelaySyncOperations } from "./relaySyncEngine";
@@ -441,6 +441,39 @@ describe("relaySyncEngine", () => {
       expect(sync.snapshot().sharingDeclined).toEqual([declined]);
       await sync.retryNow({ countsAsAttempt: true });
       expect(sync.snapshot().sharingDeclined).toEqual([]);
+      await sync.stop();
+    });
+
+    it("names the file a received change waits for", async () => {
+      const sync = engine({ capture: capture() });
+      const blocked = (reason: "open" | "denied" | "unwritten") =>
+        new Error("Could not update plan.md on disk", {
+          cause: new VersionFilesError({
+            kind: "blocked",
+            files: [{ reason, count: 1, files: [{ path: "plan.md" }] }],
+          }),
+        });
+      pullMock.mockRejectedValue(blocked("open"));
+      await expect(sync.start()).rejects.toThrow("Could not update plan.md on disk");
+      expect(sync.snapshot().syncFailure).toMatchObject({
+        cause: "files-blocked",
+        detail:
+          "dohc could not sync this workspace because another program has plan.md open. Close the file there. dohc will keep trying to sync.",
+      });
+      pullMock.mockRejectedValue(blocked("denied"));
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(sync.snapshot().syncFailure).toMatchObject({
+        cause: "files-blocked",
+        detail:
+          "dohc could not sync this workspace because it can't change plan.md. The file or its folder is read-only, or dohc doesn't have permission. Allow changes to it. dohc will keep trying to sync.",
+      });
+      // Nothing a person can close or allow.
+      pullMock.mockRejectedValue(blocked("unwritten"));
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(sync.snapshot().syncFailure).toMatchObject({
+        cause: "unknown",
+        detail: "Error: Could not update plan.md on disk",
+      });
       await sync.stop();
     });
 
