@@ -5,7 +5,7 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { withConnectRetry } from "@dohc/service-http";
 import { getCookies } from "better-auth/cookies";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAppLaunchHandler } from "./appLaunch";
 import { createNamedAppMaterialResolver } from "./namedAppMaterial";
 import { createShareWebApplication } from "./server";
@@ -33,6 +33,14 @@ const origin = "https://viewer.example.com",
     contentType: "text/javascript; charset=utf-8",
   };
 
+const attachment = {
+  fileId: "attachment-000001",
+  name: "photo.png",
+  contentType: "image/png",
+  byteLength: 1_000,
+  sha256: "b".repeat(64),
+};
+
 /** The calls the relay is still holding, and all it was ever sent. */
 const waiting = new Set<ServerResponse>();
 let arrived = 0;
@@ -42,7 +50,16 @@ const relay = createServer((incoming, response) => {
   arrived++;
   waiting.add(response);
   response.on("close", () => waiting.delete(response));
-  if (silent) return;
+  if (incoming.url!.endsWith("/file"))
+    // Half the file, and then nothing.
+    response
+      .writeHead(200, {
+        "content-type": "application/octet-stream",
+        "content-length": attachment.byteLength,
+        "x-dohc-app-file": encodeURIComponent(JSON.stringify(attachment)),
+      })
+      .write(Buffer.alloc(attachment.byteLength / 2));
+  if (silent || incoming.url!.endsWith("/file")) return;
   if (incoming.url!.endsWith("/invoke"))
     response
       .writeHead(200, { "content-type": "application/json" })
@@ -108,80 +125,85 @@ it("ends an ordinary call at its deadline and frees its place", async () => {
   await second;
 });
 
-it.each(["link", "signed-in"] as const)(
-  "ends an app's calls at their deadline and frees their places after a %s launch",
-  async (kind) => {
-    const handler = createAppLaunchHandler({
-      config: { viewerOrigin: origin, appDomain: "example.net" },
+/** Launches an app and answers how its page calls the server. */
+async function openApp(kind: "link" | "signed-in") {
+  const handler = createAppLaunchHandler({
+    config: { viewerOrigin: origin, appDomain: "example.net" },
+    relayUrl,
+    fetchRelay,
+    resolveMaterial: async () => ({
+      ok: true,
+      capabilityToken: "capability",
+      profileSecret: "profile",
+      setCookie: null,
+      currentCapability: async () => "capability",
+    }),
+    resolveNamedMaterial: createNamedAppMaterialResolver({
       relayUrl,
+      publicOrigin: origin,
+      exchangeKey,
       fetchRelay,
-      resolveMaterial: async () => ({
-        ok: true,
-        capabilityToken: "capability",
-        profileSecret: "profile",
-        setCookie: null,
-        currentCapability: async () => "capability",
-      }),
-      resolveNamedMaterial: createNamedAppMaterialResolver({
-        relayUrl,
-        publicOrigin: origin,
-        exchangeKey,
-        fetchRelay,
-      }),
-    });
-    const post = (url: string, body: string, headers: Record<string, string>) =>
-      handler.handle(
-        new Request(url, {
-          method: "POST",
-          body,
-          headers: { host: new URL(url).host, ...headers },
-        }),
-      );
-    silent = false;
-    const issued = await post(
-      `${origin}/api/apps/launch`,
-      JSON.stringify({
-        publicationId,
-        ...(kind === "link" ? { discriminator: "abcdefghijkl" } : { workspaceId: "workspace-1" }),
-      }),
-      { origin, "content-type": "application/json", cookie },
+    }),
+  });
+  const post = (url: string, body: string, headers: Record<string, string>) =>
+    handler.handle(
+      new Request(url, { method: "POST", body, headers: { host: new URL(url).host, ...headers } }),
     );
-    const { action, handoff } = await issued.json();
-    const page = await post(action, new URLSearchParams({ handoff }).toString(), {
-      origin,
-      "content-type": "application/x-www-form-urlencoded",
-    });
-    expect(page.status).toBe(200);
-    const app = {
-      origin: new URL(action).origin,
-      cookie: page.headers.get("set-cookie")!.split(";")[0]!,
-      "x-dohc-app-proof": /const proof="([A-Za-z0-9_-]{43})"/.exec(await page.text())![1]!,
-    };
-    let attempt = 0;
-    const invoke = () => {
-      const id = `attempt-${++attempt}`;
-      return post(
-        `${app.origin}/backend`,
-        JSON.stringify({
-          id,
-          op: "backend.invoke",
-          operation: "register",
-          idempotencyKey: id,
-          input: {},
-        }),
-        { ...app, "content-type": "application/json" },
-      );
-    };
-    expect((await invoke()).status).toBe(200);
+  silent = false;
+  const issued = await post(
+    `${origin}/api/apps/launch`,
+    JSON.stringify({
+      publicationId,
+      ...(kind === "link" ? { discriminator: "abcdefghijkl" } : { workspaceId: "workspace-1" }),
+    }),
+    { origin, "content-type": "application/json", cookie },
+  );
+  const { action, handoff } = await issued.json();
+  const page = await post(action, new URLSearchParams({ handoff }).toString(), {
+    origin,
+    "content-type": "application/x-www-form-urlencoded",
+  });
+  expect(page.status).toBe(200);
+  const app = {
+    origin: new URL(action).origin,
+    cookie: page.headers.get("set-cookie")!.split(";")[0]!,
+    "content-type": "application/json",
+    "x-dohc-app-proof": /const proof="([A-Za-z0-9_-]{43})"/.exec(await page.text())![1]!,
+  };
+  let call = 0;
+  return {
+    invoke() {
+      const id = `call-${++call}`;
+      const body = { id, op: "backend.invoke", operation: "add", idempotencyKey: id, input: {} };
+      return post(`${app.origin}/backend`, JSON.stringify(body), app);
+    },
+    readFile() {
+      const { fileId } = attachment;
+      const body = {
+        id: `call-${++call}`,
+        op: "backend.file",
+        fileId,
+        operation: "see",
+        input: {},
+      };
+      return post(`${app.origin}/file`, JSON.stringify(body), app);
+    },
+  };
+}
+
+describe.each(["link", "signed-in"] as const)("an app opened from a %s launch", (kind) => {
+  it("ends its calls at their deadline and frees their places", async () => {
+    const app = await openApp(kind);
+    expect((await app.invoke()).status).toBe(200);
 
     // Only the deadlines run on this clock. The connection to the relay keeps real time.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     silent = true;
     const before = arrived;
     // Every place there is, shared by everyone's apps.
-    const calls = Array.from({ length: 16 }, invoke);
+    const calls = Array.from({ length: 16 }, app.invoke);
     await settled(() => arrived === before + 16);
-    expect((await invoke()).status).toBe(429);
+    expect((await app.invoke()).status).toBe(429);
     await cleanUpMemory();
     await vi.advanceTimersByTimeAsync(15_000);
     await settled(() => waiting.size === 0);
@@ -189,9 +211,28 @@ it.each(["link", "signed-in"] as const)(
     for (const call of await Promise.all(calls)) expect(call.ok).toBe(false);
 
     silent = false;
-    expect((await invoke()).status).toBe(200);
-  },
-);
+    expect((await app.invoke()).status).toBe(200);
+  });
+
+  it("ends a file read that stalls partway and frees its place", async () => {
+    const app = await openApp(kind);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const reads = (await Promise.all(Array.from({ length: 16 }, app.readFile))).map((answer) => {
+      expect(answer.status).toBe(200);
+      return answer.arrayBuffer().then(
+        () => "whole",
+        () => "cut off",
+      );
+    });
+    expect((await app.invoke()).status).toBe(429);
+    await cleanUpMemory();
+    await vi.advanceTimersByTimeAsync(30_000);
+    await settled(() => waiting.size === 0);
+    expect(waiting.size).toBe(0);
+    expect(new Set(await Promise.all(reads))).toEqual(new Set(["cut off"]));
+    expect((await app.invoke()).status).toBe(200);
+  });
+});
 
 /** Waits in real time, up to three seconds, while the test's own clock stands still. */
 async function settled(done: () => boolean) {
