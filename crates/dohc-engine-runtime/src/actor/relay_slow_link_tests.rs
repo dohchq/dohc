@@ -420,32 +420,47 @@ async fn a_second_passes() {
     }
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_fetch_cancelled_before_it_stored_a_file_leaves_it_for_the_next() {
-    let _held = hold_clock();
-    let (_scratch, path) = home();
-    let supervisor = crate::WorkspaceSupervisor::new();
-    let actor = supervisor.open(&path, 1_100).unwrap().actor;
-    let link = SlowLink::new(1, 512 * KIB, 512 * KIB);
-    let token = CancellationToken::new();
+/// A fetch in the background, once its first file is on its way.
+async fn begun(
+    actor: &ActorHandle,
+    link: &Arc<SlowLink>,
+    token: &CancellationToken,
+) -> tokio::task::JoinHandle<Result<RelayOperationOutcome, RuntimeError>> {
     let fetching = tokio::spawn({
-        let (actor, link, token) = (actor.clone(), Arc::clone(&link), token.clone());
+        let (actor, link, token) = (actor.clone(), Arc::clone(link), token.clone());
         async move { fetch_until(&actor, &link, token).await }
     });
-    as_time_passes(&actor, async {
+    as_time_passes(actor, async {
         while link.at_once.lock().unwrap().0 == 0 {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
     })
     .await;
-    // Other work holds the store while the file arrives.
+    fetching
+}
+
+/// `other_work` holds the store until the first files are here, which the
+/// fetch reads after it, or never if it is `cancelled` first. Each file must
+/// still come over the link only once.
+async fn files_arrive_at_a_busy_store(
+    link: Arc<SlowLink>,
+    cancelled: bool,
+    other_work: impl FnOnce(&mut EngineStore) + Send + 'static,
+) {
+    let _held = hold_clock();
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    let token = CancellationToken::new();
+    let fetching = begun(&actor, &link, &token).await;
     let (release, released) = std::sync::mpsc::channel::<()>();
-    let other_work = tokio::spawn({
+    let working = tokio::spawn({
         let actor = actor.clone();
         async move {
             actor
-                .run(move |_store, _cache| {
+                .run(move |store, _cache| {
                     let _ = released.recv();
+                    other_work(store);
                     Ok(())
                 })
                 .await
@@ -454,16 +469,19 @@ async fn a_fetch_cancelled_before_it_stored_a_file_leaves_it_for_the_next() {
     for _ in 0..3 {
         a_second_passes().await;
     }
-    token.cancel();
+    if cancelled {
+        token.cancel();
+    }
     release.send(()).unwrap();
-    other_work.await.unwrap().unwrap();
-    let cancelled = fetching.await.unwrap();
-    assert!(
-        matches!(cancelled, Err(RuntimeError::Cancelled)),
-        "{cancelled:?}"
-    );
-
-    let fetched = fetch(&actor, &link).await;
+    working.await.unwrap().unwrap();
+    let mut fetched = as_time_passes(&actor, fetching).await.unwrap();
+    if cancelled {
+        assert!(
+            matches!(fetched, Err(RuntimeError::Cancelled)),
+            "{fetched:?}"
+        );
+        fetched = fetch(&actor, &link).await;
+    }
     assert!(
         matches!(fetched, Ok(RelayOperationOutcome::PullFetched(_))),
         "{fetched:?}"
@@ -473,18 +491,71 @@ async fn a_fetch_cancelled_before_it_stored_a_file_leaves_it_for_the_next() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_fetch_cancelled_before_it_stored_a_file_leaves_it_for_the_next() {
+    let link = SlowLink::new(1, 512 * KIB, 512 * KIB);
+    files_arrive_at_a_busy_store(link, true, |_store| {}).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn files_that_arrived_stay_when_other_work_stores_one_of_them() {
+    let link = SlowLink::new(12, 64 * KIB, 1024 * KIB);
+    let mut files = link.files.clone();
+    files.sort_by_key(|file| hex_sha256(file));
+    let last_of_the_batch = files.swap_remove(MAX_BLOB_DOWNLOAD_BATCH - 1);
+    files_arrive_at_a_busy_store(link, false, move |store| {
+        store.put_binary_blob(&last_of_the_batch).unwrap();
+    })
+    .await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_download_stops_when_the_server_refuses_a_push() {
+    let refused = async |actor: &ActorHandle| {
+        let push = actor.relay_with_io(
+            AnsweredBy::default(),
+            RelayOperation::Push {
+                workspace_id: "ws".into(),
+                now_ms: 1_200,
+                max_read_bytes: 0,
+            },
+            LeaseRegistry::default(),
+            CancellationToken::new(),
+            None,
+            |_request, _token| async { Err(RelayError::Unauthorized) },
+        );
+        let pushed = as_time_passes(actor, push).await;
+        assert!(
+            matches!(pushed, Err(RuntimeError::Relay(RelayError::Unauthorized))),
+            "{pushed:?}"
+        );
+    };
+    assert!(!goes_on_after(refused).await);
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_download_stops_when_the_home_closes() {
+    // Between two fetches, and while one waits for it.
+    for arriving in [true, false] {
+        stops_when_the_home_closes(arriving).await;
+    }
+}
+
+async fn stops_when_the_home_closes(arriving: bool) {
     let _held = hold_clock();
     let (_scratch, path) = home();
     let supervisor = crate::WorkspaceSupervisor::new();
     // This handle outlives the close.
     let actor = supervisor.open(&path, 1_100).unwrap().actor;
     let link = SlowLink::new(1, 10 * KIB * KIB, 32 * KIB);
-    let fetched = fetch(&actor, &link).await;
-    assert!(
-        matches!(fetched, Ok(RelayOperationOutcome::FilesArriving)),
-        "{fetched:?}"
-    );
+    if arriving {
+        let fetched = fetch(&actor, &link).await;
+        assert!(
+            matches!(fetched, Ok(RelayOperationOutcome::FilesArriving)),
+            "{fetched:?}"
+        );
+    } else {
+        begun(&actor, &link, &CancellationToken::new()).await;
+    }
     supervisor.close(&path).unwrap();
     a_second_passes().await;
     let before = *link.carried.lock().unwrap();

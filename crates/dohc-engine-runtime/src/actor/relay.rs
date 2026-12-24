@@ -501,22 +501,25 @@ impl DeferredRelayTransport {
         Err(RelayError::Local(RELAY_IO_PENDING.to_owned()))
     }
 
-    /// The answered downloads that no step has read.
-    fn unread_downloads(&self) -> Vec<(BlobDownloadBatchRequest, BlobDownloadBatchResponse)> {
+    /// The answers for files, from `FileDownloads`, that no step has read.
+    fn unread_files(&self) -> Vec<(BlobDownloadBatchRequest, BlobDownloadBatchResponse)> {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        std::mem::take(&mut state.completed)
-            .into_iter()
-            .filter_map(|answered| match answered {
+        let mut unread = Vec::new();
+        for answered in std::mem::take(&mut state.completed) {
+            match answered {
                 (
                     RelayIoRequest::DownloadBlobs(batch),
                     Ok(RelayIoResponse::DownloadBlobs(received)),
-                ) if batch.blobs.iter().all(|blob| blob.part.is_none()) => Some((batch, received)),
-                _ => None,
-            })
-            .collect()
+                ) if !batch.likely_small && batch.blobs.iter().all(|blob| blob.part.is_none()) => {
+                    unread.push((batch, received));
+                }
+                other => state.completed.push(other),
+            }
+        }
+        unread
     }
 
     fn take_pending(&self) -> Option<RelayIoRequest> {
@@ -1653,6 +1656,7 @@ impl ActorHandle {
                             let alone = tokio::select! {
                                 biased;
                                 () = token.cancelled() => return Err(RuntimeError::Cancelled),
+                                () = self.pulls.closed.cancelled() => return Err(RuntimeError::ActorUnavailable),
                                 alone = downloads.all_done(answer_by) => alone,
                             };
                             if !alone {
@@ -1663,9 +1667,11 @@ impl ActorHandle {
                             && !batch.likely_small
                         {
                             self.pulls.watch(downloads);
+                            downloads.take_back(&transport);
                             let received = tokio::select! {
                                 biased;
                                 () = token.cancelled() => return Err(RuntimeError::Cancelled),
+                                () = self.pulls.closed.cancelled() => return Err(RuntimeError::ActorUnavailable),
                                 received = downloads.receive(batch, answer_by, &execute_io) => received,
                             };
                             let Some(received) = received else {
@@ -1731,6 +1737,12 @@ impl ActorHandle {
         .await;
         if let Some(downloads) = downloads {
             downloads.fetch_ends(&answer, &transport);
+        } else if matches!(answer, Err(RuntimeError::Relay(RelayError::Unauthorized)))
+            && let Ok(mut downloads) = self.pulls.held.try_lock()
+        {
+            // The app stops syncing, so no fetch comes to hear it. Who may not
+            // write may still read, so no other refusal stops the downloads.
+            downloads.clear();
         }
         if matches!(answer, Err(_) | Ok(RelayOperationOutcome::FilesArriving))
             && let Some(workspace_id) = fetching_workspace

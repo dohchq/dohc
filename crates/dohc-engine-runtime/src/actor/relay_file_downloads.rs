@@ -29,7 +29,7 @@ struct Downloaded {
 /// The downloads of one store, held by the pull that waits for them.
 #[derive(Default)]
 pub(super) struct FileDownloads {
-    /// No more than `MAX_BLOB_DOWNLOAD_BATCH`, and the file that is needed first.
+    /// No more than `MAX_BLOB_DOWNLOAD_BATCH`, but for a file that is needed first.
     files: Vec<FileDownload>,
     running: JoinSet<Downloaded>,
     /// How many files may download at once, less one. A batch on a slow link
@@ -70,7 +70,7 @@ impl FileDownloads {
         }
     }
 
-    fn clear(&mut self) {
+    pub(super) fn clear(&mut self) {
         // Dropping a download stops it.
         self.running = JoinSet::new();
         self.files.clear();
@@ -85,8 +85,6 @@ impl FileDownloads {
         self.arriving = false;
     }
 
-    /// Takes back the files that `transport` was given and the fetch never
-    /// read, because it was cancelled first.
     pub(super) fn fetch_ends(
         &mut self,
         answer: &Result<RelayOperationOutcome, RuntimeError>,
@@ -94,22 +92,25 @@ impl FileDownloads {
     ) {
         self.arriving = matches!(answer, Ok(RelayOperationOutcome::FilesArriving));
         match answer {
-            // Every file of the page is stored, or none may be read any more.
-            Ok(RelayOperationOutcome::PullFetched(_))
-            | Err(RuntimeError::Relay(
-                RelayError::Unauthorized
-                | RelayError::WorkspaceUnavailable
-                | RelayError::EpochSuperseded
-                | RelayError::StreamIdentityMismatch,
-            )) => self.clear(),
-            _ => {
-                for (batch, received) in transport.unread_downloads() {
-                    for (request, result) in single_files(&batch).zip(received.results) {
-                        self.files.push(FileDownload {
-                            request,
-                            result: Some(result),
-                        });
-                    }
+            // Every file of the page is stored.
+            Ok(RelayOperationOutcome::PullFetched(_)) => self.clear(),
+            Err(error) if ends_access(error) => self.clear(),
+            _ => self.take_back(transport),
+        }
+    }
+
+    /// Takes back the files that `transport` was given and no step read, because
+    /// the fetch was cancelled first or now asks for others.
+    pub(super) fn take_back(&mut self, transport: &DeferredRelayTransport) {
+        for (batch, received) in transport.unread_files() {
+            for (request, result) in single_files(&batch).zip(received.results) {
+                if self.files.len() < MAX_BLOB_DOWNLOAD_BATCH
+                    && self.files.iter().all(|file| file.request != request)
+                {
+                    self.files.push(FileDownload {
+                        request,
+                        result: Some(result),
+                    });
                 }
             }
         }
@@ -223,7 +224,7 @@ impl FileDownloads {
         file: &BlobDownloadBatchRequest,
         asked: &[BlobDownloadBatchRequest],
     ) -> bool {
-        if self.files.len() >= MAX_BLOB_DOWNLOAD_BATCH
+        while self.files.len() >= MAX_BLOB_DOWNLOAD_BATCH
             && let Some(unasked) = self
                 .files
                 .iter()
@@ -277,6 +278,22 @@ impl FileDownloads {
             .collect();
         BlobDownloadBatchResponse { results }
     }
+}
+
+/// Whether the server lets this account read nothing more here.
+fn ends_access(error: &RuntimeError) -> bool {
+    matches!(
+        error,
+        RuntimeError::Relay(
+            RelayError::Unauthorized
+                | RelayError::Forbidden
+                | RelayError::IdentityRequired
+                | RelayError::IdentityNotRecognized
+                | RelayError::WorkspaceUnavailable
+                | RelayError::EpochSuperseded
+                | RelayError::StreamIdentityMismatch
+        )
+    )
 }
 
 impl PullPermit {

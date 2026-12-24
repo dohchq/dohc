@@ -850,7 +850,8 @@ pub trait RelayTransport {
             .try_for_each(|request| self.upload_blob(request))
     }
     /// Answers every blob, in order. Files take their time, so for a batch that
-    /// is not `likely_small` this may answer only the first ones, at least one.
+    /// is not `likely_small` this may answer only the first ones, at least one:
+    /// never of a hosted pull, or of a file's parts.
     fn download_blobs(
         &self,
         req: BlobDownloadBatchRequest,
