@@ -242,7 +242,10 @@ it("creates an untitled note at the top of the home in one click and opens it", 
   expect(screen.queryByRole("textbox", { name: "New note name" })).toBeNull();
 });
 
-it("names a new note from the home's top level while its files are still being read", async () => {
+it.each([
+  { listing: "is being read", files: undefined },
+  { listing: "missed them", files: notes(1) },
+])("names a new note past files at the top level when the listing $listing", async ({ files }) => {
   api.listWorkspaceFiles.mockImplementation(({ folderPath }: { folderPath?: string }) =>
     folderPath === "."
       ? Promise.resolve({
@@ -253,7 +256,7 @@ it("names a new note from the home's top level while its files are still being r
   );
   api.createWorkspaceFile.mockImplementation(async ({ relativePath }) => ({ path: relativePath }));
   const onOpenFile = vi.fn();
-  render(modal(undefined, 0, undefined, onOpenFile));
+  render(modal(files, 0, undefined, onOpenFile));
 
   fireEvent.click(screen.getByTestId("home-new-note"));
   await waitFor(() => expect(onOpenFile).toHaveBeenCalledWith("Untitled 3.md"));

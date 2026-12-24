@@ -100,10 +100,10 @@ export function CanvasHomeFilesModal(props: {
     setBusy(true);
     setError(null);
     const createdFor = props.workspaceId;
-    const unread = readFiles ? [] : await pathsInFolder(createdFor, "");
+    const inFolder = await pathsInFolder(createdFor, "");
     if (!mountedRef.current) return;
     const used = new Set(
-      [...liveFiles.map((entry) => entry.path), ...unread].map((path) => path.toLowerCase()),
+      [...liveFiles.map((entry) => entry.path), ...inFolder].map((path) => path.toLowerCase()),
     );
     for (;;) {
       const relativePath = nextPagePath("", "Untitled", used, bridge().platform);

@@ -86,11 +86,11 @@ it.each(["\n", "\r\n\r\n", "\n\n\n"])(
   },
 );
 
-it("names a new note from its folder while the home's files are unread", async () => {
+it("names a new note from what its folder holds now, not only from the files listed", async () => {
   const create = vi.fn(async ({ relativePath }: { relativePath: string }) => ({
     path: relativePath,
   }));
-  const ctx = { ...context(create), filesPending: true };
+  const ctx = { ...context(create), files: [{ path: "canvas-1/Plan.md" }] } as never;
   const files = ["untitled", "Untitled 2"].map((name) => ({ path: `canvas-1/${name}.md` }));
   const listWorkspaceFiles = vi.fn(async (_input: unknown) => ({ files, folders: [] }));
   vi.stubGlobal("dohcDesktop", {
@@ -121,6 +121,7 @@ it("keeps what is typed while a new note is created, away from the canvas", asyn
     fireEvent.keyDown(document.body, { key: "Backspace" });
     fireEvent.keyDown(document.body, { key: "k", metaKey: true });
     type(" up");
+    await vi.waitFor(() => expect(created).toBeDefined());
     created({ path: "canvas-1/Untitled.md" });
     await creating;
     expect(ctx.open).toHaveBeenCalledWith(
@@ -249,6 +250,7 @@ it("lets no earlier note take or end a newer note's typing", async () => {
   const newer = holdTypeAhead();
   type("Pi");
   expect(takeTypeAhead(older)).toBe("");
+  await vi.waitFor(() => expect(fail).toBeDefined());
   fail(new Error("disk full"));
   await creating;
   type("ck");
@@ -260,6 +262,7 @@ it("tells a note placed after a newer one started that the newer one takes focus
   const ctx = context(() => new Promise((resolve) => (created = resolve)));
   const creating = createMarkdown(ctx);
   const newer = holdTypeAhead();
+  await vi.waitFor(() => expect(created).toBeDefined());
   created({ path: "canvas-1/Untitled.md" });
   await creating;
   expect((ctx.open.mock.calls[0]![3] as TypeAheadHold).replaced).toBe(true);

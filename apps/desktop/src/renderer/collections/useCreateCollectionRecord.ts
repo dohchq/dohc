@@ -16,8 +16,6 @@ export function useCreateCollectionRecord(params: {
   workspaceId: string;
   files: readonly WorkspaceFileEntry[];
   folders?: readonly string[];
-  // The home's files are still being read, so `files` doesn't have them yet.
-  filesPending?: boolean;
   onOpenPath: (path: string) => void;
   onRefreshFiles?: () => unknown;
   report: (fallback: string, error: unknown, retry?: (() => void) | null) => void;
@@ -30,7 +28,6 @@ export function useCreateCollectionRecord(params: {
     workspaceId,
     files,
     folders,
-    filesPending = false,
     onOpenPath,
     onRefreshFiles,
     report,
@@ -73,13 +70,14 @@ export function useCreateCollectionRecord(params: {
     ) => {
       const platform = bridge().platform;
       const stem = options.title === undefined ? "Untitled" : pageFileStem(options.title, platform);
-      const unread = filesPending ? await pathsInFolder(workspaceId, collectionPath) : [];
+      // A received share lists its own files, not the ones on this disk.
+      const inFolder = isShareView ? [] : await pathsInFolder(workspaceId, collectionPath);
       const reserve = () => {
         const occupied = new Set(
           [
             ...files.map((file) => file.path),
             ...(folders ?? []),
-            ...unread,
+            ...inFolder,
             ...pendingRecordPaths.current,
           ].map((entry) => entry.toLowerCase()),
         );
@@ -217,7 +215,7 @@ export function useCreateCollectionRecord(params: {
         if (!made) pendingRecordPaths.current.delete(reservedPath);
       }
     },
-    [files, folders, filesPending, isShareView, onOpenPath, onRefreshFiles, report, workspaceId],
+    [files, folders, isShareView, onOpenPath, onRefreshFiles, report, workspaceId],
   );
 
   return create;

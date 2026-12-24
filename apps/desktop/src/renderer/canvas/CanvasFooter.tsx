@@ -87,9 +87,11 @@ export async function createMarkdown(
   options: { title?: string; initialText?: string; at?: Point } = {},
 ) {
   const hold = holdTypeAhead();
-  const unread = ctx.filesPending ? await pathsInFolder(ctx.workspaceId, ctx.folder) : [];
+  const inFolder = await pathsInFolder(ctx.workspaceId, ctx.folder);
   const used = new Set(
-    [...ctx.files.map((f) => f.path), ...ctx.folders, ...unread].map((path) => path.toLowerCase()),
+    [...ctx.files.map((f) => f.path), ...ctx.folders, ...inFolder].map((path) =>
+      path.toLowerCase(),
+    ),
   );
   for (;;) {
     const path = nextPagePath(ctx.folder, options.title ?? "Untitled", used, bridge().platform);

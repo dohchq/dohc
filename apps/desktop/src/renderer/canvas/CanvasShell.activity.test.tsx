@@ -418,6 +418,18 @@ it("keeps a deleted drawing gone when the first read still lists it", async () =
   expect(screen.queryByTestId("drawing")).toBeNull();
 });
 
+it("says the files could not be read when the read owed after the first one fails", async () => {
+  let release = () => {};
+  const walk = new Promise<void>((resolve) => (release = resolve));
+  const home = await openHome([], undefined, { walk });
+  await home.after(() => home.notifyRenderer({ workspaceId: HOME.workspaceId }));
+  const failed = Promise.reject(new Error("disk"));
+  failed.catch(() => undefined);
+  home.held.walk = failed;
+  await home.after(release);
+  expect(screen.getByText(/Couldn’t read the files in this home/)).toBeTruthy();
+});
+
 it("rereads every layout and the listing after a sync pass that may have changed files", async () => {
   const home = await openHome();
   const reads = await home.after(() => home.sync({ files: true }));

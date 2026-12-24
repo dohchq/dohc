@@ -1013,10 +1013,10 @@ function Desk({
     void readFiles();
   }, [filesPending, existing.error]);
   useEffect(() => {
-    if (!filesPending) clearReport(FILES_UNREAD);
+    if (!filesUnsettled) clearReport(FILES_UNREAD);
     else if (existing.error)
       report("Couldn’t read the files in this home.", existing.error, readFiles, FILES_UNREAD);
-  }, [filesPending, existing.error]);
+  }, [filesUnsettled, existing.error]);
   // An unavailable canvas may use the field, and only the files name them all.
   useFieldRemovalBlocker(() => filesUnsettled || !!creatingPlan.current || !!appEdits.pending.size);
   // Content-only saves trigger a fresh listing IPC; keep array identities when nothing changed.

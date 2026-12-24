@@ -219,7 +219,7 @@ describe("CanvasFileModal", () => {
   it.each([
     { folder: "answers", files: 1_000, tries: 2 },
     { folder: "can't be read", files: 2, tries: 4 },
-  ])("numbers new records past unread files when their folder $folder", async (each) => {
+  ])("numbers new records past files not listed yet when their folder $folder", async (each) => {
     const taken = Array.from({ length: each.files }, (_, i) =>
       i ? `Untitled ${i + 1}` : "Untitled",
     );
@@ -253,7 +253,6 @@ describe("CanvasFileModal", () => {
         workspaceId="ws-col-unread"
         path="tasks/collection.yaml"
         files={[]}
-        filesPending
         revision={0}
         versionEpoch={0}
         mountContentEpoch={0}
