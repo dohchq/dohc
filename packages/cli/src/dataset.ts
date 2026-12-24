@@ -788,13 +788,34 @@ const rawBytes = z.custom<Uint8Array>(
   (value) => value instanceof Uint8Array && value.byteLength <= APP_BACKEND_UPLOAD_BYTES,
   "Invalid Collection file bytes.",
 );
+/** An approved operation run by its name, with fields by their names, under the rules approved when it runs. */
+export const DatasetCallRequest = datasetAction({
+  ...selection,
+  action: z.literal("call"),
+  operation: z
+    .string()
+    .min(1)
+    .max(256)
+    .describe("The operation's name. A wrong name answers with the ones there are."),
+  input: inputJson("bulk")
+    .default({})
+    .describe(
+      "Create takes { values: { <field name>: value } }, edit { id, expectedVersion, values }, delete { id, expectedVersion }. Read takes { limit, after, search, filters: [{ field, value }], sort: { field, direction }, range: { field, start, end } }, all optional. limit is 1 to 100, and after is the nextCursor of the page before.",
+    ),
+  idempotencyKey: retryKey
+    .describe(
+      "Required to change records: a new key for each change, never used before, such as a short name and random characters. When no answer comes, send the same call with the same key and expectedDatasetId, and it saves once. If that is refused, read the records before you use a new key.",
+    )
+    .optional(),
+});
+export type DatasetCallRequest = z.infer<typeof DatasetCallRequest>;
 const byId = { datasetPath: true, expectedDatasetId: true } as const;
 export const ReceivedListRequest = z.discriminatedUnion("action", [
   DATASET_RULE_OPTIONS.describe.omit(byId).extend({ datasetId: identity }),
   DATASET_RULE_OPTIONS.invoke.omit(byId).extend({ datasetId: identity }),
 ]);
 export type ReceivedListRequest = z.infer<typeof ReceivedListRequest>;
-export const CliDatasetRequest = z.union([DatasetRequest, ReceivedListRequest]);
+export const CliDatasetRequest = z.union([DatasetRequest, DatasetCallRequest, ReceivedListRequest]);
 export type CliDatasetRequest = z.infer<typeof CliDatasetRequest>;
 export function isReceivedListRequest(
   request: DesktopDatasetRequest | CliDatasetRequest,
@@ -838,6 +859,7 @@ export const DesktopDatasetRequest = z.union([
         option !== DATASET_RULE_OPTIONS.approveMigration,
     ),
   ]),
+  DatasetCallRequest,
   ReceivedListRequest,
 ]);
 export type DesktopDatasetRequest = z.infer<typeof DesktopDatasetRequest>;
@@ -1335,6 +1357,7 @@ export const DATASET_CAPABILITIES = {
   approveMigration: "dataset.migration.approve",
   discardMigration: "dataset.migration.discard",
   invoke: "dataset.operation.invoke",
+  call: "dataset.operation.invoke",
   invokeMany: "dataset.operation.batch",
   cancelInvoke: "dataset.operation.cancel",
-} as const satisfies Record<DatasetRequest["action"], CapabilityId>;
+} as const satisfies Record<CliDatasetRequest["action"], CapabilityId>;

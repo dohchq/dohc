@@ -12,7 +12,11 @@ import {
 import { useEffect } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { inkPath } from "../../canvasFolder";
-import type { WorkspaceActivityEvent, WorkspaceSummary } from "../../ipc/bridgeContract";
+import type {
+  CanvasThreadLink,
+  WorkspaceActivityEvent,
+  WorkspaceSummary,
+} from "../../ipc/bridgeContract";
 import {
   broadcastWorkspaceActivity,
   coalesceWorkspaceActivity,
@@ -84,6 +88,7 @@ beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   localStorage.clear();
 });
@@ -98,7 +103,7 @@ async function openHome(
     drawings?: boolean;
     // A walk passes a folder at its end, not at its start.
     late?: boolean;
-    copy?: Promise<void>;
+    threads?: CanvasThreadLink[];
   } = {},
 ) {
   const layouts = ["Fair", "Shop", "Notes"].map((title, index) => ({
@@ -181,13 +186,7 @@ async function openHome(
       };
     },
     listSites: async () => ({ sites: [] }),
-    listCanvasThreads: async () => [],
-    getDroppedFilePaths: () => ["C:/prices.pdf"],
-    importWorkspaceFiles: async () => {
-      await held.copy;
-      return { imported: ["prices.pdf"], skipped: 0 };
-    },
-    makeWorkReference: async () => "b".repeat(43),
+    listCanvasThreads: async () => held.threads ?? [],
     dataset: async () => ({ kind: "list", nextCursor: null, datasets: [] }),
     listChatUnread: async () => {
       reads.runs += 1;
@@ -245,7 +244,7 @@ async function openHome(
     chatDispatchService: { scanWorkspace: async () => undefined },
     collectionAutomationsOf: () => ({ handleWatcherEvents: () => undefined }),
   });
-  const shell = (channel?: string) => (
+  render(
     <ReactionStoreProvider workspaceId={HOME.workspaceId}>
       <PendingSendsProvider workspaceId={HOME.workspaceId}>
         <CanvasShell
@@ -254,12 +253,10 @@ async function openHome(
           settings={null}
           accountDeletion={{ attach: () => () => undefined, reviewing: () => false } as never}
           refreshWorkspaceRegistry={async () => [HOME]}
-          activation={channel ? { id: 1, target: { to: "chat-channel", channel } } : undefined}
         />
       </PendingSendsProvider>
-    </ReactionStoreProvider>
+    </ReactionStoreProvider>,
   );
-  const { rerender } = render(shell());
   const settle = () => act(async () => void (await vi.advanceTimersByTimeAsync(3_000)));
   await waitFor(() => expect(reads.layouts).toBeGreaterThanOrEqual(layouts.length));
   // The desk reconciles every canvas once after it opens.
@@ -277,10 +274,11 @@ async function openHome(
     };
   };
   return {
+    texts,
+    folders: layouts.map((layout) => canvasFolder(layout.id)),
     after,
     layouts,
     reads,
-    texts,
     known,
     failing,
     held,
@@ -288,8 +286,6 @@ async function openHome(
     statusChanged: callbacks.notifyStatusChanged,
     sync: callbacks.createRelayOnChange(entry),
     entry,
-    /** Opens a chat the way a desktop notice does. */
-    openChat: (channel: string) => rerender(shell(channel)),
   };
 }
 
@@ -461,7 +457,7 @@ const showCanvas = (number: number) =>
 /** Holds the first read of the home's files until it is let end or fail. */
 async function openDuringFirstRead(
   cards: Card[] = [],
-  held: { drawings?: boolean; copy?: Promise<void> } = {},
+  held: { drawings?: boolean; threads?: CanvasThreadLink[] } = {},
 ) {
   const walk = Promise.withResolvers<void>();
   const home = await openHome(cards, undefined, { ...held, walk: walk.promise });
@@ -519,7 +515,8 @@ it("keeps Draw open from its first mark when a drawing synced during the first r
 });
 
 const view = () => shownCanvas().querySelector<HTMLElement>(".cv-plane")!.style.transform;
-/** Gives the canvas a size, with everything on it in the middle. */
+const stage = () => shownCanvas().querySelector<HTMLElement>(".cv-stage")!;
+/** Gives the canvas a size, with everything on it in the middle, for as long as the test runs. */
 const sized = () =>
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
     this: HTMLElement,
@@ -527,126 +524,146 @@ const sized = () =>
     return this.matches(".cv-stage") ? new DOMRect(0, 0, 900, 700) : new DOMRect(400, 300, 40, 20);
   });
 
-/** Lets the late drawing in after `act`, and says how the view moved. */
-async function viewAsDrawingArrives(
-  before: (home: Awaited<ReturnType<typeof openDuringFirstRead>>) => unknown,
-  { more = [], copy }: { more?: Card[]; copy?: Promise<void> } = {},
+/** Opens a canvas with a drawing during the first read, and says how the view moved as it arrived. */
+async function drawingHeldBack(
+  cards: Card[],
+  use: (home: Awaited<ReturnType<typeof openDuringFirstRead>>) => unknown = () => undefined,
+  threads?: CanvasThreadLink[],
 ) {
-  const rect = sized();
-  try {
-    const home = await openDuringFirstRead([card, ...more], { drawings: true, copy });
-    const opened = view();
-    await before(home);
-    await home.after(() => undefined);
-    const left = view();
-    await home.after(home.end);
-    expect(shownDrawing()).toBe(true);
-    return { opened, left, arrived: view() };
-  } finally {
-    rect.mockRestore();
-  }
+  sized();
+  const home = await openDuringFirstRead(cards, { drawings: true, threads });
+  const opened = view();
+  await home.after(() => use(home));
+  const left = view();
+  await home.after(home.end);
+  expect(shownDrawing()).toBe(true);
+  return { home, opened, left, arrived: view() };
 }
+const room = { ...card, id: card.id.replace(/1$/, "2"), reference: "room" };
+const thread = { id: card.id, title: "Prices", bounds: card.bounds };
 
-it("fits a drawing that arrives late into a view nobody has touched", async () => {
-  const view = await viewAsDrawingArrives(() => undefined);
-  expect(view.left).toBe(view.opened);
-  expect(view.arrived).not.toBe(view.left);
+it.each<[string, Card[], () => unknown, CanvasThreadLink[]?]>([
+  ["nobody touched it", [card], () => undefined],
+  ["it holds only a private thread", [], () => undefined, [thread]],
+  [
+    "someone scrolled in a widget",
+    [card],
+    () => fireEvent.wheel(widget().querySelector(".cv-body")!, { deltaY: 60 }),
+  ],
+  [
+    "someone dropped a file on its Room",
+    [card, room],
+    () => {
+      const composer = shownCanvas().querySelector("[data-canvas-room] form")!;
+      const drop = createEvent.drop(composer, {
+        dataTransfer: { types: ["Files"], files: [new File(["1"], "prices.pdf")] },
+      });
+      fireEvent(composer, drop);
+      expect(drop.defaultPrevented).toBe(true);
+    },
+  ],
+])("keeps the view still for a drawing the first read held back when %s", async (...row) => {
+  const [, cards, use, threads] = row;
+  const { home, opened, left, arrived } = await drawingHeldBack(cards, use, threads);
+  expect(left).toBe(opened);
+  expect(arrived).toBe(left);
+  // Fit takes the drawing in.
+  await home.after(() => fireEvent.keyDown(stage(), { key: "1" }));
+  expect(view()).toMatch(/scale\(0\.1/);
+});
+
+it("fits a drawing the first read held back on a canvas with nothing else", async () => {
+  const { opened, arrived } = await drawingHeldBack([]);
+  expect(arrived).not.toBe(opened);
+  expect(arrived).toMatch(/scale\(0\.1/);
 });
 
 it("leaves the view where someone moved it when the drawing arrives", async () => {
-  const view = await viewAsDrawingArrives(() =>
-    fireEvent.wheel(shownCanvas().querySelector(".cv-stage")!, { deltaX: 40, deltaY: 60 }),
+  const { opened, left, arrived } = await drawingHeldBack([], () =>
+    fireEvent.wheel(stage(), { deltaX: 40, deltaY: 60 }),
   );
-  expect(view.left).not.toBe(view.opened);
-  expect(view.arrived).toBe(view.left);
+  expect(left).not.toBe(opened);
+  expect(arrived).toBe(left);
 });
 
-const press = (target: Element) => {
-  fireEvent.pointerDown(target, { button: 0 });
-  fireEvent.pointerUp(target, { button: 0 });
-  fireEvent.click(target);
-};
-const body = () => widget().querySelector(".cv-body")!;
-it.each<[string, number, () => unknown]>([
-  ["presses a widget", 1, () => press(body())],
-  ["scrolls inside a widget", 1, () => fireEvent.wheel(body(), { deltaY: 60 })],
-  ["types in a widget", 1, () => fireEvent.keyDown(body(), { key: "a" })],
-  [
-    "removes a widget",
-    0,
-    () => {
-      press(widget().querySelector('[aria-label="Widget settings"]')!);
-      press(screen.getByRole("menuitem", { name: "Remove from canvas", hidden: true }));
-    },
-  ],
-  [
-    "adds a widget from the footer",
-    2,
-    async () => {
-      press(screen.getByRole("button", { name: "Add" }));
-      press(await screen.findByRole("button", { name: "Browser" }));
-      const address = screen.getByRole("textbox", { name: "Web address" });
-      fireEvent.change(address, { target: { value: "example.com" } });
-      press(screen.getByRole("button", { name: "Open" }));
-    },
-  ],
-])("leaves the view alone when the drawing arrives after someone %s", async (_, widgets, use) => {
-  const view = await viewAsDrawingArrives(use);
-  expect(shownCanvas().querySelectorAll("[data-cv-id]")).toHaveLength(widgets);
-  expect(view.arrived).toBe(view.left);
+it("keeps the view still for a drawing that trying a failed first read again brings", async () => {
+  sized();
+  const home = await openDuringFirstRead([card], { drawings: true });
+  const opened = view();
+  await home.after(home.fail);
+  home.held.walk = undefined;
+  // The widget has a Try again of its own.
+  const retry = screen
+    .getAllByRole("button", { name: "Try again" })
+    .find((button) => !shownCanvas().contains(button))!;
+  await home.after(() => fireEvent.click(retry));
+  expect(shownDrawing()).toBe(true);
+  expect(view()).toBe(opened);
 });
 
-it("leaves the view alone when the drawing arrives while a dropped file is copied in", async () => {
-  const copy = Promise.withResolvers<void>();
-  const drop = () => {
-    const event = createEvent.drop(shownCanvas().querySelector(".cv-stage")!, {
-      dataTransfer: { types: ["Files"], files: [new File(["1"], "prices.pdf")] },
-    });
-    // jsdom's drag events have no position.
-    Object.defineProperties(event, { clientX: { value: 700 }, clientY: { value: 500 } });
-    fireEvent(shownCanvas().querySelector(".cv-stage")!, event);
+it("keeps the view still for a drawing that only the read after the first one lists", async () => {
+  sized();
+  const home = await openDuringFirstRead([card]);
+  const opened = view();
+  home.texts.set(shownFile(), "{}");
+  await home.after(() => home.notifyRenderer({ workspaceId: HOME.workspaceId }));
+  const next = Promise.withResolvers<void>();
+  home.held.walk = next.promise;
+  await home.after(home.end);
+  expect(shownDrawing()).toBe(false);
+  home.held.walk = undefined;
+  await home.after(next.resolve);
+  expect(shownDrawing()).toBe(true);
+  expect(view()).toBe(opened);
+});
+
+it("fits a drawing the first read held back on coming back to its canvas", async () => {
+  const { home, opened, arrived } = await drawingHeldBack([card]);
+  expect(arrived).toBe(opened);
+  await home.after(() => showCanvas(2));
+  await home.after(() => showCanvas(1));
+  expect(view()).toMatch(/scale\(0\.1/);
+});
+
+it.each([[[card]], [[]]])("fits a drawing added after the files were read (%#)", async (cards) => {
+  sized();
+  const home = await openHome(cards);
+  const opened = view();
+  home.texts.set(shownFile(), "{}");
+  await home.after(() => home.notifyRenderer({ workspaceId: HOME.workspaceId }));
+  expect(shownDrawing()).toBe(true);
+  expect(view()).not.toBe(opened);
+  expect(view()).toMatch(/scale\(0\.1/);
+});
+
+it("keeps the selected widgets selected when the drawing arrives", async () => {
+  const selected = () =>
+    [...shownCanvas().querySelectorAll<HTMLElement>("[data-cv-selected]")].map(
+      (el) => el.dataset.cvId,
+    );
+  const home = await openDuringFirstRead([card, room], { drawings: true });
+  await home.after(() => fireEvent.keyDown(stage(), { key: "a", code: "KeyA", ctrlKey: true }));
+  expect(selected()).toEqual([card.id, room.id]);
+  await home.after(home.end);
+  expect(shownDrawing()).toBe(true);
+  expect(selected()).toEqual([card.id, room.id]);
+});
+
+it("offers Canvas style and Duplicate layout once the files say whether a canvas has a background", async () => {
+  const home = await openDuringFirstRead([card]);
+  const title = shownCanvas().getAttribute("aria-label")!;
+  const offered = () => {
+    const style = screen.getByRole<HTMLButtonElement>("button", { name: "Canvas style" });
+    fireEvent.contextMenu(screen.getByRole("button", { name: title }));
+    const rows = ["Canvas style", /^Duplicate layout/].map((name) =>
+      screen.getByRole("menuitem", { name, hidden: true }),
+    );
+    fireEvent.keyDown(rows[0]!, { key: "Escape" });
+    return [!style.disabled, ...rows.map((row) => row.getAttribute("aria-disabled") !== "true")];
   };
-  const view = await viewAsDrawingArrives(drop, { copy: copy.promise });
-  expect(view.left).toBe(view.opened);
-  expect(view.arrived).toBe(view.left);
-  copy.resolve();
-  await waitFor(() => expect(shownCanvas().querySelectorAll("[data-cv-id]")).toHaveLength(2));
-});
-
-it("leaves the view alone when the drawing arrives after a notice opened a Room on another canvas", async () => {
-  const from = { canvas: "" };
-  const room = { ...card, id: card.id.replace(/1$/, "2"), reference: "room" };
-  const view = await viewAsDrawingArrives(
-    (home) => {
-      from.canvas = shownCanvas().dataset.currentCanvas!;
-      home.openChat("room-1");
-    },
-    { more: [room] },
-  );
-  expect(shownCanvas().dataset.currentCanvas).not.toBe(from.canvas);
-  expect(view.arrived).toBe(view.left);
-});
-
-it("fits the drawing again on coming back to a canvas someone used", async () => {
-  const rect = sized();
-  try {
-    const home = await openHome([card], undefined, { drawings: true });
-    home.known.set(reference, "stock");
-    await home.after(() => home.sync({ files: false }));
-    const layer = shownCanvas();
-    const fitted = view();
-    fireEvent.wheel(body(), { deltaY: 60 });
-    // Its running app keeps the canvas, but not its drawing.
-    await home.after(() => showCanvas(2));
-    await home.after(() => showCanvas(3));
-    expect(layer.isConnected).toBe(true);
-    expect(layer.querySelector("[data-testid=drawing]")).toBeNull();
-    await home.after(() => showCanvas(1));
-    expect(shownCanvas()).toBe(layer);
-    expect(view()).toBe(fitted);
-  } finally {
-    rect.mockRestore();
-  }
+  expect(offered()).toEqual([false, false, false]);
+  await home.after(home.end);
+  expect(offered()).toEqual([true, true, true]);
 });
 
 it("lets go of a drawing deleted while its canvas was hidden, so the one replacing it opens", async () => {
@@ -693,6 +710,42 @@ it("keeps a file change broad when a status change shares its batch", async () =
     home.statusChanged(home.entry);
   });
   expect(reads).toMatchObject({ layouts: 3, walks: 1 });
+});
+
+it("shows a background an agent writes, reloads it when the file changes and lets the person put a style over it", async () => {
+  const home = await openHome();
+  const shown = () =>
+    document.querySelector("[data-current-canvas] .cv-backdrop img")?.getAttribute("src");
+  const current = document.querySelector<HTMLElement>("[data-current-canvas]")!;
+  const picture = `canvas-${current.dataset.currentCanvas}/canvas.background.svg`;
+  expect(shown()).toBeUndefined();
+  home.texts.set(picture, "<svg/>");
+  const saved = (pathSetChanged: boolean) => () =>
+    home.notifyRenderer({ workspaceId: HOME.workspaceId, paths: [picture], pathSetChanged });
+  await home.after(saved(true));
+  const first = shown();
+  expect(first).toContain(`dohc-file://home/${picture}?v=`);
+  await home.after(saved(false));
+  const second = shown();
+  expect(second).toContain(picture);
+  expect(second).not.toBe(first);
+  await home.after(() => home.statusChanged(home.entry));
+  expect(shown()).toBe(second);
+  await home.after(() => home.notifyRenderer({ workspaceId: HOME.workspaceId }));
+  expect(shown()).not.toBe(second);
+
+  const title = current.getAttribute("aria-label")!;
+  const choose = async (style: string) => {
+    fireEvent.contextMenu(screen.getByRole("button", { name: title }));
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Canvas style", hidden: true }));
+    fireEvent.click(await screen.findByRole("button", { name: style, hidden: true }));
+  };
+  await choose("Dusk");
+  expect(shown()).toBeUndefined();
+  expect(current.dataset.paper).toBe("Dusk");
+  await choose("Custom");
+  expect(shown()).toContain(picture);
+  expect(current.dataset.paper).toBe("Dusk");
 });
 
 it("takes back a widget's move and removal with the Undo key, but not while a text field has focus", async () => {

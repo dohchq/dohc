@@ -109,6 +109,9 @@ export function SandboxedVisualFrame(props: SandboxedVisualFrameProps) {
         key={url}
         data-testid="visual-frame"
         title={props.title}
+        // The main window refuses frames focus by script, and sound until a click
+        // inside them, unless they are allowed it.
+        allow="focus-without-user-activation *; autoplay *"
         src={url}
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"

@@ -65,6 +65,7 @@ import type { DesktopLinkedChatStore } from "../workspaces/liveLinkedChatStore";
 import type { LiveAgentDispatchStoreHandle } from "../agents/liveAgentDispatchStore";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import {
+  type KeptPages,
   createOverDeletedFileWords,
   requirePublishedWrite,
   type WorkspaceEngineCapture,
@@ -643,13 +644,23 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
     };
     const versions = dependencies.workspaceVersions;
     // A version change as an agent asks for it, on this workspace while it stays attached.
+    const keptPages: string[] = [];
     const asAgent = <Input, Result>(
       change: (
         operation: WorkspaceAuthorityOperation<RegistryEntry, State>,
         input: Input,
         door: VersionDoor,
       ) => Promise<Result>,
-    ) => attached((operation, input: Input) => change(operation, input, "agent"));
+    ) =>
+      attached((operation, input: Input) => {
+        const noted = <From>(from: From): From => {
+          keptPages.push(...((from as KeptPages | undefined)?.keptPages ?? []));
+          return from;
+        };
+        return change(operation, input, "agent").then(noted, (error: unknown) => {
+          throw noted(error);
+        });
+      });
     const writeNewFile = (
       path: string,
       text: string,
@@ -1176,6 +1187,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       ...(capture === null
         ? {}
         : {
+            keptPages,
             versions: {
               list: async (includeArchived) => {
                 const snapshot = await capture.listVersions(

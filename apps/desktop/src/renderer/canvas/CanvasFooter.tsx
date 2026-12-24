@@ -26,6 +26,7 @@ import { useTabDrag } from "./tabDrag";
 import { holdTypeAhead, takeTypeAhead } from "./typeAhead";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
 import type { CanvasContext, Point } from "./types";
+import { CanvasPicture } from "./CanvasBackground";
 
 export const palette = ["Paper", "Mint", "Dusk", "Lakeside"] as const;
 type Style = (typeof palette)[number];
@@ -34,12 +35,26 @@ export type QuickSection = "Apps" | "Table" | "Board" | "Calendar" | "Browser";
 export function CanvasStyle({
   current,
   change,
+  custom,
 }: {
-  current: Style;
-  change: (style: Style) => void;
+  current: Style | "Custom";
+  change: (style: Style | "Custom") => void;
+  // The canvas's own background, when it has one: its picture's URL, if any.
+  custom?: { picture?: string };
 }) {
   return (
     <div className="cv-palette">
+      {custom && (
+        <button
+          data-paper="Custom"
+          aria-pressed={current === "Custom"}
+          onClick={() => change("Custom")}
+        >
+          <span>{custom.picture && <CanvasPicture url={custom.picture} />}</span>
+          Custom
+          {current === "Custom" && <Check size={15} />}
+        </button>
+      )}
       {palette.map((style) => (
         <button
           key={style}
@@ -180,7 +195,13 @@ export function CanvasFooter({
   expanded: boolean;
   picker: ReactNode;
   createLabel: string;
-  tabs: { id: string; title: string; style?: Style; pinned: boolean; actions: () => MenuEntry[] }[];
+  tabs: {
+    id: string;
+    title: string;
+    style?: Style | "Custom";
+    pinned: boolean;
+    actions: () => MenuEntry[];
+  }[];
   moveCanvas: (from: string, to: string) => void;
   select: (id: string) => void;
   create: () => void;

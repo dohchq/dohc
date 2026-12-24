@@ -379,6 +379,18 @@ describe("a Document Collection in a canvas share", () => {
     expect(await blob(h, ids, "record a")).toBe(404);
   });
 
+  it("keeps a record that only passed through an ended list and the canvas out of reach", async () => {
+    const { h } = await setup();
+    const ids = await shared(h, "edit");
+    await move(h, DEFINITION, "Archive/collection.yaml");
+    const { cursor } = await log(h, ids);
+    const steps = ["Private/p.md", "Tasks/p.md", `${CANVAS}/p.md`, "Private/back.md"];
+    for (let step = 1; step < steps.length; step += 1)
+      await move(h, [steps[step - 1]!, "private page", "private"], steps[step]!);
+    expect((await log(h, ids, cursor)).text).not.toContain(sha256("private page"));
+    expect(await blob(h, ids, "private page")).toBe(404);
+  });
+
   it("never names a record that left before the share", async () => {
     const { h } = await setup();
     await move(h, RECORDS[0]!, "Private/a.md");

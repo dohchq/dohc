@@ -38,6 +38,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
+import { useVisible } from "../conversation/useVisible";
 import { SettingsButton } from "../account/SettingsButton";
 import { HeaderButton } from "../AndroidHeader";
 import { kindIcon } from "../KindGlyph";
@@ -50,7 +51,7 @@ import { useWorkspaces } from "../chats/Workspaces";
 import { choose } from "../confirm";
 import { appState } from "../apps/reviewControls";
 import { useOpenApp } from "../apps/useOpenApp";
-import { defaultInboxCaptureTitle } from "@dohc/workspace-contracts/inbox";
+import { defaultInboxCaptureTitle, INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
 import { OfflineBand } from "../notices/OfflineBand";
 import { shownProblem } from "../server/client";
 import type { QueuedCapture } from "../server/captureQueue";
@@ -67,6 +68,7 @@ import { EmptyLine, HoldRow, NoWorkspace, RetryRow } from "../workspace/ListStat
 import { useServerUnreachable } from "../workspace/serverUnreachable";
 import { useFailureNotice, useView } from "../workspace/useView";
 import { useFileLifecycle } from "./FileNameSheet";
+import { LandsOnCapture, useCaptureLanding } from "./captureLanding";
 import { QuickCaptureSheet } from "./QuickCaptureSheet";
 import { useStartUpload } from "./UploadProvider";
 import {
@@ -125,7 +127,8 @@ export function ServerHome() {
   const [canCreateSketch, setCanCreateSketch] = useState(false);
   useEffect(() => {
     setCreatingCollection(false);
-    setCapturing(false);
+    // A new capture has its own home, so only a draft of the last workspace goes with it.
+    setCapturing((shown) => shown === true);
   }, [data?.workspaceId, data?.instance]);
   // A workspace switch closes the sheet, so the page is made in the workspace that opened it.
   const openCreate = () =>
@@ -229,22 +232,22 @@ export function ServerHome() {
         </ScrollView>
       )}
       {lifecycle.sheet}
+      {canEditFiles || capturing === true ? (
+        <QuickCaptureSheet
+          open={capturing !== false}
+          draft={typeof capturing === "object" ? capturing : null}
+          onClose={() => setCapturing(false)}
+        />
+      ) : null}
       {canEditFiles ? (
-        <>
-          <QuickCaptureSheet
-            open={capturing !== false}
-            draft={typeof capturing === "object" ? capturing : null}
-            onClose={() => setCapturing(false)}
-          />
-          <NewDocumentCollectionSheet
-            open={creatingCollection}
-            onClose={() => setCreatingCollection(false)}
-            onCreated={(folder) => {
-              setCreatingCollection(false);
-              if (data) router.push(fileRoute("document-collection", data.workspaceId, folder));
-            }}
-          />
-        </>
+        <NewDocumentCollectionSheet
+          open={creatingCollection}
+          onClose={() => setCreatingCollection(false)}
+          onCreated={(folder) => {
+            setCreatingCollection(false);
+            if (data) router.push(fileRoute("document-collection", data.workspaceId, folder));
+          }}
+        />
       ) : null}
     </>
   );
@@ -311,6 +314,8 @@ function Files({
   const createAbort = useRef<AbortController | null>(null);
   const createAttempt = useRef<{ path: string; requestId: string } | null>(null);
   const { data, apps, collections, captureQueue, runner } = useAccountStores();
+  const visible = useVisible();
+  const landing = useCaptureLanding(workspaceId, visible);
   const { bottom } = useSafeAreaInsets();
   const openApp = useOpenApp(apps, runner);
   const captureState = useSyncExternalStore(captureQueue.subscribe, captureQueue.state);
@@ -710,7 +715,7 @@ function Files({
           );
         case "collection": {
           const { datasetId, path } = item;
-          return (
+          const row = (
             <RowPressable
               onPressIn={datasetId ? () => void collections?.prefetch(datasetId) : undefined}
               onPress={() => {
@@ -728,11 +733,17 @@ function Files({
               </Text>
             </RowPressable>
           );
+          return path === INBOX_COLLECTION_PATH ? (
+            <LandsOnCapture landing={landing}>{row}</LandsOnCapture>
+          ) : (
+            row
+          );
         }
       }
     },
     [
       theme,
+      landing,
       captureQueue,
       workspaceId,
       canEditFiles,

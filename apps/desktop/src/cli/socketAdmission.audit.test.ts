@@ -429,6 +429,7 @@ async function send(verb: CliVerb, sample: Args, situation: Situation) {
       signal: undefined,
       connected: undefined,
       run: undefined,
+      keptPages: undefined,
     },
     "context",
     reached,

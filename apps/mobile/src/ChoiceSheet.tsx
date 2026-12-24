@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Modal, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions } from "react-native";
 import Animated, { FadeIn, ReduceMotion, SlideInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useHoldsLinks } from "./captureLink";
 import { showSheetWith, type Choices } from "./confirm";
 import { ENTER_MS, MOVE_MS } from "./motion";
 import { useTheme } from "./theme";
@@ -25,13 +26,16 @@ export function ChoiceSheetHost() {
   const activeRef = useRef<Asked | null>(null);
   // A second menu asked while one shows replaces it, and the first is cancelled.
   useEffect(() => {
-    const off = showSheetWith((choices, answer) => {
+    const replace = (next: Asked | null) => {
       const previous = activeRef.current;
-      const next: Asked = { choices, answer };
       activeRef.current = next;
       setAsked(next);
       previous?.answer(null);
-    });
+    };
+    const off = showSheetWith(
+      (choices, answer) => replace({ choices, answer }),
+      () => replace(null),
+    );
     return () => {
       off();
       const pending = activeRef.current;
@@ -39,6 +43,7 @@ export function ChoiceSheetHost() {
       pending?.answer(null);
     };
   }, []);
+  useHoldsLinks(asked !== null);
   if (!asked) return null;
   const answer = (index: number | null) => {
     if (activeRef.current === asked) activeRef.current = null;

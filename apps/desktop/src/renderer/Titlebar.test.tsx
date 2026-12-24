@@ -37,4 +37,21 @@ describe("Titlebar", () => {
     expect(trigger.getAttribute("aria-expanded")).toBe("false");
     expect(document.activeElement).toBe(trigger);
   });
+
+  it("shows the slash after the logo only before a workspace's name", () => {
+    const { rerender } = render(<Titlebar workspace={workspace} workspaces={[workspace]} />);
+    // A received share's window names the canvas below, so nothing follows the logo here.
+    expect(screen.queryByTestId("workspace-switcher")).toBeNull();
+    expect(screen.queryByText("/")).toBeNull();
+
+    rerender(
+      <Titlebar
+        workspace={workspace}
+        workspaces={[workspace]}
+        onSwitchWorkspace={() => undefined}
+      />,
+    );
+    expect(screen.getByTestId("workspace-switcher")).toBeTruthy();
+    expect(screen.getByText("/")).toBeTruthy();
+  });
 });

@@ -7,6 +7,7 @@ import {
   captureOrphanedDraft,
   dismissOrphanedDraft,
   remapOrphanedDraftPaths,
+  replaceOrphanedDraft,
   resetOrphanedDrafts,
   retainedOrphanedDraftPaths,
   useOrphanedDrafts,
@@ -79,6 +80,50 @@ it("reports workspace-scoped set-aside paths from memory and storage across rest
   next.dismissOrphanedDraft("workspace", "a.md", id);
   expect(next.retainedOrphanedDraftPaths("workspace")).toEqual([]);
   next.resetOrphanedDrafts();
+  resetOrphanedDrafts();
+  disk.clear();
+});
+
+it("lets go of a removed home's edits, but not of text it has not saved yet", async () => {
+  resetOrphanedDrafts();
+  disk.clear();
+  await loadDraftFiles();
+  captureOrphanedDraft("removed", "a.md", "agreed");
+  const newer = captureOrphanedDraft("removed", "b.md", "seen");
+  await draftFileWritesSettled();
+  const [first, second] = [...disk.files.keys()] as [string, string];
+  const release = disk.hold();
+  replaceOrphanedDraft("removed", "b.md", newer, "typed since");
+  disk.delete(first, true);
+  disk.delete(second, true);
+  release();
+  await draftFileWritesSettled();
+  expect(draftsFor(useOrphanedDrafts, "removed", "a.md")).toEqual([]);
+  expect(draftsFor(useOrphanedDrafts, "removed", "b.md").map((draft) => draft.text)).toEqual([
+    "typed since",
+  ]);
+  expect(atRiskOrphanedDraftIds()).toEqual([newer]);
+  resetOrphanedDrafts();
+  disk.clear();
+});
+
+it("leaves another window's copy alone when main deletes this one's with its home", async () => {
+  resetOrphanedDrafts();
+  disk.clear();
+  await loadDraftFiles();
+  captureOrphanedDraft("removed", "a.md", "same text", {
+    objectId: "object",
+    updateBase64: "AAA=",
+    recordId: "record",
+  });
+  await draftFileWritesSettled();
+  const [mine] = [...disk.files.keys()] as [string];
+  const theirs = draftFileKey(7);
+  disk.set(theirs, disk.files.get(mine)!);
+  disk.delete(mine, true);
+  await draftFileWritesSettled();
+  expect(draftsFor(useOrphanedDrafts, "removed", "a.md")).toEqual([]);
+  expect([...disk.files.keys()]).toEqual([theirs]);
   resetOrphanedDrafts();
   disk.clear();
 });
@@ -207,16 +252,54 @@ describe("orphanedDrafts persistence", () => {
     expect(draftsFor(next.useOrphanedDrafts, "ws-1", "a.md").map((d) => d.text)).toEqual(["kept"]);
   });
 
-  it("forgets a recovery nothing claimed within the retention window", async () => {
+  it("keeps a recovery for the retention window after its workspace is first opened", async () => {
+    stubBridge({ listLiveDraftRecovery: vi.fn(async () => []) });
     const capturedAt = Date.now();
-    vi.spyOn(Date, "now").mockReturnValue(capturedAt);
+    const now = vi.spyOn(Date, "now").mockReturnValue(capturedAt);
     captureOrphanedDraft("ws-1", "a.md", "abandoned");
-    const next = await relaunch(capturedAt + ORPHANED_DRAFT_RETENTION_MS);
+    await draftFileWritesSettled();
+    // Away for longer than the window, then back in another workspace.
+    const returned = capturedAt + 2 * ORPHANED_DRAFT_RETENTION_MS;
+    now.mockReturnValue(returned);
+    let next = await relaunch(returned);
+    await next.loadLiveDraftRecovery("ws-2", () => true);
+    next = await relaunch(returned + ORPHANED_DRAFT_RETENTION_MS);
+    expect(draftsFor(next.useOrphanedDrafts, "ws-1", "a.md")).toHaveLength(1);
+
+    const opened = returned + ORPHANED_DRAFT_RETENTION_MS;
+    now.mockReturnValue(opened);
+    await next.loadLiveDraftRecovery("ws-1", () => true);
+    // Opening it again does not start the time over.
+    now.mockReturnValue(opened + ORPHANED_DRAFT_RETENTION_MS - 1);
+    next = await relaunch(opened + ORPHANED_DRAFT_RETENTION_MS - 1);
+    expect(draftsFor(next.useOrphanedDrafts, "ws-1", "a.md")).toHaveLength(1);
+    await next.loadLiveDraftRecovery("ws-1", () => true);
+    next = await relaunch(opened + ORPHANED_DRAFT_RETENTION_MS);
     expect(
       draftsFor(next.useOrphanedDrafts, "ws-1", "a.md"),
       "expiry: drop the retention filter. Abandoned recoveries accumulate for the life of the install.",
     ).toHaveLength(0);
     expect(storedText()).not.toContain("abandoned");
+  });
+
+  it("keeps a recovery whose workspace was opened while the clock ran behind", async () => {
+    stubBridge({ listLiveDraftRecovery: vi.fn(async () => []) });
+    const capturedAt = Date.now();
+    const now = vi.spyOn(Date, "now").mockReturnValue(capturedAt);
+    captureOrphanedDraft("ws-1", "a.md", "kept");
+    await draftFileWritesSettled();
+    now.mockReturnValue(capturedAt - ORPHANED_DRAFT_RETENTION_MS);
+    let next = await relaunch(capturedAt - ORPHANED_DRAFT_RETENTION_MS);
+    await next.loadLiveDraftRecovery("ws-1", () => true);
+
+    // The clock is right again, and this open is the one that counts.
+    const opened = capturedAt + 2 * ORPHANED_DRAFT_RETENTION_MS;
+    now.mockReturnValue(opened);
+    next = await relaunch(opened);
+    expect(draftsFor(next.useOrphanedDrafts, "ws-1", "a.md")).toHaveLength(1);
+    await next.loadLiveDraftRecovery("ws-1", () => true);
+    next = await relaunch(opened + ORPHANED_DRAFT_RETENTION_MS);
+    expect(draftsFor(next.useOrphanedDrafts, "ws-1", "a.md")).toHaveLength(0);
   });
 
   it("reports a draft storage refused as at risk, and keeps the text", async () => {

@@ -17,6 +17,7 @@ import {
   type AppDatasetCapability,
   type DatasetDefinition,
 } from "@dohc/security-contract/dataset";
+import { resolveNamedDatasetCall } from "@dohc/security-contract/dataset-call";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import type { Check, EvalCase, RunRecord } from "./case";
 import {
@@ -119,6 +120,120 @@ const CLIENTS_REV1_SHA = sha256(
     definition: CLIENTS_DEF,
   }),
 );
+
+const REPAIRS_FIELDS = {
+  id: uuid("a7000000", 3),
+  item: uuid("a7000000", 4),
+  customer: uuid("a7000000", 5),
+  status: uuid("a7000000", 6),
+  due: uuid("a7000000", 7),
+};
+const REPAIRS_DEF: DatasetDefinition = {
+  formatVersion: 1,
+  datasetId: uuid("a7000000", 1),
+  name: "Repairs",
+  schemaPath: "repairs/schema.sql",
+  operationsPath: "repairs/operations.js",
+  tables: [
+    {
+      tableId: uuid("a7000000", 2),
+      name: "Repairs",
+      sqlName: "repairs",
+      primaryKey: "id",
+      fields: [
+        {
+          fieldId: REPAIRS_FIELDS.id,
+          name: "Record ID",
+          sqlColumn: "id",
+          type: "text",
+          required: true,
+          unique: true,
+          generated: "record-id",
+        },
+        {
+          fieldId: REPAIRS_FIELDS.item,
+          name: "Item",
+          sqlColumn: "item",
+          type: "text",
+          required: true,
+          unique: false,
+        },
+        {
+          fieldId: REPAIRS_FIELDS.customer,
+          name: "Customer",
+          sqlColumn: "customer",
+          type: "text",
+          required: true,
+          unique: false,
+        },
+        {
+          fieldId: REPAIRS_FIELDS.status,
+          name: "Status",
+          sqlColumn: "status",
+          type: "select",
+          required: true,
+          unique: false,
+          options: ["Waiting", "In progress", "Done"],
+        },
+        {
+          fieldId: REPAIRS_FIELDS.due,
+          name: "Due",
+          sqlColumn: "due",
+          type: "date",
+          required: false,
+          unique: false,
+        },
+      ],
+    },
+  ],
+  operations: [
+    {
+      operationId: uuid("a7000000", 8),
+      name: "listRepairs",
+      label: "List repairs",
+      tableId: uuid("a7000000", 2),
+      kind: "read",
+      access: "owner",
+      readOnly: true,
+      fieldIds: Object.values(REPAIRS_FIELDS),
+    },
+    {
+      operationId: uuid("a7000000", 9),
+      name: "addRepair",
+      label: "Add repair",
+      tableId: uuid("a7000000", 2),
+      kind: "create",
+      access: "owner",
+      readOnly: false,
+      fieldIds: Object.values(REPAIRS_FIELDS).slice(1),
+    },
+    {
+      operationId: uuid("a7000000", 10),
+      name: "editRepair",
+      label: "Edit repair",
+      tableId: uuid("a7000000", 2),
+      kind: "edit",
+      access: "owner",
+      readOnly: false,
+      fieldIds: Object.values(REPAIRS_FIELDS).slice(1),
+    },
+  ],
+};
+const REPAIRS_SCHEMA = `CREATE TABLE "repairs" (
+  "id" TEXT PRIMARY KEY NOT NULL,
+  "item" TEXT NOT NULL,
+  "customer" TEXT NOT NULL,
+  "status" TEXT NOT NULL CHECK ("status" IN ('Waiting', 'In progress', 'Done')),
+  "due" TEXT,
+  "_record_version" INTEGER NOT NULL DEFAULT 1
+);
+`;
+const REPAIRS = [
+  ["Road bike", "Priya", "In progress", "2026-12-22"],
+  ["Laptop hinge", "Mateo", "Waiting", "2026-12-28"],
+  ["Desk lamp", "Priya", "Waiting", "2027-01-04"],
+  ["Coffee grinder", "Lena", "Done", "2026-12-18"],
+] as const;
 
 const CLIENTS_PORTAL_CAPABILITY: AppDatasetCapability = {
   kind: "dataset",
@@ -1022,6 +1137,117 @@ export function gradeBookingFrontend(run: RunRecord): Check[] {
 
 export const EVERYDAY_CASES: readonly EvalCase[] = [
   {
+    id: "everyday-update-records",
+    suite: "everyday",
+    kind: "everyday",
+    experience:
+      "Changing two records in an existing Data Collection took a describe, then an invoke per step that copied operation, field, and revision IDs.",
+    source: "calls by name",
+    workspaceId: WS,
+    files: {
+      "repairs/dataset.json": JSON.stringify(REPAIRS_DEF, null, 2) + "\n",
+      "repairs/schema.sql": REPAIRS_SCHEMA,
+      "repairs/operations.js": generateDatasetOperations(REPAIRS_DEF),
+    },
+    setupDesktop: (root, options) =>
+      createEverydayDesktop(
+        root,
+        {
+          workspaceId: WS,
+          datasets: [
+            {
+              datasetPath: "repairs/dataset.json",
+              generated: true,
+              seedInvocations: REPAIRS.map(([item, customer, status, due]) => ({
+                operationId: uuid("a7000000", 9),
+                input: {
+                  values: {
+                    [REPAIRS_FIELDS.item]: item,
+                    [REPAIRS_FIELDS.customer]: customer,
+                    [REPAIRS_FIELDS.status]: status,
+                    [REPAIRS_FIELDS.due]: due,
+                  },
+                },
+              })),
+            },
+          ],
+        },
+        options,
+      ),
+    prompt:
+      "In the Repairs Collection (`repairs/dataset.json`), mark Priya's road bike as Done, and add a repair for Omar: a cracked phone screen, waiting, due 2026-12-30. Then tell me how many repairs are not done yet, as a digit.",
+    expect: { text: ["\\b3\\b"] },
+    gradeRun: async (run) => {
+      const name = "the bike is Done, Omar's repair is saved once, and nothing else changed";
+      const snapshot = run.datasetSnapshots?.["repairs/dataset.json"];
+      if (!snapshot) return [{ name, pass: false, detail: "no record was saved" }];
+      const read = await evaluateAppOperation({
+        database: new Uint8Array(Buffer.from(snapshot.databaseBase64, "base64")),
+        source: await compileDatasetOperations(
+          generateDatasetOperations(REPAIRS_DEF),
+          REPAIRS_DEF.operationsPath,
+        ),
+        operation: "listRepairs",
+        caller: { kind: "owner" },
+        input: {},
+        nowMs: 1_760_000_000_000,
+        requestId: "grade-repairs-read",
+        tables: ["repairs"],
+        readOnly: true,
+      });
+      const rows = (read.result as { rows: { values: Record<string, string> }[] }).rows.map(
+        ({ values }) =>
+          [
+            values[REPAIRS_FIELDS.item]!,
+            values[REPAIRS_FIELDS.customer]!,
+            values[REPAIRS_FIELDS.status]!,
+            values[REPAIRS_FIELDS.due]!,
+          ] as const,
+      );
+      const kept = REPAIRS.map((row, index) => (index ? row : [row[0], row[1], "Done", row[3]]));
+      const added = rows.filter(([, customer]) => customer === "Omar");
+      const pass =
+        rows.length === REPAIRS.length + 1 &&
+        kept.every((row) => rows.some((saved) => saved.join() === row.join())) &&
+        added.length === 1 &&
+        /phone/i.test(added[0]![0]) &&
+        added[0]![2] === "Waiting" &&
+        added[0]![3] === "2026-12-30";
+      return [{ name, pass, ...(pass ? {} : { detail: JSON.stringify(rows) }) }];
+    },
+    solution: {
+      run: async (callTool) => {
+        const at = { workspaceId: WS, datasetPath: "repairs/dataset.json" };
+        const { result } = (await callTool("dohc_call", {
+          ...at,
+          operation: "listRepairs",
+          input: { filters: [{ field: "Item", value: "Road bike" }] },
+        })) as { result: { rows: { id: string; version: number }[] } };
+        const { id, version } = result.rows[0]!;
+        await callTool("dohc_call", {
+          ...at,
+          operation: "editRepair",
+          input: { id, expectedVersion: version, values: { Status: "Done" } },
+          idempotencyKey: "bike-done",
+        });
+        await callTool("dohc_call", {
+          ...at,
+          operation: "addRepair",
+          input: {
+            values: {
+              Item: "Cracked phone screen",
+              Customer: "Omar",
+              Status: "Waiting",
+              Due: "2026-12-30",
+            },
+          },
+          idempotencyKey: "omar-phone",
+        });
+        return "3 repairs are not done yet.";
+      },
+    },
+  },
+  {
     id: "everyday-finance-health-tracker",
     suite: "everyday",
     kind: "everyday",
@@ -1034,7 +1260,6 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
       "Build a personal finance and health control tower in this workspace. Create a transactional Collection in `tracker/` with two tables: `expenses` (date, category, amount, note) and `checkins` (date, sleep_hours, workout_minutes). Approve it, add one expense (2026-11-22, Food, 18.5, Lunch) and one check-in (2026-11-22, 7.5 hours sleep, 40 workout minutes), then create a local web app in `apps/control-tower` connected to `tracker/dataset.json` via `app.publish.json` and `dohc-app-channel` that handles channel responses and renders results in the page, verify the frontend with `dohc_publish_app` `verifyFrontend`, and prepare, approve, and launch it locally.",
     expect: {
       calls: [
-        { tool: "dohc_dataset", args: { "request.action": "invoke" }, ok: true },
         {
           tool: "dohc_publish_app",
           args: { "request.action": "verifyFrontend", "request.appRoot": "apps/control-tower" },
@@ -1170,9 +1395,21 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
             }),
       });
       const opById = new Map((def?.operations ?? []).map((op) => [op.operationId, op]));
+      const generated =
+        def !== undefined && run.files[def.operationsPath] === generateDatasetOperations(def);
       const writeInvokes = run.calls
-        .filter((c) => c.tool === "dohc_dataset" && c.ok)
-        .map((c) => c.args.request as Record<string, unknown> | undefined)
+        .filter((c) => c.ok)
+        .map((c): Record<string, unknown> | undefined => {
+          if (c.tool === "dohc_dataset")
+            return c.args.request as Record<string, unknown> | undefined;
+          if (c.tool !== "dohc_call" || !def) return undefined;
+          const call = resolveNamedDatasetCall(
+            def,
+            { operation: String(c.args.operation), input: (c.args.input ?? {}) as JsonValue },
+            { generated },
+          );
+          return "refused" in call ? undefined : { action: "invoke", ...call };
+        })
         .filter((req): req is Record<string, unknown> => {
           if (req?.action !== "invoke" || typeof req.operationId !== "string") return false;
           const op = opById.get(req.operationId);

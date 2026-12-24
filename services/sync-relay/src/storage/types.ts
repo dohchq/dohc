@@ -1075,6 +1075,8 @@ export interface SyncRelayStorage {
   readNoticeChanges(
     input: import("./notices").ReadNoticeChangesInput,
   ): import("@dohc/workspace-contracts/relay").RelayNoticePage;
+  /** Whether the account's list holds the Notice that ends this agent run. */
+  agentRunEnded(input: Parameters<typeof import("./notices").agentRunEnded>[1]): boolean;
   /** The recipient's Notice change head; zero for a list that never changed. */
   noticeHead(recipientUserId: string): number;
   markNotices(input: import("./notices").MarkNoticesInput): {
@@ -1170,6 +1172,7 @@ export interface SyncRelayStorage {
   endCopyReasonEverywhere(reason: import("./automationWorkspaces").CopyReason): void;
   endCopyReason(workspaceId: string, reason: import("./automationWorkspaces").CopyReason): void;
   listAccountWorkspaces(userId: string): import("./accountWorkspaces").AccountWorkspace[];
+  listOpenQuestions(userId: string): import("@dohc/workspace-contracts/phone-reads").OpenQuestions;
   showsOnPhone(userId: string, workspaceId: string): boolean;
   phoneRole(userId: string, workspaceId: string): import("./accountWorkspaces").PhoneRole | null;
   setShowOnPhone(input: { userId: string; workspaceId: string; showOnPhone: boolean }): boolean;
@@ -1224,6 +1227,9 @@ export interface SyncRelayStorage {
   }): import("./chatWakes").ChatRunner[];
   /** Every agent the account's computers have in the workspace, by ID, with its name; null when that isn't known. */
   declaredAgentNames(input: { accountId: string; workspaceId: string }): Map<string, string> | null;
+  declaredRunnerName(
+    input: Parameters<typeof import("./chatWakes").declaredRunnerName>[1],
+  ): string | null;
   chatWakeHead(accountId: string): number;
   /** The latest generation of each wake target of messages the phone shows, in the threads it read them in. */
   phoneChatWakes(
@@ -1849,6 +1855,11 @@ export interface SyncRelayStorage {
   }): Array<{ path: string; row: SyncRelayLogRow }>;
   /** Folders inside a canvas folder that hold or held a list on main. A canvas share leaves them out. */
   canvasListFolders(workspaceId: string): string[];
+  currentFileRelaySeq(input: {
+    workspaceId: string;
+    versionId: string;
+    path: string;
+  }): number | null;
   isCurrentFileState(input: {
     workspaceId: string;
     versionId: string;

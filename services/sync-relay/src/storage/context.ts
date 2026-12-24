@@ -23,7 +23,10 @@ export interface StorageContext extends SyncRelayStorage, RelayStore {
       { kind: "transactionalCollection" | "transactionalRecord" }
     >;
   }) => Promise<(() => boolean) | null>;
-  readonly options: Required<Omit<OpenSyncRelayStorageOptions, "liveTickets" | "opened">>;
+  readonly options: Required<Omit<OpenSyncRelayStorageOptions, "liveTickets" | "opened">> & {
+    /** The folder that holds the relay database. */
+    readonly directory: string;
+  };
   readonly newDiscussionId: () => string;
   quietTx<T>(run: () => T): T;
   readTx<T>(run: () => T): T;

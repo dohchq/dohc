@@ -19,8 +19,13 @@
   -webkit-font-smoothing: antialiased;
 }
 .cv-shared {position:relative;inset:auto;flex:1;min-height:0}
-.cv-shared-history {position:absolute;z-index:2;top:6px;right:12px;gap:6px;background:var(--cv-card)}
-.cv-shared:has(.cv-shared-history) .cv-shared-title {max-width:calc(100% - 132px)}
+.cv-shared-actions {position:absolute;z-index:2;top:6px;right:12px;display:flex;gap:6px}
+.cv-shared-actions .cv-btn {gap:6px;padding-inline:10px;background:var(--cv-card)}
+/* Stays opaque, so its words read over any background. */
+.cv-shared-actions .cv-btn:hover:not(:disabled) {background:linear-gradient(var(--cv-hover),var(--cv-hover)) var(--cv-card)}
+.cv-shared[data-cv-backdrop] .cv-shared-title {padding:4px 10px;margin:-4px -10px;background:var(--cv-card);border-radius:10px}
+.cv-shared:has(.cv-shared-actions .cv-btn) .cv-shared-title {max-width:calc(100% - 190px)}
+.cv-shared:has(.cv-shared-actions .cv-btn + .cv-btn) .cv-shared-title {max-width:calc(100% - 300px)}
 .cv-shared-title {position:absolute;z-index:2;top:12px;left:16px;margin:0;max-width:calc(100% - 32px);font-size:15px;font-weight:600;pointer-events:none;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 [data-theme=dark] .cv-desk[data-cv-paper=Paper] {
   --cv-ink: #f4f4f6;
@@ -55,7 +60,7 @@
   content:"";position:absolute;right:0;top:0;width:var(--cv-caption);height:env(titlebar-area-height, 40px);
   border-bottom-left-radius:15px;background:var(--cv-paper);
 }
-.cv-shell[data-platform=win32] [data-cv-paper]:is([data-cv-paper=Lakeside],[data-cv-paper=Dusk]) .cv-top::after {
+.cv-shell[data-platform=win32] [data-cv-paper]:is([data-cv-paper=Lakeside],[data-cv-paper=Dusk],[data-cv-backdrop]) .cv-top::after {
   background:var(--cv-glass);
 }
 .cv-shell[data-platform=darwin]:not([data-full-screen]) .cv-top {padding-left:84px}
@@ -65,26 +70,27 @@
   display:flex;align-items:center;gap:8px;
 }
 .cv-bar {min-width:0;gap:5px}
-.cv-desk:not([data-cv-paper=Lakeside]) :is(.cv-bar,.cv-saving:not(:empty)) {
+.cv-desk:not([data-cv-paper=Lakeside],[data-cv-backdrop]) :is(.cv-bar,.cv-saving:not(:empty)) {
   background:var(--cv-paper);box-shadow:0 0 0 5px var(--cv-paper);border-radius:10px;
 }
-.cv-tools,.cv-strip,.cv-dock,[data-cv-paper=Lakeside] .cv-bar {
+.cv-tools,.cv-strip,.cv-dock,[data-cv-paper=Lakeside] .cv-bar,.cv-desk[data-cv-backdrop] .cv-bar {
   background:var(--cv-glass);
   box-shadow:0 1px 2px #5039110b,0 7px 18px -8px light-dark(#50391125,#0007),0 0 0 1px var(--cv-line);
   border-radius:18px;
   backdrop-filter:blur(16px) saturate(125%);
 }
 .cv-desk[data-cv-moving] :is(.cv-tools,.cv-strip,.cv-dock),
-.cv-desk[data-cv-moving][data-cv-paper=Lakeside] .cv-bar {
+.cv-desk[data-cv-moving]:is([data-cv-paper=Lakeside],[data-cv-backdrop]) .cv-bar,
+:is(.cv-desk,.cv-shared)[data-cv-backdrop=live] :is(.cv-tools,.cv-strip,.cv-dock,.cv-bar) {
   backdrop-filter:none;
 }
-[data-cv-paper=Lakeside] .cv-bar {padding:6px 8px 6px 13px}
+:is([data-cv-paper=Lakeside],.cv-desk[data-cv-backdrop]) .cv-bar {padding:6px 8px 6px 13px}
 /* Not .cv-bar itself: the Workspace menu opens inside it and follows the app's scheme. */
 [data-cv-paper=Dusk] :is(.cv-brand,.cv-saving) {color-scheme:dark}
 [data-cv-paper=Dusk] :is(.cv-brand,.cv-saving) {color:var(--cv-ink)}
 [data-cv-paper=Dusk] .cv-add-button {color-scheme:dark}
-[data-cv-paper=Lakeside] .cv-saving:not(:empty) {background:var(--cv-glass);border-radius:12px;padding:5px 9px}
-[data-cv-paper=Lakeside] .cv-welcome {background:var(--cv-glass);inset:50% auto auto 50%;transform:translate(-50%,-50%);padding:24px;width:max-content;max-width:90%;height:auto;border-radius:20px}
+:is([data-cv-paper=Lakeside],.cv-desk[data-cv-backdrop]) .cv-saving:not(:empty) {background:var(--cv-glass);border-radius:12px;padding:5px 9px}
+:is([data-cv-paper=Lakeside],.cv-desk[data-cv-backdrop]) .cv-welcome {background:var(--cv-glass);inset:50% auto auto 50%;transform:translate(-50%,-50%);padding:24px;width:max-content;max-width:90%;height:auto;border-radius:20px}
 .cv-shell :where(.cv-icon,button.cv-brand,.cv-row,.cv-add-button,.cv-dock button,.cv-primary,.cv-btn), .cv-shared :where(.cv-btn,.cv-dock button) {
   color:inherit;cursor:pointer;min-height:30px;
   border-radius:10px;font-weight:500;line-height:1.2;
@@ -167,6 +173,7 @@
   & i {width:19px;height:15px;border-radius:4px;background:linear-gradient(146deg,#ffcd87 43%,#fb7c34 44% 66%,#c63819 67%)}
   & [data-swatch=Mint] {background:linear-gradient(146deg,#c4e69d 43%,#59b49c 44% 66%,#266555 67%)}
   & [data-swatch=Dusk] {background:linear-gradient(146deg,#3e3564 43%,#8b78d4 44% 66%,#6253ad 67%)}
+  & [data-swatch=Custom] {background:linear-gradient(146deg,#ffd3e2 43%,#e07aa6 44% 66%,#7a4fc2 67%)}
   & [data-swatch=Lakeside] {background:linear-gradient(146deg,#a6ddff 43%,#78bcdc 44% 66%,#2570a2 67%)}
   &[data-cv-reuse] i {display:grid;place-items:center;background:none}
   &[data-cv-reuse] i::before {content:"+";font:600 18px/15px system-ui;color:var(--cv-accent)}

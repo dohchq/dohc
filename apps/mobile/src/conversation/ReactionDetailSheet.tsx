@@ -12,6 +12,7 @@ import {
 } from "react-native";
 import Animated, { FadeIn, ReduceMotion, SlideInDown } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useHoldsLinks } from "../captureLink";
 import { haptics } from "../haptics";
 import { X } from "../icons";
 import { EASE_SETTLE, ENTER_MS, MOVE_MS } from "../motion";
@@ -44,6 +45,7 @@ export function ReactionDetailSheet({
   const { height } = useWindowDimensions();
   const [shown, setShown] = useState(emoji);
   const current = reactions.find((reaction) => reaction.emoji === shown) ?? reactions[0];
+  useHoldsLinks(current !== undefined);
   if (!current) return null;
   return (
     <Modal

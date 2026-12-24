@@ -181,6 +181,7 @@ async function serverCopies(storage: SyncRelayStorage, engine: TestEngine) {
         reconcile: () => queueMicrotask(pass),
         deleteWorkspaces: async () => undefined,
         failedSyncs: () => new Map(),
+        filling: () => false,
         settled: async () => undefined,
         close: async () => undefined,
       };
@@ -926,6 +927,7 @@ describe("an account's chat writes through the server's copy", () => {
           reconcile: () => queueMicrotask(pass),
           deleteWorkspaces: async () => undefined,
           failedSyncs: () => new Map(),
+          filling: () => false,
           settled: async () => undefined,
           close: async () => undefined,
         };

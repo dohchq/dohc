@@ -1,3 +1,4 @@
+import { isCanvasBackground } from "@dohc/workspace-contracts/canvas";
 import { Link2 } from "lucide-react";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
 import {
@@ -621,6 +622,7 @@ export function CanvasAdd({
         const title = basenameOf(path);
         const parent = dirnameOf(path);
         if (title === "canvas.dohc.json" && isCanvasFolder(parent)) return [];
+        if (isCanvasBackground(path)) return [];
         const detail =
           ctx.canvasTitles?.get(parent) ?? (parent === ctx.folder ? ctx.title : parent);
         return [

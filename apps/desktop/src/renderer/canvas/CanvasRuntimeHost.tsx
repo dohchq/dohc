@@ -50,6 +50,7 @@ import { FileViewHostProvider, liveEditingPausedEntries } from "../fileViewHost"
 import type { HeadingTarget } from "../MarkdownView";
 import { hasBlockingModal, MODAL_SELECTOR } from "../modalFocus";
 import { openExistingFolder } from "../NewWorkspaceCard";
+import { DialogBoundary } from "../DialogBoundary";
 import { dialogPanel, Overlay } from "../Overlay";
 import { closeTopOverlay, onOverlayClose, onOverlayOpen } from "../overlayStack";
 import { closeTopMenu } from "../ui/useDismiss";
@@ -1740,45 +1741,49 @@ export function CanvasRuntimeHost(props: {
 
       {dialog.cloud ? (
         <Overlay onClose={closeCloudSignIn} panelProps={dialogPanel("Sync and sharing")}>
-          <LazyCloudLogin
-            // A Notice can ask for another sign-in while this one is open.
-            key={JSON.stringify(dialog.cloud)}
-            initialServerUrl={dialog.cloud.serverUrl}
-            renew={dialog.cloud.renew}
-            ownServer={dialog.cloud.ownServer}
-            note={
-              dialog.cloud.ownServer
-                ? `Signing in uploads all of “${workspaceName(workspace)}” to your server and keeps it in sync. You choose what to share separately.`
-                : undefined
-            }
-            onClose={closeCloudSignIn}
-            onConnected={(attempt) => {
-              // Settings syncs this home next, and Share returns after that.
-              const syncsNext = dialog.cloud?.ownServer && attempt !== undefined;
-              if (syncsNext) setSignedInToSync(attempt);
-              closeDialog("cloud");
-              void refreshCloudStatus();
-              refreshSyncStatus();
-              if (!syncsNext) shareAfterSetup.signedIn();
-            }}
-          />
+          <DialogBoundary onClose={closeCloudSignIn}>
+            <LazyCloudLogin
+              // A Notice can ask for another sign-in while this one is open.
+              key={JSON.stringify(dialog.cloud)}
+              initialServerUrl={dialog.cloud.serverUrl}
+              renew={dialog.cloud.renew}
+              ownServer={dialog.cloud.ownServer}
+              note={
+                dialog.cloud.ownServer
+                  ? `Signing in uploads all of “${workspaceName(workspace)}” to your server and keeps it in sync. You choose what to share separately.`
+                  : undefined
+              }
+              onClose={closeCloudSignIn}
+              onConnected={(attempt) => {
+                // Settings syncs this home next, and Share returns after that.
+                const syncsNext = dialog.cloud?.ownServer && attempt !== undefined;
+                if (syncsNext) setSignedInToSync(attempt);
+                closeDialog("cloud");
+                void refreshCloudStatus();
+                refreshSyncStatus();
+                if (!syncsNext) shareAfterSetup.signedIn();
+              }}
+            />
+          </DialogBoundary>
         </Overlay>
       ) : null}
 
       {dialog.share ? (
         <Overlay onClose={() => closeDialog("share")} panelProps={dialogPanel("Share")}>
-          <LazyRelayShareDialog
-            workspaceId={workspaceId}
-            target={dialog.share}
-            onClose={() => closeDialog("share")}
-            onStartSetup={() => startShareSetup(dialog.share!)}
-            onConnected={() => void refreshCloudStatus()}
-            shareRemovals={notices.shareRemovalNotices}
-            disconnectedAgents={notices.disconnectedAgents}
-            accessContext={accessContext}
-            server={cloudStatus?.workspaceServerUrl ?? cloudStatus?.serverUrl ?? null}
-            notSentWhileOpen={syncStatus?.notSentWhileOpen ?? []}
-          />
+          <DialogBoundary onClose={() => closeDialog("share")}>
+            <LazyRelayShareDialog
+              workspaceId={workspaceId}
+              target={dialog.share}
+              onClose={() => closeDialog("share")}
+              onStartSetup={() => startShareSetup(dialog.share!)}
+              onConnected={() => void refreshCloudStatus()}
+              shareRemovals={notices.shareRemovalNotices}
+              disconnectedAgents={notices.disconnectedAgents}
+              accessContext={accessContext}
+              server={cloudStatus?.workspaceServerUrl ?? cloudStatus?.serverUrl ?? null}
+              notSentWhileOpen={syncStatus?.notSentWhileOpen ?? []}
+            />
+          </DialogBoundary>
         </Overlay>
       ) : null}
 
@@ -1807,46 +1812,48 @@ export function CanvasRuntimeHost(props: {
       {dialog.openShare ? (
         <Overlay onClose={() => closeDialog("openShare")} panelProps={dialogPanel("Open a share")}>
           <div className="dohc-elevated w-[min(480px,calc(100vw-32px))] rounded-xl border border-line bg-panel p-5">
-            <LazyOpenSharedView
-              resolvedShare={
-                dialog.openShare === "blank" ? undefined : dialog.openShare.resolvedShare
-              }
-              level={dialog.openShare === "blank" ? undefined : dialog.openShare.level}
-              onBack={() => closeDialog("openShare")}
-              onOpened={() => closeDialog("openShare")}
-              onWorkspaceReady={(opened) => {
-                const openShare = dialog.openShare;
-                closeDialog("openShare");
-                const target =
-                  openShare && openShare !== "blank"
-                    ? (openShare.controls ??
-                      (openShare.path
-                        ? ({ to: "file", path: openShare.path } as const)
-                        : undefined))
-                    : undefined;
-                if (props.onSwitchWorkspace) {
-                  props.onSwitchWorkspace(opened, target);
-                  return;
+            <DialogBoundary>
+              <LazyOpenSharedView
+                resolvedShare={
+                  dialog.openShare === "blank" ? undefined : dialog.openShare.resolvedShare
                 }
-                void bridge()
-                  .openWorkspaceWindow({ workspaceId: opened.workspaceId })
-                  .catch((error: unknown) =>
-                    notices.reportError("dohc could not open the shared view.", error),
-                  );
-              }}
-              mountInto={{
-                workspaceId,
-                onMounted: (mounted) => {
+                level={dialog.openShare === "blank" ? undefined : dialog.openShare.level}
+                onBack={() => closeDialog("openShare")}
+                onOpened={() => closeDialog("openShare")}
+                onWorkspaceReady={(opened) => {
+                  const openShare = dialog.openShare;
                   closeDialog("openShare");
-                  void notices.shareMounts.reloadShareMounts();
-                  void deskRef.current?.refreshFiles();
-                  const added = addedShareNotice(mounted, () => {
-                    void notices.openShareToEdit({ shareId: mounted.shareId, path: null });
-                  });
-                  notices.showSuccess(added.message, undefined, undefined, added.action);
-                },
-              }}
-            />
+                  const target =
+                    openShare && openShare !== "blank"
+                      ? (openShare.controls ??
+                        (openShare.path
+                          ? ({ to: "file", path: openShare.path } as const)
+                          : undefined))
+                      : undefined;
+                  if (props.onSwitchWorkspace) {
+                    props.onSwitchWorkspace(opened, target);
+                    return;
+                  }
+                  void bridge()
+                    .openWorkspaceWindow({ workspaceId: opened.workspaceId })
+                    .catch((error: unknown) =>
+                      notices.reportError("dohc could not open the shared view.", error),
+                    );
+                }}
+                mountInto={{
+                  workspaceId,
+                  onMounted: (mounted) => {
+                    closeDialog("openShare");
+                    void notices.shareMounts.reloadShareMounts();
+                    void deskRef.current?.refreshFiles();
+                    const added = addedShareNotice(mounted, () => {
+                      void notices.openShareToEdit({ shareId: mounted.shareId, path: null });
+                    });
+                    notices.showSuccess(added.message, undefined, undefined, added.action);
+                  },
+                }}
+              />
+            </DialogBoundary>
           </div>
         </Overlay>
       ) : null}

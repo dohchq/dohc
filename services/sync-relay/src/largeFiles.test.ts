@@ -456,11 +456,19 @@ describe("access", () => {
     await write(clip, sha256Hex("first"), file.sha256);
     await write("private/clip.mov", file.sha256, file.sha256, "clip", clip);
     const gone = ["delete", clip, null, undefined];
-    expect(await log("view")).toEqual([gone]);
-    expect(await log("edit")).toEqual([
+    // The move out takes it away once more, from anyone who missed the first.
+    const all = [
       ["write", clip, null, sha256Hex("first")],
       ["delete", clip, sha256Hex("first"), undefined],
-    ]);
+      gone,
+    ];
+    expect(await log("view")).toEqual([gone, gone]);
+    expect(await log("edit")).toEqual(all);
+
+    // Moved back in, it is still too large to name.
+    await write(clip, file.sha256, file.sha256, "clip", "private/clip.mov");
+    expect(await log("view")).toEqual([gone, gone]);
+    expect(await log("edit")).toEqual(all);
   });
 
   it("follows a small file that becomes large and then moves within the folder", async () => {

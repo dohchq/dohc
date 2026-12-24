@@ -15,6 +15,7 @@
     "./held-changes": "./src/heldChanges.ts",
     "./browser-url": "./src/browserUrl.ts",
     "./canvas": "./src/canvas.ts",
+    "./browser-search": "./src/browserSearch.ts",
     "./canvas-view": "./src/canvasView.ts",
     "./links": "./src/links.ts",
     "./link-resolution": "./src/linkResolution.ts",
