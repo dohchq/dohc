@@ -664,24 +664,33 @@ export function createCaptureQueue(options: {
       if (under) return under;
       for (const entry of active.values()) if (entry.requestId === requestId) entry.abort.abort();
       const ids = [requestId, ...(item.replaces ?? [])];
-      const run = mutateDb(at, ...ids.flatMap((id) => rowDeletes(id, item.origin, item.accountId)))
-        .then(
-          (deleted) => {
-            if (!deleted) return;
-            settle(requestId);
-            changed();
-          },
-          (error: unknown) => {
-            // The person meant it gone, so it is never sent. Its row says so, and Discard tries again.
+      const waits = item.stage === "queued" || item.stage === "sending";
+      // Withheld on disk first, so when the delete fails a relaunch doesn't send what the person meant gone.
+      const withheld = waits
+        ? mutateDb(at, [
+            "UPDATE captures SET stage = 'withheld', reason = ? WHERE request_id = ? AND origin = ? AND account_id = ?",
+            [workspaceWords.captureCouldntDiscard, requestId, item.origin, item.accountId],
+          ]).catch(() => false)
+        : Promise.resolve(true);
+      const run = withheld
+        .then(async (safe) => {
+          const deletes = ids.flatMap((id) => rowDeletes(id, item.origin, item.accountId));
+          try {
+            if (!(await mutateDb(at, ...deletes))) return;
+          } catch (error) {
             const left = items.get(requestId);
             if (epoch === at && left) {
-              const reason = workspaceWords.captureCouldntDiscard;
+              const reason = safe
+                ? workspaceWords.captureCouldntDiscard
+                : workspaceWords.captureMayStillSend;
               items.set(requestId, { ...left, stage: "withheld", reason });
               changed();
             }
             throw error;
-          },
-        )
+          }
+          settle(requestId);
+          changed();
+        })
         .finally(() => {
           if (discarding.get(requestId) === run) discarding.delete(requestId);
           pump();

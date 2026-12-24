@@ -771,6 +771,24 @@ describe("a damaged kept.db", () => {
     expect(outbox.state().status).toBe("ready");
     stop();
   });
+
+  it("goes only for the file the person agreed about, not one damaged later", async () => {
+    const disk = keptDisk();
+    writeFileSync(disk.path, "not a database ".repeat(400));
+    const { outbox, stop } = launch(disk, testServer());
+    await vi.waitFor(() => expect(outbox.state().status).toBe("damaged"));
+    outbox.agreeToDestroy();
+    await outbox.deleteDamaged();
+    await ready(outbox);
+    disk.damaged = true;
+    await expect(outbox.enqueue({ workspaceId: "ws-1", write: post("Kept") })).rejects.toThrow();
+    expect(outbox.state().status).toBe("damaged");
+    await expect(outbox.signOut(async () => undefined)).rejects.toEqual(
+      new OutboxError("not-deleted"),
+    );
+    expect(existsSync(disk.path)).toBe(true);
+    stop();
+  });
 });
 
 describe("Sign out on disk", () => {

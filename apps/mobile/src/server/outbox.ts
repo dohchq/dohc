@@ -605,6 +605,8 @@ export function createOutbox(options: {
         else unreadable.set(crypto.randomUUID(), { sequence, origin, accountId });
       }
       status = "ready";
+      // What the person agreed to was a file since found whole, or gone.
+      agreed = false;
       changed();
       reconcile();
       pump();
@@ -1206,6 +1208,7 @@ export function createOutbox(options: {
       return serial(async () => {
         if (epoch !== at || status !== "damaged") throw new OutboxError("closed");
         await store.destroy();
+        agreed = false;
       }).then(() => load());
     },
 

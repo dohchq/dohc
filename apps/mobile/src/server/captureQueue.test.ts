@@ -769,9 +769,17 @@ describe("a capture's photo", () => {
     queue.wake();
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(queue.state().items).toMatchObject([{ requestId: "r-1", stage: "withheld" }]);
+    // Nor after a relaunch, which knows only what reached the disk.
+    disk.crash();
     disk.failWrites = null;
-    await queue.discard("r-1");
-    expect([queue.state().items, photos(disk)]).toEqual([[], []]);
+    const next = await phone(disk, server);
+    next.workspaces(["ws-1"], ["ws-1"]);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(next.state().items).toMatchObject([
+      { requestId: "r-1", stage: "withheld", reason: expect.stringContaining("won't be sent") },
+    ]);
+    await next.discard("r-1");
+    expect([next.state().items, photos(disk)]).toEqual([[], []]);
     expect(server.calls.filter((call) => call.method === "POST")).toEqual([]);
   });
 
