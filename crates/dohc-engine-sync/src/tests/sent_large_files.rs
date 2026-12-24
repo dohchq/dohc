@@ -1196,6 +1196,7 @@ fn a_film_that_was_large_for_a_while_sends_nothing() {
     desk.syncs = false;
     desk.roll_back("film.mov");
     desk.save("film.mov", 0);
+    desk.send().unwrap();
     assert_eq!(desk.tracks("main", "film.mov"), Some(false));
     desk.journal_all();
     settle(&relay, &mut [&mut desk, &mut laptop]);
