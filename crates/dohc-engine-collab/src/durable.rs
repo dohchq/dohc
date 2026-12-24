@@ -2219,15 +2219,17 @@ pub fn replace_reviewed_lineage_with_successor_in_tx(
     )
     .map_err(map_sql)?;
     if let Some((origin_id, origin_seq)) = author.source {
-        // Then the answer that installed it is all this machine knows of its start.
         // Against another base it keeps its predecessor's position, as it does on
         // every other machine. Without one it comes first: the relay sent the
-        // answer before any base that is still to arrive.
+        // answer before any base that is still to arrive. Where the lineage it
+        // continues is unknown, the answer is also all this machine knows of its
+        // start.
         tx.execute(
-            "UPDATE ydoc_docs SET base_origin_id=?4,base_origin_seq=?5, \
+            "UPDATE ydoc_docs SET \
+             base_origin_id=IIF(lineage_parent_claim_id IS NULL,?4,base_origin_id), \
+             base_origin_seq=IIF(lineage_parent_claim_id IS NULL,?5,base_origin_seq), \
              base_relay_seq=COALESCE(base_relay_seq,0),base_relay_confirmed_absent=0 \
-             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3 \
-               AND lineage_parent_claim_id IS NULL",
+             WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
             rusqlite::params![
                 key.workspace_id,
                 key.version_id,
@@ -2866,8 +2868,11 @@ pub fn reinstall_lineage_in_tx(
             },
         )?,
         LoggedBaseOrigin::Successor { parent_claim_id } => {
+            // The relay sent this resolution, or an edit that followed it, before
+            // any base still to arrive. So it comes first.
             tx.execute(
-                "UPDATE ydoc_docs SET lineage_parent_claim_id=?4, lineage_epoch_tag=?5 \
+                "UPDATE ydoc_docs SET lineage_parent_claim_id=?4, lineage_epoch_tag=?5, \
+                 base_relay_seq=0 \
                  WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3",
                 rusqlite::params![
                     key.workspace_id,

@@ -763,6 +763,25 @@ fn the_same_text_from_a_history_whose_start_is_missing() {
     the_same_text_from_another_history(false);
 }
 
+/// A third computer sends a history of its own for the same note.
+fn another_history(d: &mut Devices) {
+    let doc = dohc_engine_collab::Ydoc::wire();
+    doc.plaintext_insert(0, "Print 90.");
+    let sha = d.stores[A]
+        .put_binary_blob(&doc.encode_full_state())
+        .expect("the other history");
+    d.relay.push(envelope(
+        "device-e",
+        0,
+        "ydoc.update",
+        json!({
+            "versionId":"main", "objectId":FILE, "path":Kind::Note.path("order"),
+            "contentKind":"plaintext", "updateBlobSha256":sha, "lineageClaimId":sha,
+            "isBaseState":true,
+        }),
+    ));
+}
+
 /// B takes A's answer, also where B has the file but no live note. A history of
 /// the same note then arrives from another computer. B keeps the one it has,
 /// and later edits still arrive.
@@ -788,23 +807,51 @@ fn a_history_that_arrives_after_the_answer() {
         d.pulls(B, &NoLiveLeases);
         let had = history_of(&d, B);
         assert_eq!(had, history_of(&d, A), "{case}");
-        let doc = dohc_engine_collab::Ydoc::wire();
-        doc.plaintext_insert(0, "Print 90.");
-        let sha = d.stores[A]
-            .put_binary_blob(&doc.encode_full_state())
-            .expect("the other history");
-        d.relay.push(envelope(
-            "device-e",
-            0,
-            "ydoc.update",
-            json!({
-                "versionId":"main", "objectId":FILE, "path":Kind::Note.path("order"),
-                "contentKind":"plaintext", "updateBlobSha256":sha, "lineageClaimId":sha,
-                "isBaseState":true,
-            }),
-        ));
+        another_history(&mut d);
         sync(&mut d);
         assert_eq!(history_of(&d, B), had, "{case}");
+        d.edits(A, "order", "Print 50.", "next", 3_000);
+        sync(&mut d);
+        assert_eq!(file(&d, B), file(&d, A), "{case}");
+    }
+}
+
+/// B deletes a note that A edits, and an answer brings it back. A history of the
+/// same note then arrives from another computer. Both keep the note they have,
+/// and later edits still arrive.
+#[test]
+fn a_history_that_arrives_after_a_deleted_note_is_back() {
+    for (began_with_an_answer, who) in [(false, A), (false, B), (true, A), (true, B)] {
+        let case = format!(
+            "began with an answer: {began_with_an_answer}, {} answers",
+            ORIGINS[who]
+        );
+        let mut d = if began_with_an_answer {
+            let (mut d, ..) = asked_apart(Kind::Note, false);
+            let [ask] = shown(&mut d, A).try_into().ok().expect("one question");
+            answers(&mut d, A, &ask, KeepCurrent, "earlier").expect("the earlier answer");
+            sync(&mut d);
+            d
+        } else {
+            devices(Kind::Note)
+        };
+        d.edits(A, "order", "Print 42.", "edit", 2_000);
+        d.deletes(B, "order", "gone", 2_000);
+        sync(&mut d);
+        let [ask] = shown(&mut d, who).try_into().ok().expect("one question");
+        let kept = file(&d, A);
+        let answer = if who == A { KeepCurrent } else { ApplyIncoming };
+        answers(&mut d, who, &ask, answer, "back").expect(&case);
+        sync(&mut d);
+        assert_eq!(
+            [A, B].map(|who| file(&d, who)),
+            [&kept, &kept].map(Clone::clone),
+            "{case}"
+        );
+        let had = [A, B].map(|who| history_of(&d, who));
+        another_history(&mut d);
+        sync(&mut d);
+        assert_eq!([A, B].map(|who| history_of(&d, who)), had, "{case}");
         d.edits(A, "order", "Print 50.", "next", 3_000);
         sync(&mut d);
         assert_eq!(file(&d, B), file(&d, A), "{case}");
