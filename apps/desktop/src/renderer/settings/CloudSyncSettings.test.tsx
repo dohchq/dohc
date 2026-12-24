@@ -710,10 +710,16 @@ describe("Turn on dohc Drive", () => {
     );
   });
 
-  it("offers only Drive to a signed-out home that syncs with Drive", () => {
+  it("offers only Drive to a signed-out home that syncs with Drive, also while it is paused", async () => {
     const settings = cloud({ ...SIGNED_OUT_SYNCED, workspaceServerUrl: DRIVE_SERVER_ORIGIN });
+    const wire = String(ipcWireError(driveConnectionError("discovery", 521)));
+    bridgeMock.cloudLoginStart.mockRejectedValueOnce(new Error(wire));
     render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
-    expect(screen.getByTestId("settings-cloud-drive")).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByTestId("settings-cloud-drive")));
+    expect(screen.getByText(/paused or unavailable right now/).textContent).not.toContain(
+      "your own server",
+    );
+    expect(screen.getByTestId("settings-cloud-drive").textContent).toBe("Try dohc Drive again");
     expect(screen.queryByTestId("settings-cloud-connect")).toBeNull();
   });
 

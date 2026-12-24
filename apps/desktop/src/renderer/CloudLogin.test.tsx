@@ -56,6 +56,19 @@ afterEach(() => {
 });
 
 describe("CloudLogin", () => {
+  it("keeps to Drive while it is paused when the work it opens is on Drive", async () => {
+    bridgeMock.cloudLoginStart.mockRejectedValueOnce(
+      new Error(String(ipcWireError(driveConnectionError("discovery", 521)))),
+    );
+    render(<CloudLogin initialServerUrl="https://drive.dohc.computer" />);
+    const start = await screen.findByTestId("cloud-drive-connect");
+    await act(async () => fireEvent.click(start));
+    expect(screen.getByText(/paused or unavailable right now/).textContent).not.toContain(
+      "your own server",
+    );
+    expect(screen.getByTestId("cloud-drive-connect").textContent).toBe("Try dohc Drive again");
+  });
+
   it("keeps local work and sign-in available after Drive discovery fails from Share", async () => {
     const wire = String(ipcWireError(driveConnectionError("discovery")));
     bridgeMock.cloudLoginStart.mockRejectedValueOnce(

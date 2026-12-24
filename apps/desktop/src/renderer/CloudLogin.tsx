@@ -89,11 +89,12 @@ function ChoiceButton(props: {
   );
 }
 
-export function DriveConnectionHelp() {
+// Your own server helps only where someone can still choose one.
+export function DriveConnectionHelp(props: { ownServer: boolean }) {
   return (
     <span className="block text-[12px] leading-relaxed text-muted">
-      dohc Drive is paused or unavailable right now. Your work on this computer is fine, and you can
-      sync with your own server. <DriveInfoLink />
+      dohc Drive is paused or unavailable right now. Your work on this computer is fine
+      {props.ownServer ? ", and you can sync with your own server" : ""}. <DriveInfoLink />
     </span>
   );
 }
@@ -436,7 +437,9 @@ export function CloudLogin(
   }
 
   const connecting = phase.kind === "connecting";
-  const driveFailed = phase.kind === "disconnected" && phase.driveFailed;
+  const driveFailed = phase.kind === "disconnected" && phase.driveFailed === true;
+  // A host that names Drive needs an account there, so another server can't stand in for it.
+  const ownInstead = driveFailed && !props.initialServerUrl && renewOrigin === null;
 
   // In its own dialog the first step takes focus when it appears. A host that
   // embeds the panel decides its own focus.
@@ -497,7 +500,7 @@ export function CloudLogin(
 
       {driveFailed ? (
         <div className="mt-2">
-          <DriveConnectionHelp />
+          <DriveConnectionHelp ownServer={ownInstead} />
         </div>
       ) : null}
 
@@ -631,7 +634,7 @@ export function CloudLogin(
             </>
           ) : (
             <div data-testid="cloud-drive" className="mt-3">
-              {driveFailed ? (
+              {ownInstead ? (
                 <div className="flex flex-wrap items-center gap-3">
                   <PrimaryButton
                     ref={driveButton}
@@ -656,9 +659,13 @@ export function CloudLogin(
                       onClick={() => void connect(DRIVE_SERVER_ORIGIN)}
                       disabled={connecting}
                     >
-                      {connecting ? "Opening your browser…" : "Sign in to dohc Drive"}
+                      {connecting
+                        ? "Opening your browser…"
+                        : driveFailed
+                          ? "Try dohc Drive again"
+                          : "Sign in to dohc Drive"}
                     </PrimaryButton>
-                    <DriveInfoLink />
+                    {driveFailed ? null : <DriveInfoLink />}
                   </div>
                   <ChoiceButton
                     testId="cloud-own-server"
