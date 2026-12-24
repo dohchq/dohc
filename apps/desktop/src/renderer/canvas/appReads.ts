@@ -4,7 +4,9 @@ import { z } from "zod";
 // revision numbers only, never an operation's input or answer.
 
 /** A revision, version or sequence number kept here. A damaged one drops the record. */
-export const REVISION = z.number().int().nonnegative();
+export const REVISION = z.number().int().min(-1);
+/** Before every revision, for what was kept of a Collection that then went back to an earlier one. */
+export const RESTORED = -1;
 
 /**
  * One read an app made, as main reported it. Files have no revision, so an answer from them has a
@@ -16,8 +18,8 @@ export type AppRead = {
   read: string;
   // The same read with each time in it given from now, for an app that asks about now or today.
   like?: string | undefined;
-  // The same read again, for one whose time is both now and the start of a day.
-  or?: string | undefined;
+  // The other names of a read with a time that is both now and the start of a day.
+  or?: string[] | undefined;
   answer: string;
   // It was asked for after every earlier answer had come.
   newest?: boolean | undefined;
@@ -62,9 +64,9 @@ function collection(reads: AppReads, dataset: string): Collection {
 
 /** Its Collection was restored to an earlier revision, so whatever differs now is news. */
 function wentBack(kept: Collection): void {
-  for (const read of kept.reads) read[2] = 0;
-  if (kept.low !== undefined) kept.low = 0;
-  if (kept.due !== undefined) kept.due = 0;
+  for (const read of kept.reads) read[2] = RESTORED;
+  if (kept.low !== undefined) kept.low = RESTORED;
+  if (kept.due !== undefined) kept.due = RESTORED;
   delete kept.covered;
   kept.own = [];
 }
@@ -106,13 +108,12 @@ export function answered(reads: AppReads, read: AppRead, limit = MAX_READS): boo
       wentBack(kept);
     revision = past(kept.own, now);
   }
-  const names = [read.or ?? read.like, read.read].filter(
-    (name, at, all) => name !== undefined && all.lastIndexOf(name) === at,
-  ) as string[];
+  const names = [...new Set([...(read.or ?? []), ...(read.like ? [read.like] : []), read.read])];
   const found = names.map((name) => kept.reads.find((each) => each[0] === name));
-  const [other, same = other] = found.length > 1 ? found : [undefined, found[0]];
   // Of two meanings of one time, the app goes by the one it was answered for last.
-  const last = read.or && other && same && other[2] > same[2] ? other : same;
+  const last = read.or
+    ? kept.reads.findLast((each) => names.includes(each[0]))
+    : (found.at(-1) ?? found[0]);
   // An answer from before the one shown is not news, and later ones are not compared with it.
   if (last && revision < last[2]) return false;
   kept.reads = kept.reads.filter((each) => !found.includes(each));

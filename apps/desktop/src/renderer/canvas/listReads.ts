@@ -1,7 +1,7 @@
 import { z } from "zod";
 import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import { textHash } from "../textHash";
-import { past, REVISION } from "./appReads";
+import { past, RESTORED, REVISION } from "./appReads";
 
 // What a list widget last showed: a hash per record and per view, never a value. Records are compared
 // whatever the sort, filter or layout, so a change that lands together with one of those still counts.
@@ -76,8 +76,8 @@ export function listRead(
   const revisions = [...list.rows.map((row) => row[2]), ...list.views.map((view) => view[3])];
   if (newest && revisions.some((each) => each > revision)) {
     // Its revisions and versions are used again, so whatever differs now is news.
-    for (const row of list.rows) row[2] = 0;
-    for (const view of list.views) view[3] = 0;
+    for (const row of list.rows) row[2] = RESTORED;
+    for (const view of list.views) view[3] = RESTORED;
     list.own = [];
     list.mine = [];
   }
@@ -93,6 +93,11 @@ export function listRead(
   let due = false;
   // A change of this widget's own, or of time alone, leaves nothing else between the two.
   const news = (since: number) => past(list.own, since) < revision;
+  // Nothing else changed since this widget showed that the record is gone from a view.
+  const toldGone = (id: string) => {
+    const gone = known.get(keyOf(id, true));
+    return !!gone && !news(gone[2]);
+  };
   for (const value of Array.isArray(all) ? all : []) {
     const row = record(value);
     if (!row) continue;
@@ -105,8 +110,9 @@ export function listRead(
     const last = known.get(key);
     // An answer from before the one shown is not news.
     if (last && revision < last[2]) continue;
-    if (last?.[1] === now) met.add(id);
-    if (last && last[1] !== now && news(last[2]) && !left.has(id)) due = true;
+    // One that left another view with this very change has been marked for it.
+    if (last?.[1] === now || toldGone(id)) met.add(id);
+    else if (last && news(last[2]) && !left.has(id)) due = true;
     known.delete(key);
     known.set(key, [key, now, revision]);
   }
@@ -126,9 +132,11 @@ export function listRead(
       ([id, now]) => shown.get(id) !== now && !left.has(id) && !met.has(id),
     );
     const gone = [...shown.keys()].filter((id) => !ids.has(id) && mine.get(id) !== DELETED);
-    // Nothing else changed since this widget showed the record as it is now, or showed it gone.
-    const told = (id: string) =>
-      [keyOf(id), keyOf(id, true)].some((key) => known.has(key) && !news(known.get(key)![2]));
+    // Or since it showed the record as it is now.
+    const told = (id: string) => {
+      const row = known.get(keyOf(id));
+      return toldGone(id) || (!!row && !news(row[2]));
+    };
     if ((came || gone.some((id) => !told(id)) || last[1] !== around) && news(last[3])) due = true;
     for (const id of gone) {
       const key = keyOf(id, true);

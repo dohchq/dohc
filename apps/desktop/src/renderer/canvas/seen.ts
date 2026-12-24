@@ -51,7 +51,7 @@ type Widget = Entry & {
   read?: string;
   // A new token of its file that its live editors have not accounted for yet.
   waiting?: { token: string; since: number };
-  // When its list last took an answer.
+  // When its list last took an answer, or a write here ended.
   taken: number;
   // Ends what a closed editor left listening.
   leave?: () => void;
@@ -216,7 +216,8 @@ export class SeenCanvas {
     }
     // A token is the first half of it. One that came first has been compared already.
     const read = sha256?.slice(0, 32);
-    if (read && read !== (widget.next.get("file") ?? widget.shown.file)) widget.read = read;
+    if (read === (widget.next.get("file") ?? widget.shown.file)) delete widget.read;
+    else if (read) widget.read = read;
     const last = widget.elsewhere;
     clearTimeout(last?.later);
     const now = Date.now();
@@ -275,6 +276,7 @@ export class SeenCanvas {
 
   /** The person pointed this widget at another source, so what it shows next is where it starts. */
   restart(id: string): void {
+    if (this.later((seen) => seen.restart(id))) return;
     clearTimeout(this.widgets.get(id)?.elsewhere?.later);
     this.widgets.delete(id);
     forget((key) => key === this.prefix + id);
@@ -322,7 +324,9 @@ export class SeenCanvas {
         if (saved) ownWrite((widget.app ??= {}), saved.dataset, saved.revision);
       });
     } else {
-      const read = this.local ? event : { ...event, newest: undefined };
+      // While a write is out it can end first, and then an earlier revision is no restored one.
+      const newest = this.local && widget.writes.size === 0 && event.newest;
+      const read = { ...event, newest };
       this.answer(id, widget, () => answered((widget.app ??= {}), read));
     }
   }
@@ -331,7 +335,7 @@ export class SeenCanvas {
   list(id: string, ask: ListAsk, answer: ListAnswer): void {
     if (this.later((seen) => seen.list(id, ask, answer))) return;
     const widget = this.widget(id);
-    const newest = this.local && (answer.asked ?? 0) > widget.taken;
+    const newest = this.local && widget.writes.size === 0 && (answer.asked ?? 0) > widget.taken;
     widget.taken = performance.now();
     this.answer(id, widget, () => {
       const due = listRead((widget.list ??= noReads()), ask, answer, newest);
@@ -365,11 +369,7 @@ export class SeenCanvas {
         Object.entries(read).map(([key, value]) => [key, value ?? last?.[key] ?? "unreadable"]),
       );
       widget.items.set(part, items);
-      if (part === "records") {
-        const all = Object.entries(items);
-        if (all.length <= MAX_RECORDS) widget.records = all;
-        else delete widget.records;
-      }
+      if (part === "records") widget.records = Object.entries(items);
       const value = hash(JSON.stringify(Object.entries(items).sort()));
       const came = Object.keys(items).filter((key) => items[key] !== last?.[key]);
       const gone = Object.keys(last ?? {}).filter((key) => !(key in items));
@@ -427,6 +427,7 @@ export class SeenCanvas {
 
   private wrote(id: string, widget: Widget, write: string, take: () => void) {
     widget.writes.delete(write);
+    widget.taken = performance.now();
     take();
     for (const { waits } of widget.held) waits.delete(write);
     this.compare(id, widget);
@@ -578,11 +579,9 @@ function read(key: string): Entry | undefined {
 }
 
 // Every record together, in characters. The store is shared with the rest of the app and holds about
-// five million. A widget at every limit takes about 60 thousand.
+// five million. A widget at every limit takes about 60 thousand, and a list of files 50 more for each file.
 const MAX_KEPT = 2_000_000;
 const MAX_EARLY = 200;
-// A longer Collection of files goes without.
-const MAX_RECORDS = 500;
 // The size of each record, least recently saved first.
 let sizes: Map<string, number> | undefined;
 
@@ -679,8 +678,17 @@ export const seenShare = (workspaceId: string, viewer: string | undefined) =>
 
 const canvases = new Map<string, SeenCanvas>();
 
-/** The one record of a canvas in this window, whether or not it is on screen. */
-export function seenCanvas(home: string, canvas: string): SeenCanvas {
+// By canvas, the one that last stood in for its record. It passes on what it hears once that is known.
+const standIns = new Map<string, SeenCanvas>();
+
+/**
+ * The one record of a canvas in this window, whether or not it is on screen. Without a home, the one
+ * that stands in for it, if the canvas is open.
+ */
+export function seenCanvas(home: string, canvas: string): SeenCanvas;
+export function seenCanvas(home: string | null, canvas: string): SeenCanvas | undefined;
+export function seenCanvas(home: string | null, canvas: string): SeenCanvas | undefined {
+  if (home === null) return standIns.get(canvas);
   const key = JSON.stringify([home, canvas]);
   let seen = canvases.get(key);
   if (!seen) canvases.set(key, (seen = new SeenCanvas(home, canvas)));
@@ -700,8 +708,10 @@ export function useSeenCanvas(home: string | null, canvas: string, local = false
   const last = useRef<{ early: SeenCanvas; canvas: string }>(null);
   useLayoutEffect(() => {
     seen.local = local;
-    if (early) last.current = { early, canvas };
-    else if (last.current) {
+    if (early) {
+      last.current = { early, canvas };
+      standIns.set(canvas, early);
+    } else if (last.current) {
       if (last.current.canvas === canvas) seen.takeOver(last.current.early);
       last.current = null;
     }

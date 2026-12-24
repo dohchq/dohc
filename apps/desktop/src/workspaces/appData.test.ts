@@ -227,7 +227,68 @@ it("knows a read about this minute at midnight, and today's in the first minute 
   const [before, midnight, after] = await asks(minute, ...times);
   expect(midnight!.read).toBe(before!.read);
   expect(after).toEqual(before);
-  const [yesterday, first, later] = (await asks(day, ...times)) as { like?: string; or?: string }[];
-  expect(first!.or).toBe(yesterday!.like);
+  type Named = { read: string; like?: string; or?: string[] };
+  const [yesterday, first, later] = (await asks(day, ...times)) as Named[];
+  expect(first!.or).toContain(yesterday!.like);
   expect(later!.like).toBe(yesterday!.like);
+  const range = (now: Date) => ({ ...day(now), to: minute(now).at });
+  const [before2, midnight2] = (await asks(range, ...times)) as Named[];
+  expect([midnight2!.read, ...midnight2!.or!]).toContain(before2!.read);
+});
+
+it("counts two records the app made one after the other as its own, though the files are read later", async () => {
+  const events: AppData[] = [];
+  const scans: ((files: CollectionFile[]) => void)[] = [];
+  const paths = ["notes/a.md", "notes/b.md"];
+  const backend = {
+    request: async (_id: string, action: string) =>
+      action === "create" ? { path: paths[made++], momentId: "mine" } : events.length,
+    collectionFiles: () => new Promise((done) => scans.push(done)),
+  } as unknown as LocalAppLaunchBackend;
+  let made = 0;
+  const request = watchedRequest(backend, (event) => events.push(event));
+  const list = () => request("p", "list", { authorityRevision: 1 });
+  const looks = async (count: number) => expect.poll(() => scans.length).toBe(count);
+  const [a, b] = paths.map((path) => file(path, "text", "mine")) as [
+    CollectionFile,
+    CollectionFile,
+  ];
+  await list();
+  await looks(1);
+  scans[0]!([]);
+  await expect.poll(() => events.length).toBe(1);
+  await request("p", "create", { authorityRevision: 1 });
+  await list();
+  await looks(2);
+  await request("p", "create", { authorityRevision: 1 });
+  await list();
+  scans[1]!([a]);
+  await looks(3);
+  scans[2]!([a, b]);
+  await expect.poll(() => events.filter(({ kind }) => kind === "read").length).toBe(3);
+  const reads = events.filter(({ kind }) => kind === "read") as { token: string; from?: string }[];
+  expect(reads[1]!.from).toBe(reads[0]!.token);
+  expect(reads[2]!.from).toBe(reads[1]!.token);
+});
+
+it("does not call a read that was asked for before a write ended the newest", async () => {
+  let answer!: (value: unknown) => void;
+  const events: AppData[] = [];
+  const backend = {
+    request: (_id: string, _action: string, input: { operation: string }) =>
+      input.operation === "trips.list"
+        ? new Promise((done) => (answer = done))
+        : Promise.resolve({ result: null, revision: 5 }),
+    operation: (_id: string, _revision: number, name: string) => ({
+      dataset: "trips",
+      readOnly: name === "trips.list",
+    }),
+  } as unknown as LocalAppLaunchBackend;
+  const request = watchedRequest(backend, (event) => events.push(event));
+  const read = request("p", "invoke", { authorityRevision: 1, operation: "trips.list" });
+  await request("p", "invoke", { authorityRevision: 1, operation: "trips.add" });
+  answer({ result: [], revision: 4 });
+  await read;
+  expect(events.at(-1)).toMatchObject({ kind: "read", revision: 4 });
+  expect(events.at(-1)).not.toHaveProperty("newest");
 });

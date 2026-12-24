@@ -993,7 +993,7 @@ function Desk({
       flushSync(() =>
         edit(canvas, (now) => {
           const next = change(now);
-          if (seenIn !== null) seenCanvas(seenIn, canvas).repointed(now.cards, next.cards);
+          seenCanvas(seenIn, canvas)?.repointed(now.cards, next.cards);
           return next;
         }),
       ),
@@ -2380,7 +2380,7 @@ function Desk({
       }),
     }));
     if (!found) return;
-    if (seenIn !== null) seenCanvas(seenIn, target.canvas).restart(target.card);
+    seenCanvas(seenIn, target.canvas)?.restart(target.card);
     announce("Changed the widget to " + sourceName(chosen) + ".", target.canvas, step);
   }
   const section = sheet === "settings" ? (runtime.syncSettings ? "sync" : settingsPage) : sheet;

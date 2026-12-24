@@ -16,16 +16,16 @@ export const appFilesDigest = (files: readonly { path: string; sha256: string }[
 
 const DAY = 86_400_000;
 const NOW = 60_000;
+// More such times in one read all count as now.
+const MAX_BOTH = 4;
 const midnight = (at: number) => new Date(at).setHours(0, 0, 0, 0);
 const utcMidnight = (at: number) => Math.floor(at / DAY) * DAY;
 
 /**
  * A moment as its distance from now. The start or last second of a day is given in days, and this
- * moment, rounded to a minute or not, always the same way. In the minute after midnight it can be
- * both, and `days` picks.
+ * moment, rounded to a minute or not, always the same way.
  */
-function fromNow(at: number, now: number, days: boolean): string {
-  if (!days && Math.abs(at - now) < NOW) return "now";
+function fromNow(at: number, now: number): string {
   for (const start of [midnight, utcMidnight]) {
     // A second later, so the end of a day is the start of the next.
     const day = start(at + 1_000);
@@ -37,12 +37,21 @@ function fromNow(at: number, now: number, days: boolean): string {
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/;
 
-/** The input with each time in it given from now. `clock`: it holds this very moment. */
-function timeless(input: unknown, now: number, days: boolean): { input: unknown; clock: boolean } {
+/**
+ * The input with each time in it given from now. `clock`: it holds this very moment. `both`: how many
+ * of its times are this moment and the start of a day, as in the minute after midnight. Each bit of
+ * `days` takes one of them for the day.
+ */
+function timeless(input: unknown, now: number, days = 0) {
   let clock = false;
+  let both = 0;
   const take = (at: number) => {
-    clock ||= Math.abs(at - now) < NOW;
-    return fromNow(at, now, days);
+    const given = fromNow(at, now);
+    if (Math.abs(at - now) >= NOW) return given;
+    clock = true;
+    if (given === "now") return given;
+    both += 1;
+    return days & (1 << (both - 1)) ? given : "now";
   };
   const walk = (value: unknown): unknown => {
     if (typeof value === "string") {
@@ -65,24 +74,28 @@ function timeless(input: unknown, now: number, days: boolean): { input: unknown;
       return Object.fromEntries(Object.entries(value).map(([key, each]) => [key, walk(each)]));
     return value;
   };
-  return { input: walk(input), clock };
+  return { input: walk(input), clock, both };
 }
 
 /** What names a read. One that asks about this very moment is never asked the same way again. */
 function named(operation: unknown, input: unknown, now = Date.now()) {
-  const from = timeless(input, now, true);
+  const from = timeless(input, now);
   const read = hash([operation, input]);
   const like = hash([operation, from.input]);
   if (from.clock) {
-    const clock = hash([operation, timeless(input, now, false).input]);
-    return clock === like ? { read: clock } : { read: clock, or: like };
+    // Which of them the app means shows only in how it asked before.
+    const all = 1 << Math.min(from.both, MAX_BOTH);
+    const or = Array.from({ length: all - 1 }, (_, days) =>
+      hash([operation, timeless(input, now, days + 1).input]),
+    );
+    return { read: like, ...(or.length ? { or } : {}) };
   }
   return like === read ? { read } : { read, like };
 }
 
 type Invoke = { operation?: unknown; input?: unknown; dataset?: unknown };
 
-/** Call it as a read is asked for, and what it returns as its answer comes: whether none came between. */
+/** Call it as a read or write is asked for, and what it returns as it ends: whether none ended between. */
 export function askOrder() {
   const came = new Map<string, number>();
   return (dataset: string) => {
@@ -152,6 +165,8 @@ export function watchedRequest(
   // One look at the files at a time. Lists that end meanwhile share the next, which starts after them.
   let looking: Promise<unknown> = Promise.resolve();
   let next: Promise<readonly CollectionFile[]> | null = null;
+  // Lists are compared in turn, each with the one before it.
+  let turn: Promise<unknown> = Promise.resolve();
   const look = (publicationId: string, authorityRevision: number) =>
     (next ??= looking.then(() => {
       next = null;
@@ -196,15 +211,15 @@ export function watchedRequest(
       const before = held;
       const answer = await run();
       // After the answer, so the app never waits for it.
-      const compare = async () => {
-        if (!collectionFiles) return;
-        const files = await look(publicationId, authorityRevision);
+      const compare = async (files: Promise<readonly CollectionFile[]>, turn: Promise<unknown>) => {
+        const all = await files;
+        await turn;
         await Promise.all(creating);
-        const { token, rest } = (held = filesToken(files));
-        const same = rest === before?.rest;
+        const last = held;
+        const { token, rest } = (held = filesToken(all));
+        const from = rest === last?.rest ? last.token : rest;
         // The files may have changed since the answer. One that is still the same holds for them now.
-        const now = same || hash(await run()) === hash(answer);
-        const from = same ? before.token : rest;
+        const now = rest === before?.rest || hash(await run()) === hash(answer);
         onData({
           kind: "read",
           dataset: "files",
@@ -215,7 +230,8 @@ export function watchedRequest(
           at,
         });
       };
-      void compare().catch(() => {});
+      if (collectionFiles)
+        turn = compare(look(publicationId, authorityRevision), turn).catch(() => {});
       return answer;
     }
     if (action !== "invoke" && action !== "query") return run();
@@ -231,14 +247,14 @@ export function watchedRequest(
     if (!found) return run();
     // Someone the owner views the app as gets other answers than the owner does.
     const dataset = visitor ? `${found.dataset}:${visitor.user?.appUserId ?? ""}` : found.dataset;
+    const ended = asking(dataset);
     if (!found.readOnly)
       return writeData(onData, run, (answer) => ({
         dataset,
         revision: (answer as { revision?: unknown } | null)?.revision,
-      }));
-    const newest = asking(dataset);
+      })).finally(ended);
     const answer = await run();
-    const data = readData(dataset, asked, answer, newest());
+    const data = readData(dataset, asked, answer, ended());
     if (data) onData(data);
     return answer;
   };

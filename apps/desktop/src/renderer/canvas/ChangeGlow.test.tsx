@@ -639,6 +639,17 @@ it("lights a note changed back to an earlier version by someone else", () => {
   expect(seen.beat("a")).toBe(0);
   seen.file("a", b, true);
   expect(seen.beat("a")).toBeGreaterThan(0);
+  // Its editor read c and then b again before the file was checked.
+  seen.seen("a");
+  const end = seen.editing("a");
+  seen.edited("a", false, c.repeat(2));
+  seen.edited("a", false, b.repeat(2));
+  seen.file("a", b);
+  vi.advanceTimersByTime(5_000);
+  seen.seen("a");
+  end();
+  seen.file("a", c, true);
+  expect(seen.beat("a")).toBeGreaterThan(0);
   vi.useRealTimers();
 });
 
@@ -702,4 +713,47 @@ it("keeps what an unreadable record was over a restart", async () => {
   expect(again.beat("a")).toBe(0);
   again.items("a", "records", { one: "3", two: null });
   expect(again.beat("a")).toBeGreaterThan(0);
+});
+
+it("does not take its own write for a restored Collection when a read came while it was out", () => {
+  const seen = seenCanvas("own-write", "c");
+  seen.local = true;
+  const app = (revision: number, answer: string) =>
+    seen.app("a", { kind: "read", dataset: "d", read: "r", answer, revision, newest: true });
+  app(4, "x");
+  seen.app("a", { kind: "write", id: "w" });
+  app(4, "x");
+  seen.app("a", { kind: "wrote", id: "w", saved: { dataset: "d", revision: 5 } });
+  app(5, "y");
+  expect(seen.beat("a")).toBe(0);
+  const list = (revision: number, name: string, version: number) =>
+    seen.list(
+      "b",
+      { operationId: "read", input: {} },
+      {
+        result: { rows: [{ id: 1, version, name }], nextCursor: null },
+        revision,
+        asked: performance.now() + 1,
+      },
+    );
+  list(4, "x", 1);
+  const ended = seen.writing("b");
+  list(4, "x", 1);
+  ended([{ result: { id: 1, version: 2 }, revision: 5 }]);
+  list(5, "y", 2);
+  expect(seen.beat("b")).toBe(0);
+});
+
+it("starts a widget over that was pointed elsewhere before it was known who looks", async () => {
+  const known = seenCanvas("pointed", "p");
+  await change(known, "old");
+  function Page({ home }: { home: string | null }) {
+    useSeenCanvas(home, "p");
+    return null;
+  }
+  const view = render(<Page home={null} />);
+  seenCanvas(null, "p")!.restart("a");
+  view.rerender(<Page home="pointed" />);
+  await change(known, "new");
+  expect(known.beat("a")).toBe(0);
 });

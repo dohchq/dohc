@@ -4266,8 +4266,8 @@ const AppDataRead = {
   read: z.string(),
   // The same read with each time in it given from now, for an app that asks about now or today.
   like: z.string().optional(),
-  // The same read again, for one whose time is both now and the start of a day.
-  or: z.string().optional(),
+  // The other names of a read with a time that is both now and the start of a day.
+  or: z.array(z.string()).optional(),
   answer: z.string(),
   // It was asked for after every earlier answer had come.
   newest: z.boolean().optional(),

@@ -161,7 +161,8 @@ it("marks a record moved in or out of a filter once, though both views show it",
   expect(read(restart(list), 6, [row(2, "ab", 2)], { search: "a" })).toBe(false);
   list = start();
   expect(read(list, 6, [row(2, "ab", 2)], { search: "a" })).toBe(true);
-  expect(read(list, 6, rows)).toBe(true);
+  expect(read(restart(list), 6, rows)).toBe(false);
+  expect(read(list, 7, rows)).toBe(true);
   // Something else changed since, so why it left is not known.
   list = start();
   read(list, 6, rows);
@@ -192,4 +193,6 @@ it("marks what a restored Collection changed, and what changes after it", () => 
   expect(back(list, 4, [row(1, "a")], true)).toBe(true);
   expect(back(list, 4, [row(1, "a")], true)).toBe(false);
   expect(back(list, 5, [row(1, "c", 2)], true)).toBe(true);
+  expect(back(list, 0, [], true)).toBe(true);
+  expect(back(restart(list), 0, [], true)).toBe(false);
 });

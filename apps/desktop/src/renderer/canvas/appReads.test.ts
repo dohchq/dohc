@@ -172,7 +172,7 @@ it("compares today's answer with yesterday's, though the date it asks for is ano
   expect(answered(reads, dated(5, 1, "none"))).toBe(false);
 });
 
-it.each([1.5, -1, Number.MAX_VALUE, "4"])("drops a record with a damaged revision: %s", (bad) => {
+it.each([1.5, -2, Number.MAX_VALUE, "4"])("drops a record with a damaged revision: %s", (bad) => {
   expect(AppReads.safeParse({ d: { reads: [["r", "a", bad]], own: [] } }).success).toBe(false);
 });
 
@@ -196,6 +196,7 @@ it("marks what a restored Collection changed, and what changes after it", () => 
   expect(answered(reads, { ...at(4, "a"), newest: true })).toBe(false);
   expect(answered(reads, at(4, "x", "other"))).toBe(false);
   expect(answered(reads, { ...at(5, "c"), newest: true })).toBe(true);
+  expect(answered(restart(reads), { ...at(0, "none"), newest: true })).toBe(true);
 });
 
 it("takes a record the app made quietly, and marks its deletion by someone else after a restart", () => {
@@ -211,7 +212,7 @@ it("takes a record the app made quietly, and marks its deletion by someone else 
 it("compares a time that is both now and today with the one of them answered last", () => {
   const both = (revision: number, answer: string) => ({
     ...at(revision, answer, "now"),
-    or: "day",
+    or: ["day"],
   });
   const daily: AppReads = {};
   answered(daily, both(4, "old"));
@@ -222,4 +223,9 @@ it("compares a time that is both now and today with the one of them answered las
   answered(clock, at(6, "latest", "now"));
   expect(answered(clock, both(7, "latest"))).toBe(false);
   expect(answered(clock, both(8, "newer"))).toBe(true);
+  // The afternoon's answer is the later one, though nothing changed the Collection.
+  const count: AppReads = {};
+  answered(count, both(4, "1"));
+  answered(count, at(4, "0", "day"));
+  expect(answered(count, both(5, "1"))).toBe(true);
 });
