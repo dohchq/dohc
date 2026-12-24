@@ -2778,13 +2778,14 @@ export function createWorkspaceEngineCapture(
     const at = versionChanges;
     const active = await engine.getActiveVersion({ workspaceId });
     const versionId = active?.id ?? ENGINE_MAIN_VERSION_ID;
-    if (at === versionChanges) confirmedVersionId = versionId;
+    if (at === versionChanges && at % 2 === 0) confirmedVersionId = versionId;
     return versionId;
   }
 
   // What withOpenVersion answers. Only this capture changes the open version, so it
   // stays true while the engine is down. A read that overlaps a change confirms nothing.
   let confirmedVersionId: string | null = null;
+  // Goes up as a change starts and again as it ends, so it is odd during one.
   let versionChanges = 0;
   async function openVersion(
     engine: Pick<VersionedTextStore, "setActiveVersion">,

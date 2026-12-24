@@ -1059,7 +1059,7 @@ describe("a person's own file writes", () => {
         const path = join(rootPath, relativePath);
         await mkdir(dirname(path), { recursive: true });
         await writeFile(path, "first");
-        const daemon = { down: false, refuses: "" };
+        const daemon = { down: false, refuses: "", asked: () => Promise.resolve() };
         const engine = createWorkspaceEngineCapture({
           workspaceId,
           rootPath,
@@ -1068,7 +1068,8 @@ describe("a person's own file writes", () => {
             rootPath,
             workspaceId,
             loopback: new VersionedLoopbackEngine(),
-            beforeRequest: ({ method }) => {
+            beforeRequest: async ({ method }) => {
+              if (method === daemon.refuses) await daemon.asked();
               if (daemon.down || method === daemon.refuses)
                 throw new EngineDaemonUnavailableError("The engine stopped.");
             },
@@ -1127,6 +1128,21 @@ describe("a person's own file writes", () => {
         try {
           await engine.listVersions();
           daemon.refuses = "versions.setActive";
+          await expect(engine.createVersion("Draft")).rejects.toThrow();
+          daemon.down = true;
+          await expect(save("main")).resolves.toEqual(changed);
+          expect(await onDisk()).toBe("first");
+        } finally {
+          await stop();
+        }
+      });
+
+      it("lands nowhere when the versions were listed during that change", async () => {
+        const { engine, daemon, save, onDisk, stop } = await setup();
+        try {
+          await engine.listVersions();
+          daemon.refuses = "versions.setActive";
+          daemon.asked = async () => void (await engine.listVersions());
           await expect(engine.createVersion("Draft")).rejects.toThrow();
           daemon.down = true;
           await expect(save("main")).resolves.toEqual(changed);
