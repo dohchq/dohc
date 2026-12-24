@@ -47,22 +47,23 @@ async function asked(show = async (): Promise<void> => {}, more: CopyStep[] = []
     ...more,
   ];
   const merge = vi.fn<WaitingMerge["merge"]>(async () => ({
-    ...{ ok: true, name: "work", workspace: "Trip", changes: [], changesTotal: 0 },
-    ...{ notApproved: [], notApprovedTotal: 0, notMerged: [] },
+    ...{ ok: true, outcome: "merged", name: "work", workspace: "Trip" },
+    ...{ changes: [], changesTotal: 0, notApproved: [], notApprovedTotal: 0, notMerged: [] },
   }));
+  const answered = vi.fn<WaitingMerge["answered"]>(async () => {});
   const reviews = createPrivateCopyReviews({ changed: () => {}, show, now: () => 1 });
   const question: WaitingMerge = {
     copy: { id: "copy", name: "work", rootPath: copyRoot },
     workspace: { workspaceId: "trip", name: "Trip", rootPath: workspaceRoot },
-    ...{ steps, notMerged: [".env"], merge },
+    ...{ steps, notMerged: [".env"], merge, answered },
   };
-  const answer = reviews.ask(question);
+  const { answer } = reviews.ask(question);
   const reviewId = reviews.list("trip").reviews[0]!.reviewId;
-  return { reviews, reviewId, question, answer, merge, steps, copyRoot };
+  return { reviews, reviewId, question, answer, merge, answered, steps, copyRoot };
 }
 
 it("shows each file as the merge would write it, and writes only what a person keeps", async () => {
-  const { reviews, reviewId, answer, merge, steps, copyRoot } = await asked(undefined, [
+  const { reviews, reviewId, answer, merge, answered, steps, copyRoot } = await asked(undefined, [
     { path: "seats.md", change: "deleted", before: picture },
     edited("a.json", "{}\n", "{ a }\n"),
     { path: "b.json", change: "added", after: text("{}\n") },
@@ -101,6 +102,7 @@ it("shows each file as the merge would write it, and writes only what a person k
   });
   expect(merge).toHaveBeenCalledWith([steps[1], steps[2], steps[4], steps[5], steps[7]]);
   expect(await answer).toMatchObject({ ok: true });
+  expect(answered).toHaveBeenCalledExactlyOnceWith(await answer);
   expect(reviews.isWaiting("copy")).toBe(false);
 });
 
@@ -116,8 +118,10 @@ it("answers whoever asked when no window can, or when dohc closes", async () => 
     reason: expect.stringContaining("dohc closed"),
   });
   expect(open.merge).not.toHaveBeenCalled();
+  // Nobody answered, so there is no answer to keep.
+  expect(open.answered).not.toHaveBeenCalled();
   // An agent can still ask while dohc closes.
-  expect(await open.reviews.ask(open.question)).toMatchObject({ code: "declined" });
+  expect(await open.reviews.ask(open.question).answer).toMatchObject({ code: "declined" });
   const removed = await asked();
   removed.reviews.forget("other");
   expect(removed.reviews.isWaiting("copy")).toBe(true);
@@ -129,14 +133,14 @@ it("finishes a merge a person approved before dohc closes", async () => {
   const show = vi.fn(async () => {});
   const { reviews, reviewId, merge } = await asked(show);
   // Asking again shows the question again.
-  expect(reviews.remind("copy")).toBe(true);
+  expect(reviews.remind("copy")).toMatchObject({ notMerged: [".env"] });
   expect(show).toHaveBeenCalledTimes(2);
   const written = Promise.withResolvers<never>();
   merge.mockReturnValue(written.promise);
   const settled = reviews.settle({ workspaceId: "trip", reviewId, decision: "merge" });
   // Nobody can answer it twice, and its copy stays busy.
   expect(reviews.list("trip")).toEqual({ reviews: [] });
-  expect(reviews.remind("copy")).toBe(true);
+  expect(reviews.remind("copy")).toMatchObject({ notMerged: [".env"] });
   expect(show).toHaveBeenCalledTimes(2);
   let closed = false;
   const closing = reviews.close().then(() => (closed = true));

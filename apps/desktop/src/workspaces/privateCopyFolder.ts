@@ -1,0 +1,65 @@
+import { createHash } from "node:crypto";
+import { lstat, readdir, realpath } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve } from "node:path";
+import { folderSegment } from "../ipc/workspaceRegistryIpc";
+
+// Where a workspace's private copies go: ~/dohc-copies/Shop-1a2b3c4d/<copy>.
+// A run dohc starts may work in its workspace's folder, so no two workspaces
+// share one, and the names hold nothing an agent tool's rules read as a pattern.
+
+// Short enough that the rules for many copies still fit a Windows command.
+const LONGEST_NAME = 40;
+
+function safeName(name: string): string | null {
+  const safe = name.normalize("NFC").replace(/[^\p{L}\p{M}\p{N}._ -]+/gu, " ");
+  return folderSegment([...safe.trim()].slice(0, LONGEST_NAME).join(""));
+}
+
+/** The real path of a folder that may not exist yet. */
+async function realPlace(path: string): Promise<string> {
+  const missing: string[] = [];
+  for (let at = resolve(path); ; at = dirname(at)) {
+    const real = await realpath(at).catch(() => null);
+    if (real !== null) return join(real, ...missing);
+    if (dirname(at) === at) return resolve(path);
+    missing.unshift(basename(at));
+  }
+}
+
+/** The end of its name is the workspace's own, so a renamed workspace keeps its folder. */
+export async function copiesFolderOf(
+  home: string,
+  workspace: { workspaceId: string; name: string },
+): Promise<string> {
+  const id = createHash("sha256").update(workspace.workspaceId).digest("hex").slice(0, 8);
+  const made = (await readdir(home).catch(() => [])).find((name) => name.endsWith(`-${id}`));
+  return realPlace(join(home, made ?? `${safeName(workspace.name) ?? "Workspace"}-${id}`));
+}
+
+/** A folder for a new copy, where nothing is yet, not even a link. Null when the name has no use. */
+export async function newCopyFolder(folder: string, name: string): Promise<string | null> {
+  const segment = safeName(name);
+  if (segment === null) return null;
+  for (let attempt = 1; attempt < 100; attempt += 1) {
+    const path = join(folder, attempt === 1 ? segment : `${segment} ${attempt}`);
+    const there = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (there === null) return path;
+  }
+  return null;
+}
+
+/** Whether the folder dohc made is the one it chose, not where a link led. */
+export async function isAt(made: string, chosen: string): Promise<boolean> {
+  return relative(await realPlace(dirname(chosen)), await realpath(made)) === basename(chosen);
+}
+
+/** Whether every agent tool reads this folder's path in a rule as it is, never as a pattern. */
+export function fitsToolRules(folder: string): boolean {
+  const windows = process.platform === "win32";
+  if (windows ? !/^[a-z]:\\/iu.test(folder) : folder.includes("\\")) return false;
+  const path = windows ? folder.slice(2).replaceAll("\\", "/") : folder;
+  return /^[\p{L}\p{M}\p{N}._ @+/-]+$/u.test(path);
+}

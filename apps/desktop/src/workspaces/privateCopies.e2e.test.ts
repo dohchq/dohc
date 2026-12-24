@@ -11,7 +11,7 @@ import {
   utimes,
   writeFile,
 } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { initializeAppDatabase } from "@dohc/app-backend-runtime";
 import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
@@ -116,7 +116,8 @@ async function open(files: Files, answer: Answer) {
         }),
         write: async (approved) => void (await world.write(approved)),
       }),
-      freeFolder: async (workspace, name) => join(home, "copies", workspace, name),
+      copiesHome: () => join(home, "copies"),
+      stateDir: () => stateDir,
       createFolder: (rootPath) =>
         createWorkspaceFolder({
           rootPath,
@@ -330,6 +331,59 @@ it.skipIf(engine.missing)(
     }
   },
 );
+
+it.skipIf(engine.missing)("tells a run that dohc asked, and later what a person said", async () => {
+  const said = Promise.withResolvers<boolean>();
+  const w = await open({ "a.txt": "a\n" }, () => said.promise);
+  try {
+    const run = { ...w.inWorkspace, runIn: "real" };
+    const last = async () => {
+      const list = await w.copies.list(run);
+      return list.ok ? list.copies.map(({ lastMerge }) => lastMerge) : list;
+    };
+    const copy = await w.create("work");
+    expect(await last()).toEqual([undefined]);
+    expect(await w.copies.forRun({ workspaceId: "real", name: "Shop" }, { make: false })).toEqual({
+      folder: resolve(dirname(copy.root)),
+      copies: ["work"],
+    });
+    await copy.put({ "a.txt": "a2\n" });
+
+    const asked = await w.copies.merge({ name: "work" }, run);
+    expect(asked).toMatchObject({
+      outcome: "asked",
+      asked: [{ path: "a.txt", change: "edited" }],
+      askedTotal: 1,
+    });
+    // It can ask again and hear the same. Another workspace's run can't, even in the copy.
+    expect(await w.copies.merge({ name: "work" }, run)).toEqual(asked);
+    const other = { cwd: copy.root, workspaceId: null, runIn: "other" };
+    expect(await w.copies.merge({}, other)).toMatchObject({ code: "not-found" });
+    expect(await w.copies.list(other)).toMatchObject({ copies: [] });
+    expect(await w.copies.create({ name: "b" }, { ...run, runIn: "other" })).toMatchObject({
+      code: "workspace",
+    });
+    expect(await last()).toEqual([{ askedAtMs: 1, state: "waiting" }]);
+    expect(await onDisk(w.real.root)).toEqual({ "a.txt": "a\n" });
+
+    said.resolve(true);
+    await vi.waitFor(async () =>
+      expect(await last()).toEqual([{ askedAtMs: 1, state: "merged", files: 1, leftOut: 0 }]),
+    );
+    expect(await onDisk(w.real.root)).toEqual({ "a.txt": "a2\n" });
+    // The answer outlasts dohc, and the next one takes its place.
+    w.restart();
+    w.world.answer = async () => false;
+    await copy.put({ "a.txt": "a3\n" });
+    expect(await copy.merge()).toMatchObject({ code: "declined" });
+    w.restart();
+    expect(await last()).toMatchObject([
+      { state: "not-merged", reason: expect.stringContaining("wasn't approved") },
+    ]);
+  } finally {
+    await w.real.stop();
+  }
+});
 
 it.skipIf(engine.missing)("merges only the files a person keeps", async () => {
   const w = await open({ "a.txt": "a\n", "b.txt": "b\n", "c.txt": "c\n" }, async ({ files }) =>

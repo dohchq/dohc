@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { readFile, realpath, stat } from "node:fs/promises";
-import { basename, dirname, join, resolve } from "node:path";
+import { mkdir, readFile, realpath, stat } from "node:fs/promises";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import {
   PRIVATE_COPY_LISTED_FILES,
   type PrivateCopyCreateInput,
@@ -8,6 +8,7 @@ import {
   type PrivateCopyFinishInput,
   type PrivateCopyFinishResult,
   type PrivateCopyInput,
+  type PrivateCopyLastMerge,
   type PrivateCopyListResult,
   type PrivateCopyMergeResult,
   type PrivateCopyRecords,
@@ -52,7 +53,8 @@ import {
   type OpenFolder,
 } from "./privateCopyFiles";
 import { takeRecords, type WorkspaceCollections } from "./privateCopyRecords";
-import { changeOf, type PrivateCopyReviews } from "./privateCopyReviews";
+import { changeOf, type PrivateCopyReviews, type WaitingMerge } from "./privateCopyReviews";
+import { copiesFolderOf, fitsToolRules, isAt, newCopyFolder } from "./privateCopyFolder";
 import type { LocalStateWorkspace } from "./workspaceLocalState";
 import { folderAround } from "./workspaceRootIdentity";
 
@@ -75,6 +77,18 @@ const Row = z.object({
   empty: z.literal(true).optional(),
   // Set while a merge writes, so one that dohc never finished is known.
   merging: z.literal(true).optional(),
+  // The last time dohc asked a person about a merge, and what they answered.
+  asked: z
+    .object({
+      atMs: z.number().int().nonnegative(),
+      answer: z
+        .union([
+          z.object({ files: z.number(), leftOut: z.number() }),
+          z.object({ reason: z.string().min(1) }),
+        ])
+        .optional(),
+    })
+    .optional(),
   // What the last update found both changed, until someone chooses.
   conflicts: z
     .array(
@@ -108,6 +122,8 @@ export interface CopiedWorkspace {
 export interface CopyCaller {
   cwd: string;
   workspaceId: string | null;
+  /** The workspace of the run dohc started, when that is who calls. */
+  runIn?: string;
 }
 
 export interface PrivateCopiesDependencies {
@@ -118,8 +134,10 @@ export interface PrivateCopiesDependencies {
   /** What the workspace is called now, or null when dohc no longer lists it. */
   workspaceName(workspaceId: string): string | null;
   workspaceRoots(): readonly string[];
-  /** A free folder for a new copy, outside every workspace, or null. */
-  freeFolder(workspaceName: string, name: string): Promise<string | null>;
+  /** The folder that holds every workspace's copies. */
+  copiesHome(): string;
+  /** dohc's own folder, which no run may write in. */
+  stateDir(): string;
   createFolder(rootPath: string): Promise<CreatedWorkspace>;
   /** Which folder is there, while it's still the one dohc made for this copy and may be moved. */
   copyFolder(copy: { workspaceId: string; rootPath: string }): Promise<string | null>;
@@ -136,6 +154,14 @@ export interface PrivateCopiesDependencies {
 }
 
 export type PrivateCopies = ReturnType<typeof createPrivateCopies>;
+
+/** Where a run may work in its workspace's private copies. */
+export interface RunCopies {
+  /** The real path of the folder they are in. */
+  folder: string;
+  /** The names of the folders in it now, newest first. */
+  copies: string[];
+}
 
 class Refused extends Error {
   constructor(readonly answer: PrivateCopyRefusal) {
@@ -203,6 +229,8 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
   // folder may hold a workspace dohc no longer lists, or a copy someone moved:
   // both keep their id. Null outside every workspace.
   async function speaksFor(caller: CopyCaller): Promise<string | null> {
+    // A run works for one workspace, whatever folder its commands start in.
+    if (caller.runIn !== undefined) return caller.runIn;
     const listed = (await around(caller.cwd))?.workspaceId ?? caller.workspaceId;
     if (listed !== null) return listed;
     const folder = await realpath(caller.cwd).catch(() => null);
@@ -224,7 +252,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
   async function find(name: string | undefined, caller: CopyCaller): Promise<Row> {
     if (name === undefined) {
       const here = await around(caller.cwd);
-      if (here) return here;
+      if (here && (caller.runIn ?? here.workspaceId) === here.workspaceId) return here;
       throw refuse("not-found", "Name a copy, or run this in a copy's folder.");
     }
     const from = await speaksFor(caller);
@@ -332,6 +360,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
     const notApproved = [...new Set(left)].sort();
     return {
       ok: true as const,
+      outcome: "merged" as const,
       name: row.name,
       workspace: workspaceOf(row),
       changes: listed(inPathOrder(chosen)),
@@ -341,6 +370,29 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
       notMerged: listed(notMerged),
     };
   };
+
+  type Question = Pick<WaitingMerge, "steps" | "notMerged">;
+  const askedAbout = (row: Row, { steps, notMerged }: Question) => ({
+    ok: true as const,
+    outcome: "asked" as const,
+    message: `dohc asked the person at this computer about ${counted(steps.length)} in ${row.name}. Nothing is merged yet.`,
+    name: row.name,
+    workspace: workspaceOf(row),
+    asked: listed(inPathOrder(steps)),
+    askedTotal: steps.length,
+    notMerged: listed(notMerged),
+  });
+  function lastMerge({ id, asked }: Row): { lastMerge?: PrivateCopyLastMerge } {
+    if (!asked) return {};
+    const { atMs: askedAtMs, answer } = asked;
+    if (!answer) {
+      const state = dependencies.reviews.isWaiting(id) ? "waiting" : "unanswered";
+      return { lastMerge: { askedAtMs, state } };
+    }
+    return {
+      lastMerge: { askedAtMs, state: "files" in answer ? "merged" : "not-merged", ...answer },
+    };
+  }
 
   // Writes what a person approved, once each of those files is still what they
   // saw. Work may go on in the copy's other files.
@@ -439,11 +491,16 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
     { name, empty }: PrivateCopyCreateInput,
   ): Promise<PrivateCopyCreateResult> {
     const source = await readCopySource(workspace.rootPath, { leave: new Set() });
-    const folder = await dependencies.freeFolder(workspace.name, name);
+    const folder = await newCopyFolder(
+      await copiesFolderOf(dependencies.copiesHome(), workspace),
+      name,
+    );
     if (folder === null)
       throw refuse("failed", `dohc can't make a folder named ${name}. Choose another name.`);
     await assertSeparateDestination(folder, dependencies.workspaceRoots());
     const created = await dependencies.createFolder(folder);
+    if (!(await isAt(created.rootPath, folder)))
+      throw refuse("failed", `Something else took the place of ${folder}. Try again.`);
     const row: Row = {
       id: created.workspaceId,
       name,
@@ -522,11 +579,34 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
         if (await holds(rootPath, row.rootPath)) throw refusal(row, "holds");
     },
 
+    /**
+     * The copies a run of this workspace may work in. Null when dohc can't open
+     * that folder to it safely, and the run starts without. Some tools take only
+     * a folder that is there, so `make` makes it.
+     */
+    async forRun(
+      workspace: { workspaceId: string; name: string },
+      { make }: { make: boolean },
+    ): Promise<RunCopies | null> {
+      const folder = await copiesFolderOf(dependencies.copiesHome(), workspace);
+      if (!fitsToolRules(folder)) return null;
+      await assertSeparateDestination(folder, [
+        ...dependencies.workspaceRoots(),
+        dependencies.stateDir(),
+      ]);
+      if (make) await mkdir(folder, { recursive: true });
+      const copies = (await rows())
+        .filter(({ rootPath }) => relative(folder, dirname(rootPath)) === "")
+        .sort((a, b) => b.createdAtMs - a.createdAtMs)
+        .map(({ rootPath }) => basename(rootPath));
+      return { folder, copies };
+    },
+
     create: (input: PrivateCopyCreateInput, caller: CopyCaller): Promise<PrivateCopyCreateResult> =>
       answering(async () => {
         if (await around(caller.cwd))
           throw refuse("workspace", "This folder is a private copy. Run this in the workspace.");
-        if (caller.workspaceId === null)
+        if (caller.workspaceId === null || caller.workspaceId !== (await speaksFor(caller)))
           throw refuse("workspace", "Run this in the folder of the workspace to copy.");
         const workspace = await dependencies.workspace(caller.workspaceId);
         return runInKeyedLane(lanes, `create:${workspace.workspaceId}`, async () => {
@@ -560,6 +640,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
                 ? ("incomplete" as const)
                 : ("ready" as const),
             mergeStopped: row.merging === true,
+            ...lastMerge(row),
           })),
         );
         return { ok: true as const, copies };
@@ -599,6 +680,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
             conflicts: listed(pathsOf(row.conflicts)),
             notMerged: listed(notMerged),
             mergeStopped: row.merging === true,
+            ...lastMerge(row),
           };
         }),
       ),
@@ -636,19 +718,27 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
         }),
       ),
 
-    /** Asks a person, who can take their time, and answers once it merged. */
+    /**
+     * Asks a person, who can take their time, and answers once it merged. A run
+     * has a time limit, so it hears that dohc asked and can end.
+     */
     async merge(
       input: PrivateCopyInput,
       caller: CopyCaller,
       signal?: AbortSignal,
     ): Promise<PrivateCopyMergeResult> {
-      const asked = await inCopy(input, caller, (row) =>
-        inFolder(row, async (copy) => {
-          if (dependencies.reviews.remind(row.id))
+      const isRun = caller.runIn !== undefined;
+      type Answer = Promise<PrivateCopyMergeResult>;
+      const question = await inCopy(input, caller, (row) =>
+        inFolder(row, async (copy): Promise<{ ok: true; answer: Answer }> => {
+          const waiting = dependencies.reviews.remind(row.id);
+          if (waiting) {
+            if (isRun) return { ok: true, answer: Promise.resolve(askedAbout(row, waiting)) };
             throw refuse(
               "busy",
               `dohc is already asking about ${row.name}. A person answers in ${workspaceOf(row)}, under Notices.`,
             );
+          }
           const { conflicts } = await update(row, copy);
           if (conflicts.length > 0)
             throw refuse(
@@ -661,9 +751,11 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
             const { steps, notMerged } = found;
             if (steps.length === 0) {
               if (row.merging) await patch(row.id, { merging: undefined });
-              return { ok: true as const, answer: Promise.resolve(merged(row, found, [], [])) };
+              return { ok: true, answer: Promise.resolve(merged(row, found, [], [])) };
             }
-            const answer = dependencies.reviews.ask({
+            const atMs = dependencies.now();
+            await patch(row.id, { asked: { atMs } });
+            const { shown, answer } = dependencies.reviews.ask({
               copy: { id: row.id, name: row.name, rootPath: row.rootPath },
               workspace: {
                 workspaceId: row.workspaceId,
@@ -678,14 +770,28 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
                     write(now, { steps, workspaceFolder: workspace.rootPath }, chosen),
                   ),
                 ),
+              answered: (given) =>
+                patch(row.id, {
+                  asked: {
+                    atMs,
+                    answer: given.ok
+                      ? { files: given.changesTotal, leftOut: given.notApprovedTotal }
+                      : { reason: given.reason },
+                  },
+                }),
             });
-            return { ok: true as const, answer };
+            if (!isRun) return { ok: true, answer };
+            // Without a window, or once someone answered, the answer is there.
+            const heard = shown.then((): Answer | PrivateCopyMergeResult =>
+              dependencies.reviews.isWaiting(row.id) ? askedAbout(row, found) : answer,
+            );
+            return { ok: true, answer: heard };
           });
         }),
       );
-      if (!asked.ok) return asked;
+      if (!question.ok) return question;
       // Whoever asked may leave, such as an agent whose client gave up. The question stays.
-      return signal ? abortable(asked.answer, signal) : asked.answer;
+      return signal ? abortable(question.answer, signal) : question.answer;
     },
 
     finish: (input: PrivateCopyFinishInput, caller: CopyCaller): Promise<PrivateCopyFinishResult> =>

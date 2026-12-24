@@ -41,6 +41,25 @@ describe("agent launch profiles", () => {
     ]);
     expect(launchCommand(profile)).toBe("/usr/local/bin/claude");
   });
+  it("lets Claude Code work in its workspace's private copies, but not in what dohc keeps there", () => {
+    const claude = { tool: "claude", executable: "/usr/local/bin/claude" } as const;
+    const rules = (folder: string, readOnly = false) =>
+      agentProfileArguments(
+        claude,
+        ...([[], readOnly, false, undefined, undefined, false, folder] as const),
+      ).filter((argument) => argument.includes("(//"));
+    const inCopies = "//c/Users/Sam Lee/dohc-copies/Shop-1a2b3c4d/*";
+    expect(rules("C:\\Users\\Sam Lee\\dohc-copies\\Shop-1a2b3c4d")).toEqual([
+      `Read(${inCopies}/**)`,
+      `Edit(${inCopies}/**)`,
+      `Edit(${inCopies}/.dohc/**)`,
+      `Edit(${inCopies}/.codex/**)`,
+    ]);
+    expect(rules("/home/sam/dohc-copies/Shop-1a2b3c4d")[0]).toBe(
+      "Read(//home/sam/dohc-copies/Shop-1a2b3c4d/*/**)",
+    );
+    expect(rules("/home/sam/dohc-copies/Shop-1a2b3c4d", true)).toEqual([]);
+  });
   it("adds command tools only to a Claude Code run that may write and has them allowed", () => {
     const claude = { tool: "claude", executable: "/usr/local/bin/claude" } as const;
     expect(agentProfileArguments(claude, [], false, true).slice(6, 12)).toEqual([

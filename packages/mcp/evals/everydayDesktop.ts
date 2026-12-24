@@ -2596,10 +2596,13 @@ export async function createEverydayDesktop(
         else await writeWorkspaceText(root, path, found.after.get(path)!, onWrite);
       return {
         ok: true,
+        outcome: "merged",
         name: found.copy.name,
         workspace: "Everyday",
         changes: found.changes,
         changesTotal: found.changes.length,
+        notApproved: [],
+        notApprovedTotal: 0,
         notMerged: [],
       };
     },

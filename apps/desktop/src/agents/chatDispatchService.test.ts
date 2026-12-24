@@ -150,6 +150,7 @@ interface FixtureOptions {
   noticeFailures?: Error[];
   syncPaused?: boolean;
   reportRunFails?: boolean;
+  privateCopiesFor?: ChatDispatchServiceOptions["privateCopiesFor"];
   // Each record of an owed notice takes the next error, if any, and fails.
   owedAddFailures?: Error[];
 }
@@ -591,6 +592,7 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     ],
     agentMemory: createAgentMemory(() => join(stateRoot, "agent-memory.json")),
     runModelFor: runModels.modelFor,
+    privateCopiesFor: options.privateCopiesFor,
     agentToolVersion: async () =>
       options.claudeVersion === undefined ? "2.1.317" : options.claudeVersion,
     stateDir: () => stateRoot,
@@ -991,8 +993,10 @@ describe("chatDispatchService", () => {
     expect(firstMessages.some((message) => message.body.startsWith("⚠"))).toBe(false);
   });
 
-  it("lets commands into a person's run when allowed, never into an automation's run or a test", async () => {
+  it("lets commands and private copies into a person's run, never into an automation's run or a test", async () => {
+    const copies = resolve("dohc-copies", "Shop-1a2b3c4d");
     const fixture = await createFixture({
+      privateCopiesFor: async () => ({ folder: copies, copies: [] }),
       runner: {
         command: "",
         profile: { tool: "claude", executable: resolve("test-claude.exe") },
@@ -1009,6 +1013,11 @@ describe("chatDispatchService", () => {
     expect(fixture.spawnCalls[0]!.args).toEqual(
       expect.arrayContaining(["Edit(/**)", "mcp__dohc", "Bash", "PowerShell"]),
     );
+    const mentionsCopies = (call: SpawnCall) => [
+      call.args.some((argument) => argument.includes("Shop-1a2b3c4d")),
+      call.process.stdinText?.includes("dohc_merge_private_copy"),
+    ];
+    expect(mentionsCopies(fixture.spawnCalls[0]!)).toEqual([true, true]);
     await linkAgentReply(fixture, asked.threadId, personRun.run.runId);
     fixture.spawnCalls[0]!.process.emitExit(0);
     await vi.waitFor(() => expect(fixture.service.hasLiveRun(WORKSPACE_ID)).toBe(false));
@@ -1047,6 +1056,7 @@ describe("chatDispatchService", () => {
       expect(call.args).not.toContain("Bash");
       expect(call.args).not.toContain("PowerShell");
       expect(call.args.slice(-3)).toEqual(["Read,Grep,Glob", "--allowedTools", "mcp__dohc"]);
+      expect(mentionsCopies(call)).toEqual([false, false]);
     }
   });
 

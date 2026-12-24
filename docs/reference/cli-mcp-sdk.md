@@ -1128,13 +1128,13 @@ Returns `{ ok: true, name, workspace, folder, files, leftOut, leftOutTotal, reco
 
 ### `dohc_list_private_copies`
 
-List this workspace's private copies, with each one's folder and state. mergeStopped means a merge wrote only some of its files. Owner workspace only.
+List this workspace's private copies, with each one's folder and state. mergeStopped means a merge wrote only some of its files. lastMerge says what a person answered the last time dohc asked them to merge it. Owner workspace only.
 
 Private copies are the workspace owner's, so a shared view does not offer this tool.
 
 No arguments.
 
-Returns `{ ok: true, copies: { name, workspace, folder, createdAtMs, state, mergeStopped }[] } | { ok: false, code, reason, paths? }`.
+Returns `{ ok: true, copies: { name, workspace, folder, createdAtMs, state, mergeStopped, lastMerge? }[] } | { ok: false, code, reason, paths? }`.
 
 ### `dohc_update_private_copy`
 
@@ -1154,7 +1154,7 @@ Private copies are the workspace owner's, so a shared view does not offer this t
 
 - `name`: `string`. Required.
 
-Returns `{ ok: true, name, workspace, folder, workspaceFolder, changes: { path, change, from?, edited?: true }[], changesTotal, conflicts, notMerged, mergeStopped } | { ok: false, code, reason, paths? }`.
+Returns `{ ok: true, name, workspace, folder, workspaceFolder, changes: { path, change, from?, edited?: true }[], changesTotal, conflicts, notMerged, mergeStopped, lastMerge?: { askedAtMs, state, files?, leftOut?, reason? } } | { ok: false, code, reason, paths? }`.
 
 ### `dohc_resolve_private_copy`
 
@@ -1170,13 +1170,13 @@ Returns `{ ok: true, name, path, conflicts } | { ok: false, code, reason, paths?
 
 ### `dohc_merge_private_copy`
 
-Ask the person at this computer to merge the private copy called name into the workspace. Only they can approve, in dohc. This call is how you ask, so say what changed and make it without a yes in chat first. It updates the copy first, then waits for their answer. notApproved lists the files they left out, which stay in the copy. If your client stops waiting, the question stays open, and dohc_review_private_copy lists what the workspace still lacks. A Data Collection's records never merge. Owner workspace only.
+Ask the person at this computer to merge the private copy called name into the workspace. Only they can approve, in dohc. This call is how you ask, so say what changed and make it without a yes in chat first. It updates the copy first, then waits for their answer. outcome merged means they approved, and notApproved lists the files they left out, which stay in the copy. outcome asked means nothing is merged yet: dohc started your run, so it doesn't wait. Say that the merge waits for them in dohc, leave the copy's files alone and finish. If your client stops waiting, the question stays open. lastMerge in dohc_list_private_copies tells the answer later. A Data Collection's records never merge. Owner workspace only.
 
 Private copies are the workspace owner's, so a shared view does not offer this tool.
 
 - `name`: `string`. Required.
 
-Returns `{ ok: true, name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notApproved, notApprovedTotal, notMerged } | { ok: false, code, reason, paths? }`.
+Returns `{ ok: true, outcome: "merged", name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notApproved, notApprovedTotal, notMerged } | { ok: true, outcome: "asked", message, name, workspace, asked: { path, change, from?, edited?: true }[], askedTotal, notMerged } | { ok: false, code, reason, paths? }`.
 
 ### `dohc_finish_private_copy`
 
@@ -1851,7 +1851,7 @@ List this workspace's private copies.
 
 Outside every workspace, it lists all the copies on this computer.
 
-With `--json`, prints `{ schemaVersion, ok: true, copies: { name, workspace, folder, createdAtMs, state, mergeStopped }[] }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+With `--json`, prints `{ schemaVersion, ok: true, copies: { name, workspace, folder, createdAtMs, state, mergeStopped, lastMerge? }[] }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
 
 #### `dohc copy update`
 
@@ -1875,7 +1875,7 @@ List what the copy changed since its last update.
 
 It changes no files. Compare the two folders it names to see each change. To find new conflicts, run dohc copy update first. A merge does too.
 
-With `--json`, prints `{ schemaVersion, ok: true, name, workspace, folder, workspaceFolder, changes: { path, change, from?, edited?: true }[], changesTotal, conflicts, notMerged, mergeStopped }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+With `--json`, prints `{ schemaVersion, ok: true, name, workspace, folder, workspaceFolder, changes: { path, change, from?, edited?: true }[], changesTotal, conflicts, notMerged, mergeStopped, lastMerge?: { askedAtMs, state, files?, leftOut?, reason? } }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
 
 #### `dohc copy resolve`
 
@@ -1900,9 +1900,9 @@ dohc copy merge [name] [options]
 
 Ask to merge the copy's changes into the workspace.
 
-It updates the copy, then dohc shows the person at this computer each change. They can leave files out. No command can answer for them. If you stop this command, the question stays open. If a file changes after they approve, dohc merges nothing, or stops at that file if it had already started. Merge again to review what's left. To undo a merged file, restore it from History.
+It updates the copy, then dohc shows the person at this computer each change. They can leave files out. No command can answer for them. If you stop this command, the question stays open. In a run dohc started, the command ends with exit code 1 once dohc has asked. If a file changes after they approve, dohc merges nothing, or stops at that file if it had already started. Merge again to review what's left. To undo a merged file, restore it from History.
 
-With `--json`, prints `{ schemaVersion, ok: true, name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notApproved, notApprovedTotal, notMerged }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+With `--json`, prints `{ schemaVersion, ok: true, outcome: "merged", name, workspace, changes: { path, change, from?, edited?: true }[], changesTotal, notApproved, notApprovedTotal, notMerged } | { ok: true, outcome: "asked", message, name, workspace, asked: { path, change, from?, edited?: true }[], askedTotal, notMerged }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
 
 #### `dohc copy finish`
 

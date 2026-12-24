@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseCliArguments } from "./args";
+import { executeCli } from "./index";
 import { renderCliResult } from "./render";
 
 it("parses Access refresh without operands", () => {
@@ -929,20 +930,55 @@ it("names a private copy only outside its folder, and prints what needs a decisi
   );
   expect(
     renderCliResult("privateCopyMerge", {
-      ...{ ok: true, name: "checkout", workspace: "Shop" },
+      ...{ ok: true, outcome: "merged", name: "checkout", workspace: "Shop" },
       ...{ changes: [], changesTotal: 0, notMerged: [".env"] },
       ...{ notApproved: [], notApprovedTotal: 0 },
     } as const),
   ).toBe("Shop already has every other change in checkout.\nThe merge left these behind:\n  .env");
   expect(
     renderCliResult("privateCopyMerge", {
-      ...{ ok: true, name: "checkout", workspace: "Shop", notMerged: [] },
+      ...{ ok: true, outcome: "asked", name: "checkout", workspace: "Shop", notMerged: [] },
+      message: "dohc asked the person at this computer about 1 file in checkout.",
+      ...{ asked: [{ path: "a.md", change: "added" }], askedTotal: 1 },
+    } as const),
+  ).toBe("dohc asked the person at this computer about 1 file in checkout.\n  added a.md");
+  const copy = { name: "checkout", workspace: "Shop", folder: "/copies/checkout", createdAtMs: 0 };
+  expect(
+    renderCliResult("privateCopyList", {
+      ok: true,
+      copies: [
+        {
+          ...{ ...copy, state: "ready", mergeStopped: false },
+          lastMerge: { askedAtMs: 0, state: "merged", files: 3, leftOut: 1 },
+        },
+      ],
+    }),
+  ).toContain("Last asked to merge 1970-01-01T00:00:00.000Z: merged 3 files, left 1 out.");
+  expect(
+    renderCliResult("privateCopyMerge", {
+      ...{ ok: true, outcome: "merged", name: "checkout", workspace: "Shop", notMerged: [] },
       ...{ notApproved: ["b.md"], notApprovedTotal: 3 },
       ...{ changes: [{ path: "a.md", change: "added" }], changesTotal: 1 },
     } as const),
   ).toBe(
     "Merged 1 file into Shop:\n  added a.md\nThe person left these out, so they stay in the copy:\n  b.md\n  and 2 more",
   );
+});
+
+it("fails a merge nobody has answered yet, so a script stops there", async () => {
+  const merge = (outcome: "asked" | "merged") =>
+    executeCli({
+      argv: ["copy", "merge"],
+      env: {},
+      request: async () => ({
+        ...{ ok: true, outcome, name: "checkout", workspace: "Shop", notMerged: [] },
+        ...(outcome === "asked"
+          ? { message: "dohc asked.", asked: [], askedTotal: 0 }
+          : { changes: [], changesTotal: 0, notApproved: [], notApprovedTotal: 0 }),
+      }),
+    });
+  expect(await merge("asked")).toMatchObject({ exitCode: 1, stdout: "dohc asked.\n" });
+  expect(await merge("merged")).toMatchObject({ exitCode: 0 });
 });
 
 it("names the change that lists older ones", () => {
