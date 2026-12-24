@@ -3,6 +3,7 @@ import {
   isCloudCredentialEmail,
   type CloudCredentials,
   type DeletedAccount,
+  type RemovedSignIn,
 } from "./cloudCredentialStore";
 import {
   canonicalCloudOrigin,
@@ -32,6 +33,8 @@ export interface InvalidSessionMarker {
 
 export interface CloudLoginStore {
   load(): Promise<CloudCredentials | null>;
+  // Whose sign-in is saved, even when its token can't be read.
+  loadAccount(): Promise<RemovedSignIn | null>;
   save(credentials: CloudCredentials): Promise<void>;
   clear(): Promise<void>;
   loadInvalidMarker(): Promise<InvalidSessionMarker | null>;
@@ -64,9 +67,10 @@ export interface CloudLogin {
     relayUrl?: string;
     networkAccess?: "private" | "public";
   }>;
-  // Answers the exact session it removed from this computer, for its server to
-  // end, or null when none was usable.
-  logout(): Promise<CloudCredentials | null>;
+  // Answers the exact sign-in it removed from this computer, for its server to
+  // end, or null when none was saved or it was already dead. One this computer
+  // couldn't read has no token.
+  logout(): Promise<RemovedSignIn | null>;
   // Atomically clear the saved session only while it still matches the given
   // identity. Runs inside the store's mutation queue, so a login save cannot
   // land between the compare and the clear — a 401 from an outgoing session
@@ -623,7 +627,12 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
         lastCompletedAttempt = null;
         pending = null;
         const saved = await loadSession();
-        const removed = saved !== null && (await sessionIsDead(saved)) ? null : saved;
+        const removed =
+          saved === null
+            ? await options.store.loadAccount()
+            : (await sessionIsDead(saved))
+              ? null
+              : saved;
         await options.store.clear();
         // The record is gone; a marker for it has nothing left to name.
         invalidatedSession = null;

@@ -43,7 +43,7 @@ import {
   type RelayWorkspaceBootstrapResult,
 } from "@dohc/workspace-contracts/relay";
 import type { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
-import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
+import type { CloudCredentials, RemovedSignIn } from "../workspaces/cloudCredentialStore";
 import type { RegistryEntry } from "../workspaces/registryStore";
 import type { CreatedWorkspace } from "../workspaces/createWorkspaceFolder";
 import type { createReceivedShareEngineAccess } from "../workspaces/receivedShareEngineAccess";
@@ -86,9 +86,7 @@ export function registerCloudIpcHandlers<
   >;
   clearCachedCredentials(): void;
   /** Ends a session Disconnect removed from this computer on its server, in the background. */
-  endSession(session: CloudCredentials): void;
-  /** Says a sign-in Disconnect removed may still be active on its server. */
-  signInNotEnded(session: Pick<CloudCredentials, "serverUrl" | "email">): void;
+  endSession(session: RemovedSignIn): void;
   clearAccountCaches?: () => Promise<void>;
   refreshCredentialCache(): Promise<void>;
   warmCredentialCache(): Promise<void>;
@@ -329,16 +327,11 @@ export function registerCloudIpcHandlers<
 
   registerHandler(CHANNELS.cloudLogout, async (event) => {
     assertTrustedSender(event);
-    const known = currentCredentials();
     await runCloudLogoutTransition({
       clearCachedCredentials: () => clearCachedCredentials(),
       logout: async () => {
         const removed = await cloudLogin().logout();
         if (removed) dependencies.endSession(removed);
-        // The saved sign-in could not be read, for example because the keychain is locked. Its token is gone from
-        // here now, and the one in memory may be older, so nothing can end it.
-        else if (known)
-          dependencies.signInNotEnded({ serverUrl: known.serverUrl, email: known.email });
       },
       clearAccountCaches: dependencies.clearAccountCaches,
       stopEngines: () => activity.stopEngines(),

@@ -23,6 +23,9 @@ function memoryStore(): CloudLoginStore & {
     async load() {
       return box.saved;
     },
+    async loadAccount() {
+      return box.saved && { serverUrl: box.saved.serverUrl, email: box.saved.email };
+    },
     async save(credentials: CloudCredentials) {
       box.saved = credentials;
     },
@@ -410,7 +413,7 @@ describe("cloud device-flow login", () => {
     expect(await login.logout()).toBeNull();
   });
 
-  it("logout() answers nothing to end when the sign-in stays, is dead, or is for a server dohc won't call", async () => {
+  it("logout() answers nothing to end when the sign-in stays or is dead, and no token for a server dohc won't call", async () => {
     const session = {
       serverUrl: "https://cloud.test",
       email: "x@y.z",
@@ -432,7 +435,10 @@ describe("cloud device-flow login", () => {
 
     const clearText = memoryStore();
     clearText.saved = { ...session, serverUrl: "http://cloud.test" };
-    expect(await createCloudLogin({ store: clearText }).logout()).toBeNull();
+    expect(await createCloudLogin({ store: clearText }).logout()).toEqual({
+      serverUrl: "http://cloud.test",
+      email: session.email,
+    });
     expect(clearText.saved).toBeNull();
   });
 });

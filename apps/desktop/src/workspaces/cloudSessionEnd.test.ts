@@ -50,6 +50,14 @@ describe("ending a disconnected computer's sign-in", () => {
     expect(w.options.unconfirmed).not.toHaveBeenCalled();
   });
 
+  it("says a sign-in with no readable token may still be active, and asks the server nothing", async () => {
+    const w = setup();
+    const { serverUrl, email } = ANN;
+    await w.sessions.end({ serverUrl, email });
+    expect(w.fetchImpl).not.toHaveBeenCalled();
+    expect(w.options.unconfirmed).toHaveBeenCalledExactlyOnceWith({ serverUrl, email });
+  });
+
   it("still ends it when the withdrawal hangs past its limit, or fails", async () => {
     const hung = setup({ runnersWithdrawn: () => new Promise<void>(() => undefined) });
     const ended = hung.sessions.end(ANN);

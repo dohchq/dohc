@@ -1,4 +1,4 @@
-import type { CloudCredentials } from "./cloudCredentialStore";
+import type { RemovedSignIn } from "./cloudCredentialStore";
 
 // Ends, on the server, the sign-in that Disconnect removed from this computer,
 // so a copy of its token stops working. Disconnect never waits for this.
@@ -34,7 +34,7 @@ export interface CloudSessionEndOptions {
 
 export interface CloudSessionEnd {
   /** Ends exactly this sign-in, by its own token, so a newer one is never touched. Never rejects. */
-  end(credentials: Pick<CloudCredentials, "serverUrl" | "email" | "token">): Promise<void>;
+  end(credentials: RemovedSignIn): Promise<void>;
   /** Quit: waits for no withdrawal any more, and gives what is left SESSION_END_QUIT_MS. */
   stop(): Promise<void>;
 }
@@ -45,7 +45,8 @@ export function createCloudSessionEnd(options: CloudSessionEndOptions): CloudSes
   const quitting = new AbortController();
   const running = new Set<Promise<void>>();
 
-  async function request({ serverUrl, token }: { serverUrl: string; token: string }) {
+  async function request({ serverUrl, token }: RemovedSignIn) {
+    if (!token) throw new Error("This computer could not read the sign-in it removed.");
     const response = await fetchImpl(`${serverUrl}/api/auth/sign-out`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}` },
