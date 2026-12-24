@@ -8,7 +8,6 @@ import {
   useEffectEvent,
   useLayoutEffect,
   useMemo,
-  useReducer,
   useRef,
   useState,
   type Dispatch,
@@ -1139,23 +1138,20 @@ function Desk({
   const filesUnsettled =
     filesPending || firstRead.current.again || listed === firstRead.current.overtaken;
   const { retry: readFiles } = existing;
-  const [inkLooks, lookForInk] = useReducer((looks: number) => looks + 1, 0);
-  const inkLook = useRef("");
+  // Looks again for the drawing of the canvas shown, after a change to any of
+  // these paths, or to any at all.
+  const lookForInk = useRef<(changed?: readonly string[]) => void>(() => {});
   const refresh = useCallback(async () => {
+    lookForInk.current();
     const first = firstRead.current;
-    if (!first.settled) lookForInk();
     first.again = first.running;
     if (!first.running) return readFiles();
   }, [readFiles]);
   useLayoutEffect(() => {
-    const first = firstRead.current;
-    if (first.settled) {
-      // This read is newer than any drawing looked up by name.
-      if (inkLook.current) lookForInk();
-      inkLook.current = "";
-      return;
-    }
     if (!listed) return;
+    lookForInk.current();
+    const first = firstRead.current;
+    if (first.settled) return;
     // The read that follows can name a canvas added during this one.
     first.settled = !filesUnsettled;
     if (first.settled) first.overtaken = null;
@@ -1169,7 +1165,6 @@ function Desk({
     if (!first.again) return;
     first.again = false;
     first.overtaken = listed;
-    lookForInk();
     void readFiles();
   }, [listed, filesUnsettled, existing.error]);
   useEffect(() => {
@@ -1569,6 +1564,7 @@ function Desk({
       if (!activityAffectsFiles(e)) return;
       refreshLayouts(e.paths);
       const paths = e.paths?.filter((p) => !markerId(p));
+      lookForInk.current(paths);
       const shown = new Set<string>();
       for (const s of sources.current.values()) if (s.kind === "file") shown.add(s.path);
       // Activity without paths, such as an oversized burst or a resync, may have
@@ -2359,27 +2355,40 @@ function Desk({
     () => new Set(files.flatMap((f) => (f.kind === "file" ? [f.path] : []))),
     [files],
   );
-  // Until the files are settled, the canvas shown looks up its drawing by name.
-  // The read that settles them can be older than that answer, which holds until
-  // the next read.
-  if (filesUnsettled) inkLook.current = `${inkLooks}:${path}`;
+  // The list can be older or newer than the last change to a drawing, so the
+  // canvas shown looks its own up by name.
   const inkFile = useWorkspaceQuery(session, {
-    key: "ink:" + inkLook.current,
-    manual: !filesUnsettled || !path,
-    load: async () => ({
-      path: path!,
-      found: (await bridge().listWorkspaceFiles({ workspaceId, filePath: path! })).files.length > 0,
-    }),
+    key: `ink:${path}`,
+    manual: !path,
+    load: async () =>
+      (await bridge().listWorkspaceFiles({ workspaceId, filePath: path! })).files.length > 0,
   });
+  const { retry: readInk } = inkFile;
+  useLayoutEffect(() => {
+    let looking = false;
+    let again = false;
+    lookForInk.current = async (changed) => {
+      if (!path || (changed && !changed.includes(path))) return;
+      again = true;
+      // One look at a time, so changes that keep coming can't keep it from ending.
+      if (looking) return;
+      looking = true;
+      while (again) {
+        again = false;
+        await readInk();
+      }
+      looking = false;
+    };
+  }, [path, readInk]);
   const inkLooked = useRef(new Map<string, boolean>());
-  if (inkFile.value) inkLooked.current.set(inkFile.value.path, inkFile.value.found);
+  if (path && inkFile.value !== undefined) inkLooked.current.set(path, inkFile.value);
   // Undefined until it is known whether the canvas has a drawing.
-  const hasInk = (ink: string) =>
-    filesUnsettled
-      ? (inkLooked.current.get(ink) ?? (filePaths.has(ink) || undefined))
-      : inkFile.value?.path === ink
-        ? inkFile.value.found
-        : filePaths.has(ink);
+  const hasInk = (ink: string) => {
+    if (ink === path && inkFile.value !== undefined) return inkFile.value;
+    // The list can hear of a drawing that came after its canvas was last shown.
+    const last = inkLooked.current.get(ink);
+    return last || filePaths.has(ink) || (filesUnsettled ? last : false);
+  };
   // Points an unavailable widget at the source chosen in its place, such as
   // a file renamed or moved outside dohc. The widget keeps its spot and view.
   async function pointWidgetAt(target: { canvas: string; card: string }, chosen: Source) {

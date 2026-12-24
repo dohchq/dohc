@@ -31,7 +31,15 @@ vi.hoisted(() => {
   });
 });
 
-vi.mock("./CanvasInkLayer", () => ({ CanvasInk: () => <div data-testid="drawing" /> }));
+// What the drawing on screen was told: whether its file exists, each time that changed.
+const ink = vi.hoisted(() => ({ exists: [] as boolean[], refresh: () => {} }));
+vi.mock("./CanvasInkLayer", () => ({
+  CanvasInk: ({ exists, ctx }: { exists: boolean; ctx: { refresh(): void } }) => {
+    if (ink.exists.at(-1) !== exists) ink.exists.push(exists);
+    ink.refresh = ctx.refresh;
+    return <div data-testid="drawing" />;
+  },
+}));
 
 Element.prototype.scrollIntoView = () => undefined;
 
@@ -63,6 +71,8 @@ async function openHome(
     walk?: Promise<void>;
     file?: Promise<void>;
     drawings?: boolean;
+    // A walk passes a folder at its end, not at its start.
+    late?: boolean;
   } = {},
 ) {
   const layouts = ["Fair", "Shop", "Notes"].map((title, index) => ({
@@ -113,9 +123,10 @@ async function openHome(
         load: async () => {
           reads.walks += 1;
           // A walk can pass a folder before a file lands in it.
-          const files = [...texts.keys()].map((path) => ({ path, kind: "file" as const }));
+          const list = () => [...texts.keys()].map((path) => ({ path, kind: "file" as const }));
+          const files = list();
           await held.walk;
-          return { files, folders: [] };
+          return { files: held.late ? list() : files, folders: [] };
         },
       });
       return { ...listing, visibility: { status: "ready", rules: [] } };
@@ -471,6 +482,144 @@ it("keeps a deleted drawing gone when the first read still lists it", async () =
   home.held.walk = new Promise<void>(() => {});
   expect(await home.after(release)).toMatchObject({ walks: 1 });
   expect(screen.queryByTestId("drawing")).toBeNull();
+});
+
+const shownCanvas = () => document.querySelector<HTMLElement>("[data-current-canvas]")!;
+const shownDrawing = () => shownCanvas().querySelector("[data-testid=drawing]") !== null;
+/** The drawing's file for the canvas shown, which lists newest first. */
+const shownFile = () => inkPath(canvasFolder(shownCanvas().dataset.currentCanvas!));
+const showCanvas = (number: number) =>
+  fireEvent.keyDown(window, { code: `Digit${number}`, ctrlKey: true });
+
+it("shows and hides a drawing the read that ends knew of before its notice", async () => {
+  let release = () => {};
+  const walk = new Promise<void>((resolve) => (release = resolve));
+  const home = await openHome([], undefined, { walk, late: true });
+  const first = shownFile();
+  const second = inkPath(canvasFolder(home.layouts[1]!.id));
+  home.texts.set(second, "{}");
+  await home.after(() => showCanvas(2));
+  expect(shownDrawing()).toBe(true);
+  await home.after(() => showCanvas(1));
+  expect(shownDrawing()).toBe(false);
+
+  // One arrives and the other goes, both before the walk reaches their folders.
+  home.texts.set(first, "{}");
+  home.texts.delete(second);
+  expect(await home.after(release)).toMatchObject({ walks: 0 });
+  expect(shownDrawing()).toBe(true);
+  await home.after(() => showCanvas(2));
+  expect(shownDrawing()).toBe(false);
+});
+
+it("hides a drawing deleted while the files are read, once that read ends", async () => {
+  let release = () => {};
+  const walk = new Promise<void>((resolve) => (release = resolve));
+  const home = await openHome([], undefined, { walk, late: true, drawings: true });
+  expect(shownDrawing()).toBe(true);
+  for (const { id } of home.layouts) home.texts.delete(inkPath(canvasFolder(id)));
+  expect(await home.after(release)).toMatchObject({ walks: 0 });
+  expect(shownDrawing()).toBe(false);
+});
+
+it("keeps a drawing found during a read that missed it, after showing another canvas", async () => {
+  const home = await openDuringSecondRead();
+  home.texts.set(inkPath(canvasFolder(home.layouts[1]!.id)), "{}");
+  await home.after(() => showCanvas(2));
+  expect(shownDrawing()).toBe(true);
+  await home.after(() => showCanvas(1));
+  await home.after(home.end);
+  // Back before its drawing is looked for again.
+  let found = () => {};
+  home.held.file = new Promise<void>((resolve) => (found = resolve));
+  await home.after(() => showCanvas(2));
+  expect(shownDrawing()).toBe(true);
+  await home.after(found);
+  expect(shownDrawing()).toBe(true);
+});
+
+it.each(["still read", "settled"])(
+  "keeps the drawing open from its first mark on, while the files are %s",
+  async (files) => {
+    let release = () => {};
+    const walk = new Promise<void>((resolve) => (release = resolve));
+    const home = await openHome([], undefined, files === "settled" ? {} : { walk });
+    ink.exists = [];
+    await home.after(() => fireEvent.click(screen.getByRole("button", { name: "Draw on canvas" })));
+    const layer = screen.getByTestId("drawing");
+    const drawing = shownFile();
+    // The file is made, then its notice comes, as each later mark's does.
+    let found = () => {};
+    home.held.file = new Promise<void>((resolve) => (found = resolve));
+    await home.after(() => {
+      home.texts.set(drawing, "{}");
+      ink.refresh();
+    });
+    const saved = (pathSetChanged: boolean) =>
+      home.notifyRenderer({ workspaceId: HOME.workspaceId, paths: [drawing], pathSetChanged });
+    await home.after(() => saved(true));
+    await home.after(found);
+    await home.after(() => saved(false));
+    await home.after(release);
+    await home.after(() => home.notifyRenderer({ workspaceId: HOME.workspaceId }));
+    expect(ink.exists).toEqual([false, true]);
+    expect(screen.getByTestId("drawing")).toBe(layer);
+  },
+);
+
+it("has a drawing that came while its canvas was hidden ready when it is shown", async () => {
+  const home = await openHome();
+  await home.after(() => showCanvas(2));
+  const drawing = shownFile();
+  await home.after(() => showCanvas(1));
+  home.texts.set(drawing, "{}");
+  await home.after(() => home.notifyRenderer({ workspaceId: HOME.workspaceId }));
+  home.held.file = new Promise(() => {});
+  await home.after(() => showCanvas(2));
+  expect(shownDrawing()).toBe(true);
+});
+
+it("shows a drawing as soon as a notice names it, before the files are read again", async () => {
+  const home = await openHome();
+  const drawing = shownFile();
+  const { listings } = home.reads;
+  home.texts.set(drawing, "{}");
+  await act(async () => {
+    home.notifyRenderer({
+      workspaceId: HOME.workspaceId,
+      paths: [drawing],
+      pathSetChanged: true,
+    });
+    // Main batches notices for 100 ms, and reading the files waits 200 more.
+    await vi.advanceTimersByTimeAsync(150);
+  });
+  expect(shownDrawing()).toBe(true);
+  expect(home.reads.listings).toBe(listings);
+});
+
+it("finds a drawing while changes come faster than it can be looked for", async () => {
+  const home = await openHome();
+  Object.defineProperty(home.held, "file", {
+    get: () => new Promise<void>((resolve) => setTimeout(resolve, 700)),
+  });
+  home.texts.set(shownFile(), "{}");
+  for (let i = 0; i < 20; i += 1)
+    await act(async () => {
+      home.notifyRenderer({ workspaceId: HOME.workspaceId });
+      await vi.advanceTimersByTimeAsync(150);
+    });
+  expect(shownDrawing()).toBe(true);
+});
+
+it("keeps the last answer about a drawing when looking for it fails", async () => {
+  const home = await openHome([], undefined, { drawings: true });
+  const failed = Promise.reject(new Error("busy"));
+  failed.catch(() => undefined);
+  home.held.file = failed;
+  await home.after(() => home.notifyRenderer({ workspaceId: HOME.workspaceId }));
+  expect(shownDrawing()).toBe(true);
+  await home.after(() => showCanvas(2));
+  expect(shownDrawing()).toBe(true);
 });
 
 it("says the files could not be read when the read owed after the first one fails", async () => {
