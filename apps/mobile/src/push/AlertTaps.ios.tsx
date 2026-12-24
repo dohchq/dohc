@@ -6,6 +6,8 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { useAccountStores } from "../account/AccountProvider";
 import { draftPlace } from "../conversation/drafts";
 import { Toast } from "../notices/Toast";
+import type { SignIn } from "../server/account";
+import { isFields } from "../server/api";
 import { serverName } from "../server/origin";
 import { replyOf } from "./alertReply";
 import { openTap, tapData, type AlertsState } from "./alerts";
@@ -26,20 +28,24 @@ export function AlertTaps() {
   const [failed, setFailed] = useState<ServerProblemKind | null>(null);
   const [attempt, setAttempt] = useState(0);
   /** A reply that wasn't sent, whose question this phone can't open. */
-  const [lost, setLost] = useState<string | null>(null);
+  const [lost, setLost] = useState<{ readonly signIn: SignIn; readonly text: string } | null>(null);
 
   useEffect(() => {
-    if (!response || response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER) return;
-    const { request } = response.notification;
-    if (!signIn || handled.current === request.identifier || alertsState.status === "loading")
-      return;
+    if (!response) return;
+    // Kept, it would hide a tap on the chat's next alert, which Apple gives the same identifier.
+    if (response.actionIdentifier !== Notifications.DEFAULT_ACTION_IDENTIFIER)
+      return Notifications.clearLastNotificationResponse();
+    const { request, date } = response.notification;
+    const tap = `${request.identifier} ${date}`;
+    if (!signIn || handled.current === tap || alertsState.status === "loading") return;
     const reply = replyOf(request);
     if (reply && !outboxReady) return;
-    handled.current = request.identifier;
+    handled.current = tap;
     setFailed(null);
     const generation = () => alerts?.generation() ?? null;
-    void openTap(signIn, tapData(request), generation, workspaceList).then((target) => {
-      if (handled.current !== request.identifier || !signIn.isCurrent()) return;
+    const data = tapData(request);
+    void openTap(signIn, data, generation, workspaceList).then((target) => {
+      if (handled.current !== tap || !signIn.isCurrent()) return;
       if (target === null || target === "offline" || target === "server-busy") {
         handled.current = null;
         return setFailed(target);
@@ -49,7 +55,9 @@ export function AlertTaps() {
       const kept = outbox.state().records.some((record) => record.operationId === reply?.id);
       const unsent = reply && !kept ? reply.text : null;
       if (target === "home") {
-        setLost(unsent);
+        // Only the sign-in whose alert it was answered sees the words again.
+        const own = isFields(data) && data.generation === generation();
+        setLost(unsent !== null && own ? { signIn, text: unsent } : null);
         return router.navigate("/home");
       }
       if (unsent !== null) {
@@ -84,10 +92,10 @@ export function AlertTaps() {
     drafts,
   ]);
 
-  if (signIn && lost !== null)
+  if (lost && lost.signIn === signIn)
     return (
       <Toast
-        message={{ tone: "failure", title: chatWords.replyNotSent, body: lost }}
+        message={{ tone: "failure", title: chatWords.replyNotSent, body: lost.text }}
         onClose={() => setLost(null)}
       />
     );

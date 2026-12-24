@@ -5,13 +5,18 @@ import type { AccountState } from "../server/account";
 const cleared: string[] = [];
 vi.mock("expo-notifications", () => ({
   PermissionStatus: { GRANTED: "granted", DENIED: "denied" },
-  dismissAllNotificationsAsync: async () => void cleared.push("dismiss"),
+  clearLastNotificationResponse: () => void cleared.push("last tap"),
   unregisterForNotificationsAsync: async () => void cleared.push("unregister"),
 }));
 
 const replies: unknown[] = [];
 vi.mock("../../modules/alert-reply", () => ({
-  alertReplies: () => ({ clear: async (told: unknown) => void replies.push(told) }),
+  alertReplies: () => ({
+    clear: async (told: unknown) => {
+      cleared.push("alerts");
+      replies.push(told);
+    },
+  }),
 }));
 
 const { clearAlertsAtSignOut } = await import("./nativeAlerts.ios");
@@ -47,7 +52,7 @@ describe("clearing alerts", () => {
     launch.move(out("running"));
     launch.move(out("failed"));
     launch.move(out(null));
-    expect(cleared).toEqual(["dismiss", "unregister"]);
+    expect(cleared).toEqual(["alerts", "last tap", "unregister"]);
 
     cleared.length = 0;
     const plain = account({ status: "loading" });
@@ -56,22 +61,21 @@ describe("clearing alerts", () => {
     expect(cleared).toEqual([]);
     plain.move({ status: "signed-in", signIn: {} as never });
     plain.move(out(null));
-    expect(cleared).toEqual(["dismiss", "unregister"]);
+    expect(cleared).toEqual(["alerts", "last tap", "unregister"]);
   });
 
-  it("takes the replies being sent with it, and says so when the server ended the session", async () => {
+  it("takes the replies being sent with it, and says so when the server ended the session", () => {
     const signedIn: AccountState = { status: "signed-in", signIn: {} as never };
     const leaving = account(signedIn);
     clearAlertsAtSignOut(leaving);
     replies.length = 0;
     leaving.move(out(null));
-    await vi.waitFor(() => expect(replies).toEqual([null]));
+    expect(replies).toEqual([null]);
 
     const ended = account(signedIn);
     clearAlertsAtSignOut(ended);
     ended.move({ ...out(null), ended: true } as AccountState);
-    await vi.waitFor(() => expect(replies).toHaveLength(2));
-    expect(replies[1]).toEqual({ title: chatWords.replyNotSent, body: chatWords.replySignedOut });
+    expect(replies[1]).toEqual({ title: chatWords.replyEnded, body: chatWords.replyEndedBody });
     cleared.length = 0;
   });
 
@@ -87,12 +91,12 @@ describe("clearing alerts", () => {
     clearAlertsAtSignOut(abandoned);
     abandoned.move({ status: "unreadable", what: "sign-in" });
     abandoned.move(out(null));
-    expect(cleared).toEqual(["dismiss", "unregister"]);
+    expect(cleared).toEqual(["alerts", "last tap", "unregister"]);
 
     cleared.length = 0;
     const damaged = account({ status: "loading" });
     clearAlertsAtSignOut(damaged);
     damaged.move({ status: "unreadable", what: "sign-out" });
-    expect(cleared).toEqual(["dismiss", "unregister"]);
+    expect(cleared).toEqual(["alerts", "last tap", "unregister"]);
   });
 });

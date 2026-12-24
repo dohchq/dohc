@@ -75,7 +75,7 @@ async function phone(server: Server = serve(), disk: KeptDisk = keptDisk(), left
   outbox.follow({ state: () => state, subscribe: () => () => undefined });
   await vi.waitFor(() => expect(outbox.state().status).toBe("ready"));
   const until = Date.now() + leftMs;
-  const alert = { says: replyNotSent as string | null, ended: false };
+  const alert = { says: replyNotSent as string | null, ended: false, refuses: false };
   return {
     server,
     disk,
@@ -89,7 +89,11 @@ async function phone(server: Server = serve(), disk: KeptDisk = keptDisk(), left
         outbox,
         native: {
           remaining: () => (alert.ended ? 0 : Math.max(0, until - Date.now())),
-          reword: async (_, { title }) => void (alert.says = title),
+          reword: async (_, { title }) => {
+            if (alert.refuses) return false;
+            alert.says = title;
+            return true;
+          },
           finish: async (_, instead) => {
             alert.says = instead?.title ?? null;
             alert.ended = true;
@@ -162,13 +166,22 @@ describe("a reply typed in a question's alert", () => {
     });
     await left.send();
 
+    // The end of the sign-in ends the alert, so the reply leaves it alone.
+    expect(left.alert.ended).toBe(false);
+
+    const refused = await phone();
+    refused.alert.refuses = true;
+    await refused.send();
+    expect(refused.alert.says).toBe(replyNotSent);
+
     const suspended = await phone(serve(), keptDisk(), 2_000);
     await suspended.send();
     expect(suspended.server.calls).toEqual([]);
 
     late.resolve(thread(message("q1")));
     await new Promise((resolve) => setTimeout(resolve, 20));
-    for (const each of [slow, left, suspended]) expect(each.outbox.state().records).toEqual([]);
+    for (const each of [slow, left, refused, suspended])
+      expect(each.outbox.state().records).toEqual([]);
   });
 
   // The app can end at any moment, and iOS then shows the alert as it was last worded.

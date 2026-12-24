@@ -37,25 +37,32 @@ export async function sendAlertReply(options: Sending): Promise<void> {
   const { signIn, outbox, native } = options;
   const { id } = options.reply;
   const left = () => native.remaining(id) - MARGIN_MS;
-  if (left() <= 0) return;
+  const notSent = () => native.finish(id, { title: chatWords.replyNotSent });
+  if (left() <= 0) return notSent();
   const stop = new AbortController();
   const timer = setTimeout(() => stop.abort(), left());
   const mayAsk = () => signIn.isCurrent() && left() > 0;
   try {
     const answer = await verifiedAnswer(options, stop.signal);
-    if (!answer || !mayAsk()) return await native.finish(id, { title: chatWords.replyNotSent });
-    await native.reword(id, { title: chatWords.replyMaybeSent });
-    if (!mayAsk()) return await native.finish(id, { title: chatWords.replyNotSent });
+    // The end of the sign-in ends its replies and their alerts.
+    if (!signIn.isCurrent()) return;
+    if (!answer || !(await native.reword(id, { title: chatWords.replyMaybeSent })) || !mayAsk())
+      return await notSent();
     await outbox.enqueue({ ...answer, operationId: id });
-    await native.reword(id, { title: chatWords.replyWaiting });
+    const waiting = { title: chatWords.replyWaiting, kept: true } as const;
+    await native.reword(id, waiting);
     const stage = await settled(outbox, id, stop.signal);
     // A reply that lost to another answer is still posted, as in the app.
     if (stage === "sent") return await native.finish(id, null);
-    const title = stage === "refused" ? chatWords.replyNotSent : chatWords.replyWaiting;
-    await native.finish(id, { title });
+    if (!signIn.isCurrent()) return;
+    if (stage === "waiting") return await native.finish(id, waiting);
+    await native.finish(id, { title: chatWords.replyNotSent, kept: true });
   } catch (error) {
-    const maybe = error instanceof OutboxError && error.kind === "indeterminate";
-    await native.finish(id, { title: maybe ? chatWords.replyMaybeSent : chatWords.replyNotSent });
+    const kind = error instanceof OutboxError ? error.kind : null;
+    // A Sign out closes the outbox before it ends the sign-in. If it fails, the alert still to show stands.
+    if (!signIn.isCurrent() || kind === "closed") return;
+    if (kind !== "indeterminate") return await notSent();
+    await native.finish(id, { title: chatWords.replyMaybeSent });
   } finally {
     clearTimeout(timer);
   }
@@ -115,8 +122,8 @@ function settled(
     };
     const stop = outbox.subscribe(check);
     signal.addEventListener("abort", () => end("waiting"), { once: true });
+    check();
     if (signal.aborted) end("waiting");
-    else check();
   });
 }
 

@@ -753,8 +753,10 @@ reply is still sending after that, so it is true whenever the app ends. It holds
 typed, which iOS shows or hides on the lock screen by the person's own setting. A tap brings them back
 only from an alert the phone made itself, never from a field in one a server sent.
 
-A sign-in that ends takes these alerts and any reply not yet sent with it. When the server ended the
-session, an alert without the words says the reply wasn't sent.
+The end of a sign-in takes down every alert at once, and no words of a reply show after it. A Sign out
+deletes a reply the outbox keeps, with the rest of the account's messages. When the server ended the
+session, the outbox keeps it for the next sign-in to that account, as it keeps any message, and an
+alert without the words says the reply may not have been sent.
 
 See the [alert reply tests](../../apps/mobile/src/push/alertReply.test.ts).
 

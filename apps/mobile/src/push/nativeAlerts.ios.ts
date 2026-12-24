@@ -42,13 +42,14 @@ export function clearAlertsAtSignOut(account: Pick<Account, "state" | "subscribe
     const state = account.state();
     const now = phase(state);
     if (now !== "in" && (was === "in" || (now === "pending" && was !== "pending"))) {
-      // A reply being sent goes with its account. When the server ended the session, the person hears it wasn't sent.
+      // Every alert goes with its account, and so do the replies typed in them. The outbox keeps one it has through a
+      // session the server ended, so the person hears that a reply may not have been sent.
       const ended = state.status === "signed-out" && state.ended;
-      const told = ended ? { title: chatWords.replyNotSent, body: chatWords.replySignedOut } : null;
-      void Notifications.dismissAllNotificationsAsync()
-        .catch(() => undefined)
-        .then(() => alertReplies().clear(told))
+      const told = ended ? { title: chatWords.replyEnded, body: chatWords.replyEndedBody } : null;
+      void alertReplies()
+        .clear(told)
         .catch(() => undefined);
+      Notifications.clearLastNotificationResponse();
       void Notifications.unregisterForNotificationsAsync().catch(() => undefined);
     }
     was = now;

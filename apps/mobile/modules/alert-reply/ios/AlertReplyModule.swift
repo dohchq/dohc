@@ -23,14 +23,19 @@ final class AlertReplies: NSObject, NotificationDelegate {
     let data: [String: Any]
     let until: Date
     var task: UIBackgroundTaskIdentifier
+    /// JavaScript has it. Until then the alert alone speaks for it.
+    var taken = false
   }
 
-  /// iOS delivers a reply on the main queue, and JavaScript asks from its own.
+  /// iOS delivers a reply on the main queue, and JavaScript asks from its own. A reply leaves `held` once, whoever ends
+  /// it, and from then nothing shows its words again.
   private let lock = NSLock()
   private var held: [String: Held] = [:]
-  /// The replies JavaScript hasn't taken, in the order they came.
-  private var untaken: [String] = []
-  var changed: (() -> Void)?
+  private var listener: (() -> Void)?
+
+  func onReply(_ listener: @escaping () -> Void) {
+    lock.withLock { self.listener = listener }
+  }
 
   func didReceive(_ response: UNNotificationResponse, completionHandler: @escaping () -> Void) -> Bool {
     guard response.actionIdentifier == replyAction, let reply = response as? UNTextInputNotificationResponse else {
@@ -40,110 +45,127 @@ final class AlertReplies: NSObject, NotificationDelegate {
     let userInfo = response.notification.request.content.userInfo
     var data: [String: Any] = [:]
     for field in kept where userInfo[field] is String || userInfo[field] is NSNumber { data[field] = userInfo[field] }
-    let task = UIApplication.shared.beginBackgroundTask(withName: "alert-reply") { [weak self] in self?.sleep(id) }
+    let task = UIApplication.shared.beginBackgroundTask(withName: "alert-reply") { [weak self] in self?.expire(id) }
     let entry = Held(text: reply.userText, data: data, until: Date().addingTimeInterval(alertAfter), task: task)
-    lock.withLock {
+    let changed = lock.withLock {
       held[id] = entry
-      untaken.append(id)
+      return listener
     }
-    show(id, entry, title: "Not sent", body: nil, after: alertAfter) {}
+    show(id, entry, ReplyAlertRecord(title: "Not sent"), after: alertAfter) { _ in }
     changed?()
     // JavaScript takes it from this module. Every other delegate sees a response it ignores.
     return true
   }
 
   func take() -> [[String: Any]] {
-    lock.withLock {
-      defer { untaken = [] }
-      return untaken.compactMap { id in
-        guard let entry = held[id] else { return nil }
+    var late: [Held] = []
+    let replies = lock.withLock {
+      held.filter { !$0.value.taken }.sorted { $0.value.until < $1.value.until }.compactMap { id, entry -> [String: Any]? in
         // Its alert has shown already, so it is the person's to send again.
         guard entry.until > Date() else {
           held[id] = nil
+          late.append(entry)
           return nil
         }
+        held[id]?.taken = true
         return ["id": id, "text": entry.text, "data": entry.data]
       }
     }
+    late.forEach { endTask($0.task) }
+    return replies
   }
 
   func remaining(_ id: String) -> Double {
     max(0, (lock.withLock { held[id] }?.until.timeIntervalSinceNow ?? 0) * 1000)
   }
 
-  func reword(_ id: String, title: String, body: String?, done: @escaping () -> Void) {
-    guard let entry = lock.withLock({ held[id] }), entry.until.timeIntervalSinceNow > 1 else { return done() }
-    show(id, entry, title: title, body: body, after: entry.until.timeIntervalSinceNow, done: done)
+  func reword(_ id: String, _ alert: ReplyAlertRecord, done: @escaping (Bool) -> Void) {
+    guard let entry = lock.withLock({ held[id] }) else { return done(false) }
+    let after = entry.until.timeIntervalSinceNow
+    guard after > 1 else { return done(false) }
+    show(id, entry, alert, after: after, done: done)
   }
 
-  func finish(_ id: String, title: String?, body: String?, done: @escaping () -> Void) {
+  func finish(_ id: String, _ alert: ReplyAlertRecord?, done: @escaping () -> Void) {
     guard let entry = lock.withLock({ held[id] }) else { return done() }
     let end = {
-      self.end(id)
+      if let ended = self.lock.withLock({ self.held.removeValue(forKey: id) }) { self.endTask(ended.task) }
       done()
     }
-    guard let title else {
-      withdraw([id])
+    guard let alert else {
+      withdraw(id)
       return end()
     }
+    // Once it has shown, it says what was true as the app ended, and a second one would only repeat it.
+    guard entry.until > Date() else { return end() }
     // Takes the place of the one still to show, which stays if iOS refuses this one.
-    show(id, entry, title: title, body: body, after: nil, done: end)
+    show(id, entry, alert, after: nil) { _ in end() }
   }
 
-  func clear(title: String?, body: String?, done: @escaping () -> Void) {
-    let center = UNUserNotificationCenter.current()
-    let ids = lock.withLock {
-      untaken = []
-      return Array(held.keys)
+  func clear(_ alert: ReplyAlertRecord?, done: @escaping () -> Void) {
+    let ended = lock.withLock {
+      defer { held = [:] }
+      return held
     }
-    withdraw(ids)
+    let center = UNUserNotificationCenter.current()
+    center.removeAllDeliveredNotifications()
+    center.removePendingNotificationRequests(withIdentifiers: ended.keys.map { alertPrefix + $0 })
     // Alerts of replies from an earlier run of the app are iOS's alone.
     center.getPendingNotificationRequests { requests in
       center.removePendingNotificationRequests(withIdentifiers: requests.map(\.identifier).filter { $0.hasPrefix(alertPrefix) })
-      center.getDeliveredNotifications { shown in
-        center.removeDeliveredNotifications(withIdentifiers: shown.map(\.request.identifier).filter { $0.hasPrefix(alertPrefix) })
-        let end = {
-          ids.forEach(self.end)
-          done()
-        }
-        guard let title, !ids.isEmpty else { return end() }
-        let content = UNMutableNotificationContent()
-        content.title = title
-        content.body = body ?? ""
-        center.add(UNNotificationRequest(identifier: "dohc-replies-ended", content: content, trigger: nil)) { _ in end() }
+      let end = {
+        ended.values.forEach { self.endTask($0.task) }
+        done()
       }
+      guard let alert, ended.values.contains(where: { $0.until > Date() }) else { return end() }
+      let content = UNMutableNotificationContent()
+      content.title = alert.title
+      content.body = alert.body ?? ""
+      center.add(UNNotificationRequest(identifier: "dohc-replies-ended", content: content, trigger: nil)) { _ in end() }
     }
   }
 
-  private func show(_ id: String, _ entry: Held, title: String, body: String?, after: TimeInterval?, done: @escaping () -> Void) {
+  /// dohc is open, so the alerts that ask for that have done their work. Its chats show the replies it keeps.
+  func opened() {
+    let center = UNUserNotificationCenter.current()
+    center.getDeliveredNotifications { shown in
+      let done = shown.map(\.request).filter { $0.content.userInfo["replyKept"] as? Bool == true }
+      center.removeDeliveredNotifications(withIdentifiers: done.map(\.identifier))
+    }
+  }
+
+  private func show(
+    _ id: String, _ entry: Held, _ alert: ReplyAlertRecord, after: TimeInterval?, done: @escaping (Bool) -> Void
+  ) {
     let content = UNMutableNotificationContent()
-    content.title = title
-    content.body = body ?? entry.text
-    content.userInfo = entry.data.merging(["reply": entry.text, "replyId": id]) { _, own in own }
+    content.title = alert.title
+    content.body = alert.body ?? entry.text
+    // A tap gives back the words of a reply the outbox may not have. One it keeps is in its chat.
+    let own: [String: Any] = alert.kept ? ["replyKept": true] : ["reply": entry.text, "replyId": id]
+    content.userInfo = entry.data.merging(own) { _, own in own }
     let trigger = after.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
     let request = UNNotificationRequest(identifier: alertPrefix + id, content: content, trigger: trigger)
-    UNUserNotificationCenter.current().add(request) { _ in
-      // Cleared meanwhile, as by a Sign out, whose own withdrawal may have run before iOS had this one.
-      if self.lock.withLock({ self.held[id] }) == nil { self.withdraw([id]) }
-      done()
+    UNUserNotificationCenter.current().add(request) { error in
+      // Ended meanwhile, as by a Sign out, whose own withdrawal may have run before iOS had this one.
+      let live = self.lock.withLock { self.held[id] != nil }
+      if !live { self.withdraw(id) }
+      done(live && error == nil)
     }
   }
 
-  private func withdraw(_ ids: [String]) {
-    let identifiers = ids.map { alertPrefix + $0 }
-    UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: identifiers)
-    UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: identifiers)
+  private func withdraw(_ id: String) {
+    let center = UNUserNotificationCenter.current()
+    center.removePendingNotificationRequests(withIdentifiers: [alertPrefix + id])
+    center.removeDeliveredNotifications(withIdentifiers: [alertPrefix + id])
   }
 
-  private func end(_ id: String) {
-    let ended = lock.withLock { held.removeValue(forKey: id) }
-    if let ended { endTask(ended.task) }
-  }
-
-  /// iOS is about to suspend the app. The reply stays held, so JavaScript can still end it if the app runs again.
-  private func sleep(_ id: String) {
+  /// iOS is about to suspend the app, after the alert has shown. A reply JavaScript took stays held, to end if it runs
+  /// again.
+  private func expire(_ id: String) {
     let task = lock.withLock {
-      defer { held[id]?.task = .invalid }
+      defer {
+        if held[id]?.taken == true { held[id]?.task = .invalid } else { held[id] = nil }
+      }
       return held[id]?.task
     }
     if let task { endTask(task) }
@@ -166,11 +188,19 @@ public final class AlertReplySubscriber: ExpoAppDelegateSubscriber {
     NotificationCenterManager.shared.addDelegate(AlertReplies.shared)
     return true
   }
+
+  public func applicationDidBecomeActive(_ application: UIApplication) {
+    AlertReplies.shared.opened()
+  }
 }
 
 struct ReplyAlertRecord: Record {
   @Field var title: String = ""
   @Field var body: String?
+  @Field var kept: Bool = false
+
+  init() {}
+  init(title: String) { self.title = title }
 }
 
 public final class AlertReplyModule: Module {
@@ -179,7 +209,7 @@ public final class AlertReplyModule: Module {
     Events(onReply)
 
     OnCreate {
-      AlertReplies.shared.changed = { [weak self] in self?.sendEvent(onReply, [:]) }
+      AlertReplies.shared.onReply { [weak self] in self?.sendEvent(onReply, [:]) }
     }
 
     Function("take") { AlertReplies.shared.take() }
@@ -187,15 +217,15 @@ public final class AlertReplyModule: Module {
     Function("remaining") { (id: String) -> Double in AlertReplies.shared.remaining(id) }
 
     AsyncFunction("reword") { (id: String, alert: ReplyAlertRecord, promise: Promise) in
-      AlertReplies.shared.reword(id, title: alert.title, body: alert.body) { promise.resolve() }
+      AlertReplies.shared.reword(id, alert) { promise.resolve($0) }
     }
 
     AsyncFunction("finish") { (id: String, alert: ReplyAlertRecord?, promise: Promise) in
-      AlertReplies.shared.finish(id, title: alert?.title, body: alert?.body) { promise.resolve() }
+      AlertReplies.shared.finish(id, alert) { promise.resolve() }
     }
 
     AsyncFunction("clear") { (alert: ReplyAlertRecord?, promise: Promise) in
-      AlertReplies.shared.clear(title: alert?.title, body: alert?.body) { promise.resolve() }
+      AlertReplies.shared.clear(alert) { promise.resolve() }
     }
   }
 }

@@ -13,6 +13,8 @@ export interface AlertReply {
 export interface ReplyAlert {
   readonly title: string;
   readonly body?: string;
+  /** The outbox keeps the reply, so a tap opens its chat without giving the words back. */
+  readonly kept?: true;
 }
 
 /**
@@ -25,11 +27,14 @@ export interface AlertReplyModule {
   addListener(event: "onReply", listener: () => void): EventSubscription;
   /** Milliseconds until the reply's alert shows, or 0 when it has or the reply isn't held. */
   remaining(id: string): number;
-  /** Changes what the reply's alert will say, when it is still to show, and resolves once iOS has it. */
-  reword(id: string, alert: ReplyAlert): Promise<void>;
+  /** Changes what the reply's alert will say. False when it didn't, as when the alert has shown or iOS refused. */
+  reword(id: string, alert: ReplyAlert): Promise<boolean>;
   /** Ends the reply: cancels its alert, or shows `alert` now, and lets the app sleep. Nothing for a reply not held. */
   finish(id: string, alert: ReplyAlert | null): Promise<void>;
-  /** Forgets every reply and its alerts, as at Sign out. `alert`, with its own body, shows if one was still held. */
+  /**
+   * Forgets every reply at once and takes down every alert, as when a sign-in ends. `alert`, with its own body, shows
+   * if a reply was still being sent.
+   */
   clear(alert: ReplyAlert | null): Promise<void>;
 }
 
