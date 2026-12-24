@@ -74,6 +74,7 @@ describe("a sketch's unsaved changes", () => {
   it("keep where a change started once they are shown over newer work", () => {
     const newer = [server[0]!, element("b", 5)];
     const again = draftOf(mine.elements, serverRevisions(newer), mine);
-    expect(changedElsewhere(again, serverRevisions(newer))).toEqual(["b"]);
+    const now = serverRevisions(newer);
+    expect(changedElsewhere(again, now)).toEqual([now.get("b")]);
   });
 });

@@ -50,7 +50,7 @@ const CLEAN_EDIT = {
   dirty: false,
   saving: false,
   error: null as { text: string; retryable: boolean } | null,
-  /** The unsaved elements the person was told someone else changed. */
+  /** What the person was told someone else changed under these edits, as `changedElsewhere` gives it. */
   conflicts: [] as readonly string[],
   missingAssets: 0,
 };
@@ -125,7 +125,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       ? { ...current, value: current.loading ? null : { kind: "missing" } }
       : current;
   const [assetError, setAssetError] = useState<false | "failed" | "noSpace">(false);
-  const [latchedScene, setLatchedScene] = useState<SketchScene | null>(() =>
+  const [activeScene, setActiveScene] = useState<SketchScene | null>(() =>
     viewState.value?.kind === "sketch" ? viewState.value : null,
   );
   // Each attempt finds the files again. Until it has, there is no web view: the last attempt's always goes first.
@@ -146,7 +146,6 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   const takenRef = useRef(viewState.value);
   /** Whether another screen is over this one. */
   const [covered, setCovered] = useState(false);
-  const activeScene = latchedScene;
   const refusal =
     viewState.value && viewState.value.kind !== "sketch" ? viewState.value.kind : null;
   const remoteGone = activeScene !== null && refusal !== null;
@@ -188,7 +187,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       ? readDraft
       : null;
 
-  /** The scene the canvas was last given, or the newest read under unsaved changes. Null while the web view holds none. */
+  /** The scene the canvas was last given. Null while the web view holds none. */
   const sceneRef = useRef<SketchScene | null>(null);
   /** Whether the canvas was told the server answered with `sceneRef`. */
   const sentFresh = useRef(false);
@@ -300,33 +299,33 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       viewState.problem === null &&
       viewState.readAt !== undefined &&
       !viewState.stale;
-    if (latchedScene === null) {
+    if (activeScene === null) {
       takenRef.current = viewState.value;
-      setLatchedScene(viewState.value);
+      setActiveScene(viewState.value);
       setFresh(answered);
       return;
     }
     // A Save under way decides what this read is compared with, and its answer replaces it.
-    if (!answered || edit.saving || mutating) return;
-    // Once the server has answered, only newer reads of the same sketch matter, and only to the canvas in front.
+    // Under another screen it waits: the same sketch open there may have kept more changes than this canvas has.
+    if (!answered || edit.saving || mutating || covered) return;
+    // Once the server has answered, a sketch stays as editable as it was then.
     if (
       fresh &&
-      (covered ||
-        viewState.value === takenRef.current ||
-        viewState.value.objectId !== latchedScene.objectId ||
-        viewState.value.readOnly !== latchedScene.readOnly)
+      (viewState.value === takenRef.current ||
+        (viewState.value.objectId === activeScene.objectId &&
+          viewState.value.readOnly !== activeScene.readOnly))
     )
       return;
     // Another file at the path, or one that can't be edited now, waits until nothing here is unsaved.
     if (
       dirtyRef.current &&
-      (viewState.value.readOnly === true || viewState.value.objectId !== latchedScene.objectId)
+      (viewState.value.readOnly === true || viewState.value.objectId !== activeScene.objectId)
     )
       return;
     // Another file gets a web view of its own. The old one goes in this same render, so nothing more is drawn on it.
-    if (viewState.value.objectId !== latchedScene.objectId) setAttempt((n) => n + 1);
+    if (viewState.value.objectId !== activeScene.objectId) setAttempt((n) => n + 1);
     takenRef.current = viewState.value;
-    setLatchedScene(viewState.value);
+    setActiveScene(viewState.value);
     setFresh(true);
   }, [
     covered,
@@ -334,7 +333,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     edit.dirty,
     edit.saving,
     fresh,
-    latchedScene,
+    activeScene,
     mutating,
     sketchView,
     viewState.loading,
@@ -343,6 +342,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     viewState.stale,
     viewState.value,
   ]);
+
   useEffect(() => {
     if (webPhase === "idle" || activeScene === null || kept === null) return;
     // The web view this render was for has gone. The next reads the draft again before it gets the scene.
@@ -352,7 +352,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     sceneRef.current = activeScene;
     sentFresh.current = fresh;
     setEdit((prev) =>
-      prev.missingAssets === activeScene.missingAssets
+      before?.missingAssets === activeScene.missingAssets
         ? prev
         : { ...prev, missingAssets: activeScene.missingAssets },
     );
@@ -416,7 +416,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       if (controller.signal.aborted || !signIn.isCurrent() || !data.isOpen()) return false;
       if (now.kind === "sketch" && now.objectId === sceneRef.current.objectId) {
         const conflicts = changedElsewhere({ elements, base }, serverRevisions(now.elements));
-        if (conflicts.some((id) => !toldConflicts.includes(id))) {
+        if (conflicts.some((each) => !toldConflicts.includes(each))) {
           setEdit((prev) => ({ ...prev, saving: false, conflicts }));
           void data.refresh(sketchView);
           return false;
@@ -444,7 +444,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
         // Only a read that starts now is sure to have what was saved.
         takenRef.current = data.state(sketchView).value;
         void data.refresh(sketchView);
-        setLatchedScene(answer);
+        setActiveScene(answer);
         setFresh(true);
         const lost = preserveLostElements(elements, answer);
         const draft = {
@@ -454,11 +454,12 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
         turnRef.current += 1;
         if (keepsDraft) keepDraft(draft);
         const hasConflicts = answer.lostElementIds.length > 0;
+        const revisions = serverRevisions(answer.elements);
         setEdit({
           dirty: hasConflicts,
           saving: false,
           error: null,
-          conflicts: answer.lostElementIds,
+          conflicts: answer.lostElementIds.map((id) => revisions.get(id) ?? id),
           missingAssets: answer.missingAssets,
         });
         sendScene(answer, "__dohcSketchApplySaved", true, { draft, keeps: keepsDraft });
@@ -698,8 +699,9 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
           key: "conf",
           icon: "lock" as const,
           text: workspaceWords.sketchSaveConflict(edit.conflicts.length),
-          action: documentWords.discardEdits,
-          onAction: discardConflicts,
+          // A Save under way may already have sent them.
+          action: edit.saving ? undefined : documentWords.discardEdits,
+          onAction: edit.saving ? undefined : discardConflicts,
         }
       : null,
     edit.missingAssets > 0

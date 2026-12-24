@@ -57,8 +57,9 @@ export function draftOf(
 }
 
 /**
- * The draft's elements that someone else changed or deleted since the draft changed them, by ID. One the server already
- * holds as the draft has it was saved, though this phone never heard so.
+ * The draft's elements that someone else changed or deleted since the draft changed them: each as the server's revision
+ * of it, or its ID once deleted. One the server already holds as the draft has it was saved, though this phone never
+ * heard so.
  */
 export const changedElsewhere = (
   draft: SketchDraft,
@@ -67,7 +68,7 @@ export const changedElsewhere = (
   draft.elements.flatMap((e) => {
     const now = server.get(e.id) ?? null;
     const same = now === (draft.base[e.id] ?? null) || now === (e.isDeleted ? null : serverKey(e));
-    return same ? [] : [e.id];
+    return same ? [] : [now ?? e.id];
   });
 
 /**

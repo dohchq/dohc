@@ -350,7 +350,8 @@ function SketchCanvas() {
         return;
       }
       const api = apiRef.current;
-      if (!api || apiMountRef.current !== mountRef.current || (edited && !elements)) {
+      // Until the canvas has its scene, it would put the one it was loaded with over this.
+      if (!api || apiMountRef.current !== mountRef.current || !elements) {
         load(merged);
         return;
       }
@@ -360,10 +361,6 @@ function SketchCanvas() {
         if (dirty) post("dirty", { dirty, conflicts });
         return;
       }
-      const drafted =
-        elements !== null &&
-        draftedRef.current?.elements === elements &&
-        draftedRef.current.sum === versionSum(elements);
       setSaved(saved);
       if (dirty) post("dirty", { dirty, conflicts });
       else if (edited) loadedAs(false);
@@ -374,17 +371,13 @@ function SketchCanvas() {
         appState: appState as unknown as UpdateScene["appState"],
         captureUpdate: CaptureUpdateAction.NEVER,
       });
-      // Changes already posted aren't posted again: the same sketch open above this one may have kept more since.
-      const shown = canvasElements();
-      if (dirty && drafted && shown)
-        draftedRef.current = { elements: shown, sum: versionSum(shown) };
     };
     host.__dohcSketchTheme = (next) => setTheme(next);
     host.__dohcSketchApplySaved = (next) => {
       const { scene, saved, dirty } = prepare(next);
       waitingRef.current = null;
       setSaved(saved);
-      // The answer to the Save said how many changes it didn't take.
+      // The answer to the Save said which changes it didn't take.
       loadedAs(dirty);
       const api = apiRef.current;
       if (!api) return;
@@ -455,8 +448,8 @@ function SketchCanvas() {
         }}
         onChange={(elements, appState) => {
           keepCentred(appState);
-          if (loaded.readOnly) return;
           shownMountRef.current = loaded.mount;
+          if (loaded.readOnly) return;
           if (readOnlyRef.current) return;
           keepDraft();
           showWaiting();

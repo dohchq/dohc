@@ -89,6 +89,7 @@ const world = vi.hoisted(() => ({
   focus: (): void | (() => void) => {},
   save: null as (() => void) | null,
   retry: null as (() => void) | null,
+  actions: new Map<string, (() => void) | undefined>(),
 }));
 const openWorkspace = () => world.open as ReturnType<typeof createOpenWorkspace>;
 
@@ -152,7 +153,10 @@ vi.mock("../pages/editorFile", () => ({ isOutOfSpace: () => false }));
 vi.mock("../pages/pageParts", () => ({
   PageLoading: () => null,
   pageStyles: {},
-  Strip: ({ text }: { text: string }) => h("p", null, text),
+  Strip: ({ text, onAction }: { text: string; onAction?: () => void }) => {
+    world.actions.set(text, onAction);
+    return h("p", null, text);
+  },
 }));
 vi.mock("../server/phoneShareLinks", () => ({}));
 vi.mock("../theme", () => ({ useTheme: () => ({}) }));
@@ -191,6 +195,7 @@ let server: {
   slow?: Promise<void>;
   down?: boolean;
   elements: Stroke[];
+  missingAssets: number;
   lost: string[];
   saved: string[][];
   saving?: Promise<void>;
@@ -217,7 +222,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   disk = keptDisk();
-  server = { objectId: "sketch", elements: [], lost: [], saved: [] };
+  server = { objectId: "sketch", elements: [], missingAssets: 0, lost: [], saved: [] };
   world.objectId = undefined;
   world.pages = [];
   world.prompts = [];
@@ -245,7 +250,7 @@ async function launch(load = true): Promise<Page> {
         elements: server.elements,
         appState: {},
         files: {},
-        missingAssets: 0,
+        missingAssets: server.missingAssets,
         ...(server.readOnly ? { readOnly: true } : {}),
       };
       if (url.endsWith("/saveSketch")) {
@@ -501,6 +506,25 @@ it("gives a canvas under another screen its newer reads once it's in front again
   expect(open.refreshed).toMatchObject({ elements: [{ id: "theirs" }] });
 });
 
+it("gives a canvas under another screen no first answer either", async () => {
+  await launch();
+  await editElsewhere(theirs("theirs", 1));
+  server.elements = [theirs("theirs", 8)];
+  let answer = () => {};
+  server.slow = new Promise((resolve) => (answer = resolve));
+  await openFound();
+  const open = await page();
+  let cover: void | (() => void);
+  await act(async () => (cover = world.focus()));
+  await act(async () => cover?.());
+  answer();
+  await settle();
+  expect(open.refreshed).toBeNull();
+  await act(async () => world.focus());
+  await settle();
+  expect(open.refreshed).toMatchObject({ fresh: true, elements: [{ id: "theirs", version: 8 }] });
+});
+
 it("says that someone changed the same element before a Save replaces their edit", async () => {
   const open = await launch();
   await draw(open, "shape");
@@ -510,8 +534,46 @@ it("says that someone changed the same element before a Save replaces their edit
   expect(server.saved).toEqual([]);
   expect(screen.textContent).toContain(workspaceWords.sketchSaveConflict(1));
   expect(kept()).toEqual([["sketch", ["shape"]]]);
+  // They change it again before the next tap.
+  server.elements = [theirs("shape", 9)];
+  await save();
+  expect(server.saved).toEqual([]);
   await save();
   expect(server.saved).toEqual([["shape"]]);
+});
+
+it("can't discard changes that a Save is already sending", async () => {
+  const open = await launch();
+  await draw(open, "shape");
+  server.elements = [theirs("shape", 8)];
+  await save();
+  const strip = workspaceWords.sketchSaveConflict(1);
+  expect(world.actions.get(strip)).toBeTypeOf("function");
+  let answer = () => {};
+  server.slow = new Promise((resolve) => (answer = resolve));
+  await live(() => world.save?.());
+  expect(world.actions.get(strip)).toBeUndefined();
+  answer();
+  await settle();
+  expect(server.saved).toEqual([["shape"]]);
+});
+
+it("shows a file that replaced the sketch after the server had answered", async () => {
+  await launch();
+  server.objectId = "another";
+  await editElsewhere(theirs("theirs", 1));
+  const opened = await page();
+  expect(opened.handed?.elements.map((e) => e.id)).toEqual(["theirs"]);
+});
+
+it("says again that pictures are missing only when their number changes", async () => {
+  server.missingAssets = 2;
+  await launch();
+  const strip = workspaceWords.sketchAssetsMissing(2);
+  expect(screen.textContent).toContain(strip);
+  await act(async () => world.actions.get(strip)?.());
+  await editElsewhere(theirs("theirs", 1));
+  expect(screen.textContent).not.toContain(strip);
 });
 
 it("shows the file that replaced the sketch once nothing is unsaved", async () => {
