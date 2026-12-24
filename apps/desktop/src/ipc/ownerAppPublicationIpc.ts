@@ -52,7 +52,7 @@ import {
   resolveRemoteDatasetRevision,
 } from "../workspaces/remoteDataset";
 import { hasGeneratedDatasetSources } from "../workspaces/datasetFieldMigration";
-import { sharedAccessRefusal, type KeptRules } from "../workspaces/appApproval";
+import { sharedAccessRefusal, unreadRules, type KeptRules } from "../workspaces/appApproval";
 
 /**
  * The relay's own refusal of the publication list: a 404 with its not_found body. A 403, or a 404 from something in
@@ -237,8 +237,8 @@ export function createOwnerAppPublicationHandler<
       /** The live version this one replaces, so another device's or agent's update is never silently replaced. */
       expectedCurrentPublicationId: string | null | undefined;
       /**
-       * Silent straight-through deploy against this prior publication: the relay refuses atomically
-       * if a dataset binding from that publication is revoked during approve.
+       * The live version an agent's approval replaces: the relay refuses atomically if Collection
+       * access that version had ends during approve.
        */
       requireActiveBindingsFrom?: string;
       /** Set while deploy or rollback waits on review. Only that action confirms it. */
@@ -564,6 +564,7 @@ export function createOwnerAppPublicationHandler<
             if (
               row.manifestUnavailable ||
               !row.linkCurrent ||
+              row.movedToRoot ||
               row.appRoot !== selection.appRoot ||
               row.grantId !== selection.grantId
             )
@@ -601,7 +602,12 @@ export function createOwnerAppPublicationHandler<
         session.assertCurrent();
         operation.signal.throwIfAborted();
         const refusal = sharedAccessRefusal(audience, next, live, ended, kept?.kept);
-        if (refusal) throw new Error(refusal);
+        if (refusal)
+          throw new Error(
+            kept?.unread.length
+              ? `${unreadRules(kept.unread)} Try again, or ask a person to publish it in dohc.`
+              : refusal,
+          );
       };
       clearExpired();
       if (input.action === "createLink") {
@@ -1354,17 +1360,7 @@ export function createOwnerAppPublicationHandler<
               verification,
             });
           }
-          if (!reason) {
-            // Silent straight-through update over a live version: have the relay refuse atomically
-            // if any dataset binding from the prior publication is revoked while approve runs.
-            if (
-              input.action === "deploy" &&
-              review.current !== null &&
-              next.capabilities.some((cap) => cap.kind === "dataset")
-            )
-              entry.requireActiveBindingsFrom = review.current;
-            return await finish(entry, reviewed.approvalId, review);
-          }
+          if (!reason) return await finish(entry, reviewed.approvalId, review);
           entry.deploy = review;
           const {
             kind: _kind,
@@ -1471,7 +1467,7 @@ export function createOwnerAppPublicationHandler<
           if (shared.live && JSON.stringify(live) === JSON.stringify(candidate))
             return address(shared.live.publicationId, shared.live.authorityRevision);
           // The server checks again as it publishes, so access that ends meanwhile counts.
-          if (shared.live && candidate.capabilities.some((cap) => cap.kind === "dataset"))
+          if (shared.live && candidate.capabilities.length)
             entry.requireActiveBindingsFrom ??= shared.live.publicationId;
         }
         const finishPublication = async (publicationId: unknown, authorityRevision: unknown) => {
@@ -1544,6 +1540,9 @@ export function createOwnerAppPublicationHandler<
                   body: JSON.stringify({
                     expectedAuthorityRevision: published.authorityRevision,
                     capability,
+                    ...(entry.requireActiveBindingsFrom
+                      ? { requireActiveBindingsFrom: entry.requireActiveBindingsFrom }
+                      : {}),
                   }),
                 },
               ),

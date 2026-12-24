@@ -374,6 +374,49 @@ it("refuses approval widening and unselected collections before updating revisio
   expect(f.storage.readAppPublication(f.owner).authorityRevision).toBe(2);
 });
 
+it("approves the next version only within what the version it replaces may still use", () => {
+  const f = fixture();
+  let builds = 0;
+  const next = (allowedFields: string[]) => {
+    const value = candidate();
+    value.sourceRevision = hash(`build ${++builds}`);
+    const { publicationId } = f.storage.publishAppPublication({
+      workspaceId: "w",
+      shareId: "s",
+      grantId: "g",
+      generation: 1,
+      ownerUserId: "owner",
+      candidate: value,
+      blobs: [{ sha256: hash(script), bytes: script }],
+      limits,
+      nowMs: 11,
+    });
+    return () =>
+      f.storage.approveAppCollection({
+        ...f.owner,
+        publicationId,
+        expectedAuthorityRevision: 1,
+        capability: { ...capability, allowedFields, readFields: allowedFields },
+        requireActiveBindingsFrom: f.owner.publicationId,
+      });
+  };
+  const narrow = ["destination"];
+  f.storage.approveAppCollection({
+    ...f.owner,
+    expectedAuthorityRevision: 2,
+    capability: { ...capability, allowedFields: narrow, readFields: narrow },
+  });
+  expect(next(["destination", "name"])).toThrow("Collection access changed while deploying.");
+  // The owner ends the access after the next version was published and before it was approved.
+  const approve = next(narrow);
+  expect(approve()).toMatchObject({ authorityRevision: 2 });
+  const late = next(["destination", "name"]);
+  f.raw
+    .prepare("UPDATE sync_relay_app_collection_approvals SET active=0 WHERE publication_id=?")
+    .run(f.owner.publicationId);
+  expect(late).toThrow("Collection access changed while deploying.");
+});
+
 it("rolls back the blob, enrollment, public mapping and receipt when log append fails", () => {
   const f = fixture(),
     usage = Number(

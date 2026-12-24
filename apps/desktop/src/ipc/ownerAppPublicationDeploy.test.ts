@@ -233,6 +233,8 @@ function fakeRelay() {
       return { publicationId: id, authorityRevision: row.authorityRevision, datasetIds };
     }
     if (action === "collection-approval") {
+      if (body.requireActiveBindingsFrom)
+        expect(publications.get(body.requireActiveBindingsFrom)?.collectionCapability).toBeTruthy();
       row.collectionCapability = body.capability;
       return {
         publicationId: id,
@@ -538,6 +540,9 @@ describe("deploy", () => {
     });
     h.edit("document.body.textContent='v3';");
     expect(await approveDirectly(h)).toMatchObject({ kind: "published" });
+    expect(
+      h.server.bodies.findLast(({ path }) => path.endsWith("/collection-approval"))?.body,
+    ).toHaveProperty("requireActiveBindingsFrom");
   });
 
   it("doesn't bring back Collection access its owner ended, though the app is unchanged", async () => {

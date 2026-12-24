@@ -59,6 +59,8 @@ export interface AppCollectionAcceptancePolicy {
 export interface ApproveAppCollectionInput extends ReadAppPublicationInput {
   expectedAuthorityRevision: number;
   capability: unknown | null;
+  /** The version this one replaces, whose approval must still give everything this one gets. */
+  requireActiveBindingsFrom?: string;
 }
 export interface AcceptAppCollectionInput extends LinkAppPublicationInput {
   expectedAuthorityRevision: number;
@@ -209,6 +211,24 @@ export function approveAppCollection(storage: StorageContext, input: ApproveAppC
         throw badRequest("Collection approval exceeds the publication request.");
       containment(storage, share.shareId, grant.grantId, candidate.versionId, capability);
       schema(storage, input.workspaceId, candidate.versionId, capability);
+      if (input.requireActiveBindingsFrom !== undefined) {
+        const held = storage.db
+          .prepare(
+            "SELECT capability_json FROM sync_relay_app_collection_approvals WHERE publication_id=? AND workspace_id=? AND active=1",
+          )
+          .get(input.requireActiveBindingsFrom, input.workspaceId);
+        if (
+          !held ||
+          !narrowsAppCollectionCapability(
+            parseAppCollectionCapability(JSON.parse(String(held.capability_json))),
+            capability,
+          )
+        )
+          throw relayError(
+            "conflict",
+            "Collection access changed while deploying. Review and approve the app again.",
+          );
+      }
     }
     const capabilityJson = JSON.stringify(capability);
     const storageBytes = bytes([input.publicationId, input.workspaceId, capabilityJson]) + 64;
