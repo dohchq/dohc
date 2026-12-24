@@ -346,13 +346,14 @@ test("a question on a settled canvas posts one Notice that opens its widget", as
     await expect(row).toHaveCount(1);
     await expect(row).not.toContainText("Which country?");
     await shoot("waiting-notices");
-    await page.getByTestId("notice-center-toggle").click();
-    await toast.getByTestId("sent-notice-toast-open").click();
+    await row.getByText(said).click();
     await expect(current).toHaveAttribute("data-current-canvas", asked);
-    await expect(message).toBeInViewport();
+    // The question takes the message box's place until it is answered.
+    const answer = page.getByRole("button", { name: "Answer question" });
+    await expect(answer).toBeInViewport();
     await shoot("waiting-opened");
 
-    await page.getByRole("button", { name: "Answer question" }).click();
+    await answer.click();
     const dialog = page.getByTestId("agent-thread-answer-dialog");
     await dialog.getByRole("textbox").fill("Singapore");
     await dialog.getByTestId("agent-thread-answer-submit").click();
