@@ -258,3 +258,28 @@ it("keeps a run whose lease already proved longer when another run's end answers
   await waits[1]!.answer(answered("7", "c", run("r-1", 21_000)));
   expect(ids()).toEqual(["r-1"]);
 });
+
+it("asks anew whether its runs still go, and names them anew though nothing changed", async () => {
+  const { wakes, waits, ids, open } = setup();
+  wakes.wantRuns("w1");
+  await settle();
+  await waits[0]!.answer(answered("7", "a"));
+  wakes.recheckRuns("w1");
+  await settle();
+  expect(waits.length, "it knows of none").toBe(2);
+  await waits[1]!.answer(answered("7", "b", run("r-1")));
+  const [before] = wakes.runs("w1");
+  wakes.recheckRuns("w1");
+  await settle();
+  expect([open(), waits.at(-1)!.query.runs, ids()]).toEqual([1, "", ["r-1"]]);
+  const heard = vi.fn();
+  wakes.subscribe(heard);
+  await waits.at(-1)!.answer(answered("7", "b", run("r-1")));
+  expect(heard).toHaveBeenCalled();
+  const [after] = wakes.runs("w1");
+  expect(after).toEqual(before);
+  expect(after).not.toBe(before);
+  // And from then on the same object again.
+  await waits.at(-1)!.answer(answered("7", "b", run("r-1")));
+  expect(wakes.runs("w1")[0]).toBe(after);
+});

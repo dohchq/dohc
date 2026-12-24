@@ -1,30 +1,14 @@
 import { Stack, useIsFocused, useRouter } from "expo-router";
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  useSyncExternalStore,
-  type ReactNode,
-} from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { AppState, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
-import Animated, {
-  useAnimatedStyle,
-  useReducedMotion,
-  useSharedValue,
-  withSequence,
-  withSpring,
-  withTiming,
-} from "react-native-reanimated";
 import { AppWebView } from "../../modules/app-web-view";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
-import { haptics } from "../haptics";
 import { useTheme } from "../theme";
 import { HoldScreen } from "../workspace/ListStates";
+import { Arrival, type OnShown } from "./Arrival";
 import { createNavigationRule, externalLink } from "./appNavigation";
 import type { RunningApp } from "./appStore";
 import { offerLink } from "./offerLink";
@@ -46,9 +30,6 @@ import { useAppRequests } from "./openFromApp";
 const CHECK_MS = 15_000;
 const ANY_ORIGIN = ["*"];
 const ignore = () => undefined;
-/** An arriving app gives a little, then comes home. */
-const GIVE = { scale: 0.97, duration: 110 } as const;
-const LAND = { duration: 320, dampingRatio: 0.62 } as const;
 
 export function AppRunScreen() {
   const theme = useTheme();
@@ -126,36 +107,6 @@ export function AppRunScreen() {
   );
 }
 
-/**
- * An app the person just approved lands with one rich beat as its page says it's on screen, and never again. It is in
- * sight from the start, so an app whose server is too old to say so is only without the moment.
- */
-function Arrival({
-  approved,
-  children,
-}: {
-  approved: boolean;
-  children(onShown: () => void): ReactNode;
-}) {
-  const arrived = useRef(!approved);
-  const reduced = useReducedMotion();
-  const scale = useSharedValue(1);
-  const land = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
-  const onShown = useCallback(() => {
-    if (arrived.current) return;
-    // Out of sight, it arrives without the moment, which doesn't wait for the person to return.
-    arrived.current = true;
-    if (AppState.currentState !== "active") return;
-    haptics.finished();
-    if (!reduced)
-      scale.value = withSequence(
-        withTiming(GIVE.scale, { duration: GIVE.duration }),
-        withSpring(1, LAND),
-      );
-  }, [reduced, scale]);
-  return <Animated.View style={[{ flex: 1 }, approved && land]}>{children(onShown)}</Animated.View>;
-}
-
 function AppView({
   app,
   serverOrigin,
@@ -166,7 +117,7 @@ function AppView({
   app: RunningApp;
   serverOrigin: string;
   leaving: AbortSignal;
-  onShown(): void;
+  onShown: OnShown;
   onStopped(): void;
 }) {
   const theme = useTheme();
@@ -213,7 +164,7 @@ function AndroidAppView({
   app: RunningApp;
   serverOrigin: string;
   leaving: AbortSignal;
-  onShown(): void;
+  onShown: OnShown;
   onEnd(): void;
 }) {
   // Android draws under the keyboard and the system bar, so the app's view ends above both, and scrolls its focused

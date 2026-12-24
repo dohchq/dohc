@@ -1,3 +1,4 @@
+import { useRef, type ComponentRef } from "react";
 import { StyleSheet, Text, View } from "react-native";
 import Animated, { Keyframe, ReduceMotion, useReducedMotion } from "react-native-reanimated";
 import { CircleCheck } from "../icons";
@@ -25,20 +26,21 @@ const ARRIVE = new Keyframe({
 
 /** What a chat or Room card says of its agents. The row or card reads it to VoiceOver with its own name. */
 export function AgentStateLabel({ kind, name, text, finish }: AgentState) {
-  useFinishBeat(finish);
+  const view = useRef<ComponentRef<typeof View>>(null);
+  const fresh = useFinishBeat(finish, view);
   const theme = useTheme();
   const reduced = useReducedMotion();
   const color = kind === "needs-you" ? theme.danger : kind === "done" ? theme.success : theme.ink;
   return (
-    <View style={styles.label}>
+    <View ref={view} style={styles.label}>
       {kind === "working" ? (
         <Animated.View
           key="working"
           style={[styles.dot, { backgroundColor: color }, !reduced && BREATHE]}
         />
       ) : kind === "done" ? (
-        // Its own key, or it would take over the dot's view, which has already entered.
-        <Animated.View key="done" entering={ARRIVE}>
+        // Its own key, or it would take over a view that has already entered: the dot's, or an earlier finish's.
+        <Animated.View key={`done-${finish}`} entering={fresh ? ARRIVE : undefined}>
           <CircleCheck size={17} color={color} strokeWidth={2.2} />
         </Animated.View>
       ) : null}

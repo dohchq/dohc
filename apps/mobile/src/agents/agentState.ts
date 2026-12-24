@@ -1,4 +1,5 @@
 import { agentStateWords } from "@dohc/interface-words/notices";
+import type { PhoneAgentRun } from "@dohc/workspace-contracts/chat-wakes";
 import type { ChatWakes } from "../conversation/chatWakeState";
 import type { NoticeStore } from "../server/noticeStore";
 import type { OpenQuestionStore } from "../server/openQuestions";
@@ -50,10 +51,14 @@ export interface AgentStates {
   watch(): () => void;
   /** Reads runs and open questions until the returned function runs. */
   want(): () => void;
+  /** Whether a finish has yet to have its moment. */
+  unclaimed(finish: number): boolean;
   /** Whether a finish on screen has its beat now: true once, and never for one older than another that had it. */
   claim(finish: number): boolean;
-  /** The app left the foreground: what ends from here on ends unwatched, whenever its screens hear of it. */
+  /** The app left the foreground: nothing is watched, whenever its screens hear of it. */
   pause(): void;
+  /** Back, it watches a run again once the server says anew that it's going. */
+  resume(): void;
   /** Follows this phone's answers, whether or not a screen wants the rest, until the returned function runs. */
   start(): () => void;
 }
@@ -78,11 +83,18 @@ export function agentState(facts: AgentFacts, threadIds: readonly string[]): Age
     return { kind: "working", name, agentId, text: agentStateWords.isWorking };
   if (threadIds.some((thread) => facts.asking.has(thread)))
     return { kind: "needs-you", text: agentStateWords.needsYou };
+  const done = newestFinish(facts, threadIds);
+  return done && { kind: "done", ...done, text: agentStateWords.isDone };
+}
+
+/** The newest finish in these threads. */
+export function newestFinish(facts: AgentFacts, threadIds: Iterable<string>): Finish | null {
+  let newest: Finish | null = null;
   for (const thread of threadIds) {
     const done = facts.done.get(thread);
-    if (done) return { kind: "done", ...done, text: agentStateWords.isDone };
+    if (done && done.finish > (newest?.finish ?? 0)) newest = done;
   }
-  return null;
+  return newest;
 }
 
 /** All a label says, for VoiceOver. */
@@ -92,7 +104,7 @@ export const spokenState = ({ name, text }: AgentState): string =>
 export function createAgentStates(options: {
   readonly workspaceId: string;
   readonly scope: { readonly origin: string; readonly accountId: string };
-  readonly wakes: Pick<ChatWakes, "wantRuns" | "runs" | "subscribe">;
+  readonly wakes: Pick<ChatWakes, "wantRuns" | "runs" | "recheckRuns" | "subscribe">;
   readonly questions: Pick<OpenQuestionStore, "state" | "subscribe" | "want" | "reread">;
   readonly notices: Pick<NoticeStore, "state" | "subscribe">;
   readonly outbox: Pick<Outbox, "state" | "subscribe">;
@@ -126,6 +138,9 @@ export function createAgentStates(options: {
   const done = new Map<string, Finish & { readonly until: number }>();
   let finishes = 0;
   let claimed = 0;
+  let paused = false;
+  /** The runs held since before the app was last away. Each may have ended there, and a new answer names it anew. */
+  let old: ReadonlySet<PhoneAgentRun> = new Set();
   let fading: ReturnType<typeof setTimeout> | null = null;
   let facts = NO_FACTS;
   let key = "";
@@ -207,11 +222,13 @@ export function createAgentStates(options: {
     if (done.size > 0)
       fading = setTimeout(compute, Math.min(...[...done.values()].map((each) => each.until)) - now);
     const working = new Map<string, { agentId: string; name: string }[]>();
-    for (const { runId, threadId, agentId, agentName } of wakes.runs(workspaceId))
-      if (!ended.has(runId)) {
-        working.set(threadId, [...(working.get(threadId) ?? []), { agentId, name: agentName }]);
-        watched.set(runId, { threadId, agentId, name: agentName, going: true, seenAt: now });
-      }
+    for (const run of wakes.runs(workspaceId)) {
+      const { runId, threadId, agentId, agentName: name } = run;
+      if (ended.has(runId)) continue;
+      working.set(threadId, [...(working.get(threadId) ?? []), { agentId, name }]);
+      if (!paused && !old.has(run))
+        watched.set(runId, { threadId, agentId, name, going: true, seenAt: now });
+    }
     const threads = asking();
     const landed = [...done].map(
       ([thread, { agentId, name, finish }]) => [thread, { agentId, name, finish }] as const,
@@ -278,13 +295,22 @@ export function createAgentStates(options: {
         unasked();
       };
     },
+    unclaimed: (finish) => finish > claimed,
     claim(finish) {
       if (finish <= claimed) return false;
       claimed = finish;
       return true;
     },
     pause() {
+      paused = true;
       lookAway();
+      compute();
+    },
+    resume() {
+      if (!paused) return;
+      paused = false;
+      old = new Set(wakes.runs(workspaceId));
+      wakes.recheckRuns(workspaceId);
       compute();
     },
     start() {

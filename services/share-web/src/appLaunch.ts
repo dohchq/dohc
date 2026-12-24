@@ -121,9 +121,11 @@ const APP_STOPPED_WORKING = "This app stopped working. Tell the person who share
 // The phone has no History, so a request for it answers false.
 // When a phone launch's session ends with its app still there, the page asks the phone to open it again the same way.
 const PHONE_ENDED = "if(!over)location.assign('/ended');";
-// The app's own document has loaded in its frame, for the phone's one moment as an app it just approved arrives.
+// The app's own document has loaded in its frame, for the phone's one moment as an app it just approved arrives. An app
+// whose first render threw says so just after its load, so this waits that out. One that took long to load, as with a
+// slow picture, may be in use already, so its moment has passed.
 const PHONE_SHOWN =
-  "frame.addEventListener('load',()=>{if(!stopped)location.assign('/shown');},{once:true});";
+  "const from=Date.now();frame.addEventListener('load',()=>{if(Date.now()-from<3000)setTimeout(()=>{if(!stopped)location.assign('/shown');},150);},{once:true});";
 const PHONE_HOST_ACTIONS = `,undefined,undefined,{openCollection:async r=>{if(r.history)return false;const q=new URLSearchParams({table:r.table});if(r.dataset)q.set('dataset',r.dataset);if(r.record!==undefined)q.set('record',JSON.stringify(r.record));location.assign('/open-collection?'+q);return true;}}`;
 /** What a reload shows once its session has ended: the launch page's stopped state, with no script. It names nothing about the app or the share. */
 const stoppedPage = (status: 404 | 409 | 410, words: string) =>

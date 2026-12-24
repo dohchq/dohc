@@ -166,17 +166,26 @@ it("tells the phone its app is on screen once the app's own document loads, and 
   const [, script] = /<script>(.*)<\/script>/s.exec(html)!;
   const launch = async (status: number) => {
     const assign = vi.fn();
+    let now = 0;
+    const heard = new Map<string, (event: unknown) => void>();
+    const timers: (readonly [() => void, number])[] = [];
     const answered = Promise.withResolvers<Response>();
-    const frame = Object.assign(new EventTarget(), { style: {}, remove: () => undefined });
+    const frame = Object.assign(new EventTarget(), {
+      style: {},
+      contentWindow: { postMessage: () => undefined },
+      remove: () => undefined,
+    });
     const append = vi.fn();
     const body = { dataset: { state: "opening" }, append };
     const page = {
       document: { createElement: () => frame, getElementById: () => ({}), body },
       location: { assign },
       history: { replaceState: () => undefined },
-      addEventListener: () => undefined,
+      addEventListener: (type: string, listener: (event: unknown) => void) =>
+        heard.set(type, listener),
       fetch: () => answered.promise,
-      setTimeout: () => 0,
+      setTimeout: (run: () => void, ms: number) => timers.push([run, ms]),
+      Date: { now: () => now },
       clearTimeout: () => undefined,
     };
     new Function(...Object.keys(page), script!)(...Object.values(page));
@@ -184,13 +193,33 @@ it("tells the phone its app is on screen once the app's own document loads, and 
     expect(assign, "the bootstrap alone").not.toHaveBeenCalled();
     answered.resolve(new Response("<p>Trip app</p>", { status }));
     await vi.waitFor(() => expect(body.dataset.state).toBe(status === 200 ? "running" : "stopped"));
-    return { assign, append, frame };
+    return {
+      assign,
+      append,
+      load(afterMs = 40) {
+        now += afterMs;
+        frame.dispatchEvent(new Event("load"));
+      },
+      fails: () =>
+        heard.get("message")!({ source: frame.contentWindow, data: { kind: "dohc-app-error" } }),
+      settle: () => timers.filter(([, ms]) => ms === 150).forEach(([run]) => run()),
+    };
   };
-  const { assign, frame } = await launch(200);
-  expect(assign, "its document isn't in yet").not.toHaveBeenCalled();
-  frame.dispatchEvent(new Event("load"));
-  frame.dispatchEvent(new Event("load"));
-  expect(assign.mock.calls).toEqual([["/shown"]]);
+  const shown = await launch(200);
+  expect(shown.assign, "its document isn't in yet").not.toHaveBeenCalled();
+  shown.load();
+  shown.load();
+  shown.settle();
+  expect(shown.assign.mock.calls).toEqual([["/shown"]]);
+  const threw = await launch(200);
+  threw.load();
+  threw.fails();
+  threw.settle();
+  expect(threw.assign, "its first render threw").not.toHaveBeenCalled();
+  const slow = await launch(200);
+  slow.load(3_000);
+  slow.settle();
+  expect(slow.assign, "in use by the time it loaded").not.toHaveBeenCalled();
   for (const status of [409, 410, 500]) {
     const failed = await launch(status);
     expect(failed.append, String(status)).not.toHaveBeenCalled();

@@ -389,10 +389,11 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   );
   useEffect(() => agents?.start(), [agents]);
   useEffect(() => {
+    if (!agents) return;
     // At once, not once the screens have heard: Android can hold their renders until the app is back.
-    const subscription = AppState.addEventListener("change", (next) => {
-      if (next !== "active") agents?.pause();
-    });
+    const subscription = AppState.addEventListener("change", (next) =>
+      next === "active" ? agents.resume() : agents.pause(),
+    );
     return () => subscription.remove();
   }, [agents]);
   // The list covers only the workspaces that show, so a change to them reads it again.

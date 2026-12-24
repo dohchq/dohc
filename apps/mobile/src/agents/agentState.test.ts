@@ -69,6 +69,7 @@ function world() {
   let rows: readonly NoticeRecord[] = [];
   let answers: OutboxState["records"] = [];
   let reads = 1;
+  const recheckRuns = vi.fn();
   const wantQuestions = vi.fn(() => () => undefined);
   const create = (): AgentStates =>
     createAgentStates({
@@ -77,6 +78,7 @@ function world() {
       wakes: {
         wantRuns: () => () => undefined,
         runs: () => runs,
+        recheckRuns,
         subscribe,
       },
       questions: {
@@ -119,6 +121,7 @@ function world() {
     changes,
     finishes,
     wantQuestions,
+    recheckRuns,
     shows: (...chats: string[][]) => void (screen = chats),
     leave,
     end,
@@ -405,18 +408,43 @@ it("has it only where the finish shows, and one for finishes heard of together",
   expect(w.finishes).toHaveBeenCalledTimes(1);
 });
 
+it("shows a chat's newest finish, though an older one there was never seen", () => {
+  const w = world();
+  w.shows(["t-1", "t-2"], ["t-3"]);
+  w.runs(run("r-1"), run("r-2", "t-2", "Ada"), run("r-3", "t-3", "Kai"));
+  const over = ["r-1", "r-3", "r-2"].map((runId) => ended(runId, { runResult: mine }));
+  w.notices(...over.slice(0, 1));
+  expect(w.finishes, "Ada still works there").not.toHaveBeenCalled();
+  w.notices(...over.slice(0, 2));
+  expect(w.finishes).toHaveBeenCalledTimes(1);
+  w.notices(...over);
+  expect(w.says("t-1", "t-2")).toBe("Ada is done");
+  expect(w.finishes).toHaveBeenCalledTimes(2);
+});
+
 it("has no moment for a job that ends once the app is away, though no screen has heard", () => {
   const w = world();
-  w.runs(run("r-1"));
-  // The held read ends first, then the app's own word comes, and the screen still wants the runs.
-  w.runs();
+  const [first, second] = [run("r-1"), run("r-2", "t-2")];
+  w.shows(["t-1"], ["t-2"]);
+  w.runs(first, second);
   w.states.pause();
+  expect(w.says(), "still going").toBe("Nova is working");
   w.notices(ended("r-1", { runResult: mine }));
+  // Back within a moment, with the runs held from before, one of which ended meanwhile.
+  w.states.resume();
+  w.publish();
+  w.runs();
+  w.notices(ended("r-1", { runResult: mine }), ended("r-2", { runResult: mine }));
   expect(w.finishes).not.toHaveBeenCalled();
-  expect(w.says()).toBeNull();
-  // One that runs on is watched again.
-  w.runs(run("r-2"));
-  w.notices(ended("r-2", { runResult: mine }));
+  expect(w.says("t-1", "t-2")).toBeNull();
+  // One the server names anew is watched again.
+  w.runs(run("r-3"));
+  w.states.pause();
+  expect(w.recheckRuns).toHaveBeenCalledTimes(1);
+  w.states.resume();
+  expect(w.recheckRuns).toHaveBeenCalledTimes(2);
+  w.runs(run("r-3"));
+  w.notices(ended("r-3", { runResult: mine }));
   expect(w.finishes).toHaveBeenCalledTimes(1);
 });
 

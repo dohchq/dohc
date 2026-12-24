@@ -111,6 +111,8 @@ export interface ChatWakes {
   wantRuns(workspaceId: string): () => void;
   /** The agents known to run in the workspace now. The same object until they change. None isn't proof that none does. */
   runs(workspaceId: string): readonly PhoneAgentRun[];
+  /** Asks at once whether the runs it knows still go. They stay until the answer, which is new objects even if the same. */
+  recheckRuns(workspaceId: string): void;
   /** The conversation's lines' Try again states, by wake ID. The same object until one changes. */
   retries(workspaceId: string, target: WakeTarget): ReadonlyMap<string, WakeRetry>;
   /**
@@ -249,6 +251,8 @@ interface WorkspaceRuns {
   /** The digest of the last answer still in force, or empty. */
   digest: string;
   active: readonly PhoneAgentRun[];
+  /** The next answer replaces them, whether or not it says the same. */
+  recheck: boolean;
   /** When each shown run's lease ends, by its ID, on a clock nobody can set. */
   until: ReadonlyMap<string, number>;
   /** Where a wait with no context to follow goes on from. */
@@ -353,6 +357,7 @@ export function createChatWakes(options: {
           unsupported: false,
           digest: "",
           active: NO_RUNS,
+          recheck: false,
           until: new Map(),
           cursor: null,
           failures: 0,
@@ -480,7 +485,7 @@ export function createChatWakes(options: {
   }
 
   const showRuns = (runs: WorkspaceRuns, active: readonly PhoneAgentRun[]) => {
-    if (sameRuns(active, runs.active)) return;
+    if (!runs.recheck && sameRuns(active, runs.active)) return;
     runs.active = active;
     notify();
   };
@@ -546,6 +551,7 @@ export function createChatWakes(options: {
     runs.digest = active.length === answer.active.length ? answer.digest : "";
     runs.until = until;
     showRuns(runs, active);
+    runs.recheck = false;
     lapse(runs);
   }
 
@@ -777,6 +783,15 @@ export function createChatWakes(options: {
       };
     },
     runs: (workspaceId) => workspaces.get(workspaceId)?.runs.active ?? NO_RUNS,
+    recheckRuns(workspaceId) {
+      const place = workspaces.get(workspaceId);
+      if (!place || place.runs.active.length === 0) return;
+      place.runs.digest = "";
+      place.runs.recheck = true;
+      place.hold?.abort();
+      place.hold = null;
+      hold(workspaceId);
+    },
     view: (workspaceId, target) =>
       workspaces.get(workspaceId)?.entries.get(wakeKey(target))?.view ?? null,
     version: () => changes,

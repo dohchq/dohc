@@ -2,6 +2,7 @@ import { useNavigation, useRouter } from "expo-router";
 import { useCallback, useRef } from "react";
 import { useAccountStores } from "../account/AccountProvider";
 import { currentApp } from "../home/homeModel";
+import type { OnShown } from "./Arrival";
 import { bootstrapSays, collectionRequest, type LoadRequest } from "./appNavigation";
 import type { RunningApp } from "./appStore";
 
@@ -17,7 +18,7 @@ const REOPEN_AFTER_MS = 60_000;
  *   a tap on Open would. Each launch keeps its own time and the server's checks.
  * - its app is on screen, which `onShown` hears.
  */
-export function useAppRequests(app: RunningApp, leaving: AbortSignal, onShown: () => void) {
+export function useAppRequests(app: RunningApp, leaving: AbortSignal, onShown: OnShown) {
   const router = useRouter();
   const navigation = useNavigation();
   const { apps, collections, runner } = useAccountStores();
@@ -25,7 +26,8 @@ export function useAppRequests(app: RunningApp, leaving: AbortSignal, onShown: (
   return useCallback(
     async (request: LoadRequest) => {
       const current = () => runner.state()?.key === app.key;
-      if (bootstrapSays("/shown", request, app.action)) return current() ? onShown() : undefined;
+      if (bootstrapSays("/shown", request, app.action))
+        return current() ? onShown(navigation.isFocused()) : undefined;
       const here = () => current() && navigation.isFocused();
       const asked = collectionRequest(request, app.action);
       const ended = !asked && bootstrapSays("/ended", request, app.action);
