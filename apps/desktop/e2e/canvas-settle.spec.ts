@@ -127,7 +127,12 @@ test("a settled canvas opens, takes edits and survives a restart without coming 
     await expectSettledView(page, "Spring fair");
     await expect(page.locator("[data-current-canvas]")).toContainText("Print twelve.");
 
+    // Focus mode folds the tabs into the current one, and this canvas has none.
+    await page.getByRole("button", { name: "Focus mode" }).click();
+    await page.mouse.move(5, 400);
+    await expectSettledView(page, "Spring fair");
     await leave(page, "Shop", "Spring fair");
+    await page.getByRole("button", { name: "Focus mode" }).click();
     await openFromSettledList(page, "Spring fair");
     await sign(page).getByRole("button", { name: "Reopen" }).click();
     await expect(sign(page)).toHaveCount(0);
