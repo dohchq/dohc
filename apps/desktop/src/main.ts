@@ -482,6 +482,7 @@ import {
   writtenOnlyBy,
 } from "./workspaces/backgroundLiveStart";
 import { createShowOnPhone } from "./workspaces/showOnPhone";
+import { createAccountDevices } from "./workspaces/accountDevices";
 import { readCloudAccountUsage } from "./workspaces/cloudAccountUsage";
 import { listCloudSyncedHomes, pendingJoinFor } from "./workspaces/cloudSyncedHomes";
 import { createIdleLiveHostingRelease } from "./workspaces/idleLiveHosting";
@@ -11145,6 +11146,10 @@ function registerIpcHandlers(): AgentDoors {
     operationBoundary,
     serverAccountDeletion,
     () => readCloudAccountUsage(relayAccountSession),
+    createAccountDevices(async () => {
+      const session = await relayAccountSession();
+      return session && { ...session, sessionKey: chatShareSessionKey(session.credentials) };
+    }),
     async () => {
       const session = await relayAccountSession();
       if (!session) return [];

@@ -216,6 +216,10 @@ describe("server account IPC", () => {
       retryDisconnect: vi.fn(async () => undefined),
     };
     const readUsage = vi.fn(async () => ({ status: "unavailable" as const }));
+    const devices = {
+      list: vi.fn(async () => ({ status: "unavailable" as const })),
+      remove: vi.fn(async () => ({ status: "removed" as const })),
+    };
     const syncedHomes = vi.fn(async () => [
       { workspaceId: "home-a", name: "Studio", relayUrl: "https://relay.example.test" },
     ]);
@@ -233,12 +237,15 @@ describe("server account IPC", () => {
       },
       deletion,
       readUsage,
+      devices,
       syncedHomes,
     );
     expect([...handlers.keys()]).toEqual([
       serverAccountOperations.previewServerAccountDeletion.channel,
       serverAccountOperations.deleteServerAccount.channel,
       serverAccountOperations.readServerAccountUsage.channel,
+      serverAccountOperations.listAccountDevices.channel,
+      serverAccountOperations.removeAccountDevice.channel,
       serverAccountOperations.listCloudSyncedHomes.channel,
       serverAccountOperations.retryServerAccountDisconnect.channel,
     ]);
@@ -274,5 +281,13 @@ describe("server account IPC", () => {
     await expect(usage(true, { userId: "someone-else" })).rejects.toThrow();
     expect(readUsage).not.toHaveBeenCalled();
     await expect(usage(true, {})).resolves.toEqual({ status: "unavailable" });
+    const removeDevice = handlers.get(serverAccountOperations.removeAccountDevice.channel)!;
+    const lostPhone = { sessionKey: "server|sam", sessionId: "lost-phone" };
+    await expect(removeDevice(false, lostPhone)).rejects.toThrow("Untrusted sender");
+    await expect(removeDevice(true, { sessionId: "lost-phone" })).rejects.toThrow();
+    await expect(removeDevice(true, { ...lostPhone, sessionId: "../usage" })).rejects.toThrow();
+    expect(devices.remove).not.toHaveBeenCalled();
+    await expect(removeDevice(true, lostPhone)).resolves.toEqual({ status: "removed" });
+    expect(devices.remove).toHaveBeenCalledWith(lostPhone);
   });
 });

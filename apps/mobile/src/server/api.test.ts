@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { changeAgent, endSession, setShowOnPhone } from "./api";
+import { changeAgent, endSession, removeDevice, setShowOnPhone } from "./api";
 import { createServerClient, ServerError } from "./client";
 import { testServer } from "./testServer";
 
@@ -34,6 +34,51 @@ describe("the account routes", () => {
       );
     }
     expect(server.calls).toHaveLength(0);
+  });
+});
+
+describe("removing a device", () => {
+  const REVOKE = "/sync/account/sessions/lost/revoke";
+  const LIST = "/sync/account/sessions";
+  const device = (sessionId: string) => ({
+    sessionId,
+    createdAtMs: 1,
+    client: null,
+    kind: "phone",
+    current: false,
+  });
+  const listed = (...ids: string[]) => ({
+    status: 200,
+    body: { ok: true, sessions: ids.map(device) },
+  });
+
+  it("trusts only an answer about that device", async () => {
+    const server = testServer();
+    server.on("POST", REVOKE, { status: 200, body: { ok: true, sessionId: "lost" } });
+    await expect(removeDevice(client(server), "lost")).resolves.toEqual({ removed: true });
+    expect(server.calls).toHaveLength(1);
+
+    server.on("POST", REVOKE, { status: 200, body: { ok: true, sessionId: "another" } });
+    server.on("GET", LIST, listed("lost"));
+    await expect(removeDevice(client(server), "lost")).resolves.toEqual({
+      list: [device("lost")],
+      error: expect.any(ServerError),
+    });
+  });
+
+  it("hands back the fresh list after a failure, with any device that signed in meanwhile", async () => {
+    const server = testServer();
+    server.on("POST", REVOKE, { status: 500, body: {} });
+    server.on("GET", LIST, listed("new"));
+    await expect(removeDevice(client(server), "lost")).resolves.toEqual({
+      list: [device("new")],
+      error: null,
+    });
+    server.on("GET", LIST, { status: 500, body: {} });
+    await expect(removeDevice(client(server), "lost")).resolves.toEqual({
+      list: null,
+      error: expect.any(ServerError),
+    });
   });
 });
 
