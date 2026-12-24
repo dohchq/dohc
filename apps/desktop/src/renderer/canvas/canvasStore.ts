@@ -62,25 +62,43 @@ export async function readLayout(workspaceId: string, id: string) {
 }
 
 export class OccupiedFolder extends Error {}
-export async function saveCanvas(workspaceId: string, layout: Layout, expectedContentHash: string) {
+// The layout belongs to the version it was made in, and another one is open now.
+export class LayoutVersionChanged extends Error {}
+export async function saveCanvas(
+  workspaceId: string,
+  layout: Layout,
+  expectedContentHash: string,
+  expectedVersionId?: string,
+) {
   const result = await bridge().writeWorkspaceText({
     workspaceId,
     relativePath: marker(layout.id),
     text: print(layout),
     expectedContentHash,
+    ...(expectedVersionId !== undefined ? { expectedVersionId } : {}),
   });
   if (result.status === "conflict") throw new LayoutConflict();
+  if (result.status === "version-changed") throw new LayoutVersionChanged();
   return result.contentHash;
 }
 
-export async function saveChanges(workspaceId: string, base: CanvasRecord, layout: Layout) {
+export async function saveChanges(
+  workspaceId: string,
+  base: CanvasRecord,
+  layout: Layout,
+  versionId?: string,
+) {
   try {
-    return { ...base, layout, hash: await saveCanvas(workspaceId, layout, base.hash) };
+    return { ...base, layout, hash: await saveCanvas(workspaceId, layout, base.hash, versionId) };
   } catch (error) {
     if (!(error instanceof LayoutConflict)) throw error;
     const disk = await readLayout(workspaceId, layout.id);
     const merged = mergeLayout(base.layout, layout, disk.layout);
-    return { ...base, layout: merged, hash: await saveCanvas(workspaceId, merged, disk.hash) };
+    return {
+      ...base,
+      layout: merged,
+      hash: await saveCanvas(workspaceId, merged, disk.hash, versionId),
+    };
   }
 }
 
@@ -143,7 +161,11 @@ export function openCanvas(
 }
 
 // Retrying a creation may finish its marker, but must never adopt an existing folder.
-export async function createCanvas(workspaceId: string, plan: Layout): Promise<CanvasRecord> {
+export async function createCanvas(
+  workspaceId: string,
+  plan: Layout,
+  versionId?: string,
+): Promise<CanvasRecord> {
   const folderPath = canvasFolder(plan.id);
   let fresh = false;
   try {
@@ -207,7 +229,7 @@ export async function createCanvas(workspaceId: string, plan: Layout): Promise<C
     return {
       layout: finished,
       channel: created.value.channel,
-      hash: await saveCanvas(workspaceId, finished, hash),
+      hash: await saveCanvas(workspaceId, finished, hash, versionId),
     };
   }
   const { layout, hash } = await readLayout(workspaceId, plan.id);
@@ -238,7 +260,11 @@ export async function createCanvas(workspaceId: string, plan: Layout): Promise<C
   if (layout.roomId) return { layout, hash, channel };
   const cards = layout.cards.length ? layout.cards : plan.cards;
   const finished = { ...layout, cards, roomId: identity(channel) };
-  return { layout: finished, channel, hash: await saveCanvas(workspaceId, finished, hash) };
+  return {
+    layout: finished,
+    channel,
+    hash: await saveCanvas(workspaceId, finished, hash, versionId),
+  };
 }
 
 /** The canvases a file list names. One without a Room can only be unavailable. */
@@ -255,6 +281,14 @@ export const listedCanvases = (files: readonly { path: string }[]) => [
 export async function loadHome(workspaceId: string, signal?: AbortSignal, withFiles = false) {
   await bridge().openWorkspace({ workspaceId });
   signal?.throwIfAborted();
+  // Read first: if the version changes while the rest loads, the home it names is
+  // not the open one and loads again.
+  const { versions, activeVersionId } = await bridge().listWorkspaceVersions({ workspaceId });
+  signal?.throwIfAborted();
+  const version = {
+    id: activeVersionId,
+    name: versions.find(({ id }) => id === activeVersionId)?.name,
+  };
   const reading = new AbortController();
   const onAbort = () => reading.abort(signal?.reason);
   signal?.addEventListener("abort", onAbort, { once: true });
@@ -280,7 +314,7 @@ export async function loadHome(workspaceId: string, signal?: AbortSignal, withFi
   try {
     const [files, { records, unavailable, ids }] = await Promise.all([listing, canvases]);
     const roomless = listedCanvases(files?.files ?? []).filter((id) => !ids.has(id));
-    return { records, unavailable: [...unavailable, ...roomless], files };
+    return { records, unavailable: [...unavailable, ...roomless], files, version };
   } finally {
     signal?.removeEventListener("abort", onAbort);
     reading.abort();
@@ -366,7 +400,7 @@ export async function resolveCards<S = Source>(
   workspaceId: string,
   references: string[],
   kept: ReadonlyMap<string, S> = new Map(),
-  toSource = widgetSource as (open: WorkReferenceOpen | null) => S | undefined,
+  toSource = widgetSource as (open: WorkReferenceOpen | null, versionId?: string) => S | undefined,
 ) {
   return (await resolveCardsReporting(workspaceId, references, kept, toSource)).sources;
 }
@@ -376,7 +410,7 @@ export async function resolveCardsReporting<S = Source>(
   workspaceId: string,
   references: string[],
   kept: ReadonlyMap<string, S> = new Map(),
-  toSource = widgetSource as (open: WorkReferenceOpen | null) => S | undefined,
+  toSource = widgetSource as (open: WorkReferenceOpen | null, versionId?: string) => S | undefined,
 ) {
   const sources = new Map<string, S>();
   const unread = new Set<string>();
@@ -401,7 +435,7 @@ export async function resolveCardsReporting<S = Source>(
     // A mixed IPC result hides individual read errors as unavailable links.
     // On its own, a failed reference rejects while a missing one still answers.
     await Promise.all(
-      links.map(async ({ reference, open, kind }) => {
+      links.map(async ({ reference, open, kind, versionId }) => {
         if (batch.length > 1 && open === null && kind === null) {
           try {
             const answer = await bridge().describeWorkReferences({
@@ -409,12 +443,13 @@ export async function resolveCardsReporting<S = Source>(
               references: [reference],
             });
             open = answer.links[0]?.open ?? null;
+            versionId = answer.links[0]?.versionId;
           } catch {
             keep(reference);
             return;
           }
         }
-        const source = toSource(open);
+        const source = toSource(open, versionId);
         if (source) sources.set(reference, source);
       }),
     );

@@ -87,9 +87,7 @@ function AccountDeviceList(props: { sessionKey: string; serverUrl: string }) {
         title={accountWords.signedInDevices}
         testId="settings-row-account-devices"
         description={
-          devices
-            ? "Lost one? Remove it so it can't reach your work on this server."
-            : "dohc could not read this list from your server."
+          devices ? accountWords.lostDevice : "dohc could not read this list from your server."
         }
         aside={
           devices ? (
@@ -133,7 +131,7 @@ function AccountDeviceList(props: { sessionKey: string; serverUrl: string }) {
               ) : null}
               {failed && devices.some((device) => device.sessionId === failed.sessionId) ? (
                 <FieldError id="account-device-error" testId="account-device-error">
-                  {`dohc could not confirm that ${deviceName(failed)} was removed. Check your connection, then try again.`}
+                  {accountWords.removeDeviceUnconfirmed(deviceName(failed))}
                 </FieldError>
               ) : null}
             </div>

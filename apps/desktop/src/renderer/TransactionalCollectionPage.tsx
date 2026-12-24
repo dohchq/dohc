@@ -54,7 +54,9 @@ import type { DatasetCopyStatus } from "@dohc/cli/dataset";
 // The table alone: the package's index also loads the board and the calendar, which this page loads only for those views.
 import {
   DISCARD_HINT,
+  showsUnsaved,
   TableView,
+  UnsavedValue,
   type CollectionCellChange,
   type TableAbandonedDraft,
   type TableCellStatus,
@@ -128,6 +130,7 @@ import {
   initialValue,
   inputProblem,
   isEmptyValue,
+  sameValue,
   isGeneratedRecordIdField,
   object,
   isFormCreate,
@@ -152,6 +155,7 @@ import {
 import type { HistoryRecords } from "./CollectionHistoryPanel";
 import {
   recordOf,
+  RECORD_CHANGED,
   resetWriteQueuesForTests,
   RULES_DISALLOW,
   writeQueueFor,
@@ -435,9 +439,14 @@ function cellValue(
   if (status.state !== "refused" || !status.stored) return status.value as AppBackendJson;
   return status.stored === true ? stored : (status.stored.value as AppBackendJson);
 }
-/** Whether a cell already holds a value. Nothing typed is the same nothing, however the field stores it. */
-const sameValue = (a: AppBackendJson, b: AppBackendJson) =>
-  JSON.stringify(a) === JSON.stringify(b) || (isEmptyValue(a) && isEmptyValue(b));
+/** The stored value the person has last seen in a cell, which one of their own unsaved values may cover. */
+const seenIn = (
+  status: TableCellStatus | undefined,
+  stored: AppBackendJson | undefined,
+): AppBackendJson =>
+  status?.seen === undefined
+    ? (cellValue(status, stored) ?? null)
+    : (status.seen as AppBackendJson);
 
 // The page draws again whenever a change is queued or confirmed. The table's props stay the same
 // through that, so the table does not: each cell reads its own change from the queue.
@@ -1004,6 +1013,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         });
       }
     } finally {
+      if (readActive.current === abort) readActive.current = null;
       if (alive.current && sequence.current === mine) {
         locked.current = false;
         setBusy(false);
@@ -1078,6 +1088,19 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     [dataset.revision, dataset.revisionSha256, dataset.operations, props.copy?.offline],
   );
   const priorContract = useRef(contractKey);
+  // What the shown records were read under. A person who may no longer change them still reads the same ones.
+  const readKey = useMemo(
+    () =>
+      JSON.stringify([
+        dataset.revision,
+        dataset.revisionSha256,
+        read,
+        table?.fields,
+        props.copy?.offline ?? false,
+      ]),
+    [dataset.revision, dataset.revisionSha256, read, table?.fields, props.copy?.offline],
+  );
+  const priorRead = useRef(readKey);
   // The fields the shown records, Undo and a board or calendar were read under.
   const priorFields = useRef(table?.fields ?? []);
   // Changing the grouping or date field leaves the current quick filters in place.
@@ -1108,6 +1131,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     const now = new Map((table?.fields ?? []).map((field) => [field.fieldId, field]));
     const stale = staleUnder(priorFields.current, table?.fields ?? []);
     priorFields.current = table?.fields ?? [];
+    const sameRead = priorRead.current === readKey && readActive.current === null;
+    priorRead.current = readKey;
     sequence.current++;
     readActive.current?.abort();
     openRecordRead.current?.abort();
@@ -1161,8 +1186,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       setQuery(next);
       setPrevious([]);
     }
+    // This read shows the records of the answer that brought the rules, so that answer needs no other.
+    if (!sameRead) loadedVersion.current = props.recordsVersion;
     if (page === null) void load(next, []);
-    else void reread(`dohc could not load ${table?.name ?? "this Collection"}.`);
+    else if (!sameRead) void reread(`dohc could not load ${table?.name ?? "this Collection"}.`);
   }, [contractKey]);
   // A new record in the panel, with changes, when the page closes opens again once the page shows its records.
   const keptKey = JSON.stringify([workspaceId, dataset.datasetId, tableId]);
@@ -1305,6 +1332,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       failLoad(failure, cause, () => {
         if (alive.current) void load(next, []);
       });
+    } finally {
+      if (readActive.current === abort) readActive.current = null;
     }
   }
   /**
@@ -2036,22 +2065,29 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   /**
    * A change to one cell, from the table's editors or the page's own. The
    * table asked before it opened the editor, so the page asks again here.
-   * What it can't send stays on the cell with why.
+   * What it can't send stays on the cell with why. `openedOn`: the stored
+   * value the person had last seen there when they began. If another is
+   * stored now, they never saw what theirs would replace, so theirs stays
+   * beside it instead.
    */
-  const commitCell = useCallback(
-    (recordKey: string, fieldId: string, value: AppBackendJson | undefined): number => {
+  const commitTo = useCallback(
+    (
+      row: TransactionalRow,
+      fieldId: string,
+      value: AppBackendJson | undefined,
+      openedOn?: AppBackendJson,
+      /** Dragged to a value the view shows, which needs no editor for the field. */
+      moved = false,
+    ): number => {
       const now = live.current,
-        row = now?.rows.get(recordKey),
+        recordKey = JSON.stringify(row.id),
         field = now?.fields.find((entry) => entry.fieldId === fieldId);
-      // A record that does not exist yet keeps the value, which its create sends.
-      if (now && recordKey === NEW_RECORD) {
-        now.changeDraft(fieldId, value ?? null);
-        return queue.skip();
-      }
-      if (!now || !row || !field) return queue.skip();
+      if (!now || !field) return queue.skip();
       const name = recordLabel(row, now.fields);
       const shown = view.statuses.get(recordKey, fieldId),
-        refused = shown?.state === "refused";
+        refused = shown?.state === "refused",
+        { stored, unseen, seen, version } = view.cell(row, fieldId, openedOn),
+        kept = { name, seen, base: version };
       // A held draft compares with the record, not with its own text.
       const current =
         (refused && !shown.stored ? row.values[fieldId] : cellValue(shown, row.values[fieldId])) ??
@@ -2061,30 +2097,57 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         if (refused) queue.dismiss(recordKey, fieldId);
         return queue.skip();
       }
+      if (value !== undefined && unseen) {
+        // The very value that arrived is no change.
+        if (sameValue(value, stored)) return queue.skip();
+        return queue.hold(row, field, value, RECORD_CHANGED, { ...kept, conflict: true });
+      }
       const operation = now.editOperation(fieldId);
-      if (!operation || !now.editable.has(fieldId))
-        return queue.hold(row, field, value ?? null, RULES_DISALLOW, name);
+      if (!operation || !(moved || now.editable.has(fieldId)))
+        return queue.hold(row, field, value ?? null, RULES_DISALLOW, kept);
       if (value === undefined)
-        return queue.hold(row, field, null, `Enter a value ${field.name} can take.`, name);
+        return queue.hold(row, field, null, `Enter a value ${field.name} can take.`, kept);
       const problem = inputProblem(field, value);
-      if (problem !== null) return queue.hold(row, field, value, problem, name);
+      if (problem !== null) return queue.hold(row, field, value, problem, kept);
       return queue.enqueue(
         {
           kind: "edit",
-          record: row,
+          record: { id: row.id, version },
           name,
           operationId: operation.operationId,
           values: { [fieldId]: { value, under: field } },
-          label: "Saved the edit",
+          label: moved ? "Moved the record" : "Saved the edit",
+          ...(seen === undefined ? {} : { seen: { [fieldId]: seen } }),
         },
         view,
       );
     },
     [queue, view],
   );
+  const commitCell = useCallback(
+    (
+      recordKey: string,
+      fieldId: string,
+      value: AppBackendJson | undefined,
+      openedOn?: AppBackendJson,
+    ): number => {
+      const now = live.current,
+        row = now?.rows.get(recordKey);
+      // A record that does not exist yet keeps the value, which its create sends.
+      if (now && recordKey === NEW_RECORD) now.changeDraft(fieldId, value ?? null);
+      else if (row) return commitTo(row, fieldId, value, openedOn);
+      return queue.skip();
+    },
+    [queue, commitTo],
+  );
   const changeCell = useCallback(
     (change: CollectionCellChange) =>
-      commitCell(change.recordId, change.field, jsonValue(change.value)),
+      commitCell(
+        change.recordId,
+        change.field,
+        jsonValue(change.value),
+        change.openedOn === undefined ? undefined : jsonValue(change.openedOn),
+      ),
     [commitCell],
   );
   // Each field's definition as the page last had it, so text typed under a field that is gone keeps its name.
@@ -2101,7 +2164,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         now = live.current,
         row = now?.rows.get(draft.recordId);
       if (!field) return;
-      const shown = view.statuses.get(draft.recordId, draft.field);
+      const shown = view.statuses.get(draft.recordId, draft.field),
+        openedOn = jsonValue(draft.openedOn);
       // Text the cell shows already is no change to keep.
       if (row && draft.text === display(cellValue(shown, row.values[draft.field]))) return;
       queue.hold(
@@ -2109,7 +2173,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         field,
         draft.text,
         EDIT_LEFT_OPEN,
-        row && now ? recordLabel(row, now.fields) : undefined,
+        {
+          ...(row && now ? { name: recordLabel(row, now.fields) } : {}),
+          seen: openedOn,
+          ...(row ? { seen: view.cell(row, draft.field, openedOn).seen, base: row.version } : {}),
+        },
       );
     },
     [queue, view],
@@ -2458,7 +2526,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               const status = view.statuses.get(record.id, field.fieldId);
               const value = cellValue(status, now.rows.get(record.id)?.values[field.fieldId]);
               const readFile = now.resources.readFile;
-              return (
+              const shows = (value: AppBackendJson | undefined) => (
                 <ResourceCell
                   scope={now.scope}
                   field={field}
@@ -2488,6 +2556,14 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                   }
                 />
               );
+              return showsUnsaved(status) ? (
+                <>
+                  {shows(value)}
+                  <UnsavedValue>{shows(status!.value as AppBackendJson)}</UnsavedValue>
+                </>
+              ) : (
+                shows(value)
+              );
             },
             editor: canInput(field)
               ? (record, close) => {
@@ -2504,6 +2580,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                       scope={now.scope}
                       field={field}
                       initial={initial}
+                      seen={seenIn(status, now.rows.get(record.id)?.values[field.fieldId])}
                       relationLabels={now.relationLabels?.get(field.fieldId)}
                       upload={now.resources.uploadFile}
                       resolve={now.resources.resolveRelation}
@@ -2513,8 +2590,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                           ? (busy) => live.current?.uploading(field.fieldId, busy)
                           : undefined
                       }
-                      onSave={(value) => {
-                        commitCell(record.id, field.fieldId, value);
+                      onSave={(value, openedOn) => {
+                        commitCell(record.id, field.fieldId, value, openedOn);
                       }}
                       onClose={close}
                     />
@@ -3074,11 +3151,14 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     if (openKey === null || failure !== null || otherPanelOpen) return null;
     const unavailable = detailsUnavailable?.id === openKey ? detailsUnavailable.text : undefined;
     const nameStatus = nameField && view.statuses.get(openKey, nameField.fieldId);
-    const nameText = !details
-      ? undefined
-      : nameField
-        ? display(cellValue(nameStatus || undefined, details.values[nameField.fieldId]))
-        : "";
+    const nameShown = nameField
+      ? cellValue(nameStatus || undefined, details?.values[nameField.fieldId])
+      : undefined;
+    const nameSeen = seenIn(
+      nameStatus || undefined,
+      nameField && details?.values[nameField.fieldId],
+    );
+    const nameText = !details ? undefined : nameField ? display(nameShown) : "";
     // An offline copy lists no action, as it takes no change.
     const recordActions =
       onCustomAction && !offline
@@ -3100,6 +3180,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
             },
           ]
         : [];
+    const canRename =
+      nameField !== undefined && !readOnlyOffline && editableIds.includes(nameField.fieldId);
     // The name opens only where a cell of its field would. An open name stays with its record and its field,
     // and saves as a cell does: the page asks the rules again, and keeps what they refuse.
     return (
@@ -3111,21 +3193,42 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         nameText={nameText}
         nameLabel={nameField?.name}
         nameField={nameField?.fieldId}
-        canRename={
-          nameField !== undefined && !readOnlyOffline && editableIds.includes(nameField.fieldId)
-        }
+        canRename={canRename}
         onNameChange={
           nameField &&
-          ((value) => {
-            commitCell(openKey, nameField.fieldId, value === "" ? null : value);
+          ((value, seen) => {
+            commitCell(
+              openKey,
+              nameField.fieldId,
+              value === "" ? null : value,
+              seen as AppBackendJson,
+            );
           })
         }
         onNameAbandoned={
-          nameField && ((text) => keepDraft({ recordId: openKey, field: nameField.fieldId, text }))
+          nameField &&
+          ((text, seen) =>
+            keepDraft({
+              recordId: openKey,
+              field: nameField.fieldId,
+              text,
+              openedOn: seen as CollectionValue,
+            }))
         }
+        nameSeen={nameSeen}
         nameNote={
           nameField ? (
-            <CellStatusNote statuses={view.statuses} recordId={openKey} field={nameField.fieldId} />
+            <CellStatusNote
+              statuses={view.statuses}
+              recordId={openKey}
+              field={nameField.fieldId}
+              onUse={
+                canRename
+                  ? (value) =>
+                      void commitCell(openKey, nameField.fieldId, jsonValue(value), nameSeen)
+                  : undefined
+              }
+            />
           ) : undefined
         }
         loading={details === null && unavailable === undefined}
@@ -3857,21 +3960,8 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                   );
                 }}
                 canMove={(fieldId) => editOperation(fieldId) !== undefined}
-                onMove={(row, fieldId, value) => {
-                  const operation = editOperation(fieldId),
-                    field = fields.find((field) => field.fieldId === fieldId);
-                  if (!operation || !field || disabled) return;
-                  queue.enqueue(
-                    {
-                      kind: "edit",
-                      record: row,
-                      name: recordLabel(row, fields),
-                      operationId: operation.operationId,
-                      values: { [fieldId]: { value, under: field } },
-                      label: "Moved the record",
-                    },
-                    view,
-                  );
+                onMove={(row, fieldId, value, openedOn) => {
+                  if (!disabled) commitTo(row, fieldId, value, openedOn, true);
                 }}
               />
             </PreloadableFallback>

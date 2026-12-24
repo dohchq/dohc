@@ -124,7 +124,10 @@ import { createChatWakeRoutes, createChatWakeWaits } from "./chatWakeRoutes";
 import type { ServerCopies } from "./serverCopies";
 import type { AccountFileWriteLiveHost } from "./accountFileWrites";
 import type { PhonePages } from "./phonePages";
-import { createAccountSessionRoutes } from "./accountSessionRoutes";
+import {
+  createAccountSessionRoutes,
+  createBrowserAccountDevicesRoute,
+} from "./accountSessionRoutes";
 import { createAccountUsageRoute } from "./accountLimitRoutes";
 import type { OwnerLiveSockets } from "./namedLiveRoutes";
 import { bearerAccountSession, createAccountWorkspaceRoutes } from "./accountWorkspaceRoutes";
@@ -192,6 +195,10 @@ import {
 } from "./linkSecurity";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { createMessageDeleteRoute } from "./messageDeleteRoute";
+import {
+  BROWSER_ACCOUNT_DEVICE_REMOVE_ROUTE,
+  BROWSER_ACCOUNT_DEVICES_ROUTE,
+} from "@dohc/security-contract/account-devices";
 import { createBrowserWorkspacesRoute } from "./browserWorkspacesRoute";
 import { PresenceHub } from "./presence";
 import { OwnerListeners } from "./ownerListeners";
@@ -1038,9 +1045,9 @@ export function createSyncRelayHandler({
     noticeWaits.wakeAccount(userId);
   };
   const accountUsageSessions = resolvePhoneCapableAccountSession ?? resolveAccountSession;
-  const respondToAccountSessions =
+  const accountSessionOptions =
     resolvePhoneCapableAccountSession && accountSessions
-      ? createAccountSessionRoutes({
+      ? {
           storage,
           resolveAccountSession: resolvePhoneCapableAccountSession,
           sessions: accountSessions,
@@ -1048,10 +1055,20 @@ export function createSyncRelayHandler({
           feedWaits: { wakeAccount: wakeAccountWaits },
           nowMs,
           sockets: ownerSockets,
-          revoked: (userId, sessionId) => {
+          revoked: (userId: string, sessionId: string) => {
             ownerListeners.endSession(userId, sessionId);
             phoneApps.end({ userId, sessionId });
           },
+        }
+      : undefined;
+  const respondToAccountSessions =
+    accountSessionOptions && createAccountSessionRoutes(accountSessionOptions);
+  const browserAccountDevices =
+    accountSessionOptions && shareWebOrigin && relayExchangeKeyHash
+      ? createBrowserAccountDevicesRoute({
+          ...accountSessionOptions,
+          publicOrigin: shareWebOrigin,
+          hasExchangeKey: hasValidRelayExchangeKey,
         })
       : undefined;
   const namedCollections =
@@ -2337,6 +2354,14 @@ export function createSyncRelayHandler({
       }
       if (pathname === NAMED_CANVASES_PATH) {
         return namedCanvases ? await namedCanvases(request) : errorResponse(notFound());
+      }
+      if (
+        pathname === BROWSER_ACCOUNT_DEVICES_ROUTE ||
+        pathname === BROWSER_ACCOUNT_DEVICE_REMOVE_ROUTE
+      ) {
+        return browserAccountDevices
+          ? await browserAccountDevices(request)
+          : errorResponse(notFound());
       }
       if (pathname === "/sync/live/named-documents") {
         return namedDocuments ? await namedDocuments(request) : errorResponse(notFound());

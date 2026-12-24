@@ -20,6 +20,11 @@ Alpha `0.x` releases and nightlies sign Windows builds when `WIN_CSC_LINK` is co
 The macOS command always signs and notarizes a release.
 An unsigned Windows build omits publisher verification in `app-update.yml` and is not a `1.0.0` stable release.
 
+Each release the workflow publishes also carries `dohc-dev.tgz`, the
+[terminal app runner](../../apps/desktop/src/dev/README.md) for macOS, Windows, and Linux.
+npm installs it from its link on the release. To take it down, delete that file from the release.
+Projects that use the link then can't install it, and the next release uploads it again.
+
 The `.deb` is the Linux download for Ubuntu and Debian, and the `.rpm` for
 Fedora and similar systems. Both add dohc to the launcher, Open With, and
 `dohc://` links. The AppImage is the portable download. It adds none of these,
@@ -705,6 +710,7 @@ The steps are in [`.github/workflows/desktop-release.yml`](../../.github/workflo
 - Both jobs check the update manifest and the installer files with [`scripts/verify-desktop-release-artifacts.mjs`](../../scripts/verify-desktop-release-artifacts.mjs).
 - The Windows job runs the packaged executable with an isolated profile and test workspace. It checks startup, editing, disk persistence, and restart.
 - The Linux job runs the packaged fuse smoke with `xvfb-run`. The smoke checks the executable's fuse values against `electron-builder.yml` and starts the package with an isolated profile.
+- The `dohc-dev` job builds and uploads `dohc-dev.tgz`, then installs it with npm outside the checkout and checks an example app with it. It runs apart from the installers and without the release environment, because the install runs code from npm. Dry runs do it too.
 - The Linux job checks that a workspace survives an engine upgrade, because any release can add an engine migration. The packaged engine opens a test workspace that the newest published release's engine captured. The check runs in dry runs too. It skips with a notice when no release is published, or when the newest one predates the packaged engine and is listed in `scripts/select-upgrade-nightly.mjs`. It covers the engine store and workspace files, not app settings or the desktop profile.
 
 To repeat an engine upgrade failure locally, set `DOHC_UPGRADE_PREVIOUS_ENGINE` to the older engine and run `pnpm --filter @dohc/desktop exec vitest run src/workspaces/engineUpgrade.e2e.test.ts`.

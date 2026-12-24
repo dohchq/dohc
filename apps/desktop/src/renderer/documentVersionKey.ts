@@ -73,3 +73,17 @@ function subscribeReopenKeys(listener: () => void): () => void {
 export function useReopenKey(workspaceId: string): number {
   return useSyncExternalStore(subscribeReopenKeys, () => reopenKeys.get(workspaceId) ?? 0);
 }
+
+// The version each workspace's canvas is on, as this window last heard. An
+// edit is made in the version whose text the window shows, so a save names it
+// and never lands in the next one.
+const openVersions = new Map<string, string>();
+
+export function noteOpenVersion(workspaceId: string, versionId: string): void {
+  openVersions.set(workspaceId, versionId);
+}
+
+/** Undefined where the window never learned it, as in a received share. */
+export function openVersionOf(workspaceId: string): string | undefined {
+  return openVersions.get(workspaceId);
+}

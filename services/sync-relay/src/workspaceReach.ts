@@ -23,7 +23,7 @@ export interface WorkspaceReach {
   pathExists(path: string): boolean;
   /** Whether Main ever placed this object at a path. */
   objectVisible(objectId: string): boolean;
-  /** The object's latest path on Main, or its last one when it was deleted. */
+  /** The object's path on Main, or its last one when it was deleted. */
   objectPath(objectId: string): string | null;
 }
 
@@ -41,8 +41,10 @@ export function workspaceReach(
   const objectPath = (id: string) => {
     if (objects.has(id)) return objects.get(id)!;
     const last = db
-      .prepare(`SELECT path FROM sync_relay_object_moments
-      WHERE workspace_id = ? AND version_id = 'main' AND object_id = ? AND path IS NOT NULL ORDER BY relay_seq DESC LIMIT 1`)
+      .prepare(`SELECT COALESCE(
+        (SELECT path FROM sync_relay_object_paths WHERE workspace_id = ?1 AND object_id = ?2),
+        (SELECT path FROM sync_relay_object_moments WHERE workspace_id = ?1 AND version_id = 'main'
+          AND object_id = ?2 AND path IS NOT NULL ORDER BY relay_seq DESC LIMIT 1)) AS path`)
       .get(workspaceId, id)?.path;
     const path = typeof last === "string" ? last : null;
     objects.set(id, path);

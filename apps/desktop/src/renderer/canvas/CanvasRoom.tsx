@@ -338,17 +338,21 @@ const Room = memo(function Room({
   onFocusLanded,
 }: RoomProps & { scope: string }) {
   const { channel, workspaceId, folder, report, settings } = ctx;
-  const links = useWorkReferenceLinks(workspaceId, {
-    open(target) {
-      const source = widgetSource(target);
-      if (source) ctx.open(source, undefined, "reference");
-      else {
-        report("This link can't open as a widget. Choose an app, file or list.");
-        return false;
-      }
+  const links = useWorkReferenceLinks(
+    workspaceId,
+    {
+      open(target) {
+        const source = widgetSource(target);
+        if (source) ctx.open(source, undefined, "reference");
+        else {
+          report("This link can't open as a widget. Choose an app, file or list.");
+          return false;
+        }
+      },
+      failed: (error, retry) => report("Could not open this link.", error, retry),
     },
-    failed: (error, retry) => report("Could not open this link.", error, retry),
-  });
+    ctx.versionEpoch,
+  );
   const [text] = useState(() => roomDraft(scope, report));
   const replyDraft = useRoomReplyDraft(scope, report);
   const { undoAgentRun } = ctx;

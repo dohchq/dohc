@@ -14,6 +14,7 @@ import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import {
   Layout,
   LayoutConflict,
+  LayoutVersionChanged,
   canvasFolder,
   marker,
   markerId,
@@ -42,6 +43,8 @@ const Copy = z.object({
   path: z.string(),
   base: Layout.optional(),
   draft: Layout,
+  // The version the layout was made in. Main when left out.
+  versionId: z.string().optional(),
 });
 type Recovery = {
   base?: Layout;
@@ -55,11 +58,18 @@ type Checkpoint = { key: string; raw: string | null; writing: Promise<void>; rep
 const equal = (a: Layout, b: Layout) =>
   JSON.stringify(Layout.parse(a)) === JSON.stringify(Layout.parse(b));
 
-function savedDrafts(workspaceId: string, prefix: string, records: Map<string, CanvasRecord>) {
+// Only the open version's drafts. Another version's stay in storage until it opens.
+function savedDrafts(
+  workspaceId: string,
+  prefix: string,
+  records: Map<string, CanvasRecord>,
+  versionId: string,
+) {
   const drafts: Recovery[] = [];
   for (const { key, raw, value } of draftFiles()) {
     const copy = Copy.safeParse(value).data;
     if (!copy || copy.workspaceId !== workspaceId || copy.path !== marker(copy.draft.id)) continue;
+    if ((copy.versionId ?? "main") !== versionId) continue;
     const { base, draft } = copy;
     const disk = records.get(draft.id);
     if (
@@ -70,6 +80,7 @@ function savedDrafts(workspaceId: string, prefix: string, records: Map<string, C
     )
       drafts.push({ base, draft, disk, file: { key, ifCurrent: raw } });
   }
+  if (versionId !== "main") return drafts;
   for (const [id, disk] of records) {
     const legacy = prefix + id;
     const draft = readLocal(legacy, Layout);
@@ -103,6 +114,8 @@ export function useCanvasLayouts(
   running: readonly { key: string }[] = [],
   // Takes back a reported row once what it named works again.
   clear: (identity: string) => void,
+  // The version these layouts were read in.
+  versionId: string,
 ) {
   const [records, setRecords] = useState(initial);
   const [unavailable, setUnavailable] = useState(initialUnavailable);
@@ -111,7 +124,7 @@ export function useCanvasLayouts(
   const written = useRef(new Map(latest.current));
   const prefix = localKey + ":recovery:";
   const [recoveries, setRecoveries] = useState(() =>
-    savedDrafts(workspaceId, prefix, written.current),
+    savedDrafts(workspaceId, prefix, written.current, versionId),
   );
   const writers = useRef(new Map<string, Promise<void>>());
   const changing = useRef(new Set<string>());
@@ -172,6 +185,7 @@ export function useCanvasLayouts(
       path: marker(id),
       base: paused.current.get(id) === "replace" ? undefined : written.current.get(id)!.layout,
       draft,
+      versionId,
     });
     const writing = file.writing
       .then(async () => {
@@ -238,7 +252,10 @@ export function useCanvasLayouts(
         omitFileThreads: true,
       });
       const ids = requests.map((r) => r.id);
-      return { requests, ...(await readCanvases(workspaceId, ids, channels, signal)) };
+      const read = await readCanvases(workspaceId, ids, channels, signal);
+      // Another version may be open by now, and its layouts say nothing about these.
+      const { activeVersionId } = await bridge().listWorkspaceVersions({ workspaceId });
+      return { requests: activeVersionId === versionId ? requests : [], ...read };
     },
   });
   const reads = useMemo(() => createActivityCoalescer(() => void query.retry()), [query.retry]);
@@ -311,7 +328,7 @@ export function useCanvasLayouts(
         insert(disk);
         setRecoveries((all) => [
           ...all,
-          ...savedDrafts(workspaceId, prefix, new Map([[id, disk]])),
+          ...savedDrafts(workspaceId, prefix, new Map([[id, disk]]), versionId),
         ]);
         continue;
       }
@@ -491,7 +508,7 @@ export function useCanvasLayouts(
     else delete layout.deleted;
     changing.current.add(id);
     setSaving((n) => n + 1);
-    const job = saveCanvas(workspaceId, layout, record.hash).then((hash) => {
+    const job = saveCanvas(workspaceId, layout, record.hash, versionId).then((hash) => {
       const saved = { ...record, layout, hash };
       adopt(saved);
       return saved;
@@ -546,9 +563,9 @@ export function useCanvasLayouts(
           ? {
               ...base,
               layout: next.layout,
-              hash: await saveCanvas(workspaceId, next.layout, base.hash),
+              hash: await saveCanvas(workspaceId, next.layout, base.hash, versionId),
             }
-          : await saveChanges(workspaceId, base, next.layout);
+          : await saveChanges(workspaceId, base, next.layout, versionId);
         restore = undefined;
         const queued = latest.current.get(canvas)!.layout;
         const merged =
@@ -579,7 +596,11 @@ export function useCanvasLayouts(
         void writing.then(() => {
           if (!live.current || copies.current.get(canvas) !== file || file.writing !== writing)
             return;
-          if (unsafe.current.has(canvas))
+          if (cause instanceof LayoutVersionChanged)
+            report(
+              `Your last change to “${layout.title}” belongs to the version you left. dohc offers it when you open that version again.`,
+            );
+          else if (unsafe.current.has(canvas))
             report("Couldn't save a recovery copy. Keep this window open.", cause, retry);
           else if (!(cause instanceof LayoutConflict))
             report(

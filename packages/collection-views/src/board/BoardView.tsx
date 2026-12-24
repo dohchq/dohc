@@ -18,7 +18,14 @@ import { OptionColorPicker } from "../colorPicker";
 import { recordLabel } from "../recordLabel";
 import { asText, FieldValue, fieldDisplayText } from "../table/cells";
 import type { CollectionCellChange, TableCellStatus, TableCellStatuses } from "../table/TableView";
-import { NO_STATUSES, shownValue, StatusMark, useStatusesChange } from "../table/TableView";
+import {
+  NO_STATUSES,
+  seenValue,
+  shownValue,
+  StatusMark,
+  useOpenedOn,
+  useStatusesChange,
+} from "../table/TableView";
 import {
   FieldTypeIcon,
   groupedNumber,
@@ -793,6 +800,13 @@ export function BoardView({
   }, [columns]);
 
   const [draggingId, setDraggingId] = useState<string | null>(null);
+  // The column a card stood in when it was picked up. It can move under the pointer.
+  const openedOn = useOpenedOn(draggingId, () => {
+    const record = draggingId === null ? undefined : cardIndex.get(draggingId)?.record;
+    if (!record) return null;
+    const indexed = record.values.find((entry) => entry.field === groupBy);
+    return seenValue(groupBy, indexed, statuses.get(record.id, groupBy));
+  });
   const handleDragStart = (event: DragStartEvent) => {
     const id = event.operation.source?.id;
     setDraggingId(typeof id === "string" ? id : null);
@@ -811,6 +825,7 @@ export function BoardView({
       recordPath: entry.record.path,
       field: groupBy,
       value: column.value,
+      ...openedOn.changed(),
     });
   };
 

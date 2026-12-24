@@ -38,7 +38,7 @@ import { createAccount, type Account, type AccountState, type SignIn } from "../
 import { clearBinaryCacheOnSignInChange, clearBinaryFileCache } from "../server/binaryFiles";
 import { createCacheRows, type CacheRows } from "../server/cacheRows";
 import { createCaptureQueue, type CaptureQueue } from "../server/captureQueue";
-import { createCacheDatabase, createKeptDatabase } from "../server/keptDatabase";
+import { createCacheDatabase, createKeptDatabase, keptHasRoom } from "../server/keptDatabase";
 import { pictureFiles } from "../server/pictureFiles";
 import { openNow } from "../server/keptStore";
 import {
@@ -51,6 +51,7 @@ import { createOutbox, type Outbox, type OutboxState } from "../server/outbox";
 import { pendingSignOuts } from "../server/pushRegistration";
 import { createAlerts, type Alerts } from "../push/alerts";
 import { clearAlertsAtSignOut, nativeAlerts } from "../push/nativeAlerts";
+import { useAlertReplies } from "../push/nativeReplies";
 import { cacheScope, createReadCache, views, type WorkspaceData } from "../server/workspaceData";
 import { pageTimings } from "../pages/pageTimings";
 import {
@@ -172,7 +173,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [outbox] = useState(() => createOutbox({ store: kept }));
   const [drafts] = useState(() => createDraftStore({ store: kept, held: outbox.holding }));
   const [unsentCaptures] = useState(createUnsentCaptures);
-  const [sketchDrafts] = useState(() => createSketchDrafts({ store: kept, held: outbox.holding }));
+  const [sketchDrafts] = useState(() =>
+    createSketchDrafts({ store: kept, held: outbox.holding, hasRoom: keptHasRoom }),
+  );
   const [pageDrafts] = useState(() => createPageDrafts({ store: kept, held: outbox.holding }));
   const openRef = useRef<ReturnType<typeof createOpenWorkspace> | null>(null);
   const [captureQueue] = useState(() =>
@@ -402,6 +405,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     };
   }, [alerts]);
   useEffect(() => (Platform.OS === "ios" ? clearAlertsAtSignOut(account) : undefined), [account]);
+  useAlertReplies(account, signIn, alerts, outbox);
 
   // The actions keep one identity for the provider's life, so a screen that takes them doesn't render again with each
   // change here. Each reads the stores of the sign-in on screen, as the render it came from would; a stopped store

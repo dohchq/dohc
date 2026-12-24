@@ -47,8 +47,11 @@ test("the package runs an app outside this repository", async (t) => {
   const { stdout: packed } = await run(process.execPath, [cli, "pack", "--dry-run", "--json"], {
     cwd: built,
   });
-  for (const { path } of JSON.parse(packed)[0].files)
-    await cp(join(built, path), join(installed, path));
+  const files = JSON.parse(packed)[0].files.map(({ path }) => path);
+  for (const path of files) await cp(join(built, path), join(installed, path));
+  // The bundler's list of what it used decides these: npm packages, this repository's MIT packages, and data.
+  for (const notice of ["react", "@dohc-app-kit", "@dohc-workspace-contracts", "pathFoldData"])
+    assert.ok(files.includes(`licenses/${notice}.txt`), `${notice} has no notice`);
   for (const name of Object.keys(dependencies))
     await install(name, join(repoRoot, "packages/app-backend-runtime"), modules);
 

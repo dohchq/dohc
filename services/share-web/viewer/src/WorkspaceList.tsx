@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   type BrowserWorkspaceList,
   parseBrowserWorkspaceList,
@@ -9,9 +9,11 @@ import { accountUser, namedRequest } from "./namedRecipient";
 import { LaunchFailure } from "./OpenSharedApp";
 import { CopyMessage } from "./Toast";
 import { landingHome } from "./lastCanvas";
+import { SignedInDevices } from "./SignedInDevices";
 import { ownerCanvasPath } from "./workspaceTarget";
 
 const LIST_FAILED = "dohc could not load your workspaces. Check your connection.";
+const OTHER_ACCOUNT = "This browser signed in to another account. Reload the page to see it.";
 
 function ListLoading() {
   return (
@@ -36,7 +38,7 @@ export function WorkspacesOpening() {
   );
 }
 
-/** The signed-in account's own workspaces, each linking to its canvas. */
+/** The signed-in account's own workspaces, each linking to its canvas, and the devices it is signed in on. */
 export function WorkspaceList({
   account,
   landing,
@@ -55,6 +57,8 @@ export function WorkspaceList({
 }) {
   const [list, setList] = useState<BrowserWorkspaceList | "loading" | "failed">("loading");
   const [attempt, setAttempt] = useState(0);
+  const [otherAccount, setOtherAccount] = useState(false);
+  const showOtherAccount = useCallback(() => setOtherAccount(true), []);
   useEffect(() => {
     document.title = "Workspaces · dohc";
   }, []);
@@ -85,11 +89,30 @@ export function WorkspaceList({
         .catch(() => undefined);
       if (signal.aborted) return;
       if (user === null) onSessionEnded();
+      else if (user && user.id !== account.id) setOtherAccount(true);
       else setList("failed");
     })();
     return () => controller.abort();
   }, [account.id, landing, attempt, onSessionEnded]);
 
+  // Nothing of the earlier account stays, not even Sign out, which would sign out the new one.
+  if (otherAccount)
+    return (
+      <div className="state-page workspaces-page">
+        <span className="bar-mark">
+          <DohcMark />
+        </span>
+        <main className="workspaces">
+          <h1>Workspaces</h1>
+          <div className="load-failed" role="alert">
+            <p>{OTHER_ACCOUNT}</p>
+            <button type="button" onClick={() => location.reload()}>
+              Reload
+            </button>
+          </div>
+        </main>
+      </div>
+    );
   return (
     <div className="state-page workspaces-page">
       <span className="bar-mark">
@@ -123,6 +146,15 @@ export function WorkspaceList({
               ))}
             </ul>
           </section>
+        )}
+        {/* Shown even when the workspaces fail to load, and held back while a canvas may open instead. */}
+        {!(landing && list === "loading") && (
+          <SignedInDevices
+            accountId={account.id}
+            settled={list !== "loading"}
+            onSessionEnded={onSessionEnded}
+            onOtherAccount={showOtherAccount}
+          />
         )}
         <p className="workspaces-account">
           Signed in as <span className="join-name">{account.name}</span> ·{" "}

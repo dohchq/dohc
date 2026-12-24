@@ -685,6 +685,10 @@
     padding-left: 32px;
   }
 
+  .kit-table-frame {
+    border-radius: 8px;
+  }
+
   .kit-table-wrap {
     width: 100%;
     overflow-x: auto;
@@ -874,6 +878,27 @@
       border-color: Highlight;
       background: Highlight;
       color: HighlightText;
+    }
+  }
+
+  :where([data-kit-changed]) {
+    position: relative;
+  }
+
+  [data-kit-changed]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: var(--kit-changed);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  @media (forced-colors: active) {
+    [data-kit-changed]::after {
+      forced-color-adjust: none;
+      background: Highlight;
     }
   }
 

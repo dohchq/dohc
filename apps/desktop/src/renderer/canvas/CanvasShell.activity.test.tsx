@@ -14,6 +14,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { inkPath } from "../../canvasFolder";
 import type {
   CanvasThreadLink,
+  VersionRoundMessage,
   WorkspaceActivityEvent,
   WorkspaceSummary,
 } from "../../ipc/bridgeContract";
@@ -106,6 +107,8 @@ afterEach(() => {
   ink.opening = undefined;
 });
 
+const reference = "a".repeat(43);
+
 /** A home of three canvases behind main's real activity path: callbacks, listing cache, batching and payload. */
 async function openHome(
   cards: Card[] = [],
@@ -117,6 +120,8 @@ async function openHome(
     // A walk passes a folder at its end, not at its start.
     late?: boolean;
     threads?: CanvasThreadLink[];
+    // The name of the version open instead of Main.
+    version?: string;
   } = {},
 ) {
   const layouts = ["Fair", "Shop", "Notes"].map((title, index) => ({
@@ -134,6 +139,16 @@ async function openHome(
   const reads = { layouts: 0, listings: 0, walks: 0, runs: 0, links: 0 };
   const known = new Map<string, string>();
   const failing = new Set<string>();
+  // The app at each reference, as the version open now has it.
+  const apps = new Map<string, string>();
+  const versions = [
+    { id: "main", name: "Main", kind: "main", createdAtMs: 1 },
+    { id: "v1", name: held.version ?? "Draft", kind: "named", createdAtMs: 1 },
+  ];
+  const open = { version: held.version ? "v1" : "main", lookups: true, home: true };
+  const appOpens: string[] = [];
+  const writes: { relativePath: string; text: string; expectedVersionId?: string }[] = [];
+  let round: ((message: VersionRoundMessage) => void) | undefined;
   const cache = new WorkspaceFileListingCache();
   const attachment = Symbol("home");
   const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
@@ -145,16 +160,19 @@ async function openHome(
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    listChatChannels: async () => ({
-      channels: layouts.map((layout, index) => ({
-        id: layout.roomId,
-        name: layout.channelName,
-        folderPath: canvasFolder(layout.id),
-        kind: "channel",
-        type: "chat",
-        createdAtMs: index,
-      })),
-    }),
+    listChatChannels: async () => {
+      if (!open.home) throw new Error("The workspace engine is not running.");
+      return {
+        channels: layouts.map((layout, index) => ({
+          id: layout.roomId,
+          name: layout.channelName,
+          folderPath: canvasFolder(layout.id),
+          kind: "channel",
+          type: "chat",
+          createdAtMs: index,
+        })),
+      };
+    },
     listWorkspaceFiles: async ({ filePath }: { filePath?: string }) => {
       if (filePath !== undefined) {
         return { files: texts.has(filePath) ? [{ path: filePath, kind: "file" }] : [] };
@@ -181,14 +199,29 @@ async function openHome(
       reads.layouts += 1;
       return { text, contentHash: text, truncated: false };
     },
+    writeWorkspaceText: async (write: { relativePath: string; text: string }) => {
+      writes.push(write);
+      texts.set(write.relativePath, write.text);
+      return { status: "written", contentHash: write.text };
+    },
     describeWorkReferences: async ({ references }: { references: string[] }) => {
       reads.links += 1;
       if (firstLookupError && known.size === 0) throw firstLookupError;
       await held.lookup;
+      if (!open.lookups) throw new Error("The workspace engine is not running.");
       if (references.length === 1 && failing.has(references[0]!)) throw new Error("restarting");
       return {
         links: references.map((reference) => {
           const path = failing.has(reference) ? undefined : known.get(reference);
+          const app = apps.get(reference);
+          if (app)
+            return {
+              reference,
+              kind: "app",
+              label: app,
+              open: { to: "app", path: app },
+              versionId: open.version,
+            };
           return {
             reference,
             kind: path ? "file" : null,
@@ -198,8 +231,31 @@ async function openHome(
         }),
       };
     },
-    listSites: async () => ({ sites: [] }),
+    listWorkspaceVersions: async () => ({ versions, activeVersionId: open.version }),
+    onVersionRound: (listener: typeof round) => {
+      round = listener;
+      return () => undefined;
+    },
+    answerVersionRound: async () => undefined,
     listCanvasThreads: async () => held.threads ?? [],
+    listSites: async () => ({
+      sites: [
+        {
+          root: "garden",
+          title: "Garden",
+          authority: { kind: "workspace" },
+          sourceFiles: ["garden/index.html"],
+        },
+      ],
+    }),
+    makeWorkReference: async ({ target }: { target: { path: string } }) => {
+      apps.set(reference, target.path);
+      return reference;
+    },
+    appView: async (input: { action: string; viewId: string; versionId: string }) => {
+      if (input.action === "open") appOpens.push(input.versionId);
+      return { kind: "unapproved", viewId: input.viewId };
+    },
     dataset: async () => ({ kind: "list", nextCursor: null, datasets: [] }),
     listChatUnread: async () => {
       reads.runs += 1;
@@ -286,12 +342,32 @@ async function openHome(
       links: reads.links - before.links,
     };
   };
+  // An agent's version change, as main tells the window about it.
+  const changeVersion = async (activeVersionId: string) => {
+    act(() => round!({ kind: "begin", roundId: 1, workspaceId: HOME.workspaceId }));
+    await settle();
+    open.version = activeVersionId;
+    act(() => round!({ kind: "end", roundId: 1, changed: true, activeVersionId }));
+    await settle();
+  };
+  // Another version's canvases, with no widgets on them.
+  const clearCanvases = () => {
+    for (const [path, text] of texts)
+      texts.set(path, JSON.stringify({ ...JSON.parse(text), cards: [] }));
+  };
   return {
+    writes,
+    clearCanvases,
     texts,
     folders: layouts.map((layout) => canvasFolder(layout.id)),
     after,
     layouts,
     reads,
+    apps,
+    open,
+    appOpens,
+    changeVersion,
+    settle,
     known,
     failing,
     held,
@@ -309,7 +385,6 @@ it("rereads run status, and no layout or file listing, when only a message, a ru
   expect(await home.after(() => home.sync({ files: false }))).toEqual(quiet);
 });
 
-const reference = "a".repeat(43);
 const card = {
   id: "00000000-0000-4000-8000-000000000001",
   reference,
@@ -327,6 +402,47 @@ it("looks again for a widget's missing file on a status change, until it is foun
   home.known.set(reference, "Notes/late.md");
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject(looked);
   expect(await home.after(() => home.sync({ files: false }))).toMatchObject({ links: 0 });
+});
+
+it("says a widget's missing page is not in the open version", async () => {
+  await openHome([card], undefined, { version: "Cheaper trip" });
+  expect(await screen.findByText("Not in the version “Cheaper trip”.")).toBeTruthy();
+  expect(screen.queryByText(/A file over 10 MB/)).toBeNull();
+});
+
+it("opens an app placed in a version as that version's, never as Main's, even when lookups fail", async () => {
+  const home = await openHome([], undefined, { version: "Cheaper trip" });
+  fireEvent.click(screen.getByRole("button", { name: "Add" }));
+  // One click opens only Main's app.
+  const garden = await screen.findByRole("button", { name: "Add Garden, app, garden" });
+  home.open.lookups = false;
+  fireEvent.click(garden);
+  await home.settle();
+  // Nothing offers to start it before its version is known.
+  for (const start of screen.queryAllByRole("button", { name: "Open" })) fireEvent.click(start);
+  await home.settle();
+  expect(home.appOpens).toEqual([]);
+  home.open.lookups = true;
+  await home.after(() => home.sync({ files: false }));
+  await waitFor(() => expect(home.appOpens.length).toBeGreaterThan(0));
+  expect(new Set(home.appOpens)).toEqual(new Set(["v1"]));
+});
+
+it("drops what Main's widgets showed when a version opens and nothing can be read again", async () => {
+  const other = { ...card, id: "00000000-0000-4000-8000-000000000002", reference: "b".repeat(43) };
+  const home = await openHome([card, other]);
+  home.known.set(other.reference, "Plan.md");
+  home.apps.set(reference, "garden");
+  await home.after(() => home.sync({ files: false }));
+  await waitFor(() => expect(home.appOpens).toEqual(["main"]));
+  expect(screen.getByRole("article", { name: "Plan" })).toBeTruthy();
+  home.open.lookups = false;
+  home.open.home = false;
+  await home.changeVersion("v1");
+  // Another file can be at the same path here, so the widget must not show or edit it.
+  expect(screen.queryByRole("article", { name: "Plan" })).toBeNull();
+  expect(screen.queryByTestId("app-view-unapproved")).toBeNull();
+  expect(screen.getAllByText(/Couldn’t check this widget’s source/).length).toBe(2);
 });
 
 it("looks again for a widget's missing file when a save elsewhere shares the status change's batch", async () => {
@@ -525,6 +641,19 @@ it("keeps Draw open from its first mark when a drawing synced during the first r
   await home.after(next.resolve);
   expect(ink.exists).toEqual([false, true]);
   expect(screen.getByTestId("drawing")).toBe(layer);
+});
+
+it("calls no canvas unavailable when only another version, opened during the first read, has it", async () => {
+  const home = await openDuringFirstRead();
+  const lone = newCanvas("Only in this version");
+  home.texts.set(`${canvasFolder(lone.id)}/canvas.dohc.json`, JSON.stringify(lone));
+  // The canvases shown stay the earlier version's.
+  home.open.home = false;
+  await home.changeVersion("v1");
+  await home.after(() => home.notifyRenderer({ workspaceId: HOME.workspaceId }));
+  expect(await home.after(home.end)).toMatchObject({ walks: 1 });
+  fireEvent.click(screen.getByRole("button", { name: "All canvases" }));
+  expect(screen.queryByText(/^Can’t open 1 canvas\b/)).toBeNull();
 });
 
 const view = () => shownCanvas().querySelector<HTMLElement>(".cv-plane")!.style.transform;
@@ -807,4 +936,63 @@ it("takes back a widget's move and removal with the Undo key, but not while a te
   expect(at()).toBe(moved);
   // Its notice's Undo is used up.
   expect(screen.queryByText("Removed from canvas.")).toBeNull();
+});
+
+it("keeps the Undo key to the version its steps were made in", async () => {
+  const home = await openHome([card], undefined, { version: "Cheaper trip" });
+  const widget = () => document.querySelector(`[data-current-canvas] [data-cv-id="${card.id}"]`);
+  const undo = async () => {
+    act(() => (document.activeElement as HTMLElement | null)?.blur());
+    fireEvent.keyDown(document.body, { key: "z", code: "KeyZ", ctrlKey: true });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(300)));
+  };
+  const remove = async () => {
+    fireEvent.click(widget()!.querySelector('[aria-label="Widget settings"]')!);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Remove from canvas", hidden: true }));
+    await waitFor(() => expect(widget()).toBeNull());
+  };
+  await remove();
+  await undo();
+  expect(widget()).not.toBeNull();
+  await remove();
+  home.clearCanvases();
+  await home.changeVersion("main");
+  expect(screen.queryByText("Removed from canvas.")).toBeNull();
+  await undo();
+  expect(widget()).toBeNull();
+});
+
+it("saves several widgets moved or removed together into the open version", async () => {
+  const other = {
+    ...card,
+    id: "00000000-0000-4000-8000-000000000002",
+    bounds: { ...card.bounds, x: 500 },
+  };
+  const home = await openHome([card, other], undefined, { version: "Cheaper trip" });
+  const press = async (key: string, more: KeyboardEventInit = {}) => {
+    fireEvent.keyDown(document.activeElement!, { key, code: key, ...more });
+    await act(async () => void (await vi.advanceTimersByTimeAsync(300)));
+  };
+  const last = () => home.writes.at(-1)!;
+  const canvas = document.querySelector<HTMLElement>("[data-current-canvas]")!;
+  act(() => canvas.querySelector<HTMLElement>(".cv-grip")!.focus());
+  await press("a", { code: "KeyA", ctrlKey: true });
+  await press("ArrowRight");
+  await waitFor(() => expect(home.writes.length).toBeGreaterThan(0));
+  const moved = JSON.parse(last().text).cards as Card[];
+  expect(moved.every(({ id, bounds }) => bounds.x > (id === other.id ? 500 : 0))).toBe(true);
+  await press("Delete");
+  await waitFor(() => expect(JSON.parse(last().text).cards).toEqual([]));
+  expect(home.writes.every(({ expectedVersionId }) => expectedVersionId === "v1")).toBe(true);
+});
+
+it("offers a canvas whose creation was interrupted only in the version it was started in", async () => {
+  const plan = JSON.stringify(newCanvas("Copy of Fair"));
+  localStorage.setItem("dohc:canvas:home:pending:v1", plan);
+  const home = await openHome([], undefined, { version: "Cheaper trip" });
+  const resume = () => screen.queryAllByRole("button", { name: "Resume creating Copy of Fair" });
+  expect(resume().length).toBeGreaterThan(0);
+  await home.changeVersion("main");
+  expect(resume()).toEqual([]);
+  expect(localStorage.getItem("dohc:canvas:home:pending:v1")).toBe(plan);
 });
