@@ -7437,7 +7437,10 @@ const AgentRunRecordSchema = z.object({
   status: z.enum(["running", "complete", "failed", "interrupted"]),
 });
 
-export const StartAgentRunResult = AgentRunRecordSchema;
+export const StartAgentRunResult = AgentRunRecordSchema.extend({
+  // Where a damaged run history was set aside so this run could start.
+  damagedHistory: z.string().optional(),
+});
 export type StartAgentRunResult = z.infer<typeof StartAgentRunResult>;
 
 export const AgentRunStatusResult = z.object({

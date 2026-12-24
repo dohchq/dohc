@@ -12,6 +12,7 @@ import {
 } from "./userSettings";
 import {
   MAX_USER_SETTINGS_FILE_BYTES,
+  orderUserSettingsAgents,
   readCachedUserSettingsFile,
   readUserSettingsFile,
   reloadUserSettingsFile,
@@ -22,6 +23,13 @@ import {
 
 import { settingsWithAgent, testAgent } from "../testing/agentSettings";
 import { createTestScratch } from "../workspaces/testTemp";
+
+// A file dohc could not use may have turned reports off, or kept run logs longer.
+const UNREAD_SETTINGS = {
+  ...DEFAULT_USER_SETTINGS,
+  privacy: { usageReports: false, errorReports: false },
+  agentRunLogs: { keepDays: "forever" as const },
+};
 
 describe("desktop user settings model", () => {
   it("rejects missing, foreign, or future shapes", () => {
@@ -222,14 +230,14 @@ describe("desktop user settings store", () => {
     const corrupt = await createTestScratch("dohc-user-settings-");
     await writeFile(join(corrupt, USER_SETTINGS_FILE), "{not json");
     expect(await readUserSettingsFile(corrupt)).toMatchObject({
-      settings: DEFAULT_USER_SETTINGS,
+      settings: UNREAD_SETTINGS,
       source: "recovered",
     });
 
     const future = await createTestScratch("dohc-user-settings-");
     await writeFile(join(future, USER_SETTINGS_FILE), JSON.stringify({ version: 3 }));
     expect(await readUserSettingsFile(future)).toMatchObject({
-      settings: DEFAULT_USER_SETTINGS,
+      settings: UNREAD_SETTINGS,
       source: "recovered",
     });
 
@@ -239,7 +247,7 @@ describe("desktop user settings store", () => {
       JSON.stringify({ padding: "x".repeat(MAX_USER_SETTINGS_FILE_BYTES) }),
     );
     expect(await readUserSettingsFile(huge)).toMatchObject({
-      settings: DEFAULT_USER_SETTINGS,
+      settings: UNREAD_SETTINGS,
       source: "recovered",
     });
   });
@@ -402,6 +410,119 @@ describe("desktop user settings store", () => {
     expect(JSON.parse(await readFile(path, "utf8")).agents).toEqual({ default: broken });
   });
 
+  it.each([
+    ["empty", ""],
+    ["zeroed", "\0".repeat(64)],
+  ])(
+    "saves over a file that is %s, with reports off and every run log kept",
+    async (_name, text) => {
+      const root = await createTestScratch("dohc-user-settings-");
+      const path = join(root, USER_SETTINGS_FILE);
+      await writeFile(path, text);
+
+      const read = await readCachedUserSettingsFile(root);
+      expect(read.source).toBe("recovered");
+      expect(read.warning).toBe(
+        `dohc could not use ${path}: it is empty. Change a setting such as the theme to save a new file.`,
+      );
+      const dark = {
+        ...read.settings,
+        appearance: { ...read.settings.appearance, themeMode: "dark" as const },
+      };
+      const saved = await writeUserSettingsFile(root, dark, read.settings);
+
+      expect(saved).toEqual({
+        settings: {
+          ...UNREAD_SETTINGS,
+          appearance: { ...UNREAD_SETTINGS.appearance, themeMode: "dark" },
+        },
+        source: "stored",
+      });
+      expect(await readUserSettingsFile(root)).toEqual(saved);
+    },
+  );
+
+  it("saves the settings in effect when the file is emptied while dohc runs", async () => {
+    const root = await createTestScratch("dohc-user-settings-");
+    const path = join(root, USER_SETTINGS_FILE);
+    const dark = {
+      ...DEFAULT_USER_SETTINGS,
+      appearance: { ...DEFAULT_USER_SETTINGS.appearance, themeMode: "dark" as const },
+    };
+    await writeUserSettingsFile(root, dark, DEFAULT_USER_SETTINGS);
+    await writeFile(path, "");
+    const emptied = await reloadUserSettingsFile(root);
+    expect(emptied).toMatchObject({ settings: dark, source: "recovered" });
+
+    const larger = { ...dark, editor: { ...dark.editor, fontSize: 18 } };
+    await writeUserSettingsFile(root, larger, dark);
+    expect(await readUserSettingsFile(root)).toEqual({ settings: larger, source: "stored" });
+  });
+
+  it("saves a new file when the change matches the settings in effect", async () => {
+    const root = await createTestScratch("dohc-user-settings-");
+    await writeFile(join(root, USER_SETTINGS_FILE), "");
+    const { settings } = await readCachedUserSettingsFile(root);
+    await writeUserSettingsFile(root, settings, settings);
+    expect(await readUserSettingsFile(root)).toEqual({ settings, source: "stored" });
+  });
+
+  it.each([
+    [
+      "a value it could not use",
+      { privacy: { usageReports: "off", errorReports: "off" }, agentRunLogs: { keepDays: "all" } },
+      null,
+    ],
+    ["an edit it could not read", DEFAULT_USER_SETTINGS, '{ "privacy": '],
+  ])(
+    "keeps reports off and run logs when the file is emptied after %s",
+    async (_name, file, edit) => {
+      const root = await createTestScratch("dohc-user-settings-");
+      const path = join(root, USER_SETTINGS_FILE);
+      await writeFile(path, JSON.stringify(file));
+      await readCachedUserSettingsFile(root);
+      if (edit !== null) {
+        await writeFile(path, edit);
+        await reloadUserSettingsFile(root);
+      }
+      await writeFile(path, "");
+      const { settings } = (await reloadUserSettingsFile(root))!;
+      const larger = { ...settings, editor: { ...settings.editor, fontSize: 18 } };
+      const saved = await writeUserSettingsFile(root, larger, settings);
+      expect(saved.settings).toMatchObject({
+        editor: { fontSize: 18 },
+        privacy: UNREAD_SETTINGS.privacy,
+        agentRunLogs: UNREAD_SETTINGS.agentRunLogs,
+      });
+    },
+  );
+
+  it("orders agents when the file is emptied while dohc runs", async () => {
+    const root = await createTestScratch("dohc-user-settings-");
+    const path = join(root, USER_SETTINGS_FILE);
+    const agents = { first: testAgent({ name: "First" }), second: testAgent({ name: "Second" }) };
+    await writeFile(path, JSON.stringify({ version: 2, agents }));
+    await readCachedUserSettingsFile(root);
+    await writeFile(path, "");
+    await reloadUserSettingsFile(root);
+
+    const saved = await orderUserSettingsAgents(root, ["second"]);
+    expect(Object.keys(saved.settings.agents)).toEqual(["second", "first"]);
+    expect(await readUserSettingsFile(root)).toEqual(saved);
+  });
+
+  it("keeps reports off when a file it could not use is then emptied", async () => {
+    const root = await createTestScratch("dohc-user-settings-");
+    const path = join(root, USER_SETTINGS_FILE);
+    await writeFile(path, '{ "privacy": ');
+    await readCachedUserSettingsFile(root);
+    await writeFile(path, "");
+    const { settings } = (await reloadUserSettingsFile(root))!;
+    const larger = { ...settings, editor: { ...settings.editor, fontSize: 18 } };
+    const saved = await writeUserSettingsFile(root, larger, settings);
+    expect(saved.settings.privacy).toEqual(UNREAD_SETTINGS.privacy);
+  });
+
   it("refuses to save over a file dohc cannot use, and reset replaces it", async () => {
     const root = await createTestScratch("dohc-user-settings-");
     const path = join(root, USER_SETTINGS_FILE);
@@ -468,7 +589,7 @@ describe("desktop user settings store", () => {
     await symlink(outsideSettings, join(root, USER_SETTINGS_FILE));
 
     expect(await readUserSettingsFile(root)).toMatchObject({
-      settings: DEFAULT_USER_SETTINGS,
+      settings: UNREAD_SETTINGS,
       source: "recovered",
     });
   });

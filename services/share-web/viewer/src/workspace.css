@@ -7,6 +7,8 @@
 .workspace-name { min-width: 0; margin: 0; overflow: hidden; font-family: inherit; font-size: 14px; font-weight: 600; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 .workspace-title .workspace-all { flex: none; margin-left: auto; }
 .workspace-title .workspace-canvas { flex: none; margin-left: auto; text-decoration: none; }
+.workspace-title .workspace-search { flex: none; margin-left: auto; }
+.workspace-title .workspace-search + .workspace-canvas { margin-left: 0; }
 .workspace-title .workspace-canvas + .workspace-all { margin-left: 0; }
 .workspace-page > nav .tree { flex: 0 1 auto; padding-bottom: 8px; }
 .workspace-page > nav .section-label { margin: 12px 0 4px; padding-inline: 8px; }

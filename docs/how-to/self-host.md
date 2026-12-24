@@ -639,12 +639,13 @@ Apply the setting without stopping the rest of the deployment:
 node tools/self-host/bootstrap.mjs start
 ```
 
-A copy the phone has also read stays for one day after the restart or the phone's last read, then goes with its run history.
-With automations off, a read from the phone or a personal agent still makes a copy of the workspace under `/host-data`.
+A copy the phone or a browser search has also read stays for one day after the restart or the last such read, then goes with its run history.
+With automations off, a read from the phone or a personal agent, or a search in the owner's browser, still makes a copy of the workspace under `/host-data`.
 That copy goes a day after the last read.
 At startup, the server ends the phone and personal-agent hold on a copy whose workspace has **Show on phone** turned off, or has a new owner.
 Such a copy goes at once unless an automation still uses it.
 To keep a workspace's phone reads off the server, turn off **Show on phone** for it in the phone's Settings.
+That also turns off search for it in a browser, which reads the same copy.
 The synced workspace files remain in the relay.
 At the owner's next desktop check-in, schedules move back to that computer.
 Set `DOHC_RELAY_AUTOMATIONS=1` and restart to enable server automations again.

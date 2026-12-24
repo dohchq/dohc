@@ -1,4 +1,5 @@
 import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
+import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import {
   jsonResponse,
   matchesIfNoneMatch,
@@ -6,6 +7,7 @@ import {
   TokenBucketLimiter,
 } from "@dohc/service-http";
 import type { ResolveAccountSession } from "@dohc/workspace-auth/session";
+import type { BrowserSearch } from "@dohc/workspace-contracts/browser-search";
 import { meetsEnginePathBounds, validateUserWritePath } from "@dohc/workspace-core";
 import {
   isAccountFileWriteOperation,
@@ -50,7 +52,7 @@ import { bearerAccountSession } from "./accountWorkspaceRoutes";
 import type { ChatWakeWaits } from "./chatWakeRoutes";
 import { badRequest, isServerBusy, notFound, RelayError, relayError } from "./errors";
 import type { PhonePages } from "./phonePages";
-import { runPhoneSearch } from "./phoneSearch";
+import { runPhoneSearch, SearchNeedsTextError } from "./phoneSearch";
 import {
   isPhoneSketchOperation,
   runPhoneSketchOperation,
@@ -67,8 +69,25 @@ import { listRosterGrants, type RosterListing } from "@dohc/automation-executor/
 import { accountIsFenced } from "./storage/accountDeletion";
 import { parseWorkspaceId } from "./requestInputs";
 import type { ServerCopies } from "./serverCopies";
+import { fileSideOf } from "./shareFilter";
 import { type SyncRelayStorage } from "./storage";
 import { parseLogHold } from "./workspaceReplicationRoutes";
+
+/** The owner's browser asked to search a home whose copy Show on phone keeps closed. */
+class SearchOffError extends Error {
+  constructor(readonly answer: Response) {
+    super("search is off for this home");
+  }
+}
+
+const browserSearchAnswer = (
+  userId: string,
+  workspaceId: string,
+  result: BrowserSearch["result"],
+): Response =>
+  jsonResponse({ ok: true, userId, workspaceId, result } satisfies BrowserSearch, 200, {
+    "cache-control": "private, no-store",
+  });
 
 export type AccountOperationRoute = {
   route: "account-operation";
@@ -201,7 +220,8 @@ export function parseAccountOperationRoute(parts: readonly string[]): AccountOpe
  * phone; its published apps (phoneApps.ts); its transactional Collections
  * (phoneCollections.ts); its change feed, at `GET .../ops/changes?since=&hold=`;
  * and its wake changes there, at `GET .../ops/wakeChanges?since=&hold=`. Only
- * a Bearer session reaches them, except a page open share-web forwards for the owner's browser.
+ * a Bearer session reaches them, except a page open or a search share-web forwards for the
+ * owner's browser.
  * The route checks the operation and the owner before it
  * reads the arguments or the cursor. The sign-in, its fence, the owner and
  * "Show on phone" are checked again once the arguments arrive, after the
@@ -240,7 +260,7 @@ export function createAccountOperationRoute(options: {
   liveHost?: () => AccountFileWriteLiveHost | undefined;
   /** Live rooms, so rename/delete saves buffered live edits before retiring idle enrollments. */
   liveRooms?: () => Pick<LiveRooms, "saveFirst"> | undefined;
-  /** share-web's origin and its exchange key check, with which it forwards the owner's browser to open a page. */
+  /** share-web's origin and its exchange key check, with which it forwards the owner's browser to open a page or search. */
   browser?: { origin: string; hasExchangeKey(request: Request): boolean };
   /** Admits bytes for an in-flight binary file stream, bounded per caller. */
   admitBlobBytes?(callerKey: string, byteLength: number): (() => void) | null;
@@ -310,7 +330,16 @@ export function createAccountOperationRoute(options: {
     if (!feed && !wakeFeed && !fileBytes && request.method !== "POST")
       throw relayError("method_not_allowed");
     const page = route.operation === "openPage";
-    const browser = page && !request.headers.has("authorization");
+    const search = route.operation === "searchWorkspace";
+    const browser = (page || search) && !request.headers.has("authorization");
+    if (
+      browser &&
+      search &&
+      (new URL(request.url).search ||
+        request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
+          "application/json")
+    )
+      throw notFound();
     const checkSignIn = () =>
       readSignal
         ? untilAborted(session(request, browser, readSignal), readSignal)
@@ -335,7 +364,6 @@ export function createAccountOperationRoute(options: {
     const docCollectionRead = isPhoneDocumentCollectionReadOperation(route.operation);
     const docCollectionWrite = isPhoneDocumentCollectionWriteOperation(route.operation);
     const write = isPhoneWriteOperation(route.operation);
-    const search = route.operation === "searchWorkspace";
     const workReferences = route.operation === PHONE_WORK_REFERENCES;
     const shareFileLink =
       options.phoneShareLinks !== undefined && route.operation === PHONE_SHARE_FILE_LINK;
@@ -353,13 +381,17 @@ export function createAccountOperationRoute(options: {
       !docCollectionWrite &&
       !workReferences &&
       !shareFileLink &&
+      // The owner's browser learns that search is off for this home before it learns the server has no copies.
+      !(browser && search) &&
       options.copies() === undefined
     )
       throw copiesUnavailable();
     const owner = storage.workspaces.owner(route.workspaceId);
     const reaches = (userId: string) =>
       browser
-        ? storage.workspaces.isOwnedBy(route.workspaceId, userId)
+        ? storage.workspaces.isOwnedBy(route.workspaceId, userId) &&
+          // An intake's owner reads its records through its Collection, never as files.
+          !(search && storage.workspaces.intake(route.workspaceId))
         : storage.phoneRole(userId, route.workspaceId) === "owner";
     const mark = route.operation === "markRead";
     const retry = route.operation === "retryWake";
@@ -400,6 +432,11 @@ export function createAccountOperationRoute(options: {
         storage.workspaces.owner(route.workspaceId) !== owner
       )
         throw notFound();
+      // Only the verified owner gets here, so nobody else learns the setting.
+      if (browser && search && !storage.showsOnPhone(caller.userId, route.workspaceId))
+        throw new SearchOffError(
+          browserSearchAnswer(caller.userId, route.workspaceId, { status: "off" }),
+        );
     };
     if (feed) {
       const url = new URL(request.url);
@@ -744,6 +781,50 @@ export function createAccountOperationRoute(options: {
       );
       return jsonResponse({ ok: true, result, cursor });
     }
+    if (browser) {
+      const found = await runPhoneSearch(
+        { storage, copies },
+        {
+          owner,
+          workspaceId: route.workspaceId,
+          args,
+          visitor,
+          authorize,
+          opens: () => {
+            const shown = fileSideOf({
+              kind: "workspace",
+              reach: storage.ownerReach(route.workspaceId),
+            });
+            return (path, objectId) => {
+              const now = storage.currentFileObjectId({
+                workspaceId: route.workspaceId,
+                versionId: "main",
+                path,
+              });
+              return (
+                now !== undefined &&
+                objectId === now &&
+                shown !== null &&
+                visibleSharePath(shown, path) === path
+              );
+            };
+          },
+        },
+      ).catch((error: unknown) => {
+        if (error instanceof SearchNeedsTextError) return null;
+        throw error;
+      });
+      if (!found)
+        return browserSearchAnswer(caller.userId, route.workspaceId, { status: "needs-text" });
+      const { results, indexBuilding, truncated, complete } = found.result;
+      return browserSearchAnswer(caller.userId, route.workspaceId, {
+        status: "ready",
+        results: [...results],
+        indexBuilding,
+        truncated,
+        complete,
+      });
+    }
     if (search) {
       const { result, cursor } = await runPhoneSearch(
         { storage, copies },
@@ -785,7 +866,10 @@ export function createAccountOperationRoute(options: {
           route.operation === PHONE_WORK_REFERENCES)
       )
         return await withAccountReadDeadline(request.signal, (signal) =>
-          respond(request, route, signal, done),
+          respond(request, route, signal, done).catch((error: unknown) => {
+            if (error instanceof SearchOffError) return error.answer;
+            throw error;
+          }),
         );
       return await respond(request, route, undefined, done);
     } finally {
