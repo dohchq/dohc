@@ -814,6 +814,199 @@ describe("relaySyncEngine", () => {
   // A joining machine must never append ops to the
   // relay before its first successful pull — pushing first could seed
   // boilerplate into the remote workspace or mint conflicts against it.
+  describe("while large files take several fetches to arrive", () => {
+    it("sends edits made meanwhile, and counts them as sent", async () => {
+      const operations = mockOperations();
+      const sync = engine({
+        capture: capture(),
+        operations: {
+          ...operations,
+          pull: async (runBatch, filesArriving) => {
+            sync.queueSync();
+            expect(sync.snapshot().pendingChangeCount).toBe(1);
+            await filesArriving();
+            expect(pushMock).toHaveBeenCalledTimes(2);
+            return await operations.pull(runBatch, filesArriving);
+          },
+        },
+      });
+      await sync.start();
+      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, syncFailure: null });
+      await sync.stop();
+    });
+
+    it("doesn't repeat an upload that failed, and still receives the files", async () => {
+      const operations = mockOperations();
+      const sync = engine({
+        capture: capture(),
+        operations: {
+          ...operations,
+          pull: async (runBatch, filesArriving) => {
+            for (let fetch = 0; fetch < 3; fetch += 1) await filesArriving();
+            return await operations.pull(runBatch, filesArriving);
+          },
+        },
+      });
+      pushMock
+        .mockResolvedValueOnce({
+          pushed: 0,
+          hasMore: false,
+          originsPushed: [],
+          ownerAdmissionPending: [],
+          sharingDeclined: [],
+        })
+        .mockRejectedValue(new Error("The upload took too long."));
+      await sync.start().catch(() => undefined);
+      expect(pushMock).toHaveBeenCalledTimes(2);
+      expect(pullMock).toHaveBeenCalledTimes(1);
+      expect(sync.snapshot().syncFailure).not.toBeNull();
+      await sync.stop();
+    });
+
+    it("sends nothing before a joined workspace has its first pull", async () => {
+      const operations = mockOperations();
+      const sync = createRelaySyncEngine({
+        rootDir: "/tmp/workspace",
+        relay: { baseUrl: "http://relay.test", token: "token" },
+        operations: {
+          ...operations,
+          pull: async (runBatch, filesArriving) => {
+            await filesArriving();
+            return await operations.pull(runBatch, filesArriving);
+          },
+        },
+        capture: capture(),
+        onChange: vi.fn(),
+        joinBootstrap: true,
+        nowMs: () => 12345,
+      });
+      await sync.start();
+      expect(pullMock).toHaveBeenCalledTimes(1);
+      expect(pushMock).not.toHaveBeenCalled();
+      await sync.stop();
+    });
+
+    it("counts everything a pass sent, so a drain doesn't take it for a stuck one", async () => {
+      const operations = mockOperations();
+      const sync = engine({
+        capture: capture(),
+        operations: {
+          ...operations,
+          pull: async (runBatch, filesArriving) => {
+            await filesArriving();
+            return await operations.pull(runBatch, filesArriving);
+          },
+        },
+      });
+      await sync.start();
+      const sent = {
+        hasMore: true,
+        originsPushed: [],
+        ownerAdmissionPending: [],
+        sharingDeclined: [],
+      };
+      for (let pass = 0; pass < 8; pass += 1)
+        pushMock
+          .mockResolvedValueOnce({ ...sent, pushed: 1 })
+          .mockResolvedValueOnce({ ...sent, pushed: 0 });
+      await sync.drainRecorded();
+      await sync.stop();
+    });
+
+    it.each([0, 1])("ends once a move stopped waiting, after writing %i pages", async (pages) => {
+      const operations = mockOperations();
+      const onChange = vi.fn();
+      let move = new AbortController();
+      const sync = engine({
+        capture: capture(),
+        onChange,
+        operations: {
+          ...operations,
+          pull: async (runBatch, filesArriving) => {
+            for (let page = 0; page < pages; page += 1)
+              await runBatch(async (materializePage) => {
+                await materializePage([]);
+                return pullResult();
+              });
+            move.abort();
+            await filesArriving();
+            return await operations.pull(runBatch, filesArriving);
+          },
+        },
+      });
+      await sync.start();
+      pullMock.mockClear();
+      onChange.mockClear();
+      move = new AbortController();
+      await sync.catchUp({ signal: move.signal });
+      expect(pullMock).not.toHaveBeenCalled();
+      expect(onChange.mock.calls.map(([change]) => change.files)).toEqual(pages ? [true] : []);
+      expect(sync.snapshot().syncFailure).toBeNull();
+      await sync.stop();
+    });
+
+    it.each(["sync", "a move"])(
+      "fetches no more once %s stopped during an upload that then failed",
+      async (what) => {
+        const operations = mockOperations();
+        const move = new AbortController();
+        const uploading = Promise.withResolvers<void>();
+        const failed = Promise.withResolvers<never>();
+        let started = false;
+        let arriving = false;
+        const sync = engine({
+          capture: capture(),
+          operations: {
+            ...operations,
+            push: async () => {
+              if (!arriving) return await operations.push();
+              uploading.resolve();
+              return await failed.promise;
+            },
+            pull: async (runBatch, filesArriving) => {
+              arriving = started;
+              if (arriving) await filesArriving();
+              return await operations.pull(runBatch, filesArriving);
+            },
+          },
+        });
+        await sync.start();
+        pullMock.mockClear();
+        started = true;
+        const pass = sync.catchUp({ signal: move.signal }).catch(() => undefined);
+        await uploading.promise;
+        const stopped = what === "sync" ? sync.stop() : move.abort();
+        failed.reject(new Error("The upload took too long."));
+        await Promise.all([pass, stopped]);
+        expect(pullMock).not.toHaveBeenCalled();
+        expect(sync.snapshot().syncFailure === null).toBe(what === "sync");
+        await sync.stop();
+      },
+    );
+
+    it("ends at the next fetch once sync stopped, and reports no failure", async () => {
+      const operations = mockOperations();
+      const between = Promise.withResolvers<void>();
+      const sync = engine({
+        capture: capture(),
+        operations: {
+          ...operations,
+          pull: async (runBatch, filesArriving) => {
+            await between.promise;
+            await filesArriving();
+            return await operations.pull(runBatch, filesArriving);
+          },
+        },
+      });
+      const started = sync.start().catch(() => undefined);
+      const stopped = sync.stop();
+      between.resolve();
+      await Promise.all([started, stopped]);
+      expect(pullMock).not.toHaveBeenCalled();
+      expect(sync.snapshot().syncFailure).toBeNull();
+    });
+  });
+
   it("join bootstrap pulls before any push and only pushes after the first successful pull", async () => {
     const sync = createRelaySyncEngine({
       rootDir: "/tmp/workspace",

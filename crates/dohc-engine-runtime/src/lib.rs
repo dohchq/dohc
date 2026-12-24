@@ -44,7 +44,7 @@ pub use actor::{
     ShareViewIdentityRecord, SharingDeclined, SwitchBlock, TextWriteExecutionResult, UnwrittenFile,
     VersionSwitch, WorkspaceActor, WorkspaceRootGuard, WriteConditions, YdocAppend,
     YdocCloseMaterialization, YdocCloseSessionOutcome, YdocOpenProbe, YdocOpenState,
-    YdocSettleOutcome, YdocSettlement, YdocWriteState,
+    YdocSettleOutcome, YdocSettlement, YdocWriteState, pending_reader_preparation,
 };
 #[cfg(unix)]
 pub use actor::{

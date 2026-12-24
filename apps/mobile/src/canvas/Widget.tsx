@@ -11,8 +11,11 @@ import {
   PenTool,
   Table2,
 } from "../icons";
+import { AgentStateLabel } from "../agents/AgentStateLabel";
+import { spokenState, type AgentState } from "../agents/agentState";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
+import type { WidgetChange } from "./sources/changes";
 import type { useCanvasSources } from "./sources/useCanvasSources";
 import { SpringPressable, WIDE_GIVE } from "../SpringPressable";
 
@@ -67,11 +70,17 @@ export function Widget({
   source,
   sticky,
   compact,
+  agents,
+  change,
   onPress,
 }: {
   source: Source;
   sticky?: boolean;
   compact?: boolean;
+  /** What the agents in a Room are doing, where other cards name their kind. */
+  agents?: AgentState | null;
+  /** Its file changed since this person last looked. It takes the kind's place, so the widget keeps its height. */
+  change?: WidgetChange | null;
   onPress(): void;
 }) {
   const theme = useTheme();
@@ -91,11 +100,14 @@ export function Widget({
   const type =
     list?.presentation ??
     ("name" in source ? (note ? canvasWords.note : canvasWords[source.kind]) : null);
+  const changed = change && "name" in source ? canvasWords.changedSince(change.by) : null;
   return (
     <SpringPressable
       give={compact ? 0 : WIDE_GIVE}
       accessibilityRole="button"
-      accessibilityLabel={caption ? name + ", " + caption : name}
+      accessibilityLabel={[name, caption, changed, agents && spokenState(agents)]
+        .filter(Boolean)
+        .join(", ")}
       accessibilityHint={kind === "unavailable" ? canvasWords.retryWidget : (type ?? undefined)}
       disabled={disabled}
       accessibilityState={{ busy: kind === "loading", disabled }}
@@ -116,9 +128,17 @@ export function Widget({
         ) : (
           <ActivityIndicator color={theme.muted} />
         )}
-        {!compact && type ? (
+        {changed && !compact ? (
+          <>
+            <View style={[styles.dot, { backgroundColor: ink }]} />
+            <Text numberOfLines={2} style={[styles.kind, styles.changed, { color: theme.ink }]}>
+              {changed}
+            </Text>
+          </>
+        ) : !compact && type ? (
           <Text style={[styles.kind, { color: theme.muted }]}>{type}</Text>
         ) : null}
+        {agents ? <AgentStateLabel {...agents} /> : null}
       </View>
       <View style={{ flexShrink: 1 }}>
         <Text style={[styles.name, { color: kind === "unavailable" ? theme.muted : theme.ink }]}>
@@ -153,5 +173,8 @@ const styles = StyleSheet.create({
   },
   heading: { flexDirection: "row", alignItems: "center", gap: 9 },
   kind: { fontSize: 15, flexShrink: 1 },
+  // A second line reaches into the gaps around the heading, so the cards below stay where they are.
+  changed: { fontWeight: "600", marginVertical: -6 },
+  dot: { width: 7, height: 7, borderRadius: 4 },
   name: { fontSize: 18, fontWeight: "600", flexShrink: 1 },
 });

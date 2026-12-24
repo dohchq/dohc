@@ -25,12 +25,15 @@ export function DecisionCard({
   decision,
   answers,
   draftKey,
+  keepsDraft = false,
 }: {
   message: Message;
   decision: Decision;
   answers?: AnswerActions;
   /** Overrides the draft store key, e.g. to scope a Notice's poll draft to its open visit. */
   draftKey?: string;
+  /** Leaves the draft in its store when another answer wins, for the screen to show. */
+  keepsDraft?: boolean;
 }) {
   const theme = useTheme();
   const { state, options, details } = decision;
@@ -67,7 +70,7 @@ export function DecisionCard({
     setOtherError(null);
     setSubmitting(false);
     if (state.kind !== "open") {
-      drafts?.clear(key);
+      if (!keepsDraft) drafts?.clear(key);
       setSelection(null);
       setOtherText("");
       return;
@@ -75,7 +78,7 @@ export function DecisionCard({
     const saved = drafts?.get(key);
     setSelection(saved?.selection ?? null);
     setOtherText(saved?.otherText ?? "");
-  }, [drafts, key, state.kind]);
+  }, [drafts, key, state.kind, keepsDraft]);
 
   const stagedOption = selection?.kind === "option" ? selection.option : null;
   const otherSelected = selection?.kind === "other";
@@ -364,67 +367,62 @@ export function DecisionCard({
               }}
               style={styles.pollActions}
             >
-              <View style={styles.pollActionsSide}>
-                {hasDecline ? (
-                  <RipplePressable
-                    radius={12}
-                    disabled={submitting}
-                    onPress={() => void declinePoll()}
-                    android_ripple={!submitting ? ripple(theme) : undefined}
-                    accessibilityRole="button"
-                    accessibilityLabel={chatWords.decline}
-                    accessibilityState={{ disabled: submitting }}
-                    style={({ pressed }) => [styles.quietButton, pressFill(theme, pressed)]}
-                  >
-                    <Text style={[styles.quietButtonText, { color: theme.muted }]}>
-                      {chatWords.decline}
-                    </Text>
-                  </RipplePressable>
-                ) : null}
-              </View>
-              <View style={styles.pollActionsSide}>
-                {selection !== null ? (
-                  <RipplePressable
-                    radius={12}
-                    disabled={submitting}
-                    onPress={cancelSelection}
-                    android_ripple={!submitting ? ripple(theme) : undefined}
-                    accessibilityRole="button"
-                    accessibilityLabel={chatWords.cancel}
-                    accessibilityState={{ disabled: submitting }}
-                    style={({ pressed }) => [styles.quietButton, pressFill(theme, pressed)]}
-                  >
-                    <Text style={[styles.quietButtonText, { color: theme.muted }]}>
-                      {chatWords.cancel}
-                    </Text>
-                  </RipplePressable>
-                ) : null}
+              {hasDecline ? (
                 <RipplePressable
-                  radius={TOUCH / 2}
-                  disabled={submitting || selection === null}
-                  onPress={() => void submitAnswer()}
-                  android_ripple={
-                    !submitting && selection !== null ? ripple(theme, false, theme.bg) : undefined
-                  }
+                  radius={12}
+                  disabled={submitting}
+                  onPress={() => void declinePoll()}
+                  android_ripple={!submitting ? ripple(theme) : undefined}
                   accessibilityRole="button"
-                  accessibilityLabel={chatWords.sendAnswer}
-                  accessibilityState={{
-                    disabled: submitting || selection === null,
-                    busy: submitting,
-                  }}
-                  style={({ pressed }) => [
-                    styles.submitButton,
-                    { backgroundColor: theme.accent },
-                    submitting || selection === null
-                      ? styles.disabled
-                      : pressOpacity(pressed, 0.85),
-                  ]}
+                  accessibilityLabel={chatWords.decline}
+                  accessibilityState={{ disabled: submitting }}
+                  style={({ pressed }) => [styles.quietButton, pressFill(theme, pressed)]}
                 >
-                  <Text style={[styles.submitButtonText, { color: theme.bg }]}>
-                    {chatWords.sendAnswer}
+                  <Text style={[styles.quietButtonText, { color: theme.muted }]}>
+                    {chatWords.decline}
                   </Text>
                 </RipplePressable>
-              </View>
+              ) : null}
+              <View style={styles.pollActionsGap} />
+              {selection !== null ? (
+                <RipplePressable
+                  radius={12}
+                  disabled={submitting}
+                  onPress={cancelSelection}
+                  android_ripple={!submitting ? ripple(theme) : undefined}
+                  accessibilityRole="button"
+                  accessibilityLabel={chatWords.cancel}
+                  accessibilityState={{ disabled: submitting }}
+                  style={({ pressed }) => [styles.quietButton, pressFill(theme, pressed)]}
+                >
+                  <Text style={[styles.quietButtonText, { color: theme.muted }]}>
+                    {chatWords.cancel}
+                  </Text>
+                </RipplePressable>
+              ) : null}
+              <RipplePressable
+                radius={TOUCH / 2}
+                disabled={submitting || selection === null}
+                onPress={() => void submitAnswer()}
+                android_ripple={
+                  !submitting && selection !== null ? ripple(theme, false, theme.bg) : undefined
+                }
+                accessibilityRole="button"
+                accessibilityLabel={chatWords.sendAnswer}
+                accessibilityState={{
+                  disabled: submitting || selection === null,
+                  busy: submitting,
+                }}
+                style={({ pressed }) => [
+                  styles.submitButton,
+                  { backgroundColor: theme.accent },
+                  submitting || selection === null ? styles.disabled : pressOpacity(pressed, 0.85),
+                ]}
+              >
+                <Text style={[styles.submitButtonText, { color: theme.bg }]}>
+                  {chatWords.sendAnswer}
+                </Text>
+              </RipplePressable>
             </View>
           ) : null}
         </View>
@@ -526,17 +524,14 @@ const styles = StyleSheet.create({
     flexDirection: "row",
     flexWrap: "wrap",
     alignItems: "center",
-    justifyContent: "space-between",
-    gap: 8,
+    justifyContent: "flex-end",
+    gap: 6,
     marginTop: 2,
   },
-  pollActionsSide: {
-    flexDirection: "row",
-    flexWrap: "wrap",
-    alignItems: "center",
-    gap: 6,
-  },
+  pollActionsGap: { flexGrow: 1 },
+  // Neither button grows: in a row that wraps, Android's clip has room to spare, which a grown button would fill.
   quietButton: {
+    flexGrow: 0,
     minHeight: TOUCH,
     minWidth: TOUCH,
     paddingHorizontal: 10,
@@ -547,6 +542,7 @@ const styles = StyleSheet.create({
   },
   quietButtonText: { fontSize: 16, fontWeight: "500" },
   submitButton: {
+    flexGrow: 0,
     minHeight: TOUCH,
     minWidth: TOUCH,
     paddingHorizontal: 16,

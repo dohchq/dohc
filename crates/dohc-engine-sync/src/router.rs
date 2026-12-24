@@ -326,7 +326,7 @@ pub(crate) fn apply_replication_envelope_in_batch(
                     leases,
                     relay_namespace,
                     &tails,
-                    cache.reader_resolver.as_deref(),
+                    crate::NoteCheck::setting_aside_in_pass(cache),
                 )
             },
             |moment| RoutedApply {
@@ -393,6 +393,9 @@ mod tests {
         recorded_at_ms: i64,
         payload: serde_json::Value,
         blobs: BTreeMap<String, BTreeSet<String>>,
+        /// The blobs a relay may hold in parts.
+        #[serde(default)]
+        files: BTreeSet<String>,
     }
 
     #[test]
@@ -407,6 +410,7 @@ mod tests {
             );
         }
         for vector in vectors.vectors {
+            let files = vector.files;
             let expected: BTreeMap<String, BTreeSet<BlobKind>> = vector
                 .blobs
                 .into_iter()
@@ -434,12 +438,12 @@ mod tests {
                 payload: vector.payload,
                 recorded_at_ms: vector.recorded_at_ms,
             };
-            assert_eq!(
-                collect_blob_refs(&[envelope]).expect(&vector.name),
-                expected,
-                "{}",
-                vector.name
-            );
+            let ops = [envelope];
+            let refs = collect_blob_refs(&ops).expect(&vector.name);
+            assert_eq!(refs, expected, "{}", vector.name);
+            // A pull takes only these in parts.
+            let uses = crate::relay::BlobUses::of(&ops).expect(&vector.name);
+            assert_eq!(uses.files, files, "{}", vector.name);
         }
     }
 }

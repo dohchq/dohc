@@ -19,6 +19,7 @@
     "./dataset": "./src/dataset.ts",
     "./app-publication": "./src/appPublication.ts",
     "./app-external": "./src/appExternal.ts",
+    "./app-access": "./src/appAccess.ts",
     "./app-grants": "./src/appGrants.ts",
     ".": "./src/index.ts",
     "./effective-policy": "./src/effectivePolicy.ts",

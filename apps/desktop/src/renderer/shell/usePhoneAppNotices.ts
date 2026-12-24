@@ -13,7 +13,11 @@ export function usePhoneAppNotices(input: {
   const reported = useRef(new Map<string, string>());
   useEffect(() => {
     if (apps === null) return;
-    const rows = new Map((apps ?? []).map((row) => [`phone-app:${row.appRoot ?? ""}`, row]));
+    const rows = new Map(
+      (apps ?? [])
+        .filter((row) => !row.unapproved)
+        .map((row) => [`phone-app:${row.appRoot ?? ""}`, row]),
+    );
     for (const identity of reported.current.keys()) {
       if (rows.has(identity)) continue;
       reported.current.delete(identity);

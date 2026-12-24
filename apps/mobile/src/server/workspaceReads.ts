@@ -683,8 +683,8 @@ function pick(a: string, b: string, choose: (x: number, y: number) => number): s
 export type WorkDestination = z.output<typeof PHONE_READS.workReferences>["references"][string];
 
 /**
- * Where each work reference opens in the workspace, by reference. A reference the answer leaves out reads as null. The
- * server answers it outside its copy of the workspace, so it carries no feed cursor.
+ * Where each work reference opens in the workspace, by reference. A reference the answer leaves out reads as null. A
+ * canvas's answer names the feed cursor it is sure to hold, on a server that sends one.
  */
 export async function readWorkReferences(
   client: ServerClient,
@@ -692,13 +692,19 @@ export async function readWorkReferences(
   references: readonly string[],
   signal: AbortSignal,
   purpose?: "canvas",
-): Promise<Readonly<Record<string, WorkDestination>>> {
+): Promise<{
+  readonly references: Readonly<Record<string, WorkDestination>>;
+  readonly cursor: string | null;
+}> {
   return await client.send(
     "POST",
     `/sync/${segment(workspaceId)}/ops/workReferences`,
     (body) => {
       const answer = okAnswer(body);
-      return answer ? (parse(PHONE_READS.workReferences, answer.result)?.references ?? null) : null;
+      const result = answer && parse(PHONE_READS.workReferences, answer.result);
+      return result
+        ? { references: result.references, cursor: isCursor(answer.cursor) ? answer.cursor : null }
+        : null;
     },
     { references, ...(purpose === "canvas" ? { canvas: true } : {}) },
     { signal },

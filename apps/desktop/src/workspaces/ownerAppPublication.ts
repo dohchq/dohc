@@ -452,9 +452,17 @@ export async function prepareLocalAppPublication(
 export async function readLocalAppSource(
   input: Pick<OwnerPublicationSelection, "workspaceId" | "appRoot"> & { versionId: string },
   dependencies: SourceDependencies,
-): Promise<{ sourceRevision: string; sourcePaths: string[] }> {
-  const { metadata } = await selectAppSources(input, input.versionId, localAllowed, dependencies);
+): Promise<{ sourceRevision: string; sourcePaths: string[]; datasets: AppDatasetReference[] }> {
+  const { declared, metadata } = await selectAppSources(
+    input,
+    input.versionId,
+    localAllowed,
+    dependencies,
+  );
   return {
+    datasets:
+      declared.datasets?.map(({ reference }) => reference) ??
+      (declared.dataset ? [declared.dataset] : []),
     sourceRevision: metadata.sourceDigest,
     sourcePaths: metadata.files.map((file) => file.path),
   };

@@ -399,6 +399,34 @@ can use. Opening it prepares the same digest again and checks that the app
 has never held access here. App access under the widget menu handles earlier
 decisions, sensitive grants, staged changes and withdrawal.
 
+A person approves what an app reaches. Outside the desktop window, an approval on
+this computer can't go beyond Main's active one: no other Collection, action,
+writable field, link read, outside service or sign-in, and no work summary or
+agent messages. An app never approved here opens only if it asks for nothing,
+and one whose approval ended waits for a person. The window is the line because
+the CLI can't tell a person from an agent: a caller names its own actor. The
+window's IPC registration marks its own requests, and each approval there follows
+a click. The store compares the app before anything changes, here or on a synced
+home's server, and again inside the commit, so an approval that ends meanwhile counts
+([the rule](../../apps/desktop/src/workspaces/appApproval.ts)). The
+comparison counts what it doesn't know as more: another kind of access, and a field
+it doesn't recognize that appears, changes or goes. The card shows the person what
+the same comparison finds.
+
+An update may move to a Collection's changed rules when the two revisions are
+compatible and no action the app uses gained a field it may use. Another version's
+preview reads the same records, so it is held to Main's approval too, and ends when
+that approval ends or narrows. The approval keeps
+who gave the access: an update within it leaves that unchanged.
+
+This limits apps, not agents. An agent you run still reads your Collections
+directly, and a process running as the same OS user can bypass dohc.
+
+The rule covers approvals for this computer and the owner's phones. Published
+links and canvas recipients keep their own review. Personal apps on a canvas
+shared with you don't follow it yet: an agent can approve one. It runs only the
+actions your own access allows, and stays on this computer.
+
 A person can ask a private Room to build and open a new local app. Only the
 authenticated run on Main in the owning home can open it, and only with no
 data or the exact Collection revisions it created. The local store checks the
@@ -670,8 +698,13 @@ thirty-minute idle window forward on authenticated `/status`, `/backend`, and
 checks on every call; one that ends within a minute isn't opened again. The
 owner's own current publications launch directly without a duplicate phone
 review ceremony. So the owner's desktop sends an app
-someone else can edit, or could, only once the owner approved that exact source
-there (`phoneAppSender.ts`).
+only while that computer holds an active approval of it, and only within it. That
+includes refreshing a sent app after its Collection's rules change, and finishing
+one another send left. An app someone else can edit, or could, goes only at the
+exact approved source (`phoneAppSender.ts`). Each computer needs its own approval,
+so another computer of the same account can't send what this one holds back. A
+dohc from before this rule still sends without it, and removing an approval
+doesn't take back an app the phone already has.
 
 - iOS uses react-native-webview: incognito, a navigation rule for every frame,
   and a separate web content process.
@@ -756,6 +789,34 @@ workspace that does not exist, even when the account holds a share in it.
 See the [phone workspace list tests](../../services/sync-relay/src/accountWorkspaceRoutes.test.ts)
 and the [phone app tests](../../services/sync-relay/src/phoneApps.test.ts).
 
+## A phone sees what changed on its owner's canvas
+
+The phone's canvas read (`POST /sync/:workspaceId/ops/workReferences` with
+`canvas: true`) gives each placed file its latest change on `main`: an opaque ID
+and, when the log records exactly one, its author. It is the same request as
+before, with the same checks on the sign-in, the owner and Show on phone, before
+and after the lookup. Only the owner's phone gets a change. A chat's work links,
+other accounts and received canvases don't.
+
+- A file the read hides, or one that has left the path the read judged, has no
+  change.
+- The relay's own record of a live edit's authors wins over what the row's writer
+  claimed. An author nothing recorded, or several, reads as no author.
+- Another person's agent reads as that person, whose account the relay checked,
+  because an agent chooses its own name. A row that merely claims the agent works
+  for someone else, without the relay's own record, reads as no author. A share
+  link's visitor reads as a link, never by the name they typed.
+- The answer carries the change feed's cursor from before the lookup, so the
+  phone asks again only about a file that changed since.
+- The phone keeps the last change ID it showed for each reference in its cache,
+  which sign-out deletes. It decides only what is marked, never what opens.
+
+The phone's page edits name its signed-in account as their author, as the
+owner's browser's do. The relay records it only when it matches the account that
+opened the connection, and refuses an edit from either that names an agent.
+
+See the [work reference tests](../../services/sync-relay/src/phoneWorkReferences.test.ts).
+
 ## A phone lists the questions its account's own agents asked
 
 `GET /sync/account/open-questions` requires a phone Bearer session. A cookie, a
@@ -808,6 +869,19 @@ session, the outbox keeps it for the next sign-in to that account, as it keeps a
 alert without the words says the reply may not have been sent.
 
 See the [alert reply tests](../../apps/mobile/src/push/alertReply.test.ts).
+
+## An Android alert goes only to Google's push service
+
+An Android sign-in names the address its alerts go to, so the relay doesn't trust it.
+`PUT /sync/push/android-devices` takes only `https://fcm.googleapis.com/fcm/send/<token>`, and the relay checks it again before each send, with the public-address check and without following redirects.
+The operator's `DOHC_RELAY_PUSH_HOSTS` can leave Google out, never widen this.
+
+- Each alert is encrypted to the phone's own key (RFC 8291). Google sees the address, the server's key and contact, each alert's time, size, urgency and lifetime, and nothing that names the chat.
+- The checks of an iPhone's alert apply, before and after the account server confirms the sign-in: the binding, the sign-in, Show on phone, the person's access, and their alert preferences.
+- Revoking the sign-in or deleting the account ends the binding and its queued alerts in the same transaction, and a registration already on its way can't bind after it. An alert Google has already taken can still reach the phone for up to 15 minutes.
+- A sign-in holds one binding, an iPhone's or an Android phone's.
+
+See the [Android alert tests](../../services/sync-relay/src/pushAndroid.test.ts).
 
 ## A phone shares a single file by link
 

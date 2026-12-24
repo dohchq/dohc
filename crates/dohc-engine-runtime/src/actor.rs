@@ -738,7 +738,8 @@ impl Drop for LinkDrainHold {
     }
 }
 
-fn pending_reader_preparation<R>(
+/// The Markdown reader's answer `result` waits for, if it waits for one.
+pub fn pending_reader_preparation<R>(
     result: &Result<R, RuntimeError>,
 ) -> Option<dohc_engine_collab::markdown_write_safety::PendingPreparation> {
     match result {

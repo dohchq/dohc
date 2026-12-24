@@ -407,6 +407,7 @@ export function createPersonalApps(options: {
       }
     },
     charge: () => {},
+    personal: true,
   });
   const data = (signal?: AbortSignal) =>
     options.data(signal ? AbortSignal.any([signal, options.lifetime]) : options.lifetime);
@@ -509,9 +510,15 @@ export function createPersonalApps(options: {
   };
   return {
     backend,
+    approval: store.approval,
+    checkApproval: store.checkApproval,
     has: (publicationId: string) => store.has(publicationId),
     list: (appRoot: string) =>
-      store.list(appRoot).map((row) => ({ ...apps.describe(row), versionId: "main" })),
+      store.list(appRoot).map((row) => ({
+        ...apps.describe(row),
+        accessApproval: store.accessApproval(row.publicationId),
+        versionId: "main",
+      })),
     activate: apps.activate,
     async withdraw(publicationId: string, expected: number) {
       const ended = store.withdraw(publicationId, expected, apps.withdrawBinding);
@@ -762,6 +769,7 @@ export function createPersonalAppPublication<
     callerKey: string,
     operation: Operation,
     agent: ApprovalAgent | null,
+    fromWindow: boolean,
   ) => {
     // Personal apps belong to the account that received the share.
     if (await deps.receivedByAnotherAccount(operation.workspace))
@@ -770,7 +778,8 @@ export function createPersonalAppPublication<
     operation.signal.throwIfAborted();
     if (input.action === "offer") return offer(operation, input);
     if (!personalAppsAllowed(operation.workspace.shareView)) return null;
-    if (input.action !== "personalFolder") return handler(input, callerKey, operation, agent);
+    if (input.action !== "personalFolder")
+      return handler(input, callerKey, operation, agent, fromWindow);
     const folder = await openPersonalAppFolder(folderOf(operation.workspace));
     if (input.open) await deps.openFolder(folder.path);
     return folder;

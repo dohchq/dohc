@@ -8,6 +8,7 @@ import {
   type ApprovalAgent,
 } from "@dohc/security-contract/approval-provenance";
 import { preparedStatement, type JournalDb } from "@dohc/app-backend-runtime/journal";
+import { assertMayApprove, type AppApproval, type AppApprover } from "./appApproval";
 import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
 import type { ClosedAppBuild } from "./closedAppCompiler";
 import {
@@ -71,6 +72,12 @@ type StoredRow = {
   storage_bytes: number;
   active: number;
 };
+/** Who gave an app the access it holds. A narrower or equal update keeps it. */
+export interface AppAccessApproval {
+  by: "person" | "agent" | "unknown";
+  atMs?: number;
+}
+type StoredAccess = { window: boolean; agent: ApprovalAgent | null; atMs?: number };
 type Root = { revision: number; active_kind: string | null; active_publication_id: string | null };
 const hash = (value: Uint8Array) => createHash("sha256").update(value).digest("hex");
 export const MAX_LOCAL_APP_HISTORY_PER_ROOT = 3;
@@ -85,6 +92,10 @@ export function createLocalAppStore(options: {
   charge(kind: LocalAppKind, resourceId: string, bytes: number): void;
   maxHistoryBytes?: number;
   markWork?: WorkSummaryStore["markApp"];
+  /** Runs as soon as any app's approval may have changed, even inside a commit that may still fail. */
+  onApprovalChanged?: () => void;
+  /** Personal apps, whose access the canvas's owner limits, are approved without the check for now. */
+  personal?: true;
 }) {
   const { db } = options;
   // Every statement here is one of a fixed set built from the sources' table names.
@@ -256,6 +267,42 @@ export function createLocalAppStore(options: {
     )
       throw new Error("This app approval changed. Prepare the app again.");
     return value;
+  }
+  /** Main's approval of an app root, read now. An app whose active row is not whole counts as ended. */
+  function approval(appRoot: string): AppApproval {
+    const authority = root(appRoot);
+    const value = authority?.active_publication_id && lookup(authority.active_publication_id);
+    return {
+      revision: authority?.revision ?? 0,
+      active: value && held(value) ? value.candidate : null,
+    };
+  }
+  /** Throws when `by` may not give the app what it asks for. */
+  function checkApproval(candidate: AppPublicationCandidate, by: AppApprover) {
+    options.assertCurrent();
+    if (!options.personal) assertMayApprove(candidate, by, approval(candidate.appRoot));
+  }
+  const grantedNow = (by: AppApprover): StoredAccess => ({
+    window: by.window === true,
+    agent: parseApprovalAgent(by.agent),
+    atMs: Date.now(),
+  });
+  function storedAccess(publicationId: string): StoredAccess {
+    const stored = sql(
+      "SELECT provenance FROM local_app_approval_provenance WHERE publication_id=?",
+    ).get(publicationId);
+    const { agent, access } = (stored ? JSON.parse(String(stored.provenance)) : {}) as {
+      agent?: unknown;
+      access?: StoredAccess;
+    };
+    // An approval from before dohc kept this says only whether an agent named itself.
+    return access ?? { window: false, agent: parseApprovalAgent(agent) };
+  }
+  /** `provenance` is the whole record, for an approval that has none. */
+  function writeAccess(publicationId: string, access: StoredAccess, provenance: string) {
+    sql(
+      "INSERT INTO local_app_approval_provenance VALUES(?,?) ON CONFLICT(publication_id) DO UPDATE SET provenance=json_set(provenance,'$.access',json(?))",
+    ).run(publicationId, provenance, JSON.stringify(access));
   }
   function list(appRoot: string) {
     options.assertCurrent();
@@ -435,6 +482,15 @@ export function createLocalAppStore(options: {
       const value = lookup(publicationId);
       return value && held(value) ? value : null;
     },
+    approval,
+    checkApproval,
+    accessApproval(publicationId: string): AppAccessApproval | undefined {
+      const { window, agent, atMs } = storedAccess(publicationId);
+      return {
+        by: window ? "person" : agent ? "agent" : "unknown",
+        ...(atMs === undefined ? {} : { atMs }),
+      };
+    },
     /** `displaced` is another kind's publication that holds the root; the commit deactivates it. */
     activate(
       input: {
@@ -442,7 +498,7 @@ export function createLocalAppStore(options: {
         resourceId: string;
         publicationId: string;
         prepared: LocalAppPrepared;
-        agent?: ApprovalAgent | null;
+        by: AppApprover;
         expectedAuthorityRevision?: number;
       },
       signal: AbortSignal,
@@ -475,17 +531,25 @@ export function createLocalAppStore(options: {
           throw new Error("App bundle files changed. Prepare the app again.");
         return { path: file.path, bytes: Uint8Array.from(file.bytes) };
       });
-      if (previous?.publicationId === input.publicationId && held(previous))
-        return {
-          publicationId: input.publicationId,
-          authorityRevision: row(input.publicationId, previous.authorityRevision).authorityRevision,
-        };
+      const outgoing =
+        previous && held(previous) ? previous : displaced && held(displaced) ? displaced : null;
+      // An update within the access keeps who gave it. A person who approves gives it anew.
+      const access =
+        outgoing && !input.by.window ? storedAccess(outgoing.publicationId) : grantedNow(input.by);
       const json = JSON.stringify(candidate),
         provenance = JSON.stringify({
-          agent: parseApprovalAgent(input.agent),
+          agent: parseApprovalAgent(input.by.agent),
           committedCandidateDigest: createHash("sha256").update(json).digest("hex"),
           sourceRevision: candidate.sourceRevision,
           capabilities: candidate.capabilities,
+          access,
+        });
+      if (previous?.publicationId === input.publicationId && held(previous))
+        return options.transaction(() => {
+          const { authorityRevision } = row(input.publicationId, previous.authorityRevision);
+          // The person approves here what an agent opened before, so the access becomes theirs.
+          if (input.by.window) writeAccess(input.publicationId, access, provenance);
+          return { publicationId: input.publicationId, authorityRevision };
         });
       const storageBytes =
         Buffer.byteLength(json) +
@@ -497,6 +561,8 @@ export function createLocalAppStore(options: {
         options.transaction(() => {
           signal.throwIfAborted();
           options.assertCurrent();
+          // Read here, so an approval that ended or narrowed since the app was prepared counts.
+          checkApproval(candidate, input.by);
           const currentRoot = root(candidate.appRoot);
           if (
             input.expectedAuthorityRevision !== undefined &&
@@ -513,8 +579,6 @@ export function createLocalAppStore(options: {
           authorityRevision = nextRevision(candidate.appRoot);
           for (const retired of [previous, displaced])
             if (retired) source(retired.kind).assertRetirable?.(retired.publicationId);
-          const outgoing =
-            previous && held(previous) ? previous : displaced && held(displaced) ? displaced : null;
           const outgoingFiles =
             outgoing &&
             outgoing.publicationId !== input.publicationId &&
@@ -590,10 +654,11 @@ export function createLocalAppStore(options: {
           }
         }),
       );
+      options.onApprovalChanged?.();
       row(input.publicationId, authorityRevision);
       // The approval has committed. A lost mark only costs an app arrival.
       try {
-        options.markWork?.(Date.now(), input.agent ? "agent" : "person", candidate.appRoot);
+        options.markWork?.(Date.now(), input.by.agent ? "agent" : "person", candidate.appRoot);
       } catch (error) {
         console.warn("[desktop] work summary mark:", error);
       }
@@ -628,6 +693,7 @@ export function createLocalAppStore(options: {
           if (checkedFiles) archiveToHistory(checked, checkedFiles);
         }),
       );
+      options.onApprovalChanged?.();
       return { kind: checked.kind, publicationId, authorityRevision };
     },
     browserPublication(publicationId: string) {
@@ -668,6 +734,7 @@ export function createLocalAppStore(options: {
           resourceId,
           resourceId,
         );
+      options.onApprovalChanged?.();
     },
     deletePublications(kind: LocalAppKind, publicationIds: readonly string[]) {
       options.assertCurrent();
@@ -687,6 +754,7 @@ export function createLocalAppStore(options: {
           publicationId,
         );
       }
+      options.onApprovalChanged?.();
     },
   };
 }

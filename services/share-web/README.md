@@ -451,11 +451,11 @@ They require the recipient account cookie, configured public Origin, and relay e
 The desktop transport also accepts `hold` on `GET /sync/shares/:shareId/log`.
 It retains its existing envelope, channel filtering, and cursor contract.
 
-### Browser alerts on the relay
+### Browser and Android alerts on the relay
 
 The relay no longer serves the browser push routes, and every path under `/sync/push/` except the phone's below returns 404.
 Browser subscriptions stored before then still get alerts until their sign-in or subscription expires, the account is deleted, or the push service refuses the endpoint.
-No browser can subscribe again, so rotating the VAPID pair ends browser alerts for good.
+No browser can subscribe again, so rotating the VAPID pair ends browser alerts for good. Android phones register again.
 
 The relay signs those alerts with three values: `DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY`, `DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY`, and `DOHC_RELAY_PUSH_VAPID_SUBJECT`.
 The keys are a matching P-256 pair in base64url. The subject is a contact URI, such as `mailto:admin@example.com`.
@@ -475,7 +475,7 @@ Each phone sign-in holds at most one binding, so no request names a device or an
 - `DELETE` takes `{generation}` and removes the binding only while it still has that generation.
 
 Account-wide phone alert preferences live at `/sync/push/devices/preferences` under the same phone-only Bearer authentication:
-- `GET` returns `{ok: true, available: false}` without APNs configuration, or `{ok: true, available: true, preferences, serverNowMs}`.
+- `GET` returns `{ok: true, available: false}` when the relay can alert neither iPhones nor Android phones, or `{ok: true, available: true, preferences, serverNowMs}`.
 - `PATCH` updates categories, message previews, sound, pause duration (`pauseForMs`), quiet hours, or a workspace mute (`workspaceMute`) for owned workspaces.
 
 Configure all five relay values:
@@ -488,6 +488,14 @@ Partial or invalid configuration stops the relay and names each variable, never 
 With none set, every method returns `{ok: true, available: false}`, and `PUT` receives 409.
 Otherwise each returns `{ok: true, available: true, enabled, generation}`. The server never returns a token.
 A token another sign-in holds moves to the caller, and the answer is the same whether it was held or free.
+An Android phone uses `/sync/push/android-devices` instead, with the same methods and rules:
+
+- Each answer of an available server also holds `vapidPublicKey`, the key to register with.
+- `PUT` takes `{endpoint, p256dh, auth, vapidPublicKey}`. The endpoint must be on `https://fcm.googleapis.com/fcm/send/`. One made with another server key receives 409.
+- It is available when the relay has the three `DOHC_RELAY_PUSH_VAPID_` values above and `DOHC_RELAY_PUSH_HOSTS` doesn't leave out `fcm.googleapis.com`.
+- Changing the key pair ends every Android binding when the relay starts. Each phone registers again when dohc next opens on it.
+
+A sign-in holds one binding, an iPhone's or an Android phone's.
 Revoking the sign-in through the relay and deleting the account end the binding at once. A sign-in revoked through the relay receives 404 on `PUT`, even for a request that was already in flight. A sign-out or password reset through the account server leaves it until the sign-in expires, and the relay never sends to a binding whose sign-in has ended.
 
 

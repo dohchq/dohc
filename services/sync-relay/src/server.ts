@@ -41,9 +41,10 @@ import { createNamedRecipientChat } from "./namedRecipientChat";
 import { createPushDeviceRoutes } from "./pushDeviceRoutes";
 import {
   PUSH_DEVICE_PREFERENCES_PATH,
+  PUSH_ANDROID_DEVICES_PATH,
   PUSH_DEVICES_PATH,
 } from "@dohc/workspace-contracts/push-subscriptions";
-import type { ApnsConfig } from "./pushConfig";
+import type { AndroidPushConfig, ApnsConfig } from "./pushConfig";
 import { createNamedRecipientDocuments } from "./namedRecipientDocuments";
 import { TokenBucketLimiter, type DeclaredHttpsTransport } from "@dohc/service-http";
 import { createCanvasMoveRoutes } from "./canvasMoveRoutes";
@@ -259,6 +260,7 @@ export interface CreateSyncRelayHandlerOptions {
   billingUrl?: string | null;
   // The phone's APNs topic and environments. Absent means phone alerts are unavailable here.
   apnsConfig?: ApnsConfig;
+  androidPush?: AndroidPushConfig;
   nowMs?: () => number;
   // A clock that only moves forward, for idle windows. Defaults to performance.now().
   elapsedMs?: () => number;
@@ -373,6 +375,7 @@ export function createSyncRelayHandler({
   credentialFence,
   billingUrl = null,
   apnsConfig,
+  androidPush,
   nowMs = () => Date.now(),
   elapsedMs,
   resolveUserIdByEmail,
@@ -1224,6 +1227,7 @@ export function createSyncRelayHandler({
         storage,
         resolveAccountSession: resolvePhoneCapableAccountSession,
         apns: apnsConfig,
+        android: androidPush,
         nowMs,
       })
     : undefined;
@@ -2371,6 +2375,7 @@ export function createSyncRelayHandler({
       }
       if (
         pathname === `/sync${PUSH_DEVICES_PATH}` ||
+        pathname === `/sync${PUSH_ANDROID_DEVICES_PATH}` ||
         pathname === `/sync${PUSH_DEVICE_PREFERENCES_PATH}`
       ) {
         return pushDevices ? await pushDevices(request) : errorResponse(notFound());

@@ -15,7 +15,11 @@ import {
 } from "@dohc/app-backend-runtime/supervisor";
 import { APP_PUBLICATION_MAX_METADATA_BYTES } from "@dohc/security-contract/app-publication";
 import { appGrantRefusal } from "@dohc/security-contract/app-grants";
-import { APP_DATASET_MAX_BINDINGS, parseDatasetRevision } from "@dohc/security-contract/dataset";
+import {
+  APP_DATASET_MAX_BINDINGS,
+  DATASET_STORAGE_FULL,
+  parseDatasetRevision,
+} from "@dohc/security-contract/dataset";
 import { parseDatasetAttemptRequest } from "@dohc/security-contract/dataset-attempts";
 import {
   APP_BACKEND_BULK_LIMITS,
@@ -327,7 +331,9 @@ export async function response(run: () => unknown, deadline?: AbortSignal): Prom
       );
     if (isDatasetReopenWaitError(error) || isDatasetWorkerFailure(error))
       return Response.json(
-        { code: error.code, message: error.message },
+        error.storageFull
+          ? { code: DATASET_STORAGE_FULL, message: error.storageFull }
+          : { code: error.code, message: error.message },
         {
           status: 503,
           headers: {
