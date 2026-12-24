@@ -361,6 +361,23 @@ export function activityMovesSources(
   );
 }
 
+// Whether a source found before this activity may be somewhere else or hidden now. A folder's move can
+// name only the folder. A file's own save counts too: the engine reports a file it finds gone that way.
+export function activityMayMove(
+  event: { paths?: readonly string[]; pathSetChanged?: boolean },
+  source: Source,
+  platform: NodeJS.Platform,
+) {
+  if (!("path" in source)) return false;
+  if (!event.paths || event.pathSetChanged === undefined) return true;
+  return event.paths.some(
+    (path) =>
+      source.path === path ||
+      source.path.startsWith(path + "/") ||
+      isWorkspaceVisibilityPolicyPath(path, platform),
+  );
+}
+
 // Widgets in a batch that fails keep the sources they had. When every batch
 // fails, as when the engine stops, the lookup fails so widgets keep their sources.
 export async function resolveCards<S = Source>(

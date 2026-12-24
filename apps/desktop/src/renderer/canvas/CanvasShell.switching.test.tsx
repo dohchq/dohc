@@ -1,0 +1,248 @@
+// @vitest-environment jsdom
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { WorkReferenceOpen } from "@dohc/workspace-contracts/links";
+import type { WorkspaceActivityEvent, WorkspaceSummary } from "../../ipc/bridgeContract";
+import { canvasFolder, newCanvas } from "./canvasStore";
+
+vi.hoisted(() => {
+  class ObserverStub {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+    takeRecords() {
+      return [];
+    }
+  }
+  Object.assign(globalThis, { ResizeObserver: ObserverStub, IntersectionObserver: ObserverStub });
+});
+Element.prototype.scrollIntoView = () => undefined;
+
+const { CanvasShell } = await import("./CanvasShell");
+const { PendingSendsProvider } = await import("../workbench/pendingSends");
+
+const HOME: WorkspaceSummary = {
+  workspaceId: "home",
+  rootPath: "/tmp/home",
+  kind: "personal",
+  mode: "local-first",
+};
+
+beforeEach(() => vi.useFakeTimers({ shouldAdvanceTime: true }));
+afterEach(() => {
+  cleanup();
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+/** Three canvases, the last one settled. Each has a file, and Shop has a list and an app too. */
+async function openHome() {
+  const link = (name: string) => name.padEnd(43, "A");
+  const opens = new Map<string, WorkReferenceOpen>(
+    ["Fair", "Shop", "Old"].map((name) => [link(name), { to: "file", path: `Notes/${name}.txt` }]),
+  );
+  opens.set(link("prices"), {
+    to: "data",
+    datasetId: "prices",
+    tableId: "prices",
+    datasetPath: "Notes/Prices/dataset.json",
+  });
+  opens.set(link("till"), { to: "app", path: "Library/Apps/till" });
+  const layouts = ["Fair", "Shop", "Old"].map((title, index) => ({
+    ...newCanvas(title),
+    roomId: `room-${index}`,
+    cards: (title === "Shop" ? [title, "prices", "till"] : [title]).map((name, z) => ({
+      id: `00000000-0000-4000-8000-0000000${index}000${z}`,
+      reference: link(name),
+      z,
+      bounds: { x: z * 420, y: 0, width: 400, height: 300 },
+    })),
+  }));
+  localStorage.setItem(
+    "dohc:canvas:home",
+    JSON.stringify({ current: layouts[0]!.id, pinned: [], settled: [layouts[2]!.id] }),
+  );
+  const texts = new Map(
+    layouts.map((l) => [`${canvasFolder(l.id)}/canvas.dohc.json`, JSON.stringify(l)]),
+  );
+  const calls: string[] = [];
+  const lookups: string[][] = [];
+  const lookup: { answer?: Promise<void> } = {};
+  const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
+  const named: Record<string, unknown> = {
+    platform: "win32",
+    keptAppViews: 8,
+    openWorkspace: async () => ({ workspace: HOME }),
+    onWorkspaceActivity: (listener: (event: WorkspaceActivityEvent) => void) => {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    listChatChannels: async () => ({
+      channels: layouts.map((l, index) => ({
+        id: l.roomId,
+        name: l.channelName,
+        folderPath: canvasFolder(l.id),
+        kind: "channel",
+        type: "chat",
+        createdAtMs: index,
+      })),
+    }),
+    listWorkspaceFiles: async () => ({
+      files: [...texts.keys()].map((path) => ({ path, kind: "file" })),
+      folders: [],
+      visibility: { status: "ready", rules: [] },
+    }),
+    readWorkspaceText: async ({ relativePath }: { relativePath: string }) => {
+      const text = texts.get(relativePath);
+      if (text === undefined) throw new Error(`No ${relativePath}`);
+      return { text, contentHash: text, truncated: false };
+    },
+    describeWorkReferences: async ({ references }: { references: string[] }) => {
+      lookups.push(references.map((reference) => reference.replace(/A+$/u, "")).sort());
+      const links = references.map((reference) => {
+        const open = opens.get(reference) ?? null;
+        return { reference, kind: open && "file", label: "", open };
+      });
+      await lookup.answer;
+      return { links };
+    },
+    listLargeFiles: async () => ({ paths: [] }),
+    listCanvasThreads: async () => [],
+    readT3CodeConnection: async () => ({ available: false }),
+    listChatUnread: async () => ({ chats: [] }),
+  };
+  vi.stubGlobal(
+    "dohcDesktop",
+    new Proxy(named, {
+      get(target, key) {
+        if (typeof key !== "string" || key === "then") return undefined;
+        const value = target[key];
+        if (key in target && typeof value !== "function") return value;
+        if (/^on[A-Z]/u.test(key))
+          return (value as (() => unknown) | undefined) ?? (() => () => undefined);
+        return (...args: unknown[]) => {
+          calls.push(key);
+          return value
+            ? (value as (...a: unknown[]) => unknown)(...args)
+            : new Promise(() => undefined);
+        };
+      },
+    }),
+  );
+  render(
+    <PendingSendsProvider workspaceId={HOME.workspaceId}>
+      <CanvasShell
+        workspace={HOME}
+        workspaces={[HOME]}
+        settings={null}
+        accountDeletion={{ attach: () => () => undefined, reviewing: () => false } as never}
+        refreshWorkspaceRegistry={async () => [HOME]}
+      />
+    </PendingSendsProvider>,
+  );
+  const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  /** Holds the answers to every later lookup until the returned function runs. */
+  const hold = () => {
+    let release!: () => void;
+    lookup.answer = new Promise((resolve) => (release = resolve));
+    return release;
+  };
+  await vi.waitFor(() => expect(lookups).toEqual([["Fair"]]), 20_000);
+  await pass(500);
+  calls.length = 0;
+  const release = hold();
+  await pass(1_000);
+  return {
+    calls,
+    lookups,
+    pass,
+    hold,
+    /** Answers the lookup of the next canvases' widgets. */
+    ready: async () => {
+      release();
+      await pass(0);
+    },
+    fail: () => {
+      lookup.answer = Promise.reject(new Error("restarting"));
+      lookup.answer.catch(() => undefined);
+    },
+    /** Moves or hides Shop's file and list, then reports it. */
+    change: (folder: string | null, event: WorkspaceActivityEvent) => {
+      if (folder) {
+        opens.set(link("Shop"), { to: "file", path: `${folder}/Stall.txt` });
+      } else for (const name of ["Shop", "prices"]) opens.delete(link(name));
+      act(() => listeners.forEach((listener) => listener({ workspaceId: "home", ...event })));
+    },
+    open: (title: string) =>
+      fireEvent.click(
+        within(screen.getByRole("navigation", { name: "Open canvases" })).getByRole("button", {
+          name: title,
+        }),
+      ),
+    headings: () =>
+      [...document.querySelectorAll("[data-current-canvas] .cv-heading")].map((h) => h.textContent),
+  };
+}
+
+it("gets the next canvases ready by looking up where their widgets are, and nothing else", async () => {
+  const home = await openHome();
+  await home.ready();
+  await home.pass(100);
+  expect(home.lookups).toEqual([["Fair"], ["Shop", "prices", "till"]]);
+  // The desk also rereads its own layouts soon after opening.
+  const layoutReads = ["listChatChannels", "readWorkspaceText"];
+  expect(home.calls.filter((call) => !layoutReads.includes(call))).toEqual([
+    "describeWorkReferences",
+  ]);
+});
+
+it("opens a canvas with what it found, while its apps wait for a new lookup", async () => {
+  const home = await openHome();
+  await home.ready();
+  const release = home.hold();
+  home.open("Shop");
+  expect(home.headings()).toEqual(["Shop.txt", "", "Opening…"]);
+  expect(screen.queryByText("App paused")).toBeNull();
+  release();
+  await home.pass(100);
+  expect(home.headings()).not.toContain("Opening…");
+  home.hold();
+  home.open("Fair");
+  expect(home.headings()).toEqual(["Fair.txt"]);
+});
+
+it("keeps what it found when the new lookup fails", async () => {
+  const home = await openHome();
+  await home.ready();
+  home.fail();
+  home.open("Shop");
+  await home.pass(100);
+  expect(home.headings().slice(0, 2)).toEqual(["Shop.txt", ""]);
+});
+
+it.each([
+  ["its folder moved", "Stalls", { paths: ["Notes", "Stalls"], pathSetChanged: true }],
+  ["files moved without saying which", "Stalls", { pathSetChanged: true }],
+  ["files changed and may have moved", "Stalls", { paths: ["Other/a.txt"] }],
+  ["a rule hid it", null, { paths: [".dohc/visibility.toml"], pathSetChanged: false }],
+])("never opens a canvas with what it found before %s", async (_, folder, event) => {
+  const home = await openHome();
+  await home.ready();
+  home.change(folder, event);
+  const release = home.hold();
+  home.open("Shop");
+  expect(home.headings()).toEqual(["Opening…", "Opening…", "Opening…"]);
+  release();
+  await home.pass(100);
+  if (folder) expect(home.headings()[0]).toBe("Stall.txt");
+});
+
+it("never opens a canvas with an answer from before a file moved", async () => {
+  const home = await openHome();
+  home.change("Stalls", { paths: ["Notes/Shop.txt", "Stalls/Stall.txt"], pathSetChanged: true });
+  await home.ready();
+  home.hold();
+  home.open("Shop");
+  expect(home.headings()).toEqual(["Opening…", "Opening…", "Opening…"]);
+});

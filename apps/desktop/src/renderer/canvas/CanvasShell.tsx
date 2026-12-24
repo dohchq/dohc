@@ -171,6 +171,7 @@ import {
   newCanvas,
   referenceFor,
   threadsOn,
+  activityMayMove,
   activityMovesSources,
   listHistoryCards,
   resolveCardsReporting,
@@ -1203,20 +1204,44 @@ function Desk({
   ).sort();
   const sources = useRef(new Map<string, Source>());
   const statusChanged = useRef(false);
+  // The last answer for widgets on any canvas, so a canvas opens with its widgets while its own
+  // lookup runs. null has nothing to show yet: a missing item, or an app, which that lookup starts.
+  const known = useRef(new Map<string, Source | null>());
+  // Counts file activity, so an answer from before a move is not remembered after it.
+  const fileActivity = useRef(0);
+  async function lookUp(asked: string[]) {
+    const asOf = fileActivity.current;
+    return { asked, asOf, ...(await resolveCardsReporting(workspaceId, asked, sources.current)) };
+  }
+  function remember({ asked, asOf, ...found }: Awaited<ReturnType<typeof lookUp>>) {
+    if (asOf !== fileActivity.current) return;
+    for (const reference of asked) {
+      if (found.unread.has(reference)) continue;
+      const source = found.sources.get(reference);
+      known.current.set(reference, source && source.kind !== "app" ? source : null);
+    }
+  }
   const lookup = useWorkspaceQuery(session, {
     key: references.join(","),
     load: () => {
       statusChanged.current = false;
-      return resolveCardsReporting(workspaceId, references, sources.current);
+      return lookUp(references);
     },
   });
   const opening = useSourcesOpening(references.join(","), lookup);
   const resolved = lookup.value?.sources;
+  if (!resolved)
+    for (const reference of references) {
+      const source = known.current.get(reference);
+      if (source && !sources.current.has(reference)) sources.current.set(reference, source);
+    }
   useLayoutEffect(() => {
     // Keep mounted guests across transient lookup failures. A successful
     // answer replaces the entire cache, including unavailable references.
-    if (resolved) sources.current = new Map(resolved);
-  }, [resolved]);
+    if (!lookup.value) return;
+    sources.current = new Map(lookup.value.sources);
+    remember(lookup.value);
+  }, [lookup.value]);
   // A file becomes large when it is placed, so a new list of placed files asks again.
   const placedFiles = [...(resolved?.values() ?? [])]
     .flatMap((source) => (source?.kind === "file" ? [source.path] : []))
@@ -1523,6 +1548,11 @@ function Desk({
       if (!activityAffectsFiles(e)) return;
       refreshLayouts(e.paths);
       const paths = e.paths?.filter((p) => !markerId(p));
+      // A canvas must not open with a file from before it moved.
+      fileActivity.current += 1;
+      for (const [reference, source] of known.current)
+        if (source && activityMayMove(e, source, bridge().platform))
+          known.current.delete(reference);
       const shown = new Set<string>();
       for (const s of sources.current.values()) if (s.kind === "file") shown.add(s.path);
       // Activity without paths, such as an oversized burst or a resync, may have
@@ -2051,6 +2081,26 @@ function Desk({
         (positions.get(a.id) ?? -1) - (positions.get(b.id) ?? -1),
     );
   const tabs = ordered.filter((tab) => !tab.archive);
+  // Once the canvas on screen has its widgets, look up those on the first tabs. This is one request,
+  // for at most 64, and it only reads where each item is.
+  const nextReferences = () =>
+    [...new Set(workReferences(tabs.flatMap((tab) => tab.record.layout.cards)))]
+      .filter((reference) => !known.current.has(reference) && !references.includes(reference))
+      .slice(0, 64);
+  // Opening the canvas looks again and reports a failure, so this one needs no notice.
+  const ahead = useWorkspaceQuery(session, {
+    key: "next-canvases",
+    manual: true,
+    load: () => lookUp(nextReferences()),
+  });
+  useLayoutEffect(() => {
+    if (ahead.value) remember(ahead.value);
+  }, [ahead.value]);
+  useEffect(() => {
+    if (!resolved || !nextReferences().length) return;
+    const timer = setTimeout(() => void ahead.retry(), 1000);
+    return () => clearTimeout(timer);
+  }, [resolved, records, ahead.retry]);
   function headingFor(source: Source, key: string) {
     if (source.kind === "file") return fileDisplayName(source.path);
     const paused =
