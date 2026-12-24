@@ -512,6 +512,7 @@
     "dataset discardMigration": "dataset.migration.discard",
     "dataset approval": "dataset.approval.read",
     "dataset confirmApproval": "dataset.approval.confirm",
+    "dataset call": "dataset.operation.invoke",
     "dataset invoke": "dataset.operation.invoke",
     "dataset invokeMany": "dataset.operation.batch",
     "app createLink": "app.link.create",

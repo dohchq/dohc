@@ -268,6 +268,57 @@ describe("dataset MCP transport", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("calls an operation by name in the served workspace, without describe", async () => {
+    const reply = {
+      kind: "invoked",
+      result: { id: "a", version: 1 },
+      revision: 2,
+      replayed: false,
+    };
+    const send = vi.fn(async () => reply);
+    const connect = async (context: Partial<ToolContext>) => {
+      const server = createDohcMcpServer({
+        root: "/workspace",
+        home: "/home",
+        request: send,
+        ...context,
+      });
+      const client = new Client({ name: "dataset-call-test", version: "1" });
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+      return client;
+    };
+    const client = await connect({});
+    const call = {
+      workspaceId: "workspace",
+      datasetPath: "tasks/dataset.json",
+      operation: "createTask",
+      input: { values: { Title: "Ship" } },
+      idempotencyKey: "ship-1",
+    };
+    const answer = await client.callTool({ name: "dohc_call", arguments: call });
+    expect(answer.isError).toBeFalsy();
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        verb: "dataset",
+        args: { cwd: "/workspace", actor: "agent", request: { action: "call", ...call } },
+      }),
+    );
+    // The large tool keeps its own actions, and a received share gets no call by name.
+    expect(
+      (
+        await client.callTool({
+          name: "dohc_dataset",
+          arguments: { request: { action: "call", ...call } },
+        })
+      ).isError,
+    ).toBe(true);
+    await client.close();
+    const shared = await connect({ shareAccess: "edit" });
+    expect((await shared.listTools()).tools.map(({ name }) => name)).not.toContain("dohc_call");
+    await shared.close();
+    expect(send).toHaveBeenCalledOnce();
+  });
   it("delivers self-remedying validation messages through the MCP server", async () => {
     const server = createDohcMcpServer({
       root: "/workspace",
