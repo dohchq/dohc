@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import { readFile, rm, symlink, writeFile, mkdir } from "node:fs/promises";
+import { readdir, readFile, rm, symlink, writeFile, mkdir } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
@@ -9,6 +9,7 @@ import {
 } from "../testing/shareViewLoopbackTransport";
 import {
   assertMountableSelector,
+  classifyShareMountRefreshError,
   mountRootFor,
   mountStoreWorkspaceIdFor,
   refuseMoveAcrossShareMount,
@@ -20,6 +21,8 @@ import {
   removeShareMountFolderThroughOwnerForTest,
 } from "../testing/shareViewFilesMountHarness";
 import type { CaptureVersionedTextStore } from "./workspaceEngineCaptureLiveStore";
+import { SharedFileArrivingError } from "@dohc/workspace-contracts/relay";
+import { shareRefreshSummary } from "../renderer/shell/shareProjection";
 
 // These tests drive the pull with the selector a mount record pins. No paths
 // selects the whole tracked workspace only with a version — no paths and no
@@ -317,6 +320,49 @@ describe("refreshShareMount", () => {
         wholeWorkspace: true,
       }),
     ).toThrow("Open it as its own workspace");
+  });
+});
+
+describe("adding a share with a large file", () => {
+  it("waits for the file, and says it is arriving when a later refresh ends first", async () => {
+    const host = await tempHostRoot();
+    let pulls = 0;
+    await createShareMountDirectoryThroughOwnerForTest(host, "alex", async () => {
+      if (++pulls < 4) throw new SharedFileArrivingError();
+      return {
+        fetched: 0,
+        applied: 0,
+        skipped: 0,
+        refusals: [],
+        refusalCount: 0,
+        changedPaths: [],
+        nextCursor: 1,
+        commitCursor: async () => undefined,
+      };
+    });
+    expect(pulls).toBe(4);
+    const verdict = classifyShareMountRefreshError(new SharedFileArrivingError());
+    expect(verdict).toEqual({ kind: "row", status: "arriving" });
+    const row = { label: "alex", status: "arriving" as const, changedPaths: 0 };
+    expect(shareRefreshSummary([row])).toBe(
+      "Shares refreshed. 0 files updated. A large file is still downloading in alex.",
+    );
+  });
+
+  it("is not added without its files once the person signs out", async () => {
+    const host = await tempHostRoot();
+    let signedIn = true;
+    const added = createShareMountDirectoryThroughOwnerForTest(
+      host,
+      "alex",
+      async () => {
+        signedIn = false;
+        throw new SharedFileArrivingError();
+      },
+      () => signedIn,
+    );
+    await expect(added).rejects.toBeInstanceOf(SharedFileArrivingError);
+    await expect(readdir(join(host, SHARED_WITH_ME_FOLDER))).resolves.toEqual([]);
   });
 });
 

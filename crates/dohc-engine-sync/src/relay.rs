@@ -970,12 +970,27 @@ pub struct RelaySyncClient<T> {
 pub struct PullContinuation(
     std::sync::Arc<std::sync::Mutex<Option<SuspendedPull>>>,
     std::sync::Arc<std::sync::Mutex<Option<FetchPullToken>>>,
-    std::sync::Arc<std::sync::Mutex<SharePageBlobRefusals>>,
+    ShareRefusals,
     std::sync::Arc<std::sync::Mutex<Option<ShareLogReads>>>,
     std::sync::Arc<std::sync::Mutex<Option<AwaitedSharePush>>>,
     std::sync::Arc<std::sync::Mutex<Option<PreparedPullHydration>>>,
     WholeFiles,
 );
+
+/// The files of a received share's page that were refused for good. Several
+/// pulls may be needed to bring the page, and each must go on to the files
+/// behind those, not ask for them again.
+#[derive(Clone, Default)]
+pub struct ShareRefusals(std::sync::Arc<std::sync::Mutex<SharePageBlobRefusals>>);
+
+impl ShareRefusals {
+    /// Forgets them, unless another pull is reading its page.
+    pub fn clear(&self) {
+        if let Ok(mut refusals) = self.0.try_lock() {
+            *refusals = SharePageBlobRefusals::default();
+        }
+    }
+}
 
 /// What the fetches that bring one page know about its large files. Several
 /// may be needed, as a fetch stops after a while. The last one clears it.
@@ -1086,9 +1101,10 @@ impl ArrivingFile {
 }
 
 impl PullContinuation {
-    /// An empty one for a request that goes by what earlier fetches read.
-    pub fn after(whole_files: &WholeFiles) -> Self {
+    /// An empty one for a request that goes by what earlier ones read.
+    pub fn after(whole_files: &WholeFiles, share_refusals: &ShareRefusals) -> Self {
         Self {
+            2: share_refusals.clone(),
             6: whole_files.clone(),
             ..Self::default()
         }
@@ -1496,6 +1512,7 @@ impl PullContinuation {
     ) -> std::sync::MutexGuard<'_, SharePageBlobRefusals> {
         let mut refusals = self
             .2
+            .0
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let page = (share_id.to_owned(), page_cursor);

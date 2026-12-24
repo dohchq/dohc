@@ -201,7 +201,7 @@ struct AddedNote {
     pulls: usize,
 }
 
-fn receiving_workspace() -> (ScratchDir, std::path::PathBuf) {
+pub(super) fn receiving_workspace() -> (ScratchDir, std::path::PathBuf) {
     let scratch = ScratchDir::new().unwrap();
     let path = engine_db_path(&scratch).unwrap();
     let mut store = EngineStore::open(&path, 1_000).unwrap();
@@ -211,7 +211,7 @@ fn receiving_workspace() -> (ScratchDir, std::path::PathBuf) {
     (scratch, path)
 }
 
-fn pull_the_share() -> RelayOperation {
+pub(super) fn pull_the_share() -> RelayOperation {
     RelayOperation::PullShareView {
         workspace_id: "ws".to_owned(),
         share_id: "share".to_owned(),

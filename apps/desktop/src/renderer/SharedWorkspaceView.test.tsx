@@ -428,6 +428,20 @@ it("lists the files again and rereads the open file after a Refresh that changed
   await waitFor(() => expect(inspector().dataset.share).toBe("1"));
 });
 
+it("says a Refresh is still bringing a large file, and not that it failed", async () => {
+  refreshResult = () => ({
+    ok: false,
+    changedPaths: 0,
+    errorKind: "file-arriving",
+    errorMessage: "A large shared file is still downloading.",
+  });
+  render(show(VIEW_SHARE));
+  await screen.findByRole("button", { name: "Notes.md" });
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  expect(await screen.findByText(/still downloading/u)).toBeTruthy();
+  expect(screen.queryByText(/could not refresh/u)).toBeNull();
+});
+
 it("selects the file an activation names", async () => {
   const handled = vi.fn();
   const view = render(

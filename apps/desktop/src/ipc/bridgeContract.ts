@@ -7253,7 +7253,9 @@ const RefreshSharedViewFailureResult = z.object({
   // have replaced some.
   keptEdits: KeptShareEdits.optional(),
   probed: z.literal(true).optional(),
-  errorKind: z.enum(["unauthorized", "transient", "collision-record"]).optional(),
+  // "file-arriving": a large file is still downloading, and the next refresh
+  // goes on with it.
+  errorKind: z.enum(["unauthorized", "transient", "collision-record", "file-arriving"]).optional(),
   // Capture runs before the pull. A failed pull can still leave repaired
   // projection files that the renderer must repaint.
   changedPaths: z.number().int().nonnegative(),
@@ -7433,7 +7435,8 @@ export const ShareMountStatusRow = z.object({
   // one damaged record cannot stop the other mounts refreshing — which it
   // could not do at all until this schema carried the word.
   // "failed": this refresh stopped for this mount. The next one tries again.
-  status: z.enum(["updated", "unchanged", "ended", "damaged", "failed"]),
+  // "arriving": a large file is still downloading, and the next one goes on.
+  status: z.enum(["updated", "unchanged", "ended", "damaged", "failed", "arriving"]),
   changedPaths: z.number().int().nonnegative(),
   // With "failed": dohc could not read this share's record of the person's
   // files with the same path as a shared file, so it changed nothing.

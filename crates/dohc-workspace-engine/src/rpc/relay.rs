@@ -2630,6 +2630,9 @@ impl EngineService {
                 "share.view.pull",
             )
             .await?;
+        if matches!(outcome, RelayOperationOutcome::FilesArriving) {
+            return Ok(json!({ "filesArriving": true }));
+        }
         // The relay now selects other items for this member, or moved one
         // across the edge of their reach after the copy's first page. The copy
         // may hold History the relay withholds, so it closes before this
