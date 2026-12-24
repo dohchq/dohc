@@ -98,8 +98,14 @@ final class AlertReplies: NSObject, NotificationDelegate {
     }
     // Once it has shown, it says what was true as the app ended, and a second one would only repeat it.
     guard entry.until > Date() else { return end() }
-    // Takes the place of the one still to show, which stays if iOS refuses this one.
-    show(id, entry, alert, after: nil) { _ in end() }
+    show(id, entry, alert, after: nil) { shown in
+      // iOS shows this one at once and keeps the one still to show, though both have one identifier. That one stays only
+      // if iOS refused this one.
+      if shown {
+        UNUserNotificationCenter.current().removePendingNotificationRequests(withIdentifiers: [alertPrefix + id])
+      }
+      end()
+    }
   }
 
   func clear(_ alert: ReplyAlertRecord?, done: @escaping () -> Void) {
