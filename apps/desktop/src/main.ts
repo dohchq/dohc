@@ -829,6 +829,7 @@ import {
   systemKeyCipherFor,
   type TokenCipher,
 } from "./workspaces/cloudCredentialStore";
+import { createCloudSessionEnd } from "./workspaces/cloudSessionEnd";
 import { createCanvasThreads } from "./agentThreads/canvasThreads";
 import { createAgentThreads, forwardProblemWords } from "./agentThreads/agentThreads";
 import { cliForThread } from "./agentThreads/forwardedText";
@@ -1896,6 +1897,13 @@ const chatWakes = createChatWakeLifetime({
   report: (workspaceId, problem, intent) => chatWakeNotices.report(workspaceId, problem, intent),
   clear: (workspaceId, problem) => chatWakeNotices.clear(workspaceId, problem),
   log: (error) => console.error("[desktop] chat wake:", error),
+});
+// Disconnect ends this computer's sign-in on the server too, once the chat
+// runners above are withdrawn with it.
+const cloudSessionEnd = createCloudSessionEnd({
+  runnersWithdrawn: () => chatWakes.withdrawn(),
+  unconfirmed: (session) => windowEmit.signInNotEnded(session),
+  log: (error) => console.error("[desktop] ending the sign-in:", error),
 });
 function chatWakeIntentsFile(): string {
   return join(stateDir(), "chat-wakes.json");
@@ -10373,7 +10381,11 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
       stopNoticeRefusals: () => noticeStore().stopWorkspaceRefusals(),
       stopAutomationWakes: async () => {
         cachedAgentThreads?.stop();
-        await Promise.all([automationWakeConsumer.stop(), chatWakes.stop()]);
+        await Promise.all([
+          automationWakeConsumer.stop(),
+          chatWakes.stop(),
+          cloudSessionEnd.stop(),
+        ]);
       },
       stopSearch: () => workspaceSearchOwner.dispose(),
       stopVisualPreviews: () => visualPreviewHost.stop(),
@@ -11691,6 +11703,7 @@ function registerIpcHandlers(): AgentDoors {
     assertTrustedSender,
     cloudLogin,
     clearCachedCredentials,
+    endSession: (session) => void cloudSessionEnd.end(session),
     clearAccountCaches: () => settleDirectCache(),
     refreshCredentialCache,
     warmCredentialCache,

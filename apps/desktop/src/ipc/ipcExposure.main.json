@@ -373,6 +373,7 @@
     "desktop:share-handoff-status",
     "desktop:connect-server-request",
     "desktop:shared-room",
+    "desktop:sign-in-not-ended",
     "desktop:send-shared-room-posts",
     "desktop:move-shared-widgets",
     "desktop:shared-view-pull-progress",
