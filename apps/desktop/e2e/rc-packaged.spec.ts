@@ -1703,3 +1703,251 @@ test("entering rows quickly", async () => {
     await shoot(pc.page, phase.name.replaceAll(" ", "-"));
   }
 });
+
+/** Signs in from this window's settings again, as whoever `web` is or signs up as. */
+async function signInAgain(
+  pc: Computer,
+  who: ReturnType<typeof person>,
+  web: Page,
+  isNew: boolean,
+): Promise<string[]> {
+  const desk = pc.page;
+  await openCanvasSyncSettings(desk);
+  await desk.getByTestId("settings-cloud-connect").click();
+  const address = desk.getByTestId("cloud-server-url"),
+    own = desk.getByTestId("cloud-own-server"),
+    begin = desk.getByTestId("cloud-connect-start"),
+    code = desk.getByTestId("cloud-user-code");
+  await expect(address.or(own).or(begin).or(code).first()).toBeVisible();
+  if (!(await code.isVisible())) {
+    if (!(await address.isVisible()) && (await own.isVisible())) await own.click();
+    if (await address.isVisible()) await address.fill(note.origin);
+    await begin.click();
+  }
+  await expect(code).toBeVisible({ timeout: 60_000 });
+  await web.goto(
+    `${note.origin}/device?user_code=${encodeURIComponent((await code.textContent())!.trim())}`,
+  );
+  if (isNew) await signUp(web, who);
+  await approveIn(web, who);
+  // dohc may ask first, in the system's own box.
+  const asked: string[] = [];
+  const row = desk.getByTestId("settings-row-account");
+  const until = Date.now() + 90_000;
+  while (Date.now() < until) {
+    if (
+      (await row.count()) > 0 &&
+      ((await row.innerText().catch(() => "")) || "").includes(who.email)
+    )
+      break;
+    if (nativeButton(pc, false)) {
+      screenshotDesktop(`asked-before-${who.name}`);
+      asked.push(nativeButton(pc, true));
+    }
+    await delay(1_500);
+  }
+  await expect(row).toContainText(who.email, { timeout: 5_000 });
+  await shoot(desk, `signed-in-${who.name}`);
+  await closeCanvasSyncSettings(desk);
+  return asked;
+}
+/** Finds, and presses if asked to, the button that goes on in the question dohc asks before another account signs in. */
+function nativeButton(pc: Computer, press: boolean): string {
+  const names = ["Sign in and discard", "Sign in and remove"];
+  try {
+    if (mac)
+      return execFileSync(
+        "osascript",
+        [
+          "-e",
+          `tell application "System Events" to tell (first process whose unix id is ${pc.child!.pid})
+  repeat with w in windows
+    repeat with holder in ({contents of w} & (sheets of w))
+      repeat with b in buttons of holder
+        if name of b is in {"${names.join('", "')}"} then
+          set n to name of b
+          ${press ? "click b" : ""}
+          return n
+        end if
+      end repeat
+    end repeat
+  end repeat
+  return ""
+end tell`,
+        ],
+        { encoding: "utf8", timeout: 20_000 },
+      ).trim();
+    return execFileSync(
+      "powershell",
+      [
+        "-NoProfile",
+        "-Command",
+        `Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Add-Type 'using System; using System.Runtime.InteropServices; public static class Box { [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string t); }'
+$h=[IntPtr]::Zero
+while (($h=[Box]::FindWindowEx([IntPtr]::Zero,$h,'#32770',$null)) -ne [IntPtr]::Zero) {
+  $e=[Windows.Automation.AutomationElement]::FromHandle($h)
+  foreach ($n in '${names.join("','")}') {
+    $c=New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty,$n)
+    $b=$e.FindFirst([Windows.Automation.TreeScope]::Descendants,$c)
+    if ($b) { ${press ? "$b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()" : ""}; $n; exit }
+  }
+}`,
+      ],
+      { encoding: "utf8", timeout: 30_000 },
+    ).trim();
+  } catch (error) {
+    say(`looking for the question: ${String(error).slice(0, 300)}`);
+    return "";
+  }
+}
+
+test("a change discarded while signed out never comes back", async () => {
+  test.setTimeout(30 * 60_000);
+  const ana = person("Ana"),
+    ben = person("Ben");
+  const pc = computer("signed-out");
+  const web = await (await browserFor()).newPage(),
+    webBen = await (await browserFor()).newPage();
+  const { home } = await firstComputer(pc, ana, web);
+  const desk = pc.page;
+  const names = ["Discarded", "Kept"];
+  await createCanvas(desk);
+  for (const name of names) await createCanvasList(desk, name);
+  const [gone, kept] = names.map((name) => canvasWidget(desk, name)) as [
+    ReturnType<typeof canvasWidget>,
+    ReturnType<typeof canvasWidget>,
+  ];
+  for (let step = 0; step < 3; step++)
+    await desk.getByRole("button", { name: "Zoom out", exact: true }).click();
+  await delay(1_000);
+  await addRow(gone, "Before");
+  await delay(6_000);
+  const ids: string[] = [];
+  for (const name of names)
+    await expect
+      .poll(
+        () =>
+          listId(desk, home.workspaceId, name).then(
+            (id) => (ids.push(id), true),
+            () => false,
+          ),
+        { timeout: 60_000, intervals: [2_000] },
+      )
+      .toBe(true);
+  const faults = (mode: Fault) => Promise.all(ids.map((id) => fault(id, mode)));
+  const hits = () => Promise.all(ids.map(async (id) => (await fault(id)).hits));
+  const onDisk = (texts: string[]) =>
+    texts.filter((text) => {
+      try {
+        return waitsOnDisk(home.rootPath, text);
+      } catch {
+        return false;
+      }
+    });
+  const shown = async (texts: string[]) => {
+    const words = await desk.locator("body").innerText();
+    return texts.filter((text) => words.includes(text));
+  };
+  const results: Array<Record<string, unknown>> = [];
+  const keep = (result: Record<string, unknown>) => {
+    results.push(result);
+    say(JSON.stringify(result));
+    writeFileSync(join(out, "signed-out.json"), JSON.stringify(results, null, 2));
+  };
+  /** Leaves three changes unconfirmed, signs out and discards the two in one list there. */
+  const discardSignedOut = async (round: number) => {
+    const row = `Row ${round} discarded`,
+      edited = `Edit ${round} discarded`,
+      keeps = `Row ${round} kept`,
+      all = [row, edited, keeps];
+    await faults("error");
+    await addRow(gone, row, false);
+    await editCell(gone, (await fieldCells(gone, "Name")).first(), edited);
+    await addRow(kept, keeps, false);
+    await delay(6_000);
+    const result: Record<string, unknown> = { round, before: onDisk(all) };
+    await shoot(desk, `round-${round}-unconfirmed`);
+    await openCanvasSyncSettings(desk);
+    await desk.getByTestId("cloud-disconnect").click();
+    await expect(desk.getByTestId("settings-cloud-connect")).toBeVisible({ timeout: 60_000 });
+    await closeCanvasSyncSettings(desk);
+    await delay(3_000);
+    await shoot(desk, `round-${round}-signed-out`);
+    result.signedOut = oneLine(await gone.innerText());
+    const discard = gone.getByRole("button", { name: "Discard", exact: true });
+    await expect(discard.first()).toBeVisible({ timeout: 30_000 });
+    let pressed = 0;
+    for (; pressed < 10 && (await discard.count()) > 0; pressed++) {
+      await discard.first().click();
+      await delay(1_000);
+    }
+    await delay(2_000);
+    result.discarded = pressed;
+    result.after = onDisk(all);
+    await shoot(desk, `round-${round}-discarded`);
+    await faults("error");
+    expect.soft(result.before, `round ${round}: all three were kept here`).toEqual(all);
+    expect.soft(pressed, `round ${round}: two changes to discard`).toBe(2);
+    expect.soft(result.after, `round ${round}: only the other one is left`).toEqual([keeps]);
+    return { result, row, edited, keeps };
+  };
+
+  await test.step("the same account signs in", async () => {
+    const { result, row, edited, keeps } = await discardSignedOut(1);
+    result.asked = await signInAgain(pc, ana, web, false);
+    await delay(12_000);
+    await shoot(desk, "round-1-signed-in");
+    result.sent = await hits();
+    result.shown = await shown([row, edited, keeps]);
+    await faults("none");
+    result.triedAgain = [await tryAgain(gone), await tryAgain(kept)];
+    await delay(8_000);
+    result.saved = await Promise.all(names.map((name) => savedTexts(desk, home.workspaceId, name)));
+    result.left = onDisk([row, edited, keeps]);
+    keep(result);
+    expect.soft(result.asked, "nothing to ask the same account").toEqual([]);
+    expect.soft((result.sent as number[])[0], "the discarded changes were not sent").toBe(0);
+    expect.soft(result.shown, "only the kept change shows").toEqual([keeps]);
+    expect.soft(result.saved, "saved once, and nothing discarded").toEqual([["Before"], [keeps]]);
+    expect.soft(result.left, "nothing is left to send").toEqual([]);
+  });
+
+  await test.step("another account signs in, then the first again", async () => {
+    const { result, row, edited, keeps } = await discardSignedOut(2);
+    const all = [row, edited, keeps];
+    result.asked = await signInAgain(pc, ben, webBen, true);
+    await delay(12_000);
+    await shoot(desk, "round-2-other-account");
+    result.shownToOther = await shown(all);
+    result.sentByOther = await hits();
+    result.leftForOther = onDisk(all);
+    await openCanvasSyncSettings(desk);
+    await desk.getByTestId("cloud-disconnect").click();
+    await expect(desk.getByTestId("settings-cloud-connect")).toBeVisible({ timeout: 60_000 });
+    await closeCanvasSyncSettings(desk);
+    result.askedBack = await signInAgain(pc, ana, web, false);
+    await delay(15_000);
+    result.sentOnReturn = await hits();
+    result.shownOnReturn = await shown(all);
+    await shoot(desk, "round-2-first-again");
+    await faults("none");
+    await delay(3_000);
+    result.saved = await Promise.all(names.map((name) => savedTexts(desk, home.workspaceId, name)));
+    keep(result);
+    expect.soft(result.asked, "dohc asked before removing the kept change").toHaveLength(1);
+    expect.soft(result.shownToOther, "nothing of the first account shows").toEqual([]);
+    expect.soft(result.sentByOther, "nothing was sent as the other account").toEqual([0, 0]);
+    expect.soft(result.leftForOther, "the first account's file is gone").toEqual([]);
+    expect
+      .soft((result.sentOnReturn as number[])[0], "the discarded changes were not sent later")
+      .toBe(0);
+    expect
+      .soft(
+        (result.shownOnReturn as string[]).filter((text) => text !== keeps),
+        "the discarded changes stay gone",
+      )
+      .toEqual([]);
+    expect.soft((result.saved as string[][])[0], "the server never got them").toEqual(["Before"]);
+  });
+});
