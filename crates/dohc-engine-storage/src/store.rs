@@ -779,9 +779,15 @@ impl EngineStore {
         E: From<StorageError>,
     {
         self.prepare_write(false).map_err(E::from)?;
+        #[cfg(any(test, feature = "test-support"))]
+        let changes = self.conn.total_changes();
         let outcome = crate::durability::with_full_synchronous(&self.conn, |conn| {
             Self::write_on_connection(conn, faults, f)
         })?;
+        #[cfg(any(test, feature = "test-support"))]
+        if !matches!(outcome, TxnOutcome::Crashed { committed: false }) {
+            crate::durability::watch::committed(&self.conn, changes);
+        }
         self.record_write_outcome(&outcome, false);
         Ok(outcome)
     }
