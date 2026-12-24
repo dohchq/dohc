@@ -14,6 +14,7 @@ import {
   createWorkspaceEngineCapture,
   type WorkspaceEngineCapture,
 } from "./workspaceEngineCapture";
+import { drawingPictureFolder } from "./drawingPictures";
 import { createTestScratch } from "./testTemp";
 import { RESTORE_REFUSAL_WORDS } from "../ipc/errorWords";
 
@@ -220,6 +221,47 @@ describe("planUndoAgentRun and undoAgentRun", () => {
       expect(plan.restorable.map((item) => [item.path, item.action])).toEqual([
         ["notes/export.json", "delete"],
       ]);
+    } finally {
+      await engine.stop();
+    }
+  });
+
+  it("deletes a drawing's added pictures only when the drawing is undone too", async () => {
+    const root = await createTestScratch("dohc-agent-run-undo-pictures-");
+    const loopback = new VersionedLoopbackEngine();
+    const engine = createCapture(root, loopback);
+    try {
+      const scene = (name: string) =>
+        JSON.stringify({ type: "excalidraw", version: 2, elements: [], source: name });
+      await writeDisk(root, "edited.excalidraw", scene("before"));
+      await writeDisk(root, "later.excalidraw", scene("before"));
+      await engine.flush();
+      const run = agentAuthor("run-pictures");
+      const pictures = new Map<string, string>();
+      for (const path of ["edited.excalidraw", "later.excalidraw", "new.excalidraw"]) {
+        await engine.writeAuthoredFile(join(root, path), scene("agent"), run);
+        const drawing = (await engine.listMoments({ limit: 50 })).moments.find(
+          (moment) => moment.path === path,
+        );
+        const folder = drawingPictureFolder("agent-run-undo-test", "main", drawing!.objectId!);
+        // The mock engine records an authored image twice, so text stands in for the picture.
+        pictures.set(path, `${folder}/picture.txt`);
+        await engine.writeAuthoredFile(join(root, pictures.get(path)!), `Picture in ${path}`, run);
+      }
+      await writeDisk(root, "later.excalidraw", scene("person"));
+      await engine.flush();
+
+      const plan = await engine.planUndoAgentRun("run-pictures");
+      expect(Object.fromEntries(plan.restorable.map((item) => [item.path, item.action]))).toEqual({
+        "edited.excalidraw": "restore",
+        [pictures.get("edited.excalidraw")!]: "delete",
+      });
+      expect(Object.fromEntries(plan.skipped.map((item) => [item.path, item.reason]))).toEqual({
+        "later.excalidraw": "later-edits",
+        [pictures.get("later.excalidraw")!]: "drawing",
+        "new.excalidraw": "drawing",
+        [pictures.get("new.excalidraw")!]: "drawing",
+      });
     } finally {
       await engine.stop();
     }

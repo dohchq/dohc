@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { insertElementRevision, type ElementSnapshot } from "@dohc/excalidraw-scene";
 import {
   openEngineYdocProviderSession,
@@ -15,6 +15,7 @@ import {
   createRealDaemonLifecycle,
   createRealDaemonWorkspaceSessions,
 } from "../testing/realDaemonWorkspaceSessions";
+import { drawingPictureFolder } from "./drawingPictures";
 import { createTestScratch } from "./testTemp";
 import { waitForPathMoments } from "./waitForPathMoments";
 import { createWorkspaceEngineCapture } from "./workspaceEngineCapture";
@@ -124,10 +125,15 @@ it.skipIf(engine.missing)(
         await provider.close({ settle: false });
       });
       await capture.flush();
+      const sketch = (await capture.listMoments({ limit: 20 })).moments.find(
+        (moment) => moment.path === path,
+      );
       const picture = (await capture.listMoments({ limit: 20 })).moments
         .map((moment) => moment.path)
         .find((candidate) => candidate.endsWith(".png"));
-      expect(picture).toMatch(/^assets\//u);
+      expect(dirname(picture!)).toBe(
+        drawingPictureFolder(workspace.workspaceId, "main", sketch!.objectId!),
+      );
       expect(existsSync(join(rootPath, picture!))).toBe(true);
 
       await sessions.run(workspace, async (binding) => {
@@ -169,6 +175,23 @@ it.skipIf(engine.missing)(
       );
       expect(undone).toMatchObject({ failed: [], skipped: [] });
       expect(undone.restored.map((item) => item.path).sort()).toEqual([path, picture]);
+      expect(existsSync(join(rootPath, path))).toBe(true);
+      expect(existsSync(join(rootPath, picture!))).toBe(true);
+
+      // Undoing that undo never removes a sketch, so the picture it shows has to stay too.
+      const reverse = await capture.planUndoAgentRun(undone.correlationId!, {
+        kind: "restore-batch",
+      });
+      expect(reverse.restorable).toEqual([]);
+      expect(reverse.skipped.map(({ path, reason }) => ({ path, reason }))).toEqual([
+        { path, reason: "drawing" },
+        { path: picture, reason: "drawing" },
+      ]);
+      await capture.undoAgentRun(
+        undone.correlationId!,
+        { kind: "human", humanId: "local-person" },
+        { kind: "restore-batch", expectedPlanToken: reverse.planToken },
+      );
       expect(existsSync(join(rootPath, path))).toBe(true);
       expect(existsSync(join(rootPath, picture!))).toBe(true);
     } finally {
