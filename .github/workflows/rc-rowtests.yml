@@ -1,0 +1,38 @@
+# The list changes tests against the code before and after the third review's fixes. This file lives only on the
+# drive/release-candidate branch and never merges. It publishes nothing and holds no secrets.
+name: Row fix tests before and after
+on:
+  push:
+    branches: [drive/release-candidate]
+    paths: ['.github/workflows/rc-rowtests.yml']
+permissions:
+  contents: read
+env:
+  AFTER: 4039ad4067d6a4cbf03adc0c15239b61f909ee11
+  BEFORE: e70e848fcc13c6fc0411a4e3577715ed29a7a940
+jobs:
+  tests:
+    name: ${{ matrix.code }} / ${{ matrix.file }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        code: [before, after]
+        file: [transactionalWriteQueue.saved.test.ts, TransactionalCollectionPage.test.tsx]
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: ${{ env.AFTER }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - if: matrix.code == 'before'
+        run: git checkout "$BEFORE" -- apps/desktop/src/renderer/transactionalWriteQueue.ts apps/desktop/src/renderer/TransactionalCollectionPage.tsx
+      - run: pnpm install --frozen-lockfile
+      - name: Run
+        working-directory: apps/desktop
+        run: timeout 900 pnpm exec vitest run "src/renderer/${{ matrix.file }}" --reporter=verbose
