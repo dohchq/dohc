@@ -50,6 +50,7 @@ const named = (threadId: string) =>
 async function openFrom(threadId: string) {
   let online = false;
   let generation: number | null = 4;
+  let held: Promise<void> | null = null;
   phone.tap = named(threadId);
   const alerts = {
     state: () => ALERTS_ON,
@@ -61,6 +62,7 @@ async function openFrom(threadId: string) {
     alerts,
     workspaceList: {
       fresh: async () => {
+        await held;
         if (!online) throw new ServerError("offline");
         return [{ workspaceId: "w1", showOnPhone: true, canOpen: true }];
       },
@@ -77,6 +79,12 @@ async function openFrom(threadId: string) {
   return {
     draw,
     reconnect: () => (online = true),
+    /** The server's next answers wait until the function this returns is called. */
+    hold() {
+      let release!: () => void;
+      held = new Promise((done) => (release = done));
+      return () => act(async () => release());
+    },
     /** What the module does when alerts are turned off or the sign-in ends. */
     clear() {
       phone.tap = null;
@@ -156,4 +164,25 @@ it("opens nothing for a tap from before alerts were turned off or the sign-in en
   await press.tryAgain(old);
   await f.draw();
   expect([opened(), world.router.navigate.mock.calls, world.toast]).toEqual([[], [], null]);
+});
+
+it("opens only the newer of two taps when the server answers both late", async () => {
+  const f = await openFrom("t1");
+  f.reconnect();
+  const release = f.hold();
+  await press.tryAgain();
+  await f.tapAnother("t2");
+  await release();
+  expect(opened()).toEqual(["t2"]);
+});
+
+it("opens nothing when alerts are turned off, or the sign-in ends, while a tap is loading", async () => {
+  const f = await openFrom("t1");
+  f.reconnect();
+  const release = f.hold();
+  await press.tryAgain();
+  // The saved generation outlives the clearing until the server answers.
+  phone.tap = null;
+  await release();
+  expect([opened(), world.router.navigate.mock.calls]).toEqual([[], []]);
 });

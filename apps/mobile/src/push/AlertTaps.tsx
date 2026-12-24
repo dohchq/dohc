@@ -45,7 +45,8 @@ export function AlertTaps() {
     setFailed(null);
     const generation = () => alerts?.generation() ?? null;
     void openTap(signIn, JSON.parse(tap), generation, workspaceList).then((target) => {
-      if (handled.current !== tap) return;
+      // A newer tap has come, or a sign-out or alerts turned off cleared this one, which says nothing when it does.
+      if (handled.current !== tap || androidAlerts().tap() !== tap) return;
       if (target === null || target === "offline" || target === "server-busy") {
         handled.current = null;
         // Null once the sign-in has ended, which needs no words here.
