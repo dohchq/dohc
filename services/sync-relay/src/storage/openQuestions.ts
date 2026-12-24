@@ -30,6 +30,10 @@ const cost = (json: unknown, bytes: number) => 1 + Math.floor(String(json).lengt
 export function initializeOpenQuestionIndex(db: SqliteDb): void {
   db.exec(`CREATE INDEX IF NOT EXISTS idx_sync_relay_log_decisions
     ON sync_relay_log(workspace_id, relay_seq) WHERE op_kind = 'chat.decision.set'`);
+  // One question's decisions, for its phone alert.
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_sync_relay_log_decision_messages
+    ON sync_relay_log(workspace_id, json_extract(payload_json, '$.messageId'), relay_seq)
+    WHERE op_kind = 'chat.decision.set' AND json_valid(payload_json)`);
 }
 
 export interface Decision {
@@ -83,27 +87,33 @@ export const standsOver = (a: Decision, b: Decision) =>
     a.originId.compare(b.originId) ||
     a.originSeq - b.originSeq) > 0;
 
+/** SQL for whether `alert`, a phone's queued alert, is of a question its owner's own agent asked, answered or not. */
+export const alertsOwnQuestion = (alert: string) =>
+  `(${alert}.sender_key = 'user:' || ${alert}.account_user_id AND EXISTS (
+    SELECT 1 FROM sync_relay_log q INDEXED BY idx_sync_relay_log_decision_messages
+    WHERE q.workspace_id = ${alert}.workspace_id AND q.op_kind = 'chat.decision.set' AND json_valid(q.payload_json)
+      AND json_extract(q.payload_json, '$.messageId') = ${alert}.message_id AND q.relay_seq > ${alert}.relay_seq))`;
+
 /**
- * Whether the question this message asks is open in every copy, or null when it asks none. A decision reaches the log
- * after its message, so this reads only what has arrived since, and nothing from before a restore, which no copy pulls.
+ * Whether the question this message asks is open in every copy, or null when it asks none in its thread. A decision
+ * reaches the log after its message.
  */
 export function questionIsOpen(
   storage: StorageContext,
-  message: { workspaceId: string; messageId: string; relaySeq: number },
+  message: { workspaceId: string; threadId: string; messageId: string; relaySeq: number },
 ): boolean | null {
   let standing: Decision | null = null;
   for (const row of storage.db
     .prepare(
-      `SELECT payload_json, origin_id, origin_seq FROM sync_relay_log INDEXED BY idx_sync_relay_log_decisions
-       WHERE workspace_id = ? AND op_kind = 'chat.decision.set' AND relay_seq > max(?, COALESCE(
-         (SELECT epoch_log_floor FROM sync_relay_workspaces WHERE workspace_id = ?), 0))`,
+      `SELECT payload_json, origin_id, origin_seq FROM sync_relay_log INDEXED BY idx_sync_relay_log_decision_messages
+       WHERE workspace_id = ? AND op_kind = 'chat.decision.set' AND json_valid(payload_json)
+         AND json_extract(payload_json, '$.messageId') = ? AND relay_seq > ?`,
     )
-    .iterate(message.workspaceId, message.relaySeq, message.workspaceId)) {
+    .iterate(message.workspaceId, message.messageId, message.relaySeq)) {
     const decision = readDecision(row);
-    if (decision?.messageId !== message.messageId) continue;
-    if (!standing || standsOver(decision, standing)) standing = decision;
+    if (decision && (!standing || standsOver(decision, standing))) standing = decision;
   }
-  return standing && standing.open;
+  return standing?.threadId === message.threadId ? standing.open : null;
 }
 
 /**

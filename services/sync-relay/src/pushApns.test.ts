@@ -15,7 +15,6 @@ import { apnsText } from "./apnsPayload";
 import { readApnsConfig } from "./pushConfig";
 import { APNS_PAUSE_MS, createPushSender } from "./pushSender";
 import { initializeAccountDeletion } from "./storage/accountDeletion";
-import { questionIsOpen } from "./storage/openQuestions";
 import type { StorageContext } from "./storage/context";
 import {
   chatChannelCreate,
@@ -406,28 +405,89 @@ it("tries an open question again behind a newer alert, until it is answered", as
   expect(states()).toEqual(["dropped", "sent"]);
 });
 
-it("counts no decision from before a restore", async () => {
+it("treats a question from anyone but the owner's own agent as any other message", async () => {
   const f = await relay();
-  f.append("w-owner", asks("question"), "owner-agent");
-  const message = {
-    workspaceId: "w-owner",
-    messageId: "question",
-    relaySeq: Number(f.rows()[0]!.relay_seq),
-  };
-  expect(questionIsOpen(f.storage, message)).toBe(true);
-  expect(
-    f.storage.rotateWorkspaceIdentity({
-      workspaceId: "w-owner",
-      ownerUserId: "owner",
-      replicationEpoch: "epoch-2",
-      streamIdentity: "stream-2",
-      rotatedAtMs: Date.now(),
-    }),
-  ).toBe("rotated");
-  expect(questionIsOpen(f.storage, message)).toBeNull();
-  f.append("w-owner", [decides("question", "resolved", 3)], "owner-b");
-  expect(questionIsOpen(f.storage, message)).toBe(false);
+  // More than the owner's phone may have waiting.
+  const many = Array.from({ length: 120 }, (_, n) => asks(`q-${n}`, "alice"));
+  f.append("w-owner", many.flat(), "alice-agent");
+  f.say("bob", "owner", "elsewhere", "other-thread", "@Kim hello");
+  const from = Date.now();
+  const sender = f.sender();
+  while (await sender.runOnce());
+  await sender.close();
+  const sent = f.apple.requests.map(({ headers, body }) => ({
+    messageId: (JSON.parse(body) as { messageId: string }).messageId,
+    short: Number(headers["apns-expiration"]) <= Math.floor(from / 1000) + 65,
+  }));
+  expect(sent).toEqual([
+    { messageId: "q-119", short: true },
+    { messageId: "elsewhere", short: true },
+  ]);
 });
+
+it("keeps an older alert that a question doesn't replace, and drops one an ordinary message does", async () => {
+  const f = await relay();
+  const sent = async () => {
+    const before = f.apple.requests.length;
+    const sender = f.sender();
+    while (await sender.runOnce());
+    await sender.close();
+    return f.apple.requests
+      .slice(before)
+      .map(({ body }) => (JSON.parse(body) as { messageId: string }).messageId);
+  };
+  // Answered before its alert went, so it would leave the mention with none.
+  f.say("alice", "owner", "mention", "team-thread", "@Kim lunch?");
+  f.append("w-owner", [...asks("answered"), decides("answered", "resolved", 3)], "owner-agent");
+  expect(await sent()).toEqual(["mention"]);
+
+  f.say("alice", "owner", "older", "team-thread", "@Kim lunch?");
+  f.agent("owner", "first", "agent-thread");
+  f.agent("owner", "second", "agent-thread");
+  f.say("alice", "owner", "newer", "team-thread", "@Kim dinner?");
+  expect(await sent()).toEqual(["second", "newer"]);
+});
+
+it("counts a decision only in the thread that holds the question", async () => {
+  const f = await relay();
+  const [message] = asks("question");
+  const elsewhere = { ...decides("question", "resolved", 3), opKind: "chat.decision.set" };
+  elsewhere.payload = { ...elsewhere.payload, threadId: "other-thread" };
+  f.append("w-owner", [message!, elsewhere], "owner-agent");
+  const from = Date.now();
+  const sender = f.sender();
+  await sender.runOnce();
+  await sender.close();
+  expect(f.apple.requests).toHaveLength(1);
+  const expiration = Number(f.apple.requests[0]!.headers["apns-expiration"]);
+  expect(expiration).toBeLessThanOrEqual(Math.floor(from / 1000) + 65);
+});
+
+it.each(["answered", "open"])(
+  "sends no alert for an %s question from before a restore",
+  async (state) => {
+    const f = await relay();
+    f.append(
+      "w-owner",
+      [...asks("question"), ...(state === "answered" ? [decides("question", "resolved", 3)] : [])],
+      "owner-agent",
+    );
+    expect(
+      f.storage.rotateWorkspaceIdentity({
+        workspaceId: "w-owner",
+        ownerUserId: "owner",
+        replicationEpoch: "epoch-2",
+        streamIdentity: "stream-2",
+        rotatedAtMs: Date.now(),
+      }),
+    ).toBe("rotated");
+    const sender = f.sender();
+    await sender.runOnce();
+    await sender.close();
+    expect(f.apple.requests).toEqual([]);
+    expect(f.rows().map((row) => row.state)).toEqual(["dropped"]);
+  },
+);
 
 type Stage = "provider token and connection" | "name lookup" | "session check";
 type Change = (f: Awaited<ReturnType<typeof relay>>) => void | Promise<void>;

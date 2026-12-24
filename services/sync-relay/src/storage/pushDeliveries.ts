@@ -8,7 +8,7 @@ import {
   type PushMessage,
 } from "../chatMessageInterest";
 import type { StorageContext } from "./context";
-import { questionIsOpen } from "./openQuestions";
+import { alertsOwnQuestion } from "./openQuestions";
 import {
   phoneAlertAllowed,
   phoneAlertCategory,
@@ -172,31 +172,27 @@ function senderKey(storage: StorageContext, message: PushMessage): string {
   return `link:${String(grant ?? message.linkPrincipalId)}`;
 }
 
-/** A phone keeps the alert of each open question. Of a chat's other alerts, only the latest one. */
+/**
+ * Of a chat's waiting alerts, a phone gets the latest one, and each question its owner's own agent asked. An agent's new
+ * message isn't known for a question yet, since its decision comes after it, so `unsettled` leaves it out.
+ */
 function dropOlderPhoneAlerts(
   storage: StorageContext,
   row: { generation: number; workspaceId: string; threadId: string },
   nowMs: number,
-): void {
+  unsettled: number | null = null,
+): boolean {
   const thread = [row.generation, row.workspaceId, row.threadId] as const;
-  const older = storage.db
-    .prepare(`SELECT delivery_id, workspace_id, message_id, relay_seq FROM ${TABLE}
-      WHERE generation = ? AND workspace_id = ?
+  const { changes } = storage.db
+    .prepare(`UPDATE ${TABLE} AS d SET state = 'dropped' WHERE generation = ? AND workspace_id = ?
       AND thread_id = ? AND state = 'pending' AND (lease_until_ms IS NULL OR lease_until_ms <= ?)
-      AND relay_seq < (SELECT max(relay_seq) FROM ${TABLE} WHERE generation = ? AND workspace_id = ?
-        AND thread_id = ? AND state = 'pending' AND expires_at_ms > ?)`)
-    .all(...thread, nowMs, ...thread, nowMs);
-  const drop = storage.db.prepare(`UPDATE ${TABLE} SET state = 'dropped' WHERE delivery_id = ?`);
-  for (const alert of older)
-    if (!asksOpenQuestion(storage, alert)) drop.run(String(alert.delivery_id));
+      AND relay_seq < (SELECT max(n.relay_seq) FROM ${TABLE} n WHERE n.generation = ? AND n.workspace_id = ?
+        AND n.thread_id = ? AND n.state = 'pending' AND n.expires_at_ms > ? AND n.relay_seq IS NOT ?
+        AND NOT ${alertsOwnQuestion("n")})
+      AND NOT ${alertsOwnQuestion("d")}`)
+    .run(...thread, nowMs, ...thread, nowMs, unsettled);
+  return Number(changes) > 0;
 }
-
-const asksOpenQuestion = (storage: StorageContext, alert: Record<string, unknown>) =>
-  questionIsOpen(storage, {
-    workspaceId: String(alert.workspace_id),
-    messageId: String(alert.message_id),
-    relaySeq: Number(alert.relay_seq),
-  }) === true;
 
 interface DeliveryRow {
   workspaceId: string;
@@ -253,7 +249,12 @@ function insertDelivery(storage: StorageContext, row: DeliveryRow, nowMs: number
     return;
   }
   if (row.installationId === null && row.relaySeq !== null)
-    dropOlderPhoneAlerts(storage, row, nowMs);
+    dropOlderPhoneAlerts(
+      storage,
+      row,
+      nowMs,
+      row.senderKey === `user:${row.userId}` ? row.relaySeq : null,
+    );
 }
 
 /**
@@ -314,6 +315,7 @@ export function recordPushArrival(
       storage,
       { generation: Number(row.generation), workspaceId, threadId },
       nowMs,
+      relaySeq,
     );
   }
 }
@@ -476,9 +478,8 @@ export function claimPushDelivery(
       WHERE state = 'pending' AND (expires_at_ms <= ? OR attempts >= ?) AND (lease_until_ms IS NULL OR lease_until_ms <= ?)`,
     ).run(nowMs, PUSH_DELIVERY_ATTEMPTS, nowMs);
     const lastAttempt = `coalesce((SELECT max(o.last_attempt_at_ms) FROM ${TABLE} o WHERE o.account_user_id = d.account_user_id), 0)`;
-    const row = db
-      .prepare(
-        `SELECT d.*, ${lastAttempt} AS sort_last FROM ${TABLE} d
+    const due = db.prepare(
+      `SELECT d.*, ${lastAttempt} AS sort_last FROM ${TABLE} d
         WHERE state = 'pending' AND available_at_ms <= ? AND expires_at_ms > ? AND attempts < ?
           AND (lease_until_ms IS NULL OR lease_until_ms <= ?)
           AND NOT EXISTS (SELECT 1 FROM ${TABLE} o WHERE o.account_user_id = d.account_user_id AND o.state = 'pending' AND o.lease_until_ms > ?)
@@ -487,8 +488,9 @@ export function claimPushDelivery(
           AND (installation_id IS NOT NULL OR coalesce((SELECT attempts FROM sync_relay_push_sender_rate s
             WHERE s.account_user_id = d.account_user_id AND s.sender_key = d.sender_key AND s.minute = ?), 0) < ?)
         ORDER BY sort_last, d.created_at_ms, d.rowid LIMIT 1`,
-      )
-      .get(
+    );
+    const next = () =>
+      due.get(
         nowMs,
         nowMs,
         PUSH_DELIVERY_ATTEMPTS,
@@ -500,6 +502,21 @@ export function claimPushDelivery(
         minute,
         PUSH_SENDER_ATTEMPTS_PER_MINUTE,
       );
+    let row = next();
+    // Its chat's questions are known by now, so the alerts a newer one replaces go before any is sent.
+    while (
+      row?.installation_id === null &&
+      dropOlderPhoneAlerts(
+        storage,
+        {
+          generation: Number(row.generation),
+          workspaceId: String(row.workspace_id),
+          threadId: String(row.thread_id),
+        },
+        nowMs,
+      )
+    )
+      row = next();
     if (!row) return null;
     const userId = String(row.account_user_id);
     db.prepare(
@@ -556,16 +573,13 @@ export function finishPushDelivery(
 }
 
 function dropRetryBehindNewerPhoneAlert(storage: StorageContext, deliveryId: string): void {
-  const alert = storage.db
-    .prepare(`SELECT workspace_id, message_id, relay_seq FROM ${TABLE} WHERE delivery_id = ?`)
-    .get(deliveryId);
-  if (alert && asksOpenQuestion(storage, alert)) return;
   storage.db
     .prepare(`UPDATE ${TABLE} SET state = 'dropped' WHERE delivery_id = ? AND state = 'pending'
       AND EXISTS (SELECT 1 FROM ${TABLE} n WHERE n.installation_id IS NULL
         AND n.generation = ${TABLE}.generation AND n.workspace_id = ${TABLE}.workspace_id
         AND n.thread_id = ${TABLE}.thread_id AND n.relay_seq > ${TABLE}.relay_seq
-        AND n.state IN ('pending', 'sent'))`)
+        AND n.state IN ('pending', 'sent') AND NOT ${alertsOwnQuestion("n")})
+      AND NOT ${alertsOwnQuestion(TABLE)}`)
     .run(deliveryId);
 }
 
