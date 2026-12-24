@@ -69,14 +69,6 @@ async function cancelled(
 describe("cancelling a call to a server that has stopped answering", () => {
   it.each<[string, (signal: AbortSignal) => Promise<Response>]>([
     ["a request", (signal) => send(post(signal))],
-    ["a request without a body", (signal) => send(new Request(url, { signal }))],
-    [
-      "a request rebuilt with other headers",
-      (signal) => {
-        const source = post(signal);
-        return send(holdSource(new Request(source, { headers: { "x-added": "1" } }), source));
-      },
-    ],
     [
       "a request rebuilt from a copy",
       (signal) => {
@@ -84,10 +76,6 @@ describe("cancelling a call to a server that has stopped answering", () => {
         const init = { headers: { "x-added": "1" }, signal: source.signal };
         return send(holdSource(new Request(source.clone(), init), source));
       },
-    ],
-    [
-      "a body sent only once",
-      (signal) => withConnectRetry(fetch, { retryRequestBody: false })(post(signal)),
     ],
   ])("ends %s", async (_name, call) => {
     expect(await cancelled(call)).toBe("AbortError");

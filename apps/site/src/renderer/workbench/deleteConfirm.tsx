@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Folder } from "lucide-react";
-import type { WorkspaceFileEntry } from "../../../../desktop/src/ipc/bridgeContract";
+import type { DemoFile } from "../../demoFile";
 import { basenameOf, dirnameOf } from "../../../../desktop/src/renderer/path";
 import { FileGlyph, listedFileKind } from "../../../../desktop/src/renderer/ui/KindGlyph";
 
@@ -10,7 +10,7 @@ import { FileGlyph, listedFileKind } from "../../../../desktop/src/renderer/ui/K
 export function deleteConfirmText(
   paths: readonly string[],
   shareView: { granterEmail: string | null },
-  fileByPath?: ReadonlyMap<string, WorkspaceFileEntry>,
+  fileByPath?: ReadonlyMap<string, DemoFile>,
   isFolderPath?: (path: string) => boolean,
 ): {
   title: string;

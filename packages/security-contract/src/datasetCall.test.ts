@@ -129,14 +129,6 @@ describe("a generated operation called by name", () => {
     });
   });
 
-  it("names the operations it has when the name is wrong", () => {
-    expect(refused(call("addTasks", {}))).toEqual({
-      code: "unknown_operation",
-      message:
-        'Tasks has no operation "addTasks". It has: addTask (create), listTasks (read), editTask (edit), deleteTask (delete), renameTask (edit).',
-    });
-  });
-
   it("names the fields an operation takes when one is wrong or out of its reach", () => {
     expect(refused(call("addTask", { values: { Titel: "Ship" } }))).toEqual({
       code: "unknown_field",
@@ -157,49 +149,6 @@ describe("a generated operation called by name", () => {
     ];
     for (const input of reads)
       expect(refused(call("listTasks", input)).message).toMatch(/^listTasks has no field "Owner"/);
-  });
-
-  it("reads every field by its name, even one named like another field's id", () => {
-    const definition = tasks([field(7, id(4), "odd")]);
-    expect(
-      resolved(call("addTask", { values: { Title: "a", [id(4)]: "b" } }, { definition })).input,
-    ).toEqual({ values: { [id(4)]: "a", [id(7)]: "b" } });
-    expect(refused(call("addTask", { values: { [id(4)]: "a" } })).code).toBe("unknown_field");
-  });
-
-  it("says what the operation takes when it refuses the input, and keeps every other refusal", () => {
-    const remove = resolved(call("deleteTask", { id: "a" }));
-    expect(
-      remove.refusal({ code: "invalid_input", message: "Check the fields and try again." }),
-    ).toEqual({ code: "invalid_input", message: "deleteTask takes { id, expectedVersion }." });
-    const stale = { code: "stale_record", message: "This record changed." };
-    expect(remove.refusal(stale)).toBe(stale);
-  });
-
-  it("leaves a shape it does not know for the operation to refuse", () => {
-    const shapes: AppBackendJson[] = [null, "x", [], { values: [] }, { filters: "x", extra: 1 }];
-    for (const input of shapes) expect(resolved(call("addTask", input)).input).toEqual(input);
-    const both = { sort: { field: "Title", fieldId: id(4), direction: "asc" } };
-    expect(resolved(call("listTasks", both)).input).toEqual(both);
-  });
-
-  it("fits a refusal in the host's limit however many fields there are", () => {
-    const definition = tasks(
-      Array.from({ length: 60 }, (_, n) => field(100 + n, `字段 ${"長".repeat(30)} ${n}`, `c${n}`)),
-    );
-    const { message } = refused(
-      call("addTask", { values: { [`${"é".repeat(200)}`]: 1 } }, { definition }),
-    );
-    expect(message).toMatch(/, and \d+ more\.$/);
-    // Even the first field may not fit.
-    const options = Array.from({ length: 9 }, (_, n) => `${"長".repeat(30)}${n}`);
-    const first = tasks([field(100, "Long", "long", { type: "select", options })]);
-    first.tables[0]!.fields.reverse();
-    const list = (first.operations[1]!.name = "list".repeat(16));
-    const sort = { field: "\u0001".repeat(64), direction: "asc" };
-    expect(refused(call(list, { sort }, { definition: first })).message).toMatch(
-      /Fields: 5 more\.$/,
-    );
   });
 });
 

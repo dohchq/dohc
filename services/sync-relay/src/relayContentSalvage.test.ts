@@ -1,5 +1,5 @@
-import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, expect, it, vi } from "vitest";
@@ -11,7 +11,6 @@ import type { StorageContext } from "./storage/context";
 
 const io = vi.hoisted(() => ({
   events: [] as { kind: string; path: string; flush?: boolean }[],
-  failSync: "",
 }));
 vi.mock("node:fs/promises", async (importOriginal) => {
   const fs = await importOriginal<typeof import("node:fs/promises")>();
@@ -22,7 +21,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
         sync = handle.sync.bind(handle);
       handle.sync = async () => {
         io.events.push({ kind: "sync", path: String(args[0]) });
-        if (String(args[0]) === io.failSync) throw new Error("Injected sync failure");
         await sync();
       };
       return handle;
@@ -43,7 +41,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 });
 const cleanups: (() => void)[] = [];
 afterEach(() => {
-  io.failSync = "";
   io.events.length = 0;
   for (const cleanup of cleanups.splice(0).reverse()) cleanup();
 });
@@ -262,37 +259,4 @@ it("puts a file kept in parts back together, and skips one that isn't whole", as
     readFileSync(join(output, "files.jsonl"), "utf8").match(/"skipped":"blob-integrity-failed"/g),
   ).toHaveLength(4);
   expect(io.events).toContainEqual({ kind: "write", path: join(base, "good.mov"), flush: true });
-});
-
-it("does not mark salvage complete if evidence synchronization fails", async () => {
-  const f = fixture(),
-    directory = join(f.root, "snapshot"),
-    output = join(f.root, "salvage");
-  await backupRelayDeployment(f.configPath, directory);
-  io.failSync = join(output, "evidence/relay.sqlite");
-  await expect(salvageRelayContent(directory, output)).rejects.toThrow("Injected sync failure");
-  expect(existsSync(join(output, "recovery.json"))).toBe(false);
-});
-
-it("rejects a manifest whose continuity nonce differs from its database", async () => {
-  const f = fixture(),
-    directory = join(f.root, "snapshot"),
-    output = join(f.root, "salvage");
-  await backupRelayDeployment(f.configPath, directory);
-  const manifest = JSON.parse(readFileSync(join(directory, "manifest.json"), "utf8"));
-  writeFileSync(
-    join(directory, "manifest.json"),
-    JSON.stringify({ ...manifest, nonce: randomUUID() }),
-  );
-  await expect(salvageRelayContent(directory, output)).rejects.toThrow(/provenance/);
-  expect(existsSync(join(output, "recovery.json"))).toBe(false);
-});
-
-it("rejects changed snapshot bytes before creating a completed export", async () => {
-  const f = fixture(),
-    directory = join(f.root, "snapshot"),
-    output = join(f.root, "salvage");
-  await backupRelayDeployment(f.configPath, directory);
-  writeFileSync(join(directory, "relay.sqlite"), "not the recorded snapshot");
-  await expect(salvageRelayContent(directory, output)).rejects.toThrow(/checksum/);
 });

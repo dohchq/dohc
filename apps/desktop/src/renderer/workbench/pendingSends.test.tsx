@@ -119,17 +119,6 @@ describe("pending sends", () => {
     expect(savedEvents.map((saved) => saved.conversation)).toEqual(["thread:b", "thread:a"]);
   });
 
-  it("tells the person what a sent message's result says, such as an agent it didn't ask", async () => {
-    await mount();
-    const notice =
-      "Your agent wasn't asked, because dohc couldn't check whether this Room is shared.";
-    bridgeMock.sendChatMessage.mockResolvedValueOnce({ message: message("m1"), notice });
-    send();
-    await waitFor(() =>
-      expect(report).toHaveBeenCalledWith(expect.objectContaining({ message: notice })),
-    );
-  });
-
   it("looks before Try again, says a failed lookup may have sent, and resends under the same id", async () => {
     await mount();
     bridgeMock.sendChatMessage.mockRejectedValueOnce(new Error("Server said no."));

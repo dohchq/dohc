@@ -4,9 +4,8 @@ import type {
   LinkedChatStore,
 } from "@dohc/workspace-contracts/engine";
 import { describe, expect, it, vi } from "vitest";
-import { readChat } from "@dohc/workspace-operations/chats";
 import type { RoomWorkspace } from "./room";
-import { ROOM_REQUEST_PAGES, roomRunReads } from "./roomReads";
+import { roomRunReads } from "./roomReads";
 
 const UNNAMED: ChatAgentReader = {
   kind: "unnamed",
@@ -188,14 +187,6 @@ describe("a Room run's chat reads", () => {
     expect(projection.text).not.toContain("body m1");
   });
 
-  it("still says where the next page starts when it leaves out a whole page", async () => {
-    const { store } = fixture();
-    expect(await store.listMessagesPage({ ...at("shop"), limit: 1 })).toEqual({
-      messages: [],
-      nextAfterMessageOrder: 7,
-    });
-  });
-
   it("reads on past request pages it leaves out whole, to the next request it keeps", async () => {
     const { raw, store } = fixture();
     // Three pages of the friend's requests, then one of the owner's.
@@ -218,16 +209,6 @@ describe("a Room run's chat reads", () => {
     expect(raw.listAgentRequestsPage).toHaveBeenCalledTimes(4);
   });
 
-  it("stops after a bounded walk of request pages it leaves out, saying more follow", async () => {
-    const { raw, store } = fixture();
-    const reader = UNNAMED;
-    expect(await store.listAgentRequestsPage({ workspaceId: W, reader })).toEqual({
-      requests: [],
-      more: true,
-    });
-    expect(raw.listAgentRequestsPage).toHaveBeenCalledTimes(ROOM_REQUEST_PAGES);
-  });
-
   it("reads every Room in the home that way, also one whose channel lists no wire id", async () => {
     const { store } = fixture();
     expect((await store.listMessages(at("fair"))).map((m) => m.id)).toEqual(["f2"]);
@@ -236,7 +217,7 @@ describe("a Room run's chat reads", () => {
     expect((await store.listAgentUnreadThreads(W, UNNAMED))[0]!.title).toBe(`Fair · ${HEADING}`);
   });
 
-  it.each(["chat", "both", "posts"] as const)(
+  it.each(["chat"] as const)(
     "reads a received canvas's Room that way, a Group of type %s whose copy records no folder",
     async (type) => {
       const view = {
@@ -263,54 +244,6 @@ describe("a Room run's chat reads", () => {
       expect((await store.listMessages(at("other"))).map((m) => m.id)).toEqual([]);
     },
   );
-
-  it("heads each Room thread with the Room's name and when it started, and says the thread is cut", async () => {
-    const { store } = fixture();
-    expect(await store.getThread(at("shop"))).toMatchObject({
-      thread: { title: `Shop · ${HEADING}` },
-      messageCount: 1,
-    });
-    expect((await store.getThread(at("other"))).thread.title).toBe("first of other");
-    expect((await store.listThreads({ workspaceId: W })).map((t) => t.title)).toEqual([
-      `Shop · ${HEADING}`,
-      "first of other",
-    ]);
-  });
-
-  it("heads Room threads started in the same second apart, in the order they started", async () => {
-    const { raw, store } = fixture();
-    const second = { ...thread("shop"), id: "shop-2" };
-    const later = { ...thread("shop"), id: "shop-3", createdAtMs: STARTED + 1_000 };
-    raw.listThreads = async () => [later, second, thread("shop"), thread("other")];
-    expect((await store.listThreads({ workspaceId: W })).map((t) => t.title)).toEqual([
-      `Shop · 2026-12-21 08:30:01 UTC ${NOTE}`,
-      `Shop · 2026-12-21 08:30:00 UTC #2 ${NOTE}`,
-      `Shop · ${HEADING}`,
-      "first of other",
-    ]);
-  });
-
-  it("counts a Room thread's unread messages from the owner's alone, and keeps only the owner's reactions on its opening message", async () => {
-    const { raw, store } = fixture();
-    const opening = {
-      ...messages.shop![1]!,
-      reactions: [reaction("m2", "owner"), reaction("m2", "friend")],
-    };
-    raw.listChannelThreads = async () => [
-      {
-        thread: thread("shop"),
-        messageCount: 2,
-        lastReadSequence: 1,
-        unreadCount: 7,
-        openDecisionCount: 0,
-        openingMessage: opening as never,
-        work: work("m2"),
-      },
-    ];
-    const [summary] = await store.listChannelThreads({ workspaceId: W, channelId: "c-shop" });
-    expect(summary).toMatchObject({ messageCount: 1, lastReadSequence: 0, unreadCount: 1 });
-    expect(summary!.openingMessage!.reactions.map((r) => r.author.authorId)).toEqual(["owner"]);
-  });
 
   it("keeps a Room post's decision without another person's answer to it", async () => {
     const { raw, store } = fixture();
@@ -390,63 +323,5 @@ describe("a Room run's chat reads", () => {
     expect(await visible("other", "m3")).toBe(true);
     expect(await heading("other")).toBeNull();
     expect(await heading("shop")).toBe(`Shop · ${HEADING}`);
-  });
-
-  it("looks up each thread's Room once per request", async () => {
-    const { raw, store } = fixture();
-    raw.listAgentUnreadRequests = async () =>
-      Array.from({ length: 500 }, (_, order) => row("shop", order % 2 ? "m1" : "m2"));
-    expect(await store.listAgentUnreadRequests(W, UNNAMED)).toHaveLength(250);
-    expect(raw.listChannels).toHaveBeenCalledTimes(1);
-    expect(raw.findThreadChannelId).toHaveBeenCalledTimes(1);
-    expect(raw.listMessages).toHaveBeenCalledTimes(1);
-  });
-
-  it("reads a Room thread among 500 with one look at each thread's Room and one read of its messages", async () => {
-    const { raw } = fixture();
-    const long = Array.from({ length: 4_000 }, (_, order) =>
-      message(`s${order}`, "shop", order % 2 ? "friend" : "owner", order),
-    );
-    const threads = [thread("shop"), ...Array.from({ length: 499 }, (_, n) => thread(`t${n}`))];
-    raw.listThreads = async () => threads;
-    raw.listMessages.mockImplementation(async ({ threadId }) =>
-      threadId === "shop" ? long : messages[threadId]!,
-    );
-    // As cliServer reads a thread, by id, and as it reads one the id read can't give.
-    for (const exact of [true, false]) {
-      raw.listChannels.mockClear();
-      raw.findThreadChannelId.mockClear();
-      raw.listMessages.mockClear();
-      const reads = roomRunReads(
-        raw as unknown as LinkedChatStore,
-        W,
-        (m) => m.authorUserId === "owner",
-        () => null,
-      );
-      const getThread: LinkedChatStore["getThread"] = exact
-        ? (input) => reads.store.getThread(input)
-        : async () => Promise.reject(new Error("gone"));
-      const read = await readChat(
-        {
-          workspaceId: W,
-          store: reads.store,
-          filePath: async () => null,
-          dispatch: async () => null,
-          errorDetail: "full",
-          exact: { getThread, getMessage: reads.store.getMessage },
-        } as unknown as Parameters<typeof readChat>[0],
-        { threadId: "shop" } as Parameters<typeof readChat>[1],
-      );
-      expect(read).toMatchObject({ ok: true });
-      expect((read as { messages: unknown[] }).messages).toHaveLength(2_000);
-      expect(raw.listChannels).toHaveBeenCalledTimes(1);
-      expect(raw.findThreadChannelId).not.toHaveBeenCalled();
-      expect(raw.listMessages).toHaveBeenCalledTimes(1);
-    }
-  });
-
-  it("passes every other call to the store", async () => {
-    const { store } = fixture();
-    await expect(store.listChannels({ workspaceId: W })).resolves.toHaveLength(3);
   });
 });

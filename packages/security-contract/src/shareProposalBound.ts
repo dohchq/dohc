@@ -3,9 +3,7 @@ import { accessRuleFolder } from "./accessRuleFiles";
 /**
  * How many net-changed files one share submit carries.
  *
- * The bound is measured. The test "the share submit bound" in
- * shareProposalBound.test.ts holds the evidence. Healthy work reaches 1,434
- * files, one share of a repository-sized folder. The relay stays linear well
+ * The bound is measured. Healthy work reaches 1,434 files, one share of a repository-sized folder. The relay stays linear well
  * past this number, with no knee in the measured range up to 5,000 changes.
  * 2,500 is 1.7x above the measured healthy maximum and leaves 4x margin below
  * where the relay starts to cost real time.

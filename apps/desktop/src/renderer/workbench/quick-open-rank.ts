@@ -297,7 +297,7 @@ export function rankPreparedQuickOpenPaths(
 }
 
 export type GoToKind = "file" | "folder" | "collection" | "app" | "version" | "group";
-type GoToFile = Pick<WorkspaceFileEntry, "path" | "kind" | "icon">;
+type GoToFile = Pick<WorkspaceFileEntry, "path" | "kind">;
 type GoToCollection = Pick<CollectionSummary, "path" | "objectId">;
 type GoToApp = Pick<SitePackageInfo, "root" | "title">;
 type GoToVersion = Pick<WorkspaceVersionRecord, "id" | "name">;
@@ -359,7 +359,7 @@ function sameGoToRecord(
     case "file": {
       const a = previous as GoToFile,
         b = next as GoToFile;
-      return a.path === b.path && a.kind === b.kind && a.icon === b.icon;
+      return a.path === b.path && a.kind === b.kind;
     }
     case "folder":
       return previous === next;
@@ -461,7 +461,7 @@ function sameSources(a: GoToSources, b: GoToSources): boolean {
     sameEntries(
       a.listing?.files,
       b.listing?.files,
-      (x, y) => x.path === y.path && x.kind === y.kind && x.icon === y.icon,
+      (x, y) => x.path === y.path && x.kind === y.kind,
     ) &&
     samePaths(a.listing?.folders, b.listing?.folders) &&
     sameEntries(

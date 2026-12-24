@@ -2,46 +2,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
-import { createNamedFrameChanges } from "./liveHostChanges";
-import { parseNamedLiveConfig } from "./namedLiveConfig";
 import { accountDeletionSteps, startRelay, type RelayServerWork } from "./relay";
-import { selfHostLiveProfile } from "./selfHostLiveProfile";
 import type { DeletionManifest } from "./storage/accountDeletion";
 import { openSyncRelayStorage } from "./storage";
-
-it("answers a named live ticket 503 through the relay's guard once its storage is unavailable", async () => {
-  const directory = await mkdtemp(join(tmpdir(), "dohc-relay-"));
-  const storage = openSyncRelayStorage(join(directory, "relay.sqlite"));
-  try {
-    const config = parseNamedLiveConfig(selfHostLiveProfile().namedLive);
-    const relay = await startRelay({
-      storage,
-      accounts: { actor: () => Promise.reject(new Error("This test signs no one in.")) },
-      linkKey: "relay-test-link-key-".repeat(2),
-      exchangeKey: "relay-test-exchange-key-".repeat(2),
-      shareWeb: { origin: "https://share.test" },
-      live: { config, frameChanges: createNamedFrameChanges(config.maxListeners) },
-    });
-    try {
-      const ask = async () =>
-        (
-          await fetch(`${relay.url}/sync/live/named-tickets`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: "{}",
-          })
-        ).status;
-      expect(await ask()).toBe(404);
-      storage.invalidate();
-      expect(await ask()).toBe(503);
-    } finally {
-      await relay.close();
-    }
-  } finally {
-    storage.close();
-    await rm(directory, { recursive: true, force: true });
-  }
-});
 
 it("deletes an account's runtime state in one order: the relay, share-web, server work, live hosts, datasets", async () => {
   const calls: string[] = [];

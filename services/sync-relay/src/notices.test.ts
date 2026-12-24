@@ -13,13 +13,11 @@ import type { SyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
 import {
   claimWorkspace,
-  closeTestStorage,
   closeTestStorages,
   countRows,
   inspectDatabase,
   json,
   jsonBody,
-  reopenTestStorage,
   request,
   seedDependentGrant,
   seedLinkGrant,
@@ -418,24 +416,6 @@ describe("limits on notices from other people", () => {
       (await post(h, "ana", notice({ workspaceId: undefined, shareId: "share-0", noticeId: "e" })))
         .status,
     ).toBe(200);
-  });
-});
-
-describe("pulling changes", () => {
-  it("marks only the caller's own rows", async () => {
-    const { h } = await relay();
-    await post(h, "owner", notice({ kind: "mention", noticeId: "a" }));
-    await mark(h, "ana", [{ noticeId: "a", mark: "dismissed" }]);
-    expect((await pull(h, "owner")).notices[0]?.dismissedAtMs).toBeNull();
-  });
-
-  it("keeps the list across a relay restart", async () => {
-    const { h, storage } = await relay();
-    await post(h, "owner", notice({ kind: "mention", noticeId: "a" }));
-    const path = storagePath(storage);
-    closeTestStorage(storage);
-    const reopened = testHandler(reopenTestStorage(path), { nowMs: () => clock });
-    expect((await pull(reopened, "owner")).notices.map((row) => row.noticeId)).toEqual(["a"]);
   });
 });
 

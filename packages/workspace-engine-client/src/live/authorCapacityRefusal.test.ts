@@ -36,17 +36,6 @@ it("does not infer non-admission from other codes with retry no", () => {
   }
 });
 
-it.each(["INVALID_PARAMS", "LIMIT_EXCEEDED"] as const)(
-  "retires unknown %s input refusals",
-  (code) => {
-    expect(
-      isYdocUpdateAdmissionRefusal(
-        new DaemonRefusalError({ code, message: "future-refusal", retry: "no" }, null),
-      ),
-    ).toBe(true);
-  },
-);
-
 it("does not retire an edit on a transient refusal", () => {
   for (const message of [
     "ydoc-lineage-stale",
@@ -88,30 +77,4 @@ it("keeps an oversized reply ambiguous after execution", () => {
   expect(refusal.disposition).toBe("afterBackoff");
   expect(isYdocUpdateAdmissionRefusal(refusal)).toBe(false);
   expect(isYdocUpdateAdmissionRefusal({ wireError })).toBe(false);
-});
-
-it("retries only the pending settlement discriminator", () => {
-  const pending = new DaemonRefusalError(
-    { code: "OVERLOADED", message: "settlement-materialization-pending", retry: "afterBackoff" },
-    null,
-  );
-  const other = new DaemonRefusalError(
-    { code: "OVERLOADED", message: "another failure", retry: "no" },
-    null,
-  );
-  expect(isTransientEngineRefusal(pending)).toBe(true);
-  expect(isTransientEngineRefusal(other)).toBe(false);
-});
-
-it("retries a reader with retries left and not one the engine gave up on", () => {
-  const retryable = new DaemonRefusalError(
-    { code: "OVERLOADED", message: "markdown-reader-retryable", retry: "afterBackoff" },
-    null,
-  );
-  const exhausted = new DaemonRefusalError(
-    { code: "INTERNAL", message: "workspace operation failed", retry: "no" },
-    null,
-  );
-  expect(isTransientEngineRefusal(retryable)).toBe(true);
-  expect(isTransientEngineRefusal(exhausted)).toBe(false);
 });

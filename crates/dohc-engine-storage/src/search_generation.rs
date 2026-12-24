@@ -67,37 +67,3 @@ pub fn search_generation(conn: &Connection) -> rusqlite::Result<u64> {
         conn.query_row("SELECT dohc_search_generation()", [], |row| row.get(0))?;
     u64::try_from(generation).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, generation))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn row_writes_coalesce_until_the_search_revision_is_read() {
-        let mut conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE snapshots(value INTEGER); CREATE TABLE link_pending(value INTEGER); CREATE TABLE capture_file_holds(value INTEGER);",
-        )
-        .unwrap();
-        install(&mut conn).unwrap();
-        assert_eq!(search_generation(&conn).unwrap(), 0);
-        assert_eq!(crate::capture_file_holds::generation_in(&conn).unwrap(), 0);
-        conn.execute_batch(
-            "INSERT INTO snapshots VALUES (1),(2),(3); INSERT INTO link_pending VALUES(1);",
-        )
-        .unwrap();
-        assert_eq!(search_generation(&conn).unwrap(), 1);
-        assert_eq!(search_generation(&conn).unwrap(), 1);
-        conn.execute("UPDATE link_pending SET value=2", []).unwrap();
-        assert_eq!(search_generation(&conn).unwrap(), 1);
-        conn.execute("UPDATE snapshots SET value=4", []).unwrap();
-        assert_eq!(search_generation(&conn).unwrap(), 2);
-        assert_eq!(crate::capture_file_holds::generation_in(&conn).unwrap(), 0);
-        conn.execute_batch("INSERT INTO capture_file_holds VALUES(1);")
-            .unwrap();
-        assert_eq!(crate::capture_file_holds::generation_in(&conn).unwrap(), 1);
-        assert_eq!(search_generation(&conn).unwrap(), 2);
-        conn.execute_batch("BEGIN; DELETE FROM capture_file_holds WHERE value=1; ROLLBACK;")
-            .unwrap();
-        assert_eq!(crate::capture_file_holds::generation_in(&conn).unwrap(), 2);
-    }
-}

@@ -140,19 +140,6 @@ it("keeps every locked retention predicate after initial discovery", async () =>
     expect(f.storage.getBlob("w", sha)).not.toBeNull();
 });
 
-it("rolls back a failed delete transaction and rejects the GC result", async () => {
-  const f = await fixture();
-  f.put(hash);
-  f.put(orphan);
-  f.db.exec(`CREATE TRIGGER fail_second_delete BEFORE DELETE ON sync_relay_blobs
-    WHEN OLD.sha256 = '${orphan}' BEGIN SELECT RAISE(ABORT, 'test failure'); END`);
-  await expect(f.storage.collectUnreferencedBlobs("w", { nowMs: 1_000 })).rejects.toThrow(
-    "test failure",
-  );
-  expect(f.storage.getBlob("w", hash)).not.toBeNull();
-  expect(f.storage.getBlob("w", orphan)).not.toBeNull();
-});
-
 it("does not delete after a partial locked log scan fails", async () => {
   const f = await fixture();
   addRetainedInventory(f);

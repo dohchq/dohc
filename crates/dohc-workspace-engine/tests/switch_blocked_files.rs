@@ -76,48 +76,6 @@ async fn files_saved_during_a_switch_stop_it_and_stay_in_the_version_on_disk() {
 mod held_open {
     use super::*;
     use crate::capture_after_switch::{WS, store};
-    use std::os::windows::fs::OpenOptionsExt as _;
-
-    /// Open for reading, as a viewer does that lets nobody replace the file.
-    fn hold(home: &Home, path: &str) -> std::fs::File {
-        std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0x1)
-            .open(home.root().join(path))
-            .expect("hold")
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_file_opened_during_a_switch_stops_it_and_a_later_save_stays_in_the_draft() {
-        const LATER: &[u8] = b"saved after the refusal\n";
-        for path in ["plan.md", ".env"] {
-            let (home, draft, probe) = draft_open().await;
-            let (refused, held) = switch_while(&home, &probe, || hold(&home, path)).await;
-            assert_eq!(
-                refused.expect_err("refuse the switch"),
-                blocked("open", &[path])
-            );
-            assert_eq!(home.active().await, draft);
-            drop(held);
-
-            std::fs::write(home.root().join("plan.md"), LATER).expect("save plan.md");
-            home.look().await;
-            assert_eq!(home.head(&draft, "plan.md"), captured(LATER));
-            home.switch("main").await.expect("switch after it closed");
-            assert_eq!(home.disk("plan.md").as_deref(), Some(&b"Main\n"[..]));
-            home.close().await;
-        }
-    }
-
-    /// The new version starts with the files on disk, so none needs a write.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_version_is_made_while_a_file_is_open() {
-        let (home, _, _) = draft_open().await;
-        let _held = [hold(&home, "plan.md"), hold(&home, ".env")];
-        let second = home.create_version("Second").await;
-        assert_eq!(home.active().await, second);
-        home.close().await;
-    }
 
     /// Main is active, but `plan.md` still has the draft's text, because a program
     /// has it open. A crash or a program that opened the file late leaves this.

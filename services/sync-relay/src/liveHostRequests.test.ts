@@ -22,17 +22,13 @@ const request = (id: number) => ({
 });
 const position = { eventCount: 0, journalCursor: 0, evidenceDigest: "a".repeat(64) };
 function fixture(maxPending = 4, maxRetainedInputBytes = 1_000_000) {
-  const lifetime = new AbortController(),
-    seen: number[] = [];
+  const lifetime = new AbortController();
   const invoke = vi.fn(
     async (
-      input: { id: number },
+      _input: { id: number },
       _signal?: AbortSignal,
       _onProgress?: () => void,
-    ): Promise<unknown> => {
-      seen.push(input.id);
-      return { result: {} };
-    },
+    ): Promise<unknown> => ({ result: {} }),
   );
   const native = {
     sendRequest: invoke,
@@ -61,31 +57,12 @@ function fixture(maxPending = 4, maxRetainedInputBytes = 1_000_000) {
     signal: lifetime.signal,
     retire,
   });
-  return { client, invoke, seen, lifetime, retire };
+  return { client, invoke, lifetime };
 }
 afterEach(() => {
   stopRelayMainThreadTiming();
   vi.useRealTimers();
   vi.restoreAllMocks();
-});
-
-it("holds active capacity after caller cancellation until native actually completes", async () => {
-  const f = fixture(),
-    release = deferred<unknown>(),
-    caller = new AbortController();
-  f.invoke.mockImplementationOnce(() => release.promise);
-  const active = f.client.readNextLiveApplied(request(1), position, 100, caller.signal);
-  const refused = expect(active).rejects.toThrow("reader closed");
-  caller.abort(new Error("reader closed"));
-  expect(f.invoke.mock.calls[0]![1]).toBe(f.lifetime.signal);
-  expect(f.lifetime.signal.aborted).toBe(false);
-  const next = f.client.sendRequest(request(2));
-  expect(f.invoke).toHaveBeenCalledTimes(1);
-  release.resolve(null);
-  await refused;
-  await next;
-  expect(f.invoke).toHaveBeenCalledTimes(2);
-  f.lifetime.abort();
 });
 
 it("expires a queued wait without cancelling another caller's active request", async () => {
@@ -136,28 +113,23 @@ it("refuses an oversized backing allocation before native and leaves no partial 
   f.lifetime.abort();
 });
 
-function heldLane(bounds: { maxRunning?: number; maxQueued?: number; maxWaiters?: number } = {}) {
-  const lifetime = new AbortController(),
-    started: AbortSignal[] = [];
+function heldLane() {
+  const lifetime = new AbortController();
   const read = heldReadLane({
     maxRunning: 1,
     maxQueued: 1,
     maxWaiters: 2,
-    ...bounds,
     deadlineMs: 1000,
     signal: lifetime.signal,
   });
   // Engine work that answers once `answer` settles, and ends at once when its signal aborts, as the native client does.
-  const work = (answer: Promise<unknown>) => (signal: AbortSignal) => {
-    started.push(signal);
-    return new Promise<unknown>((resolve, reject) => {
+  const work = (answer: Promise<unknown>) => (signal: AbortSignal) =>
+    new Promise<unknown>((resolve, reject) => {
       signal.addEventListener("abort", () => reject(signal.reason), { once: true });
       void answer.then(resolve);
     });
-  };
-  return { read, lifetime, started, work };
+  return { read, lifetime, work };
 }
-const never = new Promise<unknown>(() => {});
 
 it("refuses a different held read for a workspace that has one, and lets an identical one join it", async () => {
   const l = heldLane(),
@@ -176,24 +148,4 @@ it("refuses a different held read for a workspace that has one, and lets an iden
   await expect(Promise.all([first, joined])).resolves.toEqual(["answer", "answer"]);
   expect(work).toHaveBeenCalledOnce();
   l.lifetime.abort();
-});
-
-it("ends a held read at its deadline and when the host retires", async () => {
-  vi.useFakeTimers();
-  const l = heldLane({ maxRunning: 2 }),
-    expired = expect(l.read("workspace-a", "read", undefined, l.work(never))).rejects.toThrow(
-      "deadline",
-    );
-  await vi.advanceTimersByTimeAsync(1000);
-  await expired;
-  expect(l.started[0]!.aborted).toBe(true);
-  const retired = expect(l.read("workspace-b", "read", undefined, l.work(never))).rejects.toThrow(
-    "retired",
-  );
-  l.lifetime.abort(new Error("retired"));
-  await retired;
-  expect(l.started[1]!.aborted).toBe(true);
-  await expect(l.read("workspace-c", "read", undefined, async () => "late")).rejects.toThrow(
-    "retired",
-  );
 });

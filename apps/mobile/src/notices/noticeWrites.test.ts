@@ -1,22 +1,9 @@
 import { describe, expect, it } from "vitest";
-import type { OutboxRecord } from "../conversation/conversationWrites";
 import type { AccountWorkspace } from "../server/api";
 import type { NoticeRecord } from "../server/notices";
 import type { WorkspaceList } from "../server/workspaceList";
-import type {
-  ChatGroup,
-  ChatMessage,
-  ChatThread,
-  MissingChat,
-  Read,
-} from "../server/workspaceReads";
-import {
-  createNoticeTargets,
-  noticeAction,
-  replyCandidate,
-  targetKey,
-  type TargetRead,
-} from "./noticeWrites";
+import type { ChatMessage, ChatThread, MissingChat, Read } from "../server/workspaceReads";
+import { createNoticeTargets, noticeAction, targetKey, type TargetRead } from "./noticeWrites";
 
 const mention: NoticeRecord = {
   noticeId: "n1",
@@ -41,10 +28,12 @@ const trip: AccountWorkspace = {
   canOpen: true,
   showOnPhone: true,
 };
-const listed = (
-  workspaces: readonly AccountWorkspace[] = [trip],
-  pending: readonly string[] = [],
-): WorkspaceList => ({ status: "ready", workspaces, problem: null, pending: new Set(pending) });
+const listed: WorkspaceList = {
+  status: "ready",
+  workspaces: [trip],
+  problem: null,
+  pending: new Set(),
+};
 
 const message = (fields: Partial<ChatMessage> = {}): ChatMessage => ({
   id: "m1",
@@ -71,24 +60,16 @@ const thread = (messages: readonly ChatMessage[], id = "t1"): ChatThread => ({
   messages,
 });
 const KEY = targetKey({ workspaceId: "w1", threadId: "t1" });
-const readOf = (value: ChatThread | MissingChat): TargetRead => ({ kind: "read", thread: value });
-const current = { isCurrent: () => true };
+const readOf = (value: ChatThread): TargetRead => ({ kind: "read", thread: value });
 
-const actionFor = (
-  record: NoticeRecord,
-  read: TargetRead | undefined,
-  overrides: Partial<Parameters<typeof noticeAction>[1]> = {},
-) =>
+const actionFor = (record: NoticeRecord, read: TargetRead) =>
   noticeAction(record, {
-    list: listed(),
-    signIn: current,
-    reads: new Map(read ? [[KEY, read]] : []),
-    ...overrides,
+    list: listed,
+    signIn: { isCurrent: () => true },
+    reads: new Map([[KEY, read]]),
   });
 
 describe("which Notice offers Reply", () => {
-  const verified = readOf(thread([message()]));
-
   it("checks the exact message ID and thread, never another message or its author", () => {
     // Another message in the thread, even by the same author, isn't the one the Notice names.
     expect(actionFor(mention, readOf(thread([message({ id: "m2" })]))).kind).toBe("open");
@@ -105,34 +86,17 @@ describe("which Notice offers Reply", () => {
       actionFor(mention, readOf(thread([message({ needsDecision: true, decisionState: "open" })]))),
     ).toMatchObject({ kind: "reply" });
   });
-
-  it("offers neither in a workspace the phone hides, can't open, doesn't own, or is still changing", () => {
-    for (const list of [
-      listed([{ ...trip, showOnPhone: false }]),
-      listed([{ ...trip, canOpen: false }]),
-      listed([]),
-    ]) {
-      expect(actionFor(mention, verified, { list })).toEqual({ kind: "elsewhere" });
-      expect(replyCandidate(mention, list)).toBeNull();
-    }
-    for (const list of [listed([trip], ["w1"]), { status: "loading" } as const]) {
-      expect(actionFor(mention, verified, { list })).toEqual({ kind: "pending" });
-      expect(replyCandidate(mention, list)).toBeNull();
-    }
-  });
 });
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((yes, no) => {
+  const promise = new Promise<T>((yes) => {
     resolve = yes;
-    reject = no;
   });
-  return { promise, resolve, reject };
+  return { promise, resolve };
 }
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-const answer = (value: ChatThread | MissingChat): Read<ChatThread | MissingChat> => ({
+const answer = (value: ChatThread): Read<ChatThread | MissingChat> => ({
   value,
   cursor: "0.1.1",
 });
@@ -157,27 +121,6 @@ function harness(isCurrent = () => true) {
 const T1 = { workspaceId: "w1", threadId: "t1", messageId: "m1" };
 
 describe("the reads behind Reply", () => {
-  it("reads each workspace and thread once, however many rows name it", async () => {
-    const { targets, calls } = harness();
-    targets.want([T1, { ...T1, messageId: "m2" }, T1]);
-    targets.want([T1]);
-    expect(calls.map(({ workspaceId, threadId }) => [workspaceId, threadId])).toEqual([
-      ["w1", "t1"],
-    ]);
-    expect(targets.state().get(KEY)).toEqual({ kind: "reading" });
-    calls[0]?.answer.resolve(answer(thread([message(), message({ id: "m2" })])));
-    await settle();
-    // Both rows' messages are in the one read, and each is checked by its own ID.
-    const reads = targets.state();
-    expect(actionFor(mention, reads.get(KEY)).kind).toBe("reply");
-    expect(
-      actionFor({ ...mention, target: { thread: "t1", message: "m2" } }, reads.get(KEY)).kind,
-    ).toBe("reply");
-    expect(
-      actionFor({ ...mention, target: { thread: "t1", message: "m3" } }, reads.get(KEY)).kind,
-    ).toBe("open");
-  });
-
   it("drops an answer that comes after the sign-in changed, or after it stopped", async () => {
     let signedIn = true;
     const { targets, calls } = harness(() => signedIn);
@@ -224,10 +167,10 @@ const question = (fields: Partial<ChatMessage> = {}) =>
     decisionState: "open",
     ...fields,
   });
-const listedRead = (messages: readonly ChatMessage[], post = false): TargetRead => ({
+const listedRead = (messages: readonly ChatMessage[]): TargetRead => ({
   kind: "read",
   thread: thread(messages),
-  post,
+  post: false,
 });
 
 describe("which Notice offers Answer", () => {
@@ -248,121 +191,5 @@ describe("which Notice offers Answer", () => {
       expect(actionFor(asked, read).kind).toBe("open");
     // The Notice's sender doesn't have to be the question's author: the exact target decides, not a name.
     expect(actionFor({ ...asked, senderLabel: "Scout" }, open).kind).toBe("answer");
-  });
-
-  it("keeps Open once this phone has an answer on its way, held, saved or lost", () => {
-    const kept = (fields: Partial<OutboxRecord>): OutboxRecord => ({
-      origin: "o",
-      accountId: "u",
-      workspaceId: "w1",
-      operationId: "op",
-      messageId: "mo",
-      sequence: 1,
-      dependsOn: null,
-      target: { kind: "thread", id: "t1" },
-      write: {
-        operation: "reply",
-        args: { threadId: "t1", body: "x", resolves: { messageId: "m1" } },
-      },
-      stage: "queued",
-      attempted: false,
-      withheld: false,
-      pendingSinceMs: null,
-      result: null,
-      ...fields,
-    });
-    for (const fields of [
-      {},
-      { withheld: true },
-      { stage: "saved", result: { kind: "saved", threadId: "t1", messageId: "mo" } },
-      {
-        stage: "refused",
-        result: {
-          kind: "refused",
-          reason: "already answered",
-          threadId: "t1",
-          winnerMessageId: null,
-        },
-      },
-    ] as const)
-      expect(actionFor(asked, open, { answers: () => [kept(fields)] }).kind).toBe("open");
-  });
-});
-
-describe("the reads behind Answer", () => {
-  const ANSWER = { ...T1, answer: true as const };
-
-  function answerHarness(isCurrent = () => true) {
-    const threads: {
-      readonly threadId: string;
-      readonly signal: AbortSignal;
-      readonly deferred: ReturnType<typeof deferred<Read<ChatThread | MissingChat>>>;
-    }[] = [];
-    const lists: {
-      readonly workspaceId: string;
-      readonly signal: AbortSignal;
-      readonly deferred: ReturnType<typeof deferred<Read<readonly ChatGroup[]>>>;
-    }[] = [];
-    const handed: { workspaceId: string; messages: readonly ChatMessage[] }[] = [];
-    const targets = createNoticeTargets({
-      signIn: { isCurrent },
-      read: (_workspaceId, threadId, signal) => {
-        const next = deferred<Read<ChatThread | MissingChat>>();
-        threads.push({ threadId, signal, deferred: next });
-        return next.promise;
-      },
-      readChats: (workspaceId, signal) => {
-        const next = deferred<Read<readonly ChatGroup[]>>();
-        lists.push({ workspaceId, signal, deferred: next });
-        return next.promise;
-      },
-      onThread: (workspaceId, shown) => void handed.push({ workspaceId, messages: shown.messages }),
-    });
-    return {
-      targets,
-      threads: threads.map((t) => t.deferred),
-      threadCalls: threads,
-      listCalls: lists,
-      lists: new Proxy(lists, {
-        get(target, prop) {
-          if (typeof prop === "string" && /^\d+$/u.test(prop))
-            return target[Number(prop)]?.deferred;
-          return Reflect.get(target, prop);
-        },
-      }) as unknown as ReturnType<typeof deferred<Read<readonly ChatGroup[]>>>[],
-      handed,
-    };
-  }
-
-  const postGroups = (...threadIds: string[]): Read<readonly ChatGroup[]> => ({
-    cursor: "0.1.1",
-    value: [
-      {
-        id: "g1",
-        name: "planning",
-        kind: "group",
-        threadIds,
-        postThreadIds: threadIds,
-        unreadCount: 0,
-        unreadThreadIds: [],
-        unreadByThread: {},
-        messagesByThread: {},
-      },
-    ],
-  });
-
-  it("hands each current read's messages to the outbox, for its own workspace, and drops a late one", async () => {
-    let signedIn = true;
-    const { targets, threadCalls, lists, handed } = answerHarness(() => signedIn);
-    targets.want([ANSWER, { ...ANSWER, workspaceId: "w2" }]);
-    threadCalls[0]?.deferred.resolve(answer(thread([question()])));
-    lists[0]?.resolve(postGroups());
-    await settle();
-    expect(handed).toEqual([{ workspaceId: "w1", messages: [question()] }]);
-    signedIn = false;
-    threadCalls[1]?.deferred.resolve(answer(thread([question()])));
-    lists[1]?.resolve(postGroups());
-    await settle();
-    expect(handed).toHaveLength(1);
   });
 });

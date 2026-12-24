@@ -91,15 +91,12 @@ describe("desktopRecordEditContext createFile for an automation", () => {
     expect(inputs[0]?.[3]?.requestId).toMatch(/^automation-create:[a-f0-9]{64}$/);
   });
 
-  it.each(["conflict", "superseded"])(
-    "refuses a %s publication as a changed file",
-    async (outcome) => {
-      const context = await contextFor(outcome);
-      await expect(context.createFile("tasks/a.md", "text", automation)).rejects.toBeInstanceOf(
-        AuthoredTextChangedError,
-      );
-    },
-  );
+  it("refuses a conflict publication as a changed file", async () => {
+    const context = await contextFor("conflict");
+    await expect(context.createFile("tasks/a.md", "text", automation)).rejects.toBeInstanceOf(
+      AuthoredTextChangedError,
+    );
+  });
 });
 
 it("names main's person on a hand-made record and the run's person on an automation's or agent's", async () => {

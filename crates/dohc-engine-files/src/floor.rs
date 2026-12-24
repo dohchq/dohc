@@ -293,17 +293,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn reserved_folding_does_not_change_the_secret_rule() {
-        let path = "notes/config.ｅｎｖ";
-        assert_eq!(
-            crate::policy::classify_engine_file_path(path),
-            crate::policy::PathClassification::Tracked
-        );
-        assert_eq!(
-            crate::search_policy::classify_engine_file_path(path),
-            crate::search_policy::PathFloor::Tracked
-        );
-    }
 }

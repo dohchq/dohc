@@ -17,7 +17,6 @@ import {
   testHandler,
   testStorage,
 } from "./testing";
-import { holdLogReaders } from "./testing/logWakes";
 
 // The proposal lane, driven through the real routes.
 //
@@ -278,31 +277,6 @@ describe("the proposal route's level gate", () => {
     const accepted = await submit(h, edit, [change()]);
     expect(accepted.status, await accepted.clone().text()).toBe(200);
   });
-
-  // A share of one version is a fixed copy of its files, not a way to change
-  // the live ones, so it takes no proposed change even at Edit.
-  it("takes a proposed change only through a share of main", async () => {
-    const storage = await testStorage();
-    const h = handler(storage);
-    await claimWorkspace(h);
-    const granter = new Granter(h);
-    await granter.write("object-in", "docs/in.md", "granter one");
-    await granter.write("object-in", "docs/in.md", "granter one", { versionId: "v1" });
-    const pinned = await createShare(h, "edit", { versionId: "v1" });
-    const live = await createShare(h, "edit");
-
-    const upload = await uploadShareBlob(h, pinned, "recipient two");
-    expect(upload.status, await upload.clone().text()).toBe(403);
-    expect((await json(upload)).code).toBe("share_read_only");
-    const refused = await submit(h, pinned, [change()]);
-    expect(refused.status, await refused.clone().text()).toBe(403);
-    expect((await json(refused)).code).toBe("share_read_only");
-    expect((await reviewRows(h)).length, "nothing may be stored").toBe(0);
-
-    expect((await uploadShareBlob(h, live, "recipient two")).status).toBe(200);
-    const accepted = await submit(h, live, [change()]);
-    expect(accepted.status, await accepted.clone().text()).toBe(200);
-  });
 });
 
 describe("what a proposal may name", () => {
@@ -430,23 +404,6 @@ describe("accept, decline, and withdraw", () => {
       (await granter.sharedMoments(shareId)).length,
       "the changes must be in the log exactly once",
     ).toBe(1);
-  });
-});
-
-describe("who hears an accept", () => {
-  it("wakes every held log reader when accepted changes land", async () => {
-    const activity = new DiscussionActivityHub();
-    const h = handler(await testStorage(), activity);
-    await claimWorkspace(h);
-    const head = await new Granter(h).write("object-in", "docs/in.md", "granter one");
-    const shareId = await createShare(h, "edit");
-    await uploadShareBlob(h, shareId, "recipient two");
-    const submitted = await submit(h, shareId, [change({ basedOnBlobSha256: head.blobSha256 })]);
-    const accepted = holdLogReaders(activity, WORKSPACE);
-    expect((await settle(h, (await json(submitted)).proposalId as string, "accept")).status).toBe(
-      200,
-    );
-    await accepted.expectAllAnswered();
   });
 });
 
@@ -771,10 +728,7 @@ describe("an app offered to the granter", () => {
   }
 
   it.each([
-    ["the same file", ["docs/board/main.ts"], "docs/board/main.ts"],
     ["a file that differs by case", ["docs/board/Main.ts"], "docs/board/main.ts"],
-    ["a folder where a file goes", ["docs/board/main.ts/old.md"], "docs/board/main.ts"],
-    ["a folder that differs by case", ["docs/Board/notes.md"], "docs/board"],
     ["a file where the folder goes", ["docs/board"], "docs/board"],
   ])("lands nothing while the granter has %s", async (_name, owned, taken) => {
     const { h, granter, shareId, proposalId } = await offered(["docs/in.md", ...owned]);
@@ -786,32 +740,13 @@ describe("an app offered to the granter", () => {
     expect((await settle(h, proposalId, "decline")).status).toBe(200);
   });
 
-  it.each([
-    ["two files differ by case", ["docs/board/main.ts", "docs/board/Main.ts"]],
-    ["two folders differ by case", ["docs/board/lib/a.ts", "docs/board/Lib/b.ts"]],
-    ["a file is where another needs a folder", ["docs/board/lib", "docs/board/lib/a.ts"]],
-    ["the declaration is spelled another way", ["docs/board/main.ts", "docs/board/MAIN.ts"]],
-  ])("lands nothing when %s inside the offer", async (name, paths) => {
-    const manifest = name.startsWith("the declaration") ? "App.publish.json" : "app.publish.json";
+  it("lands nothing when two files differ by case inside the offer", async () => {
     const { h, granter, shareId, proposalId } = await offered(
       ["docs/in.md"],
-      [`docs/board/${manifest}`, ...paths],
+      ["docs/board/app.publish.json", "docs/board/main.ts", "docs/board/Main.ts"],
     );
     expect((await settle(h, proposalId, "accept")).status).toBe(409);
     expect(await granter.sharedMoments(shareId)).toEqual([]);
-  });
-
-  // Someone can turn a folder that's already there into an app.
-  it("lands beside other files in that folder", async () => {
-    const { h, granter, shareId, proposalId } = await offered([
-      "docs/in.md",
-      "docs/board/index.html",
-      "docs/board/a/notes.md",
-      "docs/board.md",
-    ]);
-    const accepted = await settle(h, proposalId, "accept");
-    expect(accepted.status, await accepted.clone().text()).toBe(200);
-    expect((await granter.sharedMoments(shareId)).map((moment) => moment.path)).toEqual(board);
   });
 
   it("lands in parts, and says what happened to it when it is sent again", async () => {

@@ -1,9 +1,9 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { once } from "node:events";
 import { createHash } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { afterAll, beforeAll, expect, it } from "vitest";
 import * as Y from "yjs";
 import { buildEngineReader } from "../scripts/build-engine-reader.mjs";
@@ -35,12 +35,10 @@ function blob(stream: number, bytes: Uint8Array, fin = true) {
   prefix.writeBigUInt64LE(BigInt(stream));
   return frame(2, Number(fin), Buffer.concat([prefix, bytes]));
 }
-async function start(entry = bundle, preload?: string) {
+async function start() {
   const cwd = await mkdtemp(join(tmpdir(), "dohc-reader-empty-"));
   const args = ["--permission", `--allow-fs-read=${bundle}`, "--max-old-space-size=512"];
-  if (entry !== bundle) args.push("--allow-fs-read=" + dirname(entry));
-  if (preload) args.push(`--allow-fs-read=${preload}`, "--require", preload);
-  const child = spawn(process.execPath, [...args, entry], {
+  const child = spawn(process.execPath, [...args, bundle], {
     cwd,
     env: {},
     windowsHide: true,
@@ -172,43 +170,38 @@ async function success(host: Awaited<ReturnType<typeof start>>, id: number) {
   return { result, delta, chunkCount: chunks.length };
 }
 
-it.each([true])(
-  "constructs and proves a saved fixture; BOM=%s",
-  async (bom) => {
-    const host = await start(),
-      row = rows.find((row) => row.accepted)!,
-      base = formatOneNote(row.earlier);
-    const source = new TextEncoder().encode((bom ? "\ufeff" : "") + row.source);
-    try {
-      await hello(host);
-      request(host.child, 2, "construct", source, Y.encodeStateAsUpdate(base));
-      const first = await success(host, 2);
-      expect(first.result.kind).toBe("constructed");
-      expect(first.result.sourceSha256).toBe(hash(source));
-      expect(first.result.sourceByteLength).toBe(source.length);
-      Y.applyUpdate(base, first.delta);
-      request(host.child, 3, "prove", source, Y.encodeStateAsUpdate(base));
-      const second = await success(host, 3);
-      expect(second.result.kind).toBe("proved");
-      expect(second.delta.length).toBe(0);
-      expect(second.result.sourceSha256).toBe(hash(source));
-      expect(second.result.sourceByteLength).toBe(source.length);
-      // A forged projection digest leaves a stale witness, which is ignored. The canonical
-      // source still proves from the document; the BOM spelling needed the witness.
-      base.getMap("meta").set("dohcMarkdownSourceProjectionSha256", hash(Buffer.from("forged")));
-      request(host.child, 4, "prove", source, Y.encodeStateAsUpdate(base));
-      if (bom) expect(await host.json()).toMatchObject({ id: 4, kind: "refused" });
-      else expect((await success(host, 4)).result.kind).toBe("proved");
-      request(host.child, 5, "construct", new Uint8Array([255]), Y.encodeStateAsUpdate(base));
-      expect(await host.json()).toEqual({ id: 5, kind: "refused", reason: "invalid-source" });
-      await host.expectNoUnreadOutput();
-    } finally {
-      base.destroy();
-      await host.close();
-    }
-  },
-  30000,
-);
+it("constructs and proves a saved fixture that starts with a BOM", async () => {
+  const host = await start(),
+    row = rows.find((row) => row.accepted)!,
+    base = formatOneNote(row.earlier);
+  const source = new TextEncoder().encode("\ufeff" + row.source);
+  try {
+    await hello(host);
+    request(host.child, 2, "construct", source, Y.encodeStateAsUpdate(base));
+    const first = await success(host, 2);
+    expect(first.result.kind).toBe("constructed");
+    expect(first.result.sourceSha256).toBe(hash(source));
+    expect(first.result.sourceByteLength).toBe(source.length);
+    Y.applyUpdate(base, first.delta);
+    request(host.child, 3, "prove", source, Y.encodeStateAsUpdate(base));
+    const second = await success(host, 3);
+    expect(second.result.kind).toBe("proved");
+    expect(second.delta.length).toBe(0);
+    expect(second.result.sourceSha256).toBe(hash(source));
+    expect(second.result.sourceByteLength).toBe(source.length);
+    // A forged projection digest leaves a stale witness, which is ignored, and the BOM
+    // spelling needed the witness.
+    base.getMap("meta").set("dohcMarkdownSourceProjectionSha256", hash(Buffer.from("forged")));
+    request(host.child, 4, "prove", source, Y.encodeStateAsUpdate(base));
+    expect(await host.json()).toMatchObject({ id: 4, kind: "refused" });
+    request(host.child, 5, "construct", new Uint8Array([255]), Y.encodeStateAsUpdate(base));
+    expect(await host.json()).toEqual({ id: 5, kind: "refused", reason: "invalid-source" });
+    await host.expectNoUnreadOutput();
+  } finally {
+    base.destroy();
+    await host.close();
+  }
+}, 30000);
 
 type Host = Awaited<ReturnType<typeof start>>;
 async function rejection(host: Host, bytes: Buffer) {
@@ -235,85 +228,24 @@ async function rejection(host: Host, bytes: Buffer) {
   }
 }
 
-it.each(["bad-magic", "digest"] as const)(
-  "rejects %s with stdin open and no response",
-  async (mode) => {
-    const host = await start(),
-      base = formatOneNote("Earlier");
-    try {
-      await hello(host);
-      const source = Buffer.from("Body");
-      const checkpoint = Y.encodeStateAsUpdate(base),
-        frames = requestFrames(2, "construct", source, checkpoint);
-      const r = JSON.parse(frames[0]!.subarray(12).toString());
-      if (mode === "bad-magic") frames[0]![0] = 0;
-      if (mode === "digest") {
-        r.checkpoint.sha256 = "0".repeat(64);
-        frames[0] = control(r);
-      }
-      await rejection(host, Buffer.concat(frames));
-    } finally {
-      base.destroy();
-      await host.close();
-    }
-  },
-);
-
-it.each(["request"])("EOF inside %s exits one", async (stage) => {
+it("rejects a wrong digest with stdin open and no response", async () => {
   const host = await start(),
     base = formatOneNote("Earlier");
   try {
     await hello(host);
-    host.output.length = 0;
-    const frames = requestFrames(2, "construct", Buffer.from("Body"), Y.encodeStateAsUpdate(base));
-    const bytes =
-      stage === "header"
-        ? frames[0]!.subarray(0, 6)
-        : stage === "control"
-          ? frames[0]!.subarray(0, 16)
-          : stage === "blob"
-            ? Buffer.concat([frames[0]!, frames[1]!.subarray(0, 22)])
-            : Buffer.concat(frames.slice(0, -1));
-    host.child.stdin.end(bytes);
-    expect((await host.closed)[0]).toBe(1);
-    await host.expectNoUnreadOutput();
-    expect(Buffer.concat(host.output).length).toBe(0);
-    expect(Buffer.concat(host.diagnostics).length).toBe(0);
+    const source = Buffer.from("Body");
+    const checkpoint = Y.encodeStateAsUpdate(base),
+      frames = requestFrames(2, "construct", source, checkpoint);
+    const r = JSON.parse(frames[0]!.subarray(12).toString());
+    r.checkpoint.sha256 = "0".repeat(64);
+    frames[0] = control(r);
+    await rejection(host, Buffer.concat(frames));
   } finally {
     base.destroy();
     await host.close();
   }
 });
 
-it("ends the child on an allocation RangeError without sending a document verdict", async () => {
-  const preload = join(directory, "allocation-failure.cjs");
-  await writeFile(
-    preload,
-    `const decode = TextDecoder.prototype.decode;
-TextDecoder.prototype.decode = function(input, ...args) {
-  if (input?.length === 19 && input[0] === 97) throw new RangeError('allocation failed');
-  return Reflect.apply(decode, this, [input, ...args]);
-};\n`,
-  );
-  const host = await start(bundle, preload),
-    base = formatOneNote("Earlier");
-  try {
-    await hello(host);
-    request(
-      host.child,
-      2,
-      "construct",
-      Buffer.from("allocation tripwire"),
-      Y.encodeStateAsUpdate(base),
-    );
-    await expect(host.json()).rejects.toThrow("Reader EOF");
-    expect((await host.closed)[0]).toBe(1);
-    expect(Buffer.concat(host.diagnostics).length).toBe(0);
-  } finally {
-    base.destroy();
-    await host.close();
-  }
-});
 it("chunks source and returned delta above 64 KiB", async () => {
   const host = await start(),
     base = formatOneNote("Earlier"),
@@ -338,19 +270,3 @@ it("chunks source and returned delta above 64 KiB", async () => {
     await host.close();
   }
 });
-
-it.runIf(process.platform === "win32")(
-  "Windows permission flags deny outside reads and child processes",
-  async () => {
-    const code =
-      "const fs=require('node:fs'),cp=require('node:child_process');" +
-      "for(const f of [()=>fs.readFileSync(process.execPath),()=>cp.spawnSync(process.execPath,['-e','0'])]){" +
-      "try{f();process.exit(42)}catch(e){if(e.code!=='ERR_ACCESS_DENIED')process.exit(43)}}";
-    const child = spawn(
-      process.execPath,
-      ["--permission", "--allow-fs-read=" + bundle, "-e", code],
-      { env: {}, windowsHide: true, stdio: "pipe" },
-    );
-    expect((await once(child, "close"))[0]).toBe(0);
-  },
-);

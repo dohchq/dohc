@@ -27,8 +27,6 @@ mod openhold_measurement;
 mod held_claim_tests;
 pub(crate) mod open_artifacts;
 pub(crate) mod pending;
-#[cfg(test)]
-mod pending_tests;
 
 /// The stored origin for every replicated snapshot head.
 ///

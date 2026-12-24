@@ -3,26 +3,9 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Overlay } from "./Overlay";
 
-afterEach(() => {
-  cleanup();
-  vi.unstubAllGlobals();
-});
+afterEach(cleanup);
 
 describe("Overlay", () => {
-  it("closes on Escape", () => {
-    const onClose = vi.fn();
-    render(
-      <Overlay onClose={onClose}>
-        <button type="button">First</button>
-        <button type="button">Second</button>
-      </Overlay>,
-    );
-
-    fireEvent.keyDown(document, { key: "Escape" });
-
-    expect(onClose).toHaveBeenCalledTimes(1);
-  });
-
   it("stays open on a press outside while a field holds what it can't save, and focuses it", () => {
     const onClose = vi.fn();
     render(

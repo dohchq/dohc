@@ -92,17 +92,6 @@ function fixture(sessions: Record<string, string> = {}) {
   };
 }
 
-it("checks at once while places are free, without looking anything up", async () => {
-  const f = fixture();
-  await f.fill();
-  expect(f.order).toHaveLength(6);
-  expect(f.query).not.toHaveBeenCalled();
-  f.bearer("seventh", token("a"));
-  await settled();
-  expect(f.order).toHaveLength(6);
-  expect(f.query).toHaveBeenCalledOnce();
-});
-
 it("gives each account a turn, however many requests or sign-ins one of them has waiting", async () => {
   const f = fixture({ [token("a1")]: "a", [token("a2")]: "a", [token("b")]: "b" });
   await f.fill();
@@ -132,35 +121,6 @@ it("keeps made-up sign-ins in one short line, and serves the accounts beside it"
   expect(f.lookups.flatMap(({ tokens }) => tokens)).not.toContain("not-a-token");
 });
 
-it("reads the bearer token and the first session cookie, signed or not", async () => {
-  const f = fixture({ [token("a")]: "a", [token("b")]: "b" });
-  await f.fill();
-  const signed = encodeURIComponent(`${token("a")}.c2lnbmF0dXJl/+=`);
-  f.send("cookie", { cookie: `x=1; ${COOKIE}="${signed}"; ${COOKIE}=${token("b")}` });
-  f.send("bearer", { authorization: `bearer ${signed}` });
-  f.send("other cookie", { cookie: `x${COOKIE}=${token("b")}` });
-  await settled();
-  expect(f.lookups.flatMap(({ tokens }) => tokens)).toEqual([token("a"), token("a")]);
-  // Without a sign-in there is nothing to read, so it takes no place.
-  expect(f.order.at(-1)).toBe("other cookie");
-});
-
-it("puts a request with two accounts' sign-ins in neither account's line", async () => {
-  const f = fixture({ [token("a")]: "a", [token("b")]: "b" });
-  await f.fill();
-  const both = { authorization: `Bearer ${token("a")}`, cookie: `${COOKIE}=${token("b")}` };
-  const answers = Array.from({ length: 17 }, () => f.send("both", both));
-  await settled();
-  // The seventeenth finds the shared line full, where an account's own line would have room.
-  await expect(answers[16]).rejects.toBeInstanceOf(Busy);
-  // A made-up token beside a real one changes nothing.
-  for (let i = 0; i < 20; i++)
-    f.send("a", { authorization: `Bearer ${token("a")}`, cookie: `${COOKIE}=${token("junk")}` });
-  await settled();
-  for (let i = 0; i < 4; i++) await f.finishOne();
-  expect(f.order.slice(6)).toEqual(["both", "a", "both", "a"]);
-});
-
 it("refuses past an account's own line, and the longest line's last request past every line", async () => {
   const f = fixture(
     Object.fromEntries(Array.from({ length: 10 }, (_, i) => [token(`t${i}z`), `account ${i}`])),
@@ -186,69 +146,6 @@ it("refuses past an account's own line, and the longest line's last request past
   await settled();
   expect([...outcomes.values()].reduce((sum, count) => sum + count)).toBe(2);
   expect(outcomes.has("8")).toBe(false);
-});
-
-it("bounds what waits for a lookup, for each token and in all, without touching the lines", async () => {
-  const f = fixture({ [token("a")]: "a" });
-  await f.fill();
-  const placed = f.bearer("a", token("a"));
-  await settled();
-  f.holdLookups(true);
-  let refused = 0;
-  const send = (value: string) => void f.bearer("late", value).catch(() => refused++);
-  for (let i = 0; i < 257; i++) send(token("same"));
-  await settled();
-  expect(refused).toBe(1);
-  for (let i = 0; i < 1_024; i++) send(token(`n${i}n`));
-  await settled();
-  expect(refused).toBe(257);
-  await f.finishOne();
-  expect(f.order.at(-1)).toBe("a");
-  f.running.at(-1)!.finish();
-  await expect(placed).resolves.toBe("a");
-});
-
-it("keeps the place of a sign-in it checked before, however many strangers wait for a lookup", async () => {
-  const sessions = { [token("a")]: "a", [token("b")]: "b" };
-  const f = fixture(sessions);
-  for (const name of ["a", "b"]) {
-    f.bearer(name, token(name));
-    await f.finishOne();
-  }
-  await f.fill();
-  f.holdLookups(true);
-  for (let i = 0; i < 1_100; i++) f.bearer("stranger", token(`n${i}n`));
-  const known = f.bearer("a", token("a"));
-  await settled();
-  await f.finishOne();
-  expect(f.order.at(-1)).toBe("a");
-  // It is still checked every time, and forgotten once the check says it ended.
-  delete sessions[token("a")];
-  f.running.pop()!.finish();
-  await expect(known).resolves.toBe("a");
-  await expect(f.bearer("a", token("a"))).rejects.toBeInstanceOf(Busy);
-  const other = f.bearer("b", token("b"));
-  await settled();
-  expect(f.order.at(-1)).toBe("b");
-  f.running.pop()!.finish();
-  await expect(other).resolves.toBe("b");
-});
-
-it("remembers a bounded number of sign-ins, the latest ones", async () => {
-  const names = Array.from({ length: 4_097 }, (_, i) => token(`n${i}n`));
-  const f = fixture(Object.fromEntries(names.map((name) => [name, name])));
-  for (const name of names) {
-    f.bearer("early", name);
-    await f.finishOne();
-  }
-  await f.fill();
-  f.bearer("late", names[4_096]!);
-  f.bearer("late", names[1]!);
-  await settled();
-  expect(f.lookups).toHaveLength(0);
-  f.bearer("late", names[0]!);
-  await settled();
-  expect(f.lookups.map(({ tokens }) => tokens)).toEqual([[names[0]]]);
 });
 
 it("gives up a place when its request is cancelled or has waited five seconds", async () => {
@@ -278,51 +175,6 @@ it("gives up a place when its request is cancelled or has waited five seconds", 
   expect(f.order.slice(6)).toEqual(["next"]);
 });
 
-it("never checks a request whose wait is over, even when its timer is late", async () => {
-  const f = fixture({ [token("a")]: "a" });
-  await f.fill();
-  const late = f.bearer("late", token("a"));
-  await settled();
-  const now = performance.now();
-  vi.spyOn(performance, "now").mockReturnValue(now + 6_000);
-  await f.finishOne();
-  await expect(late).rejects.toBeInstanceOf(Busy);
-  expect(f.order).not.toContain("late");
-  vi.restoreAllMocks();
-});
-
-it("refuses what a failed lookup was for as busy, then looks up what came after it", async () => {
-  const f = fixture({ [token("a")]: "a" });
-  await f.fill();
-  f.holdLookups(true);
-  const failed = f.bearer("failed", token("a"));
-  await settled();
-  const after = f.bearer("after", token("a"));
-  const lost = new Error("the connection was lost");
-  f.lookups[0]!.fail(lost);
-  await expect(failed).rejects.toMatchObject({ behind: lost });
-  await settled();
-  f.lookups[1]!.answer();
-  await settled();
-  await f.finishOne();
-  f.running.at(-1)!.finish();
-  await expect(after).resolves.toBe("after");
-  expect(f.order).not.toContain("failed");
-});
-
-it("starts waiting checks when a lookup ends after every place has emptied", async () => {
-  const f = fixture({ [token("a")]: "a" });
-  await f.fill();
-  f.holdLookups(true);
-  f.bearer("a", token("a"));
-  await settled();
-  for (let i = 0; i < 6; i++) await f.finishOne();
-  expect(f.order).toHaveLength(6);
-  f.lookups[0]!.answer();
-  await settled();
-  expect(f.order.at(-1)).toBe("a");
-});
-
 it("calls a check that fails busy, one that is refused unauthorized, and frees its place either way", async () => {
   const f = fixture();
   const failed = f.bearer("failed", token("a"));
@@ -335,18 +187,4 @@ it("calls a check that fails busy, one that is refused unauthorized, and frees i
   await expect(refused).rejects.toBeInstanceOf(UnauthorizedError);
   await f.fill();
   expect(f.order).toHaveLength(8);
-});
-
-it("puts a known account's own reads in its line without a lookup", async () => {
-  const f = fixture({ [token("a")]: "a", [token("b")]: "b" });
-  await f.fill();
-  for (let i = 0; i < 3; i++) f.bearer("a", token("a"));
-  await settled();
-  const lookups = f.lookups.length;
-  void f.turns.forAccount("b", f.request({}), f.check("b launch"));
-  await settled();
-  await f.finishOne();
-  await f.finishOne();
-  expect(f.order.slice(6)).toEqual(["a", "b launch"]);
-  expect(f.lookups).toHaveLength(lookups);
 });

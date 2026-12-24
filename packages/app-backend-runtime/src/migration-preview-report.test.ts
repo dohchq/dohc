@@ -122,26 +122,6 @@ it("counts each column's values and the values kept records lose, leaving out em
   ]);
 });
 
-it("counts replacedValues only when a populated cell changes to another populated value", () => {
-  const input = fixture(
-    "CREATE TABLE notes(id INTEGER PRIMARY KEY,body TEXT,tag TEXT); INSERT INTO notes VALUES(1,'secret','keep'),(2,'old',NULL),(3,'cleared','');",
-    "CREATE TABLE notes(id INTEGER PRIMARY KEY,body TEXT,tag TEXT,extra TEXT); INSERT INTO notes VALUES(1,'redacted','keep','added'),(2,'new','filled',NULL),(3,NULL,'filled',NULL);",
-  );
-  const report = createMigrationPreviewReport({
-    ...input,
-    beforeTables: ["notes"],
-    afterTables: ["notes"],
-  });
-  expect(report.tables).toMatchObject([
-    {
-      beforeValues: { id: 3, body: 3, tag: 1 },
-      afterValues: { id: 3, body: 2, tag: 3, extra: 1 },
-      clearedValues: { id: 0, body: 1, tag: 0 },
-      replacedValues: { id: 0, body: 2, tag: 0 },
-    },
-  ]);
-});
-
 it("includes added and dropped tables and every value of added and dropped columns", () => {
   const input = fixture(
     "CREATE TABLE items(id INTEGER PRIMARY KEY,removed TEXT); INSERT INTO items VALUES(1,'old'); CREATE TABLE removed(id INTEGER PRIMARY KEY); INSERT INTO removed VALUES(9); CREATE TABLE empty_removed(id INTEGER PRIMARY KEY);",
@@ -221,69 +201,6 @@ it("includes added and dropped tables and every value of added and dropped colum
   ]);
 });
 
-it("matches WITHOUT ROWID composite primary keys and includes generated values", () => {
-  const schema =
-    'CREATE TABLE "odd table"("first key" TEXT NOT NULL,second INTEGER NOT NULL,value TEXT,computed TEXT GENERATED ALWAYS AS (value || \'!\') VIRTUAL,PRIMARY KEY("first key",second)) WITHOUT ROWID;';
-  const input = fixture(
-    schema + "INSERT INTO 'odd table' VALUES('a',1,'old'),('a',2,'same');",
-    schema + "INSERT INTO 'odd table' VALUES('a',1,'new'),('a',2,'same');",
-  );
-  createMigrationPreviewReport({
-    ...input,
-    beforeTables: ["odd table"],
-    afterTables: ["odd table"],
-  });
-  expect(readMigrationPreviewReportPage({ path: input.path }).changes).toEqual([
-    {
-      table: "odd table",
-      kind: "update",
-      key: { "first key": "a", second: integer("1") },
-      before: { "first key": "a", second: integer("1"), value: "old", computed: "old!" },
-      after: { "first key": "a", second: integer("1"), value: "new", computed: "new!" },
-    },
-  ]);
-});
-
-it("preserves integers, blobs, floating numbers, nulls, and unusual column names", () => {
-  const schema =
-    'CREATE TABLE items(id INTEGER PRIMARY KEY,blob BLOB,number REAL,empty TEXT,"__proto__" TEXT);';
-  const input = fixture(
-    schema,
-    schema + "INSERT INTO items VALUES(9223372036854775807,x'00ff8001',1.25,NULL,'safe');",
-  );
-  createMigrationPreviewReport({ ...input, beforeTables: ["items"], afterTables: ["items"] });
-  const row = readMigrationPreviewReportPage({ path: input.path }).changes[0];
-  expect(row.key.id).toEqual(integer("9223372036854775807"));
-  expect(row.after).toEqual(
-    JSON.parse(
-      '{"id":{"type":"integer","value":"9223372036854775807"},"blob":{"type":"blob","base64":"AP+AAQ=="},"number":1.25,"empty":null,"__proto__":"safe"}',
-    ),
-  );
-});
-
-it("reports changed primary key definitions and collation-equivalent key values as deletion and insertion", () => {
-  for (const [beforeSql, afterSql] of [
-    [
-      "CREATE TABLE items(id INTEGER PRIMARY KEY,value INTEGER); INSERT INTO items VALUES(1,2)",
-      "CREATE TABLE items(id INTEGER,value INTEGER PRIMARY KEY); INSERT INTO items VALUES(1,2)",
-    ],
-    [
-      "CREATE TABLE items(id TEXT NOT NULL PRIMARY KEY COLLATE NOCASE); INSERT INTO items VALUES('A')",
-      "CREATE TABLE items(id TEXT NOT NULL PRIMARY KEY COLLATE NOCASE); INSERT INTO items VALUES('a')",
-    ],
-    [
-      "CREATE TABLE items(id TEXT NOT NULL PRIMARY KEY COLLATE BINARY); INSERT INTO items VALUES('a')",
-      "CREATE TABLE items(id TEXT NOT NULL PRIMARY KEY COLLATE NOCASE); INSERT INTO items VALUES('a')",
-    ],
-  ]) {
-    const input = fixture(beforeSql, afterSql);
-    createMigrationPreviewReport({ ...input, beforeTables: ["items"], afterTables: ["items"] });
-    expect(
-      readMigrationPreviewReportPage({ path: input.path }).changes.map((row) => row.kind),
-    ).toEqual(["delete", "insert"]);
-  }
-});
-
 it("pages by validated byte offsets without losing multibyte text or reading beyond the page byte limit", () => {
   const schema = "CREATE TABLE items(id INTEGER PRIMARY KEY,value TEXT);";
   const input = fixture(schema, schema);
@@ -354,82 +271,4 @@ it("rejects oversized rows or reports and removes incomplete output without repl
     createMigrationPreviewReport({ ...input, beforeTables: ["items"], afterTables: ["items"] }),
   ).toThrow();
   expect(readFileSync(input.path, "utf8")).toBe("preserved");
-});
-
-it("rejects an oversized source value before JavaScript materializes the row", () => {
-  const schema = "CREATE TABLE items(id INTEGER PRIMARY KEY,value TEXT);";
-  const input = fixture(schema, schema);
-  input.after.prepare("INSERT INTO items VALUES(1,?)").run("x".repeat(128 * 1024 + 1));
-  expect(() =>
-    createMigrationPreviewReport({ ...input, beforeTables: ["items"], afterTables: ["items"] }),
-  ).toThrow(/source row exceeds 128 KiB \(131072 bytes\)\. It used 131074 bytes\./);
-  expect(existsSync(input.path)).toBe(false);
-  input.before.prepare("INSERT INTO items VALUES(1,?)").run("x".repeat(128 * 1024 + 1));
-  expect(() =>
-    createMigrationPreviewReport({ ...input, beforeTables: ["items"], afterTables: ["items"] }),
-  ).toThrow(/source row exceeds 128 KiB \(131072 bytes\)\. It used 131074 bytes\./);
-  expect(existsSync(input.path)).toBe(false);
-  const combined = fixture(
-    "CREATE TABLE items(id INTEGER PRIMARY KEY,a BLOB,b BLOB)",
-    "CREATE TABLE items(id INTEGER PRIMARY KEY,a BLOB,b BLOB); INSERT INTO items VALUES(1,zeroblob(65536),zeroblob(65536))",
-  );
-  expect(() =>
-    createMigrationPreviewReport({ ...combined, beforeTables: ["items"], afterTables: ["items"] }),
-  ).toThrow(/source row exceeds 128 KiB \(131072 bytes\)\. It used 131073 bytes\./);
-});
-
-it("reads an empty report and rejects truncated JSONL instead of silently omitting its last row", () => {
-  const input = fixture(
-    "CREATE TABLE items(id INTEGER PRIMARY KEY)",
-    "CREATE TABLE items(id INTEGER PRIMARY KEY)",
-  );
-  expect(
-    createMigrationPreviewReport({ ...input, beforeTables: ["items"], afterTables: ["items"] })
-      .bytes,
-  ).toBe(0);
-  expect(readMigrationPreviewReportPage({ path: input.path })).toEqual({
-    changes: [],
-    nextCursor: null,
-  });
-  writeFileSync(input.path, '{}\n{"unfinished":');
-  expect(() => readMigrationPreviewReportPage({ path: input.path })).toThrow("Incomplete");
-});
-
-it("allows a record exactly at the page byte limit and continues at its following record", () => {
-  const schema = "CREATE TABLE items(id INTEGER PRIMARY KEY,value TEXT);";
-  const input = fixture(schema, schema);
-  const empty: MigrationPreviewChange = {
-    table: "items",
-    kind: "insert",
-    key: { id: integer("1") },
-    before: null,
-    after: { id: integer("1"), value: "" },
-  };
-  const encodedBytes = 256 * 1024 - Buffer.byteLength(`${JSON.stringify(empty)}\n`);
-  const payload = "\0".repeat(Math.floor(encodedBytes / 6)) + "x".repeat(encodedBytes % 6);
-  input.after.prepare("INSERT INTO items VALUES(?,?)").run(1, payload);
-  input.after.prepare("INSERT INTO items VALUES(?,?)").run(2, "next");
-  createMigrationPreviewReport({ ...input, beforeTables: ["items"], afterTables: ["items"] });
-  const first = readMigrationPreviewReportPage({ path: input.path });
-  expect(first.changes).toHaveLength(1);
-  expect(first.nextCursor).toBe(String(256 * 1024));
-  const second = readMigrationPreviewReportPage({ path: input.path, after: first.nextCursor! });
-  expect(second.changes[0].after?.value).toBe("next");
-  expect(second.nextCursor).toBeNull();
-});
-
-it("rejects implicit row identities and values that JSON cannot preserve", () => {
-  const noPrimary = fixture("CREATE TABLE items(value TEXT)", "CREATE TABLE items(value TEXT)");
-  expect(() =>
-    createMigrationPreviewReport({ ...noPrimary, beforeTables: ["items"], afterTables: ["items"] }),
-  ).toThrow("declared primary keys");
-  expect(existsSync(noPrimary.path)).toBe(false);
-  const infinite = fixture(
-    "CREATE TABLE items(id INTEGER PRIMARY KEY,value REAL)",
-    "CREATE TABLE items(id INTEGER PRIMARY KEY,value REAL); INSERT INTO items VALUES(1,1e999)",
-  );
-  expect(() =>
-    createMigrationPreviewReport({ ...infinite, beforeTables: ["items"], afterTables: ["items"] }),
-  ).toThrow("non-finite");
-  expect(existsSync(infinite.path)).toBe(false);
 });

@@ -15,6 +15,9 @@ import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
 import { widgetSize } from "./canvasPlacement";
 import { fitCamera, viewport, world } from "./stageGeometry";
 import type { Bounds, MoveInput, Placement } from "./types";
+import { playSound } from "../sound";
+
+vi.mock("../sound", () => ({ playSound: vi.fn() }));
 
 // A slow run would turn a quick pan into a flick. Tests that flick set their own event times.
 // React reads the clock itself when an event's time is 0.
@@ -38,9 +41,9 @@ const placements: Placement[] = [
   { id: "room", source: { kind: "room" }, z: 2, bounds: { ...stock, x: 300 } },
 ];
 
-function setup(overlay?: ReactNode, wheelZoom = true) {
+function setup(overlay?: ReactNode, wheelZoom = true, zoom = initial.zoom) {
   const ref = createRef<CanvasStageHandle>();
-  const camera = { current: initial };
+  const camera = { current: { ...initial, zoom } };
   const zoomLabel = { current: document.createElement("button") };
   const rendered = vi.fn();
   const stageCommits = vi.fn();
@@ -468,6 +471,55 @@ it("lines a dragged widget up with its neighbor, saves what it shows and clears 
   expect(move).toHaveBeenCalledExactlyOnceWith(...stockMoved({ x: 300, y: 260 }));
 });
 
+it("ticks once when a guide engages and sounds every drop of a dragged widget", () => {
+  const { stage, grip } = setup();
+  const played = vi.mocked(playSound);
+  played.mockClear();
+  // A click that slips, then a free drag someone takes back.
+  fireEvent.pointerDown(grip, press);
+  fireEvent.pointerMove(stage, { ...press, clientY: press.clientY + 1 });
+  fireEvent.pointerUp(stage, { ...press, clientY: press.clientY + 1 });
+  fireEvent.pointerDown(grip, press);
+  fireEvent.pointerMove(stage, { ...press, clientX: press.clientX + 60, ctrlKey: true });
+  fireEvent.pointerCancel(stage, press);
+  expect(played).not.toHaveBeenCalled();
+
+  fireEvent.pointerDown(grip, press);
+  fireEvent.pointerMove(stage, nearRoom);
+  for (const slip of [1, 2, 1])
+    fireEvent.pointerMove(stage, { ...nearRoom, clientX: nearRoom.clientX + slip });
+  expect(played.mock.calls).toEqual([["snap"]]);
+  fireEvent.pointerCancel(stage, nearRoom);
+  // The next drag starts over.
+  fireEvent.pointerDown(grip, press);
+  fireEvent.pointerMove(stage, nearRoom);
+  expect(played.mock.calls).toEqual([["snap"], ["snap"]]);
+  fireEvent.pointerUp(stage, nearRoom);
+  expect(played.mock.calls).toEqual([["snap"], ["snap"], ["drop"]]);
+
+  // One taken away and put back where it was still lands.
+  played.mockClear();
+  fireEvent.pointerDown(grip, press);
+  fireEvent.pointerMove(stage, { ...press, clientX: press.clientX + 60, ctrlKey: true });
+  fireEvent.pointerMove(stage, { ...press, ctrlKey: true });
+  fireEvent.pointerUp(stage, { ...press, ctrlKey: true });
+  expect(played.mock.calls).toEqual([["drop"]]);
+});
+
+it("ticks once while a widget stays lined up with one just as wide, whichever edge is nearer", () => {
+  const { stage, grip } = setup(undefined, true, 0.9);
+  const played = vi.mocked(playSound);
+  played.mockClear();
+  fireEvent.pointerDown(grip, press);
+  for (let x = 335; x <= 349; x += 1)
+    fireEvent.pointerMove(stage, {
+      ...press,
+      clientX: press.clientX + x,
+      clientY: press.clientY + 40,
+    });
+  expect(played.mock.calls).toEqual([["snap"]]);
+});
+
 it("turns snapping off and on with the modifier while the pointer stays still", () => {
   const { stage, app, grip, move } = setup();
   fireEvent.pointerDown(grip, press);
@@ -506,8 +558,9 @@ it("never moves a widget to a neighbor on a click or an arrow key", () => {
   expect(move).toHaveBeenCalledExactlyOnceWith(...stockMoved({ y: 188 }, "key"));
 });
 
-it("snaps a resized edge without moving the opposite one", () => {
+it("snaps a resized edge without moving the opposite one, and has nothing to drop", () => {
   const { stage, app, move } = setup();
+  vi.mocked(playSound).mockClear();
   const to = { ...press, clientX: press.clientX - 65, clientY: press.clientY };
   fireEvent.pointerDown(app.querySelector("[data-cv-edge=e]")!, press);
   fireEvent.pointerMove(stage, to);
@@ -515,6 +568,7 @@ it("snaps a resized edge without moving the opposite one", () => {
   expect(app.style.width).toBe("360px");
   fireEvent.pointerUp(stage, to);
   expect(move).toHaveBeenCalledExactlyOnceWith(...stockMoved({ width: 360 }, "resize"));
+  expect(vi.mocked(playSound).mock.calls).toEqual([["snap"]]);
 });
 
 it("lifts a widget only for a real move and settles it from the scale on screen", () => {

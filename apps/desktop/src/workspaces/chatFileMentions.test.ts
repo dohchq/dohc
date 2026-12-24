@@ -42,7 +42,6 @@ function harness(kind: "workspace" | "share" = "workspace") {
         }
       : {}),
   } as RegistryEntry;
-  let generation = 1;
   const fileMentionsPage = vi.fn(async () => page());
   const withAuthority = vi.fn(async (work: () => Promise<unknown>) => work());
   const scope = {
@@ -60,7 +59,7 @@ function harness(kind: "workspace" | "share" = "workspace") {
     requireChatScope,
     syncWorkspaceSharedChannels: sync,
     readWorkspace: () => workspace,
-    principalGeneration: () => generation,
+    principalGeneration: () => 1,
   });
   return {
     read,
@@ -70,9 +69,6 @@ function harness(kind: "workspace" | "share" = "workspace") {
     withAuthority,
     change: (patch: Partial<RegistryEntry>) => {
       workspace = { ...workspace, ...patch };
-    },
-    changePrincipal: () => {
-      generation++;
     },
   };
 }
@@ -84,6 +80,7 @@ describe("chat mention page authority", () => {
     expect(h.sync).not.toHaveBeenCalled();
     expect(h.fileMentionsPage).not.toHaveBeenCalled();
   });
+
   it("uses only the projected share store and hides out-of-selector and reserved identities", async () => {
     const h = harness("share");
     const projected = page(["notes/a.md", "private/b.md", ".dohc/secret"]);

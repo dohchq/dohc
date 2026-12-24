@@ -2,15 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use dohc_engine_domain::chats::CHAT_THREAD_HEADER_MESSAGE_ID;
 use dohc_engine_domain::{
-    AGENT_CHANNEL_NAME, AGENT_CHANNEL_WIRE_ID, ChatActorKind, ChatChannelKind, ChatReactionState,
-    ChatThreadLane, DeleteTextFile, GENERAL_CHANNEL_WIRE_ID, LinkedChatStore,
-    MAX_SECRET_FILE_BYTES, ResolveDecision, SECRET_IV_BYTES, SECRET_TAG_BYTES, SendMessage,
-    SetReaction, StartChannelThread, VersionedTextStore, channel_slug_for_name,
+    AGENT_CHANNEL_NAME, AGENT_CHANNEL_WIRE_ID, ChatActorKind, ChatChannelKind, ChatThreadLane,
+    DeleteTextFile, GENERAL_CHANNEL_WIRE_ID, LinkedChatStore, MAX_SECRET_FILE_BYTES,
+    SECRET_IV_BYTES, SECRET_TAG_BYTES, SendMessage, StartChannelThread, VersionedTextStore,
+    channel_slug_for_name,
 };
 use dohc_engine_storage::{EngineStore, FaultPoint, NoFaults, TxnOutcome};
-use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path, flip_byte, open_store};
+use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path, open_store};
 use rusqlite::{OptionalExtension, params};
 use serde_json::json;
 
@@ -1311,7 +1310,6 @@ mod version;
 mod ydoc_base;
 mod ydoc_cache;
 mod ydoc_drain;
-mod ydoc_live_echo;
 mod ydoc_projection_authors;
 mod ydoc_restore;
 

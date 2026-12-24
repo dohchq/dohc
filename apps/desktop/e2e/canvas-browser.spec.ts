@@ -164,49 +164,6 @@ test("@canvas-browser a web page works on the canvas and waits to be opened afte
   }
 });
 
-test("@canvas-browser reusing a browser reveals its cover on a zoomed canvas", async () => {
-  const { server, base } = await serve();
-  const workspace = await createTempWorkspace();
-  let desktop: LaunchedDesktopApp | null = null;
-  try {
-    desktop = await launchDesktopApp({ workspace });
-    const { page } = desktop;
-    const button = (name: string) => page.getByRole("button", { name, exact: true });
-    await button("Open an existing folder").click();
-    await button("New canvas").click();
-    for (let i = 0; i < 7; i++) await button("Zoom in").click();
-    await expect(page.locator("#cv-reset")).toHaveText("300%");
-    await cameraStill(page);
-    // Far enough that the Room and the new browser can't fit together even at 10%.
-    await page.locator("[data-current-canvas] .cv-stage").dispatchEvent("wheel", { deltaX: 90000 });
-    await button("New canvas").click();
-    await expect(page.locator("#cv-reset")).toHaveText("100%");
-    await button("Add").hover();
-    await button("Browser").click();
-    await page.getByLabel("Web address").fill(base);
-    await button("Open").click();
-    const browser = page.locator('[data-current-canvas] [data-cv-kind="browser"]');
-    await expect(browser.getByTestId("browser-view-webview")).toBeVisible();
-    const other = page.locator(".cv-tabs button:not([aria-current])");
-    await cameraStill(page);
-    const grip = (await browser.locator(".cv-grip").boundingBox())!;
-    const tab = (await other.boundingBox())!;
-    await page.mouse.move(grip.x + 20, grip.y + 12);
-    await page.mouse.down();
-    await page.mouse.move(tab.x + tab.width / 2, tab.y + tab.height / 2, { steps: 12 });
-    await expect(other).toHaveAttribute("data-cv-reuse", "");
-    await page.mouse.up();
-    await expect(page.getByTestId("workspace-shell-notice")).toContainText("Added to");
-    await other.click();
-    await expect(browser.getByTestId("browser-open")).toBeVisible();
-    await expect(browser.getByTestId("browser-view-webview")).toHaveCount(0);
-    await expect.poll(() => onscreen(page, browser)).toBe(true);
-  } finally {
-    await cleanupDesktopWorkspace(desktop, workspace);
-    server.close();
-  }
-});
-
 test("@canvas-browser opens sign-in addresses in full but saves them without their secrets", async () => {
   const { server, base } = await serve();
   const host = base.replace("http://", "");

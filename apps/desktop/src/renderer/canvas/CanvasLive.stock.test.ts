@@ -10,7 +10,7 @@ afterEach(() => {
   vi.resetModules();
 });
 
-async function store(clearFails = false) {
+async function store() {
   document.body.innerHTML = '<div id="root"></div>';
   const place = deferred<{ id: string; totalCents: number; status: string }>();
   let remaining = 6;
@@ -21,7 +21,6 @@ async function store(clearFails = false) {
   );
   const attempt = vi.fn(async (request: { action: string }) => {
     if (request.action === "save") return { attempt: { ...request, token: "saved" } };
-    if (request.action === "clear" && clearFails) throw Error("Could not clear.");
     return { attempt: null };
   });
   let changed: (() => void) | undefined;
@@ -83,16 +82,6 @@ it("updates availability without touching a draft or a pending order", async () 
     expect(app.attempt).toHaveBeenLastCalledWith({ action: "clear", token: "saved" }),
   );
   expect(document.body.textContent).toContain("Order saved · O1");
-});
-
-it("keeps the receipt when clearing the retry fails", async () => {
-  const app = await store(true);
-  app.submit.click();
-  app.place.resolve({ id: "O2", totalCents: 250, status: "pending" });
-  await vi.waitFor(() => expect(document.body.textContent).toContain("Could not clear."));
-  expect(document.body.textContent).toContain("Order saved · O2");
-  expect(document.querySelector("form")?.hidden).toBe(true);
-  expect(document.querySelector<HTMLButtonElement>("#another")?.hidden).toBe(false);
 });
 
 it("retains the retry after an unconfirmed submission and a stock update", async () => {

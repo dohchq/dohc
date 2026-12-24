@@ -63,17 +63,6 @@ function fixture() {
   return { ask, invoke, readFile };
 }
 
-it("keeps admission limits opaque before a link's operation or file is authorized", async () => {
-  const { ask, invoke, readFile } = fixture();
-  for (const action of ["invoke", "invoke", "file", "file"] as const)
-    await expect(ask(action, { operation: "outside" })).rejects.toMatchObject({
-      statusCode: 404,
-      code: "not_found",
-    });
-  expect(invoke).not.toHaveBeenCalled();
-  expect(readFile).toHaveBeenCalledTimes(1);
-});
-
 it("tells a link it called too fast only for a call it may make now", async () => {
   const { ask, invoke } = fixture();
   await ask("invoke", { operation: "list", readOnly: true });

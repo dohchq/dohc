@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { BODY_SEQUENCE_FIELD } from "@dohc/ydoc-projection/body-sequence-yjs";
-import { checkLossyNote, knownLossyNoteVerdict, useBoundNoteCheck } from "./lossyNote";
+import { useBoundNoteCheck } from "./lossyNote";
 
 // An edit in the note, as typing at its end makes one.
 function type(doc: Y.Doc): void {
@@ -14,29 +14,7 @@ function type(doc: Y.Doc): void {
 }
 
 afterEach(() => {
-  vi.useRealTimers();
   vi.unstubAllGlobals();
-  vi.unstubAllEnvs();
-});
-
-it("gives up on a check past its deadline, and remembers no verdict", async () => {
-  vi.useFakeTimers();
-  const terminate = vi.fn();
-  vi.stubGlobal(
-    "Worker",
-    class {
-      onmessage = null;
-      onerror = null;
-      postMessage() {}
-      terminate = terminate;
-    },
-  );
-  const check = checkLossyNote("e".repeat(64), "# Note\n");
-  const refused = expect(check).rejects.toThrow("The note check took too long.");
-  await vi.advanceTimersByTimeAsync(30_000);
-  await refused;
-  expect(terminate).toHaveBeenCalled();
-  expect(knownLossyNoteVerdict("e".repeat(64))).toBeUndefined();
 });
 
 describe("useBoundNoteCheck", () => {

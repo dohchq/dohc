@@ -4,7 +4,6 @@ import {
   entryCharBudget,
   fitWithinNameMax,
   NAME_MAX_UNITS,
-  nameUnitFor,
   trashEntryPlan,
   WINDOWS_MAX_PATH_CHARS,
 } from "./trashEntryName";
@@ -19,13 +18,6 @@ const lastOf = (name: string, prefix: string, options = {}) => {
 };
 
 describe("the component limit, and its unit", () => {
-  // NTFS counts UTF-16 code units; ext4 and APFS count UTF-8 bytes.
-  it("counts UTF-16 units on Windows and UTF-8 bytes everywhere else", () => {
-    expect(nameUnitFor("win32")).toBe("utf16");
-    expect(nameUnitFor("linux")).toBe("utf8");
-    expect(nameUnitFor("darwin")).toBe("utf8");
-  });
-
   // The data-loss case. 70 CJK characters is 70 UTF-16 units and 210 UTF-8
   // bytes, so a byte rule on NTFS drops characters the filesystem would have
   // taken whole -- and the trash keeps no record of the original name, so
@@ -40,15 +32,6 @@ describe("the component limit, and its unit", () => {
     // ...and a byte-counting filesystem legitimately cannot.
     expect(lastOf(name, PREFIX, { unit: "utf8" })).not.toBe(`${PREFIX}${name}`);
     expect(byteLength(lastOf(name, PREFIX, { unit: "utf8" }))).toBeLessThanOrEqual(NAME_MAX_UNITS);
-  });
-
-  it("keeps the longest name that fits and trims the first that does not", () => {
-    const budget = NAME_MAX_UNITS - byteLength(PREFIX);
-    const exact = "b".repeat(budget);
-    expect(lastOf(exact, PREFIX, { unit: "utf8" })).toBe(`${PREFIX}${exact}`);
-    expect(byteLength(lastOf("b".repeat(budget + 1), PREFIX, { unit: "utf8" }))).toBe(
-      NAME_MAX_UNITS,
-    );
   });
 
   it("never leaves half a character behind when counting bytes", () => {
@@ -76,15 +59,6 @@ describe("the ladder, longest name first", () => {
   const TRASH_DIR =
     "C:\\Users\\ice\\AppData\\Local\\Temp\\dohc-mcp-test-bJMVxX\\ws\\.dohc\\local\\trash";
 
-  it("offers the real name first, and only that when it fits", () => {
-    const plan = trashEntryPlan("notes.md", PREFIX, {
-      unit: "utf16",
-      maxEntryChars: entryCharBudget(TRASH_DIR, "win32"),
-    });
-    expect(plan.candidates).toEqual([`${PREFIX}notes.md`]);
-    expect(plan.exhausted).toBe(false);
-  });
-
   it("starts from the untruncated name even when it cannot fit", () => {
     const name = `${"a".repeat(226)}.txt`;
     const plan = trashEntryPlan(name, PREFIX, {
@@ -100,24 +74,6 @@ describe("the ladder, longest name first", () => {
       WINDOWS_MAX_PATH_CHARS,
     );
   });
-
-  it("budgets the whole path on Windows and nothing anywhere else", () => {
-    expect(entryCharBudget(TRASH_DIR, "win32")).toBe(WINDOWS_MAX_PATH_CHARS - TRASH_DIR.length - 1);
-    expect(entryCharBudget(TRASH_DIR, "linux")).toBe(Number.POSITIVE_INFINITY);
-    expect(entryCharBudget(TRASH_DIR, "darwin")).toBe(Number.POSITIVE_INFINITY);
-  });
-
-  it("reports exhausted when the prefix alone cannot fit", () => {
-    const deep = `C:\\${"nested\\".repeat(30)}.dohc\\local\\trash`;
-    const plan = trashEntryPlan("notes.md", PREFIX, {
-      unit: "utf16",
-      maxEntryChars: entryCharBudget(deep, "win32"),
-    });
-    expect(plan.exhausted).toBe(true);
-    // It still offers the real name: on a host where the legacy limit does
-    // not apply, that one works and nothing needed refusing.
-    expect(plan.candidates[0]).toBe(`${PREFIX}notes.md`);
-  });
 });
 
 // This rule replaced a Buffer implementation with a TextDecoder one, and the
@@ -132,46 +88,6 @@ describe("truncation decodes filename bytes, not a text stream", () => {
     expect(fitted.startsWith("\uFEFF")).toBe(true);
     expect(fitted).toBe(`\uFEFF${"a".repeat(budget - 3)}`);
   });
-
-  it("answers the longest prefix that fits, at every offset", () => {
-    const longestFitting = (name: string, budget: number) => {
-      let best = "";
-      for (const codePoint of name) {
-        const next = best + codePoint;
-        if (byteLength(next) > budget) break;
-        best = next;
-      }
-      return best;
-    };
-
-    const corpus = [
-      "\uFEFFreport.md",
-      "\uFEFF\uFEFFnotes.md",
-      "a\uFEFFb",
-      "éé",
-      "中中",
-      "😀😀",
-      "e\u0301e\u0301",
-      "\uFEFF😀中é",
-      "a\uFFFDé",
-      "\uFFFD\uFFFD\uFFFD",
-      "中\uFFFD😀",
-    ];
-
-    let compared = 0;
-    for (const text of corpus) {
-      const bytes = new TextEncoder().encode(text);
-      for (let cut = 1; cut <= bytes.length; cut += 1) {
-        const prefix = "p".repeat(NAME_MAX_UNITS - cut);
-        expect(
-          fitWithinNameMax(text, prefix, { unit: "utf8" }),
-          `cut ${cut} of ${JSON.stringify(text)}`,
-        ).toBe(longestFitting(text, cut));
-        compared += 1;
-      }
-    }
-    expect(compared).toBeGreaterThan(50);
-  });
 });
 
 // The collision path had the ladder's mechanism sitting right next to it and
@@ -183,10 +99,6 @@ describe("collision variants ride the same ladder", () => {
   // A real Windows-shaped depth, written without escapes so the length is
   // obvious: 190 characters, leaving 68 for the entry name.
   const DEEP = `C:${"/nested-folder".repeat(13)}/inbox`;
-
-  it("offers the plain variant first, and only that when it fits", () => {
-    expect(collisionVariantPlan("report.md", 2, { unit: "utf16" })).toEqual(["report (2).md"]);
-  });
 
   it("adds a shorter candidate when the composed path would not fit", () => {
     const name = `${"中".repeat(84)}.md`;

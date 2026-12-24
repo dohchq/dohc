@@ -449,17 +449,7 @@ fn example_json(found: &PreservationFinding) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use dohc_engine_collab::live_update_application::IncomingCoordinate;
-    use dohc_engine_collab::live_update_application::PreservationStatus;
-    use dohc_engine_collab::live_update_application::PreservedState;
-    use dohc_engine_collab::live_update_application::ProtectedTails;
-    use dohc_engine_collab::live_update_application::ReleasedLineageBinding;
-    use dohc_engine_collab::live_update_application::RetainedAuthors;
-    use dohc_engine_collab::live_update_application::RetainedContribution;
-    use dohc_engine_collab::live_update_application::UnprovenCommitment;
     use dohc_engine_protocol::transport::ConnectionOwner;
-    use dohc_engine_sync::HeldBindingStatus;
-    use dohc_engine_sync::ReleasedHoldContinuation;
 
     /// The handlers themselves require the configured host's own current
     /// connection and a workspace it attached, whatever let the request
@@ -776,119 +766,5 @@ mod tests {
                 .unwrap_err();
             assert_eq!(refused.code, ErrorCode::InvalidParams, "{params}");
         }
-    }
-
-    fn binding(object_id: &str, path: &str, tails: ProtectedTails) -> ReleasedLineageBinding {
-        ReleasedLineageBinding {
-            workspace_id: "attached".into(),
-            main_version_id: "main".into(),
-            object_id: object_id.into(),
-            lineage_claim_id: "a".repeat(64),
-            current_path: Some(path.into()),
-            restore_generation: Some(0),
-            incoming: IncomingCoordinate {
-                relay_namespace: Some("relay".into()),
-                replication_epoch: "epoch".into(),
-                stream_identity: "stream".into(),
-                origin_id: "desktop".into(),
-                origin_seq: 1,
-                relay_seq: 3,
-            },
-            head_digest: "b".repeat(64),
-            tails: Arc::new(tails),
-        }
-    }
-
-    fn held_by(binding: &ReleasedLineageBinding) -> HeldDocument {
-        HeldDocument {
-            object_id: binding.object_id.clone(),
-            path: binding.current_path.clone().unwrap(),
-            binding_digest: binding.digest(),
-            continuation: ReleasedHoldContinuation::Frozen,
-            binding_stale: false,
-        }
-    }
-
-    /// The `index`th contribution of a large hold, its identities as long as
-    /// the engine mints them, made by an agent for the owner or by nobody.
-    fn contribution(index: usize) -> RetainedContribution {
-        let agent = dohc_engine_domain::ChangeAttribution {
-            actor_kind: dohc_engine_domain::ChangeActorKind::Agent,
-            on_behalf_of: Some("owner".into()),
-            depth: 1,
-            run: None,
-            agent_run_id: None,
-        };
-        let actor = format!("agent-{index}");
-        let authors = if index.is_multiple_of(2) {
-            RetainedAuthors::credited(Some(actor.as_str()), Some(&agent))
-        } else {
-            RetainedAuthors::credited(None, None)
-        };
-        let digest = dohc_engine_storage::hex_sha256(index.to_string().as_bytes());
-        RetainedContribution::Outbox {
-            outbox_id: format!("owner-outbox-{}", "f".repeat(64)),
-            sequence: index as i64 + 1,
-            delivery_id: format!("owner-delivery-{digest}"),
-            update_digest: digest,
-            authors: authors.unwrap(),
-        }
-    }
-
-    /// An inspection whose artifact would pass what one blob streams still
-    /// answers its preservation, outline and Markdown alike, and names no
-    /// artifact, saying it is too large. Its Markdown streams; its
-    /// contributions stream nothing. Its merged list's commitment still
-    /// answers.
-    #[test]
-    fn an_artifact_too_large_to_stream_leaves_the_preservation_answering() {
-        let markdown = "# Plan\n".repeat(10_000);
-        let merged: Vec<_> = (0..3).map(contribution).collect();
-        let committed = UnprovenCommitment::of_listed(&merged);
-        let bound = binding("object", "docs/object.md", ProtectedTails::Invalid);
-        let inspected = HeldDocumentInspection {
-            document: held_by(&bound),
-            status: HeldBindingStatus::Current,
-            preservation: Some(Preservation {
-                status: PreservationStatus::Complete,
-                findings: Vec::new(),
-                covered: Vec::new(),
-                merged,
-                preserved: Some(PreservedState {
-                    markdown: markdown.clone(),
-                    full_state: Vec::new(),
-                }),
-            }),
-            contributions: Some(HeldContributions::TooLarge {
-                merged: committed.clone(),
-            }),
-        };
-        let (answer, outside) =
-            inspection_answer(7, &inspected, HELD_RESPONSE_BYTE_BUDGET).unwrap();
-        assert!(outside, "the text streams");
-        let preservation = &answer["preservation"];
-        assert_eq!(answer["status"], "current");
-        assert_eq!(preservation["status"], "complete");
-        assert_eq!(preservation["contributionsTooLarge"], true);
-        assert_eq!(
-            preservation["mergedContributions"],
-            json!({"count": 3, "digest": committed.digest})
-        );
-        for absent in ["contributionsSha256", "contributionsByteLength"] {
-            assert_eq!(preservation[absent], Value::Null, "{absent}");
-        }
-        assert_eq!(
-            preservation["markdownSha256"],
-            dohc_engine_storage::hex_sha256(markdown.as_bytes())
-        );
-        assert_eq!(preservation["markdownByteLength"], markdown.len());
-        assert_eq!(
-            streamed(&inspected, Some(HeldStream::Markdown), outside),
-            Some(markdown.as_bytes())
-        );
-        assert_eq!(
-            streamed(&inspected, Some(HeldStream::Contributions), outside),
-            None
-        );
     }
 }

@@ -171,6 +171,49 @@ describe("cloud credential store", () => {
     expect(await login.logout()).toBeNull();
   });
 
+  it("lets Disconnect say it removed a sign-in it couldn't read, and nothing when there was none", async () => {
+    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
+    const login = createCloudLogin({ store });
+    expect(await login.logout()).toBeNull();
+    await store.save(credentials);
+    await writeFile(credentialFile(), '{"version":1,"serverUrl":');
+    expect(await login.status()).toEqual({ connected: false });
+    expect(await login.logout()).toBe("unreadable");
+    expect(await login.logout()).toBeNull();
+  });
+
+  it("has nothing to end for a deleted account whose token it can't read", async () => {
+    await createCloudCredentialStore({ dir, cipher: fakeCipher }).save(credentials);
+    // No cipher, as when the keychain is gone.
+    const store = createCloudCredentialStore({ dir });
+    const { serverUrl, userId } = credentials;
+    await store.saveDeletedAccounts([{ serverUrl, userId }]);
+    expect(await createCloudLogin({ store }).logout()).toBeNull();
+    expect(await store.loadAccount()).toBeNull();
+  });
+
+  it.each([
+    ["no token", { token: undefined }],
+    ["an empty token", { token: "" }],
+    ["no token or email", { token: undefined, email: undefined }],
+  ])("has nothing to end for a deleted account saved with %s", async (_name, damage) => {
+    const { serverUrl, userId } = credentials;
+    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
+    await store.saveDeletedAccounts([{ serverUrl, userId }]);
+    await writeFile(credentialFile(), JSON.stringify({ version: 1, ...credentials, ...damage }));
+    expect(await createCloudLogin({ store }).logout()).toBeNull();
+  });
+
+  it.each([
+    ["an address too long for the notice", { serverUrl: `https://${"a".repeat(2048)}.test` }],
+    ["no email", { email: undefined }],
+  ])("lets Disconnect say it couldn't read a sign-in saved with %s", async (_name, damage) => {
+    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
+    await writeFile(credentialFile(), JSON.stringify({ version: 1, ...credentials, ...damage }));
+    expect(await store.load()).toBeNull();
+    expect(await createCloudLogin({ store }).logout()).toBe("unreadable");
+  });
+
   it("writes atomically and leaves no temp file behind", async () => {
     const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
     await store.save(credentials);

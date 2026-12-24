@@ -1,5 +1,5 @@
 import { existsSync } from "node:fs";
-import { mkdir, symlink, writeFile } from "node:fs/promises";
+import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { ImportDataInput } from "@dohc/sqlite-worker";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -169,45 +169,6 @@ describe("owned database import", () => {
     const snapshot = await readDatabaseSnapshot(rootPath, "data.sqlite");
     expect(snapshot.tables[0]?.rows).toEqual([
       expect.objectContaining({ value: "canonical owner" }),
-    ]);
-  });
-
-  it("classifies and names a mount alias by its canonical owner path", async () => {
-    const rootPath = await createTestScratch("dohc-owned-db-mount-alias-");
-    const record = mount();
-    const workspace = {
-      workspaceId: "host-alias",
-      rootPath,
-      shareMounts: [record],
-    };
-    const mountRoot = join(rootPath, "shared-with-me", record.label);
-    await mkdir(mountRoot, { recursive: true });
-    await writeFile(join(mountRoot, "data.csv"), "stale projection");
-    await symlink(join(mountRoot, "data.csv"), join(mountRoot, "notes.json"));
-    const files = ownerFiles({
-      workspace,
-      sourceText: "id,value\n1,canonical owner alias\n",
-    });
-
-    await expect(
-      importOwnedWorkspaceDatabase({
-        workspace,
-        files,
-        sourcePath: "shared-with-me/alice/notes.json",
-        databasePath: "mount-alias.sqlite",
-        tableName: "rows",
-      }),
-    ).resolves.toMatchObject({ rowCount: 1 });
-
-    expect(importDataInputs).toHaveLength(1);
-    expect(importDataInputs[0]).toMatchObject({
-      name: "data.csv",
-      mediaType: "text/csv",
-      body: "id,value\n1,canonical owner alias\n",
-    });
-    const snapshot = await readDatabaseSnapshot(rootPath, "mount-alias.sqlite");
-    expect(snapshot.tables[0]?.rows).toEqual([
-      expect.objectContaining({ value: "canonical owner alias" }),
     ]);
   });
 

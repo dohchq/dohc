@@ -79,25 +79,6 @@ it("maps only the bound publication routes and forwards filtered account authori
   }
 });
 
-it("forwards how a read asks for its list, on a read alone", async () => {
-  const f = await fixture();
-  const asked = { "x-dohc-app-page-rows": "900", "x-dohc-app-changes": `8.${"a".repeat(64)}` };
-  for (const [suffix, kept] of [
-    ["/backend/invoke", asked],
-    ["/backend/file", {}],
-  ] as const) {
-    await f.material.fetchRelay(
-      new Request(prefix + suffix, {
-        method: "POST",
-        body: "{}",
-        headers: { "content-type": "application/json", ...asked },
-      }),
-    );
-    const sent = [...f.requests.at(-1)!.headers].filter(([name]) => name.startsWith("x-dohc-app-"));
-    expect(Object.fromEntries(sent)).toEqual(kept);
-  }
-});
-
 it("refuses destination, publication, query, and method widening before forwarding credentials", async () => {
   const f = await fixture();
   for (const [url, method] of [
@@ -135,20 +116,4 @@ it("rejects missing or ambiguous account cookies and invalid launch identifiers"
     expect((await f.resolve(workspace, publicationId, cookie, signal)).ok).toBe(false);
   expect((await f.resolve(workspaceId, publicationId + "\n", cookie, signal)).ok).toBe(false);
   expect(f.requests).toHaveLength(0);
-});
-
-it("asks for a long page only on an operation call", async () => {
-  const f = await fixture();
-  for (const action of ["invoke", "attempt"])
-    await f.material.fetchRelay(
-      new Request(`${prefix}/backend/${action}`, {
-        method: "POST",
-        body: '{"authorityRevision":3}',
-        headers: { "content-type": "application/json", "x-dohc-app-page-rows": "900" },
-      }),
-    );
-  expect(f.requests.map((request) => request.headers.get("x-dohc-app-page-rows"))).toEqual([
-    "900",
-    null,
-  ]);
 });

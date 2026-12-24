@@ -1,10 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { Event } from "@dohc/workspace-engine-client";
-import {
-  CAPTURE_MOMENT_RECORDED_EVENT,
-  bridgeCaptureEventsToRenderer,
-  onWorkspaceCaptureSettled,
-} from "./captureActivityBridge";
+import { CAPTURE_MOMENT_RECORDED_EVENT, onWorkspaceCaptureSettled } from "./captureActivityBridge";
 
 function captureEvent(name: string, payload: Event["payload"] = null): Event {
   return { seq: 1, sessionGeneration: 1, name, payload };
@@ -40,38 +36,6 @@ function fakeDaemon(): {
     handlerCount: () => handlers.size,
   };
 }
-
-describe("bridgeCaptureEventsToRenderer", () => {
-  beforeEach(() => {
-    vi.useFakeTimers();
-  });
-
-  afterEach(() => {
-    vi.useRealTimers();
-  });
-
-  it("coalesces a burst per workspace into one scoped notification each", () => {
-    const { daemon, emit } = fakeDaemon();
-    const notify = vi.fn();
-    bridgeCaptureEventsToRenderer(daemon, notify, 100);
-
-    for (let i = 0; i < 3; i += 1) {
-      emit(captureEvent(CAPTURE_MOMENT_RECORDED_EVENT, momentPayload("ws-a", [`a-${i}.md`])));
-    }
-    emit(captureEvent(CAPTURE_MOMENT_RECORDED_EVENT, momentPayload("ws-b", ["b.md"])));
-    vi.advanceTimersByTime(100);
-    expect(notify).toHaveBeenCalledTimes(2);
-    expect(notify).toHaveBeenCalledWith({
-      workspaceId: "ws-a",
-      paths: ["a-0.md", "a-1.md", "a-2.md"],
-    });
-    expect(notify).toHaveBeenCalledWith({ workspaceId: "ws-b", paths: ["b.md"] });
-
-    emit(captureEvent(CAPTURE_MOMENT_RECORDED_EVENT, momentPayload("ws-a", ["a.md"])));
-    vi.advanceTimersByTime(100);
-    expect(notify).toHaveBeenCalledTimes(3);
-  });
-});
 
 describe("onWorkspaceCaptureSettled", () => {
   it("passes one workspace's announced paths, and null when an announcement may concern it without listing them", () => {

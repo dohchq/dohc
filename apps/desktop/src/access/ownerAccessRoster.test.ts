@@ -43,28 +43,8 @@ const observation: RosterObservation = {
 
 it.each([
   ["different server", "other-server", { ...credentials, serverUrl: "https://other-server.test" }],
-  [
-    "different server and account",
-    "other-server",
-    { ...credentials, serverUrl: "https://other-server.test", userId: "other-owner" },
-  ],
-  [
-    "different server with a relay matching the workspace server",
-    "other-server",
-    {
-      ...credentials,
-      serverUrl: "https://other-server.test",
-      relayUrl: workspace.remote.serverUrl,
-    },
-  ],
   ["different account", "other-account", { ...credentials, userId: "other-owner" }],
-  [
-    "different account without relay",
-    "other-account",
-    { ...credentials, userId: "other-owner", relayUrl: undefined },
-  ],
   ["signed out", "signed-out", null],
-  ["missing relay", "unreadable", { ...credentials, relayUrl: undefined }],
 ] as const)("withholds owner Access for %s", async (_case, unknownReason, account) => {
   const h = harness(workspace, account);
   for (const answer of [

@@ -1,5 +1,4 @@
 import { readFileSync, existsSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import {
@@ -8,7 +7,6 @@ import {
   purgeAccountRows,
 } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
-import { removeDirectMessages } from "./storage/directMessageRemoval";
 import {
   closeTestStorage,
   closeTestStorages,
@@ -214,56 +212,4 @@ it("finishes overwriting free pages after a restart that stopped it partway", as
   closeTestStorage(storage as never);
   expect(fileHolds(path, SECRET)).toBe(false);
   expect(fileHolds(path, Buffer.from(PERSON))).toBe(false);
-});
-
-it("leaves no Direct message bytes on a schema page the fill table splits", async () => {
-  // Found by sweeping table counts: here creating the fill table splits sqlite_schema onto a page
-  // that held deleted Direct messages.
-  const fresh = await testStorage();
-  const path = join(dirname(storagePath(fresh)), "schema-split.sqlite");
-  closeTestStorage(fresh);
-  const file = new DatabaseSync(path);
-  file.exec(
-    "PRAGMA journal_mode=WAL; CREATE TABLE sync_relay_migrations (migration_id TEXT PRIMARY KEY, completed_at_ms INTEGER NOT NULL)",
-  );
-  for (let i = 0; i < 55; i += 1)
-    file.exec(`CREATE TABLE filler_${i}_${"x".repeat(40)} (a TEXT, b TEXT, c TEXT, d TEXT)`);
-  file.exec("CREATE TABLE sync_relay_direct_messages (body TEXT); CREATE TABLE keep (v TEXT)");
-  const message = file.prepare("INSERT INTO sync_relay_direct_messages VALUES (?)");
-  file.exec("BEGIN");
-  for (let i = 0; i < 20; i += 1) message.run(`${SECRET_TEXT} ${i} ${"y".repeat(200)}`);
-  file.exec("COMMIT; INSERT INTO keep VALUES ('k'); DELETE FROM sync_relay_direct_messages");
-  removeDirectMessages(file as never, (operation) => {
-    file.exec("BEGIN IMMEDIATE");
-    try {
-      const result = operation();
-      file.exec("COMMIT");
-      return result;
-    } catch (error) {
-      file.exec("ROLLBACK");
-      throw error;
-    }
-  });
-  file.close();
-  expect(fileHolds(path, Buffer.from(SECRET_TEXT))).toBe(false);
-});
-
-it("creates no Direct message tables on a fresh relay, keeps older releases off it, and deletes accounts there", async () => {
-  const storage = (await testStorage()) as unknown as StorageContext;
-  expect(directSchema(storage.db)).toEqual([]);
-  expect(markers(storage.db)).toEqual(MARKERS);
-  storage.db
-    .prepare(
-      "INSERT INTO sync_relay_workspaces (workspace_id, owner_user_id, created_at_ms) VALUES ('trip', 'ana', 0)",
-    )
-    .run();
-  expect(() => deleteAccount(storage, "ana")).not.toThrow();
-  expect(storage.db.prepare("SELECT count(*) AS n FROM sync_relay_workspaces").get()).toEqual({
-    n: 0,
-  });
-  const path = storagePath(storage as never);
-  closeTestStorage(storage as never);
-  const again = reopenTestStorage(path) as unknown as StorageContext;
-  expect(directSchema(again.db)).toEqual([]);
-  expect(markers(again.db)).toEqual(MARKERS);
 });

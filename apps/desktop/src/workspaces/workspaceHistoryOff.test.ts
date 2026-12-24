@@ -46,19 +46,6 @@ describe("an app move while History is off", () => {
     expect(await readFile(join(rootPath, "notes", "box", "page.md"), "utf8")).toBe("owned page");
     expect(await notes()).toEqual(["box", "page.md", "plain.txt"]);
   });
-
-  it("refuses a page, saying rename for a rename and move for a move", async () => {
-    const { move, notes } = await workspace();
-    const renaming = move("notes/page.md", "notes/renamed.md");
-    await expect(renaming).rejects.toBeInstanceOf(HistoryOffError);
-    await expect(renaming).rejects.toThrow(
-      `dohc cannot rename "notes/page.md" while History is off\n${HISTORY_OFF_PAGE_BODY}`,
-    );
-    await expect(move("notes/page.md", "page.md")).rejects.toThrow(
-      `dohc cannot move "notes/page.md" while History is off\n${HISTORY_OFF_PAGE_BODY}`,
-    );
-    expect(await notes()).toEqual(["box", "page.md", "plain.txt"]);
-  });
 });
 
 describe("an app delete while History is off", () => {

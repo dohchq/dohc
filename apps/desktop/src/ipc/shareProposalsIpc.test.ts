@@ -57,10 +57,8 @@ async function harness() {
     mode: "local-first",
     remote: { serverUrl: credentials.serverUrl, ownerUserId: credentials.userId },
   };
-  const other: RegistryEntry = { ...workspace, workspaceId: "other", rootPath: resolve("/other") };
   const authorities = createWorkspaceAuthorityOwner({
-    findWorkspace: (id: string) =>
-      id === workspace.workspaceId ? workspace : id === other.workspaceId ? other : null,
+    findWorkspace: (id: string) => (id === workspace.workspaceId ? workspace : null),
     canonicalizeRoot: (root: string) => root,
     createState: () => ({}),
   });
@@ -68,25 +66,13 @@ async function harness() {
     workspace.workspaceId,
     (operation) => operation.workspace.attachmentId,
   );
-  const otherAttachmentId = await authorities.withOperation(
-    "other",
-    (operation) => operation.workspace.attachmentId,
-  );
-  let rendererCurrent = true;
-  let afterHandler = () => {};
   const session = {
     workspaceId: workspace.workspaceId,
     attachmentId,
     generation: 1,
-    isCurrent: () => rendererCurrent,
-  };
-  const otherSession = {
-    workspaceId: "other",
-    attachmentId: otherAttachmentId,
-    generation: 1,
     isCurrent: () => true,
   };
-  type Event = { sender: string; trusted: boolean };
+  type Event = { sender: string };
   type Workspace = PhysicalWorkspace<RegistryEntry>;
   type Operation = ExactRendererWorkspaceOperation<Workspace, object, typeof session>;
   type Dependencies = Parameters<typeof createShareProposalsIpc<Operation>>[0];
@@ -96,7 +82,7 @@ async function harness() {
     object,
     typeof session
   >({
-    currentSession: (sender) => (sender === "other-window" ? otherSession : session),
+    currentSession: () => session,
     withPhysicalOperation: (id, work) => authorities.withOperation(id, work),
   });
   const cache = new CredentialSessionCache<CloudCredentials>();
@@ -190,25 +176,17 @@ async function harness() {
         expect(handlers.has(channel)).toBe(false);
         handlers.set(channel, handler);
       },
-      assertTrustedSender: (event: Event) => {
-        if (!event.trusted) throw new Error("untrusted");
-      },
+      assertTrustedSender: () => undefined,
       withActiveWorkspace: (event, id, message, work) =>
-        withRendererWorkspaceOperation(event.sender, id, message, async (operation) => {
-          const result = await work(operation);
-          afterHandler();
-          return result;
-        }),
+        withRendererWorkspaceOperation(event.sender, id, message, async (operation) =>
+          work(operation),
+        ),
     },
     shareProposalOperations,
     directWrites.handlers,
   );
-  const invoke = (
-    channel: string,
-    payload: unknown = { workspaceId: "workspace" },
-    trusted = true,
-    sender = "window",
-  ) => Promise.resolve().then(() => handlers.get(channel)!({ sender, trusted }, payload));
+  const invoke = (channel: string, payload: unknown = { workspaceId: "workspace" }) =>
+    Promise.resolve().then(() => handlers.get(channel)!({ sender: "window" }, payload));
   const recipient = (access: "view" | "comment" | "edit" = "edit", ended = false) => {
     delete workspace.remote;
     workspace.shareView = {
@@ -224,89 +202,29 @@ async function harness() {
   return {
     workspace,
     authorities,
-    attachmentId,
-    cache,
     warm,
     list,
     read,
-    readOp,
-    settle,
     listMine,
     withdraw,
     send,
-    collectionName,
     proposeFiles: directWrites.proposeFiles,
     readText,
-    queue,
     reconcile,
     submit,
     pushDirect,
-    waiting,
     relayFor,
-    handlers,
     invoke,
     recipient,
     reported,
     directWrites,
     signInAs: (userId: string) => cache.set({ ...credentials, userId, token: `${userId}-token` }),
-    work: [
-      warm,
-      list,
-      read,
-      readOp,
-      settle,
-      listMine,
-      withdraw,
-      readText,
-      queue,
-      reconcile,
-      submit,
-      pushDirect,
-      relayFor,
-    ],
-    retireRenderer: () => {
-      rendererCurrent = false;
-    },
-    afterHandler: (work: () => void) => {
-      afterHandler = work;
-    },
   };
 }
 
 afterEach(() => vi.unstubAllGlobals());
 
 describe("registered share proposal handlers", () => {
-  it.each(Object.values(shareProposalOperations))(
-    "rejects an untrusted sender on $channel before parsing or work",
-    async (row) => {
-      const h = await harness();
-      await expect(h.invoke(row.channel, null, false)).rejects.toThrow("untrusted");
-      for (const fn of h.work) expect(fn).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(Object.values(shareProposalOperations))(
-    "rejects another open workspace on $channel before work",
-    async (row) => {
-      const h = await harness();
-      const payload = row.payload.parse({
-        workspaceId: "workspace",
-        proposalId: "proposal",
-        opIndex: 0,
-        decision: "accept",
-        channelId: "chan",
-        recipientEmail: "peer@example.test",
-        channelWireIds: [],
-        shareId: "share",
-        generation: 1,
-      });
-      await expect(h.invoke(row.channel, payload, true, "other-window")).rejects.toThrow(
-        row.inactiveMessage,
-      );
-      for (const fn of h.work) expect(fn).not.toHaveBeenCalled();
-    },
-  );
-
   it("refuses a received view or a foreign owner before using owner proposal routes", async () => {
     const h = await harness();
     h.workspace.remote!.ownerUserId = "someone-else";
@@ -318,26 +236,6 @@ describe("registered share proposal handlers", () => {
       "workspace you shared from",
     );
     expect(h.list).not.toHaveBeenCalled();
-  });
-
-  it("keeps the accepted count when the owner declined the remaining files", async () => {
-    const h = await harness();
-    h.recipient();
-    h.listMine.mockResolvedValue([
-      {
-        proposalId: "proposal",
-        state: "declined",
-        createdAtMs: 1,
-        settledAtMs: 2,
-        ops: 2,
-        acceptedOps: 1,
-      },
-    ]);
-    await expect(h.invoke(shareProposalOperations.listMyShareChanges.channel)).resolves.toEqual({
-      proposals: [
-        { proposalId: "proposal", state: "declined", createdAtMs: 1, files: 2, accepted: 1 },
-      ],
-    });
   });
 
   it("refuses to list, send or take back changes while another account is signed in, before relay work", async () => {

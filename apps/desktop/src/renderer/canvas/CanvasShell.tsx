@@ -101,6 +101,7 @@ import { hasBlockingModal, NOT_COLOR_ROW } from "../modalFocus";
 import { openExistingFolder } from "../NewWorkspaceCard";
 import { type HeadingTarget, type PageEditor, type ScrollTarget } from "../MarkdownView";
 import { basenameOf, isDatasetDescriptor, isHtmlPath } from "../path";
+import { playSound, setSoundOn, soundOn } from "../sound";
 import { isWorkspaceVisibilityPolicyPath } from "../../ipc/bridgeContract";
 import { foldCase } from "../workbench/quick-open-rank";
 import type { AccountDeletion } from "../shell/useAccountDeletion";
@@ -639,8 +640,7 @@ function sameFileEntries(a: readonly WorkspaceFileEntry[], b: readonly Workspace
   if (a === b) return true;
   if (a.length !== b.length) return false;
   for (let i = 0; i < a.length; i += 1)
-    if (a[i]?.path !== b[i]?.path || a[i]?.kind !== b[i]?.kind || a[i]?.icon !== b[i]?.icon)
-      return false;
+    if (a[i]?.path !== b[i]?.path || a[i]?.kind !== b[i]?.kind) return false;
   return true;
 }
 
@@ -727,6 +727,23 @@ export function CanvasListFilter<T extends { title: string }>({
       )}
       <section>{filtered.map(children)}</section>
     </>
+  );
+}
+
+function SoundChoice() {
+  const [on, setOn] = useState(soundOn);
+  return (
+    <label className="cv-choice">
+      <span>Sound</span>
+      <input
+        type="checkbox"
+        checked={on}
+        onChange={(event) => {
+          setSoundOn(event.currentTarget.checked);
+          setOn(soundOn());
+        }}
+      />
+    </label>
   );
 }
 
@@ -1611,6 +1628,16 @@ function Desk({
       paths.filter((_, i) => !found[i]),
     );
   }, [present.value]);
+  const openRoom = useRef<string>(undefined);
+  openRoom.current = current?.channel.id;
+  // Heard here, as a Room behind an expanded widget isn't drawn.
+  useEffect(
+    () =>
+      bridge().onAgentRunFinished((e) => {
+        if (e.workspaceId === workspaceId && e.channelId === openRoom.current) playSound("done");
+      }),
+    [workspaceId],
+  );
   // A new set of widget references must not cancel a pending visibility check.
   const listing = useMemo(
     () =>
@@ -3491,6 +3518,7 @@ function Desk({
                       }}
                     />
                   </label>
+                  <SoundChoice />
                   {ctx && (
                     <button className="cv-row" onClick={() => setSettingsPage("agents")}>
                       <Settings2 size={16} />

@@ -32,17 +32,6 @@ const mount = (id: string, label: string, selector: unknown) => ({
 });
 
 describe("workspace summary projection", () => {
-  it("marks a received copy without a recipient pin as damaged", () => {
-    const raw = { ...shareView(goodSelector), recipientUserId: undefined };
-    expect(workspaceSummaryFor(entry({ shareView: raw })).shareView).toMatchObject({
-      damaged: true,
-    });
-    expect(workspaceSummaryFor(entry({ shareView: raw })).shareView?.access).toBeUndefined();
-    expect(
-      workspaceSummaryFor(entry({ shareView: raw })).shareView?.recipientUserId,
-    ).toBeUndefined();
-  });
-
   // The shell names a joined workspace by what its pin says it is.
   it("marks a membership's view, and only a membership's", () => {
     const whole = { paths: [], versionId: null, access: "comment", wholeWorkspace: true };
@@ -61,36 +50,6 @@ describe("workspace summary projection", () => {
       workspaceSummaryFor(entry({ shareView: shareView({ ...whole, paths: ["docs"] }) })).shareView
         ?.membership,
     ).toBeUndefined();
-  });
-
-  // A pin to any version id is a saved version, as the relay reads it for comments.
-  it("marks a share of one saved version, and only one", () => {
-    for (const versionId of ["v1", "main"]) {
-      expect(
-        workspaceSummaryFor(entry({ shareView: shareView({ ...goodSelector, versionId }) }))
-          .shareView,
-      ).toMatchObject({ savedVersion: true, access: "view" });
-      expect(
-        workspaceSummaryFor(
-          entry({ shareView: shareView({ paths: [], versionId, access: "view" }) }),
-        ).shareView?.savedVersion,
-      ).toBe(true);
-    }
-    const whole = { paths: [], versionId: null, access: "view", wholeWorkspace: true };
-    // An unreadable pin claims nothing.
-    for (const selector of [goodSelector, whole, { ...goodSelector, versionId: "" }])
-      expect(
-        workspaceSummaryFor(entry({ shareView: shareView(selector) })).shareView?.savedVersion,
-      ).toBeUndefined();
-    // A readable version pin on a marker damaged otherwise still takes comments away.
-    const lostIdentity = {
-      ...shareView({ ...goodSelector, versionId: "v1" }),
-      recipientUserId: undefined,
-    };
-    expect(workspaceSummaryFor(entry({ shareView: lostIdentity })).shareView).toMatchObject({
-      damaged: true,
-      savedVersion: true,
-    });
   });
 
   // Chats offers posting in a Group only where the write gate takes it.

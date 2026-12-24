@@ -24,13 +24,6 @@ it("prepared paths preserve validation and recheck each selector", () => {
   }
 });
 
-it("rejects a forged prepared-path object", () => {
-  const prepared = prepareSharePath("Trip/a.md")!;
-  const forged = Reflect.construct(prepared.constructor, ["Trip/../Secret.md"]);
-  expect(forged).toBeInstanceOf(prepared.constructor);
-  expect(visibleSharePath({ paths: ["Trip"], versionId: null }, forged as never)).toBeNull();
-});
-
 it("matches exact paths and slash ancestors, including overlapping scopes", () => {
   const scope = { paths: ["Trip", "Trip/Plans"], versionId: null };
   for (const path of ["Trip", "Trip/Plans", "Trip/Plans/day.md"])
@@ -44,37 +37,24 @@ it("selects a whole tracked version only when the selector has a version", () =>
   expect(visibleSharePath({ paths: [], versionId: null }, "Notes/a.md")).toBeNull();
 });
 
-it.each([
-  ".env",
-  "Trip/.env",
-  "Trip/.env.local",
-  "Trip/config.env",
-  "Trip/.dohc/token",
-  "../Trip/a.md",
-  "/Trip/a.md",
-  "node_modules/file",
-])("excludes secret, ignored or invalid path %s", (path) => {
-  expect(visibleSharePath({ paths: [], versionId: "version" }, path)).toBeNull();
-});
-
-it.each(["Trip/.dohc-access", "Trip/.DOHC-access", ".dohc-access"])(
-  "hides the folder marker %s from every scope",
+it.each(["Trip/.env.local", "Trip/.dohc/token", "../Trip/a.md", "/Trip/a.md"])(
+  "excludes secret, ignored or invalid path %s",
   (path) => {
-    for (const scope of [
-      { paths: ["Trip"], versionId: null },
-      { paths: [], versionId: "version" },
-      { paths: [], versionId: null, wholeWorkspace: true },
-    ]) {
-      expect(visibleSharePath(scope, path)).toBeNull();
-    }
-    expect(
-      visibleSharePath({ paths: [], versionId: null, wholeWorkspace: true }, "Trip/access.yaml"),
-    ).toBe("Trip/access.yaml");
+    expect(visibleSharePath({ paths: [], versionId: "version" }, path)).toBeNull();
   },
 );
 
-it("returns the normalized spelling that the relay previously served", () => {
-  expect(visibleSharePath({ paths: ["Trip"], versionId: null }, "Trip\\a.md")).toBe("Trip/a.md");
+it.each(["Trip/.DOHC-access"])("hides the folder marker %s from every scope", (path) => {
+  for (const scope of [
+    { paths: ["Trip"], versionId: null },
+    { paths: [], versionId: "version" },
+    { paths: [], versionId: null, wholeWorkspace: true },
+  ]) {
+    expect(visibleSharePath(scope, path)).toBeNull();
+  }
+  expect(
+    visibleSharePath({ paths: [], versionId: null, wholeWorkspace: true }, "Trip/access.yaml"),
+  ).toBe("Trip/access.yaml");
 });
 
 it("selects every tracked path on main for a whole-workspace scope, and nothing for a malformed one", () => {

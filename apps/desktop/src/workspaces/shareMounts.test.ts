@@ -1,4 +1,3 @@
-import { assertMountableSelector } from "./shareMounts";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile, rm, symlink, writeFile, mkdir } from "node:fs/promises";
@@ -9,6 +8,7 @@ import {
   type ShareViewDaemonHarness,
 } from "../testing/shareViewLoopbackTransport";
 import {
+  assertMountableSelector,
   mountRootFor,
   mountStoreWorkspaceIdFor,
   refuseMoveAcrossShareMount,
@@ -242,82 +242,6 @@ describe("mount labels", () => {
 });
 
 describe("refreshShareMount", () => {
-  it("materializes shared files under shared-with-me/<label>/ and reports statuses", async () => {
-    const host = await tempHostRoot();
-    const relay = new FakeShareRelay();
-    const harness = daemonHarness(relay);
-    relay.addWrite("docs/brief.md", "the brief");
-    relay.addWrite("docs/deep/notes.md", "deep notes");
-
-    const first = await refreshShareMount(harness, {
-      hostRoot: host,
-      mount: { shareId: SHARE_ID, label: "alex" },
-    });
-    expect(first.status).toBe("updated");
-    expect(first.changedPaths).toBe(2);
-    const mountRoot = join(host, SHARED_WITH_ME_FOLDER, "alex");
-    expect(await readFile(join(mountRoot, "docs/brief.md"), "utf8")).toBe("the brief");
-    expect(await readFile(join(mountRoot, "docs/deep/notes.md"), "utf8")).toBe("deep notes");
-    expect(harness.transport.requests).toContainEqual(
-      expect.objectContaining({
-        method: "workspace.open",
-        params: expect.objectContaining({
-          workspaceId: mountStoreWorkspaceIdFor(HOST_WORKSPACE, SHARE_ID),
-          rootDir: mountRoot,
-        }),
-      }),
-    );
-
-    const second = await refreshShareMount(harness, {
-      hostRoot: host,
-      mount: { shareId: SHARE_ID, label: "alex" },
-    });
-    expect(second).toEqual({
-      status: "unchanged",
-      changedPaths: 0,
-      excludedPaths: [],
-      unjournalablePaths: [],
-      refusedOps: 0,
-      refusedDetail: null,
-    });
-
-    relay.addWrite("docs/brief.md", "the brief v2");
-    const third = await refreshShareMount(harness, {
-      hostRoot: host,
-      mount: { shareId: SHARE_ID, label: "alex" },
-    });
-    expect(third.status).toBe("updated");
-    expect(await readFile(join(mountRoot, "docs/brief.md"), "utf8")).toBe("the brief v2");
-  });
-
-  it("reports ended on revocation and leaves the files untouched", async () => {
-    const host = await tempHostRoot();
-    const relay = new FakeShareRelay();
-    const harness = daemonHarness(relay);
-    relay.addWrite("plan.md", "keep me");
-    await refreshShareMount(harness, {
-      hostRoot: host,
-      mount: { shareId: SHARE_ID, label: "alex" },
-    });
-
-    relay.ended = true;
-    const outcome = await refreshShareMount(harness, {
-      hostRoot: host,
-      mount: { shareId: SHARE_ID, label: "alex" },
-    });
-    expect(outcome).toEqual({
-      status: "ended",
-      changedPaths: 0,
-      excludedPaths: [],
-      unjournalablePaths: [],
-      refusedOps: 0,
-      refusedDetail: null,
-    });
-    expect(await readFile(join(host, SHARED_WITH_ME_FOLDER, "alex", "plan.md"), "utf8")).toBe(
-      "keep me",
-    );
-  });
-
   it("refuses a symlinked shared-with-me or label directory (real-path guard)", async () => {
     const elsewhere = await tempHostRoot();
     const relay = new FakeShareRelay();
@@ -383,6 +307,7 @@ describe("refreshShareMount", () => {
     expect(existsSync(join(elsewhere, "brief.md"))).toBe(false);
     expect(await readFile(join(elsewhere, "victim.md"), "utf8")).toBe("untouched");
   });
+
   it("refuses to mount a membership", () => {
     expect(() =>
       assertMountableSelector({

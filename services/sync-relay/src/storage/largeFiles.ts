@@ -18,7 +18,7 @@ import {
   renewFileParts,
   snapshotFileParts,
 } from "./fileParts";
-import type { SqliteDb } from "./types";
+import type { SqliteDb, SyncRelayLogRow } from "./types";
 
 /** Room an upload leaves for the operation that will name it. */
 const OPERATION_ROOM_BYTES = 1024 * 1024;
@@ -61,11 +61,54 @@ export interface LargeFiles {
   stored(workspaceId: string, sha256s: Iterable<string>): Set<string>;
   /** Whether this file is stored here in parts. Then only the home's owner may read it. */
   holds(workspaceId: string, sha256: string): boolean;
+  /** Whether any file of this home is stored here in parts. */
+  holdsAny(workspaceId: string): boolean;
   /**
-   * Whether the operation at `relaySeq` was outdated when it came, and it or the
-   * file that stayed in its place is kept in parts. It changed no current file.
+   * Whether the change at `relaySeq` was outdated when it came, and it is
+   * about a large file. It changed no current file.
    */
   outdated(relaySeq: number): boolean;
+  /**
+   * The file that the operation at `relaySeq` replaced here, when that is not
+   * the one it says it starts from.
+   */
+  replaced(relaySeq: number): { path: string; sha256: string } | null;
+  /**
+   * What the operation at `relaySeq` did here. Its log row can start from a
+   * file that was never current here, such as the other one a question was
+   * about, and name files that a version keeps only for merging.
+   *
+   * With `history`, it keeps the files a version names but didn't take because
+   * their name was in use. Shares don't show those, but such a file can be the
+   * only findable trace of one that they do show, and people who may read a
+   * file's earlier versions must be able to download that one.
+   */
+  asApplied<
+    Row extends Pick<SyncRelayLogRow, "workspaceId" | "relaySeq" | "opKind" | "payloadJson">,
+  >(
+    row: Row,
+    history?: boolean,
+  ): Row;
+  /**
+   * The files that the `version.create` at `relaySeq` gave its version here. It
+   * can name files that the version has moved on from and keeps for merging. Each
+   * computer that has a large file can send it for the version, which takes it
+   * once. That was decided when the operation came, and later ones don't change it.
+   */
+  takenSnapshots(relaySeq: number, forkSnapshots: readonly unknown[]): unknown[];
+  /**
+   * Whether a version begins with this large file at `path`, by the operation at
+   * `relaySeq`. It doesn't if it had the file before, and moved on from it or deleted
+   * it. The index of what a version began with says so too, as a later change to the
+   * file is looked up there. It must have the operation already.
+   */
+  beginsWith(file: {
+    workspaceId: string;
+    versionId: string;
+    objectId: string;
+    path: string;
+    relaySeq: number;
+  }): boolean;
   /**
    * Sorts the digests an operation names as file content. `large` ones are stored
    * in parts. `refused` ones the writer can't name: it can't read parts, or the file
@@ -85,9 +128,34 @@ export interface LargeFiles {
 const partLength = (file: FileParts, i: number): number =>
   Math.min(PART_BYTES, file.byteLength - i * PART_BYTES);
 
+const isKeptForMerging = (file: unknown) =>
+  (file as { forkBaseOnly?: unknown } | null)?.forkBaseOnly === true;
+
 export function createLargeFiles(storage: StorageContext, accepted: boolean): LargeFiles {
   const { db } = storage;
   const present = hasLargeFileTables(db);
+  // A change that had no effect does not count, but a delete always does: it
+  // leaves the version without the file.
+  const begins = present
+    ? db.prepare(`SELECT 1 FROM sync_relay_work_reference_snapshot_objects s
+        WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.object_id=?3
+          AND s.relay_seq=?4 AND s.path=?5
+          AND NOT EXISTS (SELECT 1 FROM sync_relay_object_moments m
+            WHERE m.workspace_id=?1 AND m.version_id=?2 AND m.object_id=?3
+              AND (NOT EXISTS (
+                  SELECT 1 FROM sync_relay_large_file_outdated_ops o WHERE o.relay_seq=m.relay_seq)
+                OR EXISTS (SELECT 1 FROM sync_relay_log l WHERE l.relay_seq=m.relay_seq
+                  AND json_extract(l.payload_json,'$.operation')='delete')))`)
+    : null;
+  const tracked = present
+    ? db.prepare("SELECT 1 FROM sync_relay_large_file_objects WHERE workspace_id=? AND object_id=?")
+    : null;
+  const anyLayout = present
+    ? db.prepare("SELECT 1 FROM sync_relay_file_layouts WHERE workspace_id=? LIMIT 1")
+    : null;
+  const leftOut = present
+    ? db.prepare("SELECT ordinal FROM sync_relay_large_file_left_out_snapshots WHERE relay_seq=?")
+    : null;
   return {
     accepted,
     present,
@@ -198,6 +266,9 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
     holds(workspaceId, sha256) {
       return this.stored(workspaceId, [sha256]).size > 0;
     },
+    holdsAny(workspaceId) {
+      return anyLayout?.get(workspaceId) !== undefined;
+    },
     outdated(relaySeq) {
       return (
         present &&
@@ -205,6 +276,50 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
           .prepare("SELECT 1 FROM sync_relay_large_file_outdated_ops WHERE relay_seq=?")
           .get(relaySeq) !== undefined
       );
+    },
+    replaced(relaySeq) {
+      const row =
+        present &&
+        db
+          .prepare(
+            "SELECT replaced_path, replaced_sha256 FROM sync_relay_large_file_replacements WHERE relay_seq=?",
+          )
+          .get(relaySeq);
+      return row ? { path: String(row.replaced_path), sha256: String(row.replaced_sha256) } : null;
+    },
+    asApplied(row, history = false) {
+      if (row.opKind === "version.create") {
+        if (!leftOut?.get(row.relaySeq) && !row.payloadJson.includes('"forkBaseOnly"')) return row;
+        const op = JSON.parse(row.payloadJson) as Record<string, unknown>;
+        if (!Array.isArray(op.forkSnapshots)) return row;
+        const forkSnapshots = history
+          ? op.forkSnapshots.filter((file) => !isKeptForMerging(file))
+          : this.takenSnapshots(row.relaySeq, op.forkSnapshots);
+        if (forkSnapshots.length === op.forkSnapshots.length) return row;
+        return { ...row, payloadJson: JSON.stringify({ ...op, forkSnapshots }) };
+      }
+      const replaced = row.opKind === "moment.append" && this.replaced(row.relaySeq);
+      if (!replaced) return row;
+      const op = JSON.parse(row.payloadJson) as Record<string, unknown>;
+      const { path, sha256 } = replaced;
+      const isDelete = op.operation === "delete";
+      const payloadJson = JSON.stringify({
+        ...op,
+        operation: isDelete ? "delete" : op.payloadAfterPath === path ? "write" : "rename",
+        payloadBeforePath: path,
+        payloadBeforeBlobSha256: sha256,
+        beforePath: path,
+        beforeBlobSha256: sha256,
+        ...(isDelete && { path, payloadAfterPath: path, payloadAfterBlobSha256: sha256 }),
+      });
+      return { ...row, payloadJson };
+    },
+    takenSnapshots(relaySeq, forkSnapshots) {
+      const out = new Set(leftOut?.all(relaySeq).map((row) => Number(row.ordinal)));
+      return forkSnapshots.filter((file, i) => !out.has(i) && !isKeptForMerging(file));
+    },
+    beginsWith({ workspaceId, versionId, objectId, path, relaySeq }) {
+      return begins?.get(workspaceId, versionId, objectId, relaySeq, path) !== undefined;
     },
     named(workspaceId, sha256s, readsParts) {
       const large: string[] = [];
@@ -222,14 +337,7 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
       return { large, refused };
     },
     wasLarge(workspaceId, objectId) {
-      return (
-        present &&
-        db
-          .prepare(
-            "SELECT 1 FROM sync_relay_large_file_objects WHERE workspace_id=? AND object_id=?",
-          )
-          .get(workspaceId, objectId) !== undefined
-      );
+      return tracked?.get(workspaceId, objectId) !== undefined;
     },
     refuseOldReader(workspaceId) {
       if (
@@ -260,6 +368,35 @@ export function recordNamedLargeFilesInTransaction(
     end.run(workspaceId, sha256);
     for (const objectId of objectIds) mark.run(workspaceId, objectId);
   }
+}
+
+/** What an operation did about files that were ever large, when that is not what it says. */
+export type LargeFileChange =
+  | "outdated"
+  /** The file it replaced. */
+  | { path: string; sha256: string }
+  /** Which of its `forkSnapshots` the version did not take. */
+  | { leftOut: number[] };
+
+/** Keeps what `asApplied`, `takenSnapshots` or `outdated` answers. */
+export function recordLargeFileChangeInTransaction(
+  db: SqliteDb,
+  relaySeq: number,
+  did: LargeFileChange,
+): void {
+  if (did === "outdated")
+    db.prepare("INSERT INTO sync_relay_large_file_outdated_ops(relay_seq) VALUES(?)").run(relaySeq);
+  else if ("leftOut" in did) {
+    const leaveOut = db.prepare(
+      "INSERT INTO sync_relay_large_file_left_out_snapshots(relay_seq,ordinal) VALUES(?,?)",
+    );
+    for (const ordinal of did.leftOut) leaveOut.run(relaySeq, ordinal);
+  } else
+    db.prepare("INSERT INTO sync_relay_large_file_replacements VALUES(?,?,?)").run(
+      relaySeq,
+      did.path,
+      did.sha256,
+    );
 }
 
 /**

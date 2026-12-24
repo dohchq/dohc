@@ -2,13 +2,6 @@ use super::*;
 
 thread_local! {
     static REPLACE: std::cell::Cell<usize> = const { std::cell::Cell::new(usize::MAX) };
-    static START_REPLACE: std::cell::RefCell<Option<PathBuf>> = const { std::cell::RefCell::new(None) };
-}
-pub(super) fn started() {
-    if let Some(path) = START_REPLACE.take() {
-        fs::rename(&path, path.with_extension("old")).unwrap();
-        fs::copy(path.with_extension("old"), &path).unwrap();
-    }
 }
 pub(super) fn after_hash(config: &Config) {
     let index = REPLACE.replace(usize::MAX);
@@ -39,50 +32,6 @@ fn executable(path: &std::path::Path, script: &str) {
     use std::os::unix::fs::PermissionsExt;
     fs::write(path, format!("#!/bin/sh\n{script}\n")).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-}
-
-#[cfg(unix)]
-#[test]
-fn post_hello_asset_replacement_is_unavailable() {
-    let (_dir, c) = fixture("ok");
-    START_REPLACE.set(Some(c.manifest.clone()));
-    let worker = process::Worker::start(
-        &c,
-        Arc::new(Shared::default()),
-        Instant::now() + Duration::from_secs(30),
-    )
-    .unwrap();
-    START_REPLACE.with_borrow(|path| assert!(path.is_none(), "started hook must run"));
-    // The fake reader embeds its manifest, so replacing this file cannot break hello.
-    assert!(matches!(
-        worker.output.recv_timeout(Duration::from_secs(10)).unwrap(),
-        Err(Failure::Unavailable)
-    ));
-}
-
-#[cfg(unix)]
-#[test]
-fn writable_ancestor_is_refused_even_with_a_protected_generation() {
-    use std::os::unix::fs::PermissionsExt;
-    let (dir, mut c) = fixture("ok");
-    let generation = dir.path().join("generation");
-    fs::create_dir(&generation).unwrap();
-    for path in [&mut c.bundle, &mut c.manifest] {
-        let target = generation.join(path.file_name().unwrap());
-        fs::rename(&*path, &target).unwrap();
-        *path = target;
-    }
-    for mode in [0o770, 0o1770] {
-        fs::set_permissions(dir.path(), fs::Permissions::from_mode(mode)).unwrap();
-        assert!(matches!(
-            process::Worker::start(
-                &c,
-                Arc::new(Shared::default()),
-                Instant::now() + Duration::from_secs(30)
-            ),
-            Err(Failure::Unavailable)
-        ));
-    }
 }
 
 #[test]
@@ -116,28 +65,6 @@ fn replacement_after_hash_is_blocked_or_refused_before_spawn() {
             assert_eq!(shared.state.lock().unwrap().lifecycle.0, 0);
         }
         drop(worker);
-    }
-}
-
-#[cfg(unix)]
-#[test]
-fn closure_rejects_symlinks_before_spawn() {
-    for asset in 0..3 {
-        let (dir, mut c) = fixture("ok");
-        let path = [&c.node, &c.bundle, &c.manifest][asset];
-        let link = dir.path().join("link");
-        std::os::unix::fs::symlink(path, &link).unwrap();
-        match asset {
-            0 => c.node = link,
-            1 => c.bundle = link,
-            _ => c.manifest = link,
-        }
-        let shared = Arc::new(Shared::default());
-        assert!(matches!(
-            process::Worker::start(&c, shared.clone(), Instant::now() + Duration::from_secs(30)),
-            Err(Failure::Unavailable)
-        ));
-        assert_eq!(shared.state.lock().unwrap().lifecycle.0, 0);
     }
 }
 

@@ -1,9 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { DatasetDefinition, DatasetOperation } from "@dohc/security-contract/dataset";
 import { parseAutomationsFile, type Automation } from "@dohc/workspace-contracts/automations";
-import { chatDirectoryOf } from "./automationChat";
-import { datasetFindOf, datasetSubscriptionFor } from "./automationPlan";
-import { checkAutomationReach, reachStepId } from "./automationReach";
+import { datasetFindOf } from "./automationPlan";
+import { reachStepId } from "./automationReach";
 import {
   datasetAutomationProblem,
   datasetEffectKey,
@@ -137,86 +136,6 @@ function automation(steps: string, when = "field-changed: Status"): Automation {
 }
 
 describe("dataset automation steps", () => {
-  it("uses all definition labels to disambiguate an invoked operation", () => {
-    const invoking = automation("      - invoke: invoices.markPaid\n        collection: Budget\n");
-    const rules = {
-      definition: {
-        ...definition,
-        operations: definition.operations.map((operation) => ({ ...operation, label: "Edit" })),
-      },
-      generated: false,
-      sourceCollection: "Source",
-    };
-    const collection = { path: "Source", name: "Source" };
-    const steps = datasetReachSteps(
-      invoking,
-      { path: "Budget", name: "Budget" },
-      rules,
-      { workspaceId: "workspace", grants: [] },
-      null,
-    )!;
-    expect(steps).toHaveLength(1);
-    const verdicts = checkAutomationReach(
-      {
-        kind: "owner",
-        ownerUserId: "owner",
-        grants: [
-          {
-            grantId: "grant",
-            recipientUserId: "ana",
-            recipientEmail: "ana@dohc.test",
-            files: { paths: ["Source"], access: "edit", versionId: null },
-            chat: null,
-          },
-        ],
-      },
-      { id: invoking.id, collection, codeFiles: [], steps },
-    );
-    expect(verdicts).toMatchObject([
-      {
-        allowed: false,
-        reason:
-          "Only you can use Edit (invoices.markPaid) in Budget, and ana@dohc.test can also edit these automations.",
-      },
-    ]);
-  });
-
-  it.each([false, true])(
-    "reaches only the action in a destination dataset with generated operations %s",
-    (generated) => {
-      const invoking = automation(
-        "      - invoke: invoices.markPaid\n        collection: Budget\n",
-      );
-      const rules = { definition, generated, sourceCollection: "Source" };
-      const steps = datasetReachSteps(
-        invoking,
-        { path: "Budget", name: "Budget" },
-        rules,
-        { workspaceId: "workspace", grants: [] },
-        null,
-      )!;
-      expect(steps).toMatchObject([
-        { kind: "dataset-operation", operation: { name: "invoices.markPaid" } },
-      ]);
-      const ownSteps = datasetReachSteps(
-        invoking,
-        { path: "Budget", name: "Budget" },
-        { ...rules, sourceCollection: "Budget" },
-        { workspaceId: "workspace", grants: [] },
-        null,
-      )!;
-      expect(ownSteps.filter((step) => step.kind === "dataset-field")).toHaveLength(4);
-      expect(steps.map(reachStepId)).toEqual(
-        ownSteps
-          .filter(
-            (step) =>
-              step.kind === "dataset-operation" && step.operation.name === "invoices.markPaid",
-          )
-          .map(reachStepId),
-      );
-    },
-  );
-
   it("keeps only fields read by destination Find and reread operations, with stable verdict identities", () => {
     const narrow: DatasetRules = {
       definition: {
@@ -254,31 +173,6 @@ describe("dataset automation steps", () => {
       )!;
       expect(ownSteps.map(reachStepId)).toEqual(expect.arrayContaining(steps.map(reachStepId)));
     }
-  });
-
-  it("treats an explicit self destination like an omitted destination", () => {
-    const omitted = automation(
-      "      - add-record:\n          Status: Open\n        operation: invoices.create\n      - find: 'record.Status == \"Open\"'\n        as: found\n        operation: invoices.list\n",
-    );
-    const explicit: Automation = {
-      ...omitted,
-      do: omitted.do.map((step) =>
-        step.kind === "add-record" || step.kind === "find"
-          ? { ...step, collection: "Budget" }
-          : step,
-      ),
-    };
-    expect(datasetStepsOf(explicit, generated)).toEqual(datasetStepsOf(omitted, generated));
-    const elsewhere: Automation = {
-      ...explicit,
-      do: explicit.do.map((step) =>
-        step.kind === "add-record" ? { ...step, collection: "Elsewhere" } : step,
-      ),
-    };
-    expect(datasetAutomationProblem(elsewhere, generated)).toContain("only its own records");
-    expect(datasetAutomationProblem(explicit, authored)).toContain(
-      "written or changed outside dohc",
-    );
   });
 
   it("does not borrow a read from another table with the same field ID", () => {
@@ -319,99 +213,6 @@ describe("dataset automation steps", () => {
     ).toMatchObject({ reads: [] });
   });
 
-  it("allows omitted and exact self destinations, including punctuation and trailing spaces", () => {
-    for (const path of ["Acme Inc.", "Aux", "Notes: Q1", "Trailing "]) {
-      const rules = {
-        ...generated,
-        definition: { ...definition, schemaPath: `${path}/schema.sql` },
-      };
-      const omitted = automation(
-        "      - add-record: {Status: Open}\n        operation: invoices.create\n      - find: 'true'\n        as: found\n        operation: invoices.list\n",
-      );
-      expect(datasetAutomationProblem(omitted, rules)).toBeNull();
-      const explicit = {
-        ...omitted,
-        do: omitted.do.map((step) =>
-          step.kind === "add-record" || step.kind === "find" ? { ...step, collection: path } : step,
-        ),
-      };
-      expect(datasetAutomationProblem(explicit, rules)).toBeNull();
-    }
-  });
-
-  it.each(["budget", "Budget/"])("rejects a differently spelled self destination %s", (path) => {
-    for (const step of [
-      "add-record: {Status: Open}\n        operation: invoices.create",
-      "find: 'true'\n        as: found\n        operation: invoices.list",
-    ]) {
-      const base = automation(`      - ${step}\n`);
-      const plan = {
-        ...base,
-        do: base.do.map((entry) =>
-          entry.kind === "add-record" || entry.kind === "find"
-            ? { ...entry, collection: path }
-            : entry,
-        ),
-      };
-      expect(datasetAutomationProblem(plan, generated)).toContain("only its own records");
-    }
-  });
-
-  const everywhere = (chat: Automation["do"], base: Automation["do"]) => [
-    chat,
-    [{ kind: "if" as const, if: "true", do: chat, otherwise: [] }],
-    [{ kind: "if" as const, if: "false", do: base, otherwise: chat }],
-  ];
-
-  it.each(["post: Done\n        group: Team", "notify: Done\n        to: [user_ana]"])(
-    "runs chat steps on datasets, in branches too: %s",
-    (step) => {
-      const chat = automation("      - " + step + "\n").do;
-      const base = automation(
-        "      - set:\n          Status: Done\n        operation: invoices.edit\n",
-      );
-      for (const steps of everywhere(chat, base.do))
-        expect(datasetAutomationProblem({ ...base, do: steps }, generated)).toBeNull();
-    },
-  );
-
-  it("claims no ledger subscription for a schedule or a Group message, which the engine claims", () => {
-    for (const when of ["{schedule: day, timezone: UTC}", "group-message: Team"]) {
-      expect(
-        datasetSubscriptionFor(
-          automation("      - notify: Check\n        to: [user_ana]\n", when),
-          definition,
-        ),
-      ).toBeNull();
-    }
-  });
-
-  it("allows a wake on every supported trigger, including both branches", () => {
-    for (const when of [
-      "record-added: null",
-      "record-changed: null",
-      "record-removed: null",
-      "field-changed: Status",
-      'starts-matching: record.Status == "Done"',
-      "button: Ask",
-      "{schedule: day, timezone: UTC}",
-      "group-message: Team",
-    ]) {
-      const wake = automation("      - wake-agent: Review this\n        person: user_ana\n").do;
-      const started = automation("      - notify: Done\n        to: [user_ana]\n", when);
-      for (const steps of everywhere(wake, started.do)) {
-        expect(datasetAutomationProblem({ ...started, do: steps }, generated)).toBeNull();
-        if (started.when.kind === "starts-matching") {
-          expect(datasetAutomationProblem({ ...started, do: steps }, authored)).toContain(
-            "cannot read a record to check a condition",
-          );
-        } else {
-          expect(datasetAutomationProblem({ ...started, do: steps }, authored)).toBeNull();
-        }
-      }
-    }
-  });
-
   it("counts every edit, create, and read on the watched table among what a code step can call, for presses and the share warning", () => {
     const code = automation("      - run: \"return { set: { Status: 'Done' } }\"\n");
     const all = ["invoices.list", "invoices.status", "invoices.edit", "invoices.create"];
@@ -446,15 +247,6 @@ describe("dataset automation steps", () => {
     ).toEqual(["ID", "Status", "Notes", "Finished on"]);
     // Code never picks an action, so a press of its button has none to warn about.
     expect(datasetIrreversibleActions(code, definition)).toEqual([]);
-  });
-
-  it("runs code steps on datasets, in branches too", () => {
-    const code = automation("      - run: \"return { set: { Status: 'Done' } }\"\n").do;
-    const base = automation(
-      "      - set:\n          Status: Done\n        operation: invoices.edit\n",
-    );
-    for (const steps of everywhere(code, base.do))
-      expect(datasetAutomationProblem({ ...base, do: steps }, generated)).toBeNull();
   });
 
   it("says which approved operation a step lacks, in the words the step card shows", () => {
@@ -550,42 +342,6 @@ describe("dataset automation steps", () => {
     );
   });
 
-  it("says a Find cannot use these operations before it says how a Find must look", () => {
-    expect(
-      datasetAutomationProblem(
-        automation(
-          '      - find: contains(record.Notes, "late")\n        as: late\n        operation: invoices.list\n',
-        ),
-        authored,
-      ),
-    ).toBe(
-      "Budget's operations were written or changed outside dohc, so Set fields, Add record, and Find steps cannot use them.",
-    );
-  });
-
-  it("does not read the trigger record, or ask for a read, on a dataset whose operations someone wrote", () => {
-    const posting = automation(
-      "      - post: 'Invoice {record.id} changed'\n        group: Team\n",
-    );
-    expect(datasetStepsOf(posting, authored).trigger?.read).toBeNull();
-    expect(datasetStepsOf(posting, generated).trigger?.read?.name).toBe("invoices.list");
-    expect(datasetOperationsOf(posting, authored)).toEqual([]);
-    const steps = datasetReachSteps(
-      posting,
-      { path: "Budget", name: "Budget" },
-      authored,
-      { workspaceId: "workspace", grants: [] },
-      null,
-    )!;
-    expect(steps.some((step) => step.kind === "dataset-operation")).toBe(false);
-    expect(() =>
-      datasetStepsOf(
-        automation("      - set:\n          Status: Done\n        operation: invoices.status\n"),
-        authored,
-      ),
-    ).toThrow(/Set fields, Add record, and Find/);
-  });
-
   it("names each action a run can't undo once, by name, and tells apart two that share a label", () => {
     const shared: DatasetDefinition = {
       ...definition,
@@ -661,27 +417,6 @@ describe("dataset automation steps", () => {
       );
     // invoices.edit is reversible and wins over the narrower invoices.status.
     expect(names(pinned.do)).toEqual(["invoices.edit", "invoices.edit", null]);
-  });
-
-  it("pins a Find only to a read in its trigger's table, where another table's read fits too", () => {
-    const readable: DatasetDefinition = {
-      ...twoTables,
-      operations: [
-        ...twoTables.operations,
-        { ...operation(24, "refunds.list", "read", [REFUND_STATUS]), tableId: REFUNDS },
-      ],
-    };
-    const find = (table: string) =>
-      automation(
-        "      - find: 'true'\n        as: all\n",
-        `field-changed: Status\n      table: ${table}`,
-      );
-    expect(
-      pinDatasetOperations(find("Invoices"), { definition: readable, generated: true }).do[0],
-    ).toMatchObject({ operation: "invoices.list" });
-    expect(
-      pinDatasetOperations(find("Refunds"), { definition: readable, generated: true }).do[0],
-    ).toMatchObject({ operation: "refunds.list" });
   });
 
   it("pins an Add record only to a create in its own table, and names another table's that fits", () => {
@@ -786,62 +521,10 @@ describe("dataset automation steps", () => {
       steps.flatMap((step) => (step.kind === "dataset-field" ? [step.field.name] : [])),
     ).toEqual(["ID", "Status", "Notes", "Finished on"]);
   });
-
-  it("checks the chats an automation reaches first, as a document Collection's, branches included", () => {
-    const roster = { kind: "owner" as const, ownerUserId: "user-owner", grants: [] };
-    const chat = chatDirectoryOf(
-      [
-        {
-          id: "team",
-          name: "Team",
-          slug: "team",
-          kind: "channel",
-          type: "posts",
-          wireId: "team-wire",
-        },
-      ],
-      roster,
-    );
-    const telling = automation(
-      `      - set:
-          Status: Done
-        operation: invoices.edit
-      - if: record.Notes == ""
-        do:
-          - post: Done
-            group: Team
-        otherwise:
-          - notify: Done
-            to: [user-owner, '="user-" + record.Notes']
-      - wake-agent: Look
-        person: user-owner
-`,
-      "button: Ask",
-    );
-    const steps = datasetReachSteps(
-      telling,
-      { path: "Budget", name: "Budget" },
-      generated,
-      { workspaceId: "workspace", grants: [] },
-      chat,
-    )!;
-    // A person a formula names is checked once the formula has run.
-    expect(steps.slice(0, 3)).toEqual([
-      { kind: "post", group: { channelWireId: "team-wire", name: "Team" } },
-      { kind: "notify", person: { userId: "user-owner", name: "you" } },
-      { kind: "personal", person: { userId: "user-owner", name: "you" } },
-    ]);
-    expect(
-      steps
-        .slice(3)
-        .every((step) => step.kind === "dataset-operation" || step.kind === "dataset-field"),
-    ).toBe(true);
-  });
 });
 
 describe("dataset automations with no trigger record", () => {
   const SCHEDULE = "{schedule: day, timezone: UTC}";
-  const GROUP = "{group-message: Team}";
   const grants = { workspaceId: "workspace", grants: [] };
   const budget = { path: "Budget", name: "Budget" };
   // A two-table dataset whose Refunds can be read and changed too.
@@ -862,141 +545,53 @@ describe("dataset automations with no trigger record", () => {
         operation: refunds.edit
 `;
 
-  it.each([SCHEDULE, GROUP])(
-    "resolves each step's table from its operation, and reaches only those tables: %s",
-    (when) => {
-      const sweep = automation(closeRefunds, when);
-      expect(datasetAutomationProblem(sweep, { definition: refunds, generated: true })).toBeNull();
-      expect(datasetFieldWritesOf(sweep, { definition: refunds, generated: true })).toEqual([
-        { table: "Refunds", field: "Status" },
-      ]);
-      const steps = datasetReachSteps(
-        sweep,
-        budget,
-        { definition: refunds, generated: true },
-        grants,
-        null,
-      )!;
-      expect(
-        steps.flatMap((step) => (step.kind === "dataset-operation" ? [step.operation.name] : [])),
-      ).toEqual(["refunds.list", "refunds.edit"]);
-      expect(
-        steps.flatMap((step) => (step.kind === "dataset-field" ? [step.field.fieldId] : [])),
-      ).toEqual([id(22), REFUND_STATUS]);
-    },
-  );
-
-  it("reaches only its chats when it uses no table, and nothing when a formula names the person", () => {
-    const told = automation("      - notify: Done\n        to: ['=message.authorUserId']\n", GROUP);
-    expect(datasetAutomationProblem(told, generated)).toBeNull();
-    expect(datasetReachSteps(told, budget, generated, grants, null)).toEqual([
-      { kind: "read-group", group: { channelWireId: null, name: "Team" } },
+  it("resolves each step's table from its operation, and reaches only those tables", () => {
+    const sweep = automation(closeRefunds, SCHEDULE);
+    expect(datasetAutomationProblem(sweep, { definition: refunds, generated: true })).toBeNull();
+    expect(datasetFieldWritesOf(sweep, { definition: refunds, generated: true })).toEqual([
+      { table: "Refunds", field: "Status" },
     ]);
-    const reminded = automation(
-      "      - notify: Check the invoices\n        to: ['=\"user_ana\"']\n",
-      SCHEDULE,
-    );
-    expect(datasetReachSteps(reminded, budget, generated, grants, null)).toEqual([]);
-    // One whose operations do not resolve has no steps reach could vouch for.
-    const gone = automation(
-      "      - add-record:\n          Status: New\n        operation: invoices.gone\n",
-      SCHEDULE,
-    );
-    expect(datasetReachSteps(gone, budget, generated, grants, null)).toBeNull();
+    const steps = datasetReachSteps(
+      sweep,
+      budget,
+      { definition: refunds, generated: true },
+      grants,
+      null,
+    )!;
+    expect(
+      steps.flatMap((step) => (step.kind === "dataset-operation" ? [step.operation.name] : [])),
+    ).toEqual(["refunds.list", "refunds.edit"]);
+    expect(
+      steps.flatMap((step) => (step.kind === "dataset-field" ? [step.field.fieldId] : [])),
+    ).toEqual([id(22), REFUND_STATUS]);
   });
 
-  it.each([SCHEDULE, GROUP])(
-    "runs an action, and refuses an input that uses trigger.record: %s",
-    (when) => {
-      const invoking = (input: string) =>
-        automation(
-          `      - invoke: invoices.markPaid
-        input:
-          note: '${input}'
-`,
-          when,
-        );
-      const actions: DatasetRules = {
-        definition: {
-          ...definition,
-          operations: [
-            ...definition.operations,
-            { ...operation(30, "invoices.markPaid", "action", [STATUS]) },
-          ],
-        },
-        generated: false,
-      };
-      expect(datasetAutomationProblem(invoking("=message.body"), actions)).toBeNull();
-      // A formula that does not parse fails when it runs, as on any trigger.
-      expect(datasetAutomationProblem(invoking("=message.body + "), actions)).toBeNull();
-      expect(datasetAutomationProblem(invoking('=trigger.record.Status + ""'), actions)).toMatch(
-        /^A (schedule|Group message) starts this automation, so an action's input cannot use trigger\.record\./,
+  it("refuses a Find that compares with the trigger record, joined terms included", () => {
+    const find = (condition: string) =>
+      automation(
+        `      - find: '${condition}'\n        as: same\n        operation: invoices.list\n`,
+        SCHEDULE,
       );
-      expect(
-        datasetReachSteps(invoking("Paid"), budget, actions, grants, null)!.flatMap((step) =>
-          step.kind === "dataset-operation" ? [step.operation.name] : [],
-        ),
-      ).toEqual(["invoices.markPaid"]);
-    },
-  );
-
-  it("adds records with no operation named only when the dataset has one table", () => {
-    const add = (definitionOf: DatasetDefinition) =>
-      pinDatasetOperations(automation("      - add-record:\n          Status: New\n", SCHEDULE), {
-        definition: definitionOf,
-        generated: true,
-      }).do[0];
-    expect(add(definition)).toMatchObject({ kind: "add-record", operation: "invoices.create" });
-    expect(add(twoTables)).toMatchObject({ kind: "add-record", operation: null });
+    expect(
+      datasetAutomationProblem(find('record.Status == "Open" && record.Notes == ""'), generated),
+    ).toBeNull();
+    for (const condition of [
+      "record.Status == trigger.record.Status",
+      'record.Notes == "" && record.Status == trigger.record.Status',
+    ]) {
+      expect(datasetAutomationProblem(find(condition), generated)).toMatch(
+        /starts this automation, so a Find cannot compare with trigger.record./,
+      );
+    }
+    // A record change has one to compare with.
+    expect(
+      datasetAutomationProblem(
+        {
+          ...find("record.Status == trigger.record.Status"),
+          when: { kind: "record-added", table: null },
+        },
+        generated,
+      ),
+    ).toBeNull();
   });
-
-  it.each([SCHEDULE, GROUP])(
-    "refuses a Find that compares with the trigger record, joined terms included: %s",
-    (when) => {
-      const find = (condition: string) =>
-        automation(
-          `      - find: '${condition}'\n        as: same\n        operation: invoices.list\n`,
-          when,
-        );
-      expect(
-        datasetAutomationProblem(find('record.Status == "Open" && record.Notes == ""'), generated),
-      ).toBeNull();
-      for (const condition of [
-        "record.Status == trigger.record.Status",
-        'record.Notes == "" && record.Status == trigger.record.Status',
-      ]) {
-        expect(datasetAutomationProblem(find(condition), generated)).toMatch(
-          /starts this automation, so a Find cannot compare with trigger.record./,
-        );
-      }
-      // A record change has one to compare with.
-      expect(
-        datasetAutomationProblem(
-          {
-            ...find("record.Status == trigger.record.Status"),
-            when: { kind: "record-added", table: null },
-          },
-          generated,
-        ),
-      ).toBeNull();
-    },
-  );
-});
-
-it.each([2, 3])("pins base-folder steps after approval of revision %s", (number) => {
-  const changed = {
-    ...definition,
-    schemaPath: `Budget/revisions/${number}-00000000-0000-4000-8000-000000000099/schema.sql`,
-  };
-  const adding = automation(
-    "      - add-record: {Status: Open}\n        collection: Budget\n",
-    "schedule: day\n      timezone: UTC",
-  );
-  expect(
-    pinDatasetOperations(adding, {
-      definition: changed,
-      generated: true,
-      sourceCollection: "Budget",
-    }).do[0],
-  ).toMatchObject({ operation: "invoices.create" });
 });

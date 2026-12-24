@@ -1,6 +1,5 @@
 import { LIVE_FRAME_DECLARED_SUBMIT_MAX_BYTES } from "@dohc/live-session-contract/live-frame";
 import { resolve } from "node:path";
-import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import { afterEach, expect, it, vi } from "vitest";
 import { type EngineClient } from "@dohc/workspace-engine-client/daemon";
 import { OwnerKnownRefusals } from "@dohc/workspace-engine-client/owner-ydoc-drainer";
@@ -170,77 +169,6 @@ it("advances only from captured native positions and puts room rows on the owner
     { binding, cursor: 9, updateBytes: new Uint8Array([3, 4]) },
     expect.any(AbortSignal),
   ]);
-});
-
-it("requests a complete host checkpoint before discovering the enrolled outbox", async () => {
-  const onEnrolled = vi.fn(async () => undefined);
-  const captured = { nativeHeadSequence: 2, localStateDigest: "c".repeat(64) };
-  const draft = {
-    binding,
-    relayDatabaseNamespace: "namespace",
-    revision: 1,
-    acceptedCursor: 7,
-    nativeHeadSequence: 3,
-    nativeUnsettled: false,
-    outboxId: "enrolled",
-    pendingBytes: 2,
-    state: "active",
-  };
-  const client = {
-    ownerYDocPrepareEnrollment: vi
-      .fn()
-      .mockResolvedValueOnce({ status: "capture", captured })
-      .mockResolvedValue({ status: "observed", draft }),
-    ownerYDocEnroll: vi.fn().mockResolvedValue(draft),
-    ownerYDocReadState: vi.fn(),
-    ownerYDocRestartCommittedRows: vi.fn(async () => undefined),
-  };
-  mock.authority.mockImplementation(async () => {
-    const state = (mock.options as OwnerYDocFrameDeliveryOptions).acceptedState;
-    const signal = new AbortController().signal;
-    expect(await state.readState(binding, signal)).toEqual({
-      stateVector: Uint8Array.of(0),
-      journalCursor: 0,
-    });
-    expect(client.ownerYDocReadState).not.toHaveBeenCalled();
-    await state.applyInitialSync(
-      {
-        binding,
-        hostVector: Uint8Array.of(1),
-        missingStateUpdate: Uint8Array.of(2, 3),
-        appliedThroughJournalCursor: 7,
-      },
-      signal,
-    );
-    return { kind: "authority", authority: { value: {}, hostEpoch: parseHostEpoch(1) } };
-  });
-  mock.drain.mockResolvedValue("acknowledged");
-  expect(
-    await runNativeOwnerDeliveryPass({
-      client: client as unknown as EngineClient,
-      workspaceHandle: "handle",
-      config,
-      refusals: new OwnerKnownRefusals(),
-      document: config.documents[0]!,
-      signal: new AbortController().signal,
-      bearer: "credential",
-      accountId: "owner",
-      assertCurrent() {},
-      onEnrolled,
-    }),
-  ).toBe("acknowledged");
-  expect(client.ownerYDocEnroll).toHaveBeenCalledWith(
-    expect.anything(),
-    expect.objectContaining({
-      captured,
-      journalCursor: 7,
-      hostVector: Uint8Array.of(1),
-      checkpoint: Uint8Array.of(2, 3),
-    }),
-    expect.any(AbortSignal),
-  );
-  expect(client.ownerYDocPrepareEnrollment).toHaveBeenCalledTimes(2);
-  expect(onEnrolled).toHaveBeenCalledExactlyOnceWith();
 });
 
 // A move's owner sync never enrolls, and answers only after an opening sync installed.

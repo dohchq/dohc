@@ -8,7 +8,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { SitePackageInfo, WorkspaceFileEntry } from "../../desktop/src/ipc/bridgeContract";
+import type { SitePackageInfo } from "../../desktop/src/ipc/bridgeContract";
+import type { DemoFile } from "./demoFile";
 import { ActivityBar } from "./renderer/workbench/ActivityBar";
 import {
   CHATS_TAB_PATH,
@@ -173,7 +174,7 @@ export function DemoSidebar(props: {
   }, []);
   const clearSearchError = useCallback(() => setSearchError(null), []);
   const search = useWorkspaceSearch("marketing-demo", reportSearchError, clearSearchError);
-  const files = useMemo<WorkspaceFileEntry[]>(
+  const files = useMemo<DemoFile[]>(
     () => [
       ...props.documents.map((document) => ({
         path: document.path,

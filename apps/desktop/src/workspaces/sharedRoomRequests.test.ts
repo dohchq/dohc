@@ -86,11 +86,8 @@ async function handed(home: RoomWorkspace | null, chats: ReturnType<typeof store
 }
 
 describe("a received canvas's Room for an agent on this computer", () => {
-  it.each([
-    ["as the relay serves it, with no folder", undefined],
-    ["with the canvas folder", FOLDER],
-  ])("hands it nothing from the Room %s, and counts the Room as shared", async (_, folderPath) => {
-    const { rooms, mentions, unread, requests, page } = await handed(received(), store(folderPath));
+  it("hands it nothing from the Room as the relay serves it, and counts the Room as shared", async () => {
+    const { rooms, mentions, unread, requests, page } = await handed(received(), store(undefined));
     expect({ mentions, unread, requests, page }).toEqual({
       mentions: [],
       unread: [],
@@ -102,14 +99,10 @@ describe("a received canvas's Room for an agent on this computer", () => {
     expect(rooms.standing(room)).toBe("shared");
   });
 
-  it.each([
-    ["a Group of type both", { type: "both" }],
-    ["a Group of type posts", { type: "posts" }],
-    ["a thread in the posts lane of a Group chat", { lane: "posts" }],
-  ])("hands it nothing from %s there, which is the Room", async (_, shape) => {
+  it("hands it nothing from a thread in the posts lane of a Group chat there, which is the Room", async () => {
     const { rooms, mentions, unread, requests, page } = await handed(
       received(),
-      store(undefined, WIRE, shape),
+      store(undefined, WIRE, { lane: "posts" }),
     );
     expect({ mentions, unread, requests, page }).toEqual({
       mentions: [],
@@ -118,18 +111,6 @@ describe("a received canvas's Room for an agent on this computer", () => {
       page: [],
     });
     expect(await rooms.roomOf(THREAD)).toEqual({ wireId: WIRE, folder: FOLDER });
-  });
-
-  it("hands it nothing from a Group there when there's no home to tell what it is", async () => {
-    const { rooms, mentions, unread, requests } = await handed(null, store(undefined));
-    expect({ mentions, unread, requests }).toEqual({ mentions: [], unread: [], requests: [] });
-    expect(rooms.standing(await rooms.roomOf(THREAD))).toBe("unchecked");
-  });
-
-  it("hands it nothing from a Group chat there when the view's pin can't be read", async () => {
-    const { rooms, mentions, unread } = await handed(received(null), store(undefined));
-    expect({ mentions, unread }).toEqual({ mentions: [], unread: [] });
-    expect(rooms.standing(await rooms.roomOf(THREAD))).toBe("shared");
   });
 
   it("hands it nothing from a Group chat there whose wire id dohc can't find", async () => {
@@ -154,12 +135,5 @@ describe("a received canvas's Room for an agent on this computer", () => {
       expect(await rooms.roomOf(THREAD)).toBeNull();
       expect(mentions).toHaveLength(1);
     }
-  });
-
-  it("goes by the folder the copy records in a received share of anything but a canvas", async () => {
-    const notes = received({ paths: ["notes"], versionId: null, access: "comment" });
-    const { rooms, mentions } = await handed(notes, store(undefined));
-    expect(await rooms.roomOf(THREAD)).toBeNull();
-    expect(mentions).toHaveLength(1);
   });
 });

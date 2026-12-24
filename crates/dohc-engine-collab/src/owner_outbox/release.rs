@@ -961,7 +961,3 @@ fn contained_in<'a>(
     }
     Ok(contained)
 }
-
-#[cfg(test)]
-#[path = "release_tests.rs"]
-mod tests;

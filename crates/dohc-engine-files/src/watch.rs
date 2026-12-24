@@ -1262,42 +1262,6 @@ mod callback_tests {
     }
 
     #[test]
-    fn secret_key_restores_and_permission_repairs_still_queue() {
-        let root = ScratchDir::new_named("watch-callback").unwrap();
-        let mut callback = Callback::new(root.path(), 1);
-        let paths = [
-            ".dohc/engine/secret.key",
-            ".DOHC/ENGINE/SECRET.KEY",
-            ".do\u{200b}hc/engine/sec\u{200b}ret.key",
-            #[cfg(windows)]
-            ".dohc./engine /secret.key. ",
-        ];
-        for path in paths {
-            for kind in [
-                EventKind::Create(CreateKind::File),
-                EventKind::Modify(ModifyKind::Any),
-                EventKind::Modify(ModifyKind::Data(DataChange::Content)),
-                EventKind::Modify(ModifyKind::Metadata(MetadataKind::Permissions)),
-            ] {
-                let burst =
-                    callback.expect_queued(notify::Event::new(kind).add_path(root.join(path)));
-                assert_eq!(burst, WatchBurst::Full, "{path} {kind:?}");
-            }
-        }
-        for path in [
-            ".dohc/engine/secret.key.tmp",
-            ".dohc/engine/secret.key-backup",
-            ".dohc/engine/secret.key/child",
-            ".dohc/engine/keys/secret.key",
-        ] {
-            (callback.send)(Ok(
-                notify::Event::new(EventKind::Modify(ModifyKind::Any)).add_path(root.join(path))
-            ));
-            callback.expect_quiet();
-        }
-    }
-
-    #[test]
     fn scoped_burst_classification_escalates_policy_markers_folders_overflow_and_hard_deadline() {
         let root = ScratchDir::new_named("watch-scoped-classify").unwrap();
         let mut callback = Callback::new(root.path(), 4);

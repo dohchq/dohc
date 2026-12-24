@@ -799,10 +799,6 @@ export const WorkspaceFileEntry = z.object({
   path: PATH_STRING,
   listChangesWaiting: z.literal(true).optional(),
   kind: z.enum(["file", "database"]),
-  // Optional page emoji, read from the file's `icon` frontmatter key. The
-  // explorer shows it in place of the generic file glyph. Read-only metadata,
-  // bounded on the main side; absent for files without an icon.
-  icon: z.string().max(64).optional(),
 });
 export type WorkspaceFileEntry = z.infer<typeof WorkspaceFileEntry>;
 
@@ -8402,11 +8398,13 @@ export type UsageRecordResult = z.infer<typeof UsageRecordResult>;
 export const UsageRecordStoppedEvent = z.undefined();
 
 // Disconnect removed this sign-in from this computer, but its server did not
-// confirm that it ended there.
-export const SignInNotEndedEvent = z.object({
-  serverUrl: z.string().min(1).max(2048),
-  email: z.string().min(1).max(320),
-});
+// confirm that it ended there. Null when dohc could not read whose it was.
+export const SignInNotEndedEvent = z
+  .object({
+    serverUrl: z.string().min(1).max(2048),
+    email: z.string().min(1).max(320),
+  })
+  .nullable();
 export type SignInNotEndedEvent = z.infer<typeof SignInNotEndedEvent>;
 
 export const usageRecordOperations = {
@@ -8658,6 +8656,10 @@ export const phoneAppOperations = {
 // wait while it is paused. The pause lasts until it is resumed or dohc quits.
 export const ChatDispatchPausedEvent = z.strictObject({ paused: z.boolean() });
 export type ChatDispatchPausedEvent = z.infer<typeof ChatDispatchPausedEvent>;
+const AgentRunFinishedEvent = z.strictObject({
+  workspaceId: z.string().min(1),
+  channelId: z.string().min(1),
+});
 export const chatDispatchPauseOperations = {
   readChatDispatchPaused: {
     capabilityId: "chat.dispatch.pause.read",
@@ -8856,6 +8858,8 @@ export const CanvasThreadView = z.strictObject({
     z.strictObject({ id: z.string(), title: z.string(), status: z.string(), waiting: z.boolean() }),
   ),
   more: z.boolean(),
+  // When each recent run of the main thread, and of the child shown, did what it was asked.
+  finishedAtMs: z.strictObject({ main: z.array(z.number()), child: z.array(z.number()) }),
 });
 export type CanvasThreadView = z.infer<typeof CanvasThreadView>;
 // What agents do in a linked thread, and in the subagents under it.
@@ -10221,6 +10225,12 @@ export const windowEvents = {
     channel: "desktop:chat-dispatch-paused",
     payload: ChatDispatchPausedEvent,
     audience: "every-window",
+  },
+  // An agent's run in this chat did its work and replied.
+  agentRunFinished: {
+    channel: "desktop:agent-run-finished",
+    payload: AgentRunFinishedEvent,
+    audience: "workspace",
   },
   // An agent you run started or stopped waiting for messages on this computer.
   agentsListening: {

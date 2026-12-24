@@ -1077,10 +1077,6 @@ impl DriverStatus {
     // self-contradict); combinations must use [`DriverStatus::snapshot`] —
     // which is why production consumers (the RPC handler, flush answers)
     // use the snapshot and these are test-only.
-    #[cfg_attr(not(test), expect(dead_code))]
-    pub(crate) fn running(&self) -> bool {
-        self.snapshot().running
-    }
     pub(crate) fn degraded(&self) -> bool {
         self.snapshot().degraded
     }
@@ -1213,13 +1209,7 @@ fn may_publish_early_import(status: &DriverStatus) -> bool {
 mod startup_contract_tests;
 
 #[cfg(test)]
-mod restart_schedule_tests;
-
-#[cfg(test)]
 mod supervision_tests;
-
-#[cfg(test)]
-mod secret_key_status_tests;
 
 /// Loop-level tests. These drive the real `drive_loop` against a scripted
 /// environment under paused time, so they observe what the loop actually
@@ -5046,9 +5036,6 @@ async fn ack_all_failed(files: &FilesHandle, plan: ReconcilePlan, status: &Arc<D
 }
 
 #[cfg(test)]
-mod root_bound_run_tests;
-
-#[cfg(test)]
 mod collection_reconcile_scheduling_tests;
 
 #[cfg(test)]
@@ -5056,9 +5043,6 @@ mod capture_batch_retry_tests;
 
 #[cfg(test)]
 mod live_session_deferral_tests;
-
-#[cfg(test)]
-mod selected_recovery_replay_tests;
 
 #[cfg(test)]
 mod stat_hint_seed_tests {

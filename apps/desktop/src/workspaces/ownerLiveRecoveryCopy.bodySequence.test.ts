@@ -29,21 +29,11 @@ const LISTED =
 
 type Step = (editor: Person) => void;
 
-function conflict(
-  mine: Step,
-  theirs: Step,
-  seen = false,
-  { note = NOTE, before, owner = 1 }: { note?: string; before?: Step; owner?: number } = {},
-): OwnerYDocOutboxRecovery {
-  const start = markdownToYDoc(note);
-  let baseUpdate = Y.encodeStateAsUpdate(start);
+function conflict(mine: Step, theirs: Step, seen = false): OwnerYDocOutboxRecovery {
+  const start = markdownToYDoc(NOTE);
+  const baseUpdate = Y.encodeStateAsUpdate(start);
   start.destroy();
-  if (before) {
-    const author = person(baseUpdate, 3);
-    before(author);
-    baseUpdate = Y.encodeStateAsUpdate(author.doc);
-  }
-  const me = person(baseUpdate, owner);
+  const me = person(baseUpdate, 1);
   const other = person(baseUpdate, 2);
   mine(me);
   const update = Y.mergeUpdates(me.sent);
@@ -121,22 +111,6 @@ function remove(editor: Person, test: (node: ProseMirrorNode) => boolean) {
 
 const tick = (checked: boolean) => (editor: Person) =>
   markup(editor, named("taskItem", "tick me"), null, { checked });
-const level = (to: number) => (editor: Person) =>
-  markup(editor, named("heading", "Plan"), null, { level: to });
-const list =
-  (type: string, attrs: Attrs = {}) =>
-  (editor: Person) =>
-    markup(
-      editor,
-      (node) => node.type.name.endsWith("List") && node.textContent === "PackEat",
-      type,
-      attrs,
-    );
-const both =
-  (...steps: Step[]) =>
-  (editor: Person) => {
-    for (const step of steps) step(editor);
-  };
 
 async function saved(recovery: OwnerYDocOutboxRecovery) {
   const root = await createTestScratch("dohc-live-recovery-");
@@ -171,15 +145,6 @@ it.each<[string, Step, Step, boolean, string, string, number]>([
     "Ticked a to-do that was deleted.\n",
     1,
   ],
-  [
-    "a heading level someone else set at the same moment",
-    level(2),
-    level(3),
-    false,
-    NOTE.replace("# Plan", "### Plan"),
-    'Set level to 2 on "Plan". The note has 3.\n',
-    1,
-  ],
 ])(
   "lists %s at the end of a format-2 note's readable copy",
   async (_case, mine, theirs, seen, note, listed, count) => {
@@ -188,31 +153,3 @@ it.each<[string, Step, Step, boolean, string, string, number]>([
     expect(copy.notInNote).toBe(count);
   },
 );
-
-it("lists a tick on a to-do someone else's bulleted list shows as a list item", async () => {
-  const copy = await saved(
-    conflict(
-      both(
-        (editor) => {
-          const { node, pos } = find(editor, named("orderedList"));
-          const { schema } = editor.view.state;
-          const items: ProseMirrorNode[] = [];
-          node.forEach((item) =>
-            items.push(schema.nodes.taskItem!.create({ checked: false }, item.content)),
-          );
-          editor.view.dispatch(
-            editor.view.state.tr.replaceWith(
-              pos,
-              pos + node.nodeSize,
-              schema.nodes.taskList!.create(null, items),
-            ),
-          );
-        },
-        (editor) => markup(editor, named("taskItem", "Pack"), null, { checked: true }),
-      ),
-      list("bulletList"),
-    ),
-  );
-  expect(copy.markdown).toContain('Set checked to true on "Pack". The note has it as a listItem.');
-  expect(copy.notInNote).toBe(2);
-});

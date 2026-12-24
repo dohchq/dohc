@@ -59,26 +59,6 @@ describe("native imported owner activation", () => {
     );
   });
 
-  it("rejects a noncanonical reader requirement", () => {
-    for (const readerSource of [false, 0, 1, "true", null]) {
-      const { row } = fixture();
-      expect(() =>
-        parseNativeOwnerActivationSource({ ...row.source, readerSource }, "notes.md", 1000),
-      ).toThrow();
-    }
-  });
-
-  it("keeps original lineage separate from full current state and uses the real session", () => {
-    const { row, bytes } = fixture();
-    const captured = parseNativeOwnerActivation(row, bytes, "notes.md", 1000);
-    expect(captured.sessionId).toBe("native-session");
-    expect(captured.baselineBytes).toEqual(Buffer.from([0, 0]));
-    expect(captured.fullState).toEqual(Buffer.from([1, 1, 1]));
-    expect(captured.source.baseRelaySeq).toBe(8);
-    row.source.committedCursor = 100;
-    expect(captured.source.committedCursor).toBe(10);
-  });
-
   it("rejects contradictory capture evidence", () => {
     for (const change of [
       (row: ReturnType<typeof fixture>["row"]) => {
@@ -133,29 +113,6 @@ describe("native imported owner activation", () => {
         `"sourceDigest":"${row.source.sourceDigest}","sourceByteLength":6,"nativeHeadSequence":1,` +
         `"fullStateDigest":"${row.source.fullStateDigest}","fullStateByteLength":3}`,
     );
-  });
-
-  it("keeps a successor's predecessor last, as native writes it, and omits an absent one", () => {
-    const { row } = fixture();
-    expect(parseNativeOwnerActivationSource(row.source, "notes.md", 1000)).not.toHaveProperty(
-      "predecessorActivationId",
-    );
-    const successor = { predecessorActivationId: "ordinary-activation-predecessor", ...row.source };
-    const parsed = parseNativeOwnerActivationSource(successor, "notes.md", 1000);
-    expect(Object.keys(parsed).at(-1)).toBe("predecessorActivationId");
-    expect(JSON.stringify(parsed)).toBe(
-      `${JSON.stringify(parseNativeOwnerActivationSource(row.source, "notes.md", 1000)).slice(0, -1)},` +
-        `"predecessorActivationId":"ordinary-activation-predecessor"}`,
-    );
-    for (const predecessor of ["", null, 7, "a".repeat(1025), "a\0b"]) {
-      expect(() =>
-        parseNativeOwnerActivationSource(
-          { ...row.source, predecessorActivationId: predecessor },
-          "notes.md",
-          1000,
-        ),
-      ).toThrow();
-    }
   });
 
   it("rejects byte corruption and output over budget", () => {

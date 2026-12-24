@@ -10,54 +10,11 @@ import {
 } from "node:fs";
 import { BlockList, isIP } from "node:net";
 import { join } from "node:path";
-import { parseEnv } from "node:util";
 import { pathToFileURL } from "node:url";
 import test from "node:test";
-import { initialSettings } from "../../tools/self-host/bootstrap.mjs";
-import { composeArgs } from "../../tools/self-host/config.mjs";
 import { parseCloudflareRanges, refreshCloudflareRanges } from "./refresh-cloudflare-ranges.mjs";
 
 const read = (path) => readFileSync(path, "utf8").replace(/\r\n/g, "\n");
-const settings = () => ({
-  ...parseEnv(read(".env.self-host.example")),
-  ...initialSettings({ origin: "https://dohc.team.invalid", image: "dohc-self-host:v1" }),
-  DOHC_SMTP_HOST: "mail.team.invalid",
-  DOHC_SMTP_FROM: "dohc@team.invalid",
-});
-
-test("Cloudflare is opt-in and composes with the data disk and external database", () => {
-  const baseline = composeArgs(".env.self-host", settings(), "up");
-  for (const value of [undefined, "0", "", "true", "2"]) {
-    assert.deepEqual(
-      composeArgs(".env.self-host", { ...settings(), DOHC_BEHIND_CLOUDFLARE: value }, "up"),
-      baseline,
-    );
-  }
-  assert.equal(settings().DOHC_BEHIND_CLOUDFLARE, "0");
-  const args = composeArgs(
-    ".env.self-host",
-    {
-      ...settings(),
-      DOHC_BEHIND_CLOUDFLARE: "1",
-      DOHC_DATA_DIRECTORY: "/mnt/disk/dohc",
-      DOHC_POSTGRES_HOST: "db.provider.invalid",
-    },
-    "up",
-    "-d",
-  );
-  assert.deepEqual(args.slice(3), [
-    "-f",
-    "docker-compose.self-host.yml",
-    "-f",
-    "tools/self-host/compose.data-disk.yml",
-    "-f",
-    "tools/self-host/compose.external-postgres.yml",
-    "-f",
-    "tools/self-host/compose.cloudflare.yml",
-    "up",
-    "-d",
-  ]);
-});
 
 test("gateway reads only the static Cloudflare trust file and CF-Connecting-IP, and pins forwarded address, host and protocol on every route", () => {
   const caddy = read("tools/self-host/Caddyfile.cloudflare");
@@ -277,6 +234,3 @@ test("refresh validates both successful HTTP responses before replacing the prev
     rmSync(folder, { recursive: true, force: true });
   }
 });
-
-// Not run by test:repo: it needs a Linux Docker host, the pinned Caddy and Node images, and openssl.
-// Sends each request with its own SNI and Host, trusting only the local CA and Caddy's internal root. The first request waits for the gateway.

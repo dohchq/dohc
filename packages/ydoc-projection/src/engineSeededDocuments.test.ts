@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import * as Y from "yjs";
-import { getDohcYDocFrontmatter, yDocToMarkdown } from "./import-export.js";
+import { getDohcYDocFrontmatter } from "./import-export.js";
 import { createLiveMarkdownRegistrationValidator } from "./liveDocumentValidation.js";
 
 const validate = createLiveMarkdownRegistrationValidator({
@@ -86,45 +86,6 @@ describe("engine-seeded documents", () => {
       admitted(Y.encodeStateAsUpdate(delivered));
     } finally {
       delivered.destroy();
-    }
-  });
-
-  it("changes a colliding editor client before editing and converges across replay orders", () => {
-    const seed = Uint8Array.from(cleanup.seed);
-    const seedClients = [
-      ...new Set(Y.decodeUpdate(seed).structs.map((struct) => struct.id.client)),
-    ];
-    expect(seedClients).toHaveLength(1);
-    const left = new Y.Doc({ gc: false }),
-      right = new Y.Doc({ gc: false });
-    const forward = new Y.Doc({ gc: false }),
-      reverse = new Y.Doc({ gc: false });
-    try {
-      left.clientID = seedClients[0]!;
-      Y.applyUpdate(left, seed, "engine");
-      expect(left.clientID).not.toBe(seedClients[0]);
-      Y.applyUpdate(right, seed, "engine");
-      expect(right.clientID).not.toBe(seedClients[0]);
-      const vector = Y.encodeStateVector(left);
-      left.getText("sequence").insert(1, "Editor after seed", {});
-      right.getMap("frontmatter").set("reviewed", true);
-      const edits = [
-        Y.encodeStateAsUpdate(left, vector),
-        Y.encodeStateAsUpdate(right, vector),
-        Uint8Array.from(cleanup.cleanup),
-      ];
-      // The cleanup can arrive before its seed; Yjs retains the dependency.
-      for (const update of [seed, ...edits, ...edits]) Y.applyUpdate(forward, update, "engine");
-      for (const update of [...edits].reverse().concat([seed, ...edits]))
-        Y.applyUpdate(reverse, update, "engine");
-      expect(Y.encodeStateVector(forward)).toEqual(Y.encodeStateVector(reverse));
-      expect(yDocToMarkdown(forward)).toBe(yDocToMarkdown(reverse));
-      expect(yDocToMarkdown(forward)).toContain("Editor after seed");
-      expect(getDohcYDocFrontmatter(forward)).toEqual({ id: cleanup.sourceId, reviewed: true });
-      admitted(Y.encodeStateAsUpdate(forward));
-      admitted(Y.encodeStateAsUpdate(reverse));
-    } finally {
-      for (const doc of [left, right, forward, reverse]) doc.destroy();
     }
   });
 

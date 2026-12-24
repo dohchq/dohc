@@ -23,11 +23,6 @@ import {
   classifyEngineFilePath,
   classifyEngineFilePathForRead,
 } from "@dohc/security-contract/engine-path-floor";
-import {
-  COLLECTION_SCHEMA_FILENAME,
-  normalizeCollectionIcon,
-} from "@dohc/workspace-contracts/collection";
-import { parseCollectionSchema } from "@dohc/workspace-contracts/collection-values";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import {
   directoryMayContainListedFiles,
@@ -88,238 +83,9 @@ export async function existingAncestor(path: string): Promise<string> {
 }
 import type { SkippedImportSource, WorkspaceFileEntry } from "../ipc/bridgeContract";
 
-// Main-only listing metadata. Zod strips `contentIdentity` at the IPC boundary,
-// while main-process indexes can use it to avoid rereading unchanged Markdown.
-export interface WorkspaceFileListingEntry extends WorkspaceFileEntry {
-  contentIdentity?: string;
-}
-
-// `shared-with-me` is intentionally visible: accepted shares materialize there
-// for read/preview by local sites. Publishing or re-sharing those files remains
-// gated by the explicit publish/share flow, not by local file preview.
-// Head bytes read to find a markdown page's `icon` frontmatter. The icon is a
-// short scalar near the top (id, title, icon priority order), so a small
-// bounded read covers it without ever loading a whole document.
-const MARKDOWN_ICON_HEAD_BYTES = 1024;
-const COLLECTION_ICON_MAX_BYTES = 256 * 1024;
-const TABLE_VIEWS_ICON_PATH =
-  /^collection-views\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\/[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.json$/i;
-
-type IconSourceKind = "markdown" | "collection-yaml" | "table-views";
-
-function iconSourceKind(path: string): IconSourceKind | null {
-  if (/\.(md|markdown)$/i.test(path)) return "markdown";
-  if (path.endsWith(`/${COLLECTION_SCHEMA_FILENAME}`)) return "collection-yaml";
-  if (TABLE_VIEWS_ICON_PATH.test(path)) return "table-views";
-  return null;
-}
-
-export function listedIconMaxBytes(path: string, markdownMaxBytes: number): number | null {
-  const kind = iconSourceKind(path);
-  if (kind === null) return null;
-  return kind === "markdown" ? markdownMaxBytes : COLLECTION_ICON_MAX_BYTES;
-}
-
-export function extractListedFileIcon(path: string, text: string): string | undefined {
-  const kind = iconSourceKind(path);
-  if (!kind) return undefined;
-  if (kind === "markdown") return extractFrontmatterIcon(text.slice(0, MARKDOWN_ICON_HEAD_BYTES));
-  if (kind === "collection-yaml") {
-    return normalizeCollectionIcon(parseCollectionSchema(text).schema.icon);
-  }
-  try {
-    const parsed: unknown = JSON.parse(text);
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      Array.isArray(parsed) ||
-      (parsed as Record<string, unknown>).formatVersion !== 1
-    ) {
-      return undefined;
-    }
-    const icon = (parsed as Record<string, unknown>).icon;
-    return typeof icon === "string" ? normalizeCollectionIcon(icon) : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-// Minimal, dependency-free scan for `icon:` inside a leading `--- ... ---`
-// frontmatter block. Intentionally not a full YAML parse: the buffer may be
-// truncated mid-document, and we only want one short scalar. Exported for
-// unit testing. Returns undefined when there is no leading frontmatter, the
-// block closes before an icon, or the value is empty/comment-only.
-export function extractFrontmatterIcon(head: string): string | undefined {
-  const lines = head.split(/\r?\n/);
-  if (lines[0]?.trim() !== "---") return undefined;
-  for (let i = 1; i < lines.length; i += 1) {
-    const line = lines[i] ?? "";
-    if (line.trim() === "---") return undefined;
-    const match = /^icon:[ \t]*(.*)$/.exec(line);
-    if (!match) continue;
-    let value = (match[1] ?? "").trim();
-    if (!value || value.startsWith("#")) return undefined;
-    if (
-      value.length >= 2 &&
-      ((value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'")))
-    ) {
-      value = value.slice(1, -1);
-    } else {
-      const comment = value.indexOf(" #");
-      if (comment !== -1) value = value.slice(0, comment).trim();
-    }
-    return value.slice(0, 64) || undefined;
-  }
-  return undefined;
-}
-
-async function readBoundedText(
-  absolutePath: string,
-  size: number,
-  maxBytes: number,
-): Promise<string | undefined> {
-  if (size > maxBytes) return undefined;
-  let handle: Awaited<ReturnType<typeof open>> | undefined;
-  try {
-    handle = await open(absolutePath, "r");
-    const buffer = Buffer.alloc(Math.min(size, maxBytes) + 1);
-    let total = 0;
-    while (total < buffer.length) {
-      const { bytesRead } = await handle.read(buffer, total, buffer.length - total, total);
-      if (bytesRead === 0) break;
-      total += bytesRead;
-    }
-    if (total > maxBytes) return undefined;
-    return buffer.subarray(0, total).toString("utf8");
-  } catch {
-    return undefined;
-  } finally {
-    await handle?.close().catch(() => undefined);
-  }
-}
-
-async function readIconForKind(
-  absolutePath: string,
-  size: number,
-  kind: IconSourceKind,
-): Promise<string | undefined> {
-  if (kind === "markdown") return readMarkdownIcon(absolutePath);
-  const text = await readBoundedText(absolutePath, size, COLLECTION_ICON_MAX_BYTES);
-  if (text === undefined) return undefined;
-  return extractListedFileIcon(
-    kind === "collection-yaml"
-      ? `a/${COLLECTION_SCHEMA_FILENAME}`
-      : "collection-views/00000000-0000-4000-8000-000000000000/00000000-0000-4000-8000-000000000000.json",
-    text,
-  );
-}
-
-async function readMarkdownIcon(absolutePath: string): Promise<string | undefined> {
-  let handle: Awaited<ReturnType<typeof open>> | undefined;
-  try {
-    handle = await open(absolutePath, "r");
-    const buffer = Buffer.alloc(MARKDOWN_ICON_HEAD_BYTES);
-    const { bytesRead } = await handle.read(buffer, 0, MARKDOWN_ICON_HEAD_BYTES, 0);
-    return extractFrontmatterIcon(buffer.subarray(0, bytesRead).toString("utf8"));
-  } catch {
-    return undefined;
-  } finally {
-    await handle?.close().catch(() => undefined);
-  }
-}
-
-// Icon cache: readMarkdownIcon does an open+read+close per markdown file.
-// Without a cache, a full re-listing (e.g. after every save, via the
-// fs-watch -> refreshFiles path) re-pays that IO for the entire tree even
-// when nothing changed. Keyed by absolute path + (mtimeMs, size) — a plain
-// `stat` (one syscall) is enough to prove a file is unchanged and skip the
-// far more expensive open/read/close. Bounded so a huge/rarely-restarted
-// workspace can't grow this without limit; a simple insertion-order Map
-// doubles as an LRU (delete+re-set moves an entry to the "most recent" end).
-// Each walk caches only its first MAX_ICON_CACHE_ENTRIES icon sources, so it
-// never evicts earlier entries; past 4,000 sources, the rest were read from
-// disk on every walk. The bound sits well above a measured 5,205-file mature
-// home so those files are cached too.
-const MAX_ICON_CACHE_ENTRIES = 16_384;
-type IconCacheEntry = { mtimeMs: number; size: number; icon: string | undefined };
-const iconCache = new Map<string, IconCacheEntry>();
-
-function rememberIcon(absolutePath: string, entry: IconCacheEntry): void {
-  iconCache.delete(absolutePath);
-  iconCache.set(absolutePath, entry);
-  if (iconCache.size > MAX_ICON_CACHE_ENTRIES) {
-    const oldest = iconCache.keys().next().value;
-    if (oldest !== undefined) iconCache.delete(oldest);
-  }
-}
-
-// Cache-checked wrapper around readMarkdownIcon. Never throws — a stat
-// failure (e.g. a TOCTOU delete mid-walk) is treated as "no icon", matching
-// readMarkdownIcon's own failure-tolerant contract.
-async function getMarkdownListingMetadata(
-  absolutePath: string,
-  source: IconSourceKind | null,
-  cacheNewIcon = true,
-): Promise<IconCacheEntry | undefined> {
-  let mtimeMs: number;
-  let size: number;
-  try {
-    const st = await stat(absolutePath);
-    // Round to whole milliseconds: some filesystems (observed via WSL bind
-    // mounts) return a `mtimeMs` that jitters by a fraction of a millisecond
-    // between two stats of a file whose timestamp was never touched, which
-    // would otherwise cause a spurious cache miss on every single listing.
-    mtimeMs = Math.round(st.mtimeMs);
-    size = st.size;
-  } catch {
-    return undefined;
-  }
-  const cached = iconCache.get(absolutePath);
-  if (cached && cached.mtimeMs === mtimeMs && cached.size === size) {
-    rememberIcon(absolutePath, cached); // refresh LRU recency
-    return cached;
-  }
-  const entry = {
-    mtimeMs,
-    size,
-    icon: source ? await readIconForKind(absolutePath, size, source) : undefined,
-  };
-  if (source && (cacheNewIcon || cached)) rememberIcon(absolutePath, entry);
-  return entry;
-}
-
-/** Refresh the same non-symlink paths admitted by the file listing. */
-export async function getWorkspaceListingMetadata(
-  rootPath: string,
-  path: string,
-): Promise<IconCacheEntry | undefined> {
-  const validated = validateUserReadPath(path, { platform: process.platform });
-  if (!validated.ok || hasEngineIgnoredSegment(path, process.platform)) return undefined;
-  try {
-    let absolute = rootPath;
-    const segments = path.split("/");
-    for (let index = 0; index < segments.length; index += 1) {
-      absolute = join(absolute, segments[index]!);
-      const entry = await lstat(absolute);
-      if (
-        entry.isSymbolicLink() ||
-        (index < segments.length - 1 ? !entry.isDirectory() : !entry.isFile())
-      )
-        return undefined;
-    }
-    return await getMarkdownListingMetadata(absolute, iconSourceKind(path));
-  } catch {
-    return undefined;
-  }
-}
-
-// Both queues are process-wide: overlapping forced listings still stay at a
-// small, predictable IO width instead of multiplying the limit per request.
-// Directories and icons use separate lanes so a flat markdown-heavy directory
-// cannot put every descendant readdir behind thousands of icon reads.
+// Process-wide: overlapping forced listings still stay at a small, predictable
+// IO width instead of multiplying the limit per request.
 const LISTING_DIRECTORY_CONCURRENCY = 8;
-const LISTING_MARKDOWN_ICON_CONCURRENCY = 8;
 
 export function createBoundedTaskQueue(concurrency: number) {
   let active = 0;
@@ -352,27 +118,21 @@ export function createBoundedTaskQueue(concurrency: number) {
 }
 
 const runDirectoryRead = createBoundedTaskQueue(LISTING_DIRECTORY_CONCURRENCY);
-const runMarkdownIconRead = createBoundedTaskQueue(LISTING_MARKDOWN_ICON_CONCURRENCY);
 
 type ListingOptions = WorkspaceFileListingScope & {
   platform?: NodeJS.Platform;
   paths?: readonly string[];
-  includeContentIdentity?: boolean;
 };
 
-export async function listFilePaths(rootPath: string, scope: WorkspaceFileListingScope = {}) {
-  const { files } = await readListing(rootPath, scope, "paths");
-  return files.map((file) => file.path);
-}
-
-export function listFiles(rootPath: string, options: ListingOptions = {}) {
-  return readListing(rootPath, options, "entries");
-}
-
-async function readListing(
+// Names only: a listing that stats or opens each file makes a large home wait
+// for all of them.
+//
+// `shared-with-me` is intentionally visible: accepted shares materialize there
+// for read/preview by local sites. Publishing or re-sharing those files remains
+// gated by the explicit publish/share flow, not by local file preview.
+export async function listFiles(
   rootPath: string,
-  options: ListingOptions,
-  mode: "paths" | "entries",
+  options: ListingOptions = {},
 ): Promise<{ files: WorkspaceFileEntry[]; folders: string[] }> {
   const platform = options.platform ?? process.platform;
   const targets = options.paths === undefined ? null : new Set(options.paths);
@@ -385,8 +145,7 @@ async function readListing(
             return segments.slice(0, -1).map((_, index) => segments.slice(0, index + 1).join("/"));
           }),
         );
-  const entries: WorkspaceFileListingEntry[] = [];
-  let iconSources = 0;
+  const files: WorkspaceFileEntry[] = [];
   // Directories ride along so empty folders stay visible in the explorer
   // tree (the walk already visits every dir — this is purely additive).
   const folders: string[] = [];
@@ -419,38 +178,16 @@ async function readListing(
         }
       } else if (dirent.isFile()) {
         if (targets ? !targets.has(rel) : !matchesFileListingScope(rel, options)) continue;
-        const kind = classifyPath(rel).kind;
-        const entry: WorkspaceFileListingEntry = { path: rel, kind };
-        entries.push(entry);
-        if (mode === "paths" || kind !== "file") continue;
-        const iconSource = iconSourceKind(rel);
-        if (
-          iconSource !== null ||
-          (options.includeContentIdentity === true && /\.mdx$/i.test(rel))
-        ) {
-          if (iconSource) iconSources += 1;
-          const cacheNewIcon = iconSources <= MAX_ICON_CACHE_ENTRIES;
-          pending.push(
-            runMarkdownIconRead(() =>
-              getMarkdownListingMetadata(join(dir, dirent.name), iconSource, cacheNewIcon),
-            ).then((metadata) => {
-              if (!metadata) return;
-              if (options.includeContentIdentity === true) {
-                entry.contentIdentity = `disk:${metadata.mtimeMs}:${metadata.size}`;
-              }
-              if (metadata.icon) entry.icon = metadata.icon;
-            }),
-          );
-        }
+        files.push({ path: rel, kind: classifyPath(rel).kind });
       }
     }
     await Promise.all(pending);
   }
 
   await walk(rootPath, "");
-  entries.sort((a, b) => a.path.localeCompare(b.path));
+  files.sort((a, b) => a.path.localeCompare(b.path));
   folders.sort((a, b) => a.localeCompare(b));
-  return { files: entries, folders };
+  return { files, folders };
 }
 
 // An existing file at the path is left as it is. By default the create then
@@ -745,7 +482,7 @@ export async function importNameFor(
 
 /**
  * Could this copy failure be about the name being too long? Exported for unit
- * testing, as `extractFrontmatterIcon` above is: neither an ENOENT from a
+ * testing: neither an ENOENT from a
  * vanished source nor a real MAX_PATH refusal is arrangeable on demand in that
  * suite, and getting the two confused is the whole point.
  *
@@ -841,8 +578,8 @@ class DanglingLinkError extends Error {
 type LadderStop = "gone" | "replaced" | "unchecked";
 
 /**
- * The decision, separated from the I/O. Exported for unit testing, as
- * extractFrontmatterIcon above is: an EACCES on the second look is not
+ * The decision, separated from the I/O. Exported for unit testing: an EACCES
+ * on the second look is not
  * arrangeable in this suite, and it is the case that carries the defect.
  *
  * `null` means "same entry, carry on".

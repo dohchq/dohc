@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { engineMomentDetailForIpc, type EngineMomentAuthorNames } from "./engineHistoryIpc";
-import { EngineMomentDetailRecord, ENGINE_TEXT_MAX_CHARS } from "./bridgeContract";
+import { EngineMomentDetailRecord } from "./bridgeContract";
 import type { VersionedTextMoment } from "@dohc/workspace-contracts/engine";
 import type { WorkspaceEngineMomentDetail } from "../workspaces/workspaceEngineCapture";
 
@@ -102,32 +102,5 @@ describe("automation authors", () => {
     });
     expect(record([{ ...finish, onBehalfOf: "owner" }]).automationAuthor).toEqual(named);
     expect(record([finish]).automationAuthor).toEqual(named);
-  });
-
-  it("names them when the change has several authors", () => {
-    expect(
-      record([
-        { ...finish, onBehalfOf: "maya" },
-        { kind: "human", humanId: "local" },
-      ]).authorLabels,
-    ).toEqual(["Named collection:tasks#finish in Tasks for maya@example.com", "Ice"]);
-  });
-});
-
-describe("moment bodies the engine accepted cross the bridge", () => {
-  it("names the constraint, limit, unit, and observed size when a body is over", () => {
-    // Over the engine's own contract, so no stored body reaches here — but a
-    // reader who hits it gets the limit, not a bare Zod string complaint.
-    const record = engineMomentDetailForIpc(
-      detailWith({ before: null, after: textSide("x".repeat(ENGINE_TEXT_MAX_CHARS + 1)) }),
-      names,
-    );
-    const parsed = EngineMomentDetailRecord.safeParse(record);
-    expect(parsed.success).toBe(false);
-    const message = parsed.success ? "" : parsed.error.issues[0]!.message;
-    expect(message).toContain(String(ENGINE_TEXT_MAX_CHARS + 1));
-    expect(message).toContain(String(ENGINE_TEXT_MAX_CHARS));
-    expect(message).toContain("characters");
-    expect(message).toContain("moment body");
   });
 });

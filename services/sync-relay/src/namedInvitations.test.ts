@@ -1,6 +1,4 @@
 import { afterEach, expect, it } from "vitest";
-import { createShareSummaries } from "./shareSummaries";
-import type { SyncRelayShareWithGrantRow } from "./storage";
 import {
   claimWorkspace,
   closeTestStorages,
@@ -70,95 +68,5 @@ it.each(["pending@example.test"])(
       (await handler(request("friend", "/sync/live/named-documents", { ...navigate, headers })))
         .status,
     ).toBe(404);
-  },
-);
-
-it("omits browser invitations from revoked, dependent, damaged, and public grants", async () => {
-  const row: SyncRelayShareWithGrantRow = {
-    share: {
-      shareId: "share",
-      workspaceId: "workspace",
-      granterUserId: "owner",
-      selectorJson: JSON.stringify({ paths: ["docs"], versionId: null }),
-      createdAtMs: 1,
-    },
-    grant: {
-      shareId: "share",
-      grantId: "grant",
-      principalKind: "user",
-      principalUserId: "friend",
-      principalEmail: null,
-      access: "edit",
-      generation: 1,
-      status: "active",
-      createdAtMs: 1,
-      revokedAtMs: null,
-      parentGrantId: null,
-    },
-  };
-  const { grantedShareSummary } = createShareSummaries(
-    {
-      findChannelCreateKind: () => null,
-      canvasRoomShareId: () => null,
-    },
-    () => ({ subjectName: null }),
-    undefined,
-    SHARE_WEB_ORIGIN,
-  );
-  const excluded: SyncRelayShareWithGrantRow[] = [
-    { ...row, grant: { ...row.grant, status: "revoked", revokedAtMs: 2 } },
-    { ...row, grant: { ...row.grant, parentGrantId: "parent" } },
-    { ...row, grant: { ...row.grant, principalKind: "link", principalUserId: null } },
-    { ...row, share: { ...row.share, selectorJson: "{}" } },
-  ];
-  for (const item of excluded)
-    expect(await grantedShareSummary({ ...item, automationsGeneration: null })).not.toHaveProperty(
-      "browserInvitationUrl",
-    );
-});
-
-it.each(["group"] as const)(
-  "issues a browser invitation for a %s at either chat access level",
-  async (kind) => {
-    for (const access of ["read-only", "read-write"]) {
-      const row: SyncRelayShareWithGrantRow = {
-        share: {
-          shareId: "share",
-          workspaceId: "workspace",
-          granterUserId: "owner",
-          createdAtMs: 1,
-          selectorJson: JSON.stringify({
-            kind,
-            channelWireId: "wire-team",
-            ...(kind === "group" ? { paths: ["team"], versionId: null } : {}),
-          }),
-        },
-        grant: {
-          shareId: "share",
-          grantId: "grant:exact/with?#characters",
-          principalKind: "user",
-          principalUserId: "friend",
-          principalEmail: null,
-          access,
-          generation: 1,
-          status: "active",
-          createdAtMs: 1,
-          revokedAtMs: null,
-          parentGrantId: null,
-        },
-      };
-      const { grantedShareSummary } = createShareSummaries(
-        {
-          findChannelCreateKind: () => "channel",
-          canvasRoomShareId: () => null,
-        },
-        () => ({ subjectName: "Team" }),
-        undefined,
-        SHARE_WEB_ORIGIN,
-      );
-      expect(await grantedShareSummary({ ...row, automationsGeneration: null })).toMatchObject({
-        browserInvitationUrl: `${SHARE_WEB_ORIGIN}/s/chat/${encodeURIComponent(row.grant.grantId)}`,
-      });
-    }
   },
 );

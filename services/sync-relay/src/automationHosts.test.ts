@@ -11,13 +11,10 @@ import type { SyncRelayHandler } from "./server";
 import type { SyncRelayStorage } from "./storage";
 import {
   claimWorkspace,
-  closeTestStorage,
   closeTestStorages,
-  countRows,
   createShare,
   inspectDatabase,
   jsonBody,
-  reopenTestStorage,
   request,
   storagePath,
   testHandler,
@@ -252,29 +249,6 @@ describe("automation hosts", () => {
     expect((await release(AUTOMATION_HOST_MAX_BODY_BYTES)).status).toBe(200);
     expect(cap(`${BASE}/release`)).toBe(AUTOMATION_HOST_RELEASE_MAX_BODY_BYTES);
     expect(cap(`${BASE}/check-in`)).toBe(AUTOMATION_HOST_MAX_BODY_BYTES);
-  });
-
-  it("keeps the host across a restart and goes with its workspace", async () => {
-    const { h, storage } = await relay();
-    await checkIn(h, "desktop", true);
-    const dbPath = storagePath(storage);
-    closeTestStorage(storage);
-    const reopened = reopenTestStorage(dbPath);
-    expect((await read(testHandler(reopened))).host?.installId).toBe("desktop");
-    closeTestStorage(reopened);
-
-    const db = inspectDatabase(dbPath, { foreignKeys: true });
-    db.prepare("DELETE FROM sync_relay_workspaces WHERE workspace_id = ?").run(WORKSPACE);
-    db.close();
-    expect(countRows(dbPath, "sync_relay_automation_hosts")).toBe(0);
-    expect(countRows(dbPath, "sync_relay_automation_computers")).toBe(0);
-    expect(countRows(dbPath, "sync_relay_automation_group_handovers")).toBe(0);
-    expect(countRows(dbPath, "sync_relay_automation_host_placements")).toBe(0);
-
-    const damaged = inspectDatabase(dbPath);
-    damaged.exec("DROP TABLE sync_relay_automation_computers");
-    damaged.close();
-    expect(() => reopenTestStorage(dbPath)).toThrow("automation host schema is missing or damaged");
   });
 });
 

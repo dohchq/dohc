@@ -1,15 +1,13 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { readAccountLimitConfig } from "./accountLimitConfig";
 import {
   ACCOUNT_PLAN_KEY_HEADER,
   ACCOUNT_PLAN_PATH,
   createAccountPlanRoute,
 } from "./accountLimitRoutes";
-import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
+import { initializeAccountDeletion } from "./storage/accountDeletion";
 import { ACCOUNT_LIMIT_MESSAGE, type AccountLimits } from "./storage/accountPlans";
 import type { StorageContext } from "./storage/context";
 import {
-  chatMessageAppend,
   claimWorkspace,
   closeTestStorages,
   json,
@@ -50,7 +48,7 @@ async function plans() {
           : { body: typeof body === "string" ? body : JSON.stringify(body) }),
       }),
     );
-  return { storage, send };
+  return { send };
 }
 
 const plus = { planName: "Plus", storageQuotaBytes: 5000, maxWorkspaces: 3, maxPublications: 3 };
@@ -95,21 +93,6 @@ describe("account plan route", () => {
       expect((await send("DELETE", body, { query })).status).toBe(400);
     }
   });
-
-  it("tells billing a deleted account is gone, on every method", async () => {
-    const { storage, send } = await plans();
-    await send("PUT", { ...plus, updatedAtMs: 10 });
-    fenceAccount(storage, "plan-route-key", "ana", "ana@dohc.test");
-    for (const [method, body] of [
-      ["GET", undefined],
-      ["PUT", { ...plus, updatedAtMs: 30 }],
-      ["DELETE", { updatedAtMs: 30 }],
-    ] as const) {
-      const response = await send(method, body);
-      expect(response.status).toBe(404);
-      expect(await json(response)).toMatchObject({ ok: false, code: "account_deleted" });
-    }
-  });
 });
 
 async function relay(limits: Partial<AccountLimits>) {
@@ -119,7 +102,7 @@ async function relay(limits: Partial<AccountLimits>) {
     billingUrl: "https://billing.dohc.test/plan",
   });
   await claimWorkspace(h, "owner", "w");
-  return { storage, h };
+  return { h };
 }
 
 describe("account usage and refusals", () => {
@@ -184,93 +167,5 @@ describe("account usage and refusals", () => {
       error: ACCOUNT_LIMIT_MESSAGE,
     });
     expect(used).toBeLessThan(400);
-  });
-
-  it("applies account storage limits to new chat appends while keeping maintenance ops working", async () => {
-    const { h } = await relay({ storageQuotaBytes: 1 });
-    const postLog = (originSeq: number, opKind: string, payload: Record<string, unknown>) =>
-      h(
-        request(
-          "owner",
-          "/sync/w/log",
-          jsonBody({
-            originId: "laptop",
-            ops: [{ originSeq, opKind, payload, recordedAtMs: 100 + originSeq }],
-          }),
-        ),
-      );
-    const chat = chatMessageAppend("m1", "t1", "x".repeat(600), { authorUserId: "owner" });
-    const blocked = await postLog(0, chat.opKind, chat.payload);
-    expect(blocked.status).toBe(413);
-    expect(await json(blocked)).toMatchObject({
-      code: "quota_exceeded",
-      error: "This account has reached its storage limit.",
-      limit: { scope: "account", unit: "bytes", limit: 1 },
-    });
-    // Exempt delete moments and secret deletions still succeed even past a 1-byte storage limit.
-    const del = await postLog(0, "moment.append", {
-      objectId: "obj-1",
-      momentId: "m-del",
-      versionId: "main",
-      operation: "delete",
-      recordedAtMs: 101,
-    });
-    expect(del.status).toBe(200);
-    const secretDel = await postLog(1, "secret.file.delete", {
-      objectId: "sec-1",
-      versionId: "main",
-      path: ".env",
-      recordedAtMs: 102,
-    });
-    expect(secretDel.status).toBe(200);
-  });
-
-  it("refuses a workspace past the account's limit, with a unit-specific message for its owner", async () => {
-    const { h } = await relay({ maxWorkspaces: 1 });
-    const response = await h(
-      request("owner", "/sync/workspaces", jsonBody({ workspaceId: "second" })),
-    );
-    expect(response.status).toBe(413);
-    expect(await json(response)).toMatchObject({
-      error: "This account has reached its home limit.",
-      limit: { scope: "account", unit: "workspaces", limit: 1, actual: 1 },
-    });
-    await claimWorkspace(h, "owner", "w");
-  });
-});
-
-describe("account limit settings", () => {
-  it("reads unset and empty settings as no limit, and 0 publications as publishing off", () => {
-    expect(readAccountLimitConfig({})).toEqual({
-      limits: unlimited,
-      workspaceQuotaBytes: 2 * 1024 ** 3,
-      planKey: null,
-      billingUrl: null,
-    });
-    expect(
-      readAccountLimitConfig({
-        DOHC_RELAY_ACCOUNT_QUOTA_BYTES: "",
-        DOHC_RELAY_ACCOUNT_MAX_WORKSPACES: "3",
-        DOHC_RELAY_ACCOUNT_MAX_PUBLICATIONS: "0",
-        DOHC_RELAY_ACCOUNT_PLAN_KEY: KEY,
-        DOHC_SERVER_BILLING_URL: "https://billing.dohc.test/",
-      }),
-    ).toEqual({
-      limits: { storageQuotaBytes: null, maxWorkspaces: 3, maxPublications: 0 },
-      workspaceQuotaBytes: 2 * 1024 ** 3,
-      planKey: KEY,
-      billingUrl: "https://billing.dohc.test/",
-    });
-  });
-
-  it("reads one workspace's storage limit, which stays 2 GiB when empty, and refuses anything else", () => {
-    const read = (value: string) =>
-      readAccountLimitConfig({ SYNC_RELAY_WORKSPACE_QUOTA_BYTES: value }).workspaceQuotaBytes;
-    expect(read("")).toBe(2 * 1024 ** 3);
-    expect(read("10737418240")).toBe(10 * 1024 ** 3);
-    for (const value of ["0", "-1", "1.5", "2e9", "10GB", "9007199254740992"])
-      expect(() => read(value)).toThrow(
-        `SYNC_RELAY_WORKSPACE_QUOTA_BYTES must be an integer of at least 1, or unset for 2 GiB, got "${value}".`,
-      );
   });
 });

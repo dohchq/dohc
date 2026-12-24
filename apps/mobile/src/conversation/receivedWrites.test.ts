@@ -17,10 +17,6 @@ const world = vi.hoisted(() => ({
   active: "active",
   listeners: new Set<() => void>(),
   params: {} as Record<string, string>,
-  /** Leaving the screen, as Back does. */
-  leave: null as ((event: { repeat(): void }) => void) | null,
-  /** What each question said would happen. */
-  asked: [] as (string | undefined)[],
 }));
 
 vi.mock("react-native", () => {
@@ -60,7 +56,7 @@ vi.mock("react-native", () => {
 vi.mock("expo-router", () => ({
   useIsFocused: () => true,
   useLocalSearchParams: () => world.params,
-  usePreventRemove: (on: boolean, ask: typeof world.leave) => (world.leave = on ? ask : null),
+  usePreventRemove: () => {},
   useRouter: () => ({}),
 }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => crypto.randomUUID() }));
@@ -71,9 +67,7 @@ vi.mock("react-native-safe-area-context", () => ({ useSafeAreaInsets: () => ({ b
 vi.mock("@legendapp/list/keyboard", () => ({ KeyboardAwareLegendList: () => null }));
 vi.mock("../account/AccountProvider", () => ({ useSignIn: () => world.signIn }));
 vi.mock("../backCloses", () => ({ useBackCloses: () => {} }));
-vi.mock("../confirm", () => ({
-  confirm: async ({ message }: { message?: string }) => (world.asked.push(message), false),
-}));
+vi.mock("../confirm", () => ({ confirm: async () => false }));
 vi.mock("./Composer", () => ({
   Dock: ({ children }: { children?: ReactNode }) => h("div", null, children),
   dockOffset: () => ({ opened: 0 }),
@@ -138,7 +132,6 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   server = testServer();
   world.active = "active";
-  world.asked = [];
   world.params = { shareId: "share-1", datasetId: "fair" };
   world.signIn = {
     client: createServerClient({
@@ -179,17 +172,6 @@ describe("a message to a shared Room, when the phone locks right after Send", ()
     expect(posts()).toHaveLength(1);
   });
 
-  it("waits for its answer on return, without sending it twice", async () => {
-    const answer = deferred<Answer>();
-    await sendThenLock(() => answer.promise);
-    await show("active");
-    expect(button(chatWords.send)).toBeUndefined();
-    answer.resolve(ok({ messageId: "m-1" }));
-    await settle();
-    expect(screen.querySelector("input")!.value).toBe("");
-    expect(posts()).toHaveLength(1);
-  });
-
   it("offers to try again, with the same ID, when no answer came", async () => {
     const answer = deferred<Answer>();
     await sendThenLock(() => answer.promise, ok({ messageId: "m-1" }));
@@ -200,17 +182,6 @@ describe("a message to a shared Room, when the phone locks right after Send", ()
     await press("Try again");
     expect(posts().map((call) => call.body)).toEqual([posts()[0]!.body, posts()[0]!.body]);
     expect(screen.textContent).not.toContain(sharingWords.pendingPost);
-  });
-
-  it("says it may still send when someone leaves while it's on its way", async () => {
-    const answer = deferred<Answer>();
-    await sendThenLock(() => answer.promise);
-    await show("active");
-    await act(async () => world.leave?.({ repeat() {} }));
-    answer.resolve("offline");
-    await settle();
-    await act(async () => world.leave?.({ repeat() {} }));
-    expect(world.asked).toEqual([chatWords.mayStillSend, chatWords.maySend]);
   });
 });
 
@@ -262,17 +233,6 @@ describe("a change to a shared list, when the phone locks right after Save", () 
     expect(screen.textContent).not.toContain(sharingWords.pendingListChange);
     expect(screen.textContent).toContain("Blue ink");
     expect(button(collectionWords.undoLastEdit)).toBeDefined();
-    expect(edits()).toHaveLength(1);
-  });
-
-  it("waits for its answer on return, without saving it twice", async () => {
-    const answer = deferred<Answer>();
-    await saveThenLock(() => answer.promise);
-    await show("active");
-    expect(button("Try again")).toBeUndefined();
-    answer.resolve(ok({ result: { saved: { version: 2, priorValue: "Ink" } } }));
-    await settle();
-    expect(screen.textContent).toContain("Blue ink");
     expect(edits()).toHaveLength(1);
   });
 

@@ -239,7 +239,7 @@ export const UsageQuery = z
 export type UsageQuery = z.infer<typeof UsageQuery>;
 
 // Noon avoids daylight-saving transitions while walking local calendar dates.
-export function calendarDays(from: string, through: string): string[] {
+function calendarDays(from: string, through: string): string[] {
   const date = new Date(`${from}T12:00:00`);
   const days: string[] = [];
   while (localUsageDay(date) <= through && days.length <= USAGE_RETENTION_DAYS) {

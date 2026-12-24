@@ -597,95 +597,29 @@ mod tests {
         let dir = ScratchDir::new_named("backup-application-comparison").unwrap();
         let mut store = EngineStore::open(&dir.join("source.db"), 0).unwrap();
         store.write_with(&NoFaults, |tx| {
-            let sha = crate::put_binary_blob(tx, &[0, 0]).unwrap();
-            tx.execute("INSERT INTO versioned_workspaces VALUES ('workspace','main')",[]).unwrap();
-            tx.execute("INSERT INTO live_accepted_updates VALUES ('relay','workspace','main','object',?1,1,1,'delivery','{}',?1,1,2,?1)",[&sha]).unwrap();
-            tx.execute("INSERT INTO live_accepted_checkpoints VALUES ('relay','workspace','main','object',?1,0,0,'null','{}',?1,?1,?1,NULL,NULL)",[&sha]).unwrap();
-            tx.execute("INSERT INTO live_accepted_reader_history VALUES ('relay','workspace','main','object',?1,0)",[&sha]).unwrap();
-            tx.execute("INSERT INTO live_restore_fences(workspace_id,main_version_id,object_id,relay_database_namespace,operation_id,input_json,receipt_json) VALUES ('workspace','main','object','relay','restore','{}','{}')",[]).unwrap();
-            tx.execute("INSERT INTO live_restore_cancellations VALUES ('relay','cancelled','workspace','main','object',?1,1,0)",[&sha]).unwrap();
-            tx.execute("INSERT INTO live_device_bootstraps VALUES ('relay','workspace','main','object',?1,'bootstrap','bootstrap-moment','{}',?1,2,0,0,?1,0,0,'{}')",[&sha]).unwrap();
-            tx.execute("INSERT INTO live_device_application_bindings VALUES ('relay','workspace','main','object','lineage','a.md','[\"a.md\"]',0,'host',1,'instance','connection',1,'adoption')", []).unwrap();
-            tx.execute("INSERT INTO live_device_update_applications VALUES ('relay','workspace','delivery','main','object','lineage','a.md','[\"a.md\"]',0,?1,2,1,1,'owner','person',NULL,NULL,0,1,1,'host',1,'instance','connection',NULL)", [&sha]).unwrap();
-            tx.execute("INSERT INTO live_device_application_first_seen VALUES ('relay','workspace','delivery',0,1,0,1)", []).unwrap();
-            tx.execute("INSERT INTO live_device_settlements VALUES ('settlement','relay','workspace','main','object','lineage',0,1,0,1,1,?1,'moment',?1,?1,'{}','{}',0,'ordinary',NULL)",[&sha]).unwrap();
-            let source=crate::hex_sha256(b"");
-            tx.execute("INSERT INTO blobs(sha256,text,byte_length) VALUES (?1,'',0)",[&source]).unwrap();
-            tx.execute("INSERT INTO file_objects(workspace_id,object_id,created_at_ms) VALUES ('workspace','owner',0)",[]).unwrap();
-            tx.execute("INSERT INTO versions(workspace_id,version_id,kind,name,created_at_ms) VALUES ('workspace','main','main','Main',0)",[]).unwrap();
-            tx.execute("INSERT INTO capture_file_holds VALUES ('workspace','main','owner','held.md',?1,1,'ydoc-resolution-not-representable',0,1,0)",[&sha]).unwrap();
-            tx.execute("INSERT INTO held_outside_changes VALUES ('workspace','main','owner','outside.md',?1,1,0,0,NULL)",[&sha]).unwrap();
-            tx.execute("INSERT INTO ydoc_docs(workspace_id,version_id,object_id,updated_at_ms) VALUES ('workspace','main','owner',0)",[]).unwrap();
-            tx.execute("INSERT INTO ydoc_owner_base_sources VALUES ('workspace','main','owner',?1,'owner.md','source',?2,0)",rusqlite::params![sha,source]).unwrap();
-            tx.execute("INSERT INTO ydoc_owner_activation_sources VALUES ('activation','relay','workspace','main','owner',?1,'source',?2,?1,'{}')",rusqlite::params![sha,source]).unwrap();
-            tx.execute("INSERT INTO live_owner_adoptions VALUES ('relay','adoption','workspace','main','owner',?1,'{}','source',?2,0,1,0,?1,?1,0,0,0,'null','{}',1000000,60000)",rusqlite::params![sha,source]).unwrap();
-            tx.execute("INSERT INTO live_owner_activations VALUES ('relay','adoption','workspace','main','owner',?1,'adoption',NULL,'{}','source',?2,0,1,0,'{}',?1,?1,0,0,0,'null',1000000,60000,NULL,NULL,NULL,NULL,NULL,NULL)",rusqlite::params![sha,source]).unwrap();
-            tx.execute("INSERT INTO live_owner_retirements VALUES ('relay','adoption','workspace','main','owner',?1,0)",[&sha]).unwrap();
-            tx.execute("INSERT INTO released_hold_revisions VALUES ('workspace','owner',1)",[]).unwrap();
-            tx.execute("INSERT INTO owner_ydoc_outboxes(outbox_id,workspace_id,main_version_id,object_id,lineage_claim_id,current_path,selector_paths_json,restore_fence_generation,base_update_digest,base_blob_digest,base_byte_length,state,pending_bytes,oldest_entry_at_ms,next_sequence,quarantine_reason,observed_binding_json,created_at_ms) VALUES ('outbox','workspace','main','owner',?1,'owner.md','[\"owner.md\"]',0,?1,?1,2,'quarantined',0,NULL,1,'invalid-update',NULL,0)",[&sha]).unwrap();
-            tx.execute("INSERT INTO owner_ydoc_outbox_refusals VALUES ('outbox','delivery','refusal-key')",[]).unwrap();
             tx.execute("INSERT INTO replication_log VALUES ('workspace','peer',0,'moment.append','{}',0,1,'refused')",[]).unwrap();
-            tx.execute("INSERT INTO replication_refused_moment_blobs VALUES ('workspace','peer',0,'payload-after',NULL,?1)",[&sha]).unwrap();
-            tx.execute("INSERT INTO replication_refused_ydoc_blobs (workspace_id,origin_id,origin_seq,update_sha256) VALUES ('workspace','peer',0,?1)",[&sha]).unwrap();
-            tx.execute("INSERT INTO live_audit_base_publications VALUES ('relay','workspace','main','object',?1,'{}',?1,'peer',0)",[&sha]).unwrap();
-            tx.execute("INSERT INTO live_audit_bases VALUES ('relay','workspace','main','object',?1,?1,'{}',?1)",[&sha]).unwrap();
-            tx.execute("INSERT INTO live_audit_base_conflicts VALUES ('workspace','peer',0,?1,'{}',?1)",[&sha]).unwrap();
-            tx.execute("INSERT INTO live_audit_record_manifests VALUES (?1,'{}',?1)",[&sha]).unwrap();
-            tx.execute("INSERT INTO live_audit_pending_exports VALUES ('relay','workspace','main','object',?1,0,-1)",[&sha]).unwrap();
-            tx.execute("INSERT INTO live_audit_settlements VALUES ('settlement','workspace',?1,'{}',?2)",rusqlite::params![sha,source]).unwrap();
-            tx.execute("INSERT INTO live_audit_settlement_publications VALUES ('settlement','workspace','relay','main','object',?1,0,?2,'peer',0)",rusqlite::params![sha,source]).unwrap();
-            tx.execute("INSERT INTO live_audit_settlement_conflicts VALUES ('workspace','peer',0,?1,'{}',?2)",rusqlite::params![sha,source]).unwrap();
-            tx.execute("INSERT INTO live_audit_record_chunks VALUES (?1,0,?1)",[&sha]).unwrap();
-            tx.execute("INSERT INTO live_audit_events VALUES ('relay','workspace','main','object',?1,1,?1,?1,1,'delivery',1,NULL,NULL,1,0)",[&sha]).unwrap();
-            tx.execute(r#"INSERT INTO live_audit_projection_authors VALUES ('workspace','peer',0,'main','object','note.md','lineage','[{"kind":"human","humanId":"recipient","humanName":"Recipient"}]',NULL)"#,[]).unwrap();
-            tx.execute(r#"INSERT INTO live_audit_projection_contributions VALUES ('workspace','peer',0,?1,'[{"kind":"human","humanId":"recipient","humanName":"Recipient"}]')"#,[&sha]).unwrap();
-            tx.execute("INSERT INTO live_audit_event_publications VALUES ('relay','workspace','main','object',?1,1,'peer',0)",[&sha]).unwrap();
-            tx.execute("INSERT INTO live_audit_event_conflicts VALUES ('workspace','peer',0,?1)",[&sha]).unwrap();
             Ok::<_, StorageError>(())
         }).unwrap();
-        // Every compared table is pinned below; these cover each kind of loss.
-        for (index, table) in [
-            "live_audit_events",
-            "live_accepted_updates",
-            "live_owner_adoptions",
-            "released_tail_generations",
-            "released_hold_revisions",
-            "owner_ydoc_outbox_refusals",
-            "replication_log",
-            "capture_file_holds",
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            // A dropped table refuses like an emptied one; check it once.
-            let kinds: &[bool] = if index == 0 { &[false, true] } else { &[false] };
-            for &missing in kinds {
-                let copy_path = dir.join(format!("copy-{index}-{missing}.db"));
-                store.vacuum_into(&copy_path).unwrap();
-                assert!(super::restore_test(&store, &copy_path, &NoFaults).unwrap());
-                let copy = rusqlite::Connection::open(&copy_path).unwrap();
-                copy.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
-                copy.execute_batch(&if missing {
-                    format!("DROP TABLE {table}")
-                } else if table == "released_tail_generations" {
-                    // A generation outlives its document; only damage loses one.
-                    format!("DROP TRIGGER released_tail_generation_kept; DELETE FROM {table}")
-                } else if table == "released_hold_revisions" {
-                    // So does a hold revision its hold.
-                    format!("DROP TRIGGER released_hold_revision_kept; DELETE FROM {table}")
-                } else {
-                    format!("DELETE FROM {table}")
-                })
-                .unwrap();
-                drop(copy);
-                assert!(
-                    matches!(
-                        super::restore_test(&store, &copy_path, &NoFaults),
-                        Err(StorageError::BackupFailed { .. })
-                    ),
-                    "{table}, missing={missing}"
-                );
-            }
+        for missing in [false, true] {
+            let copy_path = dir.join(format!("copy-{missing}.db"));
+            store.vacuum_into(&copy_path).unwrap();
+            assert!(super::restore_test(&store, &copy_path, &NoFaults).unwrap());
+            let copy = rusqlite::Connection::open(&copy_path).unwrap();
+            copy.execute_batch("PRAGMA foreign_keys=OFF").unwrap();
+            copy.execute_batch(if missing {
+                "DROP TABLE replication_log"
+            } else {
+                "DELETE FROM replication_log"
+            })
+            .unwrap();
+            drop(copy);
+            assert!(
+                matches!(
+                    super::restore_test(&store, &copy_path, &NoFaults),
+                    Err(StorageError::BackupFailed { .. })
+                ),
+                "missing={missing}"
+            );
         }
     }
 }

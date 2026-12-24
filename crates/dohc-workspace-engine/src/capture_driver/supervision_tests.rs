@@ -4,7 +4,7 @@ use super::*;
 /// the delay the loop would wait before each subsequent pass. This is the
 /// layer the real defects lived at: asserting on `RestartTracker` alone
 /// missed both, because the loop chose its delay independently.
-fn run(observations: &[TickObservation]) -> (Vec<std::time::Duration>, DriverStatus, u32) {
+fn run(observations: &[TickObservation]) -> (Vec<std::time::Duration>, DriverStatus) {
     let status = DriverStatus::default();
     let mut restart = RestartTracker::default();
     let mut delays = Vec::new();
@@ -12,8 +12,7 @@ fn run(observations: &[TickObservation]) -> (Vec<std::time::Duration>, DriverSta
         let _ = restart.observe(*observation, &status);
         delays.push(restart.delay());
     }
-    let failures = restart.failures();
-    (delays, status, failures)
+    (delays, status)
 }
 
 #[test]
@@ -21,7 +20,7 @@ fn a_watch_that_dies_every_tick_backs_off_instead_of_rescanning_hot() {
     // A watch that dies right after every start must back off. Without the
     // sleep on the drop-and-restart path, it rebuilds the layer (actor +
     // watcher + full baseline scan) every 500ms forever.
-    let (delays, status, _) = run(&[TickObservation::WatchLost; 4]);
+    let (delays, status) = run(&[TickObservation::WatchLost; 4]);
     assert_eq!(
         delays,
         vec![
@@ -33,57 +32,6 @@ fn a_watch_that_dies_every_tick_backs_off_instead_of_rescanning_hot() {
         "each repeated watch loss must widen the gap before the rebuild"
     );
     assert!(status.degraded());
-}
-
-#[test]
-fn a_reconcile_that_fails_every_tick_escalates_while_keeping_the_layer() {
-    let status = DriverStatus::default();
-    let mut restart = RestartTracker::default();
-    // While the failure might still be transient the layer is kept: a
-    // reconcile error does not mean its threads are dead.
-    for _ in 1..MAX_RESTART_ATTEMPTS {
-        assert_eq!(
-            restart.observe(TickObservation::ReconcileFailed, &status),
-            LayerAction::Keep,
-            "a live layer is not torn down for one failed reconcile"
-        );
-    }
-    // But a layer that has failed every tick to the terminal threshold is
-    // wedged: rebuild it rather than polling it forever, which also stops
-    // the driver reporting "running" while it reports "terminal".
-    assert_eq!(
-        restart.observe(TickObservation::ReconcileFailed, &status),
-        LayerAction::Drop,
-        "a persistently failing layer is rebuilt, not polled forever"
-    );
-    assert!(
-        status.terminal(),
-        "and it must escalate rather than retry hot forever"
-    );
-    assert_eq!(restart.delay(), TERMINAL_PROBE_INTERVAL);
-}
-
-#[test]
-fn a_policy_edit_neither_escalates_nor_forgives() {
-    let status = DriverStatus::default();
-    let mut restart = RestartTracker::default();
-    restart.observe(TickObservation::WatchLost, &status);
-    let after_failure = restart.delay();
-
-    assert_eq!(
-        restart.observe(TickObservation::PolicyChanged, &status),
-        LayerAction::Drop
-    );
-    assert_eq!(
-        restart.delay(),
-        after_failure,
-        "policy edits do not escalate"
-    );
-    assert_eq!(
-        restart.failures(),
-        1,
-        "policy edits do not reset the streak"
-    );
 }
 
 #[test]

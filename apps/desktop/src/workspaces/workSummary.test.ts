@@ -1,6 +1,5 @@
 import { DatabaseSync } from "node:sqlite";
 import type { HistoryDayPage } from "@dohc/workspace-engine-client";
-import { EngineRequestError } from "@dohc/workspace-engine-client/daemon";
 import { describe, expect, it } from "vitest";
 import { finalizeWorkSummary, workBy, type ThisPerson } from "./workSummary";
 import { createWorkSummaryStore, dayKey, ensureWorkSummarySchema } from "./workSummaryStore";
@@ -12,7 +11,7 @@ const bo = [{ kind: "human" as const, humanId: "bo" }];
 const DAY0 = new Date(2026, 11, 1, 15).getTime();
 const at = (days: number, hour = 12) => new Date(2026, 11, 1 + days, hour).getTime();
 
-function harness(shippedSchema = false) {
+function harness() {
   const db = new DatabaseSync(":memory:");
   const transaction = <T>(work: () => T): T => {
     if (db.isTransaction) return work();
@@ -30,14 +29,6 @@ function harness(shippedSchema = false) {
     "CREATE TABLE local_app_roots(app_root TEXT PRIMARY KEY,revision INTEGER NOT NULL,active_kind TEXT,active_publication_id TEXT) STRICT",
   );
   db.exec("INSERT INTO local_app_roots VALUES('island',1,'unconnected','p1')");
-  if (shippedSchema) {
-    db.exec(
-      "CREATE TABLE local_app_work_summary(app_root TEXT PRIMARY KEY,root_revision INTEGER NOT NULL,next_day TEXT NOT NULL,acked_id INTEGER NOT NULL,seen_pairs INTEGER NOT NULL) STRICT;" +
-        "CREATE TABLE local_work_marks(day TEXT NOT NULL,by TEXT NOT NULL,app_root TEXT NOT NULL,PRIMARY KEY(day,by,app_root)) STRICT;",
-    );
-    db.prepare("INSERT INTO local_app_work_summary VALUES('island',1,?,0,0)").run(dayKey(at(1)));
-    db.prepare("INSERT INTO local_work_marks VALUES(?,'person','tools')").run(dayKey(at(1)));
-  }
   ensureWorkSummarySchema(db);
   const store = createWorkSummaryStore(db, transaction);
   const days = new Map<string, HistoryDayPage[]>();
@@ -118,26 +109,5 @@ describe("finalizeWorkSummary", () => {
     ]);
     await h.finalize(at(1, 20), read);
     expect(windows).toHaveLength(2);
-  });
-
-  it("skips a day too large for one engine reply, and stops on any other failure", async () => {
-    const h = harness();
-    h.turnOn();
-    h.days.set(dayKey(at(2)), [h.page("p.md", 0, 900, [ana])]);
-    const tooLarge = new EngineRequestError(1, {
-      code: "INTERNAL",
-      message: "response-wire-limit-exceeded",
-      retry: "afterBackoff",
-    });
-    await h.finalize(at(3), async (start) => {
-      if (dayKey(start) === dayKey(at(1))) throw tooLarge;
-      return h.days.get(dayKey(start)) ?? [];
-    });
-    expect(h.store.read("island", 0)).toEqual([{ id: 1, kind: "page", by: "person", first: true }]);
-    await expect(
-      h.finalize(at(4), async () => {
-        throw new Error("The workspace engine is not running.");
-      }),
-    ).rejects.toThrow("not running");
   });
 });

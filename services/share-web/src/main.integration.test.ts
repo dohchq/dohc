@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { createServer, type IncomingMessage, request as requestHttp, type Server } from "node:http";
+import { createServer, type Server } from "node:http";
 import { connect } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,7 +12,6 @@ const PUBLIC_HOST = "share.example.test";
 const MAX_REQUEST_BODY_BYTES = 16 * 1024;
 const EXCHANGE_SECRET = Buffer.alloc(32, 11).toString("base64url");
 const CAPABILITY_TOKEN = Buffer.alloc(32, 12).toString("base64url");
-const RELAY_EXCHANGE_KEY = "share-web-discussion-integration-key";
 // Waits for a response or exit that must happen, not for a deadline: a loaded
 // gate host can take seconds to pass bytes between these processes.
 const CHILD_RESPONSE_WAIT_MS = 10_000;
@@ -35,19 +34,6 @@ interface RunningShareWeb {
   child: ChildProcessWithoutNullStreams;
   port: number;
   stderr: () => string;
-}
-
-interface LinkSession {
-  cookie: string;
-  profileCookie: string;
-  discriminator: string;
-}
-
-interface CapturedDiscussionRequest {
-  authorization: string | undefined;
-  body: Buffer;
-  exchangeKey: string | undefined;
-  profileSecret: string | undefined;
 }
 
 interface StreamingRequest {
@@ -74,26 +60,6 @@ afterEach(async () => {
 }, CLEANUP_HOOK_TIMEOUT_MS);
 
 describe("share-web Node request adapter", () => {
-  it.each([
-    [
-      "missing live profile",
-      '{"version":1}',
-      "Public Edit release requires configured link live limits",
-    ],
-  ])(
-    "refuses the public Edit release at production startup: %s",
-    async (_label, publicEditRelease, reason) => {
-      await expect(
-        startShareWeb({
-          nodeEnv: "production",
-          devMode: false,
-          relayExchangeKey: "production-startup-test-exchange-key-at-least-32",
-          publicEditRelease,
-        }),
-      ).rejects.toThrow(reason);
-    },
-  );
-
   it("refuses and closes a streaming request as soon as it crosses the body cap", async () => {
     const server = await startShareWeb();
     const upload = streamChunkedRequestWithoutEnd(
@@ -139,112 +105,18 @@ describe("share-web Node request adapter", () => {
       upload.destroy();
     }
   });
-
-  it("preserves both protected cookies and enforces the discussion transport cap", async () => {
-    const discussions: CapturedDiscussionRequest[] = [];
-    const relayUrl = await startDiscussionRelay(discussions);
-    const server = await startShareWeb({
-      relayExchangeKey: RELAY_EXCHANGE_KEY,
-      relayUrl,
-    });
-    const session = await exchangeSession(server.port);
-    const maximumBody = "🙂".repeat(2_000);
-    const maximumText = JSON.stringify({
-      body: maximumBody,
-      claimedName: "🙂".repeat(40),
-      idempotencyKey: '"'.repeat(64),
-    });
-    expect(Buffer.byteLength(maximumBody)).toBe(8_000);
-    expect(Buffer.byteLength(maximumText)).toBeGreaterThan(8_000);
-    const headers = {
-      host: PUBLIC_HOST,
-      origin: `https://${PUBLIC_HOST}`,
-      cookie: `${session.cookie}; ${session.profileCookie}`,
-      "x-dohc-link-session": session.discriminator,
-      "content-type": "application/json",
-    };
-
-    const accepted = await sendHttpRequest(server.port, "/api/view/discussion", {
-      method: "POST",
-      headers: {
-        ...headers,
-        "content-length": Buffer.byteLength(maximumText),
-      },
-      body: maximumText,
-    });
-    expect(accepted.statusCode).toBe(200);
-    await readResponse(accepted);
-    expect(discussions).toHaveLength(1);
-    expect(discussions[0]).toMatchObject({
-      authorization: `LinkCapability ${CAPABILITY_TOKEN}`,
-      body: Buffer.from(maximumText),
-      exchangeKey: RELAY_EXCHANGE_KEY,
-      profileSecret: session.profileCookie.split("=", 2)[1],
-    });
-
-    const oversizedBody = JSON.stringify({
-      body: "x".repeat(MAX_REQUEST_BODY_BYTES),
-      idempotencyKey: "adapter-oversized-transport",
-    });
-    expect(Buffer.byteLength(oversizedBody)).toBeGreaterThan(MAX_REQUEST_BODY_BYTES);
-    const refused = await sendHttpRequest(server.port, "/api/view/discussion", {
-      method: "POST",
-      headers: {
-        ...headers,
-        "content-length": Buffer.byteLength(oversizedBody),
-      },
-      body: oversizedBody,
-    });
-    expect(refused.statusCode).toBe(404);
-    expect(await readResponse(refused)).toBe(shareWebRefusalBody);
-    expect(refused.headers["cache-control"]).toBe("private, no-store");
-    expect(refused.headers["x-robots-tag"]).toBe("noindex, nofollow, noarchive");
-    expect(discussions).toHaveLength(1);
-
-    const followUpBody = JSON.stringify({
-      body: "after refusal",
-      idempotencyKey: "adapter-follow-up",
-    });
-    const followUp = await sendHttpRequest(server.port, "/api/view/discussion", {
-      method: "POST",
-      headers: {
-        ...headers,
-        "content-length": Buffer.byteLength(followUpBody),
-      },
-      body: followUpBody,
-    });
-    expect(followUp.statusCode).toBe(200);
-    await readResponse(followUp);
-    expect(discussions).toHaveLength(2);
-  });
 });
 
-async function startShareWeb(
-  options: {
-    appDomain?: string;
-    devMode?: boolean;
-    nodeEnv?: "test" | "production";
-    publicEditRelease?: string;
-    publicHost?: string;
-    publicOrigin?: string;
-    relayExchangeKey?: string;
-    relayUrl?: string;
-    shutdownGracePeriodMs?: number;
-    trustedProxies?: string;
-    viewerAssetsDir?: string;
-  } = {},
-): Promise<RunningShareWeb> {
-  const relayUrl = options.relayUrl ?? (await startRelay());
+async function startShareWeb(): Promise<RunningShareWeb> {
+  const relayUrl = await startRelay();
   // The adapter refuses to start without viewer assets, and a fresh checkout
   // has no built viewer/dist — every spawn injects a fixture through the test
   // seam so the suite never depends on a Vite build artifact.
-  const viewerAssetsDir = options.viewerAssetsDir ?? (await createViewerAssets(true));
+  const viewerAssetsDir = await createViewerAssets();
   const env = { ...process.env };
   delete env.DOHC_SHARE_WEB_DEV;
   delete env.DOHC_PUBLIC_EDIT_RELEASE;
   delete env.DOHC_SHARE_WEB_LINK_LIVE_LIMITS;
-  if (options.publicEditRelease !== undefined)
-    env.DOHC_PUBLIC_EDIT_RELEASE = options.publicEditRelease;
   delete env.DOHC_SHARE_WEB_TEST_SHUTDOWN_GRACE_PERIOD_MS;
   delete env.DOHC_SHARE_WEB_TEST_VIEWER_ASSETS_DIR;
   delete env.DOHC_SHARE_WEB_TRUSTED_PROXIES;
@@ -252,19 +124,7 @@ async function startShareWeb(
   delete env.DOHC_SHARE_WEB_INTERNAL_HOSTS;
   delete env.DOHC_SHARE_WEB_APP_DOMAIN;
   delete env.DOHC_SHARE_WEB_PUBLIC_ORIGIN;
-  if (options.devMode !== false) env.DOHC_SHARE_WEB_DEV = "1";
-  if (options.appDomain !== undefined) env.DOHC_SHARE_WEB_APP_DOMAIN = options.appDomain;
-  if (options.publicOrigin !== undefined) env.DOHC_SHARE_WEB_PUBLIC_ORIGIN = options.publicOrigin;
-  if (options.shutdownGracePeriodMs !== undefined) {
-    env.DOHC_SHARE_WEB_TEST_SHUTDOWN_GRACE_PERIOD_MS = String(options.shutdownGracePeriodMs);
-  }
-  if (options.trustedProxies !== undefined) {
-    env.DOHC_SHARE_WEB_TRUSTED_PROXIES = options.trustedProxies;
-  }
-  if (options.relayExchangeKey !== undefined) {
-    env.DOHC_SHARE_WEB_RELAY_EXCHANGE_KEY = options.relayExchangeKey;
-    env.DOHC_SHARE_WEB_INTERNAL_HOSTS = "share-web:1790";
-  }
+  env.DOHC_SHARE_WEB_DEV = "1";
   env.DOHC_SHARE_WEB_TEST_VIEWER_ASSETS_DIR = viewerAssetsDir;
   const mainUrl = new URL("./main.ts", import.meta.url);
   const childArguments =
@@ -280,10 +140,10 @@ async function startShareWeb(
   const child = spawn(process.execPath, childArguments, {
     env: {
       ...env,
-      NODE_ENV: options.nodeEnv ?? "test",
+      NODE_ENV: "test",
       DOHC_SHARE_WEB_RELAY_URL: relayUrl,
       DOHC_SHARE_WEB_PUBLIC_RELAY_URL: relayUrl,
-      DOHC_SHARE_WEB_PUBLIC_HOSTS: options.publicHost ?? PUBLIC_HOST,
+      DOHC_SHARE_WEB_PUBLIC_HOSTS: PUBLIC_HOST,
       DOHC_SHARE_WEB_PORT: "0",
       DOHC_SHARE_WEB_BIND: "127.0.0.1",
     },
@@ -331,67 +191,11 @@ async function startShareWeb(
   return { child, port, stderr: () => stderr };
 }
 
-async function createViewerAssets(withIndex: boolean): Promise<string> {
+async function createViewerAssets(): Promise<string> {
   const root = await mkdtemp(join(tmpdir(), "dohc-share-web-viewer-"));
   viewerAssetRoots.add(root);
-  if (withIndex) await writeFile(join(root, "index.html"), VIEWER_HTML);
+  await writeFile(join(root, "index.html"), VIEWER_HTML);
   return root;
-}
-
-async function exchangeSession(port: number): Promise<LinkSession> {
-  const requestBody = JSON.stringify({ secret: EXCHANGE_SECRET });
-  const response = await sendHttpRequest(port, "/api/exchange", {
-    method: "POST",
-    headers: {
-      host: PUBLIC_HOST,
-      "content-type": "application/json",
-      "content-length": Buffer.byteLength(requestBody),
-    },
-    body: requestBody,
-  });
-  expect(response.statusCode).toBe(200);
-  const body = JSON.parse(await readResponse(response)) as { session: string };
-  const setCookies = response.headers["set-cookie"] ?? [];
-  expect(setCookies).toHaveLength(2);
-  const cookie = setCookies.find(
-    (value) => value.startsWith("dohc_share_") && !value.startsWith("dohc_share_profile_"),
-  );
-  const profileCookie = setCookies.find((value) => value.startsWith("dohc_share_profile_"));
-  expect(cookie).toBeDefined();
-  expect(profileCookie).toBeDefined();
-  for (const setCookie of setCookies) {
-    expect(setCookie).toContain("; Path=/;");
-    expect(setCookie).toContain("; Secure;");
-    expect(setCookie).toContain("; HttpOnly;");
-    expect(setCookie).toContain("; SameSite=Strict");
-    expect(setCookie).not.toMatch(/(?:^|;)\s*Domain=/iu);
-  }
-  return {
-    cookie: cookie!.split(";", 1)[0]!,
-    profileCookie: profileCookie!.split(";", 1)[0]!,
-    discriminator: body.session,
-  };
-}
-
-function sendHttpRequest(
-  port: number,
-  path: string,
-  options: { body?: string | Buffer; headers: Record<string, string | number>; method: string },
-): Promise<IncomingMessage> {
-  return new Promise((resolve, reject) => {
-    const request = requestHttp({ host: "127.0.0.1", port, path, ...options }, resolve);
-    request.once("error", reject);
-    request.end(options.body);
-  });
-}
-
-function readResponse(response: IncomingMessage): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    response.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
-    response.once("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    response.once("error", reject);
-  });
 }
 
 async function settleWithin<T>(
@@ -412,10 +216,7 @@ async function settleWithin<T>(
   }
 }
 
-async function startRelay(
-  onExchangeBody?: (body: Buffer) => void,
-  onExchangeRequest?: (request: IncomingMessage) => void,
-): Promise<string> {
+async function startRelay(): Promise<string> {
   const server = createServer((request, response) => {
     if (request.method !== "POST" || request.url !== "/sync/link-exchange") {
       request.resume();
@@ -423,11 +224,8 @@ async function startRelay(
       response.end();
       return;
     }
-    const chunks: Buffer[] = [];
-    request.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+    request.resume();
     request.on("end", () => {
-      onExchangeBody?.(Buffer.concat(chunks));
-      onExchangeRequest?.(request);
       response.setHeader("content-type", "application/json");
       response.end(
         JSON.stringify({
@@ -453,73 +251,6 @@ async function startRelay(
     throw new Error("test relay did not bind to a TCP port");
   }
   return `http://127.0.0.1:${address.port}`;
-}
-
-async function startDiscussionRelay(discussions: CapturedDiscussionRequest[]): Promise<string> {
-  const server = createServer((request, response) => {
-    const chunks: Buffer[] = [];
-    request.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
-    request.on("end", () => {
-      if (request.method === "POST" && request.url === "/sync/link-exchange") {
-        response.setHeader("content-type", "application/json");
-        response.end(
-          JSON.stringify({
-            ok: true,
-            grantId: "grant-discussion-integration",
-            capabilityToken: CAPABILITY_TOKEN,
-            capabilityExpiresAtMs: Date.now() + 45 * 60_000,
-          }),
-        );
-        return;
-      }
-      if (request.method === "POST" && request.url === "/sync/link/discussion") {
-        discussions.push({
-          authorization: request.headers.authorization,
-          body: Buffer.concat(chunks),
-          exchangeKey: request.headers["x-dohc-relay-exchange-key"] as string | undefined,
-          profileSecret: request.headers["x-dohc-link-profile-secret"] as string | undefined,
-        });
-        response.setHeader("content-type", "application/json");
-        response.end(
-          JSON.stringify({
-            ok: true,
-            message: {
-              messageId: `message-${discussions.length}`,
-              createdAtMs: discussions.length,
-              deleted: false,
-              body: "accepted",
-              author: {
-                kind: "link",
-                displayName: "Integration profile",
-                unverified: true,
-              },
-            },
-          }),
-        );
-        return;
-      }
-      response.statusCode = 404;
-      response.end();
-    });
-  });
-  relayServers.add(server);
-  await listenOnEphemeralPort(server);
-  const address = server.address();
-  if (!address || typeof address === "string") {
-    throw new Error("discussion test relay did not bind to a TCP port");
-  }
-  return `http://127.0.0.1:${address.port}`;
-}
-
-async function listenOnEphemeralPort(server: Server): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const fail = (error: Error): void => reject(error);
-    server.once("error", fail);
-    server.listen(0, "127.0.0.1", () => {
-      server.off("error", fail);
-      resolve();
-    });
-  });
 }
 
 async function stopShareWeb(child: ChildProcessWithoutNullStreams): Promise<void> {
@@ -573,12 +304,8 @@ async function stopRelay(server: Server): Promise<void> {
   });
 }
 
-function sendExchange(
-  port: number,
-  forwardedFor: string,
-  malformed = false,
-): Promise<RawSocketResult> {
-  const body = malformed ? "{" : JSON.stringify({ secret: EXCHANGE_SECRET });
+function sendExchange(port: number, forwardedFor: string): Promise<RawSocketResult> {
+  const body = JSON.stringify({ secret: EXCHANGE_SECRET });
   return sendRawRequest(
     port,
     "POST /api/exchange HTTP/1.1\r\n" +

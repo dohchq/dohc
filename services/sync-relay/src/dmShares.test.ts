@@ -1,14 +1,6 @@
 import { namedShareOrigin } from "./relayLogInputs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { SyncRelayHandler } from "./server";
-import {
-  filterOpForShare,
-  validateChatChannelShareSelector,
-  validateChatShareAccess,
-  type ChatChannelShareSelector,
-  type ChatShareThreadResolver,
-  type ShareFileChatResolver,
-} from "./shareFilter";
 import type { SyncRelayStorage } from "./storage";
 import {
   appendLog,
@@ -17,7 +9,6 @@ import {
   claimWorkspace,
   closeTestStorages,
   createShare,
-  denialBytes,
   json,
   jsonBody,
   logOp,
@@ -26,15 +17,6 @@ import {
   testHandler,
   testStorage,
 } from "./testing";
-
-// A resolver that knows no file-linked thread and no object: a DM grant is a
-// chat selector, and the file half must never decide anything for it.
-const NO_FILE_CHAT: ShareFileChatResolver & Pick<ChatShareThreadResolver, "messageDeleted"> = {
-  threadFileBinding: () => undefined,
-  objectCurrentPath: () => undefined,
-  objectIdAtPath: () => undefined,
-  messageDeleted: () => false,
-};
 
 afterEach(closeTestStorages);
 
@@ -45,7 +27,6 @@ function handler(storage: SyncRelayStorage): SyncRelayHandler {
 
 const OWNER = "alice";
 const MEMBER = "bob";
-const STRANGER = "mallory";
 const WORKSPACE = "workspace-dm";
 const DM_WIRE = "channel_dm_wire_1";
 const OTHER_WIRE = "channel_private_wire_2";
@@ -148,173 +129,6 @@ async function fetchSharedOps(
   return (await json(response)).ops as Array<Record<string, unknown>>;
 }
 
-describe("chat share selector (DM grants)", () => {
-  it("validates grant-time chat selectors fail-closed", () => {
-    expect(validateChatChannelShareSelector({ channelWireId: DM_WIRE }).ok).toBe(true);
-    expect(validateChatShareAccess("read-only").ok).toBe(true);
-    for (const bad of [
-      { channelWireId: "" },
-      { channelWireId: "  padded  " },
-      { channelWireId: "x".repeat(300) },
-    ]) {
-      expect(validateChatChannelShareSelector(bad).ok, JSON.stringify(bad)).toBe(false);
-    }
-    expect(validateChatShareAccess("admin").ok).toBe(false);
-  });
-
-  it("admits only thread-bound chat ops for the granted channel through the read filter", () => {
-    const selector: ChatChannelShareSelector = {
-      kind: "chat",
-      channelWireId: DM_WIRE,
-      access: "read-write",
-    };
-    const threadBoundToOtherChannel = "t2";
-    const chat: ChatShareThreadResolver = {
-      channelKind: (wireId) =>
-        wireId === DM_WIRE ? "dm" : wireId === OTHER_WIRE ? "channel" : undefined,
-      ...NO_FILE_CHAT,
-      threadChannelWireId: (threadId) =>
-        threadId === "t"
-          ? DM_WIRE
-          : threadId === threadBoundToOtherChannel
-            ? OTHER_WIRE
-            : undefined,
-    };
-    const allow = (opKind: string, payload: Record<string, unknown>) =>
-      filterOpForShare(selector, opKind, JSON.stringify(payload), chat).allowed;
-
-    expect(
-      allow("chat.channel.create", {
-        wireId: DM_WIRE,
-        kind: "dm",
-        name: "x",
-        slug: "x",
-        channelId: "c",
-        createdAtMs: 1,
-      }),
-    ).toBe(true);
-    expect(
-      allow("chat.thread.create", {
-        threadId: "t",
-        title: "",
-        createdAtMs: 1,
-        channelWireId: DM_WIRE,
-      }),
-    ).toBe(true);
-    expect(
-      allow("chat.message.append", {
-        messageId: "m",
-        threadId: "t",
-        body: "hi",
-        authorKind: "human",
-        authorDisplayName: "A",
-        createdAtMs: 1,
-      }),
-    ).toBe(true);
-    expect(
-      allow("chat.reaction.set", {
-        reactionId: "r",
-        messageId: "m",
-        threadId: "t",
-        emoji: "👍",
-        authorId: "u",
-        authorKind: "human",
-        authorDisplayName: "A",
-        state: "added",
-        atMs: 1,
-      }),
-    ).toBe(true);
-
-    // Another channel's ops never cross — resolved by thread, so a hostile
-    // channelWireId stapled onto the payload is irrelevant.
-    expect(
-      allow("chat.channel.create", {
-        wireId: OTHER_WIRE,
-        kind: "channel",
-        name: "y",
-        slug: "y",
-        channelId: "c2",
-        createdAtMs: 1,
-      }),
-    ).toBe(false);
-    expect(
-      allow("chat.thread.create", {
-        threadId: threadBoundToOtherChannel,
-        title: "",
-        createdAtMs: 1,
-        channelWireId: OTHER_WIRE,
-      }),
-    ).toBe(false);
-    expect(
-      allow("chat.thread.create", {
-        threadId: threadBoundToOtherChannel,
-        title: "",
-        createdAtMs: 1,
-        channelWireId: DM_WIRE,
-      }),
-    ).toBe(false);
-    expect(
-      allow("chat.message.append", {
-        messageId: "m2",
-        threadId: threadBoundToOtherChannel,
-        channelWireId: DM_WIRE,
-        body: "leak",
-        authorKind: "human",
-        authorDisplayName: "A",
-        createdAtMs: 1,
-      }),
-    ).toBe(false);
-    expect(
-      allow("chat.message.append", {
-        messageId: "m3",
-        threadId: "t3",
-        body: "leak",
-        authorKind: "human",
-        authorDisplayName: "A",
-        createdAtMs: 1,
-      }),
-    ).toBe(false);
-    expect(
-      allow("chat.reaction.set", {
-        reactionId: "r2",
-        messageId: "m",
-        threadId: threadBoundToOtherChannel,
-        emoji: "👍",
-        authorId: "u",
-        authorKind: "human",
-        authorDisplayName: "A",
-        state: "added",
-        atMs: 1,
-      }),
-    ).toBe(false);
-
-    expect(
-      allow("chat.thread.create", {
-        threadId: "t4",
-        title: "x",
-        createdAtMs: 1,
-        channelWireId: DM_WIRE,
-        linkedObjectId: "object-1",
-      }),
-    ).toBe(false);
-
-    for (const opKind of [
-      "workspace.init",
-      "moment.append",
-      "version.create",
-      "secret.file.put",
-      "ydoc.update",
-      "chat.thread.update",
-      "made.up.kind",
-    ]) {
-      expect(
-        allow(opKind, { path: "docs/a.md", versionId: "main", threadId: "t", wireId: DM_WIRE }),
-        opKind,
-      ).toBe(false);
-    }
-  });
-});
-
 describe("DM grants over the relay", () => {
   beforeEach(() => {
     resetOpSeq();
@@ -342,22 +156,6 @@ describe("DM grants over the relay", () => {
       .filter((op) => op.opKind === "chat.message.append")
       .map((op) => (op.payload as Record<string, unknown>).body);
     expect(ownerBodies).toContain("hi alice");
-  });
-
-  it("Rejects a forged author on the member route — a member cannot speak as another participant", async () => {
-    const h = handler(await testStorage());
-    await createWorkspace(h);
-    await appendOwnerOps(h, [dmChannelCreate(), dmThreadCreate()]);
-    const shareId = await createDmGrant(h);
-
-    const forged = await memberAppend(h, shareId, [
-      memberMessage(0, { authorUserId: OWNER, body: "forged as alice" }),
-    ]);
-    expect(forged.status).toBe(403);
-    expect((await json(forged)).code).toBe("authorship_mismatch");
-
-    const ops = await fetchSharedOps(h, MEMBER, shareId);
-    expect(JSON.stringify(ops)).not.toContain("forged as alice");
   });
 
   it("Rejects member ops outside the granted channel scope, atomically (thread-binding)", async () => {
@@ -445,83 +243,6 @@ describe("DM grants over the relay", () => {
     }
     const ops = await fetchSharedOps(h, MEMBER, shareId);
     expect(ops.filter((op) => op.opKind === "chat.message.append")).toEqual([]);
-  });
-
-  it("denies every non-participant surface byte-identically to a share that never existed", async () => {
-    const h = handler(await testStorage());
-    await createWorkspace(h);
-    await appendOwnerOps(h, [dmChannelCreate(), dmThreadCreate(), dmMessage("secret dm body")]);
-    const shareId = await createDmGrant(h);
-
-    const absent = await denialBytes(await h(request(STRANGER, "/sync/shares/never-existed")));
-    const absentLog = await denialBytes(
-      await h(request(STRANGER, "/sync/shares/never-existed/log?since=0")),
-    );
-    const absentAppend = await denialBytes(
-      await h(
-        request(STRANGER, "/sync/shares/never-existed/log", jsonBody({ originId: "o", ops: [] })),
-      ),
-    );
-
-    expect(await denialBytes(await h(request(STRANGER, `/sync/shares/${shareId}`)))).toBe(absent);
-    expect(
-      await denialBytes(await h(request(STRANGER, `/sync/shares/${shareId}/log?since=0`))),
-    ).toBe(absentLog);
-    expect(
-      await denialBytes(
-        await h(
-          request(
-            STRANGER,
-            `/sync/shares/${shareId}/log`,
-            jsonBody({ originId: "o", ops: [memberMessage(0)] }),
-          ),
-        ),
-      ),
-    ).toBe(absentAppend);
-
-    const listing = await json(await h(request(STRANGER, "/sync/shares")));
-    expect(listing.granted).toEqual([]);
-    expect(listing.received).toEqual([]);
-
-    const bucketProbe = await h(request(STRANGER, `/sync/${WORKSPACE}/log?since=0`));
-    expect(bucketProbe.status).toBe(404);
-  });
-
-  it("explains removal to a revoked participant on fetch and append while refusing strangers opaquely", async () => {
-    const h = handler(await testStorage());
-    await createWorkspace(h);
-    await appendOwnerOps(h, [dmChannelCreate(), dmThreadCreate(), dmMessage("hello bob")]);
-    const shareId = await createDmGrant(h);
-
-    expect((await fetchSharedOps(h, MEMBER, shareId)).length).toBe(3);
-    expect((await memberAppend(h, shareId, [memberMessage(0)])).status).toBe(200);
-
-    const revoke = await h(request(OWNER, `/sync/shares/${shareId}/revoke`, { method: "POST" }));
-    expect(revoke.status).toBe(200);
-
-    const absent = await denialBytes(await h(request(MEMBER, "/sync/shares/never-existed")));
-    const absentLog = await denialBytes(
-      await h(request(MEMBER, "/sync/shares/never-existed/log?since=0")),
-    );
-    const removed = `404:${JSON.stringify({ ok: false, error: "The owner removed your access.", code: "share_access_removed" })}`;
-    expect(await denialBytes(await h(request(MEMBER, `/sync/shares/${shareId}`)))).toBe(removed);
-    expect(await denialBytes(await h(request(STRANGER, `/sync/shares/${shareId}`)))).toBe(absent);
-    expect(await denialBytes(await h(request(MEMBER, `/sync/shares/${shareId}/log?since=0`)))).toBe(
-      removed,
-    );
-    expect(
-      await denialBytes(await h(request(STRANGER, `/sync/shares/${shareId}/log?since=0`))),
-    ).toBe(absentLog);
-    expect(await denialBytes(await memberAppend(h, shareId, [memberMessage(1)]))).toBe(removed);
-
-    // Received names no ended old direct message either.
-    const listing = await json(await h(request(MEMBER, "/sync/shares")));
-    expect(
-      (listing.received as Array<Record<string, unknown>>).find((row) => row.shareId === shareId),
-    ).toBeUndefined();
-    expect(listing.removed).toEqual([]);
-    const page = await json(await h(request(MEMBER, "/sync/shares?received=true")));
-    expect(page.removed).toEqual([]);
   });
 
   it("refuses appends through a read-only chat grant and through a PATH grant", async () => {

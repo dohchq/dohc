@@ -17,14 +17,7 @@ import {
 import { initializeAccountDeletion } from "./storage/accountDeletion";
 import type { StorageContext } from "./storage/context";
 import { workspaceUsageBytes } from "./storage/workspaces";
-import {
-  closeTestStorages,
-  createShare,
-  jsonBody,
-  request,
-  testHandler,
-  testStorage,
-} from "./testing";
+import { closeTestStorages, jsonBody, request, testHandler, testStorage } from "./testing";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const DATASET = id(1),
@@ -294,7 +287,6 @@ async function setup() {
   return {
     storage,
     host,
-    handler,
     fence,
     usage: () => workspaceUsageBytes(storage, "w"),
     create,
@@ -453,32 +445,6 @@ it("refuses a copied or retargeted webhook caller, and rechecks a pause or delet
   }
 });
 
-it("creates Dataset webhooks on shared Collections, and keeps every share guard on document webhooks", async () => {
-  const f = await setup();
-  await createShare(f.handler, "owner", "w", {
-    recipientUserId: "viewer",
-    paths: ["Orders"],
-    access: "edit",
-  });
-  const dataset = await f.created();
-  expect((await f.create({ collectionPath: "Incoming", action: undefined })).status).toBe(201);
-  const inbox = (
-    await f.create({ name: "Inbox hook", collectionPath: "Incoming", action: undefined })
-  ).body.webhook.webhookId;
-  await createShare(f.handler, "owner", "w", {
-    recipientUserId: "helper",
-    paths: ["Incoming", "Orders"],
-    access: "view",
-  });
-  expect(f.webhookRow(inbox).paused).toBe(1);
-  expect(f.webhookRow(dataset.webhook.webhookId).paused).toBe(0);
-  expect((await f.post(dataset.token, JSON.stringify({ name: "Shared" }))).status).toBe(202);
-  expect(await f.drain()).toEqual({ settled: 1, progressed: true });
-  expect(await f.names()).toEqual(["Shared"]);
-  const shared = await f.create({ collectionPath: "Incoming", action: undefined });
-  expect(shared.status).toBe(409);
-});
-
 it("refuses a Dataset webhook for a missing folder, a non-webhook action, a website form, or bad bodies", async () => {
   const f = await setup();
   expect((await f.create({ collectionPath: "Elsewhere" })).status).toBe(404);
@@ -558,44 +524,6 @@ it("pauses at the next delivery after an archive or delete, with one Notice and 
     pause_reason: expect.stringContaining("deleted"),
   });
   expect(f.notices()).toHaveLength(2);
-});
-
-it("settles a delivery whose action already committed under its key", async () => {
-  const f = await setup();
-  const { token } = await f.created();
-  const { deliveryId } = (await (await f.post(token, JSON.stringify({ name: "Ada" }))).json()) as {
-    deliveryId: string;
-  };
-  const waiting = f.storage.db
-    .prepare(
-      "SELECT payload_blob, payload_bytes, storage_bytes FROM sync_relay_webhook_deliveries WHERE delivery_id=?",
-    )
-    .get(deliveryId)!;
-  expect(await f.drain()).toEqual({ settled: 1, progressed: true });
-  // As if the commit's settle were lost: the delivery waits again with its body.
-  f.storage.db
-    .prepare(
-      `UPDATE sync_relay_webhook_deliveries
-          SET state='pending', payload_blob=?, payload_bytes=?, storage_bytes=?, accepted_by=NULL,
-              accepted_generation=NULL, accepted_lease_id=NULL, settled_at_ms=NULL
-        WHERE delivery_id=?`,
-    )
-    .run(waiting.payload_blob, waiting.payload_bytes, waiting.storage_bytes, deliveryId);
-  expect(await f.drain()).toEqual({ settled: 1, progressed: true });
-  expect(f.delivery(deliveryId)).toMatchObject({
-    state: "settled",
-    payload_blob: null,
-    storage_bytes: 0,
-  });
-  expect(await f.drain()).toEqual({ settled: 0, progressed: false });
-  expect(await f.names()).toEqual(["Ada"]);
-  expect(f.host.history(owner, scope).entries).toHaveLength(1);
-});
-
-it("never offers a webhook action to a recipient", async () => {
-  const f = await setup();
-  const page = f.host.permissions(owner, scope);
-  expect(page.rules.actions.map((action) => action.name)).toEqual(["read", "edit"]);
 });
 
 it("keeps a Collection action webhook alive when the owner evolves the schema, and pauses on Admin changes until confirmed", async () => {

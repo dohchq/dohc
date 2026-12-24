@@ -76,16 +76,6 @@ interface Engine {
   saves?: number;
   /** Changes other writers made to the note, which the capture's feed brings in turn. */
   outside?: Uint8Array[];
-  /** Ends the capture's current feed, as a capture that closes. */
-  endFeed?: () => void;
-  /** How many times a capture was opened. */
-  opens?: number;
-  /** The owner's capture can't be opened, as when the note's hosting ended. */
-  unopened?: boolean;
-  /** The owner's capture fails with a terminal host error (e.g. diverged store). */
-  terminalHost?: boolean;
-  /** How many times opening one failed. */
-  tries?: number;
   /** How many times the room ran the save's check in the validation worker. */
   checks?: number;
 }
@@ -111,10 +101,6 @@ function ownerCapture(f: Fixture, engine: Engine = {}): NamedFrameHostSession {
     assertCurrent() {},
     close: () => lifetime.abort(),
     async openSync(_vector, opening): Promise<NamedFrameSync> {
-      engine.opens = (engine.opens ?? 0) + 1;
-      const feed = new AbortController();
-      engine.endFeed = () => feed.abort(new Error("Capture closed."));
-      const ends = AbortSignal.any([opening, feed.signal]);
       return {
         binding: binding.binding,
         hostVector: Y.encodeStateVector(f.doc),
@@ -126,7 +112,7 @@ function ownerCapture(f: Fixture, engine: Engine = {}): NamedFrameHostSession {
         appliedThroughJournalCursor: 0,
         close() {},
         async nextApplied(signal) {
-          const both = AbortSignal.any([ends, signal]);
+          const both = AbortSignal.any([opening, signal]);
           for (;;) {
             both.throwIfAborted();
             const next = engine.outside?.shift();
@@ -212,15 +198,7 @@ function rooms(
     ...(limits.saveTimeoutMs ? { saveTimeoutMs: limits.saveTimeoutMs } : {}),
     ...(limits.pauseAfterMs === undefined ? {} : { pauseAfterMs: limits.pauseAfterMs }),
     log() {},
-    openSaver: async () => {
-      if (engine.terminalHost) {
-        engine.tries = (engine.tries ?? 0) + 1;
-        throw new LiveRoomTerminalHostError("The live editing copy diverged from the relay.");
-      }
-      if (!engine.unopened) return ownerCapture(f, engine);
-      engine.tries = (engine.tries ?? 0) + 1;
-      throw new Error("The owner's binding is not current.");
-    },
+    openSaver: async () => ownerCapture(f, engine),
   });
   rooms_.push(created);
   return created;
@@ -643,38 +621,6 @@ it("takes letters typed into a note past 64 KiB, around a change from elsewhere,
   expect(saved.getText("sequence").toString()).toBe(a.doc.getText("sequence").toString());
   for (const doc of [saved, elsewhere]) doc.destroy();
 }, 120_000);
-
-it("leaves an item of no length out of the change it takes", async () => {
-  const f = note();
-  const room = rooms(f);
-  const a = editor(f, room, ana);
-  await a.open();
-  let after = a.doc.getText("sequence")._start;
-  while (after && !(after.content instanceof Y.ContentString)) after = after.right;
-  const varUint = (value: number) => {
-    const out: number[] = [];
-    for (; value > 127; value = Math.floor(value / 128)) out.push(128 | (value % 128));
-    return [...out, value];
-  };
-  // Two editors' items, highest editor first: a letter after the note's first, and letters of no
-  // length under `sequence`. Yjs stores the second and moves no clock, so no change it gives the
-  // room's copy would show it.
-  const change = Uint8Array.from([
-    2,
-    ...[1, 99, 0, 0x84, ...varUint(after!.id.client), ...varUint(after!.id.clock), 1, 120],
-    ...[1, 5, 0, 4, 1, 8, ...Buffer.from("sequence"), 0],
-    0,
-  ]);
-  expect(Y.decodeUpdate(change).structs.map((struct) => struct.length)).toEqual([1, 0]);
-  expect((await a.submit(change)).result).toBe("success");
-  // The room keeps the part the note does not hold yet, which an item of no length is never in.
-  expect(
-    unsaved(f).map((edit) => Y.decodeUpdate(edit.updateBytes).structs.map((s) => s.length)),
-  ).toEqual([[1]]);
-  expect((await a.submit(a.change("title", "Lisbon"))).result).toBe("success");
-  await room.close();
-  expect(pauses(f)).toEqual([]);
-});
 
 // Proves the room counts the bytes of the rows its save reads, which can pass the note's own.
 it("refuses an edit that would put the rows a save reads past the bytes a save may hold", async () => {

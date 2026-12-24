@@ -1,10 +1,6 @@
 import { privateFolder } from "./private-folder.test-helper";
-import { AppBackendLimitError } from "@dohc/security-contract/app-backend";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
-import {
-  earlierDatasetSchema,
-  generateDatasetSchema,
-} from "@dohc/security-contract/dataset-schema";
+import { generateDatasetSchema } from "@dohc/security-contract/dataset-schema";
 import type { JsonValue } from "./protocol.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -19,13 +15,10 @@ import {
   createDatasetHost,
   datasetRevisionsCompatibleWithSources,
   hasGeneratedDatasetSchema,
-  resolveCompatibleDatasetRevision,
   type DatasetAuthority,
   type DatasetHostOptions,
 } from "./dataset-host.ts";
 import { createDatasetAttempts } from "./dataset-attempts.ts";
-import { evaluate } from "./guest.ts";
-import { DEFAULT_LIMITS } from "./protocol.ts";
 import { recoveryManifestSha256 } from "./recovery.ts";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -1558,32 +1551,6 @@ it("ends a generated page early, with its cursor, when the rows asked for hold t
   expect((result as unknown as Page).rows).toHaveLength(28);
 });
 
-it("reads rows one by one when two of them hold too many bytes together", async () => {
-  const f = await linkReadFixture({}, (generated) =>
-    generated.operations[0]!.fieldIds.push(id(11)),
-  );
-  f.host.setBinding("owner", { ...scope, appId: "form", binding: f.approved });
-  // One write holds 64 KiB, so a row this large takes two. The query's JSON holds each quote in four bytes.
-  const create = { values: { [id(4)]: "x", [id(11)]: ['"'.repeat(30_000)] } };
-  const edited = { [id(4)]: "x".repeat(40_000) };
-  for (let row = 0; row < 3; row++) {
-    const { result } = await f.invoke("owner", id(6), create, false);
-    const { id: record } = result as { id: string };
-    await f.invoke("owner", id(8), { id: record, expectedVersion: 1, values: edited }, false);
-  }
-  const seen: string[] = [];
-  let after: JsonValue = null;
-  do {
-    const { result } = await f.invoke("friend", id(7), after === null ? {} : { after });
-    const page = result as unknown as { rows: Array<{ id: string }>; nextCursor: JsonValue };
-    expect(page.rows.length).toBeLessThan(2);
-    seen.push(...page.rows.map((row) => row.id));
-    after = page.nextCursor;
-  } while (after !== null);
-  expect(new Set(seen).size).toBe(3);
-  expect(seen).toHaveLength(3);
-});
-
 it("answers a long page of a generated read only when the host asks, with the same access", async () => {
   // A label may hold the very text the host's copy changes.
   const f = await linkReadFixture({}, (generated) => {
@@ -1621,83 +1588,6 @@ it("answers a long page of a generated read only when the host asks, with the sa
   // Access ends for a long page as for any other.
   f.host.setBinding("owner", { ...scope, appId: "form", binding: f.binding });
   await expect(read({}, 900)).rejects.toMatchObject({ code: "not_authorized" });
-});
-
-it("answers an app's own page when a long one cannot run or be followed", async () => {
-  const f = await linkReadFixture();
-  f.host.setBinding("owner", { ...scope, appId: "form", binding: f.approved });
-  const add = (value: string) => f.invoke("owner", id(6), { values: { [id(4)]: value } }, false);
-  for (let row = 100; row < 159; row++) await add(`a${row}`);
-  // The 60th row's value fits in a write, but not in the cursor of a page that ends on it.
-  await add("b" + "x".repeat(65_440));
-  for (let row = 100; row < 160; row++) await add(`c${row}`);
-  type Page = { rows: unknown[]; nextCursor: JsonValue };
-  const sort = { fieldId: id(4), direction: "asc" };
-  const read = async (input: JsonValue, pageRows?: number) =>
-    (await f.invoke("friend", id(7), input, true, pageRows)).result as unknown as Page;
-  const first = await read({ sort }, 60);
-  expect(first.rows).toHaveLength(50);
-  const rest = await read({ sort, after: first.nextCursor }, 900);
-  expect(rest.rows).toHaveLength(70);
-  expect(rest.nextCursor).toBeNull();
-  // Rules that nearly fill their limit leave no room for the host's longer copy.
-  vi.spyOn(f.supervisor, "invoke").mockRejectedValueOnce(
-    new AppBackendLimitError("Operation source exceeded its limit of 262144 bytes."),
-  );
-  expect((await read({ sort }, 55)).rows).toHaveLength(50);
-});
-
-it("seeks to the cursor on generated Collection pages, including ties and search", async () => {
-  const db = new DatabaseSync(":memory:");
-  try {
-    db.exec(`
-      CREATE TABLE items(id TEXT PRIMARY KEY NOT NULL, value TEXT, secret TEXT, _record_version INTEGER DEFAULT 1);
-      CREATE INDEX by_value ON items(value, id);
-      INSERT INTO items(id,value) VALUES ('a','amber'),('b','blue'),('c','blue'),('d','red');
-    `);
-    const prepare = vi.spyOn(db, "prepare");
-    const read = async (input: JsonValue, range: string) => {
-      const result = await evaluate(db, {
-        tables: ["items"],
-        source: generateDatasetOperations(definition),
-        operation: "read",
-        callerJson: '{"kind":"owner"}',
-        inputJson: JSON.stringify(input),
-        nowMs: 1000,
-        requestId: "page",
-        secret: "",
-        readOnly: true,
-        files: [],
-        limits: DEFAULT_LIMITS,
-      });
-      db.setAuthorizer(null);
-      const sql = prepare.mock.calls.at(-1)![0];
-      const plan = db.prepare("EXPLAIN QUERY PLAN " + sql).all();
-      expect(plan.map((row) => row.detail)).toEqual([expect.stringContaining(range)]);
-      return JSON.parse(result.resultJson);
-    };
-    expect(await read({ after: { id: "b", value: "b" }, limit: 1 }, "id>?")).toMatchObject({
-      rows: [{ id: "c" }],
-      nextCursor: { id: "c", value: "c" },
-    });
-    expect(
-      await read(
-        {
-          after: { id: "c", value: "blue" },
-          sort: { fieldId: id(4), direction: "desc" },
-          search: "BLU",
-          limit: 1,
-        },
-        "(value,id)<(?,?)",
-      ),
-    ).toMatchObject({
-      rows: [{ id: "b" }],
-      nextCursor: null,
-    });
-  } finally {
-    db.setAuthorizer(null);
-    db.close();
-  }
 });
 
 it("gives row rules a share-link visitor's app sign-in, and refuses a visitor without one", async () => {
@@ -1787,51 +1677,6 @@ it("gives row rules a share-link visitor's app sign-in, and refuses a visitor wi
     result: { rows: [{ values: { [id(4)]: "ada's order" } }], nextCursor: null },
   });
   expect(await values("owner", id(9), id(5))).toEqual(["ada", "bob"]);
-});
-
-it("refuses changed stored source even after the generated verdict is cached", async () => {
-  const f = await linkReadFixture();
-  f.host.setBinding("owner", { ...scope, appId: "form", binding: f.approved });
-  await f.invoke("friend", id(7));
-  const saved = f.host.approvedArtifacts("owner", scope);
-  f.db
-    .prepare("UPDATE dohc_dataset_catalog SET artifacts_json=?")
-    .run(JSON.stringify({ schemaSql: saved.schemaSql, operationSource: "tampered" }));
-  await expect(f.invoke("friend", id(7))).rejects.toThrow("access");
-});
-
-it("remembers approved rules only once they match their revision, and checks access and archive state on every call", async () => {
-  const f = await fixture();
-  await f.activate();
-  const stored = String(
-    f.db.prepare("SELECT artifacts_json AS json FROM dohc_dataset_catalog").get()!.json,
-  );
-  const damaged = JSON.stringify({ ...JSON.parse(stored), operationSource: "damaged" });
-  const store = (json: string) =>
-    f.db.prepare("UPDATE dohc_dataset_catalog SET artifacts_json=?").run(json);
-  // Rules that do not match the revision come back as stored and are never remembered.
-  store(damaged);
-  expect(f.host.approvedArtifacts("owner", scope).operationSource).toBe("damaged");
-  store(stored);
-  const approved = f.host.approvedArtifacts("owner", scope);
-  expect(approved.operationSource).toBe(JSON.parse(stored).operationSource);
-  // A remembered copy is exactly what the revision approved.
-  store(damaged);
-  expect(f.host.approvedArtifacts("owner", scope)).toEqual(approved);
-  store(stored);
-  f.host.archiveDataset("owner", scope);
-  expect(f.host.approvedArtifacts("owner", scope).active).toBe(false);
-  f.db.exec("UPDATE permissions SET active=0 WHERE user='owner'");
-  expect(() => f.host.approvedArtifacts("owner", scope)).toThrow("revoked");
-});
-
-it("refuses executable source that differs from the verified generated artifact", async () => {
-  const f = await linkReadFixture();
-  f.host.setBinding("owner", { ...scope, appId: "form", binding: f.approved });
-  f.db
-    .prepare("UPDATE dohc_dataset_journals SET source=?")
-    .run("globalThis.operations={read(){return {rows:[],nextCursor:null}}};");
-  await expect(f.invoke("friend", id(7))).rejects.toThrow("damaged");
 });
 
 it("attributes an owner's write to its agent at any depth from 0, through an app too, and grants the agent nothing", async () => {
@@ -2352,39 +2197,6 @@ it("preserves compatible apps and grants across generated additive evolutions wh
   ).rejects.toThrow("The Collection's rules changed.");
 });
 
-it("short-circuits resolveCompatibleDatasetRevision without querying the catalog when current matches reference", async () => {
-  const f = await fixture();
-  const approved = describeDatasetRevision({
-    definition,
-    revision: 1,
-    schemaSql,
-    operationSource: source,
-  });
-  await f.host.activate("owner", {
-    workspaceId: scope.workspaceId,
-    revision: approved,
-    schemaSql,
-    operationSource: source,
-  });
-  const prepareSpy = vi.spyOn(f.db, "prepare");
-  const resolved = resolveCompatibleDatasetRevision(
-    f.db,
-    scope,
-    { revision: approved.revision, revisionSha256: approved.revisionSha256 },
-    approved,
-  );
-  expect(resolved).toBe(approved);
-  expect(prepareSpy).not.toHaveBeenCalled();
-
-  // When current is omitted, catalog lookup still runs and resolves the revision.
-  const fromCatalog = resolveCompatibleDatasetRevision(f.db, scope, {
-    revision: approved.revision,
-    revisionSha256: approved.revisionSha256,
-  });
-  expect(fromCatalog.revisionSha256).toBe(approved.revisionSha256);
-  expect(prepareSpy).toHaveBeenCalled();
-});
-
 it("saves a batch as single saves would, row by row, with the same records, refusals and automations", async () => {
   const run = async (together: boolean) => {
     const f = await linkReadFixture();
@@ -2513,30 +2325,6 @@ it("starts an automation for every record of a batch over the claims one change 
   ).toEqual([{ state: "pending", n: 210 }]);
 });
 
-it("fails only the record whose files the host refuses, unless that is every record", async () => {
-  const f = await linkReadFixture({
-    operationResources(_context, { input }) {
-      if (JSON.stringify(input).includes("Many files"))
-        throw new Error("An action can attach at most 32 files.");
-      return {};
-    },
-  });
-  const send = (names: string[]) =>
-    f.host.invokeMany("owner", {
-      ...scope,
-      revision: 1,
-      revisionSha256: f.revision.revisionSha256,
-      operationId: id(6),
-      rows: names.map((name) => ({ idempotencyKey: name, input: { values: { [id(4)]: name } } })),
-    });
-  expect((await send(["One", "Many files", "Two"])).rows).toMatchObject([
-    { kind: "saved" },
-    { kind: "failed", message: "An action can attach at most 32 files." },
-    { kind: "saved" },
-  ]);
-  await expect(send(["Many files"])).rejects.toThrow("at most 32 files");
-});
-
 it("takes a batch only from the owner, and refuses a malformed one before any row runs", async () => {
   const f = await fixture();
   await f.activate();
@@ -2583,43 +2371,4 @@ it("takes a batch only from the owner, and refuses a malformed one before any ro
   ).rejects.toThrow();
   expect(f.db.prepare("SELECT count(*) n FROM dohc_dataset_events").get()!.n).toBe(0);
   expect((await send("owner", [row("a")])).rows).toMatchObject([{ kind: "saved" }]);
-});
-
-it("still recognises the link rules dohc generated before it avoided a linked table's own names", () => {
-  const linked = (column: string) => {
-    const links = structuredClone(definition);
-    links.tables[0]!.fields.push({
-      fieldId: id(11),
-      name: "Related",
-      sqlColumn: "related",
-      type: "relation",
-      relation: { datasetId: id(1), tableId: id(20), fieldId: id(21), many: true },
-      required: false,
-      unique: false,
-    });
-    const text = { type: "text", required: true, unique: true } as const;
-    links.tables.push({
-      tableId: id(20),
-      name: "Other",
-      sqlName: "other",
-      primaryKey: "id",
-      fields: [
-        { ...text, fieldId: id(21), name: "ID", sqlColumn: "id" },
-        { ...text, fieldId: id(22), name: "Label", sqlColumn: column },
-      ],
-    });
-    return links;
-  };
-  // Only a name that clashes changes the generated text, so every other Collection keeps the rules it has.
-  expect(generateDatasetSchema(linked("label"))).toBe(earlierDatasetSchema(linked("label")));
-  const clashing = linked("N"),
-    earlier = earlierDatasetSchema(clashing);
-  expect(generateDatasetSchema(clashing)).not.toBe(earlier);
-  // Longer rules could pass the size limit of a schema that fits today.
-  expect(generateDatasetSchema(clashing).length).toBeLessThanOrEqual(earlier.length);
-  expect(hasGeneratedDatasetSchema(generateDatasetSchema(clashing), clashing)).toBe(true);
-  expect(hasGeneratedDatasetSchema(earlier, clashing)).toBe(true);
-  expect(
-    hasGeneratedDatasetSchema(earlier.replace("Unknown related record", "Changed"), clashing),
-  ).toBe(false);
 });

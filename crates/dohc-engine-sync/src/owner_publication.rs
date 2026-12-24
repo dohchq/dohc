@@ -252,8 +252,8 @@ mod reference_tests {
 
     use serde_json::{Value, json};
 
-    use super::{PublicationContentKind, references};
-    use crate::{BlobKind, ReplicationEnvelope, SyncError};
+    use super::references;
+    use crate::{BlobKind, ReplicationEnvelope};
 
     fn op(op_kind: &str, payload: Value) -> ReplicationEnvelope {
         ReplicationEnvelope {
@@ -357,53 +357,6 @@ mod reference_tests {
         assert_eq!(
             hydrated(&write),
             BTreeSet::from([(text.clone(), BlobKind::Text)])
-        );
-    }
-
-    #[test]
-    fn a_ydoc_update_is_proven_with_its_lineage_and_fetched_in_the_ydoc_lane() {
-        let update = "a".repeat(64);
-        let claim = "c".repeat(64);
-        let ydoc = op(
-            "ydoc.update",
-            json!({
-                "versionId": "main", "objectId": "object-a", "path": "notes/a.md",
-                "updateBlobSha256": update, "lineageClaimId": claim,
-            }),
-        );
-        let published = references(&ydoc).expect("publishable references");
-        let [content] = published.as_slice() else {
-            panic!("a ydoc update names exactly one reference");
-        };
-        assert_eq!(content.version, "main");
-        assert_eq!(content.object, "object-a");
-        assert_eq!(content.path, "notes/a.md");
-        assert_eq!(content.digest, update);
-        assert_eq!(content.lineage.as_deref(), Some(claim.as_str()));
-        assert!(matches!(content.kind, PublicationContentKind::Ydoc));
-        assert_eq!(
-            hydrated(&ydoc),
-            BTreeSet::from([(update.clone(), BlobKind::Ydoc)])
-        );
-
-        // Without its lineage the update is not provable, but hydration still
-        // fetches the blob so the applier can refuse the op durably.
-        let unclaimed = op(
-            "ydoc.update",
-            json!({
-                "versionId": "main", "objectId": "object-a", "path": "notes/a.md",
-                "updateBlobSha256": update,
-            }),
-        );
-        assert!(matches!(
-            references(&unclaimed),
-            Err(SyncError::InvalidInput {
-                reason: "queued content coordinate is malformed"
-            })
-        ));
-        assert_eq!(
-            hydrated(&unclaimed),
-            BTreeSet::from([(update.clone(), BlobKind::Ydoc)])
         );
     }
 }

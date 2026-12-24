@@ -15,7 +15,9 @@ import {
 } from "../settings/T3CodeThread";
 import type { MenuEntry } from "../ui/Menu";
 import { animate } from "../reducedMotion";
+import { playSound } from "../sound";
 import { textHash } from "../textHash";
+import { windowFocused, windowWasFocused } from "../windowFocus";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
@@ -196,19 +198,18 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
   const childId = child?.id;
   const target = { workspaceId, canvasId, linkId: link.id, childId };
   const session = useWorkspaceSession();
-  const key = JSON.stringify(target);
   const read = useWorkspaceQuery(session, {
-    key,
+    key: JSON.stringify(target),
     load: () => bridge().readCanvasThread(target),
   });
   const { retry, pending, value } = read;
   const view = value && "messages" in value ? value : undefined;
+  // This and its way back stay on show until a read answers, as an ask for access may be waiting.
   const accessProblem = value && "accessProblem" in value ? value.accessProblem : undefined;
-  // A retry clears the error. Its words stay until the answer comes, so they don't blink.
-  const shown = useRef<{ key: string; error: unknown }>({ key, error: null });
-  if (!pending || shown.current.key !== key) shown.current = { key, error: read.error };
-  const readError = shown.current.error;
-  const failed = readError !== null || !!accessProblem;
+  // A new read forgets the last failure. It stays on show until that read has an answer.
+  const failure = useRef<unknown>(null);
+  if (!pending) failure.current = read.error;
+  const failed = failure.current !== null || !!accessProblem;
   const widget = useSeenWidget();
   useEffect(() => {
     if (!view || !widget) return;
@@ -246,6 +247,26 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
     const last = log.current?.querySelector(":scope > [data-author=agent]:last-child");
     if (last) animate(last, [{ transform: "translateY(6px)" }, { transform: "none" }], "move");
   }, [view]);
+  // The sound can't wait for a run seen at work, as a short one ends between two reads. It goes by
+  // when each run finished: after this thread was opened here, and with dohc in focus. A read while
+  // dohc is away changes nothing, so what finished just before someone left sounds when they are back.
+  const heard = useRef({ main: Infinity, child: Infinity });
+  useEffect(() => {
+    heard.current.main = Date.now();
+  }, []);
+  useEffect(() => {
+    heard.current.child = Date.now();
+  }, [childId]);
+  useEffect(() => {
+    if (!view || !windowFocused()) return;
+    let finished = false;
+    for (const who of ["main", "child"] as const) {
+      const news = view.finishedAtMs[who].filter((at) => at > heard.current[who]);
+      heard.current[who] = Math.max(heard.current[who], ...news);
+      finished ||= news.some(windowWasFocused);
+    }
+    if (finished) playSound("done");
+  }, [view]);
   useEffect(() => {
     const hide = () => {
       if (document.hidden) seenRunning.current = false;
@@ -254,15 +275,16 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
     return () => document.removeEventListener("visibilitychange", hide);
   }, []);
   useEffect(() => {
+    // Also after a failure. It can pass on its own, and access can be given again elsewhere in dohc.
     if (pending) return;
     const timer = window.setInterval(
       () => {
         if (!document.hidden) void retry();
       },
-      !failed && view?.status === "running" ? 5000 : 15000,
+      view?.status === "running" ? 5000 : 15000,
     );
     return () => window.clearInterval(timer);
-  }, [retry, pending, failed, view?.status]);
+  }, [retry, pending, view?.status]);
   // Someone coming back from T3 Code sees what they changed there at once. This also reads a
   // thread again after a failure, such as access that has since been given.
   useEffect(() => {
@@ -393,7 +415,7 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
       )}
       {failed && (
         <div className="cv-thread-notice" role="alert">
-          {accessProblem ?? withErrorWords("Could not refresh this thread.", readError)}
+          {accessProblem ?? withErrorWords("Could not refresh this thread.", failure.current)}
           {accessProblem ? (
             <Reconnect retry={retry} />
           ) : (

@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AccountState, SignIn } from "../server/account";
-import type { ChatWrite } from "../server/chatWrites";
 import { createServerClient } from "../server/client";
 import { createOutbox, OutboxError, type Outbox, type OutboxState } from "../server/outbox";
 import { keptDisk } from "../server/testKeptDisk";
@@ -67,22 +66,15 @@ function answer(fields: Partial<OutboxRecord> = {}, option?: string): OutboxReco
   };
 }
 
-/** An outbox that keeps what it's asked to enqueue, and answers as each test says. */
-function fakeOutbox(state: OutboxState = READY, enqueue?: WriteOutbox["enqueue"]) {
-  const asked: ChatWrite[] = [];
-  const outbox: WriteOutbox = {
-    state: () => state,
-    subscribe: () => () => undefined,
-    enqueue: (input) => {
-      asked.push(input.write);
-      return enqueue ? enqueue(input) : Promise.resolve(answer());
-    },
-    retryEnqueue: () => Promise.reject(new OutboxError("invalid")),
-    discard: () => Promise.resolve(),
-    wake: () => undefined,
-  };
-  return { outbox, asked };
-}
+/** An outbox that can't say whether it kept a write. */
+const unsure: WriteOutbox = {
+  state: () => READY,
+  subscribe: () => () => undefined,
+  enqueue: () => Promise.reject(new OutboxError("indeterminate", "op-7")),
+  retryEnqueue: () => Promise.reject(new OutboxError("invalid")),
+  discard: () => Promise.resolve(),
+  wake: () => undefined,
+};
 
 /** The real outbox over a fresh disk, signed in to `server`, with retry waits that never end on their own. */
 function launch(server: Server, disk = keptDisk()): Outbox {
@@ -112,44 +104,6 @@ function launch(server: Server, disk = keptDisk()): Outbox {
 
 const replies = (server: Server) =>
   server.calls.filter((call) => call.path === "/sync/ws-1/ops/reply").map((call) => call.body);
-
-describe("an answer's write", () => {
-  it("is a reply that resolves the question, for a free answer", () => {
-    expect(
-      answerWrite({ threadId: "thread-lane", parentMessageId: "q-1" }, "q-1", "Call it Lisbon"),
-    ).toEqual({
-      operation: "reply",
-      args: {
-        threadId: "thread-lane",
-        body: "Call it Lisbon",
-        parentMessageId: "q-1",
-        resolves: { messageId: "q-1" },
-      },
-    });
-    expect(answerWrite({ threadId: "thread-lane", parentMessageId: null }, "q-1", "  ")).toBeNull();
-  });
-
-  it("reaches the server through the outbox, with its resolves", async () => {
-    const server = testServer();
-    server.on("POST", "/sync/ws-1/ops/reply", ops({ ok: true, state: "saved", threadId: "t" }));
-    const outbox = launch(server);
-    await vi.waitFor(() => expect(outbox.state().status).toBe("ready"));
-    const writes = createConversationWrites({ outbox, isCurrent: () => true });
-    const write = answerWrite(
-      { threadId: "thread-lane", parentMessageId: null },
-      "q-1",
-      "Porto",
-      "Porto",
-    );
-    expect(write && (await writes.submit("ws-1", write))).toEqual({ kind: "kept" });
-    await vi.waitFor(() => expect(replies(server)).toHaveLength(1));
-    expect(replies(server)[0]).toMatchObject({
-      threadId: "thread-lane",
-      body: "Porto",
-      resolves: { messageId: "q-1", chosenOption: "Porto" },
-    });
-  });
-});
 
 describe("a decision's card", () => {
   it("keeps a choice pending until the outbox saves it, then shows it answered", () => {
@@ -217,10 +171,7 @@ describe("answers that wait", () => {
   if (write === null) throw new Error("The answer should have a write");
 
   it("stay withheld under their own operation, which Send sends again with its resolves", async () => {
-    const { outbox } = fakeOutbox(READY, () =>
-      Promise.reject(new OutboxError("indeterminate", "op-7")),
-    );
-    const writes = createConversationWrites({ outbox, isCurrent: () => true });
+    const writes = createConversationWrites({ outbox: unsure, isCurrent: () => true });
     expect(await writes.submit("ws-1", write)).toEqual({ kind: "withheld", operationId: "op-7" });
 
     const disk = keptDisk();

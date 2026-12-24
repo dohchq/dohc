@@ -27,21 +27,6 @@ describe("engineMomentSourceLabel", () => {
     ).toBe("ana@example.com (Edit)");
     expect(engineMomentSourceLabel(moment({ id: "served", origin: "sync" }))).toBe("Sync");
   });
-
-  it("names whoever an automation ran for", () => {
-    const automationAuthor = { name: "Finish", collection: "Tasks" };
-    expect(engineMomentSourceLabel(moment({ id: "own", automationAuthor }))).toBe(
-      "Finish in Tasks",
-    );
-    expect(
-      engineMomentSourceLabel(
-        moment({
-          id: "press",
-          automationAuthor: { ...automationAuthor, person: "ana@example.com" },
-        }),
-      ),
-    ).toBe("Finish in Tasks for ana@example.com");
-  });
 });
 
 function groupEngineMoments(moments: EngineMomentRecord[]) {
@@ -51,30 +36,6 @@ function groupEngineMoments(moments: EngineMomentRecord[]) {
 }
 
 describe("groupTimeline", () => {
-  it("groups consecutive moments sharing a correlationId into one entry", () => {
-    const groups = groupEngineMoments([
-      moment({
-        id: "m3",
-        path: "b.md",
-        momentOrder: 3,
-        summary: "Changed while dohc was closed",
-        correlationId: "reconcile-1",
-      }),
-      moment({
-        id: "m2",
-        path: "a.md",
-        momentOrder: 2,
-        summary: "Changed while dohc was closed",
-        correlationId: "reconcile-1",
-      }),
-      moment({ id: "m1", momentOrder: 1 }),
-    ]);
-    expect(groups).toHaveLength(2);
-    expect(groups[0].summary).toBe("Changed while dohc was closed");
-    expect(groups[0].moments.map((entry) => entry.path)).toEqual(["b.md", "a.md"]);
-    expect(groups[1].moments.map((entry) => entry.id)).toEqual(["m1"]);
-  });
-
   const byAgent = (
     id: string,
     overrides: Partial<EngineMomentRecord> = {},

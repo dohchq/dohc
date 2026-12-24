@@ -6,36 +6,27 @@ import {
   type WorkspaceActivityEvent,
 } from "../ipc/bridgeContract";
 import type { FileObservationFact } from "@dohc/workspace-engine-client/daemon";
-import type { WorkspaceFileListingEntry } from "./workspaceFiles";
 
 type ListingPromise = Promise<WorkspacePathListing>;
 interface ListingEntry {
   attachmentId: symbol;
   listing: ListingPromise;
   settled: boolean;
-  files: Map<string, WorkspaceFileListingEntry>;
+  paths: Set<string>;
+  // Files that changed while the walk ran.
   changed: Set<string>;
-  refreshing?: ListingPromise;
 }
 
 // Complete listings only. The cache never constructs a delta: callers either
 // receive one previously completed/in-flight listing or run the whole owned
-// workspace lister. Content facts retain the path set and update its identity.
+// workspace lister. A listing holds names alone, so a content change keeps it.
 export class WorkspaceFileListingCache {
   readonly #listings = new Map<string, ListingEntry>();
   // Walks still in flight, with their workspace. A walk a newer one replaced
   // in #listings still answers its own callers.
   readonly #walking = new Map<ListingEntry, string>();
 
-  constructor(
-    private readonly platform: NodeJS.Platform = process.platform,
-    private readonly refreshContent?: (
-      workspaceId: string,
-      attachmentId: symbol,
-      paths: readonly string[],
-    ) => Promise<readonly WorkspaceFileListingEntry[]>,
-  ) {}
-  private revision = 0;
+  constructor(private readonly platform: NodeJS.Platform = process.platform) {}
 
   list(options: {
     workspaceId: string;
@@ -50,10 +41,7 @@ export class WorkspaceFileListingCache {
         // read, not the listing. An in-flight reuse is still the current walk,
         // so it stays unmarked and does not cause a redundant revalidation.
         return cached.settled
-          ? this.refresh(options.workspaceId, cached).then((listing) => ({
-              ...listing,
-              cached: true,
-            }))
+          ? cached.listing.then((listing) => ({ ...listing, cached: true }))
           : cached.listing;
       }
     }
@@ -69,7 +57,7 @@ export class WorkspaceFileListingCache {
       attachmentId: options.attachmentId,
       listing: Promise.resolve({ files: [], folders: [] }),
       settled: false,
-      files: new Map<string, WorkspaceFileListingEntry>(),
+      paths: new Set<string>(),
       changed: new Set<string>(),
     };
     this.#walking.set(entry, options.workspaceId);
@@ -77,8 +65,7 @@ export class WorkspaceFileListingCache {
       .then(options.load)
       .then(async (result) => {
         for (let offset = 0; offset < result.files.length; offset += 128) {
-          for (const file of result.files.slice(offset, offset + 128))
-            entry.files.set(file.path, file);
+          for (const file of result.files.slice(offset, offset + 128)) entry.paths.add(file.path);
           if (offset + 128 < result.files.length)
             await new Promise<void>((resolve) => setImmediate(resolve));
         }
@@ -89,12 +76,8 @@ export class WorkspaceFileListingCache {
         // it. That walk answers with what it finds: a path no walk lists, such
         // as a re-pointed symlink, would otherwise keep it walking. It replaces
         // the cached listing only if no newer walk has.
-        if (again && [...entry.changed].some((path) => !entry.files.has(path))) {
+        if (again && [...entry.changed].some((path) => !entry.paths.has(path))) {
           return this.walk(options, false, this.#listings.get(options.workspaceId) === entry);
-        }
-        for (const path of entry.changed) {
-          const file = entry.files.get(path);
-          if (file) file.contentIdentity = `observation:${++this.revision}`;
         }
         entry.settled = true;
         return result;
@@ -109,43 +92,6 @@ export class WorkspaceFileListingCache {
     entry.listing = listing;
     if (publish) this.#listings.set(options.workspaceId, entry);
     return listing;
-  }
-
-  private refresh(workspaceId: string, entry: ListingEntry): ListingPromise {
-    if (entry.refreshing) return entry.refreshing.then(() => this.refresh(workspaceId, entry));
-    if (!entry.changed.size) return entry.listing;
-    const refreshing = this.refreshMetadata(workspaceId, entry);
-    entry.refreshing = refreshing;
-    void refreshing
-      .finally(() => {
-        if (entry.refreshing === refreshing) delete entry.refreshing;
-      })
-      .catch(() => undefined);
-    return refreshing;
-  }
-
-  private async refreshMetadata(workspaceId: string, entry: ListingEntry): ListingPromise {
-    const result = await entry.listing;
-    const paths = [...entry.changed].filter((path) => entry.files.has(path));
-    const identities = new Map(paths.map((path) => [path, entry.files.get(path)?.contentIdentity]));
-    entry.changed.clear();
-    if (paths.length && this.refreshContent) {
-      try {
-        const metadata = await this.refreshContent(workspaceId, entry.attachmentId, paths);
-        if (this.#listings.get(workspaceId) === entry)
-          for (const update of metadata) {
-            const file = entry.files.get(update.path);
-            if (file && file.contentIdentity === identities.get(update.path)) {
-              if (update.icon) file.icon = update.icon;
-              else delete file.icon;
-            }
-          }
-      } catch (error) {
-        for (const path of paths) entry.changed.add(path);
-        throw error;
-      }
-    }
-    return result;
   }
 
   /**
@@ -184,13 +130,10 @@ export class WorkspaceFileListingCache {
     for (const fact of visible) {
       // A file removed and written again between two engine scans reads as
       // changed. A listing walked between them lacks it, so its paths are stale.
-      if (fact.kind !== "changed" || (entry.settled && !entry.files.has(fact.path))) {
+      if (fact.kind !== "changed" || (entry.settled && !entry.paths.has(fact.path))) {
         this.#listings.delete(workspaceId);
         return;
       }
-      entry.changed.add(fact.path);
-      const file = entry.files.get(fact.path);
-      if (file) file.contentIdentity = `observation:${++this.revision}`;
     }
   }
 

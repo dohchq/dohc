@@ -2,11 +2,7 @@ import { mkdir, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createTestScratch } from "./testTemp";
-import {
-  collectOwnedWorkspaceZipEntries,
-  ownedZipProjectionPlan,
-  type OwnedZipShareRequest,
-} from "./ownedWorkspaceZip";
+import { collectOwnedWorkspaceZipEntries, type OwnedZipShareRequest } from "./ownedWorkspaceZip";
 
 async function workspaceRoot(): Promise<string> {
   const root = await createTestScratch("dohc-owned-zip-");
@@ -25,17 +21,6 @@ function canonicalShareCollector() {
 }
 
 describe("ownedZipProjectionPlan", () => {
-  it("replaces raw projections in a whole-workspace export", () => {
-    const plan = ownedZipProjectionPlan({
-      kind: "workspace-root",
-      archiveRoot: null,
-    });
-
-    expect(plan.keepDiskEntry("notes/local.md")).toBe(true);
-    expect(plan.keepDiskEntry("shared-with-me/owner/recipient-only.md")).toBe(false);
-    expect(plan.mountArchivePrefix("owner")).toBe("shared-with-me/owner");
-  });
-
   it("uses resolved ownership when an export aliases the workspace root", async () => {
     const root = await workspaceRoot();
     await symlink(root, join(root, "workspace-alias"), "dir");

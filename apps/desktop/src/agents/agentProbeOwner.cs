@@ -13,7 +13,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 
-// Each call returns 0 or a Win32 error code. agentProbeOwner.test.cs fakes this boundary.
+// Each call returns 0 or a Win32 error code.
 interface IProbeJob {
     int Assign(IntPtr process);
     int Terminate();

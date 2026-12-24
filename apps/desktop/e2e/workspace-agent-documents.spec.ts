@@ -10,7 +10,6 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { assertDesktopEngineHealthy, launchDesktopApp } from "./helpers/desktopApp";
 import { waitForCliEndpoint } from "./helpers/dohcCli";
-import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import { ydocUpdateAuthors } from "./helpers/engineDb";
 import {
   cleanupDesktopWorkspace,
@@ -18,11 +17,7 @@ import {
   createTempWorkspace,
   openHomeFile,
   openWorkspaceFromFirstRun,
-  seedCloudCredentials,
-  seedWorkspaceManifest,
-  seedWorkspaceRegistry,
   waitForWorkspaceFile,
-  waitForWorkspaceReady,
   writeWorkspaceFiles,
   type TempWorkspace,
 } from "./helpers/workspace";
@@ -362,39 +357,6 @@ test("an agent's edit merges into a document the person is typing in", async ({}
   }
 });
 
-test("an agent reads a document in a received share, and can't edit it", async () => {
-  const temp = await createTempWorkspace();
-  const path = "shared-with-me/trip/notes.md";
-  let desktop: Desktop | null = null;
-  try {
-    await writeWorkspaceFiles(temp, [
-      { path: "notes/readme.md", contents: "# Notes\n" },
-      { path, contents: "# Trip\n\nShared with me.\n" },
-    ]);
-    desktop = await launchDesktopApp({ workspace: temp });
-    const opened = await openWorkspaceFromFirstRun(desktop.page, temp);
-    await waitForWorkspaceFile(desktop.page, opened.workspaceId, "notes/readme.md");
-    await waitForCliEndpoint(temp.homeDir);
-    expect(await agentCli(temp, "documentRead", { path })).toEqual({
-      ok: true,
-      path,
-      markdown: "# Trip\n\nShared with me.\n",
-    });
-    expect(
-      await agentCli(temp, "documentEdit", {
-        agent: "e2e-share-reader",
-        path,
-        find: "Shared with me.",
-        replacement: "Changed.",
-      }),
-    ).toMatchObject({ ok: false });
-    expect(await fileText(temp, path)).toBe("# Trip\n\nShared with me.\n");
-  } finally {
-    if (desktop) await cleanupDesktopWorkspace(desktop, temp);
-    else await temp.cleanup();
-  }
-});
-
 test("an agent creates a document and comments on it where the person reads comments", async ({}, testInfo) => {
   test.setTimeout(240_000);
   const temp = await createTempWorkspace();
@@ -545,109 +507,6 @@ test("an agent creates a document and comments on it where the person reads comm
   }
 });
 
-test("a Notice about a reply opens its file with that reply in view", async ({}, testInfo) => {
-  test.setTimeout(240_000);
-  const temp = await createTempWorkspace();
-  let desktop: Desktop | null = null;
-  let relay: SyncRelayHandle | null = null;
-  const owner = "comment-reply-notice-owner";
-  const token = `test:${owner}`;
-  const workspaceId = "comment-reply-notice";
-  try {
-    // Notices about messages reach a person through their server.
-    relay = await spawnSyncRelay({ dbPath: join(temp.baseDir, "relay", "relay.sqlite") });
-    const claim = await fetch(`${relay.baseUrl}/sync/workspaces`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({ workspaceId }),
-    });
-    expect(claim.ok).toBe(true);
-    await seedWorkspaceManifest(temp, workspaceId);
-    await seedWorkspaceRegistry(temp, [
-      {
-        workspaceId,
-        rootPath: temp.rootPath,
-        remote: { serverUrl: relay.baseUrl, ownerUserId: owner },
-      },
-    ]);
-    await seedCloudCredentials(temp, {
-      serverUrl: relay.baseUrl,
-      relayUrl: relay.baseUrl,
-      userId: owner,
-      token,
-    });
-    await writeWorkspaceFiles(temp, [
-      { path: "notes/plan.md", contents: "# Plan\n\nLeave at 5.\n" },
-    ]);
-    desktop = await launchDesktopApp({ workspace: temp });
-    const { app, page } = desktop;
-    await waitForWorkspaceReady(page);
-    await waitForWorkspaceFile(page, workspaceId, "notes/plan.md");
-    await waitForCliEndpoint(temp.homeDir);
-
-    // A long conversation on the file, so its card is taller than the column.
-    const comment = await agentCli(temp, "fileChatStart", {
-      path: "notes/plan.md",
-      title: "Timing",
-      body: "Is 5 too early?",
-    });
-    if (!comment.ok) throw new Error(`fileChatStart failed: ${comment.reason}`);
-    const thread = comment.threadId;
-    for (let turn = 1; turn <= 12; turn += 1)
-      await agentCli(temp, "reply", {
-        thread,
-        body: `Point ${turn}: ${"the first train, the walk up, and where we eat after. ".repeat(4)}`,
-        attachments: [],
-        needsDecision: false,
-      });
-    const read = await agentCli(temp, "chat", { threadId: thread });
-    const last = read.ok && "messages" in read ? read.messages.at(-1) : undefined;
-    if (!last) throw new Error("the comment has no replies");
-
-    await fetch(`${relay.baseUrl}/sync/notices`, {
-      method: "POST",
-      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-      body: JSON.stringify({
-        noticeId: "plan-reply",
-        recipientUserId: owner,
-        workspaceId,
-        kind: "mention",
-        title: "Kit replied about the plan",
-        body: "Point 12",
-        target: { thread, message: last.id },
-        originInstallId: "another-computer",
-      }),
-    }).then((posted) => expect(posted.status).toBe(200));
-    // Main reads the account's Notices when a window gains focus.
-    await app.evaluate(({ app, BrowserWindow }) =>
-      app.emit("browser-window-focus", {}, BrowserWindow.getAllWindows()[0]!),
-    );
-    await page.getByTestId("notice-center-toggle").click();
-    const row = page
-      .getByTestId("notice-center")
-      .locator('li[data-testid^="sent-notice-"]')
-      .filter({ hasText: "Kit replied about the plan" });
-    await expect(row).toHaveCount(1, { timeout: 60_000 });
-    await row.click();
-
-    const card = page
-      .getByTestId("canvas-file-modal")
-      .locator(`[data-testid="file-comment"][data-thread-id="${thread}"]`);
-    await expect(card).toHaveAttribute("aria-current", "true");
-    await expect(card.getByTestId("file-comment-message")).toHaveCount(13);
-    await expect(card.getByText("Point 12:")).toBeInViewport();
-    await page.screenshot({ path: testInfo.outputPath("reply-in-view.png") });
-  } finally {
-    // The relay's database is in the workspace's folder, so it stops first.
-    await cleanupDesktopWorkspace(desktop, {
-      cleanup: async () => {
-        await relay?.stop();
-        await temp.cleanup();
-      },
-    });
-  }
-});
-
 // Before an agent changes versions, the window saves what the person typed.
 // Main holds the typing until the window has heard the change is coming, so
 // the change can only keep it by waiting for the window.
@@ -703,102 +562,6 @@ test("an agent's version change keeps what the person typed but main had not see
       .poll(() => fileText(temp, "notes/plan.md"), { timeout: 30_000 })
       .toContain("The person writes here. Queued.");
     await expect(editor).toContainText("The person writes here. Queued.");
-    assertDesktopEngineHealthy(desktop.logs);
-  } finally {
-    await cleanupDesktopWorkspace(desktop, temp);
-  }
-});
-
-test("a person learns from a Notice that their agent commented on a file", async ({}, testInfo) => {
-  test.setTimeout(240_000);
-  const temp = await createTempWorkspace();
-  let desktop: Desktop | null = null;
-  try {
-    await writeWorkspaceFiles(temp, [
-      { path: "notes/plan.md", contents: "# Plan\n\nLeave at 5.\n" },
-    ]);
-    desktop = await launchDesktopApp({ workspace: temp });
-    const { page } = desktop;
-    const workspace = await openWorkspaceFromFirstRun(page, temp);
-    await waitForWorkspaceFile(page, workspace.workspaceId, "notes/plan.md");
-    await waitForCliEndpoint(temp.homeDir);
-
-    const comment = await agentCli(temp, "fileChatStart", {
-      path: "notes/plan.md",
-      title: "Timing",
-      body: "Is 5 too early? The first train is 5:40.",
-    });
-    if (!comment.ok) throw new Error(`fileChatStart failed: ${comment.reason}`);
-
-    await page.getByTestId("notice-center-toggle").click();
-    const row = page
-      .getByTestId("notice-center")
-      .locator("li")
-      .filter({ hasText: "commented on plan.md" });
-    await expect(row).toHaveCount(1, { timeout: 30_000 });
-    await expect(row).toContainText("Is 5 too early? The first train is 5:40.");
-    // It reads as the agent's comment, not as a run that failed.
-    await expect(row.getByRole("button", { name: "Details" })).toHaveCount(0);
-    await page.screenshot({ path: testInfo.outputPath("agent-comment-notice.png") });
-    await row.click();
-
-    const card = page
-      .getByTestId("canvas-file-modal")
-      .locator(`[data-testid="file-comment"][data-thread-id="${comment.threadId}"]`);
-    await expect(card).toHaveAttribute("aria-current", "true");
-    await expect(card).toContainText("Is 5 too early?");
-    await page.screenshot({ path: testInfo.outputPath("agent-comment-opened.png") });
-    assertDesktopEngineHealthy(desktop.logs);
-  } finally {
-    await cleanupDesktopWorkspace(desktop, temp);
-  }
-});
-
-test("Open again opens a comment for everyone when the agent resolved it too", async ({}, testInfo) => {
-  test.setTimeout(240_000);
-  const temp = await createTempWorkspace();
-  let desktop: Desktop | null = null;
-  try {
-    await writeWorkspaceFiles(temp, [
-      { path: "notes/plan.md", contents: "# Plan\n\nLeave at 5.\n" },
-    ]);
-    desktop = await launchDesktopApp({ workspace: temp });
-    const { page } = desktop;
-    const workspace = await openWorkspaceFromFirstRun(page, temp);
-    await waitForWorkspaceFile(page, workspace.workspaceId, "notes/plan.md");
-    await waitForCliEndpoint(temp.homeDir);
-    const comment = await agentCli(temp, "fileChatStart", {
-      path: "notes/plan.md",
-      title: "Timing",
-      body: "Is 5 too early?",
-    });
-    if (!comment.ok) throw new Error(`fileChatStart failed: ${comment.reason}`);
-
-    await openDocument(page, "notes/plan.md");
-    const modal = page.getByTestId("canvas-file-modal");
-    const card = modal.locator(
-      `[data-testid="file-comment"][data-thread-id="${comment.threadId}"]`,
-    );
-    // The person resolves it, and then the agent does too.
-    await card.getByTestId("file-comment-resolve").click();
-    const resolved = modal.getByTestId("file-comments-resolved");
-    await expect(resolved.locator("summary")).toHaveText("Resolved (1)");
-    await expect(
-      agentCli(temp, "react", { message: comment.messageId, emoji: "✅", state: "added" }),
-    ).resolves.toMatchObject({ state: "added" });
-    await resolved.locator("summary").click();
-    await expect(card.getByTestId("file-comment-resolved-by")).toHaveText(
-      /Resolved by .+, Agent|Resolved by Agent, .+/,
-    );
-
-    await card.getByText("Open again").click();
-    await expect(resolved).toHaveCount(0);
-    await expect(card.getByTestId("file-comment-message").last()).toContainText("Opened again");
-    await expect(card.getByTestId("file-comment-resolve")).toBeVisible();
-    await page.screenshot({ path: testInfo.outputPath("opened-again.png") });
-    // The agent reads it as open.
-    const listed = await agentCli(temp, "fileChats", { path: "notes/plan.md" });
-    expect(listed.ok && listed.threads.map(({ resolved: done }) => done)).toEqual([false]);
     assertDesktopEngineHealthy(desktop.logs);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);

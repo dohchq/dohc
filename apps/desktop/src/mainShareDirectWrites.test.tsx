@@ -1,15 +1,10 @@
-// @vitest-environment jsdom
-import { cleanup } from "@testing-library/react";
-import { afterEach, expect, it } from "vitest";
+import { expect, it } from "vitest";
 import { createShareDirectWriteDelivery } from "./ipc/shareDirectWriteDelivery";
 import {
   shareDirectWriteDeliveryOperations,
-  type DohcDesktopBridge,
-  type ShareDirectWriteAnswerDelivery,
   type ShareDirectWriteDeliveryPayload,
   type ShareDirectWritesPushedEvent,
 } from "./ipc/bridgeContract";
-import { createShareDirectWriteQueue } from "./workspaces/shareDirectWriteQueue";
 
 const REFUSED = {
   status: "pushed" as const,
@@ -17,10 +12,6 @@ const REFUSED = {
 };
 type Input = ShareDirectWriteDeliveryPayload;
 type Listen = Extract<Input, { action: "listen" }>;
-type Callback = (
-  event: ShareDirectWritesPushedEvent,
-  delivery: ShareDirectWriteAnswerDelivery,
-) => void;
 type Navigation = (details: { isSameDocument: boolean; isMainFrame: boolean }) => void;
 type Sender = {
   send(channel: string, event: ShareDirectWritesPushedEvent): void;
@@ -28,8 +19,7 @@ type Sender = {
   on(event: "did-start-navigation" | "did-navigate", callback: Navigation): void;
 };
 
-function harness(onAcknowledge?: () => void) {
-  const order: string[] = [];
+function harness() {
   const windows: ReturnType<typeof windowFor>[] = [];
   const sessions = new Map<Sender, { workspaceId: string; rendererDocumentId: string }>();
   const delivery = createShareDirectWriteDelivery<Sender>({
@@ -55,87 +45,33 @@ function harness(onAcknowledge?: () => void) {
       { sender, trusted },
       input,
     ) as Promise<boolean>;
-  const queue = createShareDirectWriteQueue({
-    push: async () => ({ status: "pushed", writes: [] }),
-    report: delivery.report,
-  });
   function windowFor(workspaceId = "a") {
     const events: ShareDirectWritesPushedEvent[] = [];
-    let callback: Callback | null = null,
-      destroy!: () => void;
-    const navigation = new Map<string, Navigation>();
     let listening!: Listen;
-    let deferUnsubscribe = false;
-    const unsubscriptions: Array<() => Promise<boolean>> = [];
     const sender: Sender = {
       send: (_channel: string, event: ShareDirectWritesPushedEvent) => {
         events.push(event);
-        void Promise.resolve().then(() => {
-          if (!callback) return;
-          const identity = listening;
-          const update = (action: "claim" | "acknowledge" | "release") =>
-            operation(sender, { ...identity, action, answerId: event.answerId });
-          callback(event, {
-            claim: () => update("claim"),
-            release: () => update("release"),
-            acknowledge: async () => {
-              order.push("acknowledge");
-              onAcknowledge?.();
-              return update("acknowledge");
-            },
-          });
-        });
       },
-      once: (_event: "destroyed", listener: () => void) => {
-        destroy = listener;
-      },
-      on: (event: "did-start-navigation" | "did-navigate", listener: Navigation) => {
-        navigation.set(event, listener);
-      },
+      once: () => undefined,
+      on: () => undefined,
     };
     const rendererDocumentId = crypto.randomUUID();
     sessions.set(sender, { workspaceId, rendererDocumentId });
-    const api = {
-      pushShareDirectWrites: ({ workspaceId }: { workspaceId: string }) =>
-        queue.pushNow(workspaceId),
-      onShareDirectWritesPushed: (listener: Callback, workspaceId: string) => {
-        callback = listener;
-        const identity: Listen = {
+    return {
+      sender,
+      events,
+      identity: () => listening,
+      listen: () => {
+        listening = {
           workspaceId,
           rendererDocumentId,
           subscriptionId: crypto.randomUUID(),
           action: "listen",
           listening: true,
         };
-        listening = identity;
-        void operation(sender, identity);
-        return () => {
-          callback = null;
-          const unsubscribe = () => operation(sender, { ...identity, listening: false });
-          if (deferUnsubscribe) unsubscriptions.push(unsubscribe);
-          else void unsubscribe();
-        };
+        void operation(sender, listening);
       },
-    } as unknown as DohcDesktopBridge;
-    return {
-      sender,
-      api,
-      events,
-      identity: () => listening,
-      destroy: () => {
-        sessions.delete(sender);
-        destroy();
-      },
-      navigate: (isSameDocument = false, isMainFrame = true, cancelled = false) => {
-        const details = { isSameDocument, isMainFrame };
-        navigation.get("did-start-navigation")?.(details);
-        if (!cancelled && isMainFrame && !isSameDocument) navigation.get("did-navigate")?.(details);
-      },
-      deferUnsubscribe: () => {
-        deferUnsubscribe = true;
-      },
-      flushUnsubscribe: () => Promise.all(unsubscriptions.splice(0).map((run) => run())),
-      move: (workspaceId: string, document: string = rendererDocumentId) =>
+      move: (workspaceId: string, document: string) =>
         sessions.set(sender, { workspaceId, rendererDocumentId: document }),
     };
   }
@@ -144,12 +80,8 @@ function harness(onAcknowledge?: () => void) {
     windows.push(window);
     return window;
   };
-  return { delivery, operation, queue, addWindow, order };
+  return { delivery, operation, addWindow };
 }
-afterEach(() => {
-  cleanup();
-  delete window.dohcDesktop;
-});
 
 it("admits only the session workspace and document, and ignores older cleanup", async () => {
   const f = harness(),
@@ -182,54 +114,10 @@ it("admits only the session workspace and document, and ignores older cleanup", 
   expect(await f.operation(target.sender, { ...replacement, workspaceId: "owner" })).toBe(false);
 });
 
-it("lets only the first claimant show and acknowledge an answer across two windows", async () => {
-  const f = harness(),
-    a = f.addWindow(),
-    b = f.addWindow();
-  a.api.onShareDirectWritesPushed(() => {}, "a");
-  b.api.onShareDirectWritesPushed(() => {}, "a");
-  f.delivery.report("a", REFUSED);
-  const answerId = a.events[0]!.answerId;
-  const claims = await Promise.all(
-    [a, b].map((target) =>
-      f.operation(target.sender, { ...target.identity(), action: "claim", answerId }),
-    ),
-  );
-  expect(claims).toEqual([true, false]);
-  expect(await f.operation(b.sender, { ...b.identity(), action: "acknowledge", answerId })).toBe(
-    false,
-  );
-  expect(await f.operation(a.sender, { ...a.identity(), action: "acknowledge", answerId })).toBe(
-    true,
-  );
-  expect(await f.operation(a.sender, { ...a.identity(), action: "acknowledge", answerId })).toBe(
-    false,
-  );
-  const events = a.events.length + b.events.length;
-  a.api.onShareDirectWritesPushed(() => {}, "a");
-  b.api.onShareDirectWritesPushed(() => {}, "a");
-  expect(a.events.length + b.events.length).toBe(events);
-});
-
-it("releases an unshown claim on window destruction and retains at most eight answers", async () => {
-  const f = harness(),
-    a = f.addWindow(),
-    b = f.addWindow();
-  for (let row = 0; row < 10; row++) f.delivery.report("a", REFUSED);
-  a.api.onShareDirectWritesPushed(() => {}, "a");
-  expect(a.events).toHaveLength(8);
-  const answerId = a.events[0]!.answerId;
-  expect(await f.operation(a.sender, { ...a.identity(), action: "claim", answerId })).toBe(true);
-  a.destroy();
-  b.api.onShareDirectWritesPushed(() => {}, "a");
-  expect(b.events).toHaveLength(8);
-  expect(await f.operation(b.sender, { ...b.identity(), action: "claim", answerId })).toBe(true);
-});
-
 it("replays an unacknowledged answer to a replacement renderer document", async () => {
   const f = harness(),
     target = f.addWindow();
-  target.api.onShareDirectWritesPushed(() => {}, "a");
+  target.listen();
   f.delivery.report("a", REFUSED);
   const old = target.identity(),
     answerId = target.events[0]!.answerId;

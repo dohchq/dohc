@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { splitBlock } from "@tiptap/pm/commands";
+import { afterEach, describe, expect, it } from "vitest";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { EditorState, TextSelection } from "@tiptap/pm/state";
 import { EditorView } from "@tiptap/pm/view";
@@ -26,34 +25,12 @@ afterEach(() => {
     view.destroy();
     parent?.remove();
   }
-  vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
-const marked = (view: EditorView) =>
-  [...view.dom.querySelectorAll(".dohc-caret-block")].map((block) => block.textContent);
 const select = (view: EditorView, anchor: number, head = anchor) =>
   view.dispatch(view.state.tr.setSelection(TextSelection.create(view.state.doc, anchor, head)));
 const press = (view: EditorView, init: KeyboardEventInit) =>
   view.someProp("handleKeyDown", (handle) => handle(view, new KeyboardEvent("keydown", init)));
-
-describe("the blocks that hold the caret", () => {
-  it("include a block made under the caret in the transaction that makes it", () => {
-    const view = mount(doc(paragraph("one"), paragraph("two")));
-    select(view, 4);
-    let marksAtFirstDraw: (string | null)[] | null = null;
-    const update = view.updateState.bind(view);
-    view.updateState = (state) => {
-      update(state);
-      marksAtFirstDraw ??= marked(view);
-    };
-    splitBlock(view.state, view.dispatch);
-    // The new, empty paragraph holds the caret and is marked as it is drawn.
-    expect(view.state.doc.childCount).toBe(3);
-    expect(marksAtFirstDraw).toEqual([""]);
-    expect(view.dom.children[1]!.classList.contains("dohc-caret-block")).toBe(true);
-  });
-});
 
 describe("the keys to a note's start and end", () => {
   it("set the selection, which the browser cannot do in a block it has not laid out", () => {

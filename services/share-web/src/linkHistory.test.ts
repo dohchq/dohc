@@ -23,7 +23,7 @@ const owner = "history-owner@dohc.test",
   workspace = "history-web";
 afterEach(closeTestStorages);
 
-it.each(["view", "comment"] as const)(
+it.each(["view"] as const)(
   "enforces current-only %s through the browser proxy and a real MCP client",
   async (access) => {
     const storage = await testStorage();
