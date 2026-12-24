@@ -1186,6 +1186,12 @@ epoch floor. Deletion or movement outside the share withdraws that file's
 history from the link immediately. Moving it back does not restore earlier
 access. A content hash alone grants nothing.
 
+A named person reads and answers the comments on a file only while the share
+covers the file's place on Main. That place is where Main's last accepted change
+put the file. A change in another version, or one the relay refused, doesn't
+move it. A share of a named version carries no comments. The owner reads every
+comment. See the [shared file comment tests](../../services/sync-relay/src/sharedFileComments.test.ts).
+
 A named person's direct write or proposal names each file's content by its hash. The
 relay takes only hashes that person uploaded to the workspace through a share, and asks
 for any other as a missing upload, whether or not the workspace stores it. The record of
