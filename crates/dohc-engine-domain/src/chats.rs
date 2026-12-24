@@ -42,8 +42,8 @@ pub use deleted::{
     record_message_delete,
 };
 pub use late::{
-    ArrivedMessage, MAX_LATE_MESSAGE_IDS, PageMark, PageReads, PageRecord,
-    apply_account_thread_read, record_late_message,
+    ArrivedMessage, LateMessageIds, PageMark, PageReads, PageRecord, apply_account_thread_read,
+    record_late_message,
 };
 pub use pending_replay::{
     replay_pending_chat_coordinates_for_change, replay_ready_pending_chat_coordinates,
@@ -1455,7 +1455,11 @@ fn agent_requests_sql(reader: &AgentReader, detail: bool) -> String {
                    WHERE m.author_kind = 'human' AND {unread_m} \
                    UNION \
                    SELECT late.thread_id, late.message_id FROM {late} \
-                   WHERE {posted_before} \
+                   WHERE {posted_before} OR EXISTS (SELECT 1 FROM chat_threads t \
+                       JOIN chat_channels c ON c.workspace_id = t.workspace_id \
+                         AND c.channel_id = t.channel_id \
+                       WHERE t.workspace_id = ?1 AND t.thread_id = late.thread_id \
+                         AND c.agent_id = ?2) \
                  )",
                 read_dm = read_place_join("chat_thread.thread_id"),
                 read_x = read_place_join("x.thread_id"),
@@ -1464,13 +1468,7 @@ fn agent_requests_sql(reader: &AgentReader, detail: bool) -> String {
                 unread_m = unread_after("m"),
                 unread_x = unread_or_late("x"),
                 late = LATE_REQUESTS,
-                posted_before = format!(
-                    "{POSTED_BEFORE_LATE} OR EXISTS (SELECT 1 FROM chat_threads t \
-                       JOIN chat_channels c ON c.workspace_id = t.workspace_id \
-                         AND c.channel_id = t.channel_id \
-                       WHERE t.workspace_id = ?1 AND t.thread_id = late.thread_id \
-                         AND c.agent_id = ?2)"
-                ),
+                posted_before = POSTED_BEFORE_LATE,
             ),
             "FROM candidates candidate CROSS JOIN chat_messages m \
                ON m.workspace_id = ?1 AND m.message_id = candidate.message_id \
@@ -8668,25 +8666,35 @@ fn thread_read_journaled(
     created_at_ms: i64,
     message_id: &str,
 ) -> Result<bool, DomainError> {
-    tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM replication_log \
-         WHERE workspace_id = ?1 AND op_kind = 'chat.thread.read.set' \
-           AND apply_disposition = 'applied' \
-           AND json_extract(payload_json, '$.accountUserId') = ?2 \
-           AND json_extract(payload_json, '$.threadId') = ?3 \
-           AND json_extract(payload_json, '$.lastReadCreatedAtMs') = ?4 \
-           AND json_extract(payload_json, '$.lastReadMessageId') = ?5 \
-           AND json_type(payload_json, '$.lateMessageIds') = 'array')",
-        params![
-            workspace_id,
-            account_user_id,
-            thread_id,
-            created_at_ms,
-            message_id
-        ],
-        |row| row.get(0),
-    )
-    .map_err(DomainError::sql_corrupt)
+    let named: Vec<String> = tx
+        .prepare_cached(
+            "SELECT json_extract(payload_json, '$.lateMessageIds') FROM replication_log \
+             WHERE workspace_id = ?1 AND op_kind = 'chat.thread.read.set' \
+               AND apply_disposition = 'applied' \
+               AND json_extract(payload_json, '$.accountUserId') = ?2 \
+               AND json_extract(payload_json, '$.threadId') = ?3 \
+               AND json_extract(payload_json, '$.lastReadCreatedAtMs') = ?4 \
+               AND json_extract(payload_json, '$.lastReadMessageId') = ?5 \
+               AND json_type(payload_json, '$.lateMessageIds') = 'array'",
+        )
+        .map_err(DomainError::sql_corrupt)?
+        .query_map(
+            params![
+                workspace_id,
+                account_user_id,
+                thread_id,
+                created_at_ms,
+                message_id
+            ],
+            |row| row.get(0),
+        )
+        .map_err(DomainError::sql_corrupt)?
+        .collect::<Result<_, _>>()
+        .map_err(DomainError::sql_corrupt)?;
+    // An older dohc took a record whatever this field held.
+    Ok(named
+        .iter()
+        .any(|ids| serde_json::from_str::<LateMessageIds>(ids).is_ok()))
 }
 
 /// Move an account's mark in one thread forward to `target` on this copy, read
@@ -8807,7 +8815,7 @@ fn advance_account_thread_read(
     });
     // Each record names a bounded number of late messages, so a read of more
     // writes several at the same coordinate.
-    let mut named = late_message_ids.chunks(MAX_LATE_MESSAGE_IDS);
+    let mut named = late_message_ids.chunks(late::MAX_LATE_MESSAGE_IDS);
     let mut names: &[String] = named.next().unwrap_or_default();
     loop {
         let (origin_id, origin_seq) = local_replication_coordinate(tx, workspace_id, at_ms)?;

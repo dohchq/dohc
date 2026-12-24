@@ -87,7 +87,7 @@ pub use chats::{
     ChatWorkStatus, CreateFileThread, DispatchClaim, DispatchRecord, DispatchRecovery,
     FeedCoordinateResolution, FeedCursorValue, FileChatThread, FollowState, FollowTargetKind,
     FollowTargetResolution, GENERAL_CHANNEL_NAME, GENERAL_CHANNEL_WIRE_ID,
-    LINKED_CHAT_PROJECTION_KIND, LinkedChatStore, LocalAttachmentInput, MAX_LATE_MESSAGE_IDS,
+    LINKED_CHAT_PROJECTION_KIND, LateMessageIds, LinkedChatStore, LocalAttachmentInput,
     MAX_MESSAGE_BODY_BYTES, MAX_MESSAGE_PAGE, MAX_PUBLICATION_STAGE_KEYS, MarkAccountThreadRead,
     MarkThreadRead, MentionCursor, PENDING_CHAT_WORKSPACE_EXISTS_SQL, PageMark, PageReads,
     PageRecord, PendingBookmarkRow, PendingChatRefusal, PendingChatReplay, ReplicatedMessageAuthor,

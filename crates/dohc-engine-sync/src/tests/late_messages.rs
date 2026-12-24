@@ -460,6 +460,75 @@ fn a_refused_record_does_not_renew_a_mark() {
     }
 }
 
+/// Change the late messages a stored read record names to what an older dohc
+/// would have taken, since it never looked at them.
+fn store_late_ids(engine: &mut EngineStore, origin: &str, ids: &serde_json::Value) {
+    engine
+        .write_with(&NoFaults, |tx| {
+            tx.execute(
+                "UPDATE replication_log \
+                 SET payload_json = json_set(payload_json, '$.lateMessageIds', json(?2)) \
+                 WHERE origin_id = ?1 AND op_kind = 'chat.thread.read.set'",
+                params![origin, ids.to_string()],
+            )
+            .map_err(SyncError::persist)
+        })
+        .expect("change the record");
+}
+
+fn malformed_late_ids() -> [serde_json::Value; 3] {
+    let too_many: Vec<String> = (0..101).map(|n| format!("late-{n}")).collect();
+    [json!([1]), json!([""]), json!(too_many)]
+}
+
+/// Nor does a record an older dohc applied that this one would refuse.
+#[test]
+fn a_malformed_record_an_older_dohc_applied_does_not_renew_a_mark() {
+    for ids in malformed_late_ids() {
+        let (_scratch, mut engine) = unread_thread();
+        apply(
+            &mut engine,
+            [
+                post("ana-phone", 0, "newer", 2_000),
+                read("my-desktop", 0, (2_000, "newer"), &[]),
+            ],
+        );
+        store_late_ids(&mut engine, "my-desktop", &ids);
+        mark_here(&mut engine, 2, true, 5_000);
+        assert_eq!(records(&engine), [("newer".to_owned(), Vec::new())]);
+    }
+}
+
+/// An older dohc left a malformed record waiting for its message. After the
+/// update it is refused, and chat goes on.
+#[test]
+fn a_malformed_record_that_waits_does_not_stop_later_messages() {
+    for ids in malformed_late_ids() {
+        let (_scratch, mut engine) = unread_thread();
+        apply(
+            &mut engine,
+            [read("my-desktop", 0, (2_000, "newer"), &["late"])],
+        );
+        store_late_ids(&mut engine, "my-desktop", &ids);
+        apply(
+            &mut engine,
+            [
+                post("ana-phone", 0, "another", 1_500),
+                post("ana-phone", 1, "newer", 2_000),
+            ],
+        );
+        assert_eq!(account_thread_mark(&engine, THREAD), None);
+        let waiting: i64 = engine
+            .read_with(|conn| {
+                conn.query_row("SELECT COUNT(*) FROM chat_pending_replication", [], |row| {
+                    row.get(0)
+                })
+            })
+            .unwrap();
+        assert_eq!(waiting, 0);
+    }
+}
+
 /// Signed out, reading to where an older dohc left the mark publishes nothing,
 /// but from then on this copy keeps what arrives behind it.
 #[test]
@@ -730,6 +799,131 @@ fn a_page_does_not_read_a_message_by_a_mark_whose_message_is_refused() {
     assert_eq!(unread(&mut engine).0, 1);
 }
 
+/// Two marks in one page, where one names a message at a time this copy doesn't
+/// have it: another record under its id applied first. What only that mark
+/// read stays unread, and what the other one read is read.
+#[test]
+fn a_page_reads_by_the_marks_that_apply_beside_one_that_does_not() {
+    let another = |id, at_ms| (1, post("bob-laptop", 0, id, at_ms));
+
+    // Only the mark that doesn't apply names the late one.
+    let (_scratch, mut engine) = unread_thread();
+    pull(
+        &mut engine,
+        vec![
+            (100, post("ana-phone", 0, "newer", 2_000)),
+            (300, read("my-laptop", 0, (2_000, "newer"), &[])),
+            (200, post("ana-laptop", 0, "late", 1_000)),
+            (400, post("ana-phone", 1, "newest", 3_000)),
+            (500, read("my-desktop", 0, (3_000, "newest"), &["late"])),
+            another("newest", 3_001),
+        ],
+    );
+    assert_eq!(unread(&mut engine).0, 2, "the late one and the newest");
+
+    // Both marks read the message.
+    let (_scratch, mut engine) = unread_thread();
+    pull(
+        &mut engine,
+        vec![
+            (500, post("ana-laptop", 0, "seen", 1_000)),
+            (50, post("ana-phone", 0, "between", 1_500)),
+            (100, read("my-laptop", 0, (1_500, "between"), &[])),
+            (150, post("ana-phone", 1, "newer", 2_000)),
+            (200, read("my-phone", 0, (2_000, "newer"), &[])),
+            another("between", 1_501),
+        ],
+    );
+    assert_eq!(unread(&mut engine).0, 0);
+
+    // The mark that applies names a message behind the other one.
+    let (_scratch, mut engine) = unread_thread();
+    pull(
+        &mut engine,
+        vec![
+            (100, post("ana-phone", 0, "newest", 5_000)),
+            (200, read("my-laptop", 0, (5_000, "newest"), &[])),
+            (300, post("ana-laptop", 0, "newer", 4_000)),
+            (400, read("my-phone", 0, (4_000, "newer"), &[])),
+            another("newest", 5_001),
+        ],
+    );
+    assert_eq!(unread(&mut engine).0, 1, "only the newest");
+}
+
+/// A message this copy refuses moves no mark and takes no id.
+#[test]
+fn a_page_ignores_a_message_it_refuses() {
+    let refused = |id, at_ms| {
+        let mut op = post("bob-laptop", 0, id, at_ms);
+        op.payload["authorKind"] = json!("nobody");
+        op
+    };
+    let (_scratch, mut engine) = unread_thread();
+    pull(
+        &mut engine,
+        vec![
+            (100, refused("ghost", 5_000)),
+            (
+                200,
+                thread_read_op("old-desktop", 0, THREAD, 5_000, "ghost"),
+            ),
+            (300, post("ana-phone", 0, "newer", 4_000)),
+            (400, read("my-laptop", 0, (4_000, "newer"), &[])),
+            (50, post("ana-laptop", 0, "late", 1_500)),
+        ],
+    );
+    assert_eq!(unread(&mut engine).0, 1, "behind a mark on it");
+
+    let (_scratch, mut engine) = unread_thread();
+    apply(&mut engine, [second_thread()]);
+    pull(
+        &mut engine,
+        vec![
+            (100, in_thread(refused("late", 9_999))),
+            (300, post("ana-phone", 0, "newer", 2_000)),
+            (400, read("my-laptop", 0, (2_000, "newer"), &[])),
+            (200, post("ana-laptop", 0, "late", 1_200)),
+        ],
+    );
+    assert_eq!(unread(&mut engine).0, 1, "under its id");
+}
+
+/// Recovering this copy's origin works the marks out again from the log. A
+/// record this copy refused still doesn't count.
+#[test]
+fn a_refused_mark_stays_refused_when_this_copy_recovers_its_origin() {
+    let (_scratch, mut engine) = read_through_newer();
+    apply(&mut engine, [post("ana-phone", 1, "newer-2", 2_500)]);
+    mark_here(&mut engine, 3, true, 5_000);
+    pull(
+        &mut engine,
+        vec![
+            (100, post("ana-phone", 2, "newest", 3_000)),
+            (200, read("relay:share-member:1", 0, (3_000, "newest"), &[])),
+        ],
+    );
+    assert_eq!(unread(&mut engine).0, 1);
+    RelaySyncClient::new(PagedRelay::new([(
+        0,
+        PullResponse {
+            work_references: Vec::new(),
+            next_reference_after: None,
+            reference_has_more: false,
+            ops: Vec::new(),
+            next_cursor: 0,
+            has_more: false,
+        },
+    )]))
+    .recover_origin(&mut engine, "ws", "recovered", &NoFaults)
+    .expect("recover this copy's origin");
+    assert_eq!(
+        account_thread_mark(&engine, THREAD),
+        Some((2_500, "newer-2".to_owned()))
+    );
+    assert_eq!(unread(&mut engine).0, 1);
+}
+
 /// The message a mark names was deleted since, so a new copy gets only the
 /// line that replaced it.
 #[test]
@@ -802,8 +996,9 @@ fn a_page_keeps_a_message_late_after_a_mark_that_replaces_an_older_dohcs() {
     }
 }
 
-/// Two records can carry one message id. Only the first to apply is stored, so
-/// the other one says nothing about who read the message.
+/// Two records can carry one message id. It belongs to the first the relay
+/// took, so the other one says nothing about who read the message, whatever
+/// time its sender gave it.
 #[test]
 fn a_page_ignores_a_second_message_under_a_used_id() {
     // In the same page as the message it repeats.
@@ -850,6 +1045,40 @@ fn a_page_ignores_a_second_message_under_a_used_id() {
         ],
     );
     assert_eq!(unread(&mut engine).0, 1);
+}
+
+/// The second record under an id says it was made first, so it applies first,
+/// and is refused. It hides no late message and brings back no read one.
+#[test]
+fn a_page_ignores_a_refused_message_under_a_used_id() {
+    let refused = |id| {
+        let mut op = post("bob-laptop", 0, id, 1);
+        op.payload["body"] = json!("");
+        (0, op)
+    };
+    let (_scratch, mut engine) = unread_thread();
+    pull(
+        &mut engine,
+        vec![
+            (100, post("ana-phone", 0, "newer", 2_000)),
+            (200, read("my-laptop", 0, (2_000, "newer"), &[])),
+            (300, post("cy-laptop", 0, "late", 1_200)),
+            refused("newer"),
+        ],
+    );
+    assert_eq!(unread(&mut engine).0, 1);
+
+    let (_scratch, mut engine) = unread_thread();
+    pull(
+        &mut engine,
+        vec![
+            (300, post("ana-laptop", 0, "seen", 1_000)),
+            (100, post("ana-phone", 0, "newer", 2_000)),
+            (200, read("my-laptop", 0, (2_000, "newer"), &[])),
+            refused("seen"),
+        ],
+    );
+    assert_eq!(unread(&mut engine).0, 0);
 }
 
 /// The relay sends this copy's own mark back after a message this copy did

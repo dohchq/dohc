@@ -1,15 +1,15 @@
 use super::{
     AccountThreadReadCell, ArrivedMessage, DeletedMessageLine, FeedCoordinateResolution,
-    FollowTargetKind, FollowTargetResolution, PENDING_CHAT_WORKSPACE_EXISTS_SQL, PageReads,
-    PendingChatRefusal, PendingChatReplay, ReplicatedMessageAuthor, ThreadMessageResolution,
-    ThreadReadResolution, apply_account_thread_read, bump_chat_conversation_revision,
-    deleted_message, erase_deleted_message, index_replicated_chat_message_search_rows,
-    insert_deleted_message, is_agent_id, mark_live_bookmarks_pending, normalize_agent_owner_name,
-    normalize_author_user_id, normalize_body, normalize_display_name, normalize_reported_agent,
-    normalize_work_report, parse_mention_handles, personal_agent_may_post_in, record_late_message,
-    record_message_delete, reported_agent_json, resolve_feed_coordinate, resolve_follow_target,
-    resolve_thread_message, resolve_thread_read_coordinate, validate_replicated_link_author,
-    work_report_json,
+    FollowTargetKind, FollowTargetResolution, LateMessageIds, PENDING_CHAT_WORKSPACE_EXISTS_SQL,
+    PageReads, PendingChatRefusal, PendingChatReplay, ReplicatedMessageAuthor,
+    ThreadMessageResolution, ThreadReadResolution, apply_account_thread_read,
+    bump_chat_conversation_revision, deleted_message, erase_deleted_message,
+    index_replicated_chat_message_search_rows, insert_deleted_message, is_agent_id,
+    mark_live_bookmarks_pending, normalize_agent_owner_name, normalize_author_user_id,
+    normalize_body, normalize_display_name, normalize_reported_agent, normalize_work_report,
+    parse_mention_handles, personal_agent_may_post_in, record_late_message, record_message_delete,
+    reported_agent_json, resolve_feed_coordinate, resolve_follow_target, resolve_thread_message,
+    resolve_thread_read_coordinate, validate_replicated_link_author, work_report_json,
 };
 use crate::AutomationClaim;
 use crate::automations::{AutomationGroupMessage, claim_group_message_in_tx};
@@ -43,8 +43,8 @@ struct PendingThreadReadSet {
     last_read_created_at_ms: i64,
     last_read_message_id: String,
     at_ms: i64,
-    #[serde(default)]
-    late_message_ids: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "LateMessageIds::deserialize_present")]
+    late_message_ids: Option<LateMessageIds>,
 }
 
 #[derive(serde::Deserialize)]
@@ -490,10 +490,14 @@ fn replay_pending_chat_operation(
             }
         }
         "chat.thread.read.set" => {
-            let payload: PendingThreadReadSet = serde_json::from_value(operation.payload.clone())
-                .map_err(|_| DomainError::StateCorrupt {
-                reason: "pending chat thread-read payload is corrupt",
-            })?;
+            // An older dohc parked a record whatever its late messages were.
+            let Ok(payload) =
+                serde_json::from_value::<PendingThreadReadSet>(operation.payload.clone())
+            else {
+                return Ok(PendingReplayOutcome::Refused(
+                    "chat thread read payload is invalid",
+                ));
+            };
             match resolve_thread_read_coordinate(
                 tx,
                 workspace_id,

@@ -19,7 +19,7 @@ use dohc_engine_domain::{
     AGENT_CHANNEL_NAME, AccountThreadReadCell, ArrivedMessage, CHAT_THREAD_HEADER_MESSAGE_ID,
     ChannelGroup, ChatActorKind, ChatChannelKind, ChatChannelType, ChatThreadLane, DomainError,
     FeedCoordinateResolution, FollowTargetKind, FollowTargetResolution, GENERAL_CHANNEL_WIRE_ID,
-    MAX_LATE_MESSAGE_IDS, PageReads, ReplicatedMessageAuthor, ThreadMessageResolution,
+    LateMessageIds, PageReads, ReplicatedMessageAuthor, ThreadMessageResolution,
     ThreadReadResolution, apply_account_thread_read, attachment_id_for, channel_slug_for_name,
     encode_poll_option_details, encode_poll_options, has_projection_control_char, is_js_trim_ws,
     is_reaction_emoji_verbatim, normalize_agent_owner_name, normalize_author_user_id,
@@ -791,13 +791,6 @@ where
     String::deserialize(deserializer).map(Some)
 }
 
-fn deserialize_present_strings<'de, D>(deserializer: D) -> Result<Option<Vec<String>>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    Vec::deserialize(deserializer).map(Some)
-}
-
 pub(crate) fn map_chat_rule(error: DomainError, reason: &'static str) -> SyncError {
     match error {
         DomainError::Storage(storage) => SyncError::Storage(storage),
@@ -1003,10 +996,9 @@ pub(crate) struct ThreadReadSet {
     pub(crate) last_read_created_at_ms: i64,
     pub(crate) last_read_message_id: String,
     at_ms: i64,
-    // The late messages this read covers. An older dohc leaves it out; a
-    // present null is malformed.
-    #[serde(default, deserialize_with = "deserialize_present_strings")]
-    pub(crate) late_message_ids: Option<Vec<String>>,
+    // The late messages this read covers. An older dohc leaves it out.
+    #[serde(default, deserialize_with = "LateMessageIds::deserialize_present")]
+    pub(crate) late_message_ids: Option<LateMessageIds>,
     #[serde(default, deserialize_with = "deserialize_present_string")]
     owner_private_account_id: Option<String>,
 }
@@ -1801,14 +1793,19 @@ fn resolve_or_create_placeholder(
     Ok(channel_id)
 }
 
-/// Store one replicated message. A new message on this computer is claimed by
-/// the Group automations watching its thread's Group, in this transaction.
-fn apply_message(
-    tx: &Transaction<'_>,
-    op: &ReplicationEnvelope,
-    payload: MessageAppend,
-    page: &PageReads,
-) -> Result<Vec<AutomationClaim>, SyncError> {
+/// A message record's values as they are stored.
+struct CheckedMessage {
+    author_reported: Option<dohc_engine_domain::ChatReportedAgent>,
+    work: Option<dohc_engine_domain::ChatWorkReport>,
+    owner_name: Option<String>,
+    author_display_name: String,
+    author_user_id: Option<String>,
+    body: String,
+    relay_author: ReplicatedMessageAuthor,
+}
+
+/// Check what a message record says, apart from what this copy holds.
+fn check_message(origin_id: &str, payload: &MessageAppend) -> Result<CheckedMessage, SyncError> {
     if payload.message_id.is_empty()
         || payload.message_id == CHAT_THREAD_HEADER_MESSAGE_ID
         || payload.thread_id.is_empty()
@@ -1877,7 +1874,7 @@ fn apply_message(
     let body = normalize_body(&payload.body)
         .map_err(|error| map_chat_rule(error, "chat message body is invalid"))?;
     let relay_author = validate_replicated_link_author(
-        &op.origin_id,
+        origin_id,
         &payload.message_id,
         &payload.author_kind,
         payload.link_grant_id.as_deref(),
@@ -1893,6 +1890,46 @@ fn apply_message(
         &body,
     )
     .map_err(|error| map_chat_rule(error, "chat message link author is invalid"))?;
+    Ok(CheckedMessage {
+        author_reported,
+        work,
+        owner_name,
+        author_display_name,
+        author_user_id,
+        body,
+        relay_author,
+    })
+}
+
+/// Whether a record carries a message, live or deleted, that this build takes
+/// as far as the record itself says.
+pub(crate) fn carries_a_message(op: &ReplicationEnvelope) -> bool {
+    match op.op_kind.as_str() {
+        "chat.message.append" => decode::<MessageAppend>(&op.payload)
+            .is_ok_and(|payload| check_message(&op.origin_id, &payload).is_ok()),
+        "chat.message.tombstone" => decode::<MessageTombstone>(&op.payload)
+            .is_ok_and(|payload| check_tombstone(&payload).is_ok()),
+        _ => false,
+    }
+}
+
+/// Store one replicated message. A new message on this computer is claimed by
+/// the Group automations watching its thread's Group, in this transaction.
+fn apply_message(
+    tx: &Transaction<'_>,
+    op: &ReplicationEnvelope,
+    payload: MessageAppend,
+    page: &PageReads,
+) -> Result<Vec<AutomationClaim>, SyncError> {
+    let CheckedMessage {
+        author_reported,
+        work,
+        owner_name,
+        author_display_name,
+        author_user_id,
+        body,
+        relay_author,
+    } = check_message(&op.origin_id, &payload)?;
     let (link_author, personal_connection) = match &relay_author {
         ReplicatedMessageAuthor::Device => (None, None),
         ReplicatedMessageAuthor::Link(link) => (Some(link), None),
@@ -2104,14 +2141,15 @@ fn apply_message(
     .map_err(|error| map_chat_rule(error, "Group automation claim failed"))
 }
 
-/// Stores a message the relay deleted as its line, or clears the stored
-/// message. A fresh copy pulls the tombstone in place of the append; the
-/// journal that wrote the append gets it as a redelivery.
-fn record_tombstone_in_tx(
-    tx: &Transaction<'_>,
-    op: &ReplicationEnvelope,
-    payload: MessageTombstone,
-) -> Result<(), SyncError> {
+/// A tombstone's author as it is stored.
+struct CheckedTombstone {
+    owner_name: Option<String>,
+    author_display_name: String,
+    author_user_id: Option<String>,
+}
+
+/// Check what a tombstone says, apart from what this copy holds.
+fn check_tombstone(payload: &MessageTombstone) -> Result<CheckedTombstone, SyncError> {
     let invalid = || SyncError::InvalidInput {
         reason: "chat message tombstone is invalid",
     };
@@ -2145,6 +2183,26 @@ fn record_tombstone_in_tx(
     {
         return Err(invalid());
     }
+    Ok(CheckedTombstone {
+        owner_name,
+        author_display_name,
+        author_user_id,
+    })
+}
+
+/// Stores a message the relay deleted as its line, or clears the stored
+/// message. A fresh copy pulls the tombstone in place of the append; the
+/// journal that wrote the append gets it as a redelivery.
+fn record_tombstone_in_tx(
+    tx: &Transaction<'_>,
+    op: &ReplicationEnvelope,
+    payload: MessageTombstone,
+) -> Result<(), SyncError> {
+    let CheckedTombstone {
+        owner_name,
+        author_display_name,
+        author_user_id,
+    } = check_tombstone(&payload)?;
     if !record_message_delete(
         tx,
         &op.workspace_id,
@@ -2561,12 +2619,6 @@ fn check_thread_read(p: &ThreadReadSet) -> Result<(), SyncError> {
         || p.last_read_message_id.encode_utf16().count() > 256
         || !is_persisted_safe_integer(p.last_read_created_at_ms)
         || !is_persisted_safe_integer(p.at_ms)
-        || p.late_message_ids.as_ref().is_some_and(|ids| {
-            ids.len() > MAX_LATE_MESSAGE_IDS
-                || ids
-                    .iter()
-                    .any(|id| id.is_empty() || id.encode_utf16().count() > 256)
-        })
     {
         return Err(SyncError::InvalidInput {
             reason: "chat thread read payload is invalid",

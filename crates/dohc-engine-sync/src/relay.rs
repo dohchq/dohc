@@ -7928,7 +7928,7 @@ fn recompute_chat_projection_winners(
         let mut statement = tx
             .prepare(
                 "SELECT origin_id,origin_seq,op_kind,payload_json,recorded_at_ms \
-                 FROM replication_log WHERE workspace_id=?1 \
+                 FROM replication_log WHERE workspace_id=?1 AND apply_disposition='applied' \
                    AND op_kind IN ('chat.reaction.set','chat.decision.set', \
                                    'chat.follow.set','chat.feed.read.set', \
                                    'chat.thread.read.set') \
@@ -8404,56 +8404,52 @@ fn hosted_scope_documents(scope: &HostedScope) -> Result<BTreeMap<String, String
     Ok(documents)
 }
 
-/// The order a page applies in: by the time each record was made, with each
-/// origin's own records in sequence.
-pub(crate) fn merge_by_origin<T: std::borrow::Borrow<ReplicationEnvelope>>(ops: Vec<T>) -> Vec<T> {
-    use std::borrow::Borrow;
+fn merge_by_origin(ops: Vec<ReplicationEnvelope>) -> Vec<ReplicationEnvelope> {
     let total = ops.len();
     let mut by_origin = std::collections::HashMap::<String, usize>::new();
-    let mut queues = Vec::<Vec<T>>::new();
+    let mut queues = Vec::<Vec<ReplicationEnvelope>>::new();
     for op in ops {
-        if let Some(&idx) = by_origin.get(&op.borrow().origin_id) {
+        if let Some(&idx) = by_origin.get(&op.origin_id) {
             queues[idx].push(op);
         } else {
             let idx = queues.len();
-            by_origin.insert(op.borrow().origin_id.clone(), idx);
+            by_origin.insert(op.origin_id.clone(), idx);
             queues.push(vec![op]);
         }
     }
     for queue in &mut queues {
-        queue.sort_by_key(|op| op.borrow().origin_seq);
+        queue.sort_by_key(|op| op.origin_seq);
         queue.reverse();
     }
 
-    struct OriginHead<T> {
-        op: T,
+    struct OriginHead {
+        op: ReplicationEnvelope,
         queue_idx: usize,
     }
-    impl<T: Borrow<ReplicationEnvelope>> PartialEq for OriginHead<T> {
+    impl PartialEq for OriginHead {
         fn eq(&self, other: &Self) -> bool {
             self.cmp(other) == std::cmp::Ordering::Equal
         }
     }
-    impl<T: Borrow<ReplicationEnvelope>> Eq for OriginHead<T> {}
-    impl<T: Borrow<ReplicationEnvelope>> PartialOrd for OriginHead<T> {
+    impl Eq for OriginHead {}
+    impl PartialOrd for OriginHead {
         fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
             Some(self.cmp(other))
         }
     }
-    impl<T: Borrow<ReplicationEnvelope>> Ord for OriginHead<T> {
+    impl Ord for OriginHead {
         fn cmp(&self, other: &Self) -> std::cmp::Ordering {
             // BinaryHeap is a max-heap; reverse so the smallest tuple pops first.
-            let (mine, theirs) = (self.op.borrow(), other.op.borrow());
             (
-                theirs.recorded_at_ms,
-                theirs.origin_id.as_str(),
-                theirs.origin_seq,
+                other.op.recorded_at_ms,
+                other.op.origin_id.as_str(),
+                other.op.origin_seq,
                 other.queue_idx,
             )
                 .cmp(&(
-                    mine.recorded_at_ms,
-                    mine.origin_id.as_str(),
-                    mine.origin_seq,
+                    self.op.recorded_at_ms,
+                    self.op.origin_id.as_str(),
+                    self.op.origin_seq,
                     self.queue_idx,
                 ))
         }

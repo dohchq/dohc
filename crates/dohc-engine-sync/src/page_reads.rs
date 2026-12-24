@@ -3,8 +3,7 @@
 //! message no longer show which the relay took first. Whoever made a mark
 //! had the messages the relay took before it, and none it took after.
 
-use crate::apply::{ThreadReadSet, map_chat_rule, thread_read};
-use crate::relay::merge_by_origin;
+use crate::apply::{ThreadReadSet, carries_a_message, map_chat_rule, thread_read};
 use crate::router::origin_refusal;
 use crate::{ReplicationEnvelope, SyncError};
 use dohc_engine_domain::{
@@ -31,6 +30,9 @@ struct Reader {
     /// Which of the account's marks set the place.
     set_by: usize,
     keeps_late: bool,
+    /// Every message that arrived after the place, and every one that arrived
+    /// behind it. A mark that reads one leaves it here, since that mark may
+    /// turn out not to apply.
     unread: Vec<Place>,
     late: BTreeSet<String>,
 }
@@ -71,7 +73,7 @@ pub(crate) fn of(
     })
 }
 
-/// Each thread's messages and the marks that can apply, in relay order.
+/// Each thread's messages and marks that this copy can take, in relay order.
 fn threads<'a>(
     conn: &Connection,
     workspace_id: &str,
@@ -80,8 +82,11 @@ fn threads<'a>(
 ) -> Result<BTreeMap<&'a str, Vec<(i64, Event<'a>)>>, SyncError> {
     let mut threads: BTreeMap<&str, Vec<(i64, Event<'_>)>> = BTreeMap::new();
     let mut messages: HashMap<&str, (&str, i64)> = HashMap::new();
-    // Of records that share a message id, only the first to apply is stored.
-    for op in merge_by_origin(ops.iter().collect()) {
+    // Of records that share a message id, it belongs to the first valid one the
+    // relay took. Whoever uses it again chooses that record's time, not its place.
+    let mut in_relay_order: Vec<&ReplicationEnvelope> = ops.iter().collect();
+    in_relay_order.sort_by_key(|op| op.relay_seq);
+    for op in in_relay_order {
         // A deleted message was read by nobody, but a mark can name it.
         let deleted = match op.op_kind.as_str() {
             "chat.message.append" => false,
@@ -94,6 +99,8 @@ fn threads<'a>(
             && let Some(id) = text("messageId")
             && let Some(created_at_ms) = op.payload["createdAtMs"].as_i64()
             && !messages.contains_key(id)
+            && origin_refusal(&op.origin_id, &op.op_kind).is_none()
+            && carries_a_message(op)
             && !repeats_a_stored_message(conn, workspace_id, op, id)?
         {
             messages.insert(id, (thread_id, created_at_ms));
@@ -279,10 +286,11 @@ fn follow(
             Event::Message(at) => {
                 if reader.place.as_ref().is_none_or(|place| at > place) {
                     reader.unread.push(at.clone());
-                } else if reader.keeps_late {
-                    reader.late.insert(at.1.clone());
                 } else {
-                    marks[reader.set_by].read.insert(at.1.clone());
+                    if !reader.keeps_late {
+                        marks[reader.set_by].read.insert(at.1.clone());
+                    }
+                    reader.late.insert(at.1.clone());
                 }
             }
             Event::Mark(_, mark) if mark.account_user_id != account => {}
@@ -298,25 +306,23 @@ fn follow(
                     message_id: place.1.clone(),
                 }));
                 let named = mark.late_message_ids.as_deref();
+                let read = reader.unread.iter().filter(|at| **at <= place);
+                set.read.extend(read.map(|(_, id)| id.clone()));
+                // A mark reads its own message, even behind an earlier mark
+                // that turns out not to apply.
+                let named_late = named.into_iter().flatten().chain([&place.1]);
+                set.read
+                    .extend(named_late.filter(|id| reader.late.contains(*id)).cloned());
                 if reader.place.as_ref().is_none_or(|current| place > *current) {
-                    let (covered, unread): (Vec<Place>, Vec<Place>) =
-                        reader.unread.drain(..).partition(|at| *at <= place);
-                    reader.unread = unread;
-                    set.read.extend(covered.into_iter().map(|(_, id)| id));
                     // A dohc that names no late messages shows them read.
                     if named.is_none() {
-                        set.read.append(&mut reader.late);
+                        set.read.extend(reader.late.iter().cloned());
                     }
                     reader.place = Some(place);
                     reader.set_by = marks.len();
                     reader.keeps_late = named.is_some();
                 } else if reader.place.as_ref() == Some(&place) {
                     reader.keeps_late |= named.is_some();
-                }
-                for id in named.into_iter().flatten() {
-                    if let Some(id) = reader.late.take(id) {
-                        set.read.insert(id);
-                    }
                 }
                 marks.push(set);
             }

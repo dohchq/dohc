@@ -13,11 +13,52 @@ use super::{
 };
 use crate::error::DomainError;
 use rusqlite::{OptionalExtension, Transaction, params};
+use serde::{Deserialize, Deserializer};
 use std::collections::{BTreeSet, HashMap};
 
 /// The most late messages one read record names. A read that covers more
 /// writes further records.
-pub const MAX_LATE_MESSAGE_IDS: usize = 100;
+pub(super) const MAX_LATE_MESSAGE_IDS: usize = 100;
+
+/// The late messages a read record names: at most [`MAX_LATE_MESSAGE_IDS`],
+/// each by an id a message can have. Anything else doesn't decode.
+#[derive(Debug, Deserialize)]
+#[serde(try_from = "Vec<String>")]
+pub struct LateMessageIds(Vec<String>);
+
+impl LateMessageIds {
+    /// For a field an older dohc leaves out. A present null is malformed.
+    pub fn deserialize_present<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Self>, D::Error> {
+        Self::deserialize(deserializer).map(Some)
+    }
+}
+
+impl TryFrom<Vec<String>> for LateMessageIds {
+    type Error = &'static str;
+
+    fn try_from(ids: Vec<String>) -> Result<Self, Self::Error> {
+        if ids.len() > MAX_LATE_MESSAGE_IDS {
+            return Err("a read record names too many late messages");
+        }
+        if ids
+            .iter()
+            .any(|id| id.is_empty() || id.encode_utf16().count() > 256)
+        {
+            return Err("a read record names a late message by an invalid id");
+        }
+        Ok(Self(ids))
+    }
+}
+
+impl std::ops::Deref for LateMessageIds {
+    type Target = [String];
+
+    fn deref(&self) -> &[String] {
+        &self.0
+    }
+}
 
 /// A message, under the alias `m`, that the account's other copies can hold.
 /// One written while signed out never leaves this copy.
@@ -32,8 +73,8 @@ pub(super) const LEAVES_THIS_COPY: &str = "(m.author_user_id IS NOT NULL \
 pub struct PageReads {
     /// The marks that read messages of the page.
     pub marks: Vec<PageMark>,
-    /// The messages the relay took after a mark that is past them, which no
-    /// later mark read, by the mark's account and thread.
+    /// The messages the relay took after a mark that is past them, by the
+    /// mark's account and thread. A later mark may have read some of them.
     pub late: HashMap<(String, String), BTreeSet<String>>,
 }
 
@@ -80,26 +121,27 @@ pub fn record_late_message(
     page: &PageReads,
 ) -> Result<(), DomainError> {
     let human = message.author_kind == "human";
-    tx.prepare_cached(
-        "INSERT OR IGNORE INTO chat_late_messages \
+    let mut accounts = tx
+        .prepare_cached(
+            "INSERT OR IGNORE INTO chat_late_messages \
          (workspace_id, reader_kind, reader_id, thread_id, message_id, created_at_ms) \
          SELECT a.workspace_id, 'account', a.account_user_id, a.thread_id, ?3, ?4 \
          FROM chat_account_thread_read_state a \
          WHERE a.workspace_id = ?1 AND a.thread_id = ?2 AND a.keeps_late = 1 \
            AND (a.last_read_created_at_ms, a.last_read_message_id) >= (?4, ?3) \
            AND NOT (?5 AND (a.account_user_id IS ?6 OR (?7 AND ?6 IS NULL)))",
-    )
-    .map_err(DomainError::sql_persist)?
-    .execute(params![
-        message.workspace_id,
-        message.thread_id,
-        message.message_id,
-        message.created_at_ms,
-        human,
-        message.author_user_id,
-        message.written_here
-    ])
-    .map_err(DomainError::sql_persist)?;
+        )
+        .map_err(DomainError::sql_persist)?
+        .execute(params![
+            message.workspace_id,
+            message.thread_id,
+            message.message_id,
+            message.created_at_ms,
+            human,
+            message.author_user_id,
+            message.written_here
+        ])
+        .map_err(DomainError::sql_persist)?;
     if human {
         tx.prepare_cached(
             "INSERT OR IGNORE INTO chat_late_messages \
@@ -119,11 +161,14 @@ pub fn record_late_message(
         .map_err(DomainError::sql_persist)?;
     }
     for mark in &page.marks {
+        if accounts == 0 {
+            break;
+        }
         if mark.thread_id == message.thread_id
             && mark.read.contains(message.message_id)
             && has_applied(tx, message.workspace_id, mark)?
         {
-            read_late_message(
+            accounts -= read_late_message(
                 tx,
                 message.workspace_id,
                 &mark.account_user_id,
@@ -178,22 +223,21 @@ pub(super) fn forget_late_message(
     Ok(())
 }
 
-/// Drop one account's row for a message, if it has one.
+/// Drop one account's row for a message, if it has one. Answers how many went.
 fn read_late_message(
     tx: &Transaction<'_>,
     workspace_id: &str,
     account_user_id: &str,
     thread_id: &str,
     message_id: &str,
-) -> Result<(), DomainError> {
+) -> Result<usize, DomainError> {
     tx.execute(
         "DELETE FROM chat_late_messages \
          WHERE workspace_id = ?1 AND reader_kind = 'account' AND reader_id = ?2 \
            AND thread_id = ?3 AND message_id = ?4",
         params![workspace_id, account_user_id, thread_id, message_id],
     )
-    .map_err(DomainError::sql_persist)?;
-    Ok(())
+    .map_err(DomainError::sql_persist)
 }
 
 /// Which late messages a person's read on this copy covers.
@@ -309,22 +353,10 @@ pub fn apply_account_thread_read(
     let moved = before.as_ref().is_none_or(|((at_ms, id), _)| {
         (*at_ms, id.as_str()) < (cell.created_at_ms, cell.message_id)
     });
-    for mark in &page.marks {
-        if mark.record.as_ref().is_some_and(|record| {
-            record.origin_id == cell.origin_id && record.origin_seq == cell.origin_seq
-        }) {
-            for message_id in &mark.read {
-                read_late_message(
-                    tx,
-                    cell.workspace_id,
-                    cell.account_user_id,
-                    cell.thread_id,
-                    message_id,
-                )?;
-            }
-        }
-    }
-    let Some(late_message_ids) = late_message_ids else {
+    let renewed = before.as_ref().is_some_and(|((at_ms, id), keeps_late)| {
+        !keeps_late && (*at_ms, id.as_str()) == (cell.created_at_ms, cell.message_id)
+    });
+    if late_message_ids.is_none() {
         if moved {
             tx.execute(
                 "DELETE FROM chat_late_messages \
@@ -334,12 +366,7 @@ pub fn apply_account_thread_read(
             )
             .map_err(DomainError::sql_persist)?;
         }
-        return Ok(None);
-    };
-    let renewed = before.as_ref().is_some_and(|((at_ms, id), keeps_late)| {
-        !keeps_late && (*at_ms, id.as_str()) == (cell.created_at_ms, cell.message_id)
-    });
-    if moved || renewed {
+    } else if moved || renewed {
         // One at or before a mark that kept late messages already has its
         // row, or was read.
         let (after_at_ms, after_id) = before
@@ -349,7 +376,7 @@ pub fn apply_account_thread_read(
         let arrived_later = page
             .late
             .get(&(cell.account_user_id.to_owned(), cell.thread_id.to_owned()));
-        for message_id in arrived_later.into_iter().flatten() {
+        for message_id in unread_of_page(tx, cell, arrived_later, page)? {
             tx.prepare_cached(
                 "INSERT OR IGNORE INTO chat_late_messages \
                  (workspace_id, reader_kind, reader_id, thread_id, message_id, created_at_ms) \
@@ -374,8 +401,9 @@ pub fn apply_account_thread_read(
             .map_err(DomainError::sql_persist)?;
         }
     }
+    read_messages_of_page(tx, cell, page)?;
     let mut missing = None;
-    for message_id in late_message_ids {
+    for message_id in late_message_ids.into_iter().flatten() {
         read_late_message(
             tx,
             cell.workspace_id,
@@ -388,6 +416,69 @@ pub fn apply_account_thread_read(
         }
     }
     Ok(missing)
+}
+
+/// Those of a page's late messages that no mark set here has read yet.
+fn unread_of_page<'a>(
+    tx: &Transaction<'_>,
+    cell: &AccountThreadReadCell<'_>,
+    late: Option<&'a BTreeSet<String>>,
+    page: &PageReads,
+) -> Result<Vec<&'a String>, DomainError> {
+    let Some(late) = late else {
+        return Ok(Vec::new());
+    };
+    let mut read = BTreeSet::new();
+    for mark in &page.marks {
+        if mark.account_user_id == cell.account_user_id
+            && mark.thread_id == cell.thread_id
+            && !mark.read.is_disjoint(late)
+            && has_applied(tx, cell.workspace_id, mark)?
+        {
+            read.extend(&mark.read);
+        }
+    }
+    Ok(late.iter().filter(|id| !read.contains(id)).collect())
+}
+
+/// Read the messages of its page that a record's mark read, where they are
+/// late here.
+fn read_messages_of_page(
+    tx: &Transaction<'_>,
+    cell: &AccountThreadReadCell<'_>,
+    page: &PageReads,
+) -> Result<(), DomainError> {
+    let Some(mark) = page.marks.iter().find(|mark| {
+        mark.record.as_ref().is_some_and(|record| {
+            record.origin_id == cell.origin_id && record.origin_seq == cell.origin_seq
+        })
+    }) else {
+        return Ok(());
+    };
+    let late: Vec<String> = tx
+        .prepare_cached(
+            "SELECT message_id FROM chat_late_messages \
+             WHERE workspace_id = ?1 AND reader_kind = 'account' AND reader_id = ?2 \
+               AND thread_id = ?3",
+        )
+        .map_err(DomainError::sql_corrupt)?
+        .query_map(
+            params![cell.workspace_id, cell.account_user_id, cell.thread_id],
+            |row| row.get(0),
+        )
+        .map_err(DomainError::sql_corrupt)?
+        .collect::<Result<_, _>>()
+        .map_err(DomainError::sql_corrupt)?;
+    for message_id in late.iter().filter(|id| mark.read.contains(*id)) {
+        read_late_message(
+            tx,
+            cell.workspace_id,
+            cell.account_user_id,
+            cell.thread_id,
+            message_id,
+        )?;
+    }
+    Ok(())
 }
 
 fn message_stored(
