@@ -18,3 +18,9 @@ export function useAgentStates(
   );
   return useCallback((threadIds) => agentState(facts, threadIds), [facts]);
 }
+
+/** Watches the open workspace's agents while `visible`, for a screen that shows the reply itself: a job seen to finish there has its beat. */
+export function useWatchAgents(visible: boolean): void {
+  const { agents } = useAccountStores();
+  useEffect(() => (visible ? agents?.want() : undefined), [visible, agents]);
+}

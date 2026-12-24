@@ -42,7 +42,7 @@ class AppWebViewModule : Module() {
       for (view in activeViews.toList()) view.resume()
     }
     View(AppWebView::class) {
-      Events("onOpenLink", "onAsk", "onEnd")
+      Events("onOpenLink", "onAsk", "onShown", "onEnd")
       Prop("bootstrap") { view: AppWebView, value: String -> view.bootstrap = value }
       Prop("handoff") { view: AppWebView, value: String -> view.handoff = value }
       OnViewDidUpdateProps { view: AppWebView ->
@@ -67,11 +67,14 @@ class AppWebView(context: Context, appContext: AppContext) : ExpoView(context, a
   var handoff = ""
   private val onOpenLink by EventDispatcher()
   private val onAsk by EventDispatcher()
+  private val onShown by EventDispatcher()
   private val onEnd by EventDispatcher()
   private val main = Handler(Looper.getMainLooper())
   private var web: WebView? = null
   private var catcher: WebView? = null
   private var started = false
+  private var failed = false
+  private var shown = false
 
   init {
     val view = WebView(context)
@@ -113,7 +116,14 @@ class AppWebView(context: Context, appContext: AppContext) : ExpoView(context, a
         request: WebResourceRequest,
         errorResponse: WebResourceResponse,
       ) {
+        if (request.isForMainFrame) failed = true
         if (request.isForMainFrame && errorResponse.statusCode >= 500) fail()
+      }
+
+      override fun onPageFinished(view: WebView, url: String) {
+        if (failed || shown || url != bootstrap) return
+        shown = true
+        onShown(mapOf<String, Any>())
       }
 
       override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {

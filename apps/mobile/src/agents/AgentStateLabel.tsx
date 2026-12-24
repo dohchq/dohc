@@ -1,5 +1,6 @@
 import { StyleSheet, Text, View } from "react-native";
-import Animated, { useReducedMotion } from "react-native-reanimated";
+import Animated, { Keyframe, ReduceMotion, useReducedMotion } from "react-native-reanimated";
+import { CircleCheck } from "../icons";
 import { useTheme } from "../theme";
 import type { AgentState } from "./agentState";
 
@@ -12,15 +13,28 @@ const BREATHE = {
   animationTimingFunction: "ease-in-out",
 } as const;
 
+// A finished job's check comes up past its size and settles.
+const ARRIVE = new Keyframe({
+  0: { opacity: 0, transform: [{ scale: 0.4 }] },
+  55: { opacity: 1, transform: [{ scale: 1.25 }] },
+  100: { opacity: 1, transform: [{ scale: 1 }] },
+})
+  .duration(420)
+  .reduceMotion(ReduceMotion.System);
+
 /** What a chat or Room card says of its agents. The row or card reads it to VoiceOver with its own name. */
 export function AgentStateLabel({ kind, name, text }: AgentState) {
   const theme = useTheme();
   const reduced = useReducedMotion();
-  const color = kind === "needs-you" ? theme.danger : theme.ink;
+  const color = kind === "needs-you" ? theme.danger : kind === "done" ? theme.success : theme.ink;
   return (
     <View style={styles.label}>
       {kind === "working" ? (
         <Animated.View style={[styles.dot, { backgroundColor: color }, !reduced && BREATHE]} />
+      ) : kind === "done" ? (
+        <Animated.View entering={ARRIVE}>
+          <CircleCheck size={17} color={color} strokeWidth={2.2} />
+        </Animated.View>
       ) : null}
       {name ? (
         <Text numberOfLines={1} style={[styles.text, styles.name, { color }]}>

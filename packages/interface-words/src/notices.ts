@@ -121,6 +121,10 @@ export const phoneSyncBody: Record<keyof typeof syncProblemSentence, string> = {
 export const agentStateWords = {
   /** After the agent's name, which is cut short before this is. */
   isWorking: "is working",
+  /** For a moment, after its name, as a job the person watched finishes with the agent's reply. */
+  isDone: "is done",
+  /** The same on the agent's own chat. */
+  doneHere: "Done",
   manyWorking: (count: number) => `${count} agents working`,
   /** On an agent's own chat, whose name is already there. */
   workingHere: "Working",

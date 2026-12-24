@@ -8,10 +8,14 @@ import type { Outbox } from "../server/outbox";
 // something the server said, and anything else says nothing. Nothing here never means an agent is idle or done: dohc
 // can't see agents it didn't start, and an older computer or server reports none. How a run ended is in Notices.
 //
+// One end is shown as it happens, for a moment: a job this person asked for that they were watching finish. The phone
+// must have seen that very run going, without a break since, and then get its own Notice, saying the agent replied and
+// the owner asked. It says nothing of any other run, and a run that ended unwatched, or before, never has its moment.
+//
 // One store per open workspace, over the stores that read each part.
 
 export interface AgentState {
-  readonly kind: "working" | "needs-you";
+  readonly kind: "working" | "needs-you" | "done";
   /** The one agent working, shown before `text` and cut short before it. */
   readonly name?: string;
   readonly agentId?: string;
@@ -25,19 +29,28 @@ export interface AgentFacts {
     readonly { readonly agentId: string; readonly name: string }[]
   >;
   readonly asking: ReadonlySet<string>;
+  /** The agent whose job was just seen to finish in it. */
+  readonly done: ReadonlyMap<string, { readonly agentId: string; readonly name: string }>;
 }
 
 export interface AgentStates {
   facts(): AgentFacts;
   /** Called only when the facts change. */
   subscribe(listener: () => void): () => void;
+  /** Called as a watched job of this person's finishes. */
+  onFinish(listener: () => void): () => void;
   /** Reads runs and open questions until the returned function runs. */
   want(): () => void;
   /** Follows this phone's answers, whether or not a screen wants the rest, until the returned function runs. */
   start(): () => void;
 }
 
-export const NO_FACTS: AgentFacts = { working: new Map(), asking: new Set() };
+export const NO_FACTS: AgentFacts = { working: new Map(), asking: new Set(), done: new Map() };
+
+/** How long a finished job stays in sight. */
+export const DONE_MS = 2_600;
+/** How long after it was last seen going a run's Notice still ends it before the person's eyes. */
+const WATCHED_MS = 30_000;
 
 /** What the chat holding these threads says of its agents, or null for nothing. */
 export function agentState(facts: AgentFacts, threadIds: readonly string[]): AgentState | null {
@@ -50,9 +63,13 @@ export function agentState(facts: AgentFacts, threadIds: readonly string[]): Age
   if (agents.size > 1) return { kind: "working", text: agentStateWords.manyWorking(agents.size) };
   for (const [agentId, name] of agents)
     return { kind: "working", name, agentId, text: agentStateWords.isWorking };
-  return threadIds.some((thread) => facts.asking.has(thread))
-    ? { kind: "needs-you", text: agentStateWords.needsYou }
-    : null;
+  if (threadIds.some((thread) => facts.asking.has(thread)))
+    return { kind: "needs-you", text: agentStateWords.needsYou };
+  for (const thread of threadIds) {
+    const done = facts.done.get(thread);
+    if (done) return { kind: "done", ...done, text: agentStateWords.isDone };
+  }
+  return null;
 }
 
 /** All a label says, for VoiceOver. */
@@ -81,6 +98,24 @@ export function createAgentStates(options: {
    * settled before the switch may not be on it.
    */
   let since = Infinity;
+  /** The runs seen going on this visit, and when each last was. */
+  const watched = new Map<
+    string,
+    {
+      readonly threadId: string;
+      readonly agentId: string;
+      readonly name: string;
+      /** The last answer still named it: nothing publishes again while that holds. */
+      going: boolean;
+      seenAt: number;
+    }
+  >();
+  const done = new Map<
+    string,
+    { readonly agentId: string; readonly name: string; readonly until: number }
+  >();
+  const finishers = new Set<() => void>();
+  let fading: ReturnType<typeof setTimeout> | null = null;
   let facts = NO_FACTS;
   let key = "";
   let wants = 0;
@@ -133,27 +168,64 @@ export function createAgentStates(options: {
   function compute() {
     if (wants === 0) return;
     // A run is over once its Notice is here, even a dismissed one, whatever the last answer about runs said.
-    const over = new Set(
+    const ended = new Map(
       notices
         .state()
         .agentRuns.filter((notice) => notice.workspaceId === workspaceId)
-        .map((notice) => notice.target?.run),
+        .map((notice) => [notice.target?.run, notice] as const),
     );
+    const now = performance.now();
+    const live = new Set(wakes.runs(workspaceId).map((run) => run.runId));
+    let finished = false;
+    for (const [runId, run] of watched) {
+      if (run.going) run.seenAt = now;
+      run.going = live.has(runId);
+      const { threadId, agentId, name, seenAt } = run;
+      const notice = ended.get(runId);
+      if (!notice && now - seenAt <= WATCHED_MS) continue;
+      watched.delete(runId);
+      if (!notice || now - seenAt > WATCHED_MS) continue;
+      if (notice.runResult?.outcome !== "finished" || notice.runResult.askedBy !== "owner")
+        continue;
+      finished = true;
+      done.set(threadId, { agentId, name, until: now + DONE_MS });
+    }
+    for (const [thread, { until }] of done) if (until <= now) done.delete(thread);
+    if (fading !== null) clearTimeout(fading);
+    fading = null;
+    if (done.size > 0)
+      fading = setTimeout(compute, Math.min(...[...done.values()].map((each) => each.until)) - now);
     const working = new Map<string, { agentId: string; name: string }[]>();
     for (const { runId, threadId, agentId, agentName } of wakes.runs(workspaceId))
-      if (!over.has(runId))
+      if (!ended.has(runId)) {
         working.set(threadId, [...(working.get(threadId) ?? []), { agentId, name: agentName }]);
+        watched.set(runId, { threadId, agentId, name: agentName, going: true, seenAt: now });
+      }
     const threads = asking();
-    const said = JSON.stringify([[...working].sort(([a], [b]) => (a < b ? -1 : 1)), threads]);
-    if (said === key) return;
-    key = said;
-    facts = { working, asking: new Set(threads) };
-    for (const listener of listeners) listener();
+    const landed = [...done].map(
+      ([thread, { agentId, name }]) => [thread, { agentId, name }] as const,
+    );
+    const said = JSON.stringify([
+      [...working].sort(([a], [b]) => (a < b ? -1 : 1)),
+      threads,
+      landed,
+    ]);
+    if (said !== key) {
+      key = said;
+      facts = { working, asking: new Set(threads), done: new Map(landed) };
+      for (const listener of listeners) listener();
+    }
+    if (finished) for (const finisher of finishers) finisher();
   }
 
   function leave() {
     for (const each of release) each();
     release = [];
+    // Looked away: what ends now ends unwatched.
+    watched.clear();
+    done.clear();
+    if (fading !== null) clearTimeout(fading);
+    fading = null;
     // Nothing follows it any more, so nothing it says holds.
     facts = NO_FACTS;
     key = "";
@@ -164,6 +236,10 @@ export function createAgentStates(options: {
     subscribe(listener) {
       listeners.add(listener);
       return () => void listeners.delete(listener);
+    },
+    onFinish(finisher) {
+      finishers.add(finisher);
+      return () => void finishers.delete(finisher);
     },
     want() {
       wants += 1;

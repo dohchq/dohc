@@ -32,6 +32,7 @@ import { useOutboxState } from "../conversation/useOutbox";
 import { createScopedEnds, type ScopedEnds } from "../pages/pageLive";
 import { createAccount, type Account, type AccountState, type SignIn } from "../server/account";
 import { clearBinaryCacheOnSignInChange, clearBinaryFileCache } from "../server/binaryFiles";
+import { haptics } from "../haptics";
 import { createCacheRows, type CacheRows } from "../server/cacheRows";
 import { createCaptureQueue, type CaptureQueue } from "../server/captureQueue";
 import { createCacheDatabase, createKeptDatabase } from "../server/keptDatabase";
@@ -388,6 +389,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     [signIn, data, wakes, questions, notices, outbox],
   );
   useEffect(() => agents?.start(), [agents]);
+  useEffect(() => agents?.onFinish(haptics.finished), [agents]);
   // The list covers only the workspaces that show, so a change to them reads it again.
   const showing =
     workspaces.status === "ready"

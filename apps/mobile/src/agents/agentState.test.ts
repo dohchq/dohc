@@ -1,9 +1,16 @@
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { PhoneAgentRun } from "@dohc/workspace-contracts/chat-wakes";
+import type { AgentRunResult } from "@dohc/workspace-contracts/relay";
 import { noticeRecord, type NoticeRecord } from "../server/notices";
 import { NO_QUESTIONS, type OpenQuestionList } from "../server/openQuestions";
 import type { OutboxState } from "../server/outbox";
-import { agentState, createAgentStates, spokenState, type AgentStates } from "./agentState";
+import {
+  agentState,
+  createAgentStates,
+  spokenState,
+  type AgentStates,
+  DONE_MS,
+} from "./agentState";
 
 const NOW = 1_000_000_000;
 
@@ -94,12 +101,15 @@ function world() {
     });
   const states = create();
   const changes = vi.fn();
+  const finishes = vi.fn();
   states.subscribe(changes);
+  states.onFinish(finishes);
   const end = states.start();
   const leave = states.want();
   return {
     states,
     changes,
+    finishes,
     leave,
     end,
     listening: () => listeners.size,
@@ -330,4 +340,92 @@ it("stays quiet through a lost connection for any answer that may have gone, or 
   waiting.asks([question("q-1")]);
   waiting.answers(["q-1", "queued", { attempted: false, withheld: true }]);
   expect(waiting.says()).toBe("Needs you");
+});
+
+const mine: AgentRunResult = { outcome: "finished", askedBy: "owner" };
+
+it("gives a job this person watched finish its one moment, then nothing", async () => {
+  const w = world();
+  w.runs(run("r-1"));
+  // Nothing is published while it goes on, however long.
+  await vi.advanceTimersByTimeAsync(10 * 60_000);
+  w.runs();
+  expect(w.finishes).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(4_000);
+  w.notices(ended("r-1", { runResult: mine }));
+  expect(w.finishes).toHaveBeenCalledTimes(1);
+  expect(w.says()).toBe("Nova is done");
+  w.publish();
+  await vi.advanceTimersByTimeAsync(DONE_MS - 1);
+  expect(w.says()).toBe("Nova is done");
+  await vi.advanceTimersByTimeAsync(1);
+  expect(w.says()).toBeNull();
+  // Read again, as after a refresh, or run through the server's last answer once more.
+  w.notices(ended("r-1", { runResult: mine, readAtMs: NOW }));
+  w.runs(run("r-1"));
+  w.runs();
+  expect(w.finishes).toHaveBeenCalledTimes(1);
+});
+
+it("has it when the Notice comes before the server's next word on runs", () => {
+  const w = world();
+  w.runs(run("r-1"), run("r-2", "t-2", "Ada"));
+  w.notices(ended("r-1", { runResult: mine }));
+  expect(w.finishes).toHaveBeenCalledTimes(1);
+  expect(w.says("t-1", "t-2"), "another still works in the chat").toBe("Ada is working");
+  expect(w.says("t-1")).toBe("Nova is done");
+});
+
+it("has no moment for an automation's job, one that went wrong, or one an older computer reports", () => {
+  for (const runResult of [
+    { outcome: "finished", askedBy: "automation" },
+    { outcome: "finished" },
+    { outcome: "no-reply", askedBy: "owner" },
+    { outcome: "failed", askedBy: "owner" },
+    { outcome: "stopped", askedBy: "owner" },
+    undefined,
+  ]) {
+    const w = world();
+    w.runs(run("r-1"));
+    w.notices(ended("r-1", runResult ? { runResult: runResult as AgentRunResult } : {}));
+    expect(w.finishes, JSON.stringify(runResult)).not.toHaveBeenCalled();
+    expect(w.says()).toBeNull();
+  }
+});
+
+it("has no moment for a job that ended unwatched, or whose Notice comes late", async () => {
+  const w = world();
+  w.notices(ended("r-0", { runResult: mine }));
+  expect(w.finishes, "never seen going").not.toHaveBeenCalled();
+  // Away, as in the background, and back to find it done.
+  w.runs(run("r-1"));
+  w.leave();
+  w.runs();
+  w.notices(ended("r-1", { runResult: mine }));
+  const again = w.states.want();
+  expect(w.finishes).not.toHaveBeenCalled();
+  expect(w.says()).toBeNull();
+  // Its computer slept, and told much later.
+  w.runs(run("r-2"));
+  w.runs();
+  await vi.advanceTimersByTimeAsync(30_001);
+  w.notices(ended("r-2", { runResult: mine }));
+  expect(w.finishes).not.toHaveBeenCalled();
+  // A moment on screen doesn't wait for the next visit.
+  w.runs(run("r-3"));
+  w.notices(ended("r-3", { runResult: mine }));
+  expect(w.says()).toBe("Nova is done");
+  again();
+  w.states.want();
+  expect(w.says()).toBeNull();
+  expect(w.finishes).toHaveBeenCalledTimes(1);
+});
+
+it("keeps a run's result through the phone's saved list, and only one it knows", () => {
+  const notice = ended("r-1", { runResult: mine });
+  expect(noticeRecord(JSON.parse(JSON.stringify(notice)))).toEqual(notice);
+  expect(noticeRecord({ ...notice, runResult: { outcome: "ascended" } })).not.toHaveProperty(
+    "runResult",
+  );
+  expect(noticeRecord({ ...notice, kind: "mention" })).not.toHaveProperty("runResult");
 });

@@ -10,6 +10,8 @@ type AppWebViewProps = {
   onOpenLink(event: { nativeEvent: { url: string } }): void;
   /** The bootstrap's own page asked something of the phone: a top load of `/open-collection` or `/ended` on its host. */
   onAsk(event: { nativeEvent: { url: string } }): void;
+  /** The app's page finished loading without an error, once. The app can hurry this, so it decides nothing. */
+  onShown(): void;
   /** The app's web process is gone; the view shows nothing more. */
   onEnd(): void;
   style?: StyleProp<ViewStyle>;

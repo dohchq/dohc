@@ -257,7 +257,10 @@ function rowAgents(group: ChatGroup, { kind, name, agentId, text }: AgentState) 
     group.channelWireId !== undefined &&
     agentIdForChannelWireId(group.channelWireId) === agentId
   )
-    return { agentKind: kind, agentText: agentStateWords.workingHere };
+    return {
+      agentKind: kind,
+      agentText: kind === "done" ? agentStateWords.doneHere : agentStateWords.workingHere,
+    };
   return { agentKind: kind, agentText: text, ...(name !== undefined && { agentName: name }) };
 }
 

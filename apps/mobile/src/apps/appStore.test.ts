@@ -50,6 +50,11 @@ async function running(opened = app) {
   const context = setup();
   answerLaunch(context.server);
   expect(await context.apps.open(opened, still)).toBe(true);
+  expect(context.runner.state()?.approved, "opened, not just approved").toBe(false);
+  expect(await context.apps.open(opened, still, true)).toBe(true);
+  expect(context.runner.state()?.approved).toBe(true);
+  expect(await context.apps.open(opened, still)).toBe(true);
+  expect(context.runner.state()?.approved, "and only for that launch").toBe(false);
   expect(context.runner.state()).toMatchObject({
     publicationId: A,
     action: ACTION,

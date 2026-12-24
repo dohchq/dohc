@@ -1,3 +1,4 @@
+import { useWatchAgents } from "../agents/useAgentStates";
 import { chatWords } from "@dohc/interface-words/notices";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import type { PhoneChatWake, PhoneMentionCandidate } from "@dohc/workspace-contracts/chat-wakes";
@@ -1084,6 +1085,7 @@ function Stream({ groupId, name, room, writes }: StreamProps & { writes?: Screen
   const stream = state.value?.kind === "stream" ? state.value : null;
   const { data } = useAccountStores();
   const visible = useVisible() && room !== "revalidating";
+  useWatchAgents(visible);
   const chatsState = useView(views.chats).state;
   const chats = chatsState.value;
   // An agent's chat is named as the chat list names it, after the agent, never by its stored name.
@@ -1313,6 +1315,7 @@ function Thread({
   const thread = state.value?.kind === "thread" ? state.value : null;
   const { data } = useAccountStores();
   const visible = useVisible();
+  useWatchAgents(visible);
   // Every message that has been on screen, so the read position never moves back when the person scrolls up. A scroll
   // adds to it at once, and the read mark follows once scrolling rests, or when the thread hides or closes.
   const seen = useRef(new Set<string>());

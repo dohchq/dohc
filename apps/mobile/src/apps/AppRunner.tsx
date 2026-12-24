@@ -1,11 +1,18 @@
 import { Stack, useIsFocused, useRouter } from "expo-router";
-import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AppState, View } from "react-native";
 import { useKeyboardState } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { WebView } from "react-native-webview";
+import Animated, {
+  ReduceMotion,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from "react-native-reanimated";
 import { AppWebView } from "../../modules/app-web-view";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
+import { haptics } from "../haptics";
 import { useTheme } from "../theme";
 import { HoldScreen } from "../workspace/ListStates";
 import { createNavigationRule, externalLink } from "./appNavigation";
@@ -25,10 +32,12 @@ import { useAppRequests } from "./openFromApp";
 //   system itself;
 // - no window opens. A tapped link opens in Safari only when externalLink allows it and the person says so, since
 //   WebKit alone decides whether a tap was needed;
-// - nothing is decided from a load event or `navigationType`, which the app can fire.
+// - nothing but its arrival's beat is decided from a load event or `navigationType`, which the app can fire.
 const CHECK_MS = 15_000;
 const ANY_ORIGIN = ["*"];
 const ignore = () => undefined;
+/** A little past its size and home. */
+const LAND = { duration: 320, dampingRatio: 0.62 } as const;
 
 export function AppRunScreen() {
   const theme = useTheme();
@@ -77,22 +86,28 @@ export function AppRunScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: theme.bg }}>
       <Stack.Screen options={options} />
-      {running && AppWebView ? (
-        <AndroidAppView
-          key={running.key}
-          app={running}
-          serverOrigin={origin}
-          leaving={leaving.signal}
-          onEnd={() => runner.stop()}
-        />
-      ) : running ? (
-        <AppView
-          key={running.key}
-          app={running}
-          serverOrigin={origin}
-          leaving={leaving.signal}
-          onStopped={() => runner.stop()}
-        />
+      {running ? (
+        <Arrival key={running.key} approved={running.approved}>
+          {(onShown) =>
+            AppWebView ? (
+              <AndroidAppView
+                app={running}
+                serverOrigin={origin}
+                leaving={leaving.signal}
+                onShown={onShown}
+                onEnd={() => runner.stop()}
+              />
+            ) : (
+              <AppView
+                app={running}
+                serverOrigin={origin}
+                leaving={leaving.signal}
+                onShown={onShown}
+                onStopped={() => runner.stop()}
+              />
+            )
+          }
+        </Arrival>
       ) : launching ? (
         <HoldScreen />
       ) : null}
@@ -100,18 +115,45 @@ export function AppRunScreen() {
   );
 }
 
+/**
+ * An app the person just approved grows into place with one rich beat the first time it shows, and never again. It is in
+ * sight from the start, so an app that never says it loaded is only without the moment.
+ */
+function Arrival({
+  approved,
+  children,
+}: {
+  approved: boolean;
+  children(onShown: () => void): ReactNode;
+}) {
+  const arrived = useRef(!approved);
+  const scale = useSharedValue(1);
+  const grow = useAnimatedStyle(() => ({ transform: [{ scale: scale.value }] }));
+  const onShown = () => {
+    if (arrived.current || AppState.currentState !== "active") return;
+    arrived.current = true;
+    haptics.finished();
+    scale.value = 0.95;
+    scale.value = withSpring(1, { ...LAND, reduceMotion: ReduceMotion.System });
+  };
+  return <Animated.View style={[{ flex: 1 }, grow]}>{children(onShown)}</Animated.View>;
+}
+
 function AppView({
   app,
   serverOrigin,
   leaving,
+  onShown,
   onStopped,
 }: {
   app: RunningApp;
   serverOrigin: string;
   leaving: AbortSignal;
+  onShown(): void;
   onStopped(): void;
 }) {
   const theme = useTheme();
+  const failed = useRef(false);
   const [allows] = useState(() => createNavigationRule(app.action));
   const ask = useAppRequests(app, leaving);
   return (
@@ -137,6 +179,12 @@ function AppView({
         if (url) offerLink(url);
       }}
       onFileDownload={ignore}
+      onHttpError={() => {
+        failed.current = true;
+      }}
+      onLoad={() => {
+        if (!failed.current) onShown();
+      }}
       onContentProcessDidTerminate={onStopped}
       mediaCapturePermissionGrantType="deny"
       allowsLinkPreview={false}
@@ -149,11 +197,13 @@ function AndroidAppView({
   app,
   serverOrigin,
   leaving,
+  onShown,
   onEnd,
 }: {
   app: RunningApp;
   serverOrigin: string;
   leaving: AbortSignal;
+  onShown(): void;
   onEnd(): void;
 }) {
   // Android draws under the keyboard and the system bar, so the app's view ends above both, and scrolls its focused
@@ -172,6 +222,7 @@ function AndroidAppView({
         if (url) offerLink(url);
       }}
       onAsk={(event) => void ask({ url: event.nativeEvent.url, isTopFrame: true })}
+      onShown={onShown}
       onEnd={onEnd}
     />
   );
