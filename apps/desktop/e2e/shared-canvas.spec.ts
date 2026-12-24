@@ -422,14 +422,16 @@ test("@canvas-cutover-shares Share canvas… shares the canvas with one included
               workReferences?: unknown[];
             };
             const paths = new Set(ops.map((op) => op.payload.payloadAfterPath ?? op.payload.path));
-            return paths.has(`${folder}/canvas.dohc.json`) &&
-              paths.has(plan) &&
-              paths.has(packing) &&
-              paths.has(`${folder}/Menu.md`) &&
-              !paths.has("Supplier.md") &&
-              workReferences.length === 3
+            const missing = [
+              `${folder}/canvas.dohc.json`,
+              plan,
+              packing,
+              `${folder}/Menu.md`,
+            ].filter((path) => !paths.has(path));
+            // Said in full, so a failure names what the server left out.
+            return !missing.length && !paths.has("Supplier.md") && workReferences.length === 3
               ? "served"
-              : "";
+              : JSON.stringify({ missing, paths: [...paths], references: workReferences });
           },
           { timeout: 90_000, intervals: [1_000] },
         )
