@@ -87,12 +87,15 @@ export const standsOver = (a: Decision, b: Decision) =>
     a.originId.compare(b.originId) ||
     a.originSeq - b.originSeq) > 0;
 
-/** SQL for whether `alert`, a phone's queued alert, is of a question its owner's own agent asked, answered or not. */
+/**
+ * SQL for whether `alert`, a phone's queued alert, is of a question its owner's own agent asked, answered or not. The
+ * `+` drops the column's TEXT affinity, which would keep the index from finding the message.
+ */
 export const alertsOwnQuestion = (alert: string) =>
   `(${alert}.sender_key = 'user:' || ${alert}.account_user_id AND EXISTS (
     SELECT 1 FROM sync_relay_log q INDEXED BY idx_sync_relay_log_decision_messages
     WHERE q.workspace_id = ${alert}.workspace_id AND q.op_kind = 'chat.decision.set' AND json_valid(q.payload_json)
-      AND json_extract(q.payload_json, '$.messageId') = ${alert}.message_id AND q.relay_seq > ${alert}.relay_seq))`;
+      AND json_extract(q.payload_json, '$.messageId') = +${alert}.message_id AND q.relay_seq > ${alert}.relay_seq))`;
 
 /**
  * Whether the question this message asks is open in every copy, or null when it asks none in its thread. A decision

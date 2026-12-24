@@ -3,7 +3,11 @@ import { OpenQuestions, PHONE_OPEN_QUESTIONS_MAX } from "@dohc/workspace-contrac
 import type { SyncRelayStorage } from "./storage";
 import type { StorageContext } from "./storage/context";
 import { fenceAccount, initializeAccountDeletion } from "./storage/accountDeletion";
-import { OPEN_QUESTION_DECISIONS, OPEN_QUESTION_LOOKUPS } from "./storage/openQuestions";
+import {
+  OPEN_QUESTION_DECISIONS,
+  OPEN_QUESTION_LOOKUPS,
+  alertsOwnQuestion,
+} from "./storage/openQuestions";
 import {
   chatChannelCreate,
   chatMessageAppend,
@@ -478,4 +482,16 @@ it("reads a store made before its index", async () => {
   expect(reopenTestStorage(storagePath(storage)).listOpenQuestions("ana").questions).toMatchObject([
     { messageId: "q-trip" },
   ]);
+});
+
+it("finds one question's decisions by its message, however many the workspace holds", async () => {
+  const { storage } = await relay();
+  const plan = storage.db
+    .prepare(
+      `EXPLAIN QUERY PLAN SELECT 1 FROM sync_relay_push_deliveries d WHERE ${alertsOwnQuestion("d")}`,
+    )
+    .all()
+    .map((row) => String(row.detail));
+  // Without the message, each phone alert queued would read every decision in its workspace.
+  expect(plan.join("\n")).toContain("(workspace_id=? AND <expr>=? AND relay_seq>?)");
 });
