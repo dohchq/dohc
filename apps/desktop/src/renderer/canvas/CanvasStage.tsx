@@ -851,7 +851,7 @@ function CanvasStageInner(props: Props) {
     if (!g) return;
     gesture.current = null;
     if (at) stray(g, at);
-    else if (g.placement) cardMotion.stop(g.placement.id);
+    if (g.placement && (!at || !active())) cardMotion.stop(g.placement.id);
     showGuides(g.camera, []);
     lift(null);
     g.tab?.removeAttribute("data-cv-reuse");

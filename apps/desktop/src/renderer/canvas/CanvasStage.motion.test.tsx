@@ -761,6 +761,19 @@ it("slides a widget home over a tab, and back to the pointer when it leaves", ()
   }
 });
 
+it("picks up a widget still sliding home from where it is on screen", async () => {
+  const { at, start, drag, drop } = tabSetup();
+  start();
+  drag(false);
+  drag(true);
+  await drop();
+  expect(at("a")).toBe("translate(0px, 0px)");
+  // Halfway through a slide of 300 by 200, then dragged as far again.
+  start();
+  drag(false);
+  expect(at("a")).toBe("translate(450px, 300px)");
+});
+
 it("ends the slide when the drag is cancelled or the widget is grabbed or expanded", async () => {
   const ends: ((of: ReturnType<typeof tabSetup>) => void | Promise<unknown>)[] = [
     ({ stage }) => void fireEvent.pointerCancel(stage, press),
