@@ -49,6 +49,7 @@ import {
 } from "./stageGeometry";
 import { useCardMotion } from "./cardMotion";
 import { usePeek } from "./peek";
+import { flyToTab } from "./tabFlight";
 import type { Bounds, Camera, Move, MoveInput, Placement, Point } from "./types";
 import { overlaps, widgetSize } from "./canvasPlacement";
 import { isTypingAhead } from "./typeAhead";
@@ -104,7 +105,8 @@ interface Props {
   onMove?(moves: readonly Move[], input: MoveInput): void | Promise<unknown>;
   // Which widgets onMove takes. Without it, onMove takes every one.
   canMove?(id: string): boolean;
-  onReuse?(id: string, canvas: string): void;
+  // Answers true once the canvas has it too.
+  onReuse?(id: string, canvas: string): Promise<true | void>;
   onExpand(id: string): void;
   // A key gives no warning, so it leaves behind what the canvas mustn't close without one.
   onRemove?(ids: readonly string[], input?: "key"): void;
@@ -793,6 +795,7 @@ function CanvasStageInner(props: Props) {
     stray(g, point);
     if (g.box) return drawBox(g, point);
     const tab = tabAt(g, point);
+    const crossed = !g.tab !== !tab;
     if (g.tab !== tab) {
       g.tab?.removeAttribute("data-cv-reuse");
       g.tab = tab;
@@ -810,12 +813,22 @@ function CanvasStageInner(props: Props) {
       markMoving();
       paint(next.camera);
     } else if (next.id && next.bounds) {
+      const was = draftCards.current?.get(next.id);
       draftCards.current = placesOf(g, next.bounds);
       showCards(draftCards.current);
+      const element = cardElements.current.get(next.id);
+      // Slides home over a tab, and back to the pointer when it leaves. Added to its place, so it
+      // can turn around at any frame.
+      if (crossed && was && element) {
+        const from = `translate(${was.x - next.bounds.x}px, ${was.y - next.bounds.y}px)`;
+        animate(element, [{ transform: from }, { transform: "translate(0px, 0px)" }], "move", {
+          composite: "add",
+        });
+      }
       showGuides(g.camera, next.guides);
       if (!g.edge && travel.current > CLICK_PX) {
         const longest = Math.max(next.bounds.width, next.bounds.height) * g.camera.zoom;
-        lift(cardElements.current.get(next.id) ?? null, Math.min(LIFT, LIFT_PX / longest));
+        lift(element ?? null, Math.min(LIFT, LIFT_PX / longest));
       }
       notifyCardDraft();
     }
@@ -874,9 +887,13 @@ function CanvasStageInner(props: Props) {
       // A click that slips moves none of them.
       if (g.placement) return;
     }
-    const tab = tabAt(g, at)?.dataset.cvTab;
+    const tab = tabAt(g, at);
     if (g.placement && tab) {
-      props.onReuse?.(g.placement.id, tab);
+      const { id } = g.placement;
+      void props.onReuse?.(id, tab.dataset.cvTab!).then((added) => {
+        const element = cardElements.current.get(id);
+        if (added && element && active()) flyToTab(element, tab);
+      });
       return;
     }
     const near = neighbors(g);

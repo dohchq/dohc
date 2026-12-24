@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createElement, type ComponentProps } from "react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, onTestFinished, vi } from "vitest";
 import type { AppViewEvent } from "../../ipc/bridgeContract";
 import { CANVAS_MOVED } from "../editor/floatingMenuPosition";
 import { CanvasStage } from "./CanvasStage";
@@ -18,7 +18,14 @@ vi.mock("./CanvasInkLayer", () => ({
 }));
 
 type Props = ComponentProps<typeof CanvasStage>;
-type Motion = { id: string; frames: Keyframe[]; at: number; cancel: ReturnType<typeof vi.fn> };
+type Motion = {
+  id: string;
+  element: HTMLElement;
+  frames: Keyframe[];
+  at: number;
+  cancel: ReturnType<typeof vi.fn>;
+  onfinish?(): void;
+};
 const size = { width: 200, height: 100 };
 const card = (id: string, x: number, y = 0, more: Partial<Placement> = {}): Placement => ({
   id,
@@ -38,13 +45,13 @@ beforeEach(() => {
     new DOMRect(0, 0, 1000, 800),
   );
   Element.prototype.animate = function (this: HTMLElement, frames: Keyframe[]) {
-    const motion: Motion = { id: this.dataset.cvId!, frames, at: 0.5, cancel: vi.fn() };
+    const id = this.dataset.cvId!;
+    const motion: Motion = { id, element: this, frames, at: 0.5, cancel: vi.fn() };
     motions.push(motion);
-    return {
-      cancel: motion.cancel,
+    return Object.assign(motion, {
       playState: "running",
       effect: { getComputedTiming: () => ({ progress: motion.at }) },
-    } as never;
+    }) as never;
   } as never;
 });
 afterEach(() => {
@@ -688,4 +695,83 @@ it("peeks and returns at once with reduced motion", () => {
   fireEvent.keyUp(document.body, z);
   frame();
   expect(view()).toBe(saved);
+});
+
+// A widget dragged onto a canvas tab. `answer` is what the canvas says to the drop.
+function tabSetup(answer?: true) {
+  const tab = document.body.appendChild(document.createElement("button"));
+  tab.dataset.cvTab = "fair";
+  let over: Element | null = null;
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => over });
+  onTestFinished(() => {
+    tab.remove();
+    Reflect.deleteProperty(document, "elementFromPoint");
+  });
+  const stage = setup([card("a", 0)], { onReuse: async () => answer });
+  const to = { ...press, clientX: 400, clientY: 300 };
+  return {
+    ...stage,
+    tab,
+    drag(onTab: boolean) {
+      over = onTab ? tab : null;
+      fireEvent.pointerMove(stage.stage, to);
+    },
+    start: () => void fireEvent.pointerDown(stage.grip("a"), press),
+    drop: () => act(async () => void fireEvent.pointerUp(stage.stage, to)),
+    outlines: () => document.querySelectorAll(".cv-flight"),
+    slides: () =>
+      motions
+        .filter((m) => m.id === "a" && /translate/.test(String(m.frames[0]!.transform)))
+        .map((m) => m.frames[0]!.transform),
+  };
+}
+
+it("slides a widget home over a tab, and back to the pointer when it leaves", () => {
+  const { at, start, drag, slides } = tabSetup();
+  start();
+  drag(false);
+  expect(at("a")).toBe("translate(300px, 200px)");
+  expect(slides()).toEqual([]);
+  drag(true);
+  drag(true);
+  expect(at("a")).toBe("translate(0px, 0px)");
+  expect(slides()).toEqual(["translate(300px, 200px)"]);
+  drag(false);
+  drag(false);
+  expect(at("a")).toBe("translate(300px, 200px)");
+  expect(slides()).toEqual(["translate(300px, 200px)", "translate(-300px, -200px)"]);
+});
+
+it("flies an outline into the tab once the widget is added, then the tab gives", async () => {
+  const { tab, start, drag, drop, outlines } = tabSetup(true);
+  start();
+  drag(true);
+  expect(outlines()).toHaveLength(0);
+  await drop();
+  const [outline] = outlines();
+  const flight = motions.find((m) => m.element === outline)!;
+  expect(motions.some((m) => m.element === tab)).toBe(false);
+  flight.onfinish!();
+  expect(outlines()).toHaveLength(0);
+  expect(motions.some((m) => m.element === tab)).toBe(true);
+});
+
+it("flies nothing when the add is refused, the canvas is gone or motion is reduced", async () => {
+  const cases: [answer: true | undefined, before: (stage: HTMLElement) => void][] = [
+    [undefined, () => {}],
+    // Another canvas is in front by the time it is added.
+    [true, (stage) => void (stage.parentElement!.hidden = true)],
+    [true, () => void (document.documentElement.dataset.systemReducedMotion = "true")],
+  ];
+  for (const [answer, before] of cases) {
+    const { stage, tab, start, drag, drop, outlines } = tabSetup(answer);
+    start();
+    drag(true);
+    const dropped = drop();
+    before(stage);
+    await dropped;
+    expect(outlines()).toHaveLength(0);
+    expect(motions.some((m) => m.element === tab)).toBe(false);
+    cleanup();
+  }
 });
