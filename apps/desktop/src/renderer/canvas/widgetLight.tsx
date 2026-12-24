@@ -54,6 +54,8 @@ export function WidgetLight(props: { lit: boolean; succeeded: boolean; zoom: num
       className="cv-light"
       aria-hidden
       style={{ "--cv-light-scale": scale } as React.CSSProperties}
-    />
+    >
+      <div className="cv-light-path" />
+    </div>
   );
 }
