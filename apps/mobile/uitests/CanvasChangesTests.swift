@@ -15,7 +15,9 @@ final class CanvasChangesTests: XCTestCase {
     Thread.sleep(forTimeInterval: 3.5)
     app.openFromCanvasMenu("Chats")
     XCTAssertTrue(app.canvasMenu.waitForNonExistence(timeout: 10), "Chats should cover the canvas")
-    app.navigationBars.buttons.firstMatch.tap()
+    let back = app.buttons["Back"].firstMatch
+    XCTAssertTrue(back.waitForExistence(timeout: 10), "Chats should show Back")
+    back.tap()
     app.assertOnCanvas()
 
     let changed = app.buttons["budget, Changed by Nova"]

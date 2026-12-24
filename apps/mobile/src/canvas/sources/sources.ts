@@ -252,7 +252,8 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
    */
   function follow(changes: FeedChanges | null, cursor: string) {
     if (!live()) return;
-    if (changes === null) {
+    // Nothing in particular, or some files the server doesn't name.
+    if (changes === null || changes.files?.length === 0) {
       pending.clear();
       void refresh();
       return;
@@ -368,9 +369,12 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       const card = cards.get(cardId);
       return card && !isWeb(card) && current() ? host.changes.change(card.reference) : null;
     },
-    /** These widgets are on screen. One that shows no name shows no change either, so its change waits. */
+    /**
+     * These widgets are on screen. One that shows no name shows no change either, so its change waits. So does every
+     * change while a widget opens: a web page's browser covers the canvas until the person closes it.
+     */
     saw(cardIds: readonly string[]) {
-      if (!live()) return;
+      if (!live() || opening !== null) return;
       const refs = cardIds.flatMap((id) => {
         const reference = cards.get(id)?.reference;
         return reference && host.changes.unseen(reference) && "name" in source(id)

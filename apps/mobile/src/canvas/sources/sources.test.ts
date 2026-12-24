@@ -746,3 +746,24 @@ it("doesn't count a change as seen behind its spinner, nor use up one that a tap
   expect(s.change("one")).toMatchObject({ landed: false });
   close();
 });
+
+it("counts nothing as seen while a web page covers the canvas", async () => {
+  const s = setup([
+    { id: "one", reference: ref(1) },
+    { id: "web", reference: "browser", browser: { url: "https://example.org/", title: "Shop" } },
+  ]);
+  s.held.set("widgetsSeen", { [ref(1)]: "m1" });
+  s.server.on("POST", path, reply({ [ref(1)]: at(note, "m2") }, "0.1.0"));
+  const closed = deferred<void>();
+  s.browser.openBrowserAsync.mockImplementation(() => closed.promise);
+  const close = s.start();
+  const visit = s.open("web");
+  await vi.waitFor(() => expect(s.change("one")).not.toBeNull());
+  s.saw(["one"]);
+  expect(s.change("one")).toMatchObject({ landed: false });
+  closed.resolve();
+  await visit;
+  s.saw(["one"]);
+  expect(s.change("one")).toMatchObject({ landed: true });
+  close();
+});

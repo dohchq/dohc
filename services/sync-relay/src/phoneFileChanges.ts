@@ -31,7 +31,9 @@ function authorsOf(
   const person = (userId: unknown): Author => {
     if (typeof userId !== "string") return UNKNOWN;
     if (userId === ownerId) return { who: userId, by: { kind: "you" } };
-    const beside = entries.find((entry) => entry.kind === "human" && entry.humanId === userId);
+    const beside = admitted
+      ? entries.find((entry) => entry.kind === "human" && entry.humanId === userId)
+      : undefined;
     // The relay records "Unnamed" for an account that has no name.
     const kept = beside?.humanName === "Unnamed" ? null : accountDisplayNameOf(beside?.humanName);
     const name = accountName(storage, userId) ?? kept;

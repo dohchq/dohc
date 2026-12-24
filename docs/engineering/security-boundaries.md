@@ -731,9 +731,9 @@ other accounts and received canvases don't.
 - The relay's own record of a live edit's authors wins over what the row's writer
   claimed. An author nothing recorded, or several, reads as no author.
 - Another person's agent reads as that person, whose account the relay checked,
-  because an agent chooses its own name. Only the relay's own record says whose
-  agent it is; a row that merely claims it reads as no author. A share link's
-  visitor reads as a link, never by the name they typed.
+  because an agent chooses its own name. A row that merely claims the agent works
+  for someone else, without the relay's own record, reads as no author. A share
+  link's visitor reads as a link, never by the name they typed.
 - The answer carries the change feed's cursor from before the lookup, so the
   phone asks again only about a file that changed since.
 - The phone keeps the last change ID it showed for each reference in its cache,
