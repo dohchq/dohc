@@ -944,7 +944,8 @@ export interface WorkspaceEngineCapture {
   // materializer before it commits that page's relay cursor. A failed page
   // remains available to the next pass instead of being skipped forever.
   runRelaySync<T>(task: (materializePage: MaterializeRelayPullPage) => Promise<T>): Promise<T>;
-  withVersionLock<T>(work: () => Promise<T>): Promise<T>;
+  // `changes` differs once the version changed, also when it changed back.
+  withVersionLock<T>(work: (changes: number) => Promise<T>): Promise<T>;
   // Runs work that needs no engine while no other version can open, also once
   // capture has stopped. It gets the version the engine last confirmed as open,
   // null if it never did, or "" after a change of version it never answered.
@@ -7854,7 +7855,7 @@ export function createWorkspaceEngineCapture(
       return enqueueResult("hold active version", async () => {
         const lock = { held: true };
         try {
-          return await versionLock.run(lock, work);
+          return await versionLock.run(lock, () => work(versionChanges));
         } finally {
           lock.held = false;
         }

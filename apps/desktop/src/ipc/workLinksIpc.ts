@@ -83,9 +83,10 @@ async function isStillThatApp(
   // A file's changes in a version, newest first: its own, then its parent's up to the fork, and so on.
   async function* history(versionId: string, objectId: string, before?: number) {
     let version = versions.find(({ id }) => id === versionId);
+    let changed = true;
     while (version) {
       let beforeMomentOrder = before;
-      do {
+      while (changed) {
         const page = await adapter.listMoments({
           workspaceId,
           versionId: version.id,
@@ -96,12 +97,17 @@ async function isStillThatApp(
         });
         signal.throwIfAborted();
         yield* page.moments.filter((moment) => !moment.syncRecordOnly);
-        beforeMomentOrder = page.nextBeforeMomentOrder ?? undefined;
-      } while (beforeMomentOrder !== undefined);
+        if (page.nextBeforeMomentOrder === null) break;
+        beforeMomentOrder = page.nextBeforeMomentOrder;
+      }
       const { versionId: parent, momentId } = version.forkPoint ?? {};
-      const fork = momentId && (await adapter.getMoment({ workspaceId, momentId }));
-      if (!fork) return;
-      before = Math.min(before ?? Infinity, fork.momentOrder + 1);
+      // Without a moment, the parent had no changes of its own yet, so any it has came later.
+      changed = !!momentId;
+      if (momentId) {
+        const fork = await adapter.getMoment({ workspaceId, momentId });
+        if (!fork) return;
+        before = Math.min(before ?? Infinity, fork.momentOrder + 1);
+      }
       version = versions.find(({ id }) => id === parent);
     }
   }

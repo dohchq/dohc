@@ -351,6 +351,27 @@ it("reads an app's history in a version only up to where that version was made",
   expect(await shown(ref)).toMatchObject([{ open: { to: "app", path: "Apps/Shop" } }]);
 });
 
+it("finds an app in a version made from one that had no changes yet", async () => {
+  const { adapter, link, shown, active } = workspace();
+  const files = { a: shop, manifest: manifest("Shop") };
+  versions(adapter, { main: files, nested: files }, [
+    { objectId: "a", path: shop },
+    { objectId: "manifest", path: manifest("Shop") },
+    // The draft went on after the nested version was made from it.
+    { objectId: "a", in: "draft", path: at("Elsewhere"), beforePath: shop },
+    { objectId: "a", in: "draft", path: shop, beforePath: at("Elsewhere") },
+    { objectId: "manifest", in: "draft", path: manifest("Other"), beforePath: manifest("Shop") },
+    { objectId: "manifest", in: "draft", path: manifest("Shop"), beforePath: manifest("Other") },
+  ]);
+  const nested = { ...draft, id: "nested", forkPoint: { versionId: "draft" } };
+  const known = await adapter.listVersions({ workspaceId });
+  vi.spyOn(adapter, "listVersions").mockResolvedValue([...known, nested]);
+  active.mockResolvedValue(nested);
+  expect(await shown(link(app, { path: shop }))).toMatchObject([
+    { open: { to: "app", path: "Apps/Shop" } },
+  ]);
+});
+
 it.each([
   ["stays the same app when a merge brings its two files at once", "Shop", "Apps/Shop"],
   ["never opens the app its page had moved into before a merge brought both", "Other", null],

@@ -1181,7 +1181,10 @@ describe("a person's own file writes", () => {
             const read = () =>
               atOneVersion(
                 () =>
-                  engine.withVersionLock(async () => (await engine.listVersions()).activeVersionId),
+                  engine.withVersionLock(async (changes) => ({
+                    versionId: (await engine.listVersions()).activeVersionId,
+                    changes,
+                  })),
                 () => readWorkspaceText(test.rootPath, relativePath),
               );
             const other = first === "a read of one version" ? read : unchanged;
@@ -1202,6 +1205,17 @@ describe("a person's own file writes", () => {
       );
     },
   );
+
+  it("refuses a read of one version when another one opened and closed meanwhile", async () => {
+    let changes = 0;
+    const read = (during: () => void) =>
+      atOneVersion(
+        async () => ({ versionId: "main", changes }),
+        async () => during(),
+      );
+    await expect(read(() => {})).resolves.toBeUndefined();
+    await expect(read(() => (changes += 2))).rejects.toThrow();
+  });
 
   it("writes the disk itself while History's engine is down", async () => {
     const test = await harness();

@@ -11422,7 +11422,7 @@ function registerIpcHandlers(): AgentDoors {
 
   const withWorkspaceVersionLock = async <T>(
     workspace: Pick<CreatedWorkspace, "workspaceId" | "rootPath">,
-    work: () => Promise<T>,
+    work: (changes?: number) => Promise<T>,
   ): Promise<T> => {
     const capture = activity.engineCaptureFor(workspace.workspaceId, workspace.rootPath);
     return capture ? await capture.withVersionLock(work) : await work();
@@ -11433,11 +11433,11 @@ function registerIpcHandlers(): AgentDoors {
   ): Promise<T> =>
     atOneVersion(
       () =>
-        withWorkspaceVersionLock(workspace, async () => {
+        withWorkspaceVersionLock(workspace, async (changes) => {
           const active = await withEngineAdapter(workspace, (adapter) =>
             adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
           );
-          return active?.id ?? null;
+          return { versionId: active?.id ?? null, changes };
         }),
       work,
     );
