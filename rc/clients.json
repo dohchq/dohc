@@ -1,1 +1,1 @@
-[{"name":"win4","runner":"windows-2025","artifact":"rc-desktop-Windows-x64","run":51563695995,"parts":["signed-out"],"server":true,"where":"win4","at":1798131818130}]
+[{"name":"mac4","runner":"macos-15","artifact":"rc-mac-arm64","run":51538647798,"parts":["signed-out"],"server":true,"where":"mac4","at":1798132423301}]
