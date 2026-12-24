@@ -83,6 +83,7 @@ import { useFieldRemovalBlocker } from "../fieldRemoval";
 import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { closeTopMenu, useDismiss } from "../ui/useDismiss";
+import { ErrorBoundary } from "../ErrorBoundary";
 import { dialogPanel, Overlay } from "../Overlay";
 import { useFocusReturn } from "../ui/focusReturn";
 import { hasBlockingModal, NOT_COLOR_ROW } from "../modalFocus";
@@ -317,7 +318,13 @@ function Panel({
           <X size={17} />
         </button>
       </header>
-      {children}
+      <ErrorBoundary
+        scope="panel"
+        resetKeys={[title]}
+        recoveryMessage="The rest of dohc keeps working."
+      >
+        {children}
+      </ErrorBoundary>
     </Overlay>
   );
 }
