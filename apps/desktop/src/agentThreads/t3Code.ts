@@ -1149,8 +1149,8 @@ export async function readT3CodeThread(
         (thread.activeRunId === null || item.runId === thread.activeRunId),
     ) ??
     // A card that asks to link something can outlive its run, and keeps this
-    // status after the thread went on without it.
-    waiting.find((item) => item.type === "link_request")
+    // status after the thread went on without it. The newest item is last.
+    waiting.findLast((item) => item.type === "link_request")
   )?.itemId;
   return {
     title: thread.title,

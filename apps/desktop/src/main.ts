@@ -1671,7 +1671,7 @@ function sendRendererActivity(scope?: WorkspaceActivityScope): void {
   );
   if (canvasNamed) cachedAgentThreads?.canvasLinksChanged();
   // Activity that names no paths, as after a large pull, may have brought a canvas back.
-  if (canvasNamed || (scope && !scope.paths && activityAffectsFiles(scope)))
+  if (canvasNamed || !scope || (!scope.paths && activityAffectsFiles(scope)))
     void cachedThreadWaits?.resume();
   broadcastWorkspaceActivity({
     windows: BrowserWindow.getAllWindows(),

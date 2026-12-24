@@ -51,8 +51,10 @@ export interface RoomThreads {
 interface Wait {
   title: string;
   requestId: string | null;
-  // Names what waits, so the next question or approval is another wait.
-  key: string;
+  // Names what waits, as a hash, so the next question or approval is another wait.
+  mark: string;
+  // Something T3 Code counts only in its list, such as a card that asks to link something.
+  card: boolean;
   sinceMs: number;
 }
 interface Checked {
@@ -70,10 +72,10 @@ type Placed = WaitingAgentQuestion & { link: Link; threadId: string; question: s
 const hash = (...what: string[]) =>
   createHash("sha256").update(JSON.stringify(what)).digest("hex").slice(0, 32);
 // A wait's id names its link, thread and question, the last two as hashes.
-const waitId = (link: string, threadId: string, key: string) =>
-  `${THREAD_WIDGET_NOTICE_PREFIX}${link}:${hash(threadId)}:${hash(threadId, key)}`;
+const waitId = (link: string, threadId: string, mark: string) =>
+  `${THREAD_WIDGET_NOTICE_PREFIX}${link}:${hash(threadId)}:${mark}`;
 const partsOf = (noticeId: string) =>
-  noticeId.slice(THREAD_WIDGET_NOTICE_PREFIX.length).split(":") as [string, string];
+  noticeId.slice(THREAD_WIDGET_NOTICE_PREFIX.length).split(":") as [string, string, string];
 const idsOf = (links: readonly WaitLink[]) => links.map((link) => link.id).join();
 
 // A thread's title is often its first message, so the Notice names the canvas instead.
@@ -113,6 +115,9 @@ export function createThreadWaits(deps: {
   const checked = new Map<string, Checked>();
   // Questions the person answered here, which T3 Code may list a moment longer.
   const answered = new Set<string>();
+  const isAnswered = (wait: Wait | null) => !!wait?.requestId && answered.has(wait.requestId);
+  // Threads T3 Code's list said wait, though their own newest activity showed nothing.
+  const unseen = new Set<string>();
   // The links whose home and canvas are the person's own and still here.
   let links: Link[] = [];
   // The links in a home whose owner dohc can't tell now.
@@ -168,7 +173,7 @@ export function createThreadWaits(deps: {
   /** Each wait at the widget that shows it: one in each home, on the first canvas that links its thread. */
   function placed(): Placed[] {
     return [...checked].flatMap(([threadId, { above, wait }]) => {
-      if (!wait || (wait.requestId && answered.has(wait.requestId))) return [];
+      if (!wait || isAnswered(wait)) return [];
       const at = above.findIndex((id) => links.some((link) => link.threadId === id));
       if (at === -1) return [];
       const first = new Map<string, Link>();
@@ -176,7 +181,7 @@ export function createThreadWaits(deps: {
         if (link.threadId === above[at] && !first.has(link.workspaceId))
           first.set(link.workspaceId, link);
       return [...first.values()].map((link) => {
-        const id = waitId(link.id, threadId, wait.key);
+        const id = waitId(link.id, threadId, wait.mark);
         return {
           id,
           source: {
@@ -195,6 +200,25 @@ export function createThreadWaits(deps: {
         };
       });
     });
+  }
+
+  /** Something else may wait in this thread now, and only the next whole look tells. */
+  function forget(threadId: string) {
+    const above = checked.get(threadId)?.above ?? [];
+    checked.delete(threadId);
+    heard = new Set(
+      links.flatMap(({ id, threadId: at }) => (heard.has(id) && !above.includes(at) ? [id] : [])),
+    );
+  }
+
+  /** The hash that names what waits in a thread which shows nothing: the one its Notice from before a restart has, if any. */
+  function markOfUnseen(threadId: string): string {
+    const thread = hash(threadId);
+    for (const id of posted?.keys() ?? []) {
+      const [, of, mark] = partsOf(id);
+      if (of === thread) return mark;
+    }
+    return hash(threadId, "unseen");
   }
 
   // The thread and those above it, up to one that is linked. Empty when none is, null when T3 Code could not say.
@@ -250,7 +274,11 @@ export function createThreadWaits(deps: {
     if (!listed) return null;
     const { rows, all } = listed;
     if (parents.size > PARENTS_MAX) parents.clear();
-    for (const row of rows.values()) parents.set(row.threadId, row.subagentOf);
+    let newest: number | null = null;
+    for (const row of rows.values()) {
+      parents.set(row.threadId, row.subagentOf);
+      newest = Math.max(newest ?? 0, row.updatedAtMs);
+    }
 
     // An older T3 Code doesn't say what waits. Asking each thread would cost
     // too much, so dohc says that something may be missing.
@@ -259,6 +287,7 @@ export function createThreadWaits(deps: {
     );
     const ask = [...rows.values()].filter((row) => row.waiting);
     const asked = new Set(ask.map((row) => row.threadId));
+    for (const threadId of unseen) if (!asked.has(threadId)) unseen.delete(threadId);
     // A wait the list doesn't name is over only once its own thread says so.
     // One that wasn't reached has not changed, unless its thread was settled.
     const left = [...checked].filter(
@@ -299,38 +328,45 @@ export function createThreadWaits(deps: {
       }
       // Only the list tells a card that asks to link something from one the
       // thread went on without. A thread it didn't reach is as it was.
-      const unreached = !all && !rows.has(threadId);
-      const asks =
-        is.waitingOnPerson || (is.waitingItemId !== undefined && (row !== undefined || unreached));
-      if (row && !asks && !is.closed) {
-        // It was answered just now, or something waits that dohc can't see.
-        checked.delete(threadId);
+      const listed = row !== undefined || (!all && !rows.has(threadId));
+      const card = listed && !is.waitingOnPerson;
+      let mark: string | null = null;
+      if (is.waitingOnPerson || (card && is.waitingItemId))
+        mark = hash(threadId, is.questionId ?? is.waitingItemId ?? `run:${is.activeRunId}`);
+      // The agent can go on until the card isn't among the newest activity.
+      else if (card && was?.wait?.card) mark = was.wait.mark;
+      else if (row && unseen.has(threadId)) mark = markOfUnseen(threadId);
+      if (!is.closed && ((row && !mark) || (is.questionId && answered.has(is.questionId)))) {
+        // It was answered just now, or something waits that dohc can't see. The
+        // next look tells which.
+        if (!mark) unseen.add(threadId);
+        forget(threadId);
         unsure.add(threadId);
         return;
       }
-      const waits = asks && !is.closed && !(is.questionId && answered.has(is.questionId));
-      const key = is.questionId ?? is.waitingItemId ?? `run:${is.activeRunId}`;
+      unseen.delete(threadId);
       checked.set(threadId, {
         runId,
         updatedAtMs,
         atMs: nowMs(),
         above,
-        wait: waits
-          ? {
-              title: is.title,
-              requestId: is.questionId,
-              key,
-              sinceMs: was?.wait?.key === key ? was.wait.sinceMs : nowMs(),
-            }
-          : null,
+        wait:
+          mark && !is.closed
+            ? {
+                title: is.title,
+                requestId: is.questionId,
+                mark,
+                card,
+                sinceMs: was?.wait?.mark === mark ? was.wait.sinceMs : nowMs(),
+              }
+            : null,
       });
     };
     await each(ask, (row) => check(row.threadId, row));
     await each(left, ([threadId]) => check(threadId, undefined));
     for (const [threadId, { wait }] of checked)
       if (!wait && !asked.has(threadId)) checked.delete(threadId);
-    const newestMs = Math.max(...[...rows.values()].map((row) => row.updatedAtMs));
-    return { unsure, newest: rows.size ? newestMs : null };
+    return { unsure, newest };
   }
 
   /**
@@ -383,6 +419,10 @@ export function createThreadWaits(deps: {
     for (const [id, wait] of waits) {
       if (over() || !unsure) return;
       if (posted.has(id) || unsure.has(wait.threadId)) continue;
+      // The Notice of the same wait in a home whose owner dohc can't tell now stays, and is enough.
+      const [, ...what] = partsOf(id);
+      if ([...posted.keys()].some((other) => partsOf(other).slice(1).join() === what.join()))
+        continue;
       const { link } = wait;
       await notices.postNotice({
         workspaceId: link.workspaceId,
@@ -406,6 +446,10 @@ export function createThreadWaits(deps: {
     // Only a person's own home has threads that wait on them.
     if (!room) return { workspaceId, revision, waiting: [], complete: own === false };
     const rooms = room.waiting.filter((wait) => !answered.has(wait.requestId ?? ""));
+    // A thread whose question was answered here may ask another.
+    const mayAsk = [...checked.values()].flatMap(({ above, wait }) =>
+      isAnswered(wait) ? above : [],
+    );
     const told = new Set(rooms.map((wait) => wait.requestId));
     const widgets = placed().filter(
       (wait) =>
@@ -418,7 +462,8 @@ export function createThreadWaits(deps: {
         !widgets.some(
           (shown) =>
             shown.threadId === wait.toolThreadId &&
-            (shown.question === null || wait.requestId === null),
+            shown.question === null &&
+            wait.requestId === null,
         ),
     );
     const waiting = [...widgets, ...others].map(({ id, source, title, requestId, sinceMs }) => ({
@@ -433,7 +478,11 @@ export function createThreadWaits(deps: {
       workspaceId,
       revision,
       waiting,
-      complete: room.complete && !!saved && saved.here.every((link) => heard.has(link.id)),
+      complete:
+        room.complete &&
+        rooms.length === room.waiting.length &&
+        !!saved &&
+        saved.here.every((link) => heard.has(link.id) && !mayAsk.includes(link.threadId)),
     };
   }
 
@@ -470,11 +519,8 @@ export function createThreadWaits(deps: {
     // What the person unlinked or answered goes at once, before T3 Code is asked.
     let went = false;
     for (const [threadId, { above, wait }] of checked)
-      if (
-        !above.some((id) => links.some((link) => link.threadId === id)) ||
-        (wait?.requestId && answered.has(wait.requestId))
-      ) {
-        checked.delete(threadId);
+      if (!above.some((id) => links.some((link) => link.threadId === id)) || isAnswered(wait)) {
+        forget(threadId);
         went = true;
       }
     if (!links.length) {
@@ -482,6 +528,7 @@ export function createThreadWaits(deps: {
       return unknown.size ? POLL_MS_AFTER_FAILURE : null;
     }
     if (went) await settle(null);
+    if (stopped || change !== changes) return null;
     let whole = false;
     let maybe: ReadonlySet<string> | null = null;
     let seen: number | null = null;
@@ -500,8 +547,8 @@ export function createThreadWaits(deps: {
       } else if (!(error instanceof T3CodeError) || error.problem === "unexpected")
         deps.onError?.(error);
     }
-    heard = new Set(whole ? links.map((link) => link.id) : []);
     if (stopped || change !== changes) return null;
+    heard = new Set(whole ? links.map((link) => link.id) : []);
     newest = whole ? seen : null;
     await settle(maybe);
     return whole ? (deps.pollMs ?? POLL_MS) : POLL_MS_AFTER_FAILURE;

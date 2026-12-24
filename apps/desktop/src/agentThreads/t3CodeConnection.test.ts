@@ -138,6 +138,38 @@ describe("dohc's connection to T3 Code", () => {
     await vi.waitFor(() => expect(t3.ended).toBe(1));
   });
 
+  it("keeps the shared session when dohc itself stops a read, and ends it when T3 Code is late", async () => {
+    const methods: (string | undefined)[] = [];
+    const { t3, connection, forward } = await setup({
+      fetch: (input, init) => {
+        methods.push(init?.method);
+        return fetch(input, init);
+      },
+    });
+    await connection.signIn({ open: browser });
+    await forward("f1");
+    const ended = () => methods.filter((method) => method === "DELETE").length;
+    const stopWith = async (reason?: Error) => {
+      const stop = new AbortController();
+      const asked = new Promise<void>((resolve) => {
+        t3.tools.t3_thread_list = async () => {
+          resolve();
+          await new Promise(() => {});
+        };
+      });
+      const read = problemOf(connection.activity({ projectId: null }, stop.signal));
+      await asked;
+      stop.abort(reason);
+      expect(await read).toBe("not-running");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    };
+    await stopWith();
+    expect(ended()).toBe(0);
+    await forward("f2");
+    await stopWith(new T3CodeError("not-running", "T3 Code did not answer in time."));
+    expect(ended()).toBe(1);
+  });
+
   it("drops a sign-in T3 Code no longer takes", async () => {
     const { t3, store, connection, forward } = await setup();
     await store.save({

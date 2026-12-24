@@ -26,14 +26,22 @@ const SECRET_TITLE = "Private title from the first message";
 const bounds = { x: 0, y: 0, width: 400, height: 300 };
 const at = (ms: number) => new Date(ms).toISOString();
 
+const CARDS = {
+  shown: ["card"],
+  second: ["card", "card-2"],
+  hidden: [],
+  stale: ["card"],
+};
 interface Thread {
   title: string;
   parent: string | null;
   status: string;
   asks: { questions: string[]; approval: string | null };
   settled: boolean;
-  // A card T3 Code's list counts as waiting, though not among the thread's requests. A read of the thread may not show it.
-  card: "shown" | "hidden" | null;
+  // A card that asks to link something, which T3 Code doesn't count among the
+  // thread's requests. A read of the thread shows only its newest items, so not
+  // always the card. One the thread went on without still reads as waiting.
+  card: keyof typeof CARDS | null;
   updatedAtMs: number;
 }
 
@@ -97,7 +105,7 @@ async function setup() {
       // Only the list says that a thread waits for input.
       threads: all.slice(from, to).map(([id, thread]) => ({
         ...wire(id, thread),
-        waitingForInput: asking(thread) > 0 || thread.card !== null,
+        waitingForInput: asking(thread) > 0 || (thread.card !== null && thread.card !== "stale"),
       })),
       nextCursor: to < all.length ? to : null,
     };
@@ -108,7 +116,10 @@ async function setup() {
       thread: wire(String(threadId), thread),
       recentRuns: [],
       items: [
-        ...(thread.card === "shown" ? [{ itemId: "card", type: "link_request" }] : []),
+        ...(thread.card ? CARDS[thread.card] : []).map((itemId) => ({
+          itemId,
+          type: "link_request",
+        })),
         ...(thread.asks.approval
           ? [{ itemId: thread.asks.approval, type: "approval_request" }]
           : []),
@@ -761,18 +772,169 @@ it("tells of a card that only T3 Code's list says waits, and says so when it can
   ]);
   expect((await app.read()).complete).toBe(true);
 
+  // The thread went on without it.
+  put("a", { card: "stale" });
+  await app.waits.look();
+  expect(await app.read()).toMatchObject({ waiting: [], complete: true });
+  expect(await app.listed()).toEqual([]);
+
+  // Its next card is news, also after the person dismissed the Notice of one that is still there.
+  put("a", { card: "shown" });
+  await app.waits.look();
+  const [first] = await app.listed();
+  await app.notices.mark([{ store: "local", noticeId: first!.noticeId }], "dismissed", null);
+  put("a", { card: "second" });
+  await app.waits.look();
+  expect(await app.listed()).toHaveLength(1);
+});
+
+it("keeps the wait of a card the thread's newest items don't show, also after a restart", async () => {
+  const { put, canvas, start } = await setup();
+  put("a", { card: "shown" });
+  const before = start();
+  await before.link(canvas("Launch"), "a");
+  await before.waits.look();
+  const { waiting } = await before.read();
+  expect(waiting).toMatchObject([{ requestId: null }]);
+  // The agent goes on with its work while the card waits.
+  for (let i = 0; i < 2; i++) {
+    put("a", { card: "hidden" });
+    await before.waits.look();
+    expect(await before.read()).toMatchObject({ waiting, complete: true });
+  }
+  before.waits.stop();
+
+  const app = start();
+  // One look can fall between an answer and T3 Code's list. Two in a row don't.
+  await app.waits.look();
+  expect(await app.read()).toMatchObject({ waiting: [], complete: false });
+  expect(await app.listed()).toHaveLength(1);
+  await app.waits.look();
+  expect(await app.read()).toMatchObject({ waiting: [{ id: waiting[0]!.id }], complete: true });
+  expect(await app.listed()).toHaveLength(1);
+  for (const { post } of [before, app])
+    expect(post.mock.calls.length).toBe(post === before.post ? 1 : 0);
+
   put("a", { card: null });
   await app.waits.look();
   expect(await app.read()).toMatchObject({ waiting: [], complete: true });
+  expect(await app.listed()).toEqual([]);
+});
+
+it("tells of a wait it never saw what it is, once T3 Code lists it twice", async () => {
+  const { put, canvas, start } = await setup();
   put("a", { card: "hidden" });
-  for (let i = 0; i < 2; i++) {
-    await app.waits.look();
-    expect(await app.read()).toMatchObject({ waiting: [], complete: false });
-  }
+  const app = start();
+  await app.link(canvas("Launch"), "a");
+  await app.waits.look();
+  await app.waits.look();
+  expect(await app.read()).toMatchObject({ waiting: [{ requestId: null }], complete: true });
+  expect(await app.listed()).toHaveLength(1);
+});
+
+it("says something may be missing after an answer here, until T3 Code told what is left", async () => {
+  const { t3, ask, canvas, start, context } = await setup();
+  ask("a", "q1", "q2");
+  const app = start();
+  const target = await app.link(canvas("Launch"), "a");
+  await app.waits.look();
+  expect(await app.read()).toMatchObject({ waiting: [{ requestId: "q1" }], complete: true });
+  const list = t3.tools.t3_thread_list!;
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  cleanups.push(() => answer());
+  const asked = new Promise<void>((resolve) => {
+    t3.tools.t3_thread_list = async (args) => {
+      resolve();
+      await held;
+      return list(args);
+    };
+  });
+  await app.handlers.answerCanvasThreadQuestion(
+    { ...target, requestId: "q1", answers: { q: "Yes" } },
+    context,
+  );
+  expect(await app.read()).toMatchObject({ waiting: [], complete: false });
+  await asked;
+  expect(await app.read()).toMatchObject({ waiting: [], complete: false });
+  answer();
+  await vi.waitFor(async () =>
+    expect(await app.read()).toMatchObject({ waiting: [{ requestId: "q2" }], complete: true }),
+  );
+  for (const { waiting, complete } of app.events)
+    expect(waiting.length > 0 || !complete).toBe(true);
+});
+
+it("says something may be missing when the answer comes while the thread is asked", async () => {
+  const { t3, ask, canvas, start } = await setup();
+  ask("a", "q1", "q2");
+  const app = start();
+  await app.link(canvas("Launch"), "a");
+  await app.waits.look();
+  const events = app.events.length;
+  const pending = t3.tools.t3_pending_request!;
+  let answers = 1;
+  // T3 Code gave the question as it was before the answer.
+  t3.tools.t3_pending_request = (args) => {
+    const was = pending(args);
+    if (args.action === "list" && answers-- > 0) app.waits.answered("q1");
+    return was;
+  };
+  ask("a", "q1", "q2");
+  await app.waits.look();
+  t3.tools.t3_pending_request = pending;
+  for (const { waiting, complete } of app.events.slice(events))
+    expect(waiting.length > 0 || !complete).toBe(true);
+  expect(await app.read()).toMatchObject({ waiting: [], complete: false });
+  ask("a", "q2");
+  await app.waits.look();
+  expect(await app.read()).toMatchObject({ waiting: [{ requestId: "q2" }], complete: true });
+});
+
+it("posts no second Notice for a home here while it keeps the one of a home it can't tell the owner of", async () => {
+  const { ask, canvas, own, start, state } = await setup();
+  own.add("synced");
+  ask("a", "q1");
+  const before = start();
+  await before.link({ ...canvas("Plans"), workspaceId: "synced" }, "a");
+  await before.link(canvas("Launch"), "a");
+  await before.waits.look();
+  expect(await before.listed()).toHaveLength(1);
+  before.waits.stop();
+
+  own.delete("synced");
+  state.signedOut = true;
+  const app = start();
+  await app.waits.look();
+  expect(await app.listed()).toHaveLength(1);
+  expect((await app.read()).waiting).toHaveLength(1);
+  own.add("synced");
+  await app.waits.look();
+  expect(await app.listed()).toHaveLength(1);
+  expect(app.post).not.toHaveBeenCalled();
+});
+
+it("asks T3 Code nothing for links that changed or once it stopped while it took a Notice back", async () => {
+  const { t3, ask, canvas, start, state, context } = await setup();
+  for (const id of ["a", "b"]) ask(id, `q-${id}`);
+  const app = start();
+  const a = await app.link(canvas("Launch"), "a");
+  await app.link(canvas("Plans"), "b");
+  await app.waits.look();
+  let answer = () => {};
+  state.holdNotices = new Promise<void>((resolve) => (answer = resolve));
+  t3.calls.length = 0;
+  await app.handlers.unlinkCanvasThread(a, context);
+  await vi.waitFor(() => expect(state.holdNotices).toBeNull());
+  app.waits.stop();
+  answer();
+  await app.waits.look();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  expect(t3.calls).toEqual([]);
 });
 
 it("gives both questions while a Room and a widget name different ones, and one Notice for the widget's", async () => {
-  const { ask, canvas, start, state } = await setup();
+  const { put, ask, canvas, start, state } = await setup();
   ask("a", "q2");
   const app = start();
   await app.link(canvas("Launch"), "a");
@@ -797,11 +959,29 @@ it("gives both questions while a Room and a widget name different ones, and one 
   expect((await app.read()).waiting).toMatchObject([{ requestId: "q1" }, { requestId: "q2" }]);
   expect(await app.listed()).toHaveLength(1);
 
+  // A widget's approval doesn't stand in for the Room's question either.
+  put("a", { asks: { questions: [], approval: "item" } });
+  await app.waits.look();
+  expect((await app.read()).waiting).toMatchObject([{ requestId: "q1" }, { requestId: null }]);
+  state.room = {
+    ...state.room,
+    waiting: state.room.waiting.map((wait) => ({ ...wait, requestId: null })),
+  };
+  expect((await app.read()).waiting).toMatchObject([{ source: { from: "widget" } }]);
+  state.room = {
+    ...state.room,
+    waiting: state.room.waiting.map((wait) => ({ ...wait, requestId: "q1" })),
+  };
+
   // Answered here, so the Room's older news of it is left out too.
   ask("a");
+  state.room = { ...state.room, complete: true };
   await app.waits.look();
   app.waits.answered("q1");
-  await vi.waitFor(async () => expect((await app.read()).waiting).toEqual([]));
+  // The Room's thread may ask something else by now.
+  await vi.waitFor(async () =>
+    expect(await app.read()).toMatchObject({ waiting: [], complete: false }),
+  );
 });
 
 it("leaves the Notice of a thread further down to the Room that tells of its question", async () => {
@@ -1048,8 +1228,10 @@ it("keeps the wait of a card whose thread is too far down the list to be read ag
 
 it("misses no thread that slips between two pages after a restart, and says so when it can't be sure", async () => {
   const { t3, put, ask, canvas, start, state } = await setup();
+  // The thread that asks is the first of the second page.
+  for (let i = 0; i < 2; i++) put(`other-${i}`);
   ask("a", "q1");
-  for (let i = 0; i < 6; i++) put(`other-${i}`);
+  for (let i = 2; i < 6; i++) put(`other-${i}`);
   const before = start();
   await before.link(canvas("Launch"), "a");
   await before.waits.look();
@@ -1073,7 +1255,7 @@ it("misses no thread that slips between two pages after a restart, and says so w
   expect(await app.read()).toMatchObject({ waiting: [{ requestId: "q1" }], complete: true });
   app.waits.stop();
 
-  for (let i = 0; i < 6; i++) put(`other-${i}`, { settled: false });
+  for (let i = 2; i < 6; i++) put(`other-${i}`, { settled: false });
   settles(3);
   const busy = start();
   const alsoWithdraw = vi.spyOn(busy.notices, "withdraw");
