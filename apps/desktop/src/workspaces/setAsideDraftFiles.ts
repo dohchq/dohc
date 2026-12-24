@@ -108,11 +108,11 @@ export function setAsideDraftFiles(
         return true;
       });
     },
-    remove(key: string, ifCurrent: string): Promise<boolean> {
+    remove(key: string, ifCurrent: string, workspaceRemoved = false): Promise<boolean> {
       return onFile(key, async () => {
         if ((await read(key)) !== ifCurrent) return false;
         await rm(file(key), { force: true });
-        changed({ key, raw: null });
+        changed({ key, raw: null, ...(workspaceRemoved && { workspaceRemoved }) });
         return true;
       });
     },

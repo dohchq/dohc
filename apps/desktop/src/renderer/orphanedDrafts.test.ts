@@ -7,6 +7,7 @@ import {
   captureOrphanedDraft,
   dismissOrphanedDraft,
   remapOrphanedDraftPaths,
+  replaceOrphanedDraft,
   resetOrphanedDrafts,
   retainedOrphanedDraftPaths,
   useOrphanedDrafts,
@@ -79,6 +80,29 @@ it("reports workspace-scoped set-aside paths from memory and storage across rest
   next.dismissOrphanedDraft("workspace", "a.md", id);
   expect(next.retainedOrphanedDraftPaths("workspace")).toEqual([]);
   next.resetOrphanedDrafts();
+  resetOrphanedDrafts();
+  disk.clear();
+});
+
+it("lets go of a removed home's edits, but not of text it has not saved yet", async () => {
+  resetOrphanedDrafts();
+  disk.clear();
+  await loadDraftFiles();
+  captureOrphanedDraft("removed", "a.md", "agreed");
+  const newer = captureOrphanedDraft("removed", "b.md", "seen");
+  await draftFileWritesSettled();
+  const [first, second] = [...disk.files.keys()] as [string, string];
+  const release = disk.hold();
+  replaceOrphanedDraft("removed", "b.md", newer, "typed since");
+  disk.delete(first, true);
+  disk.delete(second, true);
+  release();
+  await draftFileWritesSettled();
+  expect(draftsFor(useOrphanedDrafts, "removed", "a.md")).toEqual([]);
+  expect(draftsFor(useOrphanedDrafts, "removed", "b.md").map((draft) => draft.text)).toEqual([
+    "typed since",
+  ]);
+  expect(atRiskOrphanedDraftIds()).toEqual([newer]);
   resetOrphanedDrafts();
   disk.clear();
 });

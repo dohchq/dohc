@@ -24,6 +24,7 @@ export function* draftFiles() {
   for (const [key, raw] of files) yield { key, raw, value: parse(raw) };
 }
 const fileListeners = new Set<() => void>();
+const removalListeners = new Set<(id: number) => void>();
 // Numeric handles belong to this renderer. Each durable recovery owns one file,
 // so another window never rewrites a file holding this window's work.
 const keys = new Map<number, string>();
@@ -81,9 +82,21 @@ function notifyFiles(): void {
   for (const listener of [...fileListeners]) listener();
 }
 function apply(change: SetAsideDraftChange): void {
+  // Text this window has not saved yet was not part of what the person agreed to lose.
+  const agreed = change.workspaceRemoved
+    ? [...keys].filter(
+        ([id, key]) => key === change.key && !pending.has(id) && isStoredDraftCurrent(id),
+      )
+    : [];
   if (change.raw === null) files.delete(change.key);
   else files.set(change.key, change.raw);
+  for (const [id] of agreed) for (const listener of [...removalListeners]) listener(id);
   notifyFiles();
+}
+
+/** Main deleted this draft with its workspace, so this window lets go of it too. */
+export function onDraftRemovedWithWorkspace(listener: (id: number) => void): void {
+  removalListeners.add(listener);
 }
 
 export function onDraftFilesChanged(listener: () => void): () => void {

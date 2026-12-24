@@ -6531,7 +6531,12 @@ export const SetAsideDraftFile = z.object({ key: SET_ASIDE_DRAFT_KEY, raw: z.str
 export type SetAsideDraftFile = z.infer<typeof SetAsideDraftFile>;
 export const SetAsideDraftFiles = z.array(SetAsideDraftFile);
 export const SetAsideDraftChange = z
-  .object({ key: SET_ASIDE_DRAFT_KEY, raw: z.string().nullable() })
+  .object({
+    key: SET_ASIDE_DRAFT_KEY,
+    raw: z.string().nullable(),
+    // The person removed its workspace from dohc and agreed to lose the draft.
+    workspaceRemoved: z.boolean().optional(),
+  })
   .strict();
 export type SetAsideDraftChange = z.infer<typeof SetAsideDraftChange>;
 export const setAsideDraftOperations = {
