@@ -1617,8 +1617,10 @@ function PublicationDialog(
       }
     : null;
   const approving = busy === "approve" || checking || candidateState === "loading";
+  // Without the comparison, a person can't see what changes, so no button approves it.
   const canApprove =
     !!localCandidate &&
+    !uncompared &&
     candidateState === "idle" &&
     !checking &&
     synced !== null &&
@@ -2032,6 +2034,7 @@ function PublicationDialog(
                       !!busy ||
                       responsesBusy ||
                       checking ||
+                      !!uncompared ||
                       (!!staged.external?.length &&
                         (cloudHost === "pending" || cloudHost === "failed"))
                     }
@@ -2467,7 +2470,7 @@ function PublicationDialog(
                 </SecondaryButton>
                 <PrimaryButton
                   data-testid="app-publication-approve"
-                  disabled={!!busy || responsesBusy || checking}
+                  disabled={!!busy || responsesBusy || checking || (!!approval && !prepared.change)}
                   onClick={() => void approve()}
                 >
                   {busy === "approve" ? "Restoring…" : "Restore version"}

@@ -797,6 +797,7 @@ describe("owner app publication", () => {
         local([{ ...localRow, datasetCapability: narrowApproval }], {
           revision: "e".repeat(64),
           capabilities: [approvedAccess],
+          change: { adds: ['fill in Quantity with "submit" in Orders'], drops: [] },
         }),
       );
       renderLocal();
@@ -888,12 +889,13 @@ describe("owner app publication", () => {
         expect(await stateText()).not.toContain("nothing new");
       });
 
-      it("shows the change when main couldn't compare it", async () => {
+      it("shows what the app asks for when main couldn't compare it, and holds the approval", async () => {
         changed({});
         renderLocal();
         await openLocal();
-        await ready();
+        expect(await screen.findByTestId("app-access-uncompared")).toBeTruthy();
         expect(screen.getByTestId("app-access-pending")).toBeTruthy();
+        expect(approveButton().disabled).toBe(true);
       });
 
       it("says the approved version stopped instead of that it keeps running", async () => {
@@ -909,7 +911,9 @@ describe("owner app publication", () => {
       });
 
       it("offers the same source for approval once its Collection's rules changed", async () => {
-        const answers = local([approvedFor(wide[0]!)]);
+        const answers = local([approvedFor(wide[0]!)], {
+          change: { adds: ["use the changed rules of Orders"], drops: [] },
+        });
         api.publishOwnerApp.mockImplementation(async (request) =>
           request.action === "checkLocal"
             ? checkedAnswer("trip", [approvedFor(wide[0]!)], checkedSource, {
@@ -1036,6 +1040,7 @@ describe("owner app publication", () => {
           await openLocal();
           const failed = await screen.findByTestId("app-access-uncompared");
           expect(failed.textContent).toContain("couldn’t compare");
+          expect(approveButton().disabled).toBe(true);
           change = same;
           await userEvent.setup().click(within(failed).getByRole("button", { name: "Try again" }));
           await waitFor(() => expect(screen.queryByTestId("app-access-uncompared")).toBeNull());
@@ -1099,12 +1104,14 @@ describe("owner app publication", () => {
           await user.click(await screen.findByRole("button", { name: "Review" }));
           await screen.findByRole("heading", { name: "Restore earlier version" });
           const failed = screen.getByTestId("app-access-uncompared");
+          expect(approveButton().disabled).toBe(true);
           change = wider;
           await user.click(within(failed).getByRole("button", { name: "Try again" }));
           await waitFor(() =>
             expect(access().textContent).toContain('Can also run "submit" in Orders'),
           );
           expect(screen.getByRole("heading", { name: "Restore earlier version" })).toBeTruthy();
+          expect(approveButton().disabled).toBe(false);
           expect(screen.queryByTestId("app-access-uncompared")).toBeNull();
           expect(actions("reviewReactivation")).toMatchObject([
             { publicationId },
@@ -1631,7 +1638,13 @@ it.each([
           { sourceRevision, sourcePaths: ["workshop-island/index.tsx"] },
         );
       if (request.action === "prepareLocal")
-        return { ...prepared, appRoot: "workshop-island", sourceRevision, local: true };
+        return {
+          ...prepared,
+          appRoot: "workshop-island",
+          sourceRevision,
+          change: { adds: ["use the internet"], drops: [] },
+          local: true,
+        };
       if (request.action === "approve") return { ...published, local: true };
       return answer(request);
     });
