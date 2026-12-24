@@ -6,6 +6,7 @@ import { useLayoutEffect, useState } from "react";
 import { FlatList, Pressable, Text, View } from "react-native";
 import { useSignIn } from "../src/account/AccountProvider";
 import { fieldText, shownValue } from "../src/collections/collectionFields";
+import { collectionProblem } from "../src/collections/collectionStore";
 import { useListChanges } from "../src/collections/useListChanges";
 import { useVisible } from "../src/conversation/useVisible";
 import { ActionPill } from "../src/notices/ActionPill";
@@ -67,7 +68,9 @@ function Lists({ shareId, datasetId, tableId }: Target) {
         setResult(
           error instanceof ServerError && error.problem === "not-found"
             ? words.listUnavailable
-            : words.checkAccess,
+            : collectionProblem(error) === "storage-full"
+              ? `${fields.collectionFailed} ${fields.storageFull}`
+              : words.checkAccess,
         );
       }
     }

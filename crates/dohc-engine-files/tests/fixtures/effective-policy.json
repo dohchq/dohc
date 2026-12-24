@@ -1588,5 +1588,183 @@
         "floor": "tracked"
       }
     }
+  ],
+  "spelling": [
+    {
+      "path": "docs/private/a.md",
+      "filesPolicy": [
+        {
+          "path": "docs/private/**",
+          "tracked": false
+        }
+      ],
+      "visibilityPolicy": null,
+      "admitsNewFile": false,
+      "showsInSearch": false
+    },
+    {
+      "path": "Docs/private/a.md",
+      "filesPolicy": [
+        {
+          "path": "docs/private/**",
+          "tracked": false
+        }
+      ],
+      "visibilityPolicy": null,
+      "admitsNewFile": false,
+      "showsInSearch": true
+    },
+    {
+      "path": "docs/private/a.md",
+      "filesPolicy": [
+        {
+          "path": "Docs/PRIVATE/**",
+          "tracked": false
+        }
+      ],
+      "visibilityPolicy": null,
+      "admitsNewFile": false,
+      "showsInSearch": true
+    },
+    {
+      "path": "docs/open/a.md",
+      "filesPolicy": [
+        {
+          "path": "Docs/PRIVATE/**",
+          "tracked": false
+        }
+      ],
+      "visibilityPolicy": null,
+      "admitsNewFile": true,
+      "showsInSearch": true
+    },
+    {
+      "path": "notes/a.MD",
+      "filesPolicy": [
+        {
+          "path": "Notes/*.md",
+          "tracked": false
+        }
+      ],
+      "visibilityPolicy": null,
+      "admitsNewFile": false,
+      "showsInSearch": true
+    },
+    {
+      "path": "notes/a.md",
+      "filesPolicy": [
+        {
+          "path": "**",
+          "tracked": false
+        },
+        {
+          "path": "Notes/**",
+          "tracked": true
+        }
+      ],
+      "visibilityPolicy": null,
+      "admitsNewFile": false,
+      "showsInSearch": false
+    },
+    {
+      "path": "Notes/a.md",
+      "filesPolicy": [
+        {
+          "path": "**",
+          "tracked": false
+        },
+        {
+          "path": "Notes/**",
+          "tracked": true
+        }
+      ],
+      "visibilityPolicy": null,
+      "admitsNewFile": true,
+      "showsInSearch": true
+    },
+    {
+      "path": "café/a.md",
+      "filesPolicy": [
+        {
+          "path": "CAFÉ/**",
+          "tracked": false
+        }
+      ],
+      "visibilityPolicy": null,
+      "admitsNewFile": false,
+      "showsInSearch": true
+    },
+    {
+      "path": "CAFÉs/a.md",
+      "filesPolicy": [
+        {
+          "path": "café*/**",
+          "tracked": false
+        }
+      ],
+      "visibilityPolicy": null,
+      "admitsNewFile": false,
+      "showsInSearch": true
+    },
+    {
+      "path": "STRASSE/a.md",
+      "filesPolicy": [
+        {
+          "path": "straße/**",
+          "tracked": false
+        }
+      ],
+      "visibilityPolicy": null,
+      "admitsNewFile": false,
+      "showsInSearch": true
+    },
+    {
+      "path": "İstanbul/a.md",
+      "filesPolicy": [
+        {
+          "path": "i̇stanbul/**",
+          "tracked": false
+        }
+      ],
+      "visibilityPolicy": null,
+      "admitsNewFile": false,
+      "showsInSearch": true
+    },
+    {
+      "path": "Docs/a.md",
+      "filesPolicy": [
+        {
+          "path": "docs/**",
+          "searchable": false
+        }
+      ],
+      "visibilityPolicy": null,
+      "admitsNewFile": true,
+      "showsInSearch": false
+    },
+    {
+      "path": "Docs/a.md",
+      "filesPolicy": null,
+      "visibilityPolicy": [
+        {
+          "path": "docs/**",
+          "visibility": "hidden"
+        }
+      ],
+      "admitsNewFile": true,
+      "showsInSearch": false
+    },
+    {
+      "path": "Docs/a.md",
+      "filesPolicy": null,
+      "visibilityPolicy": [
+        {
+          "path": "docs/**",
+          "export": "excluded"
+        }
+      ],
+      "admitsNewFile": true,
+      "showsInSearch": true
+    }
   ]
 }

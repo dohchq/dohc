@@ -188,6 +188,9 @@ export function emptyValue(field: TransactionalField): AppBackendJson {
 export function isEmptyValue(value: AppBackendJson): boolean {
   return value === null || value === "" || (Array.isArray(value) && value.length === 0);
 }
+/** Whether a cell already holds a value. Nothing typed is the same nothing, however the field stores it. */
+export const sameValue = (a: AppBackendJson, b: AppBackendJson) =>
+  JSON.stringify(a) === JSON.stringify(b) || (isEmptyValue(a) && isEmptyValue(b));
 export function inputProblem(field: TransactionalField, value: AppBackendJson): string | null {
   if (value === null || value === "") return field.required ? `Enter ${field.name}.` : null;
   if (field.type === "number" && (typeof value !== "number" || !Number.isFinite(value)))

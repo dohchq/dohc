@@ -1,5 +1,5 @@
 import { WorkRecordId, WorkReference } from "@dohc/workspace-contracts/links";
-import { WRITE_ASSET_MAX_BYTES } from "./bridgeConstants";
+import { MAX_FILE_TOKENS, WRITE_ASSET_MAX_BYTES } from "./bridgeConstants";
 import { RESTORE_FENCED_RECOVERY_LIMIT } from "../workspaces/ownerLiveRecoveryLimits";
 import { ChatFileMentionEntry } from "@dohc/workspace-contracts/chat-file-mentions";
 import { WorkspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sync";
@@ -21,6 +21,7 @@ export {
   ListRelayShareLinkAgentsResult,
   RelayShareLinkAgent,
 } from "@dohc/workspace-contracts/share-link-agents";
+import { EditorDraftsAskedEvent } from "./canvasFileMoveOperations";
 import { SaveStateSchema } from "@dohc/workspace-contracts/save-state-schema";
 import { EMOJI_GRAPHEME_PATTERN, nameByteLength } from "@dohc/workspace-contracts/names";
 import { LIVE_UPDATE_IDENTIFIER_MAX_BYTES } from "@dohc/live-session-contract/live-update-admission";
@@ -1401,6 +1402,14 @@ export const ReadWorkspaceTextPayload = z.object({
 });
 export type ReadWorkspaceTextPayload = z.infer<typeof ReadWorkspaceTextPayload>;
 
+// What each file holds, as short tokens a widget compares with the ones it last showed.
+export const FileTokensPayload = z.object({
+  workspaceId: WORKSPACE_ID,
+  paths: z.array(PATH_STRING).max(MAX_FILE_TOKENS),
+});
+// In the order asked. Null when a file can't be read now, "gone" when there is none.
+export const FileTokensResult = z.object({ tokens: z.array(z.string().max(100).nullable()) });
+
 const previewRequest = z.strictObject({ workspaceId: WORKSPACE_ID, requestId: z.uuid() });
 export const ReadDocumentPreviewPayload = z.union([
   previewRequest.extend({ relativePath: PATH_STRING }),
@@ -1426,6 +1435,8 @@ export const WriteWorkspaceTextPayload = z.object({
   relativePath: PATH_STRING,
   // Require History to check Main at write time, even if another version has identical bytes.
   localMainOnly: z.literal(true).optional(),
+  // The version the text was made in. A save refuses once another one is open.
+  expectedVersionId: z.string().min(1).max(200).optional(),
   // Editor saves are bounded like reads; the handler re-checks UTF-8 bytes.
   text: WORKSPACE_EDITOR_TEXT,
   // SHA-256 of the exact bytes returned by the last complete read. Main uses
@@ -1448,11 +1459,13 @@ const WORKSPACE_ASSET_BYTES = z.custom<Uint8Array>(
   "Asset bytes are not a Uint8Array within the 20MB write bound.",
 );
 
-export const WriteWorkspaceAssetPayload = z.object({
-  workspaceId: WORKSPACE_ID,
-  relativePath: PATH_STRING,
-  bytes: WORKSPACE_ASSET_BYTES,
-});
+// `copyOf` names an image already in the workspace. The renderer can show
+// one but can't read its bytes, so main makes the copy.
+const ASSET_TARGET = z.object({ workspaceId: WORKSPACE_ID, relativePath: PATH_STRING });
+export const WriteWorkspaceAssetPayload = z.union([
+  ASSET_TARGET.extend({ bytes: WORKSPACE_ASSET_BYTES }),
+  ASSET_TARGET.extend({ copyOf: PATH_STRING }),
+]);
 export type WriteWorkspaceAssetPayload = z.infer<typeof WriteWorkspaceAssetPayload>;
 
 // The `/image` slash command's file picker. A renderer <input type="file">
@@ -1526,6 +1539,8 @@ export const WriteWorkspaceTextResult = z.discriminatedUnion("status", [
     // History saved the text before the file changed.
     keptInHistory: z.literal(true).optional(),
   }),
+  // Another version is open now, so nothing was written.
+  z.object({ status: z.literal("version-changed") }),
 ]);
 export type WriteWorkspaceTextResult = z.infer<typeof WriteWorkspaceTextResult>;
 
@@ -1803,7 +1818,14 @@ const SYNC_STATUS_BASE_FIELDS = {
     .optional(),
   heldFiles: z.array(CaptureFileHold).optional(),
   appsNotSent: z
-    .array(z.object({ appRoot: z.string().min(1).nullable(), reason: z.string() }))
+    .array(
+      z.object({
+        appRoot: z.string().min(1).nullable(),
+        reason: z.string(),
+        // The app was never allowed on this computer. Its access shows this, and Notices doesn't.
+        unapproved: z.literal(true).optional(),
+      }),
+    )
     .optional(),
   outsideChanges: z.array(OutsideChange).optional(),
   // Collection updates wait for a pull that has not finished, as the engine
@@ -4250,6 +4272,48 @@ const ViewShortcutEvent = z
     metaKey: z.boolean(),
   })
   .strict();
+const AppDataRead = {
+  kind: z.literal("read"),
+  // The Collection it read, the read itself and its answer, the last two as hashes.
+  dataset: z.string(),
+  read: z.string(),
+  // The same read with each time in it given from now, for an app that asks about now or today.
+  like: z.string().optional(),
+  answer: z.string(),
+  // It is from before a revision this app already knew when it asked, so the Collection was restored.
+  back: z.boolean().optional(),
+};
+/** What a canvas app read and wrote. A write ends with where it was saved, if it was. */
+export const AppData = z.union([
+  z.strictObject({ ...AppDataRead, revision: z.number() }),
+  // Files have no revision: a token for what they held, and when they were read. `from`: the token
+  // before it, when this app itself made all that is new since.
+  z.strictObject({
+    ...AppDataRead,
+    token: z.string(),
+    from: z.string().optional(),
+    at: z.number(),
+  }),
+  z.strictObject({ kind: z.literal("write"), id: z.string() }),
+  z.strictObject({
+    kind: z.literal("wrote"),
+    id: z.string(),
+    saved: z
+      .strictObject({
+        dataset: z.string(),
+        revision: z.number(),
+        back: z.boolean().optional(),
+        // A retry, which gets the revision of the write it repeats.
+        replayed: z.boolean().optional(),
+      })
+      .optional(),
+  }),
+  // The newest arrival in a work summary it read.
+  z.strictObject({ kind: z.literal("work"), id: z.number() }),
+  // The files it runs.
+  z.strictObject({ kind: z.literal("files"), digest: z.string() }),
+]);
+export type AppData = z.infer<typeof AppData>;
 export const AppViewEvent = z.discriminatedUnion("kind", [
   CanvasInputEvent,
   z.object({ viewId: AppViewId, kind: z.literal("approval-ended") }).strict(),
@@ -4270,6 +4334,7 @@ export const AppViewEvent = z.discriminatedUnion("kind", [
     kind: z.literal("app-crashed"),
     message: appNoticeLine(500),
   }),
+  z.strictObject({ viewId: AppViewId, kind: z.literal("app-data"), data: AppData }),
   z.strictObject({ viewId: AppViewId, kind: z.literal("app-open-access") }),
   // A preview visitor signed in or out in the app, so the tab opens again as that visitor.
   z.strictObject({
@@ -4734,6 +4799,39 @@ export const CloudAccountUsageResult = z.discriminatedUnion("status", [
   z.object({ status: z.literal("available"), usage: CloudAccountUsage }),
 ]);
 export type CloudAccountUsageResult = z.infer<typeof CloudAccountUsageResult>;
+
+// One of the account's sign-ins, as its server lists it. It never carries a token.
+export const AccountDevice = z.object({
+  sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u),
+  createdAtMs: z.number().int().nonnegative(),
+  client: z.string().max(1024).nullable(),
+  // Null from a server older than this field.
+  kind: z.enum(["phone", "desktop", "browser"]).nullable().catch(null),
+  current: z.boolean(),
+});
+export type AccountDevice = z.infer<typeof AccountDevice>;
+
+// Both requests name the account the window shows, so an answer or a removal never crosses to another one.
+export const AccountDevicesRequest = z.object({ sessionKey: z.string().min(1) }).strict();
+export type AccountDevicesRequest = z.infer<typeof AccountDevicesRequest>;
+export const AccountDevicesResult = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("signed-out") }),
+  z.object({ status: z.literal("unavailable") }),
+  z.object({ status: z.literal("available"), devices: z.array(AccountDevice) }),
+]);
+export type AccountDevicesResult = z.infer<typeof AccountDevicesResult>;
+
+export const AccountDeviceRemoveRequest = AccountDevicesRequest.extend({
+  sessionId: AccountDevice.shape.sessionId,
+}).strict();
+export type AccountDeviceRemoveRequest = z.infer<typeof AccountDeviceRemoveRequest>;
+export const AccountDeviceRemoveResult = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("removed") }),
+  z.object({ status: z.literal("signed-out") }),
+  // The list as read after the failure, or null when that read failed too.
+  z.object({ status: z.literal("not-removed"), devices: z.array(AccountDevice).nullable() }),
+]);
+export type AccountDeviceRemoveResult = z.infer<typeof AccountDeviceRemoveResult>;
 
 // Set while the handoff is a canvas invitation rather than a share link.
 const CanvasInvitationHandoff = z
@@ -6306,7 +6404,7 @@ export type SharedViewPullProgressEvent = z.infer<typeof SharedViewPullProgressE
 export const RefreshSharedViewPayload = z.object({
   workspaceId: WORKSPACE_ID,
   // "held" is a background pull that waits at the relay for news. An open
-  // membership keeps one running in place of the 30 s poll.
+  // shared view keeps one running in place of the 30 s poll.
   trigger: z.enum(["manual", "background", "press-burst", "held"]).optional(),
 });
 export type RefreshSharedViewPayload = z.infer<typeof RefreshSharedViewPayload>;
@@ -6522,7 +6620,10 @@ export const LiveDraftRecoveryRecord = z
   })
   .strict();
 export type LiveDraftRecoveryRecord = z.infer<typeof LiveDraftRecoveryRecord>;
-export const LiveDraftRecoveryChangedEvent = z.object({ workspaceId: WORKSPACE_ID }).strict();
+export const LiveDraftRecoveryChangedEvent = z
+  // `kept` names a page whose unsaved text a version change just set aside.
+  .object({ workspaceId: WORKSPACE_ID, kept: PATH_STRING.optional() })
+  .strict();
 export type LiveDraftRecoveryChangedEvent = z.infer<typeof LiveDraftRecoveryChangedEvent>;
 const SET_ASIDE_DRAFT_KEY = z
   .string()
@@ -7135,6 +7236,9 @@ const RefreshSharedViewSuccessResult = z.object({
   refusedDetail: z.string().nullable(),
   // A held pull that finished: the next one can start now.
   held: z.literal(true).optional(),
+  // The canvas's Room could not be waited on, or can be again after that. The
+  // renderer asks about the Room, which says why or recovers.
+  askRoom: z.literal(true).optional(),
   // The relay ended the hold because this account's level changed. The
   // renderer checks access again.
   levelChanged: z.literal(true).optional(),
@@ -7221,6 +7325,18 @@ export const sharedViewAccessOperations = {
     channel: "desktop:refresh-shared-view",
     payload: RefreshSharedViewPayload,
     result: RefreshSharedViewResult,
+    guard: "trusted-sender",
+  },
+  // Ends the wait of this window's held pull, so what asked next runs now.
+  endSharedViewWait: {
+    capabilityId: "share.view.refresh",
+    scope: "workspace",
+    handlerCheck: {
+      check: "sharedViewsIpc.endSharedViewWait",
+      reason: "The handler ends only a wait this window started for this workspace.",
+    },
+    channel: "desktop:end-shared-view-wait",
+    payload: WorkspaceIdPayload,
     guard: "trusted-sender",
   },
   // Try again on Updating access. After a restart that panel shows with no
@@ -7402,7 +7518,10 @@ const AgentRunRecordSchema = z.object({
   status: z.enum(["running", "complete", "failed", "interrupted"]),
 });
 
-export const StartAgentRunResult = AgentRunRecordSchema;
+export const StartAgentRunResult = AgentRunRecordSchema.extend({
+  // Where a damaged run history was set aside so this run could start.
+  damagedHistory: z.string().optional(),
+});
 export type StartAgentRunResult = z.infer<typeof StartAgentRunResult>;
 
 export const AgentRunStatusResult = z.object({
@@ -7780,6 +7899,9 @@ export const VersionRoundAnswerPayload = z.discriminatedUnion("ready", [
   }),
 ]);
 export type VersionRoundAnswerPayload = z.infer<typeof VersionRoundAnswerPayload>;
+// The workspace whose canvas this window now shows, or null once it left.
+export const JoinVersionRoundsPayload = z.object({ workspaceId: WORKSPACE_ID.nullable() });
+export type JoinVersionRoundsPayload = z.infer<typeof JoinVersionRoundsPayload>;
 
 export const updateOperations = {
   checkForUpdates: {
@@ -9899,6 +10021,23 @@ export const serverAccountOperations = {
     result: CloudAccountUsageResult,
     guard: "trusted-sender",
   },
+  // Where the account is signed in, and ending one of those sign-ins.
+  listAccountDevices: {
+    capabilityId: "account.devices.list",
+    scope: "device",
+    channel: "desktop:list-account-devices",
+    payload: AccountDevicesRequest,
+    result: AccountDevicesResult,
+    guard: "trusted-sender",
+  },
+  removeAccountDevice: {
+    capabilityId: "account.devices.remove",
+    scope: "device",
+    channel: "desktop:remove-account-device",
+    payload: AccountDeviceRemoveRequest,
+    result: AccountDeviceRemoveResult,
+    guard: "trusted-sender",
+  },
   // Homes this account owns on its server that this computer hasn't opened.
   listCloudSyncedHomes: {
     capabilityId: "account.homes.list",
@@ -10123,6 +10262,12 @@ export const windowEvents = {
   captureHolds: {
     channel: "desktop:capture-holds",
     payload: CaptureHoldsEvent,
+    audience: "workspace",
+  },
+  // Main is about to move a file. Each window on the workspace answers with answerEditorDrafts.
+  editorDraftsAsked: {
+    channel: "desktop:editor-drafts-asked",
+    payload: EditorDraftsAskedEvent,
     audience: "workspace",
   },
 } as const satisfies WindowEventTable;
@@ -10358,6 +10503,8 @@ export interface DohcDesktopBridge
   // main asks the window to save its open edits, then says what changed.
   onVersionRound(listener: (message: VersionRoundMessage) => void): () => void;
   answerVersionRound(payload: VersionRoundAnswerPayload): Promise<void>;
+  // Main asks only the windows that joined: the ones whose canvas can answer.
+  joinVersionRounds(payload: JoinVersionRoundsPayload): Promise<void>;
   // A late draft vetoes an approved exit's unload; the renderer tells main
   // the approval is off, and resumes the quit once the user confirms.
   holdQuit(): Promise<void>;

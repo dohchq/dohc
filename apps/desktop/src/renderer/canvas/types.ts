@@ -77,4 +77,6 @@ export interface CanvasContext {
   undoAgentRun?: (target: { agentRunId: string; agentName: string | null }) => void;
   mountContentEpoch?: number;
   versionEpoch?: number;
+  // The version open instead of Main. Its name can come later than its id.
+  openVersion?: { id: string; name?: string } | null;
 }

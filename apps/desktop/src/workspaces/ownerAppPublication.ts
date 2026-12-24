@@ -100,6 +100,18 @@ function discoverAppInputs(
     a < b ? -1 : a > b ? 1 : 0,
   );
 }
+/**
+ * Whether the app in `appRoot` is built from `path`: publishing's own answer for that one file.
+ * `manifest` is its app.publish.json, or null without one. One dohc can't read selects as none does.
+ */
+export function appIsBuiltFrom(appRoot: string, manifest: Uint8Array | null, path: string) {
+  let inputs: readonly string[] | undefined;
+  try {
+    if (manifest)
+      ({ inputs } = parseAppPublicationDeclaration(manifest, appRoot, { folder: [path] }));
+  } catch {}
+  return (inputs ?? discoverAppInputs(appRoot, "", [path], [])).includes(path);
+}
 export interface OwnerPublicationSelection {
   workspaceId: string;
   appRoot: string;
@@ -440,9 +452,17 @@ export async function prepareLocalAppPublication(
 export async function readLocalAppSource(
   input: Pick<OwnerPublicationSelection, "workspaceId" | "appRoot"> & { versionId: string },
   dependencies: SourceDependencies,
-): Promise<{ sourceRevision: string; sourcePaths: string[] }> {
-  const { metadata } = await selectAppSources(input, input.versionId, localAllowed, dependencies);
+): Promise<{ sourceRevision: string; sourcePaths: string[]; datasets: AppDatasetReference[] }> {
+  const { declared, metadata } = await selectAppSources(
+    input,
+    input.versionId,
+    localAllowed,
+    dependencies,
+  );
   return {
+    datasets:
+      declared.datasets?.map(({ reference }) => reference) ??
+      (declared.dataset ? [declared.dataset] : []),
     sourceRevision: metadata.sourceDigest,
     sourcePaths: metadata.files.map((file) => file.path),
   };

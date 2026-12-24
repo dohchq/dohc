@@ -1056,6 +1056,16 @@ export interface SyncRelayStorage {
     input: import("./pushDevices").BindPushDeviceInput,
   ): import("./pushDevices").PushDeviceRow;
   removePushDevice(input: { userId: string; sessionId: string; generation: number }): void;
+  readAndroidPushDevice(input: {
+    userId: string;
+    sessionId: string;
+    vapidKeyId: string;
+    nowMs: number;
+  }): import("./pushDevices").AndroidPushDeviceRow | null;
+  bindAndroidPushDevice(
+    input: import("./pushDevices").BindAndroidPushDeviceInput,
+  ): import("./pushDevices").AndroidPushDeviceRow;
+  removeAndroidPushDevice(input: { userId: string; sessionId: string; generation: number }): void;
   fencePushSession(input: import("./pushDevices").PushSessionFence & { expiresAtMs: number }): void;
   settlePushSessionFence(
     input: import("./pushDevices").PushSessionFence & { revokedExpiresAtMs: number | null },
@@ -1075,6 +1085,8 @@ export interface SyncRelayStorage {
   readNoticeChanges(
     input: import("./notices").ReadNoticeChangesInput,
   ): import("@dohc/workspace-contracts/relay").RelayNoticePage;
+  /** Whether the account's list holds the Notice that ends this agent run. */
+  agentRunEnded(input: Parameters<typeof import("./notices").agentRunEnded>[1]): boolean;
   /** The recipient's Notice change head; zero for a list that never changed. */
   noticeHead(recipientUserId: string): number;
   markNotices(input: import("./notices").MarkNoticesInput): {
@@ -1225,6 +1237,9 @@ export interface SyncRelayStorage {
   }): import("./chatWakes").ChatRunner[];
   /** Every agent the account's computers have in the workspace, by ID, with its name; null when that isn't known. */
   declaredAgentNames(input: { accountId: string; workspaceId: string }): Map<string, string> | null;
+  declaredRunnerName(
+    input: Parameters<typeof import("./chatWakes").declaredRunnerName>[1],
+  ): string | null;
   chatWakeHead(accountId: string): number;
   /** The latest generation of each wake target of messages the phone shows, in the threads it read them in. */
   phoneChatWakes(
@@ -1258,6 +1273,11 @@ export interface SyncRelayStorage {
     limit: number;
   }): import("./accountFeed").AccountFeedLogRow[];
   accountFeedFilePaths(workspaceId: string): Array<{ objectId: string; path: string }>;
+  accountDeletedPageRows(input: {
+    workspaceId: string;
+    before: number;
+    limit: number;
+  }): Array<{ relaySeq: number; objectId: string }>;
   accountFeedJournalRows(input: {
     workspaceId: string;
     after: number;
@@ -2178,19 +2198,16 @@ export interface SyncRelayStorage {
     workspaceId: string,
     threadId: string,
   ): ThreadFileBinding | null | undefined;
-  // Where this object sits right NOW. undefined means the relay has never
-  // seen the object; null means its latest moment deleted it (or named no
-  // readable path). Both deny.
+  // Where main has this object now, by the changes the relay took. undefined
+  // means main never had it; null means it left main's files. Both deny.
   objectCurrentPath(workspaceId: string, objectId: string): string | null | undefined;
   // The object at this path right now, or undefined when none is. The reverse
   // of the lookup above; a thread bound by path is re-proved through it.
   objectIdAtPath(workspaceId: string, path: string): string | undefined;
   // Which object sits at this path, in the one version a share
-  // exposes. `objectIdAtPath` above answers across every version at once, so
-  // a path last touched in a side version resolves to an object that share
-  // never saw — and every lookup below would then be scoped to a version that
-  // object has nothing in. undefined means "nothing is there", which the
-  // submit door refuses rather than minting a create.
+  // exposes. `objectIdAtPath` above answers for main alone. undefined means
+  // "nothing is there", which the submit door refuses rather than minting a
+  // create.
   objectIdAtPathInVersion(input: {
     workspaceId: string;
     versionId: string;
@@ -2369,6 +2386,8 @@ export interface OpenSyncRelayStorageOptions {
   opened?: (part: SyncRelayOpenPart) => void;
   pushConfigured?: boolean;
   apnsConfigured?: boolean;
+  /** With `pushConfigured`, the server key Android phones register with. Absent: the server sends them no alerts. */
+  androidVapidKeyId?: string;
   liveTickets?: LiveTicketStoragePolicy;
   workspaceQuotaBytes?: number;
   /** Each account's limits unless its plan sets them. Unlimited when absent. */

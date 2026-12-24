@@ -1,5 +1,6 @@
 import { appWords } from "@dohc/interface-words/apps";
 import { collectionWords } from "@dohc/interface-words/collections";
+import { confirmWords } from "@dohc/interface-words/confirmations";
 import { documentWords } from "@dohc/interface-words/documents";
 import { workspaceWords } from "@dohc/interface-words/workspace";
 import * as Crypto from "expo-crypto";
@@ -15,6 +16,7 @@ import {
   Plus,
   Search,
   Table2,
+  Trash2,
 } from "../icons";
 import {
   memo,
@@ -121,7 +123,7 @@ export function ServerHome() {
     ]).then(() => setPulling((shown) => (shown === instance ? null : shown)));
   }, [data, apps]);
   const canEditFiles = canWriteFiles(data, current);
-  const lifecycle = useFileLifecycle(current?.name ?? "");
+  const lifecycle = useFileLifecycle(current);
   const [creatingCollection, setCreatingCollection] = useState(false);
   const [capturing, setCapturing] = useState<boolean | QueuedCapture>(false);
   // Upload file sends from above the screens, so its send and Try again outlive leaving All work (UploadProvider.tsx).
@@ -131,7 +133,8 @@ export function ServerHome() {
   const [canCreateSketch, setCanCreateSketch] = useState(false);
   useEffect(() => {
     setCreatingCollection(false);
-    setCapturing(false);
+    // A new capture has its own home, so only a draft of the last workspace goes with it.
+    setCapturing((shown) => shown === true);
   }, [data?.workspaceId, data?.instance]);
   // A workspace switch closes the sheet, so the page is made in the workspace that opened it.
   const openCreate = () =>
@@ -214,6 +217,7 @@ export function ServerHome() {
           workspaceId={current.id}
           workspace={current.name}
           canEditFiles={canEditFiles}
+          listsDeleted={canEditFiles && current.deletedFilesAvailable === true}
           deletingPath={lifecycle.deletingPath}
           openActions={lifecycle.openActions}
           onEditCapture={setCapturing}
@@ -235,22 +239,22 @@ export function ServerHome() {
         </ScrollView>
       )}
       {lifecycle.sheet}
+      {canEditFiles || capturing === true ? (
+        <QuickCaptureSheet
+          open={capturing !== false}
+          draft={typeof capturing === "object" ? capturing : null}
+          onClose={() => setCapturing(false)}
+        />
+      ) : null}
       {canEditFiles ? (
-        <>
-          <QuickCaptureSheet
-            open={capturing !== false}
-            draft={typeof capturing === "object" ? capturing : null}
-            onClose={() => setCapturing(false)}
-          />
-          <NewDocumentCollectionSheet
-            open={creatingCollection}
-            onClose={() => setCreatingCollection(false)}
-            onCreated={(folder) => {
-              setCreatingCollection(false);
-              if (data) router.push(fileRoute("document-collection", data.workspaceId, folder));
-            }}
-          />
-        </>
+        <NewDocumentCollectionSheet
+          open={creatingCollection}
+          onClose={() => setCreatingCollection(false)}
+          onCreated={(folder) => {
+            setCreatingCollection(false);
+            if (data) router.push(fileRoute("document-collection", data.workspaceId, folder));
+          }}
+        />
       ) : null}
     </>
   );
@@ -279,6 +283,7 @@ function Files({
   workspaceId,
   workspace,
   canEditFiles,
+  listsDeleted,
   deletingPath,
   openActions,
   onEditCapture,
@@ -289,6 +294,8 @@ function Files({
   workspaceId: string;
   workspace: string;
   canEditFiles: boolean;
+  /** Whether the server lists deleted pages, which the row under the files opens. */
+  listsDeleted: boolean;
   deletingPath: string | null;
   openActions: ReturnType<typeof useFileLifecycle>["openActions"];
   onEditCapture: (item: QueuedCapture) => void;
@@ -786,12 +793,33 @@ function Files({
       style={{ backgroundColor: theme.bg }}
       {...(refresh ?? {})}
       ListHeaderComponent={HOME_HEADER}
+      ListFooterComponent={listsDeleted ? DELETED_FOOTER : undefined}
       renderItem={renderItem}
     />
   );
 }
 
 const NO_LIST: readonly never[] = [];
+
+function DeletedFilesRow() {
+  const theme = useTheme();
+  const router = useRouter();
+  return (
+    <RowPressable
+      onPress={() => router.push("/deleted-files")}
+      android_ripple={ripple(theme)}
+      style={({ pressed }) => [styles.row, styles.app, styles.deleted, pressFill(theme, pressed)]}
+      accessibilityRole="button"
+    >
+      <Trash2 size={18} color={theme.muted} strokeWidth={1.9} />
+      <Text style={[styles.name, styles.rowMain, { color: theme.ink }]} numberOfLines={1}>
+        {confirmWords.recentlyDeleted}
+      </Text>
+      <ChevronRight size={16} color={theme.subtle} strokeWidth={2} />
+    </RowPressable>
+  );
+}
+const DELETED_FOOTER = <DeletedFilesRow />;
 
 /**
  * An app, which opens once approved, with its review on a button of its own and its newer version's review on Update,
@@ -995,6 +1023,7 @@ const Row = memo(function Row({
 });
 
 const styles = StyleSheet.create({
+  deleted: { marginTop: 16 },
   content: { flexGrow: 1 },
   headerRight: { flexDirection: "row", alignItems: "center" },
   rowWrap: { flexDirection: "row", alignItems: "center", paddingRight: 4 },

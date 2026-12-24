@@ -406,6 +406,8 @@ pub struct StoreCaptureSink {
     automation_claims: std::cell::RefCell<Vec<AutomationClaim>>,
     pending_placement_paths: std::cell::RefCell<Vec<CapturePlacementPath>>,
     pub(crate) unchanged_non_ownable: BTreeSet<String>,
+    /// New spellings of files History had, whose old name this run retired.
+    respelled: BTreeSet<String>,
     /// Lazily loaded-or-created on the first secret capture (TS parity:
     /// `loadSecretDataKey` create branch) so workspaces without secrets never
     /// mint a key file.
@@ -551,6 +553,7 @@ impl StoreCaptureSink {
             automation_claims: std::cell::RefCell::new(Vec::new()),
             pending_placement_paths: std::cell::RefCell::new(Vec::new()),
             unchanged_non_ownable: BTreeSet::new(),
+            respelled: BTreeSet::new(),
             secret_key: None,
             secret_key_failure: None,
             self_writes,
@@ -772,6 +775,12 @@ impl StoreCaptureSink {
                 Err(POLICY_UNAVAILABLE)
             }
         }
+    }
+
+    /// Whether the policy, which tracks `path`, also lets capture record a file
+    /// History doesn't have there yet.
+    fn policy_admits_new_file(&self, path: &str) -> bool {
+        dohc_engine_files::is_access_marker(path) || self.search_policy.admits_new_file(path)
     }
 
     /// Re-read the current disk state for a planned ingest, mirroring the TS
@@ -1284,7 +1293,7 @@ impl StoreCaptureSink {
     /// the actor lets it retire a head capture does not own, such as one a
     /// peer synced, while that head still holds the bytes found at `to`.
     fn retire_respelled_head(
-        &self,
+        &mut self,
         path: &str,
         to: &Respelling,
     ) -> Result<RespelledRetire, CaptureError> {
@@ -1297,7 +1306,12 @@ impl StoreCaptureSink {
             None,
             Some(to),
         ) {
-            Ok(_) => Ok(RespelledRetire::Retired),
+            Ok(retired) => {
+                if retired && self.policy_tracks(path)? {
+                    self.respelled.insert(to.path.clone());
+                }
+                Ok(RespelledRetire::Retired)
+            }
             Err(RESPELLED_RETIRE_WAITS) => Ok(RespelledRetire::Waits),
             Err(error) => Err(error),
         }
@@ -1324,8 +1338,8 @@ impl StoreCaptureSink {
             now_ms: self.now_ms,
             request_id: None,
             only_if_text_head,
-            // The relay writes a folder's marker, so capture never owns it. A
-            // marker the disk shows gone was moved or deleted by the owner,
+            // The relay writes a folder's marker, so capture seldom owns it.
+            // A marker the disk shows gone was moved or deleted by the owner,
             // and the rule must leave its old path too.
             only_if_capture_origin: !(confirm_absent && dohc_engine_files::is_access_marker(path)),
             allow_ydoc_origin,
@@ -1391,6 +1405,11 @@ impl StoreCaptureSink {
     /// reads a secret; the actor refuses any other path.
     fn record_move(&mut self, pair: &MovePair) -> Result<bool, CaptureError> {
         if !self.policy_tracks(&pair.from)? || !self.policy_tracks(&pair.to)? {
+            return Ok(false);
+        }
+        // Moving out of dohc is a deletion, and the add then records nothing. A
+        // file History has moves freely inside a folder the rules leave out.
+        if !self.policy_admits_new_file(&pair.to) && self.policy_admits_new_file(&pair.from) {
             return Ok(false);
         }
         // The same absence a retire confirms.
@@ -1915,6 +1934,7 @@ impl CaptureSink for StoreCaptureSink {
                     (PathClassification::Tracked, Some(normalized)) if normalized == path.as_str()
                 )
                 || !self.policy_tracks(path).unwrap_or(false)
+                || !self.policy_admits_new_file(path)
             {
                 break;
             }
@@ -2034,6 +2054,16 @@ impl CaptureSink for StoreCaptureSink {
             self.self_writes.clear_path(&self.workspace_id, path);
             self.retire_head(path, false, Some("Stopped tracking by policy".to_owned()))?;
             return Ok(IngestOutcome::NotOwned);
+        }
+        if !self.policy_admits_new_file(path) && !self.respelled.contains(path) {
+            let recorded = self.actor.has_file_blocking(
+                self.workspace_id.clone(),
+                self.version_id.clone(),
+                path.to_owned(),
+            );
+            if !recorded.map_err(|_| INGEST_FAILED)? {
+                return Ok(IngestOutcome::NotOwned);
+            }
         }
         // A Changed observation resolves suppression against what the
         // re-read actually contains: a matching TEXT observation suppresses

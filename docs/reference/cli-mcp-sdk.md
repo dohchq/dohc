@@ -200,9 +200,9 @@ Returns `{ ok, app, checks: { name, ok, message?, path? }[] }`. `ok` is true whe
 
 ### `dohc_publish_app`
 
-Verify, approve, launch, and publish a local app, a folder with app.publish.json or only an index.html, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal. Share link: deploy with a stable operationId verifies and publishes in one call, or returns deployReview for the owner to confirm by repeating the call with approvalId and candidateDigest; rollback restores the link's previous version. For a named canvas recipient, list with canvasGrantId, then prepare with shareId, grantId, appRoot and canvas {reference, generation, expectedCurrentPublicationId}. Use null for a first inclusion. Approve only the build the owner chose. Use withdraw to remove it. These need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. On a canvas shared with you by name, use dohc_publish_app for private Personal apps (verifyFrontend with personal: true); copies opened from a share link don't build them. dohc://guides/apps lists every action, staging with Collection changes, and Personal apps.
+Verify, approve, launch, and publish a local app, a folder with app.publish.json or only an index.html, as its owner on this computer. verifyFrontend takes exactly one of appRoot or publicationId, then compiles and runs the app in dohc's offline sandbox against an empty ephemeral Collection without changing live data; run it before you approve or hand over an app. Local: prepareLocal, approve, then launchLocal, for an app that stays within its active approval or a new one that uses no data. A person approves any other access in dohc under App access; approve refuses it here, so say what is waiting and stop. Share link: deploy with a stable operationId verifies and publishes in one call, or returns deployReview for the owner to confirm by repeating the call with approvalId and candidateDigest; rollback restores the link's previous version. For a named canvas recipient, list with canvasGrantId, then prepare with shareId, grantId, appRoot and canvas {reference, generation, expectedCurrentPublicationId}. Use null for a first inclusion. Approve only the build the owner chose. Use withdraw to remove it. These need a workspace that syncs with a server (see dohc_workspace_status). A link URL is a bearer credential: keep its secret yourself, never send it to dohc, and append the returned appQuery before the URL's fragment. On a canvas shared with you by name, use dohc_publish_app for private Personal apps (verifyFrontend with personal: true); copies opened from a share link don't build them. dohc://guides/apps lists every action, staging with Collection changes, and Personal apps.
 
-- `request`: `{ action: "verifyFrontend", workspaceId?: string, appRoot?: string, publicationId?: SHA-256 hex, versionId?: string, expectStartupBackend?: ({ op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string })[], steps?: ({ kind: "waitFor", selector: string, textIncludes?: string } | { kind: "fill", selector: string, value: string } | { kind: "click", selector: string, expectBackend?: { op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string } })[], timeoutMs?: integer, seed?: ({ kind: "invoke", dataset?: string, operation: string, input?: any JSON } | { kind: "record", fields: { [key: string]: any JSON } })[], exampleData?: boolean, personal?: true } | { action: "createLink", workspaceId?: string, appRoot: string, paths?: string[], access?: "view" | "comment" | "edit", operationId: UUID, agentLabel?: string } | { action: "personalFolder", workspaceId?: string, open?: boolean } | { action: "offer", workspaceId?: string, appRoot: string, operationId: UUID } | { action: "listLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "checkLocal", workspaceId?: string, appRoot: string, versionId?: string, sourceIfApproved?: boolean } | { action: "prepareLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "stage", workspaceId?: string, appRoot: string, migrations?: { [key: string]: string }, agentLabel?: string } | { action: "listStaged", workspaceId?: string, appRoot?: string } | { action: "approveStaged", workspaceId?: string, stageId: UUID, reviewDigest: SHA-256 hex, agentLabel?: string } | { action: "discardStaged", workspaceId?: string, stageId: UUID } | { action: "updateIsland", workspaceId?: string, check?: boolean } | { action: "launchLocal", workspaceId?: string, publicationId: SHA-256 hex } | { action: "list", workspaceId?: string, canvasGrantId?: string, appRoot?: string, cursor?: SHA-256 hex } | { action: "prepare", workspaceId?: string, appRoot: string, canvas?: { reference: string, generation: integer, expectedCurrentPublicationId: SHA-256 hex | null }, shareId: string, grantId: string } | { action: "approve", workspaceId?: string, approvalId: UUID, candidateDigest: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "deploy", workspaceId?: string, appRoot: string, operationId: UUID, shareId?: string, grantId?: string, approvalId?: UUID, candidateDigest?: SHA-256 hex, expectedCurrentPublicationId?: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "rollback", workspaceId?: string, appRoot: string, publicationId?: SHA-256 hex, shareId?: string, grantId?: string, approvalId?: UUID, candidateDigest?: SHA-256 hex, expectedCurrentPublicationId?: SHA-256 hex, agentLabel?: string } | { action: "cancel", workspaceId?: string, approvalId: UUID } | { action: "withdraw", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "revokeCollection", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "reviewReactivation", workspaceId?: string, publicationId: SHA-256 hex } | { action: "users", workspaceId?: string, shareId: string, afterAppUserId?: UUID, limit?: integer } | { action: "removeUser", workspaceId?: string, shareId: string, appUserId: UUID }`. Required.
+- `request`: `{ action: "verifyFrontend", workspaceId?: string, appRoot?: string, publicationId?: SHA-256 hex, versionId?: string, expectStartupBackend?: ({ op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string })[], steps?: ({ kind: "waitFor", selector: string, textIncludes?: string } | { kind: "fill", selector: string, value: string } | { kind: "click", selector: string, expectBackend?: { op?: "backend.invoke" | "backend.attempt" | "backend.upload" | "backend.file" | "backend.external" | "collection.list" | "collection.create" | "host.copy" | "host.print" | "host.notice" | "host.crashed" | "host.openCollection" | "host.workSummary" | "host.openAccess" | "host.askAgent" | "host.openFile" | "host.appUser" | "host.signIn" | "host.signOut" | "unknown", operation?: string, status?: integer, refusalCode?: string } })[], timeoutMs?: integer, seed?: ({ kind: "invoke", dataset?: string, operation: string, input?: any JSON } | { kind: "record", fields: { [key: string]: any JSON } })[], exampleData?: boolean, personal?: true } | { action: "createLink", workspaceId?: string, appRoot: string, paths?: string[], access?: "view" | "comment" | "edit", operationId: UUID, agentLabel?: string } | { action: "personalFolder", workspaceId?: string, open?: boolean } | { action: "offer", workspaceId?: string, appRoot: string, operationId: UUID } | { action: "listLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "checkLocal", workspaceId?: string, appRoot: string, versionId?: string, sourceIfApproved?: boolean } | { action: "prepareLocal", workspaceId?: string, appRoot: string, versionId?: string } | { action: "stage", workspaceId?: string, appRoot: string, migrations?: { [key: string]: string }, agentLabel?: string } | { action: "listStaged", workspaceId?: string, appRoot?: string } | { action: "approveStaged", workspaceId?: string, stageId: UUID, reviewDigest: SHA-256 hex, approvalRevision?: integer, agentLabel?: string } | { action: "discardStaged", workspaceId?: string, stageId: UUID } | { action: "updateIsland", workspaceId?: string, check?: boolean } | { action: "launchLocal", workspaceId?: string, publicationId: SHA-256 hex } | { action: "list", workspaceId?: string, canvasGrantId?: string, appRoot?: string, cursor?: SHA-256 hex } | { action: "prepare", workspaceId?: string, appRoot: string, canvas?: { reference: string, generation: integer, expectedCurrentPublicationId: SHA-256 hex | null }, shareId: string, grantId: string } | { action: "approve", workspaceId?: string, approvalId: UUID, candidateDigest: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "deploy", workspaceId?: string, appRoot: string, operationId: UUID, shareId?: string, grantId?: string, approvalId?: UUID, candidateDigest?: SHA-256 hex, expectedCurrentPublicationId?: SHA-256 hex, agentLabel?: string, linkReads?: ({ operationId: UUID, fieldIds: UUID[] })[] } | { action: "rollback", workspaceId?: string, appRoot: string, publicationId?: SHA-256 hex, shareId?: string, grantId?: string, approvalId?: UUID, candidateDigest?: SHA-256 hex, expectedCurrentPublicationId?: SHA-256 hex, agentLabel?: string } | { action: "cancel", workspaceId?: string, approvalId: UUID } | { action: "withdraw", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "revokeCollection", workspaceId?: string, publicationId: SHA-256 hex, expectedAuthorityRevision: integer } | { action: "reviewReactivation", workspaceId?: string, publicationId: SHA-256 hex } | { action: "users", workspaceId?: string, shareId: string, afterAppUserId?: UUID, limit?: integer } | { action: "removeUser", workspaceId?: string, shareId: string, appUserId: UUID }`. Required.
 
 Returns the requested action's result, listed under [`dohc app`](#dohc-app). `createLink` and a first-publish `deploy` each return a bearer link `url` once: `createLink` in `linkCreated`, and `deploy` in `deployed` as `appUrl` with `bearerWarning`. Later `deploy` updates and `rollback` never return the bearer URL. `urlUnavailable` includes `grantId` so the owner can end it in dohc. Link approval returns `published` with `appQuery` (`?app=<publicationId>`), never the link URL. An app for a named canvas recipient returns no `appQuery`. Append `appQuery` before the fragment of any link URL, including one returned by `createLink` or first-publish `deploy`. Keep the link secret yourself.
 
@@ -997,7 +997,7 @@ Changes the workspace, so a shared view does not offer it.
 
 - `name`: `string`. Required.
 
-Returns `{ ok: true, version: { id, name } } | { ok: false, reason }`.
+Returns `{ ok: true, version: { id, name }, keptPages? } | { ok: false, reason }`.
 
 ### `dohc_switch_version`
 
@@ -1007,7 +1007,7 @@ Changes the workspace, so a shared view does not offer it.
 
 - `version`: `string`. Required.
 
-Returns `{ ok: true, version: { id, name }, changedFileCount } | { ok: false, reason }`.
+Returns `{ ok: true, version: { id, name }, changedFileCount, keptPages? } | { ok: false, reason }`.
 
 ### `dohc_compare_version`
 
@@ -1028,7 +1028,7 @@ Changes the workspace, so a shared view does not offer it.
 
 - `version`: `string`. Required.
 
-Returns `{ ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
+Returns `{ ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId, keptPages? } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 ### `dohc_update_version`
 
@@ -1038,7 +1038,7 @@ Changes the workspace, so a shared view does not offer it.
 
 - `version`: `string`. Required.
 
-Returns `{ ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId, skippedProtectedFileCount } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
+Returns `{ ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId, keptPages?, skippedProtectedFileCount } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 ### `dohc_archive_version`
 
@@ -1070,7 +1070,7 @@ Changes the workspace, so a shared view does not offer it.
 - `conflictId`: `string`. Required.
 - `resolution`: `{ keep: "current" | "incoming" } | { keep: "combined", text: string }`. Required.
 
-Returns `{ ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
+Returns `{ ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId, keptPages? } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 ### `dohc_list_changes`
 
@@ -3328,32 +3328,32 @@ Optional versionId names a version from Versions. It defaults to the active vers
 - `appRoot`: `string`. Required.
 - `versionId`: `string`
 
-Returns `{ kind: "localListed", publications: ({ publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true })[], history?: { publicationId, appRoot, sourceRevision, savedAtMs }[] }`.
+Returns `{ kind: "localListed", publications: ({ publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, accessApproval?, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, accessApproval?, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, accessApproval?, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, accessApproval? })[], history?: { publicationId, appRoot, sourceRevision, savedAtMs }[] }`.
 
 #### `dohc app checkLocal`
 
 Show an app's approval here and if its source changed.
 
-review is unapproved, approved, changed once the source differs from the approval, or unchecked when the source could not be read. sourceError says why. approval is the approved row, and ended lists this app's rows no longer approved. staged is a staged review that waits on Main; approveStaged takes its stageId. Reading the source first captures edits not yet saved to history. Set sourceIfApproved to true to skip it for an app with no approval here. It fails when this computer's approvals or staged reviews can't be read. Optional versionId names a version from Versions. It defaults to the active version. Apps on a version other than Main open as read-only previews and change no Collection.
+review is unapproved, approved, changed once the source differs from the approval, or unchecked when the source could not be read. sourceError says why. approval is the approved row, and ended lists this app's rows no longer approved. staged is a staged review that waits on Main; approveStaged takes its stageId. accessApproval on a row says who gave the app its access: person, agent, or unknown. An update within that access keeps it. collectionsChanged means the app now uses another Collection than its approval names, or one with newer rules; preparing the same source again takes them. active is false once those rules stopped the approved version. Reading the source first captures edits not yet saved to history. Set sourceIfApproved to true to skip it for an app with no approval here. It fails when this computer's approvals or staged reviews can't be read. Optional versionId names a version from Versions. It defaults to the active version. Apps on a version other than Main open as read-only previews and change no Collection.
 
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`. Required.
 - `versionId`: `string`
 - `sourceIfApproved`: `boolean`
 
-Returns `{ kind: "localChecked", appRoot, review, approval: { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true } | null, ended: ({ publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true })[], history?: { publicationId, appRoot, sourceRevision, savedAtMs }[], source?: { sourceRevision, sourcePaths }, sourceError?, staged?: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true } }`.
+Returns `{ kind: "localChecked", appRoot, review, approval: { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, accessApproval?, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, accessApproval?, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, accessApproval?, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, accessApproval? } | null, ended: ({ publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, accessApproval?, datasetCapability } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, accessApproval?, datasetCapabilities } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, accessApproval?, collectionCapability, pendingCreates } | { publicationId, authorityRevision, appRoot, sourceRevision, approved, active, versionId, external?, workSummary?, agent?: true, signIn?: true, accessApproval? })[], history?: { publicationId, appRoot, sourceRevision, savedAtMs }[], source?: { sourceRevision, sourcePaths }, sourceError?, collectionsChanged?: true, collectionsUnchecked?: true, staged?: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, change?, approvalRevision?, externalNetwork: true } }`.
 
 #### `dohc app prepareLocal`
 
 Prepare an app to open on this computer.
 
-Review the source and any Collection access it asks for, then approve. The app folder holds app.publish.json, or only an index.html with nothing to build, which gets no workspace data. Optional versionId names a version from Versions. It defaults to the active version. Apps on a version other than Main open as read-only previews and change no Collection.
+Review the source and any Collection access it asks for, then approve an app that stays within its active approval, or a new one that uses no data. The app folder holds app.publish.json, or only an index.html with nothing to build, which gets no workspace data. change lists what the build adds to its approval's access and what it drops. approve accepts it only when adds is empty. A new app that uses data, one that asks for more than its active approval allows, or one whose approval was removed waits for a person, who approves it in dohc under App access. approve and approveStaged refuse it from the CLI and MCP. Say what is waiting, then stop. Optional versionId names a version from Versions. It defaults to the active version. Apps on a version other than Main open as read-only previews and change no Collection.
 
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`. Required.
 - `versionId`: `string`
 
-Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access }, sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true, local?: true }` or `{ kind: "staged", stage: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true } }`.
+Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access }, sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, signIn?: true, change?: { adds, drops }, externalNetwork: true, local?: true }` or `{ kind: "staged", stage: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, change?, approvalRevision?, externalNetwork: true } }`.
 
 #### `dohc app stage`
 
@@ -3366,7 +3366,7 @@ Reads app.publish.json and each bound Collection without writing workspace files
 - `migrations`: `{ [key: string]: string }`
 - `agentLabel`: `string`
 
-Returns `{ kind: "staged", stage: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true } }`.
+Returns `{ kind: "staged", stage: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, change?, approvalRevision?, externalNetwork: true } }`.
 
 #### `dohc app listStaged`
 
@@ -3377,17 +3377,18 @@ Pass optional appRoot to filter to one app folder.
 - `workspaceId`: `string`. Required.
 - `appRoot`: `string`
 
-Returns `{ kind: "stagedListed", stages: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true }[] }`.
+Returns `{ kind: "stagedListed", stages: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, change?, approvalRevision?, externalNetwork: true }[] }`.
 
 #### `dohc app approveStaged`
 
 Approve a staged review, applying its Collections and approving the app.
 
-Set `stageId` to `stage.stageId` from `stage`. Set `reviewDigest` to `stage.reviewDigest` from `stage`. Applies each staged Collection change with durable receipts so interrupted runs resume cleanly, then activates the reviewed app bundle. agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.
+Set `stageId` to `stage.stageId` from `stage`. Set `reviewDigest` to `stage.reviewDigest` from `stage`. Applies each staged Collection change with durable receipts so interrupted runs resume cleanly, then activates the reviewed app bundle. A new app that uses data, one that asks for more than its active approval allows, or one whose approval was removed waits for a person, who approves it in dohc under App access. approve and approveStaged refuse it from the CLI and MCP. Say what is waiting, then stop. agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.
 
 - `workspaceId`: `string`. Required.
 - `stageId`: `UUID`. Required.
 - `reviewDigest`: `SHA-256 hex`. Required.
+- `approvalRevision`: `integer`
 - `agentLabel`: `string`
 
 Returns `{ kind: "stagedApproved", stageId, publicationId, authorityRevision, collectionsApplied: { action, datasetId, revision, revisionSha256 }[] }`.
@@ -3412,7 +3413,7 @@ Pass check true to read the state only: none (no approved island), current, or a
 - `workspaceId`: `string`. Required.
 - `check`: `boolean`
 
-Returns `{ kind: "islandUpdate", state, finish?, notes?, changed?, refusal?, stage?: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true } }`.
+Returns `{ kind: "islandUpdate", state, finish?, notes?, changed?, refusal?, stage?: { stageId, appRoot, reviewDigest, createdAtMs, sourceRevision, sourcePaths, likelySecrets, collections, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, change?, approvalRevision?, externalNetwork: true } }`.
 
 #### `dohc app launchLocal`
 
@@ -3450,13 +3451,13 @@ For a link, shareId and grantId come from createLink. Review the result, then ap
 - `shareId`: `string`. Required.
 - `grantId`: `string`. Required.
 
-Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access }, sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true, local?: true }` or `{ kind: "canvasPrepared", approvalId, candidateDigest, appRoot, sourceRevision, capabilities, canvas: { reference, generation, expectedCurrentPublicationId }, shareId, grantId, externalNetwork: false }`.
+Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access }, sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, signIn?: true, change?: { adds, drops }, externalNetwork: true, local?: true }` or `{ kind: "canvasPrepared", approvalId, candidateDigest, appRoot, sourceRevision, capabilities, canvas: { reference, generation, expectedCurrentPublicationId }, shareId, grantId, externalNetwork: false }`.
 
 #### `dohc app approve`
 
 Publish a prepared app.
 
-Set `approvalId` to `approvalId` from `prepare`. Set `candidateDigest` to `candidateDigest` from `prepare`. Take approvalId and candidateDigest from prepare, prepareLocal, or reviewReactivation. Append the returned appQuery before the fragment of any link URL, including one returned by createLink. For linkReads, select operationId from the prepared dataset capability's operations and fieldIds from each operation's fields[].fieldId. These selections expose reads to link holders. agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.
+Set `approvalId` to `approvalId` from `prepare`. Set `candidateDigest` to `candidateDigest` from `prepare`. Take approvalId and candidateDigest from prepare, prepareLocal, or reviewReactivation. Append the returned appQuery before the fragment of any link URL, including one returned by createLink. A new app that uses data, one that asks for more than its active approval allows, or one whose approval was removed waits for a person, who approves it in dohc under App access. approve and approveStaged refuse it from the CLI and MCP. Say what is waiting, then stop. For linkReads, select operationId from the prepared dataset capability's operations and fieldIds from each operation's fields[].fieldId. These selections expose reads to link holders. agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.
 
 - `workspaceId`: `string`. Required.
 - `approvalId`: `UUID`. Required.
@@ -3483,7 +3484,7 @@ Runs verifyFrontend, then prepares the app. An update with the same access and n
 - `agentLabel`: `string`
 - `linkReads`: `({ operationId: UUID, fieldIds: UUID[] })[]`
 
-Returns `{ kind: "deployed", first, unchanged?: true, publicationId, authorityRevision, previousPublicationId, appQuery, appUrl?, access, bearerWarning?, verification: { ok: true, diagnostics } }` or `{ kind: "deployReview", reason, approvalId, candidateDigest, review: { appRoot, versionId, sourceRevision, audience?, sourcePaths, likelySecrets, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true, local?: true }, changes?: { addedDatasetIds, changedDatasetIds, addedOperationNames }, likelySecrets?: { path, prefix }[], expiresAtMs }` or `{ kind: "needsSync", reason }`.
+Returns `{ kind: "deployed", first, unchanged?: true, publicationId, authorityRevision, previousPublicationId, appQuery, appUrl?, access, bearerWarning?, verification: { ok: true, diagnostics } }` or `{ kind: "deployReview", reason, approvalId, candidateDigest, review: { appRoot, versionId, sourceRevision, audience?, sourcePaths, likelySecrets, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, change?, externalNetwork: true, local?: true }, changes?: { addedDatasetIds, changedDatasetIds, addedOperationNames }, likelySecrets?: { path, prefix }[], expiresAtMs }` or `{ kind: "needsSync", reason }`.
 
 #### `dohc app rollback`
 
@@ -3501,7 +3502,7 @@ Defaults to the newest version the live one replaced, skipping versions the serv
 - `expectedCurrentPublicationId`: `SHA-256 hex`
 - `agentLabel`: `string`
 
-Returns `{ kind: "rolledBack", publicationId, authorityRevision, replacedPublicationId, appQuery }` or `{ kind: "deployReview", reason, approvalId, candidateDigest, review: { appRoot, versionId, sourceRevision, audience?, sourcePaths, likelySecrets, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true, local?: true }, changes?: { addedDatasetIds, changedDatasetIds, addedOperationNames }, likelySecrets?: { path, prefix }[], expiresAtMs }` or `{ kind: "needsSync", reason }`.
+Returns `{ kind: "rolledBack", publicationId, authorityRevision, replacedPublicationId, appQuery }` or `{ kind: "deployReview", reason, approvalId, candidateDigest, review: { appRoot, versionId, sourceRevision, audience?, sourcePaths, likelySecrets, capabilities, external?, workSummary?: true, agent?: true, signIn?: true, change?, externalNetwork: true, local?: true }, changes?: { addedDatasetIds, changedDatasetIds, addedOperationNames }, likelySecrets?: { path, prefix }[], expiresAtMs }` or `{ kind: "needsSync", reason }`.
 
 #### `dohc app cancel`
 
@@ -3547,7 +3548,7 @@ Review the result, then approve.
 - `workspaceId`: `string`. Required.
 - `publicationId`: `SHA-256 hex`. Required.
 
-Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access }, sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, signIn?: true, externalNetwork: true, local?: true }`.
+Returns `{ kind: "prepared", approvalId, candidateDigest, appRoot, versionId, sourceRevision, audience?: { shareId, grantId, selector, access }, sourcePaths, likelySecrets: { path, prefix }[], capabilities, external?, workSummary?: true, agent?: true, signIn?: true, change?: { adds, drops }, externalNetwork: true, local?: true }`.
 
 #### `dohc app users`
 
@@ -3757,7 +3758,7 @@ dohc version create <name> [options]
 
 Create a version from the active one and switch to it.
 
-With `--json`, prints `{ schemaVersion, ok: true, version: { id, name } }` or `{ schemaVersion, ok: false, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, keptPages? }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc version switch`
 
@@ -3769,7 +3770,7 @@ Switch the workspace folder to a version.
 
 Name a version by its name or ID, as version list prints them.
 
-With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, changedFileCount }` or `{ schemaVersion, ok: false, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, changedFileCount, keptPages? }` or `{ schemaVersion, ok: false, reason }`.
 
 #### `dohc version merge`
 
@@ -3781,7 +3782,7 @@ Merge a version into Main.
 
 Only versions made from Main can merge into Main. Prints the open conflicts the merge leaves.
 
-With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId, keptPages? }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 #### `dohc version update`
 
@@ -3793,7 +3794,7 @@ Bring Main's changes into a version made from Main.
 
 Prints the open conflicts the update leaves. A protected file both sides changed stays as the version has it.
 
-With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId, skippedProtectedFileCount }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId, keptPages?, skippedProtectedFileCount }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 #### `dohc version archive`
 
@@ -3832,7 +3833,7 @@ Use - to read the combined text from stdin. Give exactly one of --keep, --text o
 - `--keep <side>`: Keep current or incoming, as version conflicts names the sides.
 - `--text <text>`: Replace both sides with this combined text.
 
-With `--json`, prints `{ schemaVersion, ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId, keptPages? }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 ### `dohc automation`
 

@@ -983,7 +983,7 @@ pub const YDOC_ORIGIN: &str = "ydoc";
 /// crate's `MAX_CAPTURE_BINARY_BYTES`. Replication applies it too: blob ingest
 /// and share replay both refuse a binary above this ceiling. The storage blob
 /// cap (64 MiB) is what remains for writers neither path covers.
-pub const MAX_CAPTURE_BINARY_FILE_BYTES: usize = 10 * 1024 * 1024;
+pub const MAX_CAPTURE_BINARY_FILE_BYTES: usize = dohc_engine_storage::MAX_ORDINARY_FILE_BYTES;
 
 /// Record observed binary content without admission, in the caller's transaction.
 ///
@@ -1572,12 +1572,13 @@ fn capture_manifest_seed_in(
         }
         entries.push(CaptureManifestSeedEntry { path, size, sha256 });
     }
-    // The relay writes folder markers, so their heads are never capture
-    // heads. A placed one still belongs here: a folder renamed while dohc
-    // was closed must retire its old marker. A pulled marker has no job,
-    // so one the desktop had yet to place counts as placed and is retired
-    // too; the relay keeps its folder ruled while it has files. SQL LIKE
-    // folds ASCII only, so is_access_marker picks the markers.
+    // The relay writes folder markers, so their heads are capture's only
+    // after going along with a respelled folder. A placed one still belongs
+    // here: a folder renamed while dohc was closed must retire its old marker.
+    // A pulled marker has no job, so one the desktop had yet to place counts
+    // as placed and is retired too; the relay keeps its folder ruled while it
+    // has files. SQL LIKE folds ASCII only, so is_access_marker picks the
+    // markers.
     let mut markers = conn
         .prepare(
             "SELECT a.path, s.blob_sha256, tb.byte_length FROM path_aliases a \

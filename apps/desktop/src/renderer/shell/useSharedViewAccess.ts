@@ -18,7 +18,10 @@ export function useSharedViewAccess(input: {
   relayFailed?: boolean;
   admission: { readonly superseded: boolean };
   onVerified(result: CheckSharedViewAccessResult): void;
-  pull(pressBurst?: boolean): Promise<SharedViewPulled>;
+  // `hold`: the pull may wait at the relay for news.
+  pull(pressBurst: boolean, hold: boolean): Promise<SharedViewPulled>;
+  // Ends that wait, so what is asked during it runs now.
+  endWait(): void;
   followStatedLevel(): Promise<unknown>;
   onPersistentFailure(error: unknown): void;
 }): SharedViewAccessScheduler {
@@ -42,6 +45,12 @@ export function useSharedViewAccess(input: {
     let queuedAccess = false;
     let queuedPull = false;
     let queuedBurst = false;
+    let holding = false;
+    // Whatever ends the reason for a wait ends the wait, in the workspace it began in.
+    const stopWaiting = () => {
+      if (holding) input.endWait();
+      holding = false;
+    };
     const isCurrent = () =>
       !disposed &&
       !input.admission.superseded &&
@@ -90,12 +99,21 @@ export function useSharedViewAccess(input: {
           const pullShare = async () => {
             if (!pull) return;
             const startedAt = Date.now();
-            const pulled = await latest.current.pull(pressBurst);
+            // The probes after a button press run on time, so nothing waits before the last.
+            holding = !pressBurst && buttonPulls.length === 0;
+            let pulled: SharedViewPulled;
+            try {
+              pulled = await latest.current.pull(pressBurst, holding);
+            } finally {
+              holding = false;
+            }
             if (!isCurrent() || startedEpoch !== epoch) return unverified();
             failures = 0;
             // A pull that answers at once still waits a second before the next.
             nextPullAt =
-              pulled === "other" ? Date.now() + 30_000 : Math.max(Date.now(), startedAt + 1_000);
+              pulled === "other" && !(pressBurst && buttonPulls.length === 0)
+                ? Date.now() + 30_000
+                : Math.max(Date.now(), startedAt + 1_000);
             levelChanged = pulled === "level-changed";
           };
           // Access verification must not delay the opening pull.
@@ -146,6 +164,7 @@ export function useSharedViewAccess(input: {
     ): Promise<CheckSharedViewAccessResult> => {
       if (!isCurrent() || !visible() || paused) return Promise.resolve(unverified());
       if (!inFlight) return check(access, pull, pressBurst);
+      stopWaiting();
       queuedAccess ||= access;
       queuedPull ||= pull;
       queuedBurst ||= pressBurst;
@@ -186,6 +205,7 @@ export function useSharedViewAccess(input: {
         buttonPulls = [];
         queuedBurst = false;
         clearTimer();
+        stopWaiting();
       }
     };
     window.addEventListener("focus", onFocus);
@@ -197,6 +217,7 @@ export function useSharedViewAccess(input: {
       queuedBurst = false;
       paused = phase === "changing";
       clearTimer();
+      stopWaiting();
       if (phase === "ready") onReset();
     });
     const stopButtons = onAutomationButtonResult(input.workspaceId, (kind) => {
@@ -207,11 +228,13 @@ export function useSharedViewAccess(input: {
       }
       buttonPulls = [2_000, 5_000, 10_000, 20_000].map((delay) => Date.now() + delay);
       if (!inFlight) schedule();
+      else stopWaiting();
     });
     void request(true, true);
     return () => {
       disposed = true;
       clearTimer();
+      stopWaiting();
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("online", onReset);
       document.removeEventListener("visibilitychange", onVisibility);

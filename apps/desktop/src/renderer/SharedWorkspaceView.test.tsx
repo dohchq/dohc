@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useContext, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   RefreshSharedViewPayload,
@@ -16,6 +17,7 @@ import type { RefreshCauses } from "./refreshCauses";
 import { reportTextSave } from "./shell/useDocumentSaveNotices";
 import { registerPendingEditorDraft } from "./pendingEditorDrafts";
 import { RecoveryCloseGuard } from "./RecoveryCloseGuard";
+import { ShareEditStands } from "./shell/shareAccessCheck";
 import { SharedWorkspaceView } from "./SharedWorkspaceView";
 import { collectionChangesAdmitted } from "./collectionChangeShells";
 import { bridgeMock } from "./workbench/chatBridgeMock.testHarness";
@@ -62,6 +64,7 @@ vi.mock("./FileInspector", () => ({
       data-level={props.levelMark?.label}
       title={props.levelMark?.title}
     >
+      <EditStands />
       {/* A page's [[Steps#plan]] link, as the page reports it. */}
       <button
         type="button"
@@ -220,8 +223,9 @@ const UNCHANGED = (_payload: RefreshSharedViewPayload): RefreshSharedViewResult 
 let refreshResult = UNCHANGED;
 const known: Record<string, (...args: never[]) => unknown> = {
   openWorkspace: async () => ({}),
+  fileTokens: async ({ paths }: { paths: string[] }) => ({ tokens: paths.map(() => "1") }),
   listWorkspaceFiles: async () => ({
-    files: files.map((path) => ({ path })),
+    files: files.map((path) => ({ path, kind: "file" })),
     visibility: { status: "ready", rules: [] },
   }),
   dataset: async () => ({ kind: "list", datasets: [], nextCursor: null }),
@@ -266,6 +270,16 @@ function show(
   );
 }
 const inspector = () => screen.getByTestId("inspector");
+// What a page asks before it blames a lost connection.
+function EditStands() {
+  const ask = useContext(ShareEditStands);
+  const [answer, setAnswer] = useState<boolean | null>(null);
+  return (
+    <button type="button" onClick={() => void ask?.().then(setAnswer)}>
+      {answer === null ? "Edit stands?" : `Edit stands: ${answer}`}
+    </button>
+  );
+}
 
 beforeEach(() => {
   fakes.clear();
@@ -372,6 +386,26 @@ it("takes writes back as soon as an access check reads a lower level", async () 
   await waitFor(() => expect(inspector().dataset.editable).toBe("false"));
   expect(screen.getByTestId("shared-view-banner").dataset.access).toBe("comment");
   expect(mocks.writeAccess).toHaveBeenLastCalledWith(ID, expect.stringContaining("changed"));
+});
+
+it("knows Edit still stands for someone whose edits reach only some folders", async () => {
+  fake("checkSharedViewAccess").mockResolvedValue({ status: "current", access: "view" });
+  render(show(withShare({ access: "view", membership: true, canSendChanges: true })));
+  fireEvent.click(await screen.findByRole("button", { name: "Notes.md" }));
+  fireEvent.click(screen.getByRole("button", { name: "Edit stands?" }));
+  expect(await screen.findByText("Edit stands: true")).toBeTruthy();
+});
+
+it("says who changed this person's access and to what, once for each change", async () => {
+  fake("checkSharedViewAccess").mockResolvedValue({ status: "current", access: "view" });
+  const view = render(show(withShare({ access: "edit" })));
+  const notices = () => screen.queryByTestId("notices")?.textContent ?? "";
+  await waitFor(() => expect(notices()).toContain("Grace changed your access to View."));
+  expect(screen.getByTestId("shared-view-banner").dataset.access).toBe("view");
+  // The registry then says the same, which is no second change.
+  view.rerender(show(withShare({ access: "view" })));
+  await act(async () => undefined);
+  expect(notices().split("changed your access")).toHaveLength(2);
 });
 
 it("lists the files again and rereads the open file after a Refresh that changed files", async () => {
@@ -1010,6 +1044,62 @@ it("opens a list the canvas share includes on its widget, and leaves how it is s
     expect(within(viewed).getByTestId("doc-collection").dataset.readonly).toBe("true"),
   );
   expect(edges(viewed)).toBe(0);
+});
+
+it("shows a received canvas's background picture and runs its page only once the person starts it", async () => {
+  const canvasId = crypto.randomUUID();
+  const folder = `canvas-${canvasId}`;
+  const page = `${folder}/canvas.background.html`;
+  files = [`${folder}/canvas.dohc.json`, page, `${folder}/canvas.background.png`];
+  const layout = {
+    version: 1,
+    id: canvasId,
+    title: "Fair",
+    channelName: "Fair room",
+    roomId: "room-1",
+    cards: [],
+  };
+  fake("readWorkspaceText").mockImplementation(async (input: { relativePath: string }) => ({
+    text: input.relativePath === page ? "<p>waves</p>" : JSON.stringify(layout),
+    truncated: false,
+    contentHash: "h1",
+  }));
+  fake("visualPreview").mockImplementation(async (input: { action: string }) =>
+    input.action === "open"
+      ? { kind: "opened", token: "0".repeat(64), url: "http://preview/1" }
+      : { kind: "closed" },
+  );
+  const activity = new Set<(event: { workspaceId: string; paths: string[] }) => void>();
+  fake("onWorkspaceActivity").mockImplementation((listener) => {
+    activity.add(listener);
+    return () => activity.delete(listener);
+  });
+  const change = (next: string[]) => {
+    files = next;
+    act(() => activity.forEach((listener) => listener({ workspaceId: ID, paths: [page] })));
+  };
+  render(show(withShare({ access: "view" })));
+  const canvas = await screen.findByRole("region", { name: "Fair" });
+  const play = await within(canvas).findByRole("button", { name: "Play background" });
+  expect(canvas.querySelector(".cv-backdrop img")?.getAttribute("src")).toContain(
+    `${folder}/canvas.background.png`,
+  );
+  expect(called("visualPreview")).toEqual([]);
+  expect(called("readWorkspaceText")).not.toContainEqual([{ workspaceId: ID, relativePath: page }]);
+  fireEvent.click(play);
+  await within(canvas).findByTitle("Canvas background");
+  fireEvent.click(within(canvas).getByRole("button", { name: "Stop background" }));
+  expect(within(canvas).queryByTitle("Canvas background")).toBeNull();
+
+  // One the owner deletes and writes again waits for another start.
+  fireEvent.click(within(canvas).getByRole("button", { name: "Play background" }));
+  await within(canvas).findByTitle("Canvas background");
+  const [marker] = files;
+  change([marker!]);
+  await waitFor(() => expect(canvas.querySelector(".cv-backdrop")).toBeNull());
+  change([marker!, page]);
+  await within(canvas).findByRole("button", { name: "Play background" });
+  expect(within(canvas).queryByTitle("Canvas background")).toBeNull();
 });
 
 it("shows a received canvas as arranged, moves only its open widgets and runs none of the owner's content", async () => {

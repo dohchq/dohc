@@ -22,6 +22,7 @@ async fn most_in_flight(likely_small: bool, expected: usize) -> usize {
             .map(|index| BlobDownloadSpec {
                 sha256: index.to_string(),
                 limit_bytes: 1024,
+                part: None,
             })
             .collect(),
     };
@@ -47,6 +48,7 @@ async fn most_in_flight(likely_small: bool, expected: usize) -> usize {
             Ok(BlobDownloadBatchResponse {
                 results: vec![Ok(BlobDownloadResponse {
                     bytes: single.blobs[0].sha256.clone().into_bytes(),
+                    parts: None,
                 })],
             })
         })

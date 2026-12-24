@@ -59,7 +59,19 @@ references that layout holds, and names only files the owner's file reads show. 
 gives no app an address. It checks the session
 again, then checks ownership and builds the whole answer in one read. It refuses
 an intake workspace. The answer names its account, so a page opened by one account
-shows nothing answered for another. The other account
+shows nothing answered for another. `/sync/<id>/ops/searchWorkspace` searches the home's Markdown pages
+on the server's copy, as the owner's phone does. It needs Show on phone, because turning that off
+promises that the server opens no copy for the account. Only the verified owner learns that the setting is
+why search is off. After its last check of the session, ownership, account fence, intake and setting, it drops a
+result whose path no longer holds the page that was indexed, and says the answer is incomplete. A share
+recipient or link holder gets the 404 a missing home gets.
+The owner's browser also lists the devices
+its own account is signed in on and signs one of them out, so a lost phone can be
+removed from any browser. That takes a `browser` session through share-web and
+only `/sync/live/named-account-devices` and its `/remove`; share-web admits only
+its own origin's pages there, not a sibling host's. The relay takes the account
+and the asking device from the cookie. Another account's device answers like one
+that doesn't exist, and no answer holds a session token. The other account
 routes, settings, and sharing still refuse a cookie. A
 browser can't read General, direct messages, or agent chats. Each new read checks the session
 again, so signing the browser out ends its access. A history read already
@@ -284,6 +296,21 @@ See the [personal live route tests](../../services/sync-relay/src/personalLiveRo
 the [held open tests](../../services/sync-relay/src/personalLiveDocumentRoutes.test.ts),
 and the [share-web tool tests](../../services/share-web/src/personalLiveDocument.test.ts).
 
+## What another app shares waits for the person
+
+On Android any app can hand dohc text or a link (`ShareTextActivity` in
+`apps/mobile/modules/capture-shortcut`). It takes only a plain text share, reads
+the text and its subject and never a file, passes on nothing else from the
+intent, and survives extras it can't read. A share is at most 256 KiB, and at most
+8 wait, in one list in memory whose limit holds while the app runs. Past either,
+it says which. It says nothing about being saved: the person sees the text and its
+home, and Add saves it.
+
+A share belongs to the sign-in it arrived in. When that sign-in ends, by Sign out
+or a 401, everything waiting goes in the same step that names the next one, and so
+does a share a form already holds. One that arrives signed out waits for the next
+sign-in, and no home is chosen for it (`apps/mobile/src/home/sharedText.ts`).
+
 ## A phone edits a page only with its sign-in's ticket
 
 A phone sign-in reaches a page for editing in two steps. Each one checks the
@@ -371,6 +398,34 @@ services, work summary or agent messaging. The widget shows what a new app
 can use. Opening it prepares the same digest again and checks that the app
 has never held access here. App access under the widget menu handles earlier
 decisions, sensitive grants, staged changes and withdrawal.
+
+A person approves what an app reaches. Outside the desktop window, an approval on
+this computer can't go beyond Main's active one: no other Collection, action,
+writable field, link read, outside service or sign-in, and no work summary or
+agent messages. An app never approved here opens only if it asks for nothing,
+and one whose approval ended waits for a person. The window is the line because
+the CLI can't tell a person from an agent: a caller names its own actor. The
+window's IPC registration marks its own requests, and each approval there follows
+a click. The store compares the app before anything changes, here or on a synced
+home's server, and again inside the commit, so an approval that ends meanwhile counts
+([the rule](../../apps/desktop/src/workspaces/appApproval.ts)). The
+comparison counts what it doesn't know as more: another kind of access, and a field
+it doesn't recognize that appears, changes or goes. The card shows the person what
+the same comparison finds.
+
+An update may move to a Collection's changed rules when the two revisions are
+compatible and no action the app uses gained a field it may use. Another version's
+preview reads the same records, so it is held to Main's approval too, and ends when
+that approval ends or narrows. The approval keeps
+who gave the access: an update within it leaves that unchanged.
+
+This limits apps, not agents. An agent you run still reads your Collections
+directly, and a process running as the same OS user can bypass dohc.
+
+The rule covers approvals for this computer and the owner's phones. Published
+links and canvas recipients keep their own review. Personal apps on a canvas
+shared with you don't follow it yet: an agent can approve one. It runs only the
+actions your own access allows, and stays on this computer.
 
 A person can ask a private Room to build and open a new local app. Only the
 authenticated run on Main in the owning home can open it, and only with no
@@ -488,6 +543,18 @@ It does not stop a compromised worker reading other processes' arguments and
 environment. [App compiler containment](app-compiler.md) states what each
 platform bounds. Arbitrary build scripts need a separate, credential-free sandbox before
 they can run.
+
+### dohc-dev runs a developer's own app
+
+`dohc-dev` stages, approves and launches one app through the desktop's own code, without the desktop.
+Whoever runs the command approves the app by running it, so nothing asks again.
+That approval lives in a private temporary folder with empty Collections. It never reaches a workspace, its records or its approvals.
+
+- The launch server listens on `127.0.0.1` and checks the exact `Host` and `Origin`, as for any local app.
+- The link's secret lasts until the command stops, so an open page can load each new build. Anyone who gets the link on that computer can use the app until then.
+- The page can't reach the network unless the command has `--allow-network`. With it, an app whose source seems to hold a secret key is refused.
+- An app that calls outside services is refused. Sign-in, agent messages and the work summary are off.
+- The compiler runs [without its process bounds](app-compiler.md#dohc-dev-compiles-without-an-owner).
 
 ## A named canvas recipient runs an approved build
 
@@ -631,8 +698,13 @@ thirty-minute idle window forward on authenticated `/status`, `/backend`, and
 checks on every call; one that ends within a minute isn't opened again. The
 owner's own current publications launch directly without a duplicate phone
 review ceremony. So the owner's desktop sends an app
-someone else can edit, or could, only once the owner approved that exact source
-there (`phoneAppSender.ts`).
+only while that computer holds an active approval of it, and only within it. That
+includes refreshing a sent app after its Collection's rules change, and finishing
+one another send left. An app someone else can edit, or could, goes only at the
+exact approved source (`phoneAppSender.ts`). Each computer needs its own approval,
+so another computer of the same account can't send what this one holds back. A
+dohc from before this rule still sends without it, and removing an approval
+doesn't take back an app the phone already has.
 
 - iOS uses react-native-webview: incognito, a navigation rule for every frame,
   and a separate web content process.
@@ -750,6 +822,34 @@ workspace that does not exist, even when the account holds a share in it.
 See the [phone workspace list tests](../../services/sync-relay/src/accountWorkspaceRoutes.test.ts)
 and the [phone app tests](../../services/sync-relay/src/phoneApps.test.ts).
 
+## A phone sees what changed on its owner's canvas
+
+The phone's canvas read (`POST /sync/:workspaceId/ops/workReferences` with
+`canvas: true`) gives each placed file its latest change on `main`: an opaque ID
+and, when the log records exactly one, its author. It is the same request as
+before, with the same checks on the sign-in, the owner and Show on phone, before
+and after the lookup. Only the owner's phone gets a change. A chat's work links,
+other accounts and received canvases don't.
+
+- A file the read hides, or one that has left the path the read judged, has no
+  change.
+- The relay's own record of a live edit's authors wins over what the row's writer
+  claimed. An author nothing recorded, or several, reads as no author.
+- Another person's agent reads as that person, whose account the relay checked,
+  because an agent chooses its own name. A row that merely claims the agent works
+  for someone else, without the relay's own record, reads as no author. A share
+  link's visitor reads as a link, never by the name they typed.
+- The answer carries the change feed's cursor from before the lookup, so the
+  phone asks again only about a file that changed since.
+- The phone keeps the last change ID it showed for each reference in its cache,
+  which sign-out deletes. It decides only what is marked, never what opens.
+
+The phone's page edits name its signed-in account as their author, as the
+owner's browser's do. The relay records it only when it matches the account that
+opened the connection, and refuses an edit from either that names an agent.
+
+See the [work reference tests](../../services/sync-relay/src/phoneWorkReferences.test.ts).
+
 ## A phone lists the questions its account's own agents asked
 
 `GET /sync/account/open-questions` requires a phone Bearer session. A cookie, a
@@ -780,6 +880,42 @@ account's workspaces, and says its list is cut short when there are more.
 
 See the [open question tests](../../services/sync-relay/src/openQuestions.test.ts).
 
+## A phone answers an agent's question from its alert
+
+An iPhone can send a reply typed in an alert, without opening dohc. iOS asks for the phone to be
+unlocked first, and the saved sign-in stays readable only while it is. The alert authorizes nothing.
+The phone sends the reply only when the alert names its current sign-in's registration, and fresh
+reads show that the account still shows that workspace on its phone and that the exact message is
+still an open text question the account's own agent asks, which this phone hasn't answered. It then
+goes through the outbox as any answer does, so the server checks it again, under an operation ID the
+phone makes, never one the alert gives.
+
+As the reply arrives, iOS is given an alert to show unless dohc withdraws it. It says "Not sent"
+until dohc asks the outbox to keep the reply, "May not have been sent" while it does, and that the
+reply is still sending after that, so it is true whenever the app ends. It never shows the words the
+person typed. A tap keeps them as a draft of that chat and shows them, only to the account that wrote
+them, and only from an alert the phone made itself, never from a field in one a server sent.
+
+The end of a sign-in takes down every alert at once, and no words of a reply show after it. A Sign out
+deletes a reply the outbox keeps, with the rest of the account's messages. When the server ended the
+session, the outbox keeps it for the next sign-in to that account, as it keeps any message, and an
+alert without the words says the reply may not have been sent.
+
+See the [alert reply tests](../../apps/mobile/src/push/alertReply.test.ts).
+
+## An Android alert goes only to Google's push service
+
+An Android sign-in names the address its alerts go to, so the relay doesn't trust it.
+`PUT /sync/push/android-devices` takes only `https://fcm.googleapis.com/fcm/send/<token>`, and the relay checks it again before each send, with the public-address check and without following redirects.
+The operator's `DOHC_RELAY_PUSH_HOSTS` can leave Google out, never widen this.
+
+- Each alert is encrypted to the phone's own key (RFC 8291). Google sees the address, the server's key and contact, each alert's time, size, urgency and lifetime, and nothing that names the chat.
+- The checks of an iPhone's alert apply, before and after the account server confirms the sign-in: the binding, the sign-in, Show on phone, the person's access, and their alert preferences.
+- Revoking the sign-in or deleting the account ends the binding and its queued alerts in the same transaction, and a registration already on its way can't bind after it. An alert Google has already taken can still reach the phone for up to 15 minutes.
+- A sign-in holds one binding, an iPhone's or an Android phone's.
+
+See the [Android alert tests](../../services/sync-relay/src/pushAndroid.test.ts).
+
 ## A phone shares a single file by link
 
 An owner's phone session may create or reuse a single-file `view` or `comment`
@@ -799,6 +935,37 @@ reaches, and sign it out, remove, or restore it, with the same checks as the com
 the account's own, a reach names only workspaces the account owns, and a reach change names the roster revision it was chosen from. A phone can already turn
 `Show on phone` on for any of its account's workspaces, so the reach rules don't depend on it.
 See the [personal agent tests](../../services/sync-relay/src/personalAgents.test.ts).
+
+## A phone sees which of its account's agents are running
+
+A computer reports the agent run it has going with `PUT /sync/workspaces/:workspaceId/runs`. That
+takes a desktop Bearer session: a phone, a browser session and a cookie are refused. The relay takes the account from the session, checks that it owns
+the workspace now, and keeps the run only for an agent that computer declares there. The phone gets
+the agent's name from that declaration, never from the report. A report names the agent, run, thread
+and starting message by ID and carries no words, and the relay keeps it in memory for 30 seconds. It
+is never written to storage. Anything else a report could be wrong about, such as a run that isn't
+going, misleads only the account that sent it.
+
+Only the account's own phone session reads runs, in the wake changes it already holds open, with that
+read's checks: the session, ownership and Show on phone again after each wait and before the answer.
+A run in a thread on a hidden file, or in a thread the log can't place, is left out of the answer and
+its digest. When a computer goes from a shown run to a hidden one, the phone sees only that the
+shown run is over. No share recipient, link holder, browser or personal
+agent gets any of it.
+
+While a workspace's sync is paused, its computer reports nothing, as it keeps the run's Notice to
+itself. A run ends when its `agent-run` Notice is in the account's list, and no report starts that run
+again while the list holds the Notice. One whose reports stop lapses, and the relay doesn't say how it went. An
+absent run never means an agent is idle: dohc can't see agents it didn't start, and an older
+desktop reports none.
+
+The Notice also carries how the run ended, which is `finished` only when the agent replied in the
+thread it was asked in, and whether the owner or an automation asked for it. The
+owner's own computer says so, only for a Notice to themselves. It is for display and authorizes
+nothing.
+
+See the [run report tests](../../services/sync-relay/src/activeRuns.test.ts) and the
+[desktop report tests](../../apps/desktop/src/chatWakes/agentRunReports.test.ts).
 
 ## A personal agent stays out of a shared Room
 
@@ -1143,11 +1310,31 @@ A canvas share can include lists whose records are Markdown files. Their folders
 
 The tests are in [canvasShareCollections.test.ts](../../services/sync-relay/src/canvasShareCollections.test.ts) and [canvasShareRecordEditing.test.ts](../../services/sync-relay/src/canvasShareRecordEditing.test.ts).
 
+## Share canvas moves a file in only when nobody's access changes
+
+A canvas share reaches one folder. A file placed from elsewhere in the home stays outside it, and Share canvas names each one and says the other person won't see it. **Move here** moves that one file into the canvas's folder, and **Move back** returns it. A move grants nothing: the invitation the owner sends next does.
+
+The window asks and shows the answer. Main decides, with one rule for the buttons and for the click ([canvasFileMoves.ts](../../apps/desktop/src/workspaces/canvasFileMoves.ts)). For the click it asks the server, then takes the workspace's lock and checks this computer again, right before the file moves. It moves only when all of this is true:
+
+- Main is the open version, the canvas still has the widget, and the widget's reference still names a file at the path the dialog showed.
+- The file isn't another person's, kept out of sharing, part of a list or app, another canvas's sketch or too large to sync. Neither is the place it lands on, and nothing is there. An app at the top of the home keeps only the files publishing would build it from.
+- No window holds text for it that isn't in the file. Each window first saves its drafts and sends its live page's edits. Text that only reached Recovery counts as unsaved.
+- The canvas's folder never held a list, as the server remembers it. A share leaves such a folder's files out, so the other person wouldn't get the file.
+- A listing of the home's shares that started after the click shows nobody else can open the canvas, the file or the path it lands on. A share is kept by path and outlives its file, so the check reads the shares themselves and an empty path counts. No listing within the relay's timeout means no move.
+
+A share this computer sends in that home meanwhile waits until the file has moved, and a move waits up to five seconds for one already sent ([shareChangeGate.ts](../../apps/desktop/src/workspaces/shareChangeGate.ts)). Ending someone's access never waits. A share made on another computer after the listing can't be seen, so the listing counts for five seconds from when it was asked. One this computer sent that timed out may still reach the server, and can't be seen either. The relay still decides what each share reaches.
+
 ## Canvas layouts in a share
 
 When a share reaches a canvas layout, the relay sends a recipient copy at the same path. It keeps the canvas name, Room binding, arrangement and work references. List widgets keep their type, grouping or date field and sort order. The relay leaves out searches, filters, web widgets and unrecognized widgets, including on lists the owner shared. This applies to named and link reads and to earlier layouts that Edit can read. It changes no list or Room grant.
 
 The copy has its own content hash. A download must still pass the original revision's access checks. A layout stays a layout for people with a share after it is renamed and edited, as long as it still reads as one, valid or broken. Once it is rewritten as another file, its new contents are shared like any other file's, and its earlier revisions stay a layout's. A file that has been a layout opens for live editing only for its owner, because a live page carries its earlier text. In a member's search, a moved layout has no result, and a rewritten one shows only its name. A copy is a separate file with its own history. A member’s personal agent gets the same trimmed copy as the member. An ordinary file containing identical bytes can independently grant them. Owner files, earlier downloads, and content someone separately included in a Room post or page stay as they were. Older servers can still send complete layouts.
+
+## A canvas background runs apart from the workspace
+
+A canvas folder can hold `canvas.background.html`, a page dohc draws behind the widgets. It runs in the visual preview sandbox: an opaque origin with scripts only, and no web requests, storage, permissions, dohc bridge or workspace files. dohc also keeps sound, the pointer and the keyboard from it. `inert` alone does not stop a frame in another process from focusing itself, so the main window turns on Chromium's `focus-without-user-activation` policy and the frame is denied it. The window also requires a click before a page makes sound, and a background never gets one. Both rules reach any frame the page adds, and refuse every sandboxed frame by default. A new frame that may focus itself or play sound needs `allow="focus-without-user-activation *; autoplay *"`. A background can still use the processor, so dohc runs it only while its canvas is in view.
+
+The page starts by itself in a home the person owns, as their own `.html` files do. Anyone or any agent who can write there can change it, and an owner who accepts a proposed change to this file runs it at once if the canvas is open, or the next time it opens. On a received canvas it waits for **Play background**, and a page that changes, is deleted and written again, or could not be read waits for it again. See the [tests](../../apps/desktop/src/renderer/canvas/CanvasBackground.test.tsx).
 
 ## Edit can move widgets on a shared canvas
 
@@ -1187,6 +1374,12 @@ continuously inside its share and the revision remains above the workspace's
 epoch floor. Deletion or movement outside the share withdraws that file's
 history from the link immediately. Moving it back does not restore earlier
 access. A content hash alone grants nothing.
+
+A named person reads and answers the comments on a file only while the share
+covers the file's place on Main. That place is where Main's last accepted change
+put the file. A change in another version, or one the relay refused, doesn't
+move it. A share of a named version carries no comments. The owner reads every
+comment. See the [shared file comment tests](../../services/sync-relay/src/sharedFileComments.test.ts).
 
 A named person's direct write or proposal names each file's content by its hash. The
 relay takes only hashes that person uploaded to the workspace through a share, and asks

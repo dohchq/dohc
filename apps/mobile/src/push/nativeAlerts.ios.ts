@@ -1,4 +1,6 @@
+import { chatWords } from "@dohc/interface-words/notices";
 import * as Notifications from "expo-notifications";
+import { alertReplies } from "../../modules/alert-reply";
 import type { Account, AccountState } from "../server/account";
 import type { NativeAlerts, Permission } from "./alerts";
 
@@ -37,9 +39,17 @@ const phase = (state: AccountState) =>
 export function clearAlertsAtSignOut(account: Pick<Account, "state" | "subscribe">): () => void {
   let was: ReturnType<typeof phase> = "out";
   const check = () => {
-    const now = phase(account.state());
+    const state = account.state();
+    const now = phase(state);
     if (now !== "in" && (was === "in" || (now === "pending" && was !== "pending"))) {
-      void Notifications.dismissAllNotificationsAsync().catch(() => undefined);
+      // Every alert goes with its account, and so do the replies typed in them. The outbox keeps one it has through a
+      // session the server ended, so the person hears that a reply may not have been sent.
+      const ended = state.status === "signed-out" && state.ended;
+      const told = ended ? { title: chatWords.replyEnded, body: chatWords.replyEndedBody } : null;
+      void alertReplies()
+        .clear(told)
+        .catch(() => undefined);
+      Notifications.clearLastNotificationResponse();
       void Notifications.unregisterForNotificationsAsync().catch(() => undefined);
     }
     was = now;

@@ -33,11 +33,12 @@ import {
   recordOutdatedLargeFileOpInTransaction,
 } from "./largeFiles";
 import {
+  OBJECT_PATH_LEFT_SQL,
   OBJECT_PATH_UPSERT_SQL,
+  OBJECT_SEEN_SQL,
   OBJECT_MOMENT_INSERT_SQL,
   VERSION_SNAPSHOT_BLOB_INSERT_SQL,
   currentFileStatements,
-  objectPathFromMomentPayload,
   objectMomentFromMomentPayload,
   applyCurrentFileOp,
 } from "./currentFiles";
@@ -57,6 +58,7 @@ import {
 import { MESSAGE_TOMBSTONE_OP_KIND, SHARE_MEMBER_ORIGIN_PREFIX } from "../relayLogInputs";
 import { stableJsonStringify } from "../canonicalJson";
 import { recordChatMessageAlerts } from "./chatMessageAlerts";
+import { dropAnsweredPhoneAlerts } from "./pushDeliveries";
 import { endReplacedCollections } from "./sharedCollections";
 import { NO_LIVE_AUTHORITY } from "../relayWriteChanges";
 import { sha256Hex } from "@dohc/workspace-core/hash";
@@ -493,12 +495,15 @@ export function appendLogBatchInTransaction(
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
   const objectPathStmt = storage.db.prepare(OBJECT_PATH_UPSERT_SQL);
+  const objectLeftStmt = storage.db.prepare(OBJECT_PATH_LEFT_SQL);
+  const objectSeenStmt = storage.db.prepare(OBJECT_SEEN_SQL);
   const objectMomentStmt = storage.db.prepare(OBJECT_MOMENT_INSERT_SQL);
   const canvasListFolderStmt = storage.db.prepare(CANVAS_LIST_FOLDER_INSERT_SQL);
   const versionSnapshotBlobStmt = storage.db.prepare(VERSION_SNAPSHOT_BLOB_INSERT_SQL);
   const currentFileStmt = currentFileStatements(storage.db);
   const owner = input.workReferences?.userId;
   const chatMessages: number[] = [];
+  const decisions: string[] = [];
   const ownerEdits: Array<{ userId: string; payloadJson: string; authors: LiveAuthorSnapshot }> =
     [];
   for (const op of newOps) {
@@ -524,16 +529,13 @@ export function appendLogBatchInTransaction(
     )
       continue;
     if (op.opKind === "chat.message.append") chatMessages.push(Number(result.lastInsertRowid));
+    if (op.opKind === "chat.decision.set") decisions.push(op.payloadJson);
     if (op.opKind === "ydoc.update" && owner !== undefined && op.admittedAuthorSnapshot)
       ownerEdits.push({
         userId: owner,
         payloadJson: op.payloadJson,
         authors: op.admittedAuthorSnapshot,
       });
-    // Keep "where is this object now?" answerable by primary
-    // key. The relay_seq this row just took IS the order the guard in the
-    // upsert compares, so a later moment always wins and an out-of-order
-    // one never moves a path backwards.
     if (op.opKind === "version.create")
       indexWorkReferenceSnapshot(
         storage.db,
@@ -563,22 +565,14 @@ export function appendLogBatchInTransaction(
     };
     let landed: string | null = null;
     if (op.opKind === "moment.append") {
-      const resolved = objectPathFromMomentPayload(op.payloadJson);
-      if (resolved) {
-        objectPathStmt.run(
-          input.workspaceId,
-          resolved.objectId,
-          resolved.path,
-          Number(result.lastInsertRowid),
-        );
-      }
-      // The same insert, one question deeper. The row above
-      // keeps "where is this object now?" answerable; this one keeps
-      // "which moment produced this content?" answerable, which is what a
+      // Keep "which moment produced this content?" answerable, which is what a
       // proposal's base resolves to at accept.
       const moment = objectMomentFromMomentPayload(op.payloadJson);
       if (moment) {
-        if (moment.versionId === "main") landed = moment.path;
+        if (moment.versionId === "main") {
+          landed = moment.path;
+          objectSeenStmt.run(input.workspaceId, moment.objectId);
+        }
         updateWorkReferenceScopes(
           storage,
           input.workspaceId,
@@ -629,7 +623,7 @@ export function appendLogBatchInTransaction(
         }
       }
     }
-    applyCurrentFileOp(
+    const taken = applyCurrentFileOp(
       currentFileStmt,
       input.workspaceId,
       op.opKind,
@@ -637,6 +631,12 @@ export function appendLogBatchInTransaction(
       Number(result.lastInsertRowid),
       replacesStoredFile,
     );
+    if (taken) {
+      const { left, at, objectId } = taken;
+      for (const path of [left, at]) if (path) objectLeftStmt.run(input.workspaceId, path);
+      if (at && objectId)
+        objectPathStmt.run(input.workspaceId, objectId, at, Number(result.lastInsertRowid));
+    }
     if (op.opKind === "moment.append")
       recordOutdatedLargeFileOpInTransaction(
         storage,
@@ -650,6 +650,8 @@ export function appendLogBatchInTransaction(
   // A batch that took the workspace over rolls back.
   if (newOps.length > 0 && !input.quotaExempt)
     assertWorkspaceQuota(storage, input.workspaceId, 0, { afterWrite: true });
+  // Answers first, so the alerts they end leave their places to this batch's new ones.
+  dropAnsweredPhoneAlerts(storage, input.workspaceId, decisions, Date.now());
   for (const relaySeq of chatMessages) recordChatMessageAlerts(storage, relaySeq);
   for (const edit of ownerEdits)
     bindStoppedNoteClient(storage, { workspaceId: input.workspaceId, ...edit });

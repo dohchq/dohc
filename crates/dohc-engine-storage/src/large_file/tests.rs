@@ -515,3 +515,118 @@ fn a_read_survives_another_connection_changing_the_content_at_any_step() {
         }
     }
 }
+
+fn parts_of(bytes: &[u8]) -> Vec<String> {
+    bytes.chunks(PART).map(hex_sha256).collect()
+}
+
+fn receive(store: &mut EngineStore, bytes: &[u8], positions: &[usize]) {
+    for &position in positions {
+        let part = bytes.chunks(PART).nth(position).unwrap();
+        store
+            .write_with(&NoFaults, |tx| put_file_part(tx, &hex_sha256(part), part))
+            .unwrap();
+    }
+}
+
+fn assemble(
+    store: &mut EngineStore,
+    sha256: &str,
+    length: usize,
+    parts: &[String],
+) -> Result<Vec<usize>, StorageError> {
+    match store.write_with(&NoFaults, |tx| {
+        put_file_from_parts(tx, sha256, length as u64, parts)
+    })? {
+        crate::TxnOutcome::Committed(absent) => Ok(absent),
+        crate::TxnOutcome::Crashed { .. } => unreachable!(),
+    }
+}
+
+#[test]
+fn a_file_arriving_in_parts_goes_on_after_a_restart_and_is_stored_when_whole() {
+    let dir = ScratchDir::new_named("large-file-receive").unwrap();
+    let mut store = enabled(&dir);
+    let bytes = content(3 * PART + 10);
+    let (sha256, parts) = (hex_sha256(&bytes), parts_of(&bytes));
+    receive(&mut store, &bytes, &[1, 3]);
+    drop(store);
+    let mut store = EngineStore::open(&dir.join("engine.db"), 2).unwrap();
+    let absent = assemble(&mut store, &sha256, bytes.len(), &parts).unwrap();
+    assert_eq!(absent, [0, 2]);
+    assert_eq!(read(&store, &sha256).unwrap(), None);
+    receive(&mut store, &bytes, &absent);
+    assert!(
+        assemble(&mut store, &sha256, bytes.len(), &parts)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(read(&store, &sha256).unwrap().unwrap(), bytes);
+}
+
+#[test]
+fn damaged_parts_and_a_damaged_order_are_received_again() {
+    let dir = ScratchDir::new_named("large-file-receive-damage").unwrap();
+    let mut store = enabled(&dir);
+    let bytes = content(2 * PART + 10);
+    let parts = parts_of(&bytes);
+    let sha256 = put(&mut store, &bytes);
+    sql(
+        &mut store,
+        &format!(
+            "UPDATE file_parts SET bytes = X'00' WHERE sha256 = '{}'",
+            parts[1]
+        ),
+    );
+    sql(&mut store, "DELETE FROM file_part_order WHERE ordinal = 2");
+    let absent = assemble(&mut store, &sha256, bytes.len(), &parts).unwrap();
+    assert_eq!(absent, [1]);
+    receive(&mut store, &bytes, &absent);
+    assert!(
+        assemble(&mut store, &sha256, bytes.len(), &parts)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(read(&store, &sha256).unwrap().unwrap(), bytes);
+}
+
+#[test]
+fn parts_that_do_not_make_the_claimed_file_are_refused() {
+    let dir = ScratchDir::new_named("large-file-receive-claim").unwrap();
+    let mut store = enabled(&dir);
+    let bytes = content(2 * PART + 10);
+    let (sha256, parts) = (hex_sha256(&bytes), parts_of(&bytes));
+    let wrong_part = store.write_with(&NoFaults, |tx| put_file_part(tx, &parts[0], b"other"));
+    assert!(matches!(
+        wrong_part,
+        Err(StorageError::BlobIntegrity { .. })
+    ));
+    receive(&mut store, &bytes, &[0, 1, 2]);
+    let mut swapped = parts.clone();
+    swapped.swap(0, 1);
+    for (length, parts) in [
+        (bytes.len(), &swapped[..]),
+        (bytes.len(), &parts[..2]),
+        (bytes.len() + 1, &parts[..]),
+    ] {
+        assert!(matches!(
+            assemble(&mut store, &sha256, length, parts),
+            Err(StorageError::BlobIntegrity { .. })
+        ));
+        assert_eq!(read(&store, &sha256).unwrap(), None);
+    }
+}
+
+#[test]
+fn only_parts_that_no_file_uses_are_dropped() {
+    let dir = ScratchDir::new_named("large-file-unused").unwrap();
+    let mut store = enabled(&dir);
+    let bytes = content(2 * PART + 10);
+    let sha256 = put(&mut store, &bytes);
+    let other = vec![7_u8; 100];
+    receive(&mut store, &other, &[0]);
+    assert_eq!(count(&store, "file_parts"), 4);
+    store.write_with(&NoFaults, drop_unused_file_parts).unwrap();
+    assert_eq!(count(&store, "file_parts"), 3);
+    assert_eq!(read(&store, &sha256).unwrap().unwrap(), bytes);
+}

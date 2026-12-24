@@ -143,3 +143,14 @@ it("can remove an inclusion after losing the placement and source mapping", asyn
   await screen.findByText("Place an app on this canvas to include it.");
   expect(screen.queryByRole("button", { name: "Remove" })).toBeNull();
 });
+
+it("offers no app from another version, since a share gives Main's", async () => {
+  api.resolveCardsReporting.mockResolvedValue({
+    sources: new Map([[reference, { kind: "app", path: "Tally", versionId: "draft" }]]),
+    missed: false,
+  });
+  api.publishOwnerApp.mockReset().mockResolvedValue({ ...inventory, apps: [] });
+  render(panel());
+  await screen.findByText("Place an app on this canvas to include it.");
+  expect(screen.queryByRole("button", { name: "Review" })).toBeNull();
+});

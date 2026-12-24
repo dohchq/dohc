@@ -6,9 +6,11 @@ import {
   CHAT_WAKE_ID,
   CHAT_WAKE_WAIT_MAX_MS,
   isChatRunnerAgentId,
+  type AgentRunReport,
 } from "@dohc/workspace-contracts/chat-wakes";
 import { asRecord } from "@dohc/workspace-core";
 import { bearerAccountSession } from "./accountWorkspaceRoutes";
+import type { ActiveRuns } from "./activeRuns";
 import { DiscussionActivityCapacityError, type DiscussionActivityHub } from "./discussionActivity";
 import { badRequest, notFound, RelayError, relayError } from "./errors";
 import { observeChatWakeChanges } from "./relayWriteChanges";
@@ -18,12 +20,13 @@ import type { ChatRunner, DeclaredAgent } from "./storage/chatWakes";
 
 // The routes an owner's computers use to wake its agents: declare the agents
 // each computer runs in a workspace, wait for wakes that list the computer,
-// claim one, and confirm its trigger. Only a Bearer account session reaches
+// claim one, confirm its trigger, and say which run is going now. Only a Bearer account session reaches
 // them, and every row is the session's account's, in a workspace it owns now;
 // any other answers as missing. No route creates a wake.
 
 export type ChatWakeRoute =
   | { route: "chat-runners"; workspaceId: string }
+  | { route: "chat-runs"; workspaceId: string }
   | { route: "chat-wakes" }
   | { route: "chat-wake"; wakeId: string; action: "claim" | "queued" };
 
@@ -51,10 +54,13 @@ export function parseChatWakeRoute(parts: readonly string[]): ChatWakeRoute {
   throw notFound();
 }
 
-/** Parses `/sync/workspaces/:workspaceId/runners`. An ID that cannot be a workspace answers as one the account doesn't own. */
-export function parseChatRunnersRoute(workspaceId: string | undefined): ChatWakeRoute {
+/** Parses `/sync/workspaces/:workspaceId/runners` and `.../runs`. An ID that cannot be a workspace answers as one the account doesn't own. */
+export function parseChatRunnersRoute(
+  route: "chat-runners" | "chat-runs",
+  workspaceId: string | undefined,
+): ChatWakeRoute {
   try {
-    return { route: "chat-runners", workspaceId: parseWorkspaceId(workspaceId) };
+    return { route, workspaceId: parseWorkspaceId(workspaceId) };
   } catch {
     throw notFound();
   }
@@ -64,6 +70,9 @@ export function parseChatRunnersRoute(workspaceId: string | undefined): ChatWake
 function chatWakeWaitGroup(accountId: string): string {
   return `chat-wakes:${accountId}`;
 }
+
+/** Its phone's reads that also ask which agents run wait apart, so a run wakes no computer. */
+const runWaitGroup = (accountId: string) => `chat-wakes-runs:${accountId}`;
 
 /**
  * Wake reads, in each account's own group. A change to any of the account's
@@ -76,9 +85,11 @@ export function createChatWakeWaits(
   hub: Pick<DiscussionActivityHub, "wait" | "wake">,
 ) {
   const accounts = new Map<string, Map<string, number>>();
-  const stopObserving = observeChatWakeChanges(storage, (accountId) =>
-    hub.wake(chatWakeWaitGroup(accountId)),
-  );
+  const wakeAll = (accountId: string) => {
+    hub.wake(chatWakeWaitGroup(accountId));
+    hub.wake(runWaitGroup(accountId));
+  };
+  const stopObserving = observeChatWakeChanges(storage, wakeAll);
   const busy = () =>
     new RelayError(
       "server_busy",
@@ -94,6 +105,8 @@ export function createChatWakeWaits(
       accountId: string;
       holder: { installId: string } | { sessionId: string };
       caller: string;
+      /** A change to the account's runs ends the wait too. */
+      runs?: boolean;
       holdMs: number;
       signal: AbortSignal;
       shouldPark(): boolean;
@@ -112,7 +125,8 @@ export function createChatWakeWaits(
       accounts.set(input.accountId, installs);
       installs.set(holder, (installs.get(holder) ?? 0) + 1);
       try {
-        await hub.wait(chatWakeWaitGroup(input.accountId), `account:${input.caller}`, {
+        const group = input.runs ? runWaitGroup : chatWakeWaitGroup;
+        await hub.wait(group(input.accountId), `account:${input.caller}`, {
           holdMs: input.holdMs,
           signal: input.signal,
           shouldPark: input.shouldPark,
@@ -127,8 +141,10 @@ export function createChatWakeWaits(
       }
     },
     /** The account's credentials changed: its reads check them again. */
-    wakeAccount(accountId: string): void {
-      hub.wake(chatWakeWaitGroup(accountId));
+    wakeAccount: wakeAll,
+    /** The account's running agents may have changed. */
+    wakeRuns(accountId: string): void {
+      hub.wake(runWaitGroup(accountId));
     },
     close: stopObserving,
   };
@@ -239,6 +255,28 @@ function parseDeclaration(body: Record<string, unknown>): Declaration {
   return { installId, computerLabel, runners, agents };
 }
 
+const RUN_REPORT_KEYS = ["installId", "agentId", "runId", "threadId", "messageId", "startedAtMs"];
+
+function parseRunReport(body: Record<string, unknown>): AgentRunReport {
+  const { agentId, startedAtMs } = body;
+  if (
+    !exactly(body, RUN_REPORT_KEYS) ||
+    !isChatRunnerAgentId(agentId) ||
+    typeof startedAtMs !== "number" ||
+    !Number.isSafeInteger(startedAtMs) ||
+    startedAtMs < 0
+  )
+    throw badRequest(`the body must be exactly { ${RUN_REPORT_KEYS.join(", ")} }`);
+  return {
+    installId: parseString(body.installId, "installId", 256),
+    agentId,
+    runId: parseString(body.runId, "runId", 256),
+    threadId: parseString(body.threadId, "threadId", 256),
+    messageId: parseString(body.messageId, "messageId", 256),
+    startedAtMs,
+  };
+}
+
 function parseInstall(body: Record<string, unknown>): string {
   if (!exactly(body, ["installId"])) throw badRequest("the body must be exactly { installId }");
   return parseString(body.installId, "installId", 256);
@@ -257,13 +295,15 @@ function parseSequence(value: string | null, name: string, max = Number.MAX_SAFE
  * wakes that list the computer and changed after `since`, waiting up to
  * `wait` ms for one when none has; the session is checked again after each
  * wait and before the answer. `PUT /sync/workspaces/:id/runners` replaces the
- * computer's agents there. `POST /sync/wakes/:id/claim` and `.../queued`,
+ * computer's agents there, and `PUT /sync/workspaces/:id/runs` holds its
+ * current run for one more lease. `POST /sync/wakes/:id/claim` and `.../queued`,
  * each with `{installId}`, claim a wake and confirm its trigger.
  */
 export function createChatWakeRoutes(options: {
   storage: SyncRelayStorage;
   resolveAccountSession: ResolveAccountSession;
   waits: ChatWakeWaits;
+  runs: Pick<ActiveRuns, "report" | "declared">;
   nowMs(): number;
   /** Keyed by sign-in. */
   limiter: TokenBucketLimiter;
@@ -277,7 +317,7 @@ export function createChatWakeRoutes(options: {
     route: ChatWakeRoute,
   ): Promise<Response> {
     const method =
-      route.route === "chat-wakes" ? "GET" : route.route === "chat-runners" ? "PUT" : "POST";
+      route.route === "chat-wakes" ? "GET" : route.route === "chat-wake" ? "POST" : "PUT";
     if (request.method !== method) throw relayError("method_not_allowed");
     const caller = await session(request);
     if (!options.limiter.allow(caller.sessionId, options.nowMs())) {
@@ -342,12 +382,24 @@ export function createChatWakeRoutes(options: {
         })
       )
         throw notFound();
+      options.runs.declared(accountId, route.workspaceId, declared.installId);
       return jsonResponse({
         ok: true,
         workspaceId: route.workspaceId,
         installId: declared.installId,
         runners: declared.runners.length,
       });
+    }
+
+    if (route.route === "chat-runs") {
+      // Only a computer runs agents, never a browser's sign-in sent as a Bearer. The resolver refuses a phone's.
+      if (caller.clientKind !== "desktop") throw notFound();
+      if (!storage.workspaces.isOwnedBy(route.workspaceId, accountId)) throw notFound();
+      const report = parseRunReport(await readBody(request));
+      await same();
+      if (!storage.workspaces.isOwnedBy(route.workspaceId, accountId)) throw notFound();
+      options.runs.report(accountId, route.workspaceId, report);
+      return jsonResponse({ ok: true });
     }
 
     const installId = parseInstall(await readBody(request));

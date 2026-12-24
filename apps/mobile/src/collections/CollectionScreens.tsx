@@ -75,6 +75,7 @@ import {
   recordRowKey,
   type RecordAction,
   type RecordChange,
+  type CollectionProblem,
   type RecordForm,
   type CollectionView,
   type TableTarget,
@@ -92,6 +93,14 @@ import { RipplePressable } from "../RipplePressable";
 // and Delete in a record's header asks first, then deletes it and leaves its screen.
 
 const nothing = () => () => undefined;
+
+function useCollectionProblemText(): (problem: CollectionProblem) => string {
+  const problemText = useProblemText();
+  return useCallback(
+    (problem) => (problem === "storage-full" ? collectionWords.storageFull : problemText(problem)),
+    [problemText],
+  );
+}
 
 export function CollectionScreen() {
   const { id, table, ticket } = useLocalSearchParams();
@@ -184,7 +193,7 @@ function Records({
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const navigation = useNavigation();
-  const problemText = useProblemText();
+  const problemText = useCollectionProblemText();
   const state = useSyncExternalStore(collections.subscribe, collections.view);
   const actions = useSyncExternalStore(collections.subscribe, collections.actions);
   const everyUnsent = useSyncExternalStore(collections.subscribe, collections.unsent);
@@ -702,7 +711,7 @@ export function RecordScreen() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const navigation = useNavigation();
-  const problemText = useProblemText();
+  const problemText = useCollectionProblemText();
   const { collections } = useAccountStores();
   const view = useSyncExternalStore(
     collections?.subscribe ?? nothing,

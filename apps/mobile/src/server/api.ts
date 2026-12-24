@@ -1,3 +1,4 @@
+import type { SignInKind } from "@dohc/interface-words/devices";
 import { isAgentHue, type AgentHue } from "@dohc/workspace-contracts/agent-hues";
 import type { z } from "zod";
 import { ServerError, type ServerClient } from "./client";
@@ -116,6 +117,8 @@ export interface AccountWorkspace {
   readonly showOnPhone: boolean;
   /** Whether the server supports owner file lifecycle writes for this workspace. */
   readonly fileWritesAvailable?: boolean;
+  /** Whether the server lists this workspace's deleted pages. An older one doesn't say. */
+  readonly deletedFilesAvailable?: boolean;
 }
 
 export function selectOpenWorkspace(
@@ -134,7 +137,8 @@ export const accountWorkspace = (item: unknown): AccountWorkspace | null =>
   typeof item.canOpen === "boolean" &&
   typeof item.showOnPhone === "boolean" &&
   (item.role === undefined || item.role === "owner") &&
-  (item.fileWritesAvailable === undefined || typeof item.fileWritesAvailable === "boolean")
+  (item.fileWritesAvailable === undefined || typeof item.fileWritesAvailable === "boolean") &&
+  (item.deletedFilesAvailable === undefined || typeof item.deletedFilesAvailable === "boolean")
     ? {
         workspaceId: item.workspaceId,
         name: item.name,
@@ -143,13 +147,19 @@ export const accountWorkspace = (item: unknown): AccountWorkspace | null =>
         ...(item.fileWritesAvailable !== undefined
           ? { fileWritesAvailable: item.fileWritesAvailable }
           : {}),
+        ...(item.deletedFilesAvailable !== undefined
+          ? { deletedFilesAvailable: item.deletedFilesAvailable }
+          : {}),
       }
     : null;
 
 const parseWorkspaces = (body: unknown) => each(okAnswer(body)?.workspaces, accountWorkspace);
 
-export const listWorkspaces = (client: ServerClient): Promise<AccountWorkspace[]> =>
-  client.send("GET", "/sync/account/workspaces", parseWorkspaces);
+export const listWorkspaces = (
+  client: ServerClient,
+  signal?: AbortSignal,
+): Promise<AccountWorkspace[]> =>
+  client.send("GET", "/sync/account/workspaces", parseWorkspaces, undefined, { signal });
 
 export const listWorkspacesConditional = (client: ServerClient, ifNoneMatch?: string | null) =>
   client.getConditional("/sync/account/workspaces", parseWorkspaces, { ifNoneMatch });
@@ -176,6 +186,8 @@ export interface AccountSession {
   readonly createdAtMs: number;
   /** What the device reported when it signed in, or null when it reported nothing. */
   readonly client: string | null;
+  /** What signed in, or null from a server that doesn't say. */
+  readonly kind: SignInKind | null;
   /** The session this request was made with. */
   readonly current: boolean;
 }
@@ -193,6 +205,10 @@ export function listSessions(client: ServerClient): Promise<AccountSession[]> {
             sessionId: item.sessionId,
             createdAtMs: item.createdAtMs,
             client: item.client,
+            kind:
+              item.kind === "phone" || item.kind === "desktop" || item.kind === "browser"
+                ? item.kind
+                : null,
             current: item.current,
           }
         : null,
@@ -202,8 +218,27 @@ export function listSessions(client: ServerClient): Promise<AccountSession[]> {
 
 export async function endSession(client: ServerClient, sessionId: string): Promise<true> {
   return client.send("POST", `/sync/account/sessions/${segment(sessionId)}/revoke`, (body) =>
-    okAnswer(body) ? true : null,
+    okAnswer(body)?.sessionId === sessionId ? true : null,
   );
+}
+
+/**
+ * Ends one of the account's sign-ins. The server may have ended it before its answer was lost, and only a fresh list
+ * can say so: after a failure, `list` is that list, or null when it couldn't be read, and `error` is set while the
+ * sign-in may still be there.
+ */
+export async function removeDevice(
+  client: ServerClient,
+  sessionId: string,
+): Promise<{ removed: true } | { list: AccountSession[] | null; error: unknown }> {
+  try {
+    await endSession(client, sessionId);
+    return { removed: true };
+  } catch (error) {
+    const list = await listSessions(client).catch(() => null);
+    const gone = list !== null && !list.some((session) => session.sessionId === sessionId);
+    return { list, error: gone ? null : error };
+  }
 }
 
 export type PersonalAgentStatus = "active" | "signed_out" | "removed";

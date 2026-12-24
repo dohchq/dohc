@@ -20,6 +20,11 @@ Alpha `0.x` releases and nightlies sign Windows builds when `WIN_CSC_LINK` is co
 The macOS command always signs and notarizes a release.
 An unsigned Windows build omits publisher verification in `app-update.yml` and is not a `1.0.0` stable release.
 
+Each release the workflow publishes also carries `dohc-dev.tgz`, the
+[terminal app runner](../../apps/desktop/src/dev/README.md) for macOS, Windows, and Linux.
+npm installs it from its link on the release. To take it down, delete that file from the release.
+Projects that use the link then can't install it, and the next release uploads it again.
+
 The `.deb` is the Linux download for Ubuntu and Debian, and the `.rpm` for
 Fedora and similar systems. Both add dohc to the launcher, Open With, and
 `dohc://` links. The AppImage is the portable download. It adds none of these,
@@ -696,7 +701,7 @@ The check passes when the confirmations in steps 4, 5, and 6 all hold.
 
 ## What the release workflow proves
 
-Every workflow job runs on a fresh GitHub-hosted runner with a pinned image, `windows-2025` or `ubuntu-24.04`.
+Every workflow job runs on a fresh GitHub-hosted runner with a pinned image: `windows-2025`, `ubuntu-24.04`, or `macos-15`.
 Windows and Linux packages build in parallel on separate machines.
 The workflow runs the release helper tests and the desktop release smoke.
 Each package job then checks its files and its packaged app before it uploads them.
@@ -705,11 +710,83 @@ The steps are in [`.github/workflows/desktop-release.yml`](../../.github/workflo
 - Both jobs check the update manifest and the installer files with [`scripts/verify-desktop-release-artifacts.mjs`](../../scripts/verify-desktop-release-artifacts.mjs).
 - The Windows job runs the packaged executable with an isolated profile and test workspace. It checks startup, editing, disk persistence, and restart.
 - The Linux job runs the packaged fuse smoke with `xvfb-run`. The smoke checks the executable's fuse values against `electron-builder.yml` and starts the package with an isolated profile.
+- The `dohc-dev` job builds and uploads `dohc-dev.tgz`, then installs it with npm outside the checkout and checks an example app with it. It runs apart from the installers and without the release environment, because the install runs code from npm. Dry runs do it too.
 - The Linux job checks that a workspace survives an engine upgrade, because any release can add an engine migration. The packaged engine opens a test workspace that the newest published release's engine captured. The check runs in dry runs too. It skips with a notice when no release is published, or when the newest one predates the packaged engine and is listed in `scripts/select-upgrade-nightly.mjs`. It covers the engine store and workspace files, not app settings or the desktop profile.
 
 To repeat an engine upgrade failure locally, set `DOHC_UPGRADE_PREVIOUS_ENGINE` to the older engine and run `pnpm --filter @dohc/desktop exec vitest run src/workspaces/engineUpgrade.e2e.test.ts`.
 The fuse smoke uses `apps/desktop/release/linux-unpacked` on Linux and `apps/desktop/release/mac-arm64/dohc.app` on a Mac.
 For a local smoke with another package path, set `DOHC_SMOKE_PACKAGE_DIRECTORY` to that directory or app bundle.
+
+### Check that the packages sync
+
+After the packages are built, `Packaged sync` jobs run them against a sync server built from the same commit.
+`Publish` needs every one of them to pass, on each system. They also run in dry runs.
+If GitHub has no free Mac runner, the macOS job stays queued and `Publish` waits for it. The run's page says so.
+The [scheduled nightly job](#publish-nightlies-on-a-schedule) waits up to 6 hours for the whole run, including the 22-list report. If the run publishes after that, the job adds the macOS files the next night.
+No input publishes without the macOS check. The release owner can decide to, by merging a change that removes the `packaged-sync-mac` job, takes it out of what `Publish` needs, and takes it out of `gates` in [`gate.test.mjs`](../../tools/release-sync/gate.test.mjs). Put all three back after that release.
+The jobs are in [`packaged-sync.yml`](../../.github/workflows/packaged-sync.yml) and [`packaged-sync-mac.yml`](../../.github/workflows/packaged-sync-mac.yml).
+The journeys are in [`packaged-sync.spec.ts`](../../apps/desktop/e2e/release-sync/packaged-sync.spec.ts).
+
+On Windows, Linux, and macOS, with fictional accounts, two copies of the app and Chrome:
+
+1. A home that the newest stable release made and synced opens in the new package. It still syncs without another sign-in. Its second computer then disconnects. An edit on the first still reaches Chrome, and nothing travels to or from the second. The previous release is the newest stable one that has a package for that system.
+2. A home with notes, files, a canvas, and 4 lists with a row each signs in and turns on sync. Both computers then have every file, list, row, and widget position from before the sign-in. Edits to a page travel both ways, and a row added on the second computer reaches the first.
+3. The server becomes unreachable. Both computers keep working. After it returns, both have every earlier and offline edit once. The file they changed differently shows both versions as a conflict, and the version chosen there is on both.
+4. The home opens in Chrome, and an edit made there reaches both computers.
+5. The second computer is removed from the account, with the request the phone app sends. The server refuses every credential that computer held, for reading and writing. An edit on the first computer still reaches Chrome, and nothing travels to or from the second.
+
+`Packaged sync report` jobs run the same with 22 lists on Windows and Linux. A failure there adds a warning to the run and does not stop `Publish`.
+Many lists start many requests at once, and the server can refuse some of them. The app then sometimes switches sync off. Until that is fixed, 22 lists would stop good releases.
+After the fix, and nine passes in a row, make 22 the required number and remove the report.
+
+Disconnect makes a computer forget its credential, then asks the server to end it. Step 1 checks only that files stop. `disconnect-ends-sign-in.spec.ts` checks the server's side in the cloud checks, and step 5 checks a removed device here.
+
+The server is the services' production build, run with Node on the runner, with Postgres and an HTTPS front on a `.test` name.
+It runs on GitHub's own runners, which accept no connections from outside, and no tunnel or public address leads to it.
+On Windows and macOS, the sync service runs in its test mode, because it limits its document reader's memory with a Linux feature and won't start in production without it.
+Test sign-in stays off, and the Linux job runs it in production mode.
+
+**How the packaged app trusts the test server.** The packaged engine trusts only the public roots compiled into it, and no build has a switch that changes them.
+Each job makes a certificate authority that lives for a day.
+It gives it the name of one public root, ISRG Root X2, and writes its key over that root's key in a throwaway copy of the engine.
+The job fails unless all of these are true:
+
+- The unmodified packaged engine refuses the test server's certificate.
+- The engine holds the root's key exactly once.
+- Putting the root's key back gives the packaged engine's SHA-256.
+- The changed copy reaches the test server.
+
+A new Rust or `webpki-roots` version that changes how the key is stored fails the job. It never skips the check.
+Fix [`test-ca.mjs`](../../tools/release-sync/test-ca.mjs) then.
+
+These are all the places where the test changes trust. The app needs no change for any of them:
+
+| Part | How it trusts the test server |
+| --- | --- |
+| Engine, in the app and beside the server | The changed copy. The app starts the engine file it finds in its resources folder and does not check it. |
+| The app's main process | `NODE_USE_SYSTEM_CA=1`, a setting of Node's own, and the runner's certificate store. Linux also sets `SSL_CERT_FILE`. |
+| The app's windows and Chrome | The runner's certificate store. On Linux they read a separate one, `~/.pki/nssdb`, which gets the same authority. |
+| The server's services | `NODE_EXTRA_CA_CERTS` |
+
+On macOS, the changed engine gets an ad hoc signature, because Apple silicon runs no program whose signature doesn't match its bytes.
+The changed engine, the test key, and the certificate authority never leave the runner.
+The jobs have no release environment, secrets, or write access.
+Each job records the SHA-256 of the package it started from, and `Publish` refuses an installer or AppImage with any other.
+
+**What it does not show:**
+
+- It shows that the package syncs with an engine that differs from the shipped one in one public key. It does not show the shipped engine accepting a real public certificate. The first real sync after each release shows that.
+- The macOS job builds its own unsigned package from the release's commit. The signed files that `pnpm release:macos` uploads later are not run against a server.
+- The `.deb` and `.rpm` are not run. They are packed from the same app folder as the AppImage.
+- The app runs with `--dohc-isolated-test`, a switch every build has. It turns off telemetry and link registration, and changes nothing about sync or trust.
+- Lists are not changed while the server is unreachable.
+- The update in step 1 replaces the app's files and keeps its profile. It does not use the in-app updater.
+- On macOS, the job makes the keychain entry that protects a saved sign-in, and lets both apps read it. The previous release is signed and the job's package is not, so macOS would otherwise ask first. Published versions share one signature.
+- No phone build is run.
+- Four lists are not shown to catch [#6223](https://github.com/dohchq/dohc/pull/6223), where a home with more than 15 lists couldn't start syncing. Its own tests are in [`datasetHost.test.ts`](../../services/sync-relay/src/datasetHost.test.ts).
+
+Output passes through a filter that removes codes, links, addresses, and tokens.
+After a failure, the job prints the app's notices and log and the requests the server refused, and uploads screenshots with sign-in codes covered.
 
 The workflow's checks do not prove code signing, installation, protocol
 registration, OS installer registration, update installation, or an upgrade

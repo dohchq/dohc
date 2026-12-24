@@ -32,7 +32,7 @@ export function AgentsMcpSettings(props: {
   sharedView?: boolean;
   sessionRecorderOn: boolean | undefined;
 }) {
-  const { workspaceId, sharedView, sessionRecorderOn, onError } = props;
+  const { workspaceId, sharedView, sessionRecorderOn, onError, onNotice } = props;
   const [status, setStatus] = useState<AgentRunStatusResult | null>(null);
   const [config, setConfig] = useState<McpConfigResult | null>(null);
   const [busy, setBusy] = useState(false);
@@ -130,7 +130,11 @@ export function AgentsMcpSettings(props: {
             if (renderedRunId !== null) {
               await bridge().endAgentRun({ workspaceId, runId: renderedRunId });
             } else {
-              await bridge().startAgentRun({ workspaceId, agentId });
+              const { damagedHistory } = await bridge().startAgentRun({ workspaceId, agentId });
+              if (damagedHistory !== undefined)
+                onNotice?.(
+                  `This workspace's agent run history was damaged, so dohc started a new one. The old file is ${damagedHistory}.`,
+                );
             }
             changed = true;
           }
@@ -169,7 +173,7 @@ export function AgentsMcpSettings(props: {
       };
       await execute();
     },
-    [workspaceId, refresh, isCurrentRequest, status?.activeRun?.id, onError],
+    [workspaceId, refresh, isCurrentRequest, status?.activeRun?.id, onError, onNotice],
   );
 
   return (
@@ -188,7 +192,7 @@ export function AgentsMcpSettings(props: {
         onOpenSettingsFile={props.onOpenSettingsFile}
         onError={onError}
         {...(props.onClearError ? { onClearError: props.onClearError } : {})}
-        {...(props.onNotice ? { onNotice: props.onNotice } : {})}
+        {...(onNotice ? { onNotice } : {})}
         run={{
           activeRun: status?.activeRun
             ? { id: status.activeRun.id, agentId: status.activeRun.agentId }

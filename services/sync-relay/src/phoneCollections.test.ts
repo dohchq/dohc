@@ -7,7 +7,13 @@ import { afterEach, expect, it } from "vitest";
 import { TokenBucketLimiter } from "@dohc/service-http";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
-import type { DatasetDefinition, DatasetDescription } from "@dohc/security-contract/dataset";
+import { PersistentRuntimeError } from "@dohc/app-backend-runtime/persistent";
+import { DatasetReopenWaitError } from "@dohc/app-backend-runtime/supervisor";
+import {
+  DATASET_STORAGE_FULL,
+  type DatasetDefinition,
+  type DatasetDescription,
+} from "@dohc/security-contract/dataset";
 import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
 import { createAccountFeedWaits } from "./accountFeed";
 import { createAccountOperationRoute } from "./accountOperationRoutes";
@@ -388,6 +394,7 @@ async function phone(keys = KEYS.slice(0, 2)) {
     limiter: new TokenBucketLimiter(1_000, 1_000, 4_096),
     feedWaits: createAccountFeedWaits(storage, hub),
     wakeWaits: createChatWakeWaits(storage, hub),
+    runs: { read: () => ({ digest: "0".repeat(32), active: [] }) },
     phoneCollections: createPhoneCollections({ storage, host: reading }),
   });
   async function opRaw(operation: string, args: unknown, as = "owner:phone-1:phone") {
@@ -1366,4 +1373,29 @@ it("stops a phone's upload when its access or its sign-in ends mid-body, and kee
   );
   expect(signedOut.status).toBe(401);
   expect(await f.blobs()).toBe(0);
+});
+
+it.each([
+  {
+    failure: "the first failed open",
+    error: Object.assign(new PersistentRuntimeError("replay_not_saved", "No room. Try again."), {
+      storageFull: "No room.",
+      retryAfterMs: 5_000,
+    }),
+    code: DATASET_STORAGE_FULL,
+  },
+  {
+    failure: "the wait after it",
+    error: new DatasetReopenWaitError(5_000, "No room."),
+    code: DATASET_STORAGE_FULL,
+  },
+  { failure: "another wait", error: new DatasetReopenWaitError(5_000), code: "server_busy" },
+])("tells the phone whether storage is full, for $failure", async ({ error, code }) => {
+  const f = await phone(["r00"]);
+  f.during(() => {
+    throw error;
+  });
+  const answer = await f.opRaw("collectionRecords", { datasetId: DATASET, tableId: PEOPLE });
+  expect([answer.status, answer.headers.get("retry-after")]).toEqual([503, "5"]);
+  expect(await answer.json()).toMatchObject({ ok: false, code });
 });

@@ -67,12 +67,16 @@ const pull = {
 };
 
 describe("ordinary native sync contract", () => {
-  it("accepts only a nonempty fetched page token", () => {
+  it("accepts only a nonempty fetched page token, or large files still arriving", () => {
     expect(
       decodeOrdinarySyncResult("sync.fetchPull", { pageToken: "batch", ignored: true }),
     ).toEqual({ pageToken: "batch" });
+    expect(decodeOrdinarySyncResult("sync.fetchPull", { filesArriving: true })).toEqual({
+      filesArriving: true,
+    });
     for (const value of [
       {},
+      { filesArriving: false },
       { pageToken: "" },
       { pageToken: 1 },
       { pendingCursor: pull.pendingCursor },

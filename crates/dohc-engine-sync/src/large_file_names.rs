@@ -1,6 +1,8 @@
-//! A tracked large file stays on this computer, so another device can add a
-//! file at its name without knowing about it. The other device's file takes
-//! the name, as it does everywhere else, and the large file moves beside it.
+//! A tracked large file that no server has stays on this computer, so another
+//! device can add a file at its name without knowing about it. The other
+//! device's file takes the name, as it does everywhere else, and the large file
+//! moves beside it. A large file that synced is in the way of nothing: the
+//! other device knew about it.
 
 use std::path::Path;
 
@@ -71,8 +73,8 @@ impl Renamed {
     }
 }
 
-/// A new name for each tracked large file at the path `op` claims, in any case
-/// or normalization, or at a folder above it.
+/// A new name for each tracked large file only this computer has at the path
+/// `op` claims, in any case or normalization, or at a folder above it.
 fn names_beside(
     conn: &Connection,
     op: &ReplicationEnvelope,
@@ -83,10 +85,14 @@ fn names_beside(
     };
     let workspace_id = &op.workspace_id;
     let large = dohc_engine_storage::large_file_paths(conn, workspace_id, version_id)?;
-    let in_the_way: Vec<&String> = large
-        .iter()
-        .filter(|held| dohc_engine_files::path_is_held(held, claimed))
-        .collect();
+    let mut in_the_way = Vec::new();
+    for held in &large {
+        if dohc_engine_files::path_is_held(held, claimed)
+            && !is_known_elsewhere(conn, op, version_id, held)?
+        {
+            in_the_way.push(held);
+        }
+    }
     if in_the_way.is_empty() {
         return Ok(Vec::new());
     }
@@ -112,6 +118,56 @@ fn names_beside(
         names.push((held.clone(), to_path));
     }
     Ok(names)
+}
+
+/// Whether other devices know the file at `path`: `op` is about that file, or
+/// the log has a change to it or a version that began with it, from this
+/// computer or another one. A version's own record here is not enough, because
+/// what is sent of a version leaves out the large files no server has. A
+/// refused op counts for nothing, and can hold anything. The same goes for the
+/// writes of a refused resolve, though the log has them as applied.
+fn is_known_elsewhere(
+    conn: &Connection,
+    op: &ReplicationEnvelope,
+    version_id: &str,
+    path: &str,
+) -> Result<bool, SyncError> {
+    let known: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM path_aliases a \
+             WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3 AND a.object_id=?4) \
+             OR EXISTS(SELECT 1 FROM path_aliases a JOIN replication_log r \
+               ON r.workspace_id=a.workspace_id AND r.op_kind='moment.append' \
+               AND r.apply_disposition='applied' \
+               AND json_extract(r.payload_json,'$.versionId')=a.version_id \
+               AND json_extract(r.payload_json,'$.objectId')=a.object_id \
+             WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3 \
+               AND NOT EXISTS(SELECT 1 FROM replication_log p \
+                 WHERE p.workspace_id=r.workspace_id AND p.origin_id=r.origin_id \
+                 AND p.origin_seq=r.origin_seq-1 \
+                   -json_extract(r.payload_json,'$.conflictEffectIndex') \
+                 AND p.op_kind='conflict.resolve' AND p.apply_disposition='refused')) \
+             OR EXISTS(SELECT 1 FROM path_aliases a JOIN replication_log r \
+               ON r.workspace_id=a.workspace_id AND r.op_kind='version.create' \
+               AND r.apply_disposition='applied' \
+               AND json_extract(r.payload_json,'$.versionId')=a.version_id \
+               JOIN json_each(r.payload_json,'$.forkSnapshots') f \
+               ON CASE f.type WHEN 'object' THEN json_extract(f.value,'$.objectId') END=a.object_id \
+             WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3)",
+        )
+        .and_then(|mut select| {
+            select.query_row(
+                params![
+                    op.workspace_id,
+                    version_id,
+                    path,
+                    op.payload["objectId"].as_str()
+                ],
+                |row| row.get(0),
+            )
+        })
+        .map_err(SyncError::corrupt)?;
+    Ok(known)
 }
 
 /// Rename each large file in the way of `op`. The rename stays off the relay,
@@ -372,8 +428,12 @@ fn is_file_in(folder: &Path, path: &Path) -> std::io::Result<bool> {
     Ok(std::fs::canonicalize(parent)?.starts_with(std::fs::canonicalize(folder)?))
 }
 
-/// The path and version `op` puts a file at.
+/// The path and version `op` puts a file at. A write that belongs to a resolve
+/// puts it nowhere: the resolve before it did, or was refused.
 fn taken_path(op: &ReplicationEnvelope) -> Option<(&str, &str)> {
+    if op.op_kind == "moment.append" && !op.payload["conflictId"].is_null() {
+        return None;
+    }
     if op.op_kind != "conflict.resolve" {
         return crate::hosted::claimed_path(op);
     }
@@ -382,7 +442,7 @@ fn taken_path(op: &ReplicationEnvelope) -> Option<(&str, &str)> {
     if result["present"] != true {
         return None;
     }
-    let path = usize::try_from(result["pathRef"].as_u64()?).ok()?;
+    let path = crate::conflict_resolve_v1::path_ref(&result["pathRef"], usize::MAX).ok()?;
     Some((
         op.payload["paths"][path].as_str()?,
         op.payload["targetVersionId"].as_str()?,
@@ -473,10 +533,13 @@ mod tests {
             }),
             recorded_at_ms: 1,
         };
-        assert_eq!(
-            taken_path(&resolve(json!({"present": true, "pathRef": 1}))),
-            Some(("film/b.md", "main"))
-        );
+        // The resolve itself is read with both ways to write a number.
+        for path in [json!(1), json!(1.0)] {
+            assert_eq!(
+                taken_path(&resolve(json!({"present": true, "pathRef": path}))),
+                Some(("film/b.md", "main"))
+            );
+        }
         assert_eq!(
             taken_path(&resolve(json!({"present": false, "pathRef": 1}))),
             None

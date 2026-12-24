@@ -255,6 +255,33 @@ describe("the account's Notices", () => {
     expect((await server.marks()).path).toBe("/sync/notices/marks?scope=phone");
   });
 
+  it("keeps every agent run apart from the list, dismissed or not", async () => {
+    const { server, store, ids } = setup();
+    const ended = (id: string, createdAtMs: number, thread: string) => ({
+      ...relayRow(id),
+      kind: "agent-run",
+      senderKind: "agent",
+      target: { thread, run: id },
+      createdAtMs,
+    });
+    store.resume();
+    await reply(
+      server,
+      await server.read(),
+      [ended("old", 1, "t-1"), ended("new", 2, "t-1"), ended("other", 1, "t-2")],
+      { replace: true, nextCursor: "5" },
+    );
+    const runs = () => store.state().agentRuns.map((row) => [row.noticeId, row.dismissedAtMs]);
+    expect(runs()).toEqual([
+      ["new", null],
+      ["old", null],
+      ["other", null],
+    ]);
+    await store.mark("new", "dismissed");
+    expect(ids()).not.toContain("new");
+    expect(runs()[0]).toEqual(["new", expect.any(Number)]);
+  });
+
   it("restarts from no cursor after a relaunch, never taking a part-read list as whole", async () => {
     const disk = keptDisk();
     const first = setup({ disk });

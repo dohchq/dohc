@@ -703,3 +703,26 @@ export function placeCanvasFile(page: Page, path: string, folderLabel?: string):
     ),
   );
 }
+
+/** Approves an app's access from dohc's window, as the person does. The CLI can't give an app more access. */
+export async function approveAppInWindow(
+  page: Page,
+  workspaceId: string,
+  appRoot: string,
+): Promise<void> {
+  await page.evaluate(
+    async (input) => {
+      const { publishOwnerApp } = window.dohcDesktop!;
+      const prepared = await publishOwnerApp({ action: "prepareLocal", ...input });
+      if (prepared.kind !== "prepared") throw new Error(`Expected a review, got ${prepared.kind}.`);
+      const { approvalId, candidateDigest } = prepared;
+      await publishOwnerApp({
+        action: "approve",
+        workspaceId: input.workspaceId,
+        approvalId,
+        candidateDigest,
+      });
+    },
+    { workspaceId, appRoot },
+  );
+}

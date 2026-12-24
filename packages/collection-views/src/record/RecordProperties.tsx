@@ -7,7 +7,7 @@ import {
   type ReactNode,
 } from "react";
 import { CircleAlert, Clock, TriangleAlert } from "lucide-react";
-import type { CollectionRecord, FieldDefinition } from "@dohc/workspace-contracts";
+import type { CollectionRecord, CollectionValue, FieldDefinition } from "@dohc/workspace-contracts";
 import { deriveColumns } from "../columns";
 import { Tooltip, useTooltip } from "../tooltip";
 import { useCarriedSelections, type CarriedSelection } from "../useAcknowledgedSelection";
@@ -20,9 +20,14 @@ import {
   HOST_EDITOR_WIDTH,
   NO_STATUSES,
   opensEditor,
+  seenValue,
   shownValue,
+  showsUnsaved,
   StatusMark,
   TYPED_INTO,
+  UnsavedValue,
+  USE_MINE,
+  useOpenedOn,
   type TableCellStatus,
   type TableCellStatuses,
   type TableFieldMark,
@@ -82,8 +87,17 @@ type Unconfirmed = Exclude<TableCellStatus, { state: "pending" }>;
  * A change the host has not confirmed, in words, with what the person can
  * do about it. A property has room for the words the table shows only under
  * its selected cell. `onAct` runs before an action, which removes the note.
+ * `onUse` saves the value a conflict left unsaved.
  */
-function StatusNote({ status, onAct }: { status: Unconfirmed; onAct?: () => void }) {
+function StatusNote({
+  status,
+  onAct,
+  onUse,
+}: {
+  status: Unconfirmed;
+  onAct?: () => void;
+  onUse?: (value: CollectionValue) => void;
+}) {
   const Icon =
     status.state === "waiting" || status.state === "held"
       ? Clock
@@ -110,6 +124,18 @@ function StatusNote({ status, onAct }: { status: Unconfirmed; onAct?: () => void
       </p>
       {status.state === "waiting" ? null : (
         <div className="flex gap-1">
+          {onUse && status.state === "refused" && status.conflict ? (
+            <button
+              type="button"
+              className={NOTE_BUTTON}
+              onClick={() => {
+                onAct?.();
+                onUse(status.value);
+              }}
+            >
+              {USE_MINE}
+            </button>
+          ) : null}
           <button
             type="button"
             className={NOTE_BUTTON}
@@ -150,6 +176,7 @@ export function CellStatusNote(props: {
   recordId: string;
   field: string;
   onAct?: () => void;
+  onUse?: (value: CollectionValue) => void;
 }) {
   const { statuses, recordId, field } = props;
   const status = useSyncExternalStore(statuses.subscribe, () => statuses.get(recordId, field));
@@ -157,7 +184,16 @@ export function CellStatusNote(props: {
   return status.state === "pending" ? (
     <StatusMark status={status} />
   ) : (
-    <StatusNote status={status} onAct={props.onAct} />
+    <>
+      {showsUnsaved(status) ? (
+        <p className="m-0 flex px-1 text-[12px]">
+          <UnsavedValue>
+            <span className="truncate text-ink">{String(status.value ?? "") || EMPTY}</span>
+          </UnsavedValue>
+        </p>
+      ) : null}
+      <StatusNote status={status} onAct={props.onAct} onUse={props.onUse} />
+    </>
   );
 }
 
@@ -223,6 +259,9 @@ function PropertyRow(props: RowProps) {
     onCellChange !== undefined && !editingDisabled && (props.canEditCell?.(record, field) ?? true);
   const editable = edits && opensEditor(field, relationExecutor, host);
   const cell = { recordId: record.id, recordPath: record.path, field: field.name };
+  const openedOn = useOpenedOn(editing && record.id, () =>
+    seenValue(field.name, stored, statuses.get(record.id, field.name)),
+  );
   // A picker or a host's editor is a popover on the value. Other editors fill it.
   const popover = host ? HOST_EDITOR_WIDTH : pickerWidth(field, people !== undefined);
 
@@ -260,6 +299,22 @@ function PropertyRow(props: RowProps) {
         wrap
       />
     );
+    if (showsUnsaved(status))
+      content = (
+        <>
+          {content}
+          <UnsavedValue>
+            <FieldCell
+              field={field}
+              label={`${label}, not saved`}
+              indexed={shownValue(field.name, stored, status, true)}
+              personLabel={props.personLabel}
+              emptyText={EMPTY}
+              wrap
+            />
+          </UnsavedValue>
+        </>
+      );
   }
 
   return (
@@ -381,7 +436,7 @@ function PropertyRow(props: RowProps) {
                   onCellChange({
                     ...cell,
                     value,
-                    ...(previousValues === undefined ? {} : { previousValues }),
+                    ...(previousValues === undefined ? openedOn.changed() : { previousValues }),
                   })
                 }
                 close={props.onCloseEdit}
@@ -393,6 +448,7 @@ function PropertyRow(props: RowProps) {
                           field: field.name,
                           text,
                           ...(value === undefined ? {} : { value }),
+                          openedOn: openedOn.opened(),
                         })
                     : undefined
                 }
@@ -419,7 +475,18 @@ function PropertyRow(props: RowProps) {
           </fieldset>
         ) : null}
         {status && status.state !== "pending" ? (
-          <StatusNote status={status} onAct={props.onFocusValue} />
+          <StatusNote
+            status={status}
+            onAct={props.onFocusValue}
+            onUse={
+              edits
+                ? (value) => {
+                    const openedOn = seenValue(field.name, stored, status);
+                    onCellChange({ ...cell, value, openedOn });
+                  }
+                : undefined
+            }
+          />
         ) : null}
         {props.problem === undefined ? null : (
           <p

@@ -32,9 +32,14 @@ import {
   parseAppCollectionCreateRequest,
 } from "@dohc/security-contract/app-publication";
 import { isAppCollectionPageRequest } from "@dohc/security-contract/app-collection-checks";
-import { appViewLimitError, encodeTransactionalRecordKey } from "../ipc/bridgeContract";
+import {
+  appViewLimitError,
+  encodeTransactionalRecordKey,
+  type AppData,
+} from "../ipc/bridgeContract";
 import { palette } from "../renderer/tokens";
 import { trackInternalLoopbackServer } from "../security/internalLoopbackPorts";
+import { appFilesDigest, watchedRequest, type CollectionFile } from "./appData";
 import type { WorkArrival } from "./workSummaryStore";
 const BULK_INVOKE_REPLY_BYTES = APP_BACKEND_BULK_LIMITS.resultBytes + 4096;
 export type LocalAppAction = "invoke" | "query" | "upload" | "attempt" | "list" | "create";
@@ -69,6 +74,19 @@ export interface LocalAppLaunchBackend {
     activated?: boolean,
     visitor?: AppPreviewVisitor,
   ): Promise<unknown>;
+  /** The Collection a named operation reaches, and whether it only reads. Null when it isn't approved. */
+  operation?(
+    publicationId: string,
+    authorityRevision: number,
+    name: string,
+    dataset: string | undefined,
+  ): { dataset: string; readOnly: boolean } | null;
+  /** Every record file in the app's document Collection. */
+  collectionFiles?(
+    publicationId: string,
+    authorityRevision: number,
+    signal: AbortSignal | undefined,
+  ): Promise<CollectionFile[]>;
   external?(
     publicationId: string,
     input: { authorityRevision: number; operation: string; input: unknown },
@@ -128,6 +146,8 @@ export type AppLaunchActions = {
   onNotice?(notice: AppNotice): void;
   /** The app's frame showed nothing after an uncaught error, which `message` names. */
   onCrash?(message: string): void;
+  /** What the app read and wrote, as hashes and revision numbers, for its widget to compare. */
+  onData?(data: AppData): void;
   /** The app's sign-in and sign-out switch the tab to the other visitor. */
   visitor?: AppPreviewVisitor & { switchTo(signedIn: boolean): boolean };
   beginOpenCollection?(): ((target: AppCollectionTarget) => boolean) | undefined;
@@ -152,9 +172,19 @@ export interface LocalAppLaunchHost {
       observeBroker?: boolean;
       /** Live reload's build of the app's current source, in place of the approved bundle. Its approval still decides what it reaches. */
       files?: Parameters<typeof createAppDocument>[0];
+      dev?: LocalAppDevLink;
     },
   ): Promise<LocalAppLaunchSession>;
   close(): Promise<void>;
+}
+/**
+ * dohc-dev's link to the app it builds: the same port and secret for every build of one run, so an open page
+ * loads the next build by itself. The link lasts until the run ends. Never with keepAlive.
+ */
+export interface LocalAppDevLink {
+  port: number;
+  secret: string;
+  onCrash(message: string): void;
 }
 export interface AppNotice {
   message: string;
@@ -170,6 +200,13 @@ export interface LocalAppLaunchSession {
 // frame's background follows it, so an app that paints no background shows its own scheme's page, as in a browser
 // tab. This page's own words, before the app opens and after it ends, get dohc's colors.
 const APP_STOPPED_WORKING = "This app stopped working. Open it again in dohc.";
+const DEV_OPEN_LINK = "Open the link dohc-dev printed in your terminal.";
+const DEV_NOT_ANSWERING =
+  "dohc-dev is not answering. Check your terminal. If you started it again, open the new link.";
+const DEV_APP_STOPPED = "This app stopped working. It reloads when you save a fix.";
+const DEV_POLL_MS = 500,
+  // A new build takes the port over from the last one in well under this.
+  DEV_MISSES = 10;
 const BOOTSTRAP_STYLE =
   `body{margin:0}iframe{background:Canvas}body:not(:has(iframe)){background:${palette.light.bg};color:${palette.light.ink};font:15px/1.5 system-ui,sans-serif;padding:8px 16px}` +
   `#detail{font:13px/1.5 ui-monospace,monospace;opacity:.75;overflow-wrap:anywhere}` +
@@ -373,6 +410,10 @@ export async function createLocalAppLaunchHost(options: {
         const approved = options.backend.browserPublication(publicationId);
         const { authorityRevision } = approved;
         const files = launchOptions?.files ?? approved.files;
+        const onData = launchOptions?.keepAlive ? launchOptions.onData : undefined;
+        const requestData = onData
+          ? watchedRequest(options.backend, onData)
+          : options.backend.request.bind(options.backend);
         const checkSignal = AbortSignal.any([
           signal,
           options.lifetime,
@@ -417,8 +458,9 @@ export async function createLocalAppLaunchHost(options: {
           await checked;
         }
         let stagedHtml: string | undefined = document.html;
+        const dev = launchOptions?.dev;
         const handoff = token(),
-          proof = token(),
+          proof = dev?.secret ?? token(),
           controller = new AbortController(),
           ended = new AbortController();
         const requestSignal = AbortSignal.any([signal, options.lifetime, controller.signal]);
@@ -429,13 +471,18 @@ export async function createLocalAppLaunchHost(options: {
           fileRefillMs = highBudget ? LOCAL_BACKEND_REFILL_MS : FILE_REFILL_MS;
         const callBudget = { burst: backendBurst, refillMs: backendRefillMs, tokens: backendBurst },
           fileBudget = { burst: FILE_BURST, refillMs: fileRefillMs, tokens: FILE_BURST };
-        let handoffDigest: string | null = digest(handoff),
+        let handoffDigest: string | null = dev ? null : digest(handoff),
           origin = "",
           pending = 0,
           eventsPending = 0,
           updated = Date.now();
-        let expires = Date.now() + HANDOFF_MS,
+        const lasting = launchOptions?.keepAlive || dev !== undefined;
+        let expires = dev ? Infinity : Date.now() + HANDOFF_MS,
           hardExpires = expires;
+        if (dev) {
+          stagedHtml = undefined;
+          releaseStage();
+        }
         const common = {
           "cache-control": "private, no-store",
           "referrer-policy": "no-referrer",
@@ -482,7 +529,8 @@ export async function createLocalAppLaunchHost(options: {
           if (Date.now() >= expires) throw Error("The local app session expired.");
           options.backend.assertBrowserPublication(publicationId, authorityRevision);
         };
-        const browserLifetime = launchOptions?.keepAlive
+        const build = token();
+        const browserLifetime = lasting
           ? ""
           : `const poll=async()=>{if(stopped)return;try{const r=await fetch('/status',{method:'POST',headers:{'x-dohc-app-proof':proof},signal:lifetime.signal});if(!r.ok){stop();return;}}catch{stop();return;}setTimeout(poll,15000);};setTimeout(poll,15000);setTimeout(stop,${SESSION_MS});`;
         const observe = launchOptions?.observeBroker
@@ -546,6 +594,8 @@ export async function createLocalAppLaunchHost(options: {
                 current();
               }
               const arrivals = read(after);
+              if (arrivals)
+                onData?.({ kind: "work", id: Math.max(0, ...arrivals.map(({ id }) => id)) });
               return arrivals ? { on: true, arrivals } : { on: false };
             };
           if (beginOpenAccess) host.openAccess = () => beginOpenAccess()?.() ?? false;
@@ -559,6 +609,11 @@ export async function createLocalAppLaunchHost(options: {
             };
           if (beginOpenFile) host.openFile = ({ path }) => beginOpenFile()?.(path) ?? false;
         }
+        if (dev)
+          host.crashed = ({ message }) => {
+            dev.onCrash(message);
+            return { recorded: true };
+          };
         const visitor = launchOptions?.keepAlive ? launchOptions.visitor : undefined;
         if (visitor) {
           host.appUser = () => ({ user: visitor.user });
@@ -582,16 +637,25 @@ export async function createLocalAppLaunchHost(options: {
           ? "host.crashed?.({message},{activated:false,signal:lifetime.signal}).catch(()=>{})"
           : launchOptions?.observeBroker
             ? "undefined"
-            : `(()=>{if(stopped)return;stop();const status=document.getElementById('status'),detail=document.createElement('p');status.textContent=${JSON.stringify(APP_STOPPED_WORKING)};detail.id='detail';detail.textContent=message.slice(0,500);status.after(detail);})()`;
+            : dev
+              ? `(()=>{if(stopped)return;host.crashed({message},{activated:false,signal:AbortSignal.timeout(5000)}).catch(()=>{});stop(${JSON.stringify(DEV_APP_STOPPED)},message);})()`
+              : `(()=>{if(stopped)return;stop();const status=document.getElementById('status'),detail=document.createElement('p');status.textContent=${JSON.stringify(APP_STOPPED_WORKING)};detail.id='detail';detail.textContent=message.slice(0,500);status.after(detail);})()`;
+        // A dohc-dev page keeps asking which build is running, also after the app stopped, and loads the next one.
+        const stopSource = dev
+          ? `const stop=(text=${JSON.stringify(DEV_OPEN_LINK)},message)=>{if(stopped)return;stopped=true;lifetime.abort();frame?.remove();const status=document.getElementById('status');status.style.margin='';status.textContent=text;if(message){const detail=document.createElement('p');detail.id='detail';detail.textContent=message.slice(0,500);status.after(detail);}};`
+          : `const stop=()=>{if(stopped)return;stopped=true;saveProof(null);if(proof)fetch('/close',{method:'POST',headers:{'x-dohc-app-proof':proof},keepalive:true}).catch(()=>{});lifetime.abort();frame?.remove();const status=document.getElementById('status');status.style.margin='';status.textContent='This app session ended. Open the app again in dohc.';};`;
+        const watchBuild = dev
+          ? `let misses=0,leaving=false;addEventListener('pagehide',()=>{leaving=true;},{once:true});const look=async()=>{if(leaving)return;try{const r=await fetch('/status',{method:'POST',headers:{'x-dohc-app-proof':proof}});if(!r.ok)throw Error();if(leaving)return;if(misses>=${DEV_MISSES}||r.headers.get('x-dohc-app-build')!==${JSON.stringify(build)}){location.reload();return;}misses=0;}catch{if(++misses===${DEV_MISSES})stop(${JSON.stringify(DEV_NOT_ANSWERING)});}setTimeout(look,${DEV_POLL_MS});};if(proof)setTimeout(look,${DEV_POLL_MS});`
+          : "";
         const script = `(()=>{
           const handoff=location.hash.slice(1),key='dohc-local-app-proof';history.replaceState(null,'','/bootstrap');
           const lifetime=new AbortController();let frame,proof,stopped=false;
           const readProof=()=>{try{return sessionStorage.getItem(key);}catch{return null;}};
           const saveProof=value=>{try{if(value)sessionStorage.setItem(key,value);else sessionStorage.removeItem(key);}catch{}};
-          const stop=()=>{if(stopped)return;stopped=true;saveProof(null);if(proof)fetch('/close',{method:'POST',headers:{'x-dohc-app-proof':proof},keepalive:true}).catch(()=>{});lifetime.abort();frame?.remove();const status=document.getElementById('status');status.style.margin='';status.textContent='This app session ended. Open the app again in dohc.';};
+          ${stopSource}
           addEventListener('pagehide',()=>{stopped=true;lifetime.abort();frame?.remove();},{once:true});
           addEventListener('pageshow',event=>{if(event.persisted)location.reload();});
-          proof=handoff?null:readProof();
+          proof=${dev ? "handoff||readProof()" : "handoff?null:readProof()"};${watchBuild}
           const request=proof?fetch('/resume',{method:'POST',headers:{'x-dohc-app-proof':proof},signal:lifetime.signal}):fetch('/session',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({handoff}),signal:lifetime.signal});
           request.then(async r=>{if(!r.ok)throw Error();const value=await r.json();if(stopped)return;proof=value.proof;saveProof(proof);
             frame=document.createElement('iframe');frame.title='Local app';frame.sandbox='allow-scripts allow-forms${options.isolated ? "" : " allow-downloads allow-popups allow-popups-to-escape-sandbox"}';frame.style='display:block;border:0;width:100%;height:100vh';
@@ -730,10 +794,9 @@ export async function createLocalAppLaunchHost(options: {
               });
               return reply(response, 204);
             }
-            expires = launchOptions?.keepAlive
-              ? Infinity
-              : Math.min(hardExpires, Date.now() + IDLE_MS);
-            if (url.pathname === "/status") return reply(response, 204);
+            expires = lasting ? Infinity : Math.min(hardExpires, Date.now() + IDLE_MS);
+            if (url.pathname === "/status")
+              return reply(response, 204, undefined, dev && { "x-dohc-app-build": build });
             if (url.pathname === "/host") {
               // 16 KiB holds the longest body any action accepts: a 2,000-character agent message.
               const action = hostGate.accept(await readJson(request, 16_384, activeSignal));
@@ -884,7 +947,7 @@ export async function createLocalAppLaunchHost(options: {
               const bytes = await readBinary(request, input.byteLength, activeSignal, renew);
               renew(90_000 + Math.ceil(input.byteLength / 131.072));
               if (bytes.byteLength !== input.byteLength) return reply(response, 400);
-              const uploaded = await options.backend.request(
+              const uploaded = await requestData(
                 publicationId,
                 "upload",
                 { ...input, bytes },
@@ -929,7 +992,7 @@ export async function createLocalAppLaunchHost(options: {
             ) {
               if (!isAppCollectionPageRequest(row.limit, row.afterPath))
                 return reply(response, 400);
-              result = await options.backend.request(
+              result = await requestData(
                 publicationId,
                 "list",
                 {
@@ -950,7 +1013,7 @@ export async function createLocalAppLaunchHost(options: {
                 idempotencyKey: row.idempotencyKey,
                 fields: row.fields,
               });
-              result = await options.backend.request(
+              result = await requestData(
                 publicationId,
                 "create",
                 input,
@@ -969,7 +1032,7 @@ export async function createLocalAppLaunchHost(options: {
                 input: {},
                 ...(Object.hasOwn(row, "dataset") ? { dataset: row.dataset } : {}),
               });
-              result = await options.backend.request(
+              result = await requestData(
                 publicationId,
                 "attempt",
                 {
@@ -993,7 +1056,7 @@ export async function createLocalAppLaunchHost(options: {
               if (Object.hasOwn(row, "readOnly") && row.readOnly !== true)
                 return reply(response, 400);
               // Every backend parses an invoke's whole request before it acts, so its input is walked once.
-              result = await options.backend.request(
+              result = await requestData(
                 publicationId,
                 row.readOnly === true ? "query" : "invoke",
                 {
@@ -1226,7 +1289,7 @@ export async function createLocalAppLaunchHost(options: {
           trackInternalLoopbackServer(server);
           await new Promise<void>((resolve, reject) => {
             server.once("error", reject);
-            server.listen(0, "127.0.0.1", resolve);
+            server.listen(dev?.port ?? 0, "127.0.0.1", resolve);
           });
           const address = server.address();
           if (!address || typeof address === "string") throw Error("Could not open the local app.");
@@ -1237,7 +1300,13 @@ export async function createLocalAppLaunchHost(options: {
             await stop();
             throw Error("The local app session ended.");
           }
-          return { url: origin + "/bootstrap#" + handoff, ended: ended.signal, isAlive, stop };
+          onData?.({ kind: "files", digest: appFilesDigest(files) });
+          return {
+            url: origin + "/bootstrap#" + (dev ? proof : handoff),
+            ended: ended.signal,
+            isAlive,
+            stop,
+          };
         } catch (error) {
           await stop();
           throw error;

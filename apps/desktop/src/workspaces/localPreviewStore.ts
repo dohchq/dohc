@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { parseAppPublicationCandidate } from "@dohc/security-contract/app-publication";
-import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
+import { addedAppAccess } from "@dohc/security-contract/app-access";
+import { assertMayApprove, type AppApproval, type AppApprover } from "./appApproval";
 import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
 import type { LocalAppKind, LocalAppPrepared, LocalAppRow, LocalAppStore } from "./localAppStore";
 
@@ -9,15 +10,45 @@ export const MAIN_ONLY_SCHEMA_CHANGES =
 export const PREVIEW_READ_ONLY =
   "Previews of non-Main versions are read-only. Merge into Main to save changes to this Collection.";
 
-type Held = LocalAppRow & { files: Map<string, Uint8Array> };
+type Held = LocalAppRow & {
+  files: Map<string, Uint8Array>;
+  /** Main's approval when this preview opened, or when it was last read. */
+  main: AppApproval;
+};
 const hash = (value: Uint8Array) => createHash("sha256").update(value).digest("hex");
 
-export function createLocalPreviewStore(assertCurrent: () => void): LocalAppStore {
+/**
+ * Approvals of other versions' previews, kept until dohc quits. A preview reads the same records as Main's app, so
+ * only a person in dohc's window gives one more than Main's approval, which `approval` reads.
+ */
+export function createLocalPreviewStore(
+  assertCurrent: () => void,
+  approval: (appRoot: string) => AppApproval,
+): LocalAppStore & {
+  /** Compares every open preview with Main's approval, which the caller runs whenever that may have changed. */
+  followMain(): void;
+} {
   const rows = new Map<string, Held>();
   const roots = new Map<string, { revision: number; active: string | null }>();
   const rootOf = (value: Pick<LocalAppRow, "appRoot" | "candidate">) =>
     JSON.stringify([value.appRoot, value.candidate.versionId]);
+  /**
+   * A preview reads the records Main's app reads, so it ends when Main's approval ends or narrows. It runs at each
+   * change, as one that ended and came back looks the same later.
+   */
+  function followMain(value: Held) {
+    const now = approval(value.appRoot),
+      { main } = value;
+    if (now.revision === main.revision) return;
+    const lost =
+      !now.active ||
+      (main.active && addedAppAccess(now.active, main.active, () => true).length > 0);
+    if (lost) end(value, advance(rootOf(value), null));
+    else value.main = now;
+  }
   const held = (value: LocalAppRow) => {
+    const kept = rows.get(value.publicationId);
+    if (kept?.active) followMain(kept);
     const root = roots.get(rootOf(value));
     return (
       value.active &&
@@ -31,6 +62,10 @@ export function createLocalPreviewStore(assertCurrent: () => void): LocalAppStor
     if (!value || !held(value) || (expected !== undefined && expected !== value.authorityRevision))
       throw new Error("This app approval changed. Prepare the app again.");
     return value;
+  }
+  function checkApproval(candidate: LocalAppRow["candidate"], by: AppApprover) {
+    assertCurrent();
+    assertMayApprove(candidate, by, approval(candidate.appRoot));
   }
   const advance = (key: string, active: string | null) => {
     const revision = (roots.get(key)?.revision ?? 0) + 1;
@@ -68,18 +103,28 @@ export function createLocalPreviewStore(assertCurrent: () => void): LocalAppStor
         rows.delete(value.publicationId);
       }
   };
+  /** A preview is compared with Main's approval, so its review names that one's revision. */
+  function assertRootRevision(appRoot: string, expected: number) {
+    assertCurrent();
+    if (approval(appRoot).revision !== expected)
+      throw new Error("This app approval changed. Prepare the app again.");
+  }
   return {
     row,
     held,
-    assertRootRevision() {
-      assertCurrent();
+    followMain() {
+      for (const value of rows.values()) if (value.active) followMain(value);
     },
+    assertRootRevision,
     evictOldestHistory: () => false,
     has: (publicationId: string) => rows.has(publicationId),
     list(appRoot: string) {
       assertCurrent();
       return [...rows.values()].filter((value) => value.appRoot === appRoot);
     },
+    approval,
+    checkApproval,
+    accessApproval: () => undefined,
     history: () => [],
     readHistory: () => null,
     heldRow(publicationId: string) {
@@ -92,7 +137,7 @@ export function createLocalPreviewStore(assertCurrent: () => void): LocalAppStor
         resourceId: string;
         publicationId: string;
         prepared: LocalAppPrepared;
-        agent?: ApprovalAgent | null;
+        by: AppApprover;
         expectedAuthorityRevision?: number;
       },
       signal: AbortSignal,
@@ -121,6 +166,8 @@ export function createLocalPreviewStore(assertCurrent: () => void): LocalAppStor
         })
       )
         throw new Error("App bundle files changed. Prepare the app again.");
+      if (input.expectedAuthorityRevision !== undefined)
+        assertRootRevision(candidate.appRoot, input.expectedAuthorityRevision);
       const key = rootOf({ appRoot: candidate.appRoot, candidate });
       const atRoot = [...rows.values()].filter((value) => rootOf(value) === key);
       const previous = atRoot.find((value) => value.kind === input.kind);
@@ -133,7 +180,9 @@ export function createLocalPreviewStore(assertCurrent: () => void): LocalAppStor
       let authorityRevision = 0;
       bind(previous, displaced, () => {
         signal.throwIfAborted();
-        assertCurrent();
+        checkApproval(candidate, input.by);
+        if (input.expectedAuthorityRevision !== undefined)
+          assertRootRevision(candidate.appRoot, input.expectedAuthorityRevision);
         authorityRevision = advance(key, input.publicationId);
         if (displaced) end(rows.get(displaced.publicationId)!, authorityRevision);
         if (previous) rows.delete(previous.publicationId);
@@ -147,6 +196,7 @@ export function createLocalPreviewStore(assertCurrent: () => void): LocalAppStor
           storageBytes: 0,
           active: true,
           files,
+          main: approval(candidate.appRoot),
         });
       });
       row(input.publicationId, authorityRevision);

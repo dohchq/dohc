@@ -88,6 +88,8 @@ if (privateAsk && profileTool) {
     process.stdout.write(message + "\n", () => process.exit(0));
   };
   const question = prompt.split("\n\nThe person's own question:\n").at(-1);
+  if (process.env.FAKE_RUNNER_ASKS)
+    appendFileSync(process.env.FAKE_RUNNER_ASKS, JSON.stringify(question) + "\n");
   if (question.startsWith("Ask MCP ")) {
     const call = JSON.parse(question.slice("Ask MCP ".length));
     callMcpTools(

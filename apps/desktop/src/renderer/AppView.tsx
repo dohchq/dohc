@@ -7,6 +7,7 @@ import {
   readCollectionsRefusal,
 } from "../ipc/errorWords";
 import { bridge } from "./bridge";
+import { useSeenWidget } from "./canvas/seen";
 import { ipcErrorMessage } from "./ipcError";
 import { openLinkExternally } from "./linkActivation";
 import { hasBlockingModal } from "./modalFocus";
@@ -132,6 +133,9 @@ export function useAppView(options: {
   const visitorRef = useRef(visitor);
   const theme = useColorScheme();
   const webview = useRef<Electron.WebviewTag | null>(null);
+  const seen = useSeenWidget();
+  const seenRef = useRef(seen);
+  seenRef.current = seen;
   const latest = useRef(options);
   latest.current = options;
   const stateRef = useRef(state);
@@ -397,7 +401,8 @@ export function useAppView(options: {
     return bridge().onAppViewEvent((event) => {
       if (event.viewId !== viewId || !alive.current) return;
       const { notices } = latest.current;
-      if (event.kind === "approval-ended") {
+      if (event.kind === "app-data") seenRef.current?.app(event.data);
+      else if (event.kind === "approval-ended") {
         request.current += 1;
         notices?.clear(failureId);
         notices?.clear(sessionId);

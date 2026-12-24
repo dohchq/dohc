@@ -426,6 +426,8 @@ export function openSyncRelayStorage(
       {
         pushConfigured: options.pushConfigured ?? false,
         apnsConfigured: options.apnsConfigured ?? false,
+        directory: dirname(resolved),
+        androidVapidKeyId: options.androidVapidKeyId ?? "",
         workspaceQuotaBytes,
         accountLimits: options.accountLimits ?? UNLIMITED_ACCOUNT,
         blobGraceMs,
@@ -575,7 +577,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   constructor(
     readonly db: SqliteDb,
-    readonly options: Required<Omit<OpenSyncRelayStorageOptions, "liveTickets" | "opened">>,
+    readonly options: import("./storage/context").StorageContext["options"],
     private readonly liveTickets: LiveTicketStoragePolicy | undefined,
     private readonly owner: RelayWriteOwner,
   ) {
@@ -1231,6 +1233,25 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     pushDeviceStorage.removePushDevice(this, input);
   }
 
+  readAndroidPushDevice(input: {
+    userId: string;
+    sessionId: string;
+    vapidKeyId: string;
+    nowMs: number;
+  }): pushDeviceStorage.AndroidPushDeviceRow | null {
+    return this.readTx(() => pushDeviceStorage.readAndroidPushDevice(this, input));
+  }
+
+  bindAndroidPushDevice(
+    input: pushDeviceStorage.BindAndroidPushDeviceInput,
+  ): pushDeviceStorage.AndroidPushDeviceRow {
+    return pushDeviceStorage.bindAndroidPushDevice(this, input);
+  }
+
+  removeAndroidPushDevice(input: { userId: string; sessionId: string; generation: number }): void {
+    pushDeviceStorage.removeAndroidPushDevice(this, input);
+  }
+
   fencePushSession(input: pushDeviceStorage.PushSessionFence & { expiresAtMs: number }): void {
     pushDeviceStorage.fencePushSession(this, input);
   }
@@ -1261,6 +1282,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   readNoticeChanges(input: noticeStorage.ReadNoticeChangesInput) {
     return noticeStorage.readNoticeChanges(this, input);
+  }
+
+  agentRunEnded(input: Parameters<typeof noticeStorage.agentRunEnded>[1]): boolean {
+    return noticeStorage.agentRunEnded(this, input);
   }
 
   noticeHead(recipientUserId: string): number {
@@ -1541,6 +1566,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return chatWakeStorage.declaredAgentNames(this, input);
   }
 
+  declaredRunnerName(input: Parameters<typeof chatWakeStorage.declaredRunnerName>[1]) {
+    return chatWakeStorage.declaredRunnerName(this, input);
+  }
+
   chatWakeHead(accountId: string) {
     return chatWakeStorage.chatWakeHead(this, accountId);
   }
@@ -1592,6 +1621,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   accountFeedFilePaths(workspaceId: string) {
     return accountFeedStorage.accountFeedFilePaths(this, workspaceId);
+  }
+
+  accountDeletedPageRows(input: { workspaceId: string; before: number; limit: number }) {
+    return accountFeedStorage.accountDeletedPageRows(this, input);
   }
 
   accountFeedJournalRows(input: {

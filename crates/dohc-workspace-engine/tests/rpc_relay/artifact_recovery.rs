@@ -5,6 +5,8 @@ const WORKSPACE: &str = "rpc-note-recovery";
 
 const RECOVERY_FAILURE: &str = "dohc could not write this document's changes to its file. Open the document and try saving again.";
 
+const HELD: &str = "markdown-write-held";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ReaderState {
     Ready,
@@ -99,6 +101,56 @@ async fn install_cold_reader(
     (resolver, reader)
 }
 
+/// Open a note on B and give it text with a Markdown witness.
+async fn create_note(
+    transport: &InProcessTransport<EngineService>,
+    workspace: &WorkspaceHandle,
+    id: &mut u64,
+    scratch: &ScratchDir,
+    index: usize,
+    saved: bool,
+) -> ((String, DocKey, Ydoc), (String, Value, String)) {
+    let path = format!("notes/shared-{index}.md");
+    let opened = call(
+        transport,
+        workspace,
+        id,
+        "ydoc.open",
+        json!({"versionId":"main","path":path,"contentKind":"richdoc"}),
+    )
+    .await;
+    let session = opened["sessionId"].as_str().unwrap().to_owned();
+    let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
+    let source = format!("Before {index}");
+    doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, &source)
+        .unwrap();
+    if !saved {
+        doc.richdoc_append_paragraph("Not saved yet");
+    }
+    let update = doc.encode_full_state();
+    let claim = call(transport, workspace, id, "ydoc.recordUpdate", json!({"expectedLineageClaimId":opened["lineageClaimId"],"sessionId":session,"updateBase64":base64::engine::general_purpose::STANDARD.encode(update)})).await["lineageClaimId"].clone();
+    if saved {
+        call(
+            transport,
+            workspace,
+            id,
+            "ydoc.settle",
+            json!({"sessionId":session}),
+        )
+        .await;
+    }
+    let db = Connection::open(engine_db_path(scratch).unwrap()).unwrap();
+    let object: String = db
+        .query_row(
+            "SELECT object_id FROM ydoc_docs WHERE path=?1",
+            [&path],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let key = DocKey::new(WORKSPACE, "main", object).unwrap();
+    ((path, key, doc), (session, claim, source))
+}
+
 /// Device B writes notes with Markdown witnesses. Device A had the first
 /// `waiting` of them open when B's next edit arrived, so their files wait for
 /// sync on A. A never opened the rest.
@@ -143,40 +195,10 @@ impl Notes {
         let mut notes = Vec::new();
         let mut sessions_b = Vec::new();
         for index in 0..waiting + closed {
-            let path = format!("notes/shared-{index}.md");
-            let opened = call(
-                &b_transport,
-                &b,
-                &mut b_id,
-                "ydoc.open",
-                json!({"versionId":"main","path":path,"contentKind":"richdoc"}),
-            )
-            .await;
-            let session = opened["sessionId"].as_str().unwrap().to_owned();
-            let doc = dohc_engine_collab::ydoc::empty_format_two_note_for_test();
-            let source = format!("Before {index}");
-            doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, &source)
-                .unwrap();
-            let update = doc.encode_full_state();
-            let claim = call(&b_transport, &b, &mut b_id, "ydoc.recordUpdate", json!({"expectedLineageClaimId":opened["lineageClaimId"],"sessionId":session,"updateBase64":base64::engine::general_purpose::STANDARD.encode(update)})).await["lineageClaimId"].clone();
-            call(
-                &b_transport,
-                &b,
-                &mut b_id,
-                "ydoc.settle",
-                json!({"sessionId":session}),
-            )
-            .await;
-            let db = Connection::open(engine_db_path(&b_scratch).unwrap()).unwrap();
-            let object: String = db
-                .query_row(
-                    "SELECT object_id FROM ydoc_docs WHERE path=?1",
-                    [&path],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            notes.push((path, DocKey::new(WORKSPACE, "main", object).unwrap(), doc));
-            sessions_b.push((session, claim, source));
+            let (note, session) =
+                create_note(&b_transport, &b, &mut b_id, &b_scratch, index, true).await;
+            notes.push(note);
+            sessions_b.push(session);
         }
         call(
             &b_transport,
@@ -246,6 +268,12 @@ impl Notes {
     }
 
     async fn edit_on_b(&mut self, indexes: std::ops::Range<usize>) {
+        self.type_on_b(indexes.clone()).await;
+        self.save_on_b(indexes).await;
+    }
+
+    /// Send edits that B has not saved to its own files.
+    async fn type_on_b(&mut self, indexes: std::ops::Range<usize>) {
         for index in indexes {
             let session = &self.sessions_b[index].0;
             self.b_id += 1;
@@ -265,6 +293,13 @@ impl Notes {
             doc.apply(&loaded.blob_egress.unwrap().bytes).unwrap();
             let claim = &loaded.response.result["lineageClaimId"];
             call(&self.b_transport, &self.b, &mut self.b_id, "ydoc.recordUpdate", json!({"expectedLineageClaimId":claim,"sessionId":session,"updateBase64":base64::engine::general_purpose::STANDARD.encode(doc.richdoc_append_paragraph("Accepted remote edit"))})).await;
+        }
+        self.push_on_b().await;
+    }
+
+    async fn save_on_b(&mut self, indexes: std::ops::Range<usize>) {
+        for index in indexes {
+            let session = &self.sessions_b[index].0;
             call(
                 &self.b_transport,
                 &self.b,
@@ -343,6 +378,26 @@ impl Notes {
         std::fs::read_to_string(self.a_scratch.path().join(&self.notes[index].0)).unwrap()
     }
 
+    /// The text of every edit B sent for the note.
+    fn projection(&self, index: usize) -> String {
+        self.notes[index]
+            .2
+            .project(ContentKind::Richdoc)
+            .unwrap()
+            .content
+    }
+
+    /// Wait until sync holds exactly these notes. Recovery frees one by itself.
+    async fn wait_for_held(&mut self, paths: &[String]) {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while self.notice_paths_for(HELD).await != paths {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("recovery frees a held note without another sync");
+    }
+
     fn assert_files(&self, caught_up: bool) {
         for (index, (path, _, doc)) in self.notes.iter().enumerate() {
             let expected = if caught_up {
@@ -363,6 +418,10 @@ impl Notes {
     }
 
     async fn notice_paths(&mut self) -> Vec<String> {
+        self.notice_paths_for(RECOVERY_FAILURE).await
+    }
+
+    async fn notice_paths_for(&mut self, reason: &str) -> Vec<String> {
         let listed = call(
             &self.a_transport,
             &self.a,
@@ -376,7 +435,7 @@ impl Notes {
             .unwrap()
             .iter()
             .map(|notice| {
-                assert_eq!(notice["reason"], RECOVERY_FAILURE, "{notice}");
+                assert_eq!(notice["reason"], reason, "{notice}");
                 notice["document"]["path"].as_str().unwrap().to_owned()
             })
             .collect();
@@ -385,10 +444,14 @@ impl Notes {
     }
 
     async fn assert_a_notice_per_note(&mut self) {
+        self.assert_a_notice_per_note_for(RECOVERY_FAILURE).await;
+    }
+
+    async fn assert_a_notice_per_note_for(&mut self, reason: &str) {
         let mut expected: Vec<String> =
             self.notes.iter().map(|(path, _, _)| path.clone()).collect();
         expected.sort();
-        assert_eq!(self.notice_paths().await, expected);
+        assert_eq!(self.notice_paths_for(reason).await, expected);
     }
 
     async fn assert_sync_continues(&mut self) {
@@ -461,5 +524,60 @@ async fn a_failed_note_check_waits_for_a_new_reader() {
     notes.assert_files(true);
     assert!(notes.notice_paths().await.is_empty());
     assert_eq!(notes.pending_artifacts(), 0);
+    notes.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_note_whose_check_cannot_finish_holds_only_itself() {
+    let mut notes = Notes::new(0, 2).await;
+    notes.restart_a(ReaderState::Unresponsive).await;
+    notes.type_on_b(0..2).await;
+    // A note A has never seen, which B has not saved either.
+    let (note, session) = create_note(
+        &notes.b_transport,
+        &notes.b,
+        &mut notes.b_id,
+        &notes.b_scratch,
+        2,
+        false,
+    )
+    .await;
+    let new_note = notes.a_scratch.path().join(&note.0);
+    notes.notes.push(note);
+    notes.sessions_b.push(session);
+    notes.push_on_b().await;
+
+    let pulled = notes.pull().await;
+    assert!(
+        pulled < Duration::from_secs(20),
+        "a failing reader stalls the sync once, not once per note: {pulled:?}"
+    );
+    notes.assert_a_notice_per_note_for(HELD).await;
+    notes.assert_sync_continues().await;
+    notes.assert_a_notice_per_note_for(HELD).await;
+    assert_eq!(notes.file(0), notes.sessions_b[0].2);
+    assert_eq!(notes.file(1), notes.sessions_b[1].2);
+    assert!(!new_note.exists());
+
+    // B checked the note before it saved the file, so A takes that file.
+    notes.save_on_b(0..1).await;
+    notes.pull().await;
+    assert_eq!(notes.file(0), notes.projection(0));
+    let (second, third) = (notes.notes[1].0.clone(), notes.notes[2].0.clone());
+    notes.wait_for_held(&[second, third]).await;
+    assert_eq!(notes.file(1), notes.sessions_b[1].2);
+    assert!(!new_note.exists());
+
+    install_cold_reader(
+        &notes.a_scratch,
+        &notes.reader_root,
+        &notes.notes[1..],
+        ReaderState::Ready,
+    )
+    .await;
+    notes.wait_for_held(&[]).await;
+    for index in 0..3 {
+        assert_eq!(notes.file(index), notes.projection(index));
+    }
     notes.close().await;
 }

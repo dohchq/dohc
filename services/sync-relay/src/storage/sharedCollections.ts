@@ -43,8 +43,6 @@ export interface SharedCollections {
   readonly active: readonly string[];
   /** The path where this object is a current file on main, or null. */
   currentPath(objectId: string): string | null;
-  /** The object that is the current file at this path on main, or null. */
-  currentObject(path: string): string | null;
   /**
    * Whether the share may name `path`, inside an included folder, for this
    * object's `momentId`: it was in that list then and still when the owner
@@ -96,12 +94,11 @@ export function sharedCollections(
   return {
     paths,
     active: paths.filter((path) => included.get(path)!.ended === null),
-    currentObject: objectAt,
     currentPath(objectId) {
       let path = currentPaths.get(objectId);
       if (path === undefined) {
-        const latest = latestPath(storage, workspaceId, objectId, Number.MAX_SAFE_INTEGER);
-        path = latest !== null && objectAt(latest) === objectId ? latest : null;
+        const latest = storage.objectCurrentPath(workspaceId, objectId);
+        path = latest && objectAt(latest) === objectId ? latest : null;
         currentPaths.set(objectId, path);
       }
       return path;

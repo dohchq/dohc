@@ -242,6 +242,8 @@ DOHC_RELAY_APNS_TEAM_ID=<team-id>
 Use `production,sandbox` only while development builds need alerts from Drive.
 Leave all five empty to keep alerts off.
 
+Android alerts need no provider account. Make a key pair as in [Send Android alerts](../how-to/self-host.md#send-android-alerts), add the three `DOHC_RELAY_PUSH_` values to `/etc/dohc/drive.env`, then replace the password manager copy.
+
 ## Create the configuration
 
 1. **Operator:** Create the configuration with fresh secrets:

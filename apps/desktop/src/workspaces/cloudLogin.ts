@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { signInUserAgent } from "@dohc/interface-words/devices";
 import {
   isCloudCredentialEmail,
   type CloudCredentials,
@@ -20,6 +21,13 @@ import { discoverServer } from "./serverDiscovery";
 // the renderer only ever sees status + email.
 
 const CLIENT_ID = "dohc-desktop";
+const SYSTEMS: Partial<Record<NodeJS.Platform, "Windows" | "Mac" | "Linux">> = {
+  win32: "Windows",
+  darwin: "Mac",
+  linux: "Linux",
+};
+// The server lists this computer by what the request that makes the session sends.
+const USER_AGENT = signInUserAgent(CLIENT_ID, SYSTEMS[process.platform] ?? null);
 
 // The invalid-session marker: a session the relay proved dead whose
 // credential record could not be deleted. It persists across restarts so the
@@ -431,7 +439,7 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
       redirect: "error",
       credentials: "omit",
       signal: AbortSignal.timeout(10_000),
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", "user-agent": USER_AGENT },
       body: JSON.stringify(body),
     });
   }

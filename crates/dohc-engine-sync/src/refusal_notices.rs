@@ -236,6 +236,22 @@ fn rows(conn: &Connection, workspace_id: &str) -> Result<Vec<RefusalNotice>, Syn
             continue;
         };
         let held = owed.held_checkpoint_sha256.is_some();
+        // The note may have been renamed since.
+        let renamed: Option<String> = conn
+            .query_row(
+                "SELECT path FROM ydoc_docs WHERE workspace_id=?1 AND version_id=?2 \
+                 AND object_id=?3 AND IFNULL(lineage_claim_id,'')=?4",
+                params![
+                    workspace_id,
+                    owed.key.version_id,
+                    owed.key.object_id,
+                    owed.lineage_claim_id
+                ],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(SyncError::corrupt)?
+            .flatten();
         let dismissed: bool = conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM markdown_write_obligation_notice_dismissals \
@@ -276,7 +292,7 @@ fn rows(conn: &Connection, workspace_id: &str) -> Result<Vec<RefusalNotice>, Syn
                 version_id: Some(owed.key.version_id),
                 object_id: owed.key.object_id,
                 lineage_claim_id: owed.lineage_claim_id,
-                path: Some(owed.path),
+                path: Some(renamed.unwrap_or(owed.path)),
                 conflict_id: None,
             }),
         });
@@ -467,7 +483,8 @@ mod tests {
         .unwrap();
         conn.execute_batch("CREATE TABLE replication_pending_refusals(workspace_id TEXT,origin_id TEXT,origin_seq INTEGER,\
             reason_message TEXT,reason_code TEXT,report_id TEXT);\
-            CREATE TABLE replication_log(workspace_id TEXT,origin_id TEXT,origin_seq INTEGER,op_kind TEXT,payload_json TEXT)").unwrap();
+            CREATE TABLE replication_log(workspace_id TEXT,origin_id TEXT,origin_seq INTEGER,op_kind TEXT,payload_json TEXT);\
+            CREATE TABLE ydoc_docs(workspace_id TEXT,version_id TEXT,object_id TEXT,lineage_claim_id TEXT,path TEXT)").unwrap();
         let mut owed = Obligation {
             order: 0,
             key: dohc_engine_collab::DocKey::new("ws", "main", "note").unwrap(),

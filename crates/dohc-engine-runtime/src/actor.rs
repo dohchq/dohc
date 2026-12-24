@@ -24,6 +24,7 @@
 mod automations;
 mod capture;
 mod capture_move;
+pub use capture_move::{RespelledFolders, RespelledFoldersOutcome};
 mod recovery_import;
 mod store_root;
 mod switch_files;
@@ -737,7 +738,8 @@ impl Drop for LinkDrainHold {
     }
 }
 
-fn pending_reader_preparation<R>(
+/// The Markdown reader's answer `result` waits for, if it waits for one.
+pub fn pending_reader_preparation<R>(
     result: &Result<R, RuntimeError>,
 ) -> Option<dohc_engine_collab::markdown_write_safety::PendingPreparation> {
     match result {

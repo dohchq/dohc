@@ -1,5 +1,6 @@
 import type { StorageContext } from "./context";
 import { SyncRelayQuotaExceededError } from "./errors";
+import { DEFAULT_WORKSPACE_QUOTA_BYTES } from "./limits";
 import { initializeMarkedTable } from "./publicationSchema";
 import type { SqliteDb } from "./types";
 import { assertWorkspaceQuota } from "./workspaces";
@@ -176,6 +177,7 @@ export function assertAccountStorageQuota(
   storage: StorageContext,
   workspaceId: string,
   addedBytes: number,
+  overLimitBytes = 0,
 ): void {
   if (addedBytes <= 0) return;
   const owner = storage.db
@@ -185,7 +187,7 @@ export function assertAccountStorageQuota(
   const limit = accountLimits(storage, owner).storageQuotaBytes;
   if (limit === null) return;
   const used = count(storage, ACCOUNT_STORAGE_BYTES_SQL, owner);
-  if (used + addedBytes > limit) throw refuse("bytes", limit, used);
+  if (used + addedBytes > limit + overLimitBytes) throw refuse("bytes", limit, used);
 }
 
 /**
@@ -201,6 +203,34 @@ export function assertContentQuota(
 ): void {
   assertWorkspaceQuota(storage, workspaceId, addedBytes);
   assertAccountStorageQuota(storage, workspaceId, addedBytes);
+}
+
+/** How far past its storage limit an account may go for copies its Collections need to open. */
+const REOPEN_COPY_OVER_LIMIT_BYTES = DEFAULT_WORKSPACE_QUOTA_BYTES;
+/** Workspace room such a copy leaves for edits already accepted, which must still settle. One can need over 20 MiB. */
+const REOPEN_COPY_WORKSPACE_HEADROOM_BYTES = 64 * 1024 * 1024;
+
+/**
+ * The quota for a copy a Collection cannot open without. An account over its
+ * limit can still read what it has, so the copy may pass the account's limit,
+ * but not the workspace's. `assertDiskRoom` runs only for a copy that does.
+ */
+export function assertReopenCopyQuota(
+  storage: StorageContext,
+  workspaceId: string,
+  addedBytes: number,
+  assertDiskRoom: () => void,
+): void {
+  if (addedBytes <= 0) return;
+  assertWorkspaceQuota(storage, workspaceId, addedBytes);
+  try {
+    assertAccountStorageQuota(storage, workspaceId, addedBytes);
+  } catch (error) {
+    if (!(error instanceof SyncRelayQuotaExceededError)) throw error;
+    assertAccountStorageQuota(storage, workspaceId, addedBytes, REOPEN_COPY_OVER_LIMIT_BYTES);
+    assertWorkspaceQuota(storage, workspaceId, addedBytes + REOPEN_COPY_WORKSPACE_HEADROOM_BYTES);
+    assertDiskRoom();
+  }
 }
 
 /** Refuses a new workspace past the account's limit. */

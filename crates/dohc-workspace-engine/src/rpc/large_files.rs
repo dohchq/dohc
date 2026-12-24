@@ -99,10 +99,18 @@ impl EngineService {
             .active_version_id(open.workspace_id.clone())
             .await
             .map_err(map_runtime)?;
+        let recorded = open
+            .actor
+            .has_file(open.workspace_id.clone(), version_id.clone(), path.clone())
+            .await
+            .map_err(map_runtime)?;
         let (root, file) = (open.root.clone(), path.clone());
         let read = tokio::task::spawn_blocking(move || {
             let policy = read_engine_search_policy(&root);
-            if policy.holds_file_capture() || policy_excludes(&policy.files_policy, &file) {
+            if policy.holds_file_capture()
+                || policy_excludes(&policy.files_policy, &file)
+                || !(recorded || policy.admits_new_file(&file))
+            {
                 return Ok(LargeFileRead::Excluded);
             }
             read_large_file(&root, &file)

@@ -43,6 +43,7 @@ import {
 import {
   historyExcludesSubtree,
   historyPathAdmission,
+  policyAdmitsNewPath,
   readWorkspaceEnginePolicy,
   type WorkspaceEnginePolicySnapshot,
 } from "./workspaceEnginePolicyFile";
@@ -366,6 +367,18 @@ function historyAdmission(policy: WorkspaceEnginePolicySnapshot): (path: string)
   return historyPathAdmission(policy);
 }
 
+// An agent's change refuses a file the rules leave out, unless History has it.
+async function refuseLeftOut(
+  engine: Pick<AuthoredPathChanges, "policy" | "hasPath">,
+  files: readonly string[],
+): Promise<void> {
+  for (const file of files)
+    if (!policyAdmitsNewPath(engine.policy, file) && !(await engine.hasPath(file)))
+      throw new Error(
+        `History cannot record ${file}. Choose a path with no reserved, secret, or excluded files.`,
+      );
+}
+
 // Private staged sources can be copied. Visible sources require a hard link,
 // so edits through either name survive removal of the moved name.
 async function checkPlacement(rootPath: string, to: string): Promise<void> {
@@ -498,6 +511,8 @@ type MoveOptions = Omit<PathChangeOptions, "capture"> & {
   onRecorded?: (path: string, operationId: string) => () => void;
   byHand?: boolean;
   admit?: () => Promise<void>;
+  // The last look before a move by hand changes the disk. Throwing leaves everything as it was.
+  beforeRename?: () => Promise<void>;
 };
 
 export function prepareMoveWorkspacePathAs<Workspace extends PathChangeWorkspace, State>(
@@ -682,6 +697,7 @@ export async function moveWorkspacePathByHand(
           prepared.physicalFromPath,
           prepared.physicalToPath,
         );
+        await options.beforeRename?.();
         await movePath(
           operation.workspace.rootPath,
           prepared.physicalFromPath,
@@ -814,6 +830,17 @@ async function prepareMoveWorkspacePath(
             );
           }
         }
+        // A person's file moved to where the rules leave it out leaves History:
+        // capture records its delete. An agent's is refused.
+        const staysInHistory = async (sub: string) => {
+          const path = under(to.relative, sub);
+          return (
+            engine === null ||
+            (allowed(path) &&
+              (policyAdmitsNewPath(engine.policy, path, under(spelledFrom.physical, sub)) ||
+                (await engine.hasPath(path))))
+          );
+        };
         const from = options.byHand
           ? {
               ...spelledFrom,
@@ -823,11 +850,15 @@ async function prepareMoveWorkspacePath(
                     historyExcludesSubtree(engine.policy, folder),
                   )
                 : []
-              )
-                .map((file) => file.slice(spelledFrom.physical.length).replace(/^\//u, ""))
-                .filter((sub) => allowed(under(to.relative, sub))),
+              ).map((file) => file.slice(spelledFrom.physical.length).replace(/^\//u, "")),
             }
           : await admitTree(rootPath, spelledFrom, allowed, [to.path, to.relative]);
+        const leaves: string[] = [];
+        for (const sub of from.files) if (!(await staysInHistory(sub))) leaves.push(sub);
+        if (leaves[0] !== undefined && !options.byHand)
+          throw new Error(
+            `History cannot record ${under(input.toPath, leaves[0])}. Choose a path with no reserved, secret, or excluded files.`,
+          );
         for (const sub of from.files)
           assertMoveDocumentKind(
             under(from.relative, sub),
@@ -849,8 +880,10 @@ async function prepareMoveWorkspacePath(
         const fromFiles = from.files.map((sub) => under(from.relative, sub));
         const replacedFiles = (dest?.files ?? []).map((sub) => under(destBase, sub));
         const destFiles = (await engine?.orderFilePaths?.(replacedFiles, true)) ?? replacedFiles;
+        if (engine && !options.byHand) await refuseLeftOut(engine, [...fromFiles, ...destFiles]);
         // Oversized files and text with invalid UTF-8 move without a History row.
         const recorded = new Set((await engine?.recordDisk(from.relative, fromFiles)) ?? []);
+        for (const sub of leaves) recorded.delete(under(from.relative, sub));
         const destRecorded = new Set(
           caseOnly ? [] : ((await engine?.recordDisk(destBase, destFiles)) ?? []),
         );
@@ -905,6 +938,7 @@ async function prepareMoveWorkspacePath(
             }
           }
           if (options.byHand) {
+            await options.beforeRename?.();
             await movePath(rootPath, from.relative, to.relative);
           } else if (engine && from.files.length === 1 && from.files[0] === "" && !caseOnly) {
             await mkdir(dirname(target), { recursive: true });
@@ -1410,6 +1444,7 @@ export async function prepareDeleteWorkspacePathAs<Workspace extends PathChangeW
           if (target.relative !== endpoint)
             throw new Error(`${path} now leads somewhere else. Check the path, then try again.`);
           const targets = target.files.map((sub) => under(target.relative, sub));
+          await refuseLeftOut(engine, targets);
           const files = (await engine.orderFilePaths?.(targets, true)) ?? targets;
           const shown = (file: string) => target.path + file.slice(target.relative.length);
           // Oversized files and text with invalid UTF-8 go without a History row.

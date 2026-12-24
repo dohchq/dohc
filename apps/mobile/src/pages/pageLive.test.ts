@@ -10,6 +10,7 @@ function setup(...answers: Answer[]) {
   const live = createPageLive({
     client: t.client,
     workspaceId: "ws-1",
+    accountId: "user-1",
     path: "notes/plan.md",
     post: (message) => posted.push(message),
     sleep: async () => undefined,
@@ -58,6 +59,7 @@ describe("opening", () => {
     const live = createPageLive({
       client,
       workspaceId: "ws-1",
+      accountId: "user-1",
       path: "notes/plan.md",
       expectedObjectId: "original",
       post: () => undefined,

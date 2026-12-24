@@ -409,11 +409,11 @@ nav { padding: 24px 16px; border-right: 1px solid var(--viewer-line); background
 .draft-recovery { margin-top: 24px; border: 1px solid var(--viewer-line); border-radius: 8px; padding: 16px; background: var(--viewer-panel); color: var(--viewer-muted); }
 .draft-recovery h2 { margin: 0 0 8px; color: var(--viewer-ink); font-size: 14px; font-weight: 600; }
 .draft-recovery p { margin: 0 0 8px; }
-.link-page dialog { width: min(440px, calc(100% - 32px)); border: 1px solid var(--viewer-line); border-radius: 12px; padding: 24px; background: var(--viewer-panel); box-shadow: var(--viewer-shadow); color: var(--viewer-ink); }
-.link-page dialog::backdrop { background: var(--viewer-scrim); }
-.link-page dialog h2 { margin: 0 0 4px; font-size: 16px; font-weight: 600; }
-.link-page dialog p { margin: 0 0 4px; color: var(--viewer-muted); }
-.link-page dialog .handoff-button { margin: 20px 8px 0 0; }
+:is(.link-page, .workspaces-page) dialog { width: min(440px, calc(100% - 32px)); border: 1px solid var(--viewer-line); border-radius: 12px; padding: 24px; background: var(--viewer-panel); box-shadow: var(--viewer-shadow); color: var(--viewer-ink); }
+:is(.link-page, .workspaces-page) dialog::backdrop { background: var(--viewer-scrim); }
+:is(.link-page, .workspaces-page) dialog h2 { margin: 0 0 4px; font-size: 16px; font-weight: 600; }
+:is(.link-page, .workspaces-page) dialog p { margin: 0 0 4px; color: var(--viewer-muted); }
+:is(.link-page, .workspaces-page) dialog .handoff-button { margin: 20px 8px 0 0; }
 
 /* A page that stands alone: not available, could not load, out of date, and loading. */
 .state-page { position: relative; display: flex; min-height: 100vh; min-height: 100dvh; }

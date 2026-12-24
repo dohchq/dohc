@@ -24,6 +24,7 @@ import {
   type WriteRefusal,
 } from "../server/phoneCollections";
 import type { ReadProblem } from "../server/workspaceData";
+import { DATASET_STORAGE_FULL } from "@dohc/security-contract/dataset";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
 import { leadField, recordName, supportsSearch } from "./collectionFields";
 import {
@@ -205,8 +206,16 @@ export interface CollectionView {
   readonly refused: boolean;
   readonly queryUnsupported: boolean;
   /** Why the last read failed, and whether it was the next page's, which Try again reads again. */
-  readonly problem: { readonly cause: ReadProblem; readonly more: boolean } | null;
+  readonly problem: { readonly cause: CollectionProblem; readonly more: boolean } | null;
   readonly opened: OpenRecord | null;
+}
+
+/** Why a Collection's records could not be read: any read's problem, or no storage left to open the Collection. */
+export type CollectionProblem = ReadProblem | "storage-full";
+export function collectionProblem(error: unknown): CollectionProblem | null {
+  return error instanceof ServerError && error.code === DATASET_STORAGE_FULL
+    ? "storage-full"
+    : shownProblem(error);
 }
 
 export type TableTarget = { tableId: string } & Partial<WidgetView>;
@@ -875,7 +884,7 @@ export function createWorkspaceCollections(
               : opened,
       });
     } catch (error) {
-      const cause = shownProblem(error);
+      const cause = collectionProblem(error);
       if (!lands()) return;
       const refused =
         cause === "refused" && !(error instanceof ServerError && error.status === 413);
@@ -1280,7 +1289,7 @@ export function createWorkspaceCollections(
         if (recheck) void read("refresh", false);
         return record !== null;
       } catch (error) {
-        const cause = shownProblem(error);
+        const cause = collectionProblem(error);
         if (lands() && cause) update(datasetId, { problem: { cause, more: false } });
         return false;
       }

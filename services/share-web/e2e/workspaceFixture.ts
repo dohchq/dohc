@@ -14,10 +14,11 @@ import {
   type Page,
 } from "@playwright/test";
 import { getCookies } from "better-auth/cookies";
-import { UnauthorizedError } from "@dohc/workspace-auth/session";
+import { UnauthorizedError, type AccountSessionSummary } from "@dohc/workspace-auth/session";
 import { openSyncRelayStorage } from "../../sync-relay/src/storage";
 import type { StorageContext } from "../../sync-relay/src/storage/context";
 import type { RelayDatasetHost } from "../../sync-relay/src/datasetHost";
+import type { ServerCopies } from "../../sync-relay/src/serverCopies";
 import { createSyncRelayHandler } from "../../sync-relay/src/server";
 import { DiscussionActivityHub } from "../../sync-relay/src/discussionActivity";
 import { createShareWebApplication } from "../src/server";
@@ -32,12 +33,14 @@ type Email = keyof typeof accounts;
 
 /**
  * Ana's workspace on the real share-web, relay handler and SQLite relay storage, over local HTTPS. Only account
- * identity is a fixture. `owner` calls the relay as Ana's desktop does. `lists` adds a host for data Collections.
+ * identity is a fixture. `owner` calls the relay as Ana's desktop does. `lists` adds a host for data Collections,
+ * `serverCopies` the server's own copy of the home, which search runs on.
  */
 export async function openWorkspaceFixture(
   browser: Browser,
   workspaceId: string,
   lists?: (storage: StorageContext, directory: string) => Promise<RelayDatasetHost>,
+  serverCopies?: () => ServerCopies | undefined,
 ) {
   const tls = await ensureLocalhostTls(),
     directory = mkdtempSync(join(tmpdir(), "dohc-workspace-"));
@@ -60,15 +63,38 @@ export async function openWorkspaceFixture(
       : undefined;
     return email ? accounts[email] : null;
   };
+  // Ana's other devices, beside whichever browser asks. A Bearer of the device's ID signs in while it is listed.
+  const devices: AccountSessionSummary[] = [];
+  const listed = (userId: string): AccountSessionSummary[] => [
+    {
+      sessionId: `${userId}-browser`,
+      createdAtMs: Date.UTC(2026, 11, 24, 1),
+      userAgent: agents.get(userId) ?? null,
+      clientKind: "browser",
+    },
+    ...(userId === "owner" ? devices : []),
+  ];
+  const agents = new Map<string, string | null>();
   let ids = 0;
   const relay = createSyncRelayHandler({
     storage,
     ...(datasetHost ? { datasetHost } : {}),
+    ...(serverCopies ? { serverCopies } : {}),
     discussionActivity: new DiscussionActivityHub(),
     shareWebOrigin: viewer,
     relayExchangeKey: exchangeKey,
     // share-web forwards the owner's browser to open a page with the account cookie it signed in with.
     resolvePhoneCapableAccountSession: async (request) => {
+      const device = devices.find(
+        ({ sessionId }) => request.headers.get("authorization") === `Bearer ${sessionId}`,
+      );
+      if (device)
+        return {
+          userId: "owner",
+          sessionId: device.sessionId,
+          expiresAtMs: Date.now() + 3_600_000,
+          clientKind: device.clientKind ?? "phone",
+        };
       const account = accountFor(request.headers.get("cookie"));
       if (!account) throw new UnauthorizedError();
       return {
@@ -77,6 +103,17 @@ export async function openWorkspaceFixture(
         expiresAtMs: Date.now() + 3_600_000,
         clientKind: "browser",
       };
+    },
+    accountSessions: {
+      list: async (userId) => listed(userId),
+      revoke: async ({ userId, sessionId }) => {
+        const index = userId === "owner" ? devices.findIndex((d) => d.sessionId === sessionId) : -1;
+        if (index < 0) return null;
+        devices.splice(index, 1);
+        return Date.now() + 3_600_000;
+      },
+      phoneSessionIsCurrent: async () => true,
+      read: async () => new Map(),
     },
     lookupUserDisplayName: (userId) =>
       userId === "owner"
@@ -232,6 +269,7 @@ export async function openWorkspaceFixture(
         const account = accounts[input.email as Email],
           token = `${account.id}-session`;
         sessions.set(token, input.email as Email);
+        agents.set(account.id, request.headers.get("user-agent"));
         return Response.json(
           { redirect: false, user: { id: account.id, name: account.name } },
           {
@@ -325,6 +363,8 @@ export async function openWorkspaceFixture(
   };
   return {
     viewer,
+    relay,
+    devices,
     storage,
     datasetHost,
     failures,

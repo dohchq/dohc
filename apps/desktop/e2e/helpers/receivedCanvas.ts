@@ -3,6 +3,7 @@ import type { CliResultByVerb } from "@dohc/cli/protocol";
 import { randomBytes } from "node:crypto";
 import { datasetPrincipalKey } from "@dohc/security-contract/dataset-artifacts";
 import { createRequire } from "node:module";
+import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { mintLocalhostCa } from "../../../../services/share-web/src/testing/localhostCa";
 import type { DohcDesktopBridge, McpConfigResult } from "../../src/ipc/bridgeContract";
@@ -59,6 +60,9 @@ export async function withReceivedCanvas(
     recipientCli(...args: string[]): Promise<{ stdout: string; stderr: string }>;
     // Closes the recipient's dohc and opens it again on the same profile.
     reopenRecipient(): Promise<LaunchedDesktopApp>;
+    // Closes the recipient's dohc, which ends any agent it runs, then lists every private question an
+    // agent of theirs was started for.
+    closeRecipientAndListAsks(): Promise<string[]>;
     // The recipient's key in the owner's Collection grants, for removeGrant.
     principalKey: string;
     ownerRoot: string;
@@ -355,7 +359,7 @@ export async function withReceivedCanvas(
       userId: RECIPIENT,
       token: `test:${RECIPIENT}`,
     });
-    const recipientEnv = options.handoff
+    const recipientEnv: NodeJS.ProcessEnv = options.handoff
       ? { ...env, ...(await installPrivateAgent(recipientTemp)) }
       : env;
     recipient = await launchDesktopApp({ workspace: recipientTemp, env: recipientEnv });
@@ -410,6 +414,15 @@ export async function withReceivedCanvas(
         await openWorkspaceFromFirstRun(owner.page, ownerTemp);
         await waitForCliEndpoint(ownerTemp.homeDir);
         return owner;
+      },
+      async closeRecipientAndListAsks() {
+        await recipient!.close();
+        recipient = null;
+        const asks = await readFile(recipientEnv.FAKE_RUNNER_ASKS!, "utf8");
+        return asks
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line) as string);
       },
       async reopenRecipient() {
         await recipient!.close();

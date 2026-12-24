@@ -11,6 +11,7 @@ import { ImageView } from "../ImageView";
 import { basenameOf } from "../path";
 import { NO_REFRESH_CAUSES, type RefreshCauses } from "../refreshCauses";
 import { useRequestSequence } from "../useRequestSequence";
+import { useSeenFile } from "./seenFile";
 import { chatFileLook } from "../workbench/chatFileLook";
 import type { PathAllows } from "../shell/pathAllows";
 import { canvasPages } from "./canvasPages";
@@ -122,6 +123,7 @@ export const CanvasFile = memo(function CanvasFile({
     [version, revision, mount],
   );
   const causes = refreshCauses ?? own;
+  useSeenFile(workspaceId, path, causes);
   const onOpenToEdit = useMemo(() => openToEditFor?.(path), [openToEditFor, path]);
   const onOpenPath = useCallback(
     (next: string, heading?: HeadingTarget) =>

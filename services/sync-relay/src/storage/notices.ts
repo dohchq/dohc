@@ -8,7 +8,9 @@ import { createHash } from "node:crypto";
 import {
   AUTOMATION_WAKE_PREFIX,
   SKIPPED_AGENT_WAKE,
+  agentRunResult,
   isAutomationWake,
+  type AgentRunResult,
   type AutomationWake,
   NOTICE_DISMISSED_RETENTION_MS,
   NOTICE_FROM_PREFIX,
@@ -70,6 +72,7 @@ export interface PostNoticeInput {
   title: string;
   body: string;
   target: NoticeTarget;
+  runResult?: AgentRunResult;
   originInstallId: string;
   // Derived from the authenticated caller, never from the request body.
   senderUserId: string;
@@ -202,6 +205,17 @@ export function postNotice(storage: StorageContext, input: PostNoticeInput): voi
     const { path: _path, record: _record, ...unplaced } = input.target;
     const target = list ? unplaced : input.target;
     insertNotice(storage, { ...input, target, body, noticeId, placement });
+    if (self && input.kind === "agent-run" && input.runResult)
+      storage.db
+        .prepare(
+          "INSERT INTO sync_relay_notice_run_results (recipient_user_id, notice_id, outcome, asked_by) VALUES (?, ?, ?, ?)",
+        )
+        .run(
+          input.recipientUserId,
+          noticeId,
+          input.runResult.outcome,
+          input.runResult.askedBy ?? null,
+        );
     const { thread, message } = input.target;
     if (
       self &&
@@ -810,7 +824,11 @@ export function readNoticeChanges(
       )
       .all(input.recipientUserId, since, input.nowMs, snapshotHead ?? 0, input.limit + 1);
     const hasMore = rows.length > input.limit;
-    const scanned = rows.slice(0, input.limit).map(rowToNotice);
+    const scanned = withRunResults(
+      storage,
+      input.recipientUserId,
+      rows.slice(0, input.limit).map(rowToNotice),
+    );
     const notices =
       input.scope === "phone"
         ? phoneNotices(storage, input.recipientUserId, scanned)
@@ -829,6 +847,40 @@ export function readNoticeChanges(
       personalAgentsRevision: storage.personalRosterRevision(input.recipientUserId),
     };
   });
+}
+
+// A row that lost its target, or was removed, says nothing more of its run.
+function withRunResults(
+  storage: StorageContext,
+  recipientUserId: string,
+  notices: RelayNotice[],
+): RelayNotice[] {
+  const read = storage.db.prepare(
+    "SELECT outcome, asked_by FROM sync_relay_notice_run_results WHERE recipient_user_id = ? AND notice_id = ?",
+  );
+  for (const notice of notices) {
+    if (notice.kind !== "agent-run" || notice.removed || notice.target === null) continue;
+    const row = read.get(recipientUserId, notice.noticeId);
+    const result =
+      row && agentRunResult({ outcome: row.outcome, askedBy: row.asked_by ?? undefined });
+    if (result) notice.runResult = result;
+  }
+  return notices;
+}
+
+/**
+ * Whether the account's list holds the notice that ends this run, dismissed and removed ones included. The ID is the one
+ * the run's computer posts, whichever of the account's computers that is.
+ */
+export function agentRunEnded(
+  storage: StorageContext,
+  input: { accountId: string; workspaceId: string; runId: string },
+): boolean {
+  return (
+    storage.db
+      .prepare("SELECT 1 FROM sync_relay_notices WHERE recipient_user_id = ? AND notice_id = ?")
+      .get(input.accountId, `agent-run:${input.workspaceId}:${input.runId}`) !== undefined
+  );
 }
 
 // The whole list gives the owner's computers each automation wake's payload.
