@@ -3048,9 +3048,10 @@ export type ListChatThreadDecisionsResult = z.infer<typeof ListChatThreadDecisio
 // The open questions this person's own agents asked in their own home, newest
 // first. It works with no account and no network, and refuses a workspace
 // received from someone else. It holds none of a question's words, so read each
-// thread before showing one. Read it again on a WorkspaceActivityEvent for the
-// workspace with `chatChanged` or `pathSetChanged`, or on any event without
-// `paths`: a moved file can hide or show its threads.
+// thread before showing one. Read it again on every WorkspaceActivityEvent for
+// the workspace, and on one that names no workspace. An event that only names
+// `paths` counts too: a moved file can hide or show its threads, and the engine
+// can take the move in after the event that first reports it.
 export const ListOpenQuestionsPayload = z.object({ workspaceId: WORKSPACE_ID });
 export type ListOpenQuestionsPayload = z.infer<typeof ListOpenQuestionsPayload>;
 

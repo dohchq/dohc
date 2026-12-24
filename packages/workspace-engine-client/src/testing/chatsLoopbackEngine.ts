@@ -2466,15 +2466,17 @@ export class ChatsLoopbackEngine implements EngineTransport {
     return jsonResult({ decisions: result.values, nextCursor: result.nextCursor });
   }
 
-  // The loopback knows no hidden files, joined Groups or direct messages. The
-  // engine's own tests cover what it leaves out.
+  // The loopback knows no hidden files or joined Groups. The engine's own tests
+  // cover leaving those out.
   private openQuestions(state: WorkspaceState, params: ChatsJsonObject): JsonValue {
-    const owner = optionalString(params, "ownerUserId");
+    const owner = params.ownerUserId === null ? undefined : optionalString(params, "ownerUserId");
     const asked = [...state.decisions.values()]
       .flatMap((decision) => {
         const message = state.messages.get(decision.messageId);
+        const channelId = state.threads.get(decision.threadId)?.channelId;
         const own =
           decision.state === "open" &&
+          (!channelId || state.channels.get(channelId)?.kind !== "dm") &&
           message?.threadId === decision.threadId &&
           message.author.kind === "agent" &&
           (message.authorUserId === undefined || message.authorUserId === owner);

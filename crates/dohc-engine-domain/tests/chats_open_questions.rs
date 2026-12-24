@@ -251,18 +251,27 @@ fn answered_and_deleted_questions_leave_the_list() {
 #[test]
 fn direct_messages_placeholders_and_joined_groups_are_left_out() {
     let (_scratch, mut store) = store();
-    channel(&mut store, "agent-chat", ChatChannelKind::Agent);
+    let agent_chat = LinkedChatStore::new(&mut store)
+        .ensure_agent_channel(WS, "default", "My agent", 1, &NO_FAULTS)
+        .expect("agent chat")
+        .channel_id;
     channel(&mut store, "direct", ChatChannelKind::Dm);
     channel(&mut store, "joined", ChatChannelKind::Channel);
     channel(&mut store, "placeholder", ChatChannelKind::Channel);
-    for (now_ms, id) in ["general", "agent-chat", "direct", "joined", "placeholder"]
-        .into_iter()
-        .enumerate()
+    for (now_ms, (id, name)) in [
+        ("general", "general"),
+        (agent_chat.as_str(), "agent-chat"),
+        ("direct", "direct"),
+        ("joined", "joined"),
+        ("placeholder", "placeholder"),
+    ]
+    .into_iter()
+    .enumerate()
     {
         ask(
             &mut store,
             id,
-            &format!("in-{id}"),
+            &format!("in-{name}"),
             ChatActorKind::Agent,
             Some(OWNER),
             now_ms as i64 + 10,
@@ -279,6 +288,8 @@ fn direct_messages_placeholders_and_joined_groups_are_left_out() {
     let found = read(&mut store, Some(OWNER));
     assert_eq!(ids(&found), ["in-agent-chat", "in-general"]);
     assert!(!found.truncated);
+    assert_eq!(found.questions[0].channel_id, Some(agent_chat));
+    assert_eq!(found.questions[0].lane, ChatThreadLane::Chat);
 }
 
 #[test]
@@ -310,6 +321,108 @@ fn a_chat_on_a_hidden_file_is_left_out_wherever_its_path_is_known_from() {
     let found = read(&mut store, None);
     assert_eq!(ids(&found), ["shown"]);
     assert!(!found.truncated);
+
+    // The thread's own hint hides it, wherever its file is now.
+    sql(
+        &mut store,
+        "UPDATE chat_threads SET linked_path_hint='.env' WHERE thread_id='thread-shown'",
+    );
+    assert_eq!(ids(&read(&mut store, None)), Vec::<&str>::new());
+}
+
+/// `object`'s last change in `version`, at `path`.
+fn moment(store: &mut EngineStore, order: i64, version: &str, object: &str, path: &str) {
+    sql(
+        store,
+        &format!(
+            "INSERT INTO moments (workspace_id, moment_order, moment_id, version_id, object_id, \
+               path, recorded_at_ms, operation, after_blob_sha256, before_present, \
+               metadata_origin, after_content_kind) \
+             SELECT 'home', {order}, 'moment-{order}', '{version}', '{object}', '{path}', \
+               {order}, 'write', sha256, 1, 'test', 'text' FROM blobs LIMIT 1;"
+        ),
+    );
+}
+
+#[test]
+fn a_file_deleted_from_the_active_version_goes_by_its_last_paths() {
+    let (_scratch, mut store) = store();
+    for (now_ms, id) in ["last-shown", "last-hidden", "drafted", "draft-changed"]
+        .into_iter()
+        .enumerate()
+    {
+        let hint = (id != "last-shown").then_some("notes/a.md");
+        ask_on_file(&mut store, id, id, hint, now_ms as i64 + 10);
+    }
+    sql(
+        &mut store,
+        "INSERT INTO versioned_workspaces (workspace_id, main_version_id) VALUES ('home', 'main'); \
+         INSERT INTO versions (workspace_id, version_id, kind, name, created_at_ms) \
+           VALUES ('home', 'main', 'main', 'Main', 1), ('home', 'draft', 'fork', 'Draft', 1); \
+         INSERT INTO file_objects (workspace_id, object_id, created_at_ms) \
+           VALUES ('home', 'last-shown', 1), ('home', 'last-hidden', 1), \
+             ('home', 'drafted', 1), ('home', 'draft-changed', 1); \
+         INSERT INTO blobs (sha256, text, byte_length) \
+           VALUES (lower(hex(zeroblob(32))), '', 0); \
+         INSERT INTO path_aliases (workspace_id, version_id, path, object_id) \
+           VALUES ('home', 'draft', 'notes/b.md', 'drafted');",
+    );
+    assert_eq!(
+        ids(&read(&mut store, None)),
+        ["draft-changed", "drafted", "last-hidden"]
+    );
+
+    moment(&mut store, 1, "main", "last-shown", "notes/c.md");
+    moment(&mut store, 2, "main", "last-hidden", ".env");
+    // A draft still shows this one, and changed the next after it was deleted.
+    moment(&mut store, 3, "main", "drafted", ".env");
+    moment(&mut store, 4, "main", "draft-changed", ".env");
+    moment(&mut store, 5, "draft", "draft-changed", "notes/d.md");
+    let found = read(&mut store, None);
+    assert_eq!(ids(&found), ["last-shown"]);
+    assert!(!found.truncated);
+}
+
+#[test]
+fn a_question_the_answer_cannot_hold_is_left_out_and_counted() {
+    for change in [
+        "UPDATE chat_messages SET created_at_ms=-1 WHERE message_id='odd'",
+        // 256 characters, and one more in the UTF-16 units the desktop counts.
+        "UPDATE chat_messages SET message_id=printf('%.255c', 'x') || '\u{1F600}' \
+           WHERE message_id='odd'; \
+         UPDATE chat_decisions SET message_id=printf('%.255c', 'x') || '\u{1F600}' \
+           WHERE message_id='odd'",
+    ] {
+        let (_scratch, mut store) = store();
+        ask_agent(&mut store, "plain", 10);
+        ask_agent(&mut store, "odd", 20);
+        sql(&mut store, change);
+        let found = read(&mut store, None);
+        assert_eq!(ids(&found), ["plain"]);
+        assert!(found.truncated);
+    }
+}
+
+#[test]
+fn a_read_stopped_at_the_path_limit_says_so() {
+    let (_scratch, mut store) = store();
+    ask_on_file(&mut store, "older", "object", Some("notes/a.md"), 10);
+    let threads = |from: i64, to: i64| {
+        format!(
+            "WITH RECURSIVE n(i) AS (SELECT {from} UNION ALL SELECT i+1 FROM n WHERE i<{to}) \
+             INSERT INTO chat_threads (workspace_id, thread_id, title, created_at_ms, \
+               updated_at_ms, linked_object_id, linked_path_hint) \
+             SELECT 'home', printf('t-%07d', i), '', i, i, 'object', 'notes/a.md' FROM n;"
+        )
+    };
+    sql(&mut store, &threads(1, 49_999));
+    let found = read(&mut store, None);
+    assert_eq!(ids(&found), ["older"]);
+    assert!(!found.truncated);
+    sql(&mut store, &threads(50_000, 50_000));
+    let found = read(&mut store, None);
+    assert_eq!(ids(&found), Vec::<&str>::new());
+    assert!(found.truncated);
 }
 
 #[test]

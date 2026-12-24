@@ -683,6 +683,19 @@ describe("a home's open questions", () => {
       expect(test.storeMethods.listOpenQuestions).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    [
+      "a joined workspace",
+      { shareId: "share", recipientUserId: "owner", grantedSelector: { wholeWorkspace: true } },
+    ],
+    ["a share whose record is damaged", null],
+  ])("refuses %s before reading it", async (_name, shareView) => {
+    const test = fixture();
+    Object.assign(test.workspace, { remote, shareView });
+    await expect(list(test)).rejects.toThrow();
+    expect(test.storeMethods.listOpenQuestions).not.toHaveBeenCalled();
+  });
 });
 
 describe("registered channels and personal chat projections", () => {

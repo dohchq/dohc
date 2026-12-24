@@ -1321,6 +1321,125 @@
           }
         }
       ]
+    },
+    {
+      "name": "a home's open questions are its own agents' alone, with or without an account",
+      "prelude": "agent-chats",
+      "steps": [
+        {
+          "method": "chats.channels.create",
+          "params": {
+            "channelId": "direct",
+            "name": "Direct",
+            "kind": "dm"
+          }
+        },
+        {
+          "method": "chats.threads.start",
+          "params": {
+            "channelId": "channel-1",
+            "threadId": "thread-local",
+            "messageId": "local",
+            "authorKind": "agent",
+            "authorDisplayName": "Nova",
+            "body": "Ship it?",
+            "needsDecision": true,
+            "nowMs": 1
+          }
+        },
+        {
+          "method": "chats.threads.start",
+          "params": {
+            "channelId": {
+              "$ref": "terminalChat.channelId"
+            },
+            "threadId": "thread-owners",
+            "messageId": "owners",
+            "authorKind": "agent",
+            "authorDisplayName": "Nova",
+            "body": "Ship it?",
+            "needsDecision": true,
+            "nowMs": 2,
+            "authorUserId": "ada"
+          }
+        },
+        {
+          "method": "chats.threads.start",
+          "params": {
+            "channelId": "channel-1",
+            "threadId": "thread-recipients",
+            "messageId": "recipients",
+            "authorKind": "agent",
+            "authorDisplayName": "Nova",
+            "body": "Ship it?",
+            "needsDecision": true,
+            "nowMs": 3,
+            "authorUserId": "bob"
+          }
+        },
+        {
+          "method": "chats.threads.start",
+          "params": {
+            "channelId": "direct",
+            "threadId": "thread-in-direct",
+            "messageId": "in-direct",
+            "authorKind": "agent",
+            "authorDisplayName": "Nova",
+            "body": "Ship it?",
+            "needsDecision": true,
+            "nowMs": 4
+          }
+        },
+        {
+          "method": "chats.decisions.listOpen",
+          "params": {
+            "ownerUserId": null
+          },
+          "expect": {
+            "result": {
+              "questions": [
+                {
+                  "threadId": "thread-local",
+                  "messageId": "local",
+                  "askedAtMs": 1,
+                  "channelId": "channel-1",
+                  "lane": "posts"
+                }
+              ],
+              "truncated": false
+            }
+          }
+        },
+        {
+          "method": "chats.decisions.listOpen",
+          "params": {
+            "ownerUserId": "ada"
+          },
+          "expect": {
+            "result": {
+              "questions": [
+                {
+                  "threadId": "thread-owners",
+                  "messageId": "owners",
+                  "askedAtMs": 2,
+                  "channelId": {
+                    "$ref": "terminalChat.channelId"
+                  },
+                  "lane": "chat"
+                },
+                {
+                  "threadId": "thread-local",
+                  "messageId": "local",
+                  "askedAtMs": 1,
+                  "channelId": "channel-1",
+                  "lane": "posts"
+                }
+              ],
+              "truncated": false
+            }
+          }
+        }
+      ]
     }
   ]
 }

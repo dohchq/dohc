@@ -1064,7 +1064,7 @@ const ChatsResultSchemas = {
           messageId: Schema.String,
           askedAtMs: NonnegativeInt,
           channelId: Schema.NullOr(Schema.String),
-          lane: Schema.Literals(["posts", "chat"]),
+          lane: ThreadLaneSchema,
         }),
       ),
     ),

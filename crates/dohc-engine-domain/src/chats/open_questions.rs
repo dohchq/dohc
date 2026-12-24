@@ -4,13 +4,15 @@
 //! The owner's agent asked a question when its message has the owner's account,
 //! or has none. A message with no account was written on this computer: it is
 //! never journaled, and the relay refuses a message without its sender's
-//! account. A name never counts.
+//! account. The home trusts its own relay for that: applying a pulled message
+//! doesn't check it again. A name never counts.
 //!
-//! A question left out by a rule here isn't counted as missing. Only a limit
-//! sets `truncated`.
+//! A question left out by a rule here isn't counted as missing. Only a limit,
+//! or a question whose IDs or time the answer can't hold, sets `truncated`.
 
 use super::{
-    ChatThreadLane, LinkedChatStore, normalize_author_user_id, persisted_nonnegative_safe,
+    ChatThreadLane, LinkedChatStore, MAX_REPLICATED_CHAT_ID_UTF16_UNITS, normalize_author_user_id,
+    persisted_nonnegative_safe,
 };
 use crate::error::DomainError;
 use dohc_engine_files::policy::{PathClassification, classify_engine_file_path_for_read};
@@ -25,12 +27,15 @@ struct Limits {
     decisions: usize,
     /// Open decisions whose message is looked up, whoever asked.
     open: usize,
+    /// File paths read to tell whether the questions' files are hidden.
+    paths: usize,
     listed: usize,
 }
 
 const LIMITS: Limits = Limits {
     decisions: 100_000,
     open: 10_000,
+    paths: 50_000,
     listed: OPEN_QUESTIONS_MAX,
 };
 
@@ -146,17 +151,12 @@ fn read(
             let Some(row) = rows.next().map_err(DomainError::sql_corrupt)? else {
                 continue;
             };
-            let asked_at_ms: i64 = row.get(0).map_err(DomainError::sql_corrupt)?;
             let lane: String = row.get(4).map_err(DomainError::sql_corrupt)?;
-            if !persisted_nonnegative_safe(asked_at_ms) {
-                truncated = true;
-                continue;
-            }
             asked.push(Asked {
                 question: OpenQuestion {
                     thread_id,
                     message_id,
-                    asked_at_ms,
+                    asked_at_ms: row.get(0).map_err(DomainError::sql_corrupt)?,
                     channel_id: row.get(3).map_err(DomainError::sql_corrupt)?,
                     lane: ChatThreadLane::from_db(&lane)?,
                 },
@@ -170,7 +170,12 @@ fn read(
             .cmp(&(a.question.asked_at_ms, &a.question.message_id))
     });
 
-    let mut files = HashMap::<String, FilePaths>::new();
+    let mut files = Files {
+        conn,
+        workspace_id,
+        shown: HashMap::new(),
+        paths_left: limits.paths,
+    };
     let mut questions = Vec::new();
     for Asked {
         question,
@@ -178,13 +183,17 @@ fn read(
         path_hint,
     } in asked
     {
-        if !file_is_shown(
-            conn,
-            workspace_id,
-            object_id,
-            path_hint.as_deref(),
-            &mut files,
-        )? {
+        match files.shows(object_id, path_hint.as_deref())? {
+            Some(true) => {}
+            Some(false) => continue,
+            None => {
+                truncated = true;
+                break;
+            }
+        }
+        // One the desktop couldn't parse would lose it the whole list.
+        if !question.fits_the_answer() {
+            truncated = true;
             continue;
         }
         if questions.len() == limits.listed {
@@ -199,80 +208,104 @@ fn read(
     })
 }
 
-/// What the paths this copy knows for one file say about showing its chats.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FilePaths {
-    Shown,
-    Hidden,
-    Unknown,
+impl OpenQuestion {
+    fn fits_the_answer(&self) -> bool {
+        let fits = |id: &str| {
+            !id.is_empty() && id.encode_utf16().count() <= MAX_REPLICATED_CHAT_ID_UTF16_UNITS
+        };
+        persisted_nonnegative_safe(self.asked_at_ms)
+            && fits(&self.thread_id)
+            && fits(&self.message_id)
+            && self.channel_id.as_deref().is_none_or(fits)
+    }
 }
 
 fn is_hidden(path: &str) -> bool {
     classify_engine_file_path_for_read(path) != PathClassification::Tracked
 }
 
-/// A chat on a hidden file is hidden, and so is one whose file has no path
-/// this copy knows. The desktop's chat wakes follow the same rule.
-fn file_is_shown(
-    conn: &Connection,
-    workspace_id: &str,
-    object_id: Option<String>,
-    path_hint: Option<&str>,
-    files: &mut HashMap<String, FilePaths>,
-) -> Result<bool, DomainError> {
-    if path_hint.is_some_and(is_hidden) {
-        return Ok(false);
-    }
-    let Some(object_id) = object_id else {
-        return Ok(true);
-    };
-    let paths = match files.get(&object_id) {
-        Some(paths) => *paths,
-        None => {
-            let paths = file_paths(conn, workspace_id, &object_id)?;
-            files.insert(object_id, paths);
-            paths
-        }
-    };
-    Ok(match paths {
-        FilePaths::Shown => true,
-        FilePaths::Hidden => false,
-        FilePaths::Unknown => path_hint.is_some(),
-    })
+/// Which files the questions are on show their chats.
+struct Files<'a> {
+    conn: &'a Connection,
+    workspace_id: &'a str,
+    shown: HashMap<String, bool>,
+    paths_left: usize,
 }
 
-/// The file's paths now, or for a deleted file its last path and the paths
-/// every chat on it recorded.
-fn file_paths(
-    conn: &Connection,
-    workspace_id: &str,
-    object_id: &str,
-) -> Result<FilePaths, DomainError> {
-    let paths = |sql: &str| -> Result<Vec<String>, DomainError> {
-        conn.prepare_cached(sql)
-            .map_err(DomainError::sql_corrupt)?
-            .query_map(params![workspace_id, object_id], |row| row.get(0))
-            .map_err(DomainError::sql_corrupt)?
-            .collect::<Result<_, _>>()
-            .map_err(DomainError::sql_corrupt)
-    };
-    let mut known =
-        paths("SELECT DISTINCT path FROM path_aliases WHERE workspace_id = ?1 AND object_id = ?2")?;
-    if known.is_empty() {
-        known = paths(
-            "SELECT path FROM moments WHERE workspace_id = ?1 AND object_id = ?2 \
-             ORDER BY moment_order DESC LIMIT 1",
-        )?;
-        known.extend(paths(
-            "SELECT DISTINCT linked_path_hint FROM chat_threads \
-             WHERE workspace_id = ?1 AND linked_object_id = ?2 AND linked_path_hint IS NOT NULL",
-        )?);
+impl Files<'_> {
+    /// A chat on a hidden file is hidden, and so is one whose file has no path
+    /// this copy knows. The desktop's chat wakes follow the same rule. `None`
+    /// when no more paths may be read.
+    fn shows(
+        &mut self,
+        object_id: Option<String>,
+        path_hint: Option<&str>,
+    ) -> Result<Option<bool>, DomainError> {
+        if path_hint.is_some_and(is_hidden) {
+            return Ok(Some(false));
+        }
+        let Some(object_id) = object_id else {
+            return Ok(Some(true));
+        };
+        if let Some(shown) = self.shown.get(&object_id) {
+            return Ok(Some(*shown));
+        }
+        let shown = self.read(&object_id)?;
+        if let Some(shown) = shown {
+            self.shown.insert(object_id, shown);
+        }
+        Ok(shown)
     }
-    Ok(if known.is_empty() {
-        FilePaths::Unknown
-    } else if known.iter().any(|path| is_hidden(path)) {
-        FilePaths::Hidden
-    } else {
-        FilePaths::Shown
-    })
+
+    /// By the file's paths in every version. One deleted from the active
+    /// version also goes by its last paths and those every chat on it recorded.
+    fn read(&mut self, object_id: &str) -> Result<Option<bool>, DomainError> {
+        const ACTIVE: &str = "COALESCE( \
+            (SELECT version_id FROM active_versions WHERE workspace_id = ?1), \
+            (SELECT main_version_id FROM versioned_workspaces WHERE workspace_id = ?1))";
+        let mut known = false;
+        let mut in_active = false;
+        for sql in [
+            format!(
+                "SELECT path, version_id IS {ACTIVE} FROM path_aliases \
+                 WHERE workspace_id = ?1 AND object_id = ?2"
+            ),
+            // A draft's later change doesn't hide where the active version had it.
+            format!(
+                "SELECT path, 0 FROM (SELECT path FROM moments \
+                   WHERE workspace_id = ?1 AND object_id = ?2 \
+                   ORDER BY moment_order DESC LIMIT 1) \
+                 UNION ALL SELECT path, 0 FROM (SELECT path FROM moments \
+                   WHERE workspace_id = ?1 AND version_id = {ACTIVE} AND object_id = ?2 \
+                   ORDER BY recorded_at_ms DESC, moment_order DESC LIMIT 1)"
+            ),
+            "SELECT linked_path_hint, 0 FROM chat_threads \
+             WHERE workspace_id = ?1 AND linked_object_id = ?2 AND linked_path_hint IS NOT NULL"
+                .to_owned(),
+        ] {
+            let mut stmt = self
+                .conn
+                .prepare_cached(&sql)
+                .map_err(DomainError::sql_corrupt)?;
+            let mut rows = stmt
+                .query(params![self.workspace_id, object_id])
+                .map_err(DomainError::sql_corrupt)?;
+            while let Some(row) = rows.next().map_err(DomainError::sql_corrupt)? {
+                if self.paths_left == 0 {
+                    return Ok(None);
+                }
+                self.paths_left -= 1;
+                let path: String = row.get(0).map_err(DomainError::sql_corrupt)?;
+                if is_hidden(&path) {
+                    return Ok(Some(false));
+                }
+                known = true;
+                in_active |= row.get::<_, bool>(1).map_err(DomainError::sql_corrupt)?;
+            }
+            if in_active {
+                break;
+            }
+        }
+        Ok(Some(known))
+    }
 }
