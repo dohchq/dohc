@@ -122,6 +122,7 @@ import {
 import { createChatWakeRoutes, createChatWakeWaits } from "./chatWakeRoutes";
 import type { ServerCopies } from "./serverCopies";
 import type { AccountFileWriteLiveHost } from "./accountFileWrites";
+import type { PeopleOnPage } from "./phonePagePeople";
 import type { PhonePages } from "./phonePages";
 import { createAccountSessionRoutes } from "./accountSessionRoutes";
 import { createAccountUsageRoute } from "./accountLimitRoutes";
@@ -330,6 +331,8 @@ export interface CreateSyncRelayHandlerOptions {
   serverCopies?: () => ServerCopies | undefined;
   // A phone's page opens for live editing; undefined while this server hosts no live pages for the phone.
   phonePages?: () => PhonePages | undefined;
+  /** Who has a page open on this relay's live connections now. */
+  peopleOnPage?: PeopleOnPage;
   // The self-hosted live host, for retiring idle enrollments on owner file lifecycle mutations.
   liveHost?: () => AccountFileWriteLiveHost | undefined;
   // An account's reads and writes through those copies, keyed by sign-in.
@@ -463,6 +466,7 @@ export function createSyncRelayHandler({
   workspaceSecretsChanged = () => undefined,
   serverCopies = () => undefined,
   phonePages,
+  peopleOnPage,
   liveHost,
   liveSockets,
   accountOperationRateLimiter = createAccountOperationRateLimiter(),
@@ -1110,6 +1114,8 @@ export function createSyncRelayHandler({
           : {}),
         phoneCollections,
         ...(phonePages ? { phonePages } : {}),
+        ...(peopleOnPage ? { peopleOnPage } : {}),
+        lookupPresenceName: lookupAccountDisplayName,
         ...(liveHost ? { liveHost } : {}),
         liveRooms,
         ...(shareWebOrigin && relayExchangeKeyHash

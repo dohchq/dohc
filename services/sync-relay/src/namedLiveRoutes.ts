@@ -356,6 +356,12 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
     validationBuffers = admission.validationBuffers(limits.maxBufferedBytes);
   // Each connection's stop, under the account, sign-in, and workspace it was opened for.
   const connectionScopes = new Map<() => void, ConnectionScope>();
+  // The invited people's open sockets from a browser, whose page is on screen in it. A desktop's socket isn't here: its
+  // command line and agents open pages the same way, with nothing on screen.
+  const openPages = new Map<
+    () => void,
+    { userId: string; document: { workspaceId: string; objectId: string }; assertCurrent(): void }
+  >();
   const shutdown = new AbortController();
   const accountSessions =
     options.kind === "owner" || bearerNamed ? options.accountSessions : undefined;
@@ -804,6 +810,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
     let timer = setTimeout(stop, limits.upgradeTimeoutMs);
     let sessionExpiry: ReturnType<typeof setTimeout> | undefined;
     let keepalive: ReturnType<typeof setInterval> | undefined;
+    let invited: { userId: string; document: LiveObjectBinding } | undefined;
     let trackedDesktop: { readonly userId: string; readonly session: OwnerSession } | undefined;
     async function release() {
       if (opening || !done) return;
@@ -863,6 +870,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
     function stop() {
       if (done) return;
       done = true;
+      openPages.delete(stop);
       clearTimeout(timer);
       clearTimeout(sessionExpiry);
       clearInterval(keepalive);
@@ -1327,6 +1335,8 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
         });
         host = options.rooms ? options.rooms.join(captured) : captured;
         host.assertCurrent();
+        if (context.kind === "named" && !desktop)
+          invited = { userId: context.userId, document: ticket.binding };
         membership = options.membership?.join({
           ticket,
           invalidated: host.invalidated,
@@ -1502,6 +1512,8 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
           touch();
           session!.receive(bytes);
         });
+        if (invited)
+          openPages.set(stop, { ...invited, assertCurrent: host!.assertCurrent.bind(host) });
         touch();
         socket.resume();
       });
@@ -1516,6 +1528,21 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
   return {
     handle,
     handleUpgrade,
+    /** The accounts of the invited people who have this page open in a browser now, each once. */
+    peopleOnPage(page: { readonly workspaceId: string; readonly objectId: string }): string[] {
+      const people = new Set<string>();
+      for (const { userId, document, assertCurrent } of [...openPages.values()]) {
+        if (document.workspaceId !== page.workspaceId || document.objectId !== page.objectId)
+          continue;
+        try {
+          assertCurrent();
+          people.add(userId);
+        } catch {
+          /* Their access ended, and their connection is closing. */
+        }
+      }
+      return [...people];
+    },
     deleteAccount(userId: string, workspaceIds: readonly string[]) {
       for (const stop of connections) {
         const scope = connectionScopes.get(stop);

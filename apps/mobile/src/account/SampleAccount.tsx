@@ -14,7 +14,7 @@ import { demoMode } from "../demo";
 import { createSampleNoticeStore } from "../notices/sample";
 import type { PageDrafts } from "../pages/pageDrafts";
 import { createScopedEnds } from "../pages/pageLive";
-import { createSampleRelay, samplePageOps } from "../pages/sample";
+import { createSamplePeople, createSampleRelay, samplePageOps } from "../pages/sample";
 import type { SignIn } from "../server/account";
 import type { Outbox } from "../server/outbox";
 import { createSampleClient } from "../server/sample";
@@ -41,6 +41,7 @@ const inert = <T extends object>(name: string, fields: Partial<T> = {}): T =>
 const nothing = () => undefined;
 
 const data = createSampleWorkspace(demoMode);
+const people = demoMode === "page-people" ? createSamplePeople() : null;
 
 const signIn: SignIn = {
   origin: sampleScope.origin,
@@ -49,7 +50,10 @@ const signIn: SignIn = {
   client: createSampleClient(
     sampleScope.origin,
     (name, args) =>
-      data.ops(name, args) ?? samplePageOps(name, args) ?? sampleCanvasOps(name, args),
+      data.ops(name, args) ??
+      people?.(name, args) ??
+      samplePageOps(name, args) ??
+      sampleCanvasOps(name, args),
     createSampleRelay(sampleScope.workspaceId),
   ),
   accountName: () => Promise.resolve(chatWords.you),

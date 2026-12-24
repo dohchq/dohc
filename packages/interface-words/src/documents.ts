@@ -6,7 +6,36 @@ const couldNotOpenForEditing =
 const setAsideReadOnly =
   "This document became read-only before your edit saved. Copy your text to keep it.";
 
+const listed = (names: readonly string[]) =>
+  names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)!}`;
+
+/** Phone: the other people who have the page open. `more` counts the ones the server didn't name. */
+const havePageOpen = (names: readonly (string | null)[], more: number, every: boolean) => {
+  const total = names.length + more;
+  const known = names.filter((name) => name !== null);
+  const rest = total - known.length;
+  if (total > 2 && !every) return `${total} people have this open`;
+  const others =
+    rest === 0
+      ? []
+      : [
+          known.length === 0
+            ? rest === 1
+              ? "Someone"
+              : `${rest} people`
+            : rest === 1
+              ? "someone else"
+              : `${rest} others`,
+        ];
+  return `${listed([...known, ...others])} ${total === 1 ? "has" : "have"} this open`;
+};
+
 export const documentWords = {
+  /** Phone, under a page's title: a name or two, or how many. */
+  othersHere: (names: readonly (string | null)[], more: number) => havePageOpen(names, more, false),
+  /** Phone, in the title's explanation: everyone by name. */
+  allOthersHere: (names: readonly (string | null)[], more: number) =>
+    `${havePageOpen(names, more, true)}.`,
   loading: "Loading…",
   opening: "Opening…",
   openingExplanation: "You can edit this document when it finishes opening.",

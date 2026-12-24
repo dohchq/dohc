@@ -35,6 +35,7 @@ import { useBackCloses } from "../backCloses";
 import { choose } from "../confirm";
 import { useShownWorkspaces } from "../chats/Workspaces";
 import { PropertyEditorSheet } from "../collections/DocumentCollectionScreens";
+import { useVisible } from "../conversation/useVisible";
 import { copyText, useCopiedMark } from "../copy";
 import { useFileLifecycle } from "../home/FileNameSheet";
 import { pageTitle } from "../home/homeModel";
@@ -78,6 +79,7 @@ import {
   type PageLiveState,
 } from "./pageLive";
 import { unwrittenText } from "./pageNotices";
+import { usePagePeople } from "./pagePeople";
 import { resolvePageLink } from "./pageLinks";
 import { pageTimings, timingOwner } from "./pageTimings";
 import { propertySave } from "./propertySave";
@@ -85,6 +87,7 @@ import {
   explanationOf,
   labelOf,
   Mark,
+  OthersHere,
   PageLoading,
   pageStyles as styles,
   Strip,
@@ -399,6 +402,12 @@ function PageScreen(props: {
   useEffect(() => {
     if (liveShown) timing?.("live");
   }, [liveShown, timing]);
+  const visible = useVisible();
+  const others = usePagePeople(
+    signIn,
+    data,
+    visible && liveState.phase === "open" && liveShown ? (liveState.objectId ?? null) : null,
+  );
   const lifecycle = useFileLifecycle(currentWorkspace?.name ?? "");
   const readObjectId = state.value?.kind === "page" ? (state.value.objectId ?? null) : null;
   const displayedReadObjectId = holding ? (sentObjectIdTo(mount) ?? readObjectId) : readObjectId;
@@ -1160,13 +1169,21 @@ function PageScreen(props: {
             android_ripple={ripple(theme)}
             style={({ pressed }) => [styles.headerTitle, styles.titleTarget, pressOpacity(pressed)]}
             accessibilityRole="button"
-            accessibilityLabel={`${name}, ${labelOf(markKey)}`}
+            accessibilityLabel={[
+              name,
+              labelOf(markKey),
+              ...(others ? [documentWords.othersHere(others.names, others.more)] : []),
+            ].join(", ")}
             accessibilityValue={{ text: explanationOf(markKey) }}
           >
             <Text style={[styles.name, { color: theme.ink }]} numberOfLines={1}>
               {name}
             </Text>
-            <Mark markKey={markKey} theme={theme} />
+            {others ? (
+              <OthersHere people={others} theme={theme} />
+            ) : (
+              <Mark markKey={markKey} theme={theme} />
+            )}
           </Pressable>
         ) : (
           <Text
@@ -1209,7 +1226,7 @@ function PageScreen(props: {
               )
           : undefined,
     }),
-    [name, theme, showsText, markKey, typing, deleted, copied, headerActions],
+    [name, theme, showsText, markKey, others, typing, deleted, copied, headerActions],
   );
   const headerToolbar = useMemo(
     () =>
@@ -1322,6 +1339,11 @@ function PageScreen(props: {
               { top: 4, backgroundColor: theme.raised, borderColor: theme.raisedLine },
             ]}
           >
+            {others ? (
+              <Text style={[styles.popoverText, { color: theme.ink }]}>
+                {documentWords.allOthersHere(others.names, others.more)}
+              </Text>
+            ) : null}
             <Text style={[styles.popoverText, { color: theme.ink }]}>{explanationOf(markKey)}</Text>
           </View>
         </Pressable>

@@ -747,6 +747,42 @@ account's workspaces, and says its list is cut short when there are more.
 
 See the [open question tests](../../services/sync-relay/src/openQuestions.test.ts).
 
+## A phone sees who else has its owner's page open
+
+`POST /sync/:workspaceId/ops/pagePeople` takes a page's object ID and requires a
+phone Bearer session of the workspace's owner, with Show on phone on. The page's
+current path on `main` must be a page the phone shows. A hidden or deleted page,
+one that isn't a page, a desktop or browser session, another account and a
+workspace hidden from the phone all answer 404. The answer has
+`Cache-Control: no-store`.
+
+It names people from the relay's own open connections, never from what a client
+says: invited people whose browser has the page open for editing. Each one's
+access is checked as the answer is made. The answer never counts the owner,
+whichever device they use. Names are looked up in between, so the sign-in, Show
+on phone, the page's path and the people are all checked again before it is
+sent. Someone who left meanwhile is left out.
+
+Each person is a name, or nothing when they have none or it holds an email
+address, as in presence. The answer carries no account, share, connection or
+session ID and no caret. At most 20 people are named and the rest are counted.
+
+Only the owner learns this. The connections are not published as presence, which
+View and Comment recipients can read. These people are left out, and the phone
+doesn't say so:
+
+- People using a share link, and anyone who can only view or comment.
+- Someone with the page open in dohc on their computer. Its command line and
+  agents connect the same way, so a connection doesn't prove a page is on screen.
+- The owner's own agents.
+
+Removing or lowering someone's access closes their connection, so they leave the
+answer at once. A browser that vanishes, or signs out, shows until the relay or
+share-web's gateway closes its connection.
+
+See the [page people tests](../../services/sync-relay/src/phonePagePeople.test.ts)
+and the [live route tests](../../services/sync-relay/src/namedLiveRoutes.test.ts).
+
 ## A phone shares a single file by link
 
 An owner's phone session may create or reuse a single-file `view` or `comment`

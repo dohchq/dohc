@@ -186,6 +186,9 @@ export const OpenQuestions = z.object({
 });
 export type OpenQuestions = z.output<typeof OpenQuestions>;
 
+/** How many people a page people read names. */
+export const PHONE_PAGE_PEOPLE_MAX = 20;
+
 export const PHONE_READS = {
   listFiles: z.discriminatedUnion("ok", [
     z.object({
@@ -288,6 +291,13 @@ export const PHONE_READS = {
   workReferences: z.object({
     ok: z.literal(true),
     references: z.record(z.string().regex(/^[A-Za-z0-9_-]{43}$/), WorkDestination),
+  }),
+  /** The people who have a page open to edit, less the owner. A null name has none to show. */
+  pagePeople: z.object({
+    ok: z.literal(true),
+    people: z.array(z.object({ name: z.nullable(text(256)) })).max(PHONE_PAGE_PEOPLE_MAX),
+    /** How many more have it open than are named. */
+    more: count,
   }),
   documentRead: z.discriminatedUnion("ok", [
     z.object({ ok: z.literal(true), markdown: z.string(), objectId: z.optional(id) }),

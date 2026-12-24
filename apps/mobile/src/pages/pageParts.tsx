@@ -1,11 +1,12 @@
 import { documentWords } from "@dohc/interface-words/documents";
-import { LoaderCircle, Lock, TriangleAlert } from "../icons";
+import { LoaderCircle, Lock, TriangleAlert, User } from "../icons";
 import type { ReactNode } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { ActionPill } from "../notices/ActionPill";
 import type { Theme } from "../theme";
 import { TOUCH } from "../touch";
 import { HoldScreen } from "../workspace/ListStates";
+import type { PagePeople } from "./pagePeople";
 
 // The page screen's parts: the state mark, the loading cover, and a strip over the text. A sketch draws the last two.
 
@@ -46,6 +47,36 @@ export function Mark({ markKey, theme }: { markKey: MarkKey; theme: Theme }) {
     <View style={pageStyles.mark}>
       {icon}
       <Text style={[pageStyles.markText, { color }]}>{labelOf(markKey)}</Text>
+    </View>
+  );
+}
+
+const FACES = 3;
+
+/** The others who have the page open, where a mark would be: an initial each, then the words. */
+export function OthersHere({ people, theme }: { people: PagePeople; theme: Theme }) {
+  return (
+    <View style={pageStyles.mark}>
+      {people.names.slice(0, FACES).map((name, index) => (
+        <View
+          key={index}
+          style={[pageStyles.face, { backgroundColor: theme.panel2, borderColor: theme.outline }]}
+        >
+          {name ? (
+            <Text style={[pageStyles.initial, { color: theme.ink }]} allowFontScaling={false}>
+              {[...name][0]!.toUpperCase()}
+            </Text>
+          ) : (
+            <User size={9} color={theme.muted} strokeWidth={2.5} />
+          )}
+        </View>
+      ))}
+      <Text
+        style={[pageStyles.markText, pageStyles.here, { color: theme.muted }]}
+        numberOfLines={1}
+      >
+        {documentWords.othersHere(people.names, people.more)}
+      </Text>
     </View>
   );
 }
@@ -115,6 +146,16 @@ export const pageStyles = StyleSheet.create({
   name: { fontSize: 17, fontWeight: "600" },
   mark: { flexDirection: "row", alignItems: "center", gap: 4 },
   markText: { fontSize: 12, fontWeight: "500" },
+  here: { flexShrink: 1 },
+  face: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  initial: { fontSize: 9, fontWeight: "700" },
   popover: {
     position: "absolute",
     alignSelf: "center",
