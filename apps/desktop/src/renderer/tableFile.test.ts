@@ -27,7 +27,7 @@ import {
   openCollectionChangeShell,
 } from "./collectionChangeShells";
 import { listAccount, parkedWork, resetListAccountForTests } from "./listAccount";
-import { tableFiles } from "./tableFile";
+import { SAVE_WAIT_MS, tableFiles } from "./tableFile";
 import {
   hasWriteQueueForTests,
   resetWriteQueuesForTests,
@@ -521,6 +521,60 @@ describe("a file whose account or address changes while a save is out", () => {
       expect(tableChangesAtRisk().filter(({ key }) => !key.includes(":persist"))).toEqual([]);
     },
   );
+
+  // Main asks about every change of A's as someone else signs in, a save still out too, and then deletes A's files.
+  it.each([
+    ["while B is signed in", () => become("B")],
+    ["while B is signed in at another address", () => become("B", { relay: "new.test" })],
+    ["once B signed out again", () => become("B").then(() => become(null))],
+  ])("never sends a change again whose save ends %s", async (_, leave) => {
+    const { a, pc, slowly } = await opened([], { offline: true });
+    const file = slowly();
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    await turn(leave());
+    expect(parkedWork()).toHaveLength(1);
+    await file.puts("Lisbon")[0]!.works();
+    expect(parkedWork()).toEqual([]);
+    pc.disk.clear();
+    await turn(become("A"));
+    const again = windowOn(pc);
+    await pass(SAVE_WAIT_MS);
+    expect([again.queue.size, a.sent, again.sent, pc.entries()]).toEqual([0, [], [], []]);
+  });
+
+  it.each([
+    ["A is back", () => become("B").then(() => become("A"))],
+    [
+      "A was back and left again",
+      () =>
+        become("B")
+          .then(() => become("A"))
+          .then(() => become(null)),
+    ],
+    ["the address changed", () => stay("A", { relay: "new.test" })],
+    [
+      "the address changed and A left",
+      () => stay("A", { relay: "new.test" }).then(() => become(null)),
+    ],
+  ])("keeps a change whose first save ends after %s, and sends it once", async (_, go) => {
+    const { a, pc, slowly } = await opened([], { offline: true });
+    const file = slowly();
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    await turn(go());
+    const [first, ...later] = file.puts("Lisbon");
+    await first!.answers({ notKept: [], gone: [] });
+    for (const save of later) await save.fails();
+    expect([...tableChangesAtRisk(), ...parkedWork()]).not.toEqual([]);
+    a.close();
+    await turn(become("A"));
+    const again = windowOn(pc);
+    await pass(SAVE_WAIT_MS);
+    expect([...a.sent, ...again.sent].map(({ request }) => request.input)).toEqual([
+      { values: { name: "Lisbon" } },
+    ]);
+  });
 
   it("asks for a removal owed at one address once that address is back, and not at another", async () => {
     const { a, pc, slowly, words, keys } = await opened(["Lisbon"]);

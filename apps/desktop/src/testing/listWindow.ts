@@ -158,9 +158,12 @@ const hear = (account: string | null, more: { expired?: boolean; relay?: string 
     true,
   );
 /** Main says another account is the window's now. Its pages close before anything changes hands, as under the gate. */
-export async function become(account: string | null): Promise<void> {
+export async function become(
+  account: string | null,
+  more?: Parameters<typeof hear>[1],
+): Promise<void> {
   changes++;
-  hear(account);
+  hear(account, more);
   for (const close of open) close();
   await settled();
 }

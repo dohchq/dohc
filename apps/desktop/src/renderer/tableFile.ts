@@ -45,10 +45,11 @@ const files = new Map<string, TableFile>();
 /** The server address main last named, which each account has a file of its own for. */
 let address: string | null = null;
 let calls = 0;
+const idNow = (scope: string, owner: string | null) => JSON.stringify([scope, owner, address]);
 
 /** The file `owner`'s changes to a table are kept in now. */
 export function tableFile(scope: string, owner: string | null): TableFile {
-  const id = JSON.stringify([scope, owner, address]);
+  const id = idNow(scope, owner);
   let file = files.get(id);
   if (!file) files.set(id, (file = new TableFile(id, scope, owner, address)));
   return file;
@@ -65,6 +66,8 @@ export class TableFile {
   private rules: WriteQueueRules | null = null;
   /** A copy was open since the account signed out or its session ran out, so what it let go of shows. */
   private copied = false;
+  /** Someone else signed in after its account, so main asked the person first and then deleted the account's files. */
+  discarded = false;
   private readonly requests = new Set<Promise<void>>();
   private syncing = false;
   /** The words of the row in Notices, also once the person dismissed it, and what takes it back. */
@@ -213,7 +216,8 @@ export class TableFile {
         clearTimeout(timer);
         this.requests.delete(request);
         ready();
-        for (const queue of this.users()) queue.fileAnswered();
+        for (const queue of [...queues])
+          if (queue.scope === this.scope && queue.owner === this.owner) queue.fileAnswered();
         this.prune();
         tellTableChanges();
       });
@@ -241,6 +245,9 @@ export class TableFile {
         else {
           note.saved = json;
           delete note.unfit;
+          // The person was asked about this one too, so it leaves memory, whatever address the file is for now.
+          const now = this.discarded && files.get(idNow(this.scope, this.owner))?.get(key);
+          if (now) now.saved = json;
         }
       }
     }
@@ -370,7 +377,7 @@ export class TableFile {
     for (const key of other.notes.keys()) if (same || !settledKeys.has(key)) this.note(key);
     this.rules ??= other.rules;
   }
-  /** The file is another one now, or a new one, so nothing is known of what it holds. A late answer about the old one changes nothing here. */
+  /** The file is another one now, or a new one, so nothing is known of what it holds. A late answer about the old one says nothing of it. */
   renew(): void {
     this.notes = new Map([...this.notes.keys()].map((key): [string, Note] => [key, {}]));
   }
@@ -410,6 +417,7 @@ export function renewTableFiles(reopened: boolean): void {
     if (was === null || file.owner === null) files.delete(file.id);
   }
   for (const file of [...files.values()]) {
+    if (account !== null) file.discarded = file.owner !== account;
     file.accountChanged();
     // Main deleted the files of everyone else as somebody signed in.
     if (file.address === address && (account !== null || !reopened)) file.renew();

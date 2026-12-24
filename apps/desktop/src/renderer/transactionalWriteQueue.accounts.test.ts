@@ -168,8 +168,7 @@ const states: Record<string, State> = {
       await tick();
     },
     after: (_, pc) => (pc as unknown as { release(): void }).release(),
-    // The answer is about the file that B's sign-in deleted, so A still has the row, which never went.
-    back: () => ["goes"],
+    back: () => [],
     counted: () => 1,
   },
   "being saved, and then not kept": {
