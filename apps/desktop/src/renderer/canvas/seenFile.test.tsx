@@ -9,6 +9,7 @@ import { SeenCanvas } from "./seen";
 import {
   SeenFolder,
   SeenGone,
+  leaveSeenNotes,
   seenRecord,
   useSeenDoc,
   useSeenFile,
@@ -277,6 +278,29 @@ it("stays still for typing saved just after the note closed, and lights for the 
   await open();
   expect(lit()).toBe(true);
 });
+
+it.each([true, false])(
+  "keeps a note's last save when the version changes, never the other version's file, closed first: %s",
+  async (closed) => {
+    const doc = new Y.Doc();
+    const { view } = await open(doc);
+    act(() => view.getByText("Type").focus());
+    await type(doc, "mine");
+    token = "2";
+    if (closed) view.unmount();
+    await leaveSeenNotes("other");
+    await leaveSeenNotes("w");
+    token = "another version";
+    if (!closed) view.unmount();
+    doc.destroy();
+    await pass(5_000);
+    token = "2";
+    const back = await open();
+    expect(lit()).toBe(false);
+    await back.changed("3");
+    expect(lit()).toBe(true);
+  },
+);
 
 it("lights for someone else's edit that comes while a closed note is still saving", async () => {
   const doc = new Y.Doc();

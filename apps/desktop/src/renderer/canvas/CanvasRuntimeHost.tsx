@@ -110,6 +110,7 @@ import {
   LazyRelayShareDialog,
   LazyStopAndRestoreDialog,
 } from "./lazyModals";
+import { leaveSeenNotes } from "./seenFile";
 import { useStopAndRestore } from "./useStopAndRestoreState";
 import type { Report } from "./types";
 
@@ -959,6 +960,7 @@ export function CanvasRuntimeHost(props: {
     let resume: () => void;
     try {
       resume = await closeHiddenEngineDocs(workspaceId);
+      await leaveSeenNotes(workspaceId);
     } catch (error) {
       release();
       ended();

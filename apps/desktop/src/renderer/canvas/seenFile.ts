@@ -109,6 +109,16 @@ export function SeenGone(): null {
   return null;
 }
 
+const notes = new Set<{ workspaceId: string; leave: () => Promise<void> }>();
+
+/**
+ * Before the version changes, once edits are saved: notes typed in just now read their files a last
+ * time. After it, the same path is the other version's file.
+ */
+export async function leaveSeenNotes(workspaceId: string): Promise<void> {
+  await Promise.all([...notes].map((note) => note.workspaceId === workspaceId && note.leave()));
+}
+
 /**
  * Reports the edits a live document takes. One from the engine was made outside this window. Any
  * other was made here, in this widget unless the person is working in another one.
@@ -128,32 +138,44 @@ export function useSeenDoc(doc: Y.Doc | null, workspaceId: string, path: string)
       if (shown) seen.edited(open && transaction.origin !== ENGINE_SOURCED_ORIGIN && seen.here());
     };
     doc.on("afterTransaction", onTransaction);
+    let ended = false;
+    let late: ReturnType<typeof setTimeout> | undefined;
+    const end = () => {
+      if (ended) return;
+      ended = true;
+      clearTimeout(late);
+      doc.off("afterTransaction", onTransaction);
+      doc.off("destroy", saved);
+      notes.delete(note);
+      stop();
+    };
+    const read = () =>
+      bridge()
+        .fileTokens({ workspaceId, paths: [path] })
+        .then(({ tokens: [token] }) => {
+          if (!ended && token) seen.file(token);
+        })
+        .catch(() => {
+          // Compared the next time it opens.
+        });
+    // The document closes once its last edits are saved, or stays open for another page of it.
+    const saved = () => {
+      if (!ended) void read().finally(end);
+    };
+    let left: Promise<void> | undefined;
+    const note = {
+      workspaceId,
+      leave: () => {
+        left ??= open && !seen.typed() ? Promise.resolve() : read();
+        return open ? left : left.finally(end);
+      },
+    };
+    notes.add(note);
     return () => {
       open = false;
-      let ended = false;
-      const end = () => {
-        if (ended) return;
-        ended = true;
-        clearTimeout(late);
-        doc.off("afterTransaction", onTransaction);
-        doc.off("destroy", saved);
-        stop();
-      };
-      // The document closes once its last edits are saved, or stays open for another page of it.
-      const saved = () => {
-        if (ended) return;
-        bridge()
-          .fileTokens({ workspaceId, paths: [path] })
-          .then(({ tokens: [token] }) => {
-            if (!ended && token) seen.file(token);
-          })
-          .catch(() => {
-            // Compared the next time it opens.
-          })
-          .finally(end);
-      };
-      const late = seen.typed() ? setTimeout(saved, RUN_MS) : undefined;
-      if (!late) return end();
+      if (left) return void left.finally(end);
+      if (!seen.typed()) return end();
+      late = setTimeout(saved, RUN_MS);
       // Until then it still says what others change, so only this widget's own typing goes quietly.
       seen.leaving(end);
       doc.on("destroy", saved);

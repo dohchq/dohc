@@ -78,16 +78,15 @@ type Placed = { id: string; reference?: string };
 export type NoteLink = { looks: string; file?: string | undefined; own: boolean };
 
 /**
- * What a widget is kept under. Each version has its own copy of a file or app, and its own record of
- * it. Lists, conversations and web pages are the same in every version.
+ * What a widget is kept under. Each version has its own copy of a file or app, and its own address
+ * for a web page, so its own record too. Lists and conversations are the same in every version.
  */
 export function seenAs(id: string, source: Source | undefined, version: string | undefined) {
   const shared =
     isMain(version) ||
     id.startsWith("thread:") ||
     source?.kind === "table" ||
-    source?.kind === "room" ||
-    source?.kind === "browser";
+    source?.kind === "room";
   return shared ? id : id + inVersion(version!);
 }
 const inVersion = (version: string) => "@" + hash(version);

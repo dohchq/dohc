@@ -820,6 +820,10 @@ it("has one record of what every version shares", () => {
   for (const source of [table, { kind: "room" }] as const)
     expect(seenAs("a", source, "v1")).toBe("a");
   expect(seenAs("thread:a", undefined, "v1")).toBe("thread:a");
+  // Each version's canvas has an address of its own for a web page.
+  expect(
+    seenAs("a", { kind: "browser", url: "https://example.com", profile: "default" }, "v1"),
+  ).not.toBe("a");
 });
 
 const listed = (seen: SeenCanvas, revision: number, name: string, asked = performance.now()) =>
