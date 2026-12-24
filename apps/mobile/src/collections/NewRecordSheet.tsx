@@ -70,7 +70,7 @@ export function NewRecordSheet(props: {
     kept: KeptChange,
     retry: (sending: Promise<Again>) => Promise<void>,
   ) => React.ReactNode;
-  /** The person agreed to add it to the list as restored, so the form doesn't ask again. */
+  /** The person agreed to add it to the list as restored, so the form is of that list from here on. */
   readonly onAgreed: (form: RecordForm) => void;
   readonly onClose: () => void;
   readonly onCreated: (opened: boolean) => void;

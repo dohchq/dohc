@@ -151,6 +151,8 @@ async function launch(
     signIn,
     store,
     unsent: () => collections.unsent(),
+    /** The key of the first unsent change, which a yes to replacing it names. */
+    key: () => collections.unsent()[0]!.change.request.idempotencyKey,
     edit(value: string) {
       collections.openRecord(collections.view()!.rows[0]!);
       return collections.change(collections.edit("f-name")!, value);
@@ -892,7 +894,7 @@ it("enters a refused edit again over the restored record, never by the version i
   expect(editor.from).toMatchObject({ expectedVersion: 1, history: RESTORED });
   expect(await collections.change(editor, "Maya"), "not without asking").toBe("restored");
   expect(list.sent).toHaveLength(1);
-  expect(await collections.change({ ...editor, restored: false }, "Maya")).toBe("taken");
+  expect(await collections.change(editor, "Maya", undefined, undefined, phone.key())).toBe("taken");
   await until(() => list.names()[0] === "Maya");
 });
 
@@ -1156,7 +1158,9 @@ it.each([false, true])(
     const editor = phone.collections.edit("f-name")!;
     expect(await phone.collections.change(editor, "Maya")).toBe("unchecked");
     expect(list.sent).toHaveLength(1);
-    expect(await phone.collections.change({ ...editor, unchecked: false }, "Maya")).toBe("taken");
+    expect(await phone.collections.change(editor, "Maya", undefined, undefined, phone.key())).toBe(
+      "taken",
+    );
     await until(() => phone.unsent().length === 0);
 
     list.next = "refuse";
@@ -1166,7 +1170,7 @@ it.each([false, true])(
     const form = phone.collections.newRecord(phone.unsent()[0]!.id)!;
     expect(await phone.collections.create(form, { "f-name": "Mia" })).toBe("unchecked");
     expect(list.sent).toHaveLength(3);
-    expect(await phone.collections.create({ ...form, unchecked: false }, { "f-name": "Mia" })).toBe(
+    expect(await phone.collections.create(form, { "f-name": "Mia" }, {}, phone.key())).toBe(
       "opened",
     );
     expect(list.names()).toEqual(["Maya", "Mia"]);
@@ -1192,7 +1196,9 @@ it("asks before a change refused on Try again is entered again on a server that 
   const sent = list.sent.length;
   expect(await phone.collections.change(editor, "Maya")).toBe("unchecked");
   expect(list.sent).toHaveLength(sent);
-  expect(await phone.collections.change({ ...editor, unchecked: false }, "Maya")).toBe("taken");
+  expect(await phone.collections.change(editor, "Maya", undefined, undefined, phone.key())).toBe(
+    "taken",
+  );
   await until(() => phone.unsent().length === 0);
 
   list.next = "lose-request";
@@ -1205,3 +1211,130 @@ it("asks before a change refused on Try again is entered again on a server that 
   expect(await phone.collections.create(form, { "f-name": "Mia" })).toBe("unchecked");
   expect(list.sent).toHaveLength(sent + 3);
 });
+
+it.each([false, true])(
+  "asks when a form that stayed open through a refusal is sent again on a server that names no history (refused on Try again: %s)",
+  async (retried) => {
+    const list = listServer(null);
+    const phone = await launch(keptDisk(), list);
+    const { collections } = phone;
+    const form = collections.newRecord()!;
+    list.next = retried ? "lose-request" : "refuse";
+    expect(await collections.create(form, { "f-name": "Mia" }), "a first send goes").toBe("kept");
+    if (retried) {
+      list.next = "refuse";
+      await collections.sendAgain(phone.unsent()[0]!.id, true);
+    }
+    const sent = list.sent.length;
+    const first = phone.key();
+    list.restore();
+    expect(await collections.create(form, { "f-name": "Mia B" })).toBe("unchecked");
+    expect(list.sent).toHaveLength(sent);
+
+    // A yes covers the change it was given for, not the next one the same form sends.
+    list.next = "refuse";
+    expect(await collections.create(form, { "f-name": "Mia B" }, {}, first)).toBe("kept");
+    expect(list.sent).toHaveLength(sent + 1);
+    list.restore();
+    list.next = "save";
+    expect(await collections.create(form, { "f-name": "Mia C" })).toBe("unchecked");
+    expect(await collections.create(form, { "f-name": "Mia C" }, {}, first)).toBe("unchecked");
+    expect(list.sent).toHaveLength(sent + 1);
+    expect(await collections.create(form, { "f-name": "Mia C" }, {}, phone.key())).toBe("opened");
+    expect(list.names()).toContain("Mia C");
+  },
+);
+
+it.each([false, true])(
+  "never sends an editor's change twice without asking on a server that names no history (it corrected a refused change: %s)",
+  async (corrects) => {
+    const list = listServer(null);
+    const phone = await launch(keptDisk(), list);
+    const { collections } = phone;
+    list.next = "refuse";
+    if (corrects) {
+      phone.edit("Maya");
+      await phone.settled();
+    }
+    collections.openRecord(collections.view()!.rows[0]!);
+    const editor = collections.edit("f-name")!;
+    const first = corrects ? phone.key() : undefined;
+    expect(await collections.change(editor, "Maya B", undefined, undefined, first)).toBe("taken");
+    await phone.settled();
+    const sent = list.sent.length;
+    list.restore();
+    list.next = "save";
+    // An editor that started from no unsent change can't replace the one it made.
+    const refused = corrects ? "unchecked" : "earlier";
+    expect(await collections.change(editor, "Maya C")).toBe(refused);
+    expect(await collections.change(editor, "Maya C", undefined, undefined, first)).toBe(refused);
+    expect(list.sent).toHaveLength(sent);
+  },
+);
+
+it("asks when a form that stayed open through a refusal is sent again to a restored list", async () => {
+  const list = listServer();
+  const phone = await launch(keptDisk(), list);
+  const { collections } = phone;
+  const form = collections.newRecord()!;
+  list.next = "refuse";
+  expect(await collections.create(form, { "f-name": "Mia" })).toBe("kept");
+  list.restore();
+  list.next = "save";
+  await collections.reload();
+  expect(await collections.create(form, { "f-name": "Mia B" })).toBe("restored");
+  expect(list.sent).toHaveLength(1);
+  const { history } = collections.view()!.description!;
+  expect(
+    await collections.create({ ...form, history }, { "f-name": "Mia B" }, {}, phone.key()),
+  ).toBe("opened");
+});
+
+it("asks before a refused record without fields is added again on a server that names no history", async () => {
+  const list = listServer(null);
+  const phone = await launch(keptDisk(), list);
+  const { collections } = phone;
+  list.next = "refuse";
+  expect(await collections.create(collections.newRecord()!)).toBe("kept");
+  list.restore();
+  list.next = "save";
+  // New record leaves the refused one alone, and Add again asks.
+  expect(await collections.create(collections.newRecord()!)).toBe("kept");
+  const again = collections.newRecord(phone.unsent()[0]!.id)!;
+  expect(await collections.create(again)).toBe("unchecked");
+  expect(list.sent).toHaveLength(1);
+  expect(await collections.create(again, undefined, {}, phone.key())).toBe("opened");
+  expect(list.rows).toHaveLength(2);
+});
+
+it.each([FIRST, null])(
+  "never sends a form or an editor again while its change may have saved (history named: %s)",
+  async (history) => {
+    const list = listServer(history);
+    const phone = await launch(keptDisk(), list);
+    const { collections } = phone;
+    const form = collections.newRecord()!;
+    list.next = "lose-answer";
+    expect(await collections.create(form, { "f-name": "Mia" })).toBe("kept");
+    collections.openRecord(collections.view()!.rows[0]!);
+    const editor = collections.edit("f-name")!;
+    expect(await collections.change(editor, "Maya")).toBe("taken");
+    await until(() => phone.unsent().every(({ state }) => state === "unconfirmed"));
+    list.next = "save";
+    // Not even with a yes: Try again or Discard comes first.
+    for (const { id, change } of phone.unsent()) {
+      const { idempotencyKey } = change.request;
+      if (id === form.id)
+        expect(await collections.create(form, { "f-name": "Mia B" }, {}, idempotencyKey)).toBe(
+          "kept",
+        );
+      else
+        expect(
+          await collections.change(editor, "Maya B", undefined, undefined, idempotencyKey),
+        ).toBe("earlier");
+    }
+    expect(phone.unsent()).toHaveLength(2);
+    expect(list.sent).toHaveLength(2);
+    expect(list.names()).toEqual(["Maya", "Mia"]);
+  },
+);

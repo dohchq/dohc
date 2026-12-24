@@ -31,6 +31,7 @@ import {
 } from "./collectionFields";
 import { recordKey, type Taken, type WorkspaceCollections } from "./collectionStore";
 import { FieldInput, useAttachmentUpload } from "./FieldInput";
+import { keyOf } from "./KeptChangeLine";
 import { RelationPicker } from "./RelationPicker";
 import { SpringPressable } from "../SpringPressable";
 
@@ -85,6 +86,7 @@ export function FieldEditorScreen() {
       onSave={async (next, nextLabels, nextFiles) => {
         const taken = await store.change(edit, next, nextLabels, nextFiles);
         if (taken !== "restored" && taken !== "unchecked") return taken;
+        const replaces = keyOf(store, edit.corrects);
         const agreed = await confirm({
           title: collectionWords.saveRestoredTitle,
           message:
@@ -93,14 +95,7 @@ export function FieldEditorScreen() {
               : collectionWords.saveUncheckedBody,
           confirm: collectionWords.save,
         });
-        return agreed
-          ? store.change(
-              { ...edit, restored: false, unchecked: false },
-              next,
-              nextLabels,
-              nextFiles,
-            )
-          : taken;
+        return agreed ? store.change(edit, next, nextLabels, nextFiles, replaces) : taken;
       }}
     />
   );

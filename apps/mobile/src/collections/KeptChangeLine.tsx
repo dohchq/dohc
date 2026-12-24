@@ -74,6 +74,10 @@ export async function tryAgain(collections: WorkspaceCollections, id: string): P
   return agreed ? collections.sendAgain(id, true) : "kept";
 }
 
+/** The key of the unsent change `id`, which a yes to replacing it covers. */
+export const keyOf = (collections: WorkspaceCollections, id: string | null) =>
+  collections.unsent().find((each) => each.id === id)?.change.request.idempotencyKey;
+
 /** Adds the form's record, first asking when the list was, or may have been, restored since. */
 export async function addRecord(
   collections: WorkspaceCollections,
@@ -81,11 +85,13 @@ export async function addRecord(
   values?: Readonly<Record<string, RecordValue>>,
   shown?: Pick<Submission, "relationLabels" | "fileNames">,
   onAgreed?: (form: RecordForm) => void,
+  agreedTo?: string,
 ): Promise<Created> {
-  const added = await collections.create(form, values, shown);
+  const added = await collections.create(form, values, shown, agreedTo);
   if (added === "busy") Alert.alert(collectionWords.otherRecordSaving);
   if (added !== "restored" && added !== "unchecked") return added;
   const history = collections.view()?.description?.history;
+  const replaces = keyOf(collections, form.id);
   const agreed = await confirm({
     title: collectionWords.addRestoredTitle,
     message:
@@ -93,10 +99,10 @@ export async function addRecord(
     confirm: collectionWords.create,
   });
   if (!agreed) return added;
-  const next = { ...form, history, unchecked: false };
+  const next = { ...form, history };
   onAgreed?.(next);
-  // Restored once more while it asked, it asks again.
-  return addRecord(collections, next, values, shown, onAgreed);
+  // Restored once more while it asked, or holding another change by now, it asks again.
+  return addRecord(collections, next, values, shown, onAgreed, replaces);
 }
 
 export function KeptChangeLine(props: {

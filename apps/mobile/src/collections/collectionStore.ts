@@ -81,10 +81,6 @@ export interface FieldEdit {
   readonly names: ChangeNames;
   /** The unsent change of the field that the editor starts from. Save replaces no other. */
   readonly corrects: string | null;
-  /** The list was restored since that change, and nothing has said so. Save asks first. */
-  readonly restored: boolean;
-  /** It starts from an unsent change, and the server can't say whether the list was restored since. Save asks first. */
-  readonly unchecked: boolean;
 }
 
 /** What came of Save in a field's editor. Only `taken` keeps the change; after any other the editor stays. */
@@ -94,7 +90,7 @@ export type Taken =
   | "gone"
   /** The phone holds another change to the record, which has to save or go first. */
   | "earlier"
-  /** The list was restored since the change the editor started from: the person must agree first. */
+  /** The list was restored since the change this would replace: the person must agree first. */
   | "restored"
   /** The same, where nothing can tell whether it was. */
   | "unchecked"
@@ -109,8 +105,6 @@ export interface RecordForm {
   readonly tableId: string;
   /** The history the person last saw the list, or this record, under. Another one asks before it's sent. */
   readonly history: string | undefined;
-  /** It corrects an unsent record, and the server can't say whether the list was restored since. */
-  readonly unchecked: boolean;
 }
 
 /**
@@ -275,13 +269,14 @@ export interface WorkspaceCollections {
   edit(fieldId: string): FieldEdit | null;
   /**
    * Sends `value` as `edit` opened it, unless it says why not. A correction of a change the phone keeps resolves once
-   * it has replaced that one.
+   * it has replaced that one. `agreed`: the key of the change the person agreed to replace, whatever happened to the list.
    */
   change(
     edit: FieldEdit,
     value: RecordValue,
     relationLabels?: Readonly<Record<string, string>>,
     fileNames?: Readonly<Record<string, string>>,
+    agreed?: string,
   ): Taken | Promise<Taken>;
   uploadAttachment(
     input: Omit<AttachmentUpload, "datasetId" | "revision" | "revisionSha256"> & {
@@ -308,11 +303,13 @@ export interface WorkspaceCollections {
   /**
    * Adds a record to the form's table and lists it first; `opened` unless another record opened meanwhile. It replaces
    * only the unsent record the form opened on, once that was refused or the person has been asked to check for it.
+   * `agreed`: the key of the unsent record the person agreed to replace, whatever happened to the list.
    */
   create(
     form: RecordForm,
     values?: Readonly<Record<string, RecordValue>>,
     shown?: Pick<Submission, "relationLabels" | "fileNames">,
+    agreed?: string,
   ): Promise<Created>;
   remove(): void;
   retryAction(key: string): Promise<boolean>;
@@ -346,6 +343,22 @@ interface PrefetchedCollection {
 }
 
 const NONE: readonly KeptChange[] = [];
+
+/**
+ * What the person must agree to before a change to a list of `history` replaces `last`, unless `agreed` names `last`.
+ * Asked at each send, never when a form or editor opens, since one may stay open while its change is sent and refused.
+ */
+function asks(
+  last: KeptChange | undefined,
+  history: string | undefined,
+  agreed: string | undefined,
+): "restored" | "unchecked" | null {
+  if (!last || last.change.request.idempotencyKey === agreed) return null;
+  // One that failed because the list was restored has said so already.
+  if (last.why?.kind !== "historyChanged" && last.change.request.history !== history)
+    return "restored";
+  return history === undefined ? "unchecked" : null;
+}
 
 /** A change with a file isn't kept: the server drops an upload that no saved record names. */
 const unkept = (
@@ -1137,19 +1150,9 @@ export function createWorkspaceCollections(
           fields: [{ fieldId: field.fieldId, name: field.name, type: field.type }],
         },
         corrects: kept?.id ?? null,
-        restored:
-          kept !== undefined &&
-          kept.why?.kind !== "historyChanged" &&
-          kept.change.request.history !== description.history,
-        unchecked: kept !== undefined && description.history === undefined,
       };
     },
-    change(
-      { field, from, names, corrects, restored, unchecked },
-      value,
-      relationLabels,
-      fileNames,
-    ) {
+    change({ field, from, names, corrects }, value, relationLabels, fileNames, agreed) {
       const key = recordKey(from.datasetId, from.tableId, from.recordId);
       const last = all().changes.get(key)?.kept;
       if (isLive() && last && last.id !== corrects) return "earlier";
@@ -1157,8 +1160,8 @@ export function createWorkspaceCollections(
       const now = view?.datasetId === from.datasetId ? view : null;
       // The list was restored, or its server stopped or started naming its history, since the editor opened.
       if (now?.description && now.description.history !== from.history) return "gone";
-      if (last && restored) return "restored";
-      if (last && unchecked) return "unchecked";
+      const question = asks(last, from.history, agreed);
+      if (question) return question;
       const submission: Submission = {
         kind: "edit",
         request: { ...from, value, idempotencyKey: crypto.randomUUID() },
@@ -1314,10 +1317,9 @@ export function createWorkspaceCollections(
           last && last.why?.kind !== "historyChanged"
             ? last.change.request.history
             : description.history,
-        unchecked: last !== undefined && description.history === undefined,
       };
     },
-    async create(form, values, labels = {}) {
+    async create(form, values, labels = {}, agreed) {
       if (added.has(form.id)) return "saved";
       if (kept.loaded(place) === "loading") await kept.load(place);
       const now = view;
@@ -1334,7 +1336,8 @@ export function createWorkspaceCollections(
       // The rules may take no values any more. Adding it without them would drop what the person entered.
       if (last?.change.kind === "create" && last.change.request.values && !values) return "kept";
       if (form.history !== description.history) return "restored";
-      if (form.unchecked) return "unchecked";
+      const question = asks(last, description.history, agreed);
+      if (question) return question;
       const submission: Submission = {
         kind: "create",
         request: {
