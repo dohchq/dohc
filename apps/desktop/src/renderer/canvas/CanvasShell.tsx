@@ -80,7 +80,7 @@ import { isWorkFileRefused, readError } from "../../ipc/errorWords";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { deferCalendarDate } from "../collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "../fieldRemoval";
-import { keepSeenCanvases, seenCanvas, seenHome, useSeenCanvas } from "./seen";
+import { keepSeenCanvases, seenHome, seenOrStandIn, useSeenCanvas, useStandIns } from "./seen";
 import { SeenGone } from "./seenFile";
 import { readLocal, recoveryLayout, useCanvasLayouts } from "./useCanvasLayouts";
 import { Menu, type MenuEntry } from "../ui/Menu";
@@ -809,6 +809,7 @@ function Desk({
     if (!workspace.sync) return workspaceId;
     return viewer === undefined ? null : seenHome(workspaceId, viewer);
   }, [workspace.sync, workspaceId, viewer]);
+  useStandIns(workspaceId, seenIn);
   const threadsRetired = !id || (!!workspace.sync && account.changing);
   const threads = useWorkspaceQuery(session, {
     key: `canvas-threads:${id}:${workspace.sync}:${account.revision}`,
@@ -993,7 +994,7 @@ function Desk({
       flushSync(() =>
         edit(canvas, (now) => {
           const next = change(now);
-          seenCanvas(seenIn, canvas)?.repointed(now.cards, next.cards);
+          seenOrStandIn(workspaceId, seenIn, canvas).repointed(now.cards, next.cards);
           return next;
         }),
       ),
@@ -2380,7 +2381,7 @@ function Desk({
       }),
     }));
     if (!found) return;
-    seenCanvas(seenIn, target.canvas)?.restart(target.card);
+    seenOrStandIn(workspaceId, seenIn, target.canvas).restart(target.card);
     announce("Changed the widget to " + sourceName(chosen) + ".", target.canvas, step);
   }
   const section = sheet === "settings" ? (runtime.syncSettings ? "sync" : settingsPage) : sheet;
@@ -3840,7 +3841,7 @@ const CanvasLayer = memo(function CanvasLayer({
     [resolved, sourcesRef],
   );
   const cards = useMemo(() => record.layout.cards.filter(isKnownCard), [record.layout.cards]);
-  const seen = useSeenCanvas(seenIn, canvas, local);
+  const seen = useSeenCanvas(workspaceId, seenIn, canvas, local);
   useEffect(() => {
     // Threads load on their own, and only for the canvas on screen.
     if (visible && !loading && !threadsError)

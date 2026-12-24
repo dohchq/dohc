@@ -10,6 +10,8 @@ import {
   seenCanvas,
   seenHome,
   useSeenCanvas,
+  useStandIns,
+  seenOrStandIn,
 } from "./seen";
 
 type Light = {
@@ -501,7 +503,7 @@ it("lights nothing until it is known who looks, and then compares what apps and 
   known.app("a", read(1, "x"));
   known.show("a", "file", "1");
   function Page({ home }: { home: string | null }) {
-    const seen = useSeenCanvas(home, "c");
+    const seen = useSeenCanvas("ws", home, "c");
     const app = useRef(false);
     if (!app.current) seen.app("a", read(2, "y"));
     app.current = true;
@@ -676,7 +678,7 @@ it("hears a read and a write that began before it was known who looks", () => {
 it("starts a new stand-in each time the account changes", async () => {
   const stands: SeenCanvas[] = [];
   function Page({ home }: { home: string | null }) {
-    const seen = useSeenCanvas(home, "c", true);
+    const seen = useSeenCanvas("ws", home, "c", true);
     if (stands.at(-1) !== seen) stands.push(seen);
     return null;
   }
@@ -744,16 +746,82 @@ it("does not take its own write for a restored Collection when a read came while
   expect(seen.beat("b")).toBe(0);
 });
 
-it("starts a widget over that was pointed elsewhere before it was known who looks", async () => {
+it("starts a widget over that was pointed elsewhere before it was known who looks, on screen or not", async () => {
   const known = seenCanvas("pointed", "p");
+  const other = seenCanvas("pointed", "q");
   await change(known, "old");
-  function Page({ home }: { home: string | null }) {
-    useSeenCanvas(home, "p");
+  await change(other, "old");
+  function Desk({ home, canvas }: { home: string | null; canvas: string }) {
+    useStandIns("ws", home);
+    return <Page key={canvas} home={home} canvas={canvas} />;
+  }
+  function Page({ home, canvas }: { home: string | null; canvas: string }) {
+    useSeenCanvas("ws", home, canvas);
     return null;
   }
-  const view = render(<Page home={null} />);
-  seenCanvas(null, "p")!.restart("a");
-  view.rerender(<Page home="pointed" />);
+  const view = render(<Desk home={null} canvas="p" />);
+  const early = seenOrStandIn("ws", null, "p");
+  early.restart("a");
+  // An app there goes on reading meanwhile.
+  for (let read = 0; read < 300; read += 1) early.app("b", { kind: "work", id: read });
+  view.rerender(<Desk home={null} canvas="r" />);
+  seenOrStandIn("ws", null, "q").restart("a");
+  view.rerender(<Desk home="pointed" canvas="r" />);
   await change(known, "new");
+  await change(other, "new");
+  expect([known.beat("a"), other.beat("a")]).toEqual([0, 0]);
+  // What stood in for someone who left says nothing to whoever comes next.
+  view.rerender(<Desk home={null} canvas="p" />);
+  seenOrStandIn("ws", null, "p").markUnseen("a");
+  view.unmount();
+  render(<Desk home="pointed" canvas="p" />);
   expect(known.beat("a")).toBe(0);
+});
+
+it("marks a restored Collection while a write is out", () => {
+  const lit = (write: (seen: SeenCanvas) => void) => {
+    const seen = seenCanvas("restored-write", crypto.randomUUID());
+    seen.local = true;
+    const app = (revision: number, answer: string) =>
+      seen.app("a", { kind: "read", dataset: "d", read: "r", answer, revision, newest: true });
+    app(4, "x");
+    seen.app("a", { kind: "write", id: "w" });
+    app(0, "y");
+    write(seen);
+    const due = seen.beat("a") > 0;
+    seen.seen("a");
+    app(1, "z");
+    return [due, seen.beat("a") > 0];
+  };
+  const wrote = (dataset: string) => (seen: SeenCanvas) =>
+    seen.app("a", { kind: "wrote", id: "w", saved: { dataset, revision: 1 } });
+  expect(lit(wrote("d"))).toEqual([true, false]);
+  expect(lit(wrote("other"))).toEqual([true, true]);
+  const seen = seenCanvas("restored-write", "list");
+  seen.local = true;
+  const list = (revision: number, name: string) =>
+    seen.list(
+      "b",
+      { operationId: "read", input: {} },
+      {
+        result: { rows: [{ id: 1, version: 1, name }], nextCursor: null },
+        revision,
+        asked: performance.now() + 1,
+      },
+    );
+  list(4, "x");
+  const ended = seen.writing("b");
+  list(0, "y");
+  ended([{ result: { id: 2, version: 1 }, revision: 1 }]);
+  expect(seen.beat("b")).toBeGreaterThan(0);
+});
+
+it("keeps the other records when one is too large to keep", async () => {
+  const seen = canvas();
+  await change(seen, "one");
+  const kept = Object.keys(localStorage).filter((key) => key.startsWith("dohc:seen:"));
+  seen.items("big", "records", { ["x".repeat(2_000_001)]: "1" });
+  await saved();
+  expect(kept.length).toBeGreaterThan(0);
+  expect(Object.keys(localStorage)).toEqual(expect.arrayContaining(kept));
 });

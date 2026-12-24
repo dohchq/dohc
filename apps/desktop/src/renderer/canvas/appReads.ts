@@ -62,9 +62,14 @@ function collection(reads: AppReads, dataset: string): Collection {
   return (reads[dataset] ??= { reads: [], own: [] });
 }
 
-/** Its Collection was restored to an earlier revision, so whatever differs now is news. */
-function wentBack(kept: Collection): void {
-  for (const read of kept.reads) read[2] = RESTORED;
+/**
+ * An answer asked for after all before it, from an earlier revision, comes from a restored Collection.
+ * Whatever differs now is news. `at`: the revision, moved up through this widget's writes if one of
+ * them may have ended since the answer.
+ */
+function wentBack(kept: Collection, at: number): void {
+  if (![kept.low ?? 0, ...kept.reads.map((each) => each[2])].some((each) => each > at)) return;
+  for (const each of kept.reads) each[2] = RESTORED;
   if (kept.low !== undefined) kept.low = RESTORED;
   if (kept.due !== undefined) kept.due = RESTORED;
   delete kept.covered;
@@ -88,6 +93,11 @@ export function ownWrite(reads: AppReads, dataset: string, revision: number): vo
   if (kept.covered !== undefined) kept.covered = past(kept.own, kept.covered);
 }
 
+/** Call it as an answer comes, before any write of this widget that is still out has ended. */
+export function restored(reads: AppReads, read: AppRead): void {
+  if (read.newest && !("token" in read)) wentBack(collection(reads, read.dataset), read.revision);
+}
+
 /** Takes an answer an app got, and says whether a mark is due for a change made outside this widget. */
 export function answered(reads: AppReads, read: AppRead, limit = MAX_READS): boolean {
   const kept = collection(reads, read.dataset);
@@ -104,8 +114,7 @@ export function answered(reads: AppReads, read: AppRead, limit = MAX_READS): boo
     revision = kept.token!.number - (value === kept.token!.value ? 0 : 1);
   } else {
     const { revision: now } = read;
-    if (read.newest && [kept.low ?? 0, ...kept.reads.map((each) => each[2])].some((r) => r > now))
-      wentBack(kept);
+    if (read.newest) wentBack(kept, past(kept.own, now));
     revision = past(kept.own, now);
   }
   const names = [...new Set([...(read.or ?? []), ...(read.like ? [read.like] : []), read.read])];

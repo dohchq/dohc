@@ -234,6 +234,9 @@ it("knows a read about this minute at midnight, and today's in the first minute 
   const range = (now: Date) => ({ ...day(now), to: minute(now).at });
   const [before2, midnight2] = (await asks(range, ...times)) as Named[];
   expect([midnight2!.read, ...midnight2!.or!]).toContain(before2!.read);
+  const five = (now: Date) => Array.from({ length: 5 }, () => day(now));
+  const [before5, midnight5] = (await asks(five, ...times)) as Named[];
+  expect(midnight5!.or).toContain(before5!.like);
 });
 
 it("counts two records the app made one after the other as its own, though the files are read later", async () => {
@@ -273,12 +276,13 @@ it("counts two records the app made one after the other as its own, though the f
 
 it("does not call a read that was asked for before a write ended the newest", async () => {
   let answer!: (value: unknown) => void;
+  let wrote!: (value: unknown) => void;
   const events: AppData[] = [];
   const backend = {
     request: (_id: string, _action: string, input: { operation: string }) =>
       input.operation === "trips.list"
         ? new Promise((done) => (answer = done))
-        : Promise.resolve({ result: null, revision: 5 }),
+        : new Promise((done) => (wrote = done)),
     operation: (_id: string, _revision: number, name: string) => ({
       dataset: "trips",
       readOnly: name === "trips.list",
@@ -286,9 +290,49 @@ it("does not call a read that was asked for before a write ended the newest", as
   } as unknown as LocalAppLaunchBackend;
   const request = watchedRequest(backend, (event) => events.push(event));
   const read = request("p", "invoke", { authorityRevision: 1, operation: "trips.list" });
-  await request("p", "invoke", { authorityRevision: 1, operation: "trips.add" });
+  const write = request("p", "invoke", { authorityRevision: 1, operation: "trips.add" });
+  // Both end at once, the write first.
+  wrote({ result: null, revision: 5 });
   answer({ result: [], revision: 4 });
-  await read;
-  expect(events.at(-1)).toMatchObject({ kind: "read", revision: 4 });
-  expect(events.at(-1)).not.toHaveProperty("newest");
+  await Promise.all([read, write]);
+  const old = events.find(({ kind }) => kind === "read");
+  expect(old).toMatchObject({ revision: 4 });
+  expect(old).not.toHaveProperty("newest");
+});
+
+it.each([
+  ["the app made", "mine", true],
+  ["someone else changed", "theirs", false],
+])("knows a record %s between its first list and the look at the files", async (_, by, own) => {
+  const events: AppData[] = [];
+  const scans: ((files: CollectionFile[]) => void)[] = [];
+  const records: { path: string; name: string }[] = [];
+  const backend = {
+    request: async (_id: string, action: string, input: { path?: string }) => {
+      if (action === "list") return { records: [...records], nextPath: null };
+      records.push({ path: input.path!, name: "text" });
+      return { path: input.path, momentId: "mine" };
+    },
+    collectionFiles: () => new Promise((done) => scans.push(done)),
+  } as unknown as LocalAppLaunchBackend;
+  const request = watchedRequest(backend, (event) => events.push(event));
+  const create = (path: string) => request("p", "create", { authorityRevision: 1, path });
+  const list = () => request("p", "list", { authorityRevision: 1 });
+  const looks = async (count: number) => expect.poll(() => scans.length).toBe(count);
+  const [a, b] = [file("a.md", "text", "mine"), file("b.md", "text", by)] as CollectionFile[];
+  await create("a.md");
+  await list();
+  await looks(1);
+  await create("b.md");
+  if (!own) records[0]!.name = "theirs";
+  await list();
+  scans[0]!([a!]);
+  await looks(2);
+  scans[1]!([a!, b!]);
+  await expect.poll(() => events.filter(({ kind }) => kind === "read").length).toBe(2);
+  const [first, second] = events.filter(({ kind }) => kind === "read") as {
+    token: string;
+    from?: string;
+  }[];
+  expect(second!.from === first!.token).toBe(own);
 });

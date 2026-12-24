@@ -43,7 +43,7 @@ import { SharedRoomPanel } from "./SharedRoomPanel";
 import { readError } from "../../ipc/errorWords";
 import { RetryRow } from "../ui/controls";
 import { bridge } from "../bridge";
-import { keepSeenCanvases, seenShare, useSeenCanvas } from "./seen";
+import { keepSeenCanvases, seenShare, useSeenCanvas, useStandIns } from "./seen";
 import { useSeenStart } from "./CanvasBrowser";
 import { SeenFolder } from "./seenFile";
 import type { Camera, Placement, Report, Source } from "./types";
@@ -199,7 +199,9 @@ export function SharedCanvas(props: Props) {
   useLayoutEffect(() => {
     onScreen.current = placements;
   }, [placements]);
-  const seen = useSeenCanvas(viewer === null ? null : seenShare(workspaceId, viewer), canvasId);
+  const seenIn = viewer === null ? null : seenShare(workspaceId, viewer);
+  const seen = useSeenCanvas(workspaceId, seenIn, canvasId);
+  useStandIns(workspaceId, seenIn);
   useEffect(() => {
     keepSeenCanvases(workspaceId, new Set([canvasId]));
   }, [workspaceId, canvasId]);

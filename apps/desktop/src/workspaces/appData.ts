@@ -16,8 +16,9 @@ export const appFilesDigest = (files: readonly { path: string; sha256: string }[
 
 const DAY = 86_400_000;
 const NOW = 60_000;
-// More such times in one read all count as now.
+// Past this many such times in one read, the rest count as now, or every one of them as the day.
 const MAX_BOTH = 4;
+const ALL_DAYS = -1;
 const midnight = (at: number) => new Date(at).setHours(0, 0, 0, 0);
 const utcMidnight = (at: number) => Math.floor(at / DAY) * DAY;
 
@@ -85,10 +86,14 @@ function named(operation: unknown, input: unknown, now = Date.now()) {
   if (from.clock) {
     // Which of them the app means shows only in how it asked before.
     const all = 1 << Math.min(from.both, MAX_BOTH);
-    const or = Array.from({ length: all - 1 }, (_, days) =>
-      hash([operation, timeless(input, now, days + 1).input]),
-    );
-    return { read: like, ...(or.length ? { or } : {}) };
+    const or = Array.from({ length: all - 1 }, (_, days) => days + 1);
+    if (from.both > MAX_BOTH) or.push(ALL_DAYS);
+    return {
+      read: like,
+      ...(or.length
+        ? { or: or.map((days) => hash([operation, timeless(input, now, days).input])) }
+        : {}),
+    };
   }
   return like === read ? { read } : { read, like };
 }
@@ -178,6 +183,22 @@ export function watchedRequest(
   // What the files held at the last list, and when that was.
   let held: { token: string; rest: string } | undefined;
   let lastAt = 0;
+  /** Whether a list asked for again after `files` were read differs only by what this app made since. */
+  const onlyMade = (answer: unknown, again: unknown, files: readonly CollectionFile[]) => {
+    const pathsOf = (page: unknown) =>
+      ((page as { records?: { path: string }[] } | null)?.records ?? []).map(({ path }) => path);
+    const shown = new Set(pathsOf(answer));
+    const read = new Map(files.map((file) => [file.path, file.latestMomentId]));
+    const mine = (path: string) => {
+      const own = made.get(path);
+      return !!own && (read.has(path) ? read.get(path) === own.momentId : !own.listed);
+    };
+    const added = new Set(pathsOf(again).filter((path) => !shown.has(path) && mine(path)));
+    if (added.size === 0) return false;
+    const page = again as { records: { path: string }[] };
+    const records = page.records.filter(({ path }) => !added.has(path));
+    return hash({ ...page, records }) === hash(answer);
+  };
   // `token` is for all of them. `rest` leaves out what this app made here and nobody changed since.
   const filesToken = (files: readonly CollectionFile[]) => {
     const all: string[][] = [];
@@ -219,7 +240,12 @@ export function watchedRequest(
         const { token, rest } = (held = filesToken(all));
         const from = rest === last?.rest ? last.token : rest;
         // The files may have changed since the answer. One that is still the same holds for them now.
-        const now = rest === before?.rest || hash(await run()) === hash(answer);
+        let now = rest === before?.rest;
+        if (!now) {
+          const again = await run();
+          await Promise.all(creating);
+          now = hash(again) === hash(answer) || onlyMade(answer, again, all);
+        }
         onData({
           kind: "read",
           dataset: "files",
@@ -249,10 +275,14 @@ export function watchedRequest(
     const dataset = visitor ? `${found.dataset}:${visitor.user?.appUserId ?? ""}` : found.dataset;
     const ended = asking(dataset);
     if (!found.readOnly)
-      return writeData(onData, run, (answer) => ({
-        dataset,
-        revision: (answer as { revision?: unknown } | null)?.revision,
-      })).finally(ended);
+      return writeData(
+        onData,
+        () => run().finally(ended),
+        (answer) => ({
+          dataset,
+          revision: (answer as { revision?: unknown } | null)?.revision,
+        }),
+      );
     const answer = await run();
     const data = readData(dataset, asked, answer, ended());
     if (data) onData(data);

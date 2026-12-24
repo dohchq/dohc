@@ -1,11 +1,12 @@
-import { createContext, use, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import { createContext, use, useEffect, useLayoutEffect } from "react";
 import { z } from "zod";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type { AppData } from "../../ipc/bridgeContract";
 import { textHash } from "../textHash";
-import { answered, AppReads, ownWrite, readsDue, readsShown } from "./appReads";
+import { answered, AppReads, ownWrite, restored, readsDue, readsShown } from "./appReads";
 import {
   listRead,
+  listRestored,
   ListReads,
   listWrote,
   noReads,
@@ -86,7 +87,7 @@ export class SeenCanvas {
   private readonly listeners = new Map<string, Set<() => void>>();
   private closed = false;
   // What lists and apps said before it was known whose record this is.
-  private early: ((seen: SeenCanvas) => void)[] | null;
+  private early: { say: (seen: SeenCanvas) => void; keep: boolean }[] | null;
   private heir?: SeenCanvas;
   /**
    * The Collections here are this computer's own, so an answer that goes back to an earlier revision
@@ -106,18 +107,24 @@ export class SeenCanvas {
    */
   takeOver(early: SeenCanvas): void {
     early.heir = this;
-    for (const say of early.early?.splice(0) ?? []) say(this);
+    for (const { say } of early.early?.splice(0) ?? []) say(this);
   }
 
-  /** Keeps what was said for later. False once it is known whose record this is. */
-  private later(say: (seen: SeenCanvas) => void): boolean {
+  /**
+   * Keeps what was said for later. False once it is known whose record this is. `keep`: nothing says
+   * it again, so it is not among those dropped when there are too many.
+   */
+  private later(say: (seen: SeenCanvas) => void, keep = false): boolean {
     if (!this.early) return false;
     if (this.heir) {
       say(this.heir);
       return true;
     }
-    this.early.push(say);
-    if (this.early.length > MAX_EARLY) this.early.shift();
+    this.early.push({ say, keep });
+    if (this.early.length > MAX_EARLY) {
+      const oldest = this.early.findIndex((each) => !each.keep);
+      if (oldest >= 0) this.early.splice(oldest, 1);
+    }
     return true;
   }
 
@@ -276,7 +283,7 @@ export class SeenCanvas {
 
   /** The person pointed this widget at another source, so what it shows next is where it starts. */
   restart(id: string): void {
-    if (this.later((seen) => seen.restart(id))) return;
+    if (this.later((seen) => seen.restart(id), true)) return;
     clearTimeout(this.widgets.get(id)?.elsewhere?.later);
     this.widgets.delete(id);
     forget((key) => key === this.prefix + id);
@@ -324,9 +331,8 @@ export class SeenCanvas {
         if (saved) ownWrite((widget.app ??= {}), saved.dataset, saved.revision);
       });
     } else {
-      // While a write is out it can end first, and then an earlier revision is no restored one.
-      const newest = this.local && widget.writes.size === 0 && event.newest;
-      const read = { ...event, newest };
+      const read = { ...event, newest: this.local && event.newest };
+      restored((widget.app ??= {}), read);
       this.answer(id, widget, () => answered((widget.app ??= {}), read));
     }
   }
@@ -335,8 +341,9 @@ export class SeenCanvas {
   list(id: string, ask: ListAsk, answer: ListAnswer): void {
     if (this.later((seen) => seen.list(id, ask, answer))) return;
     const widget = this.widget(id);
-    const newest = this.local && widget.writes.size === 0 && (answer.asked ?? 0) > widget.taken;
+    const newest = this.local && (answer.asked ?? 0) > widget.taken;
     widget.taken = performance.now();
+    if (newest) listRestored((widget.list ??= noReads()), answer.revision);
     this.answer(id, widget, () => {
       const due = listRead((widget.list ??= noReads()), ask, answer, newest);
       // What changed is taken over here, so only this says that a mark is still due.
@@ -586,6 +593,8 @@ const MAX_EARLY = 200;
 let sizes: Map<string, number> | undefined;
 
 function keepEntry(key: string, text: string) {
+  // It would push out every other record.
+  if (text.length > MAX_KEPT) return;
   try {
     sizes ??= new Map(
       Object.keys(localStorage)
@@ -678,45 +687,60 @@ export const seenShare = (workspaceId: string, viewer: string | undefined) =>
 
 const canvases = new Map<string, SeenCanvas>();
 
-// By canvas, the one that last stood in for its record. It passes on what it hears once that is known.
-const standIns = new Map<string, SeenCanvas>();
-
-/**
- * The one record of a canvas in this window, whether or not it is on screen. Without a home, the one
- * that stands in for it, if the canvas is open.
- */
-export function seenCanvas(home: string, canvas: string): SeenCanvas;
-export function seenCanvas(home: string | null, canvas: string): SeenCanvas | undefined;
-export function seenCanvas(home: string | null, canvas: string): SeenCanvas | undefined {
-  if (home === null) return standIns.get(canvas);
+/** The one record of a canvas in this window, whether or not it is on screen. */
+export function seenCanvas(home: string, canvas: string): SeenCanvas {
   const key = JSON.stringify([home, canvas]);
   let seen = canvases.get(key);
   if (!seen) canvases.set(key, (seen = new SeenCanvas(home, canvas)));
   return seen;
 }
 
-/**
- * The record of this canvas for `home`. While that is null, one that lights nothing stands in, a new
- * one each time. `local`: its Collections are this computer's own.
- */
-export function useSeenCanvas(home: string | null, canvas: string, local = false): SeenCanvas {
-  const early = useMemo(
-    () => (home === null ? new SeenCanvas(null, canvas) : null),
-    [home, canvas],
-  );
-  const seen = early ?? seenCanvas(home!, canvas);
-  const last = useRef<{ early: SeenCanvas; canvas: string }>(null);
+// By workspace and canvas, what stands in for a record until it is known who looks, on screen or not.
+const standIns = new Map<string, Map<string, SeenCanvas>>();
+
+/** The record of a canvas, or while `home` is null the one that lights nothing and stands in for it. */
+export function seenOrStandIn(workspace: string, home: string | null, canvas: string): SeenCanvas {
+  if (home !== null) return seenCanvas(home, canvas);
+  let here = standIns.get(workspace);
+  if (!here) standIns.set(workspace, (here = new Map()));
+  let seen = here.get(canvas);
+  if (!seen) here.set(canvas, (seen = new SeenCanvas(null, canvas)));
+  return seen;
+}
+
+/** Hands on what stood in for the record of `canvas`. */
+function handOn(workspace: string, home: string, canvas: string): void {
+  const early = standIns.get(workspace)?.get(canvas);
+  if (!early) return;
+  seenCanvas(home, canvas).takeOver(early);
+  standIns.get(workspace)!.delete(canvas);
+}
+
+/** The record of the canvas on this page. `local`: its Collections are this computer's own. */
+export function useSeenCanvas(
+  workspace: string,
+  home: string | null,
+  canvas: string,
+  local = false,
+): SeenCanvas {
+  const seen = seenOrStandIn(workspace, home, canvas);
   useLayoutEffect(() => {
     seen.local = local;
-    if (early) {
-      last.current = { early, canvas };
-      standIns.set(canvas, early);
-    } else if (last.current) {
-      if (last.current.canvas === canvas) seen.takeOver(last.current.early);
-      last.current = null;
-    }
-  }, [seen, early, canvas, local]);
+    // Before this page says anything else to it.
+    if (home !== null) handOn(workspace, home, canvas);
+  }, [seen, workspace, home, canvas, local]);
   return seen;
+}
+
+/** For the page that holds a workspace's canvases: those off screen are handed on as well. */
+export function useStandIns(workspace: string, home: string | null): void {
+  useLayoutEffect(() => {
+    if (home === null) return;
+    for (const canvas of [...(standIns.get(workspace)?.keys() ?? [])])
+      handOn(workspace, home, canvas);
+  }, [workspace, home]);
+  // Whoever opens it next may be someone else.
+  useLayoutEffect(() => () => void standIns.delete(workspace), [workspace]);
 }
 
 export interface SeenWidget {

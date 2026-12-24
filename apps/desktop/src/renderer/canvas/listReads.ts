@@ -64,6 +64,20 @@ export function listWrote(list: ListReads, writes: readonly ListWrite[]): void {
 }
 
 /**
+ * An answer asked for after all before it, from an earlier revision, comes from a restored Collection.
+ * Its revisions and versions are used again, so whatever differs now is news. Call it as an answer
+ * comes, before any write of this widget that is still out has ended.
+ */
+export function listRestored(list: ListReads, revision: number): void {
+  const revisions = [...list.rows.map((row) => row[2]), ...list.views.map((view) => view[3])];
+  if (!revisions.some((each) => each > revision)) return;
+  for (const row of list.rows) row[2] = RESTORED;
+  for (const view of list.views) view[3] = RESTORED;
+  list.own = [];
+  list.mine = [];
+}
+
+/**
  * Takes an answer this widget now shows, and says whether something else changed it since. `newest`:
  * it was asked for after every answer before it, so an earlier revision is that of a restored Collection.
  */
@@ -73,14 +87,7 @@ export function listRead(
   { result, revision }: ListAnswer,
   newest = false,
 ): boolean {
-  const revisions = [...list.rows.map((row) => row[2]), ...list.views.map((view) => view[3])];
-  if (newest && revisions.some((each) => each > revision)) {
-    // Its revisions and versions are used again, so whatever differs now is news.
-    for (const row of list.rows) row[2] = RESTORED;
-    for (const view of list.views) view[3] = RESTORED;
-    list.own = [];
-    list.mine = [];
-  }
+  if (newest) listRestored(list, past(list.own, revision));
   const { rows: all, nextCursor, ...rest } = record(result) ?? { rest: result };
   const mine = new Map(list.mine);
   const known = new Map(list.rows.map((row) => [row[0], row]));
