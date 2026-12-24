@@ -194,13 +194,15 @@ export interface Outbox {
   /**
    * Adds a write for the signed-in account, and resolves once its record is durable. A reply whose `threadId` is null
    * names, in `dependsOn`, the outbox post or send it replies to. A reaction names its message's `thread`. Rejects with
-   * a StoreError when nothing was kept, and as `indeterminate` when the record may be kept, withheld.
+   * a StoreError when nothing was kept, and as `indeterminate` when the record may be kept, withheld. A caller that may
+   * ask twice for one write gives its `operationId`, and gets the record already kept under it.
    */
   enqueue(input: {
     readonly workspaceId: string;
     readonly write: ChatWrite;
     readonly dependsOn?: string;
     readonly thread?: string;
+    readonly operationId?: string;
   }): Promise<OutboxRecord>;
   /** Keeps a withheld record for sending, with its own operation ID and arguments, and resolves once that's durable. */
   retryEnqueue(operationId: string): Promise<OutboxRecord>;
@@ -1004,6 +1006,7 @@ export function createOutbox(options: {
         workspaceId === "." ||
         workspaceId === ".." ||
         (dependsOn !== null && !text(dependsOn, 128)) ||
+        (input.operationId !== undefined && !text(input.operationId, 128)) ||
         (target === null && dependsOn === null)
       ) {
         return Promise.reject(new OutboxError("invalid"));
@@ -1014,6 +1017,8 @@ export function createOutbox(options: {
       const at = epoch;
       return serial(async () => {
         if (epoch !== at || status !== "ready" || held) throw new OutboxError("closed");
+        const kept = input.operationId === undefined ? undefined : find(input.operationId, scope);
+        if (kept) return { record: kept, marked: null };
         let accepted = early?.write ?? write;
         let waitsIn = early?.target ?? target;
         if (waitsIn === null) {
@@ -1033,7 +1038,7 @@ export function createOutbox(options: {
             waitsIn = binding.target;
           }
         }
-        const operationId = crypto.randomUUID();
+        const operationId = input.operationId ?? crypto.randomUUID();
         const draft: OutboxRecord = {
           origin: signIn.origin,
           accountId: signIn.userId,
