@@ -165,7 +165,8 @@ const styles = StyleSheet.create({
   },
   heading: { flexDirection: "row", alignItems: "center", gap: 9 },
   kind: { fontSize: 15, flexShrink: 1 },
-  changed: { fontWeight: "600" },
+  // A second line reaches into the gaps around the heading, so the cards below stay where they are.
+  changed: { fontWeight: "600", marginVertical: -6 },
   dot: { width: 7, height: 7, borderRadius: 4 },
   name: { fontSize: 18, fontWeight: "600", flexShrink: 1 },
 });
