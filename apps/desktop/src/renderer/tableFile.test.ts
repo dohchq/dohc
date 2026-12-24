@@ -23,6 +23,7 @@ import {
 import { accountReports, resetAccountNoticesForTests, type ListReports } from "./accountNotices";
 import {
   admitCollectionChanges,
+  closeCollectionChangeShellsForTests,
   collectionChangeShell,
   openCollectionChangeShell,
 } from "./collectionChangeShells";
@@ -1150,4 +1151,168 @@ it("sends nothing next to a request that is out for a change another window let 
   await pass();
   await file.recovers();
   expect(sentRows(a)).toEqual(["Lisbon", "Porto"]);
+});
+
+describe("what a person let go of stays gone", () => {
+  it.each(["works", "fails"] as const)(
+    "in a list opened again, though a first removal then %s",
+    async (how) => {
+      const { a, pc, slowly, tryAgain } = await opened(["Lisbon"]);
+      const file = slowly();
+      discard(a.queue, "Lisbon");
+      await pass(SAVE_WAIT_MS + 100);
+      tryAgain();
+      await pass();
+      const [hung, again] = file.calls;
+      await again!.works();
+      a.close();
+      await pass();
+      const next = windowOn(pc, { offline: true, saveChanges: a.saveChanges });
+      next.queue.enqueue(create("Porto"));
+      await pass();
+      await file.puts("Porto")[0]!.works();
+      await hung![how]();
+      discard(next.queue, "Porto");
+      await pass();
+      expect(tableChangesAtRisk()).toEqual([settledRow]);
+      await file.recovers();
+      expect([pc.disk.size, tableChangesAtRisk()]).toEqual([0, []]);
+    },
+  );
+
+  it("when it was handed back and cleared whole in a signed-out copy", async () => {
+    const { a, pc, copy } = await opened(["Lisbon"]);
+    a.close();
+    await turn(become(null));
+    const { queue, close } = copy({ revision: 2, revisionSha256: "b".repeat(64) });
+    await pass();
+    const [item] = queue.attention();
+    expect(item).toMatchObject({ kind: "record" });
+    if (item?.kind === "record") queue.dismissRecord(item.id);
+    close();
+    await pass();
+    expect([pc.disk.size, tableChangesAtRisk()]).toEqual([0, []]);
+    await turn(become("A"));
+    expect(seen(windowOn(pc).queue)).toEqual([]);
+  });
+
+  it("or is counted at quitting while its removal is out at the address before", async () => {
+    const { a, keys, slowly } = await opened(["Lisbon"]);
+    const file = slowly();
+    discard(a.queue, "Lisbon");
+    await pass();
+    await turn(stay("A", { relay: "new.test" }));
+    expect(tableChangesAtRisk()).toEqual([settledRow]);
+    await file.removals(keys.Lisbon!)[0]!.works();
+    expect(tableChangesAtRisk()).toEqual([]);
+  });
+});
+
+describe("the warning says what is so, whoever can act on it", () => {
+  /** A's change that this computer doesn't keep, with A's session out and a copy open. */
+  const notKeeping = async (rows: string[] = []) => {
+    const all = await opened(rows, { offline: true });
+    all.pc.refuse((entry) => (valuesOf(entry) === "Porto" ? "full" : undefined));
+    all.a.queue.enqueue(create("Porto"));
+    await pass();
+    expect(all.words()).toEqual([notKept]);
+    await turn(stay("A", { expired: true }));
+    return { ...all, copied: all.copy() };
+  };
+  const back = async ({ a, pc, words }: Awaited<ReturnType<typeof notKeeping>>) => {
+    expect([words(), tableDelivery("w")]).toEqual([[notKept], "attention"]);
+    pc.refuse(() => undefined);
+    await turn(stay("A"));
+    // The server is asked first whether another window let go of it meanwhile.
+    expect(words()).toEqual([notKept]);
+    a.page.sync({ ...a, offline: false });
+    await pass();
+    expect([pc.entries().map(valuesOf), words()]).toEqual([["Porto"], []]);
+  };
+
+  it("still after Try again, while the session is out", async () => {
+    const all = await notKeeping();
+    all.tryAgain();
+    await pass();
+    all.pc.refuse(() => undefined);
+    all.tryAgain();
+    await pass();
+    await back(all);
+  });
+
+  it("still after a copy's removal made room", async () => {
+    const all = await notKeeping(["Lisbon"]);
+    all.copied.discard("Lisbon");
+    await pass();
+    expect(all.pc.disk.size).toBe(0);
+    await back(all);
+  });
+
+  it("again once signed out, with its list closed", async () => {
+    const { a, pc, copy, keys, slowly, words, tryAgain } = await opened(["Lisbon"]);
+    a.close();
+    await turn(stay("A", { expired: true }));
+    const file = slowly(),
+      { discard, close } = copy();
+    discard("Lisbon");
+    await pass();
+    await file.removals(keys.Lisbon!)[0]!.fails();
+    close();
+    await pass();
+    await turn(become(null));
+    expect(words()).toEqual([notRemoved]);
+    for (const call of file.removals(keys.Lisbon!)) await call.fails();
+    expect(words()).toEqual([notRemoved]);
+    tryAgain();
+    await pass(SAVE_WAIT_MS + 100);
+    expect([words(), file.removals(keys.Lisbon!)]).toEqual([[notRemoved], [expect.anything()]]);
+    // One that hangs is asked for once more.
+    tryAgain();
+    await pass();
+    expect([words(), file.removals(keys.Lisbon!)]).toEqual([[], Array(2).fill(expect.anything())]);
+    await file.recovers();
+    expect([pc.disk.size, words(), tableChangesAtRisk()]).toEqual([0, [], []]);
+  });
+
+  it("in the next shell, when it went wrong with none open", async () => {
+    const { a, slowly } = await opened([], { offline: true });
+    const file = slowly();
+    a.close();
+    closeCollectionChangeShellsForTests();
+    a.queue.page().sync({ ...a, saveChanges: a.saveChanges });
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    await file.puts("Lisbon")[0]!.fails();
+    const onError = vi.fn();
+    openCollectionChangeShell("w", { onError, onSettled: vi.fn(), onNotice: vi.fn() });
+    a.queue.dismissRecord(-1);
+    await pass();
+    expect(onError.mock.calls.map(([said]) => said)).toEqual([notKept]);
+  });
+
+  it("not of a new save, once the slow one before it worked with the session out", async () => {
+    const { a, slowly, words } = await opened([], { offline: true });
+    const file = slowly();
+    a.queue.enqueue(create("Lisbon"));
+    await pass(SAVE_WAIT_MS + 100);
+    await turn(stay("A", { expired: true }));
+    await file.puts("Lisbon")[0]!.works();
+    expect(words()).toEqual([]);
+    a.page.sync({ ...a, offline: false });
+    await pass();
+    await turn(stay("A"));
+    expect(file.puts("Lisbon")).toHaveLength(1);
+    expect([words(), tableDelivery("w")]).toEqual([[], "pending"]);
+  });
+});
+
+it("keeps nothing of a list once it closed and its address changed", async () => {
+  const { a } = await opened([], { offline: true });
+  a.queue.dismissRecord(-1);
+  await pass();
+  await turn(stay("A", { relay: "new.test" }));
+  a.close();
+  await pass();
+  await turn(stay("A", { relay: "newer.test" }));
+  expect(tableFiles()).toEqual([]);
 });

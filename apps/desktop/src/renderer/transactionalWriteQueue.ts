@@ -1313,9 +1313,16 @@ export class WriteQueue {
             Object.entries(entry.values).filter(([fieldId]) => shown.has(fieldId)),
           ),
         });
-      else if (this.kept.delete(key)) settledKeys.add(key);
     }
     return wanted;
+  }
+  /** One handed back is settled once the person cleared all of it, in a signed-out copy too. */
+  private settleCleared(): void {
+    if (this.kept.size === 0) return;
+    const cells = [...this.held.values()].flatMap((fields) => [...fields.values()]),
+      here = new Set([...cells, ...this.records, ...this.deletions].map(({ key }) => key));
+    for (const key of this.kept.keys())
+      if (!here.has(key) && this.kept.delete(key)) settledKeys.add(key);
   }
   /** The ones to save now. */
   toSave(): Map<string, PersistedOfflineWrite> {
@@ -2256,6 +2263,7 @@ export class WriteQueue {
   /** Works out each cell's status again, keeps the object of each one that did not change, and tells the listeners. */
   private changed(): void {
     this.joinOthers();
+    this.settleCleared();
     if (this.parked) this.leaveToFile();
     const next: CellMap<Shown> = new Map();
     const show = (
@@ -2440,6 +2448,8 @@ export async function settleTableSaves(except: string, ms: number): Promise<void
 holdAccountWork({
   park(account) {
     for (const queue of queues) if (queue.account === account) queue.park();
+    // Their notices go with the account's own. What still holds is said again once lists open.
+    for (const file of tableFiles()) file.quiet();
   },
   claim(account) {
     for (const queue of queues) if (!queue.copy) queue.account ??= account;

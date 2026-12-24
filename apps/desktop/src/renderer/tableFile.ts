@@ -97,10 +97,13 @@ export class TableFile {
     const { phase, account } = listAccount();
     return accountIsOpen(this.owner) || (this.copied && account === null && phase !== "closing");
   }
-  /** What main still has to remove from the file. At an address no longer used, only what already failed there. */
+  /** What main still has to remove from the file. At an address no longer used, only what it was asked to there. */
   private owed(): (Note & { key: string })[] {
     return [...this.notes].flatMap(([key, note]) =>
-      settledKeys.has(key) && (this.current || note.trouble === "removal") ? { ...note, key } : [],
+      settledKeys.has(key) &&
+      (this.current || note.trouble === "removal" || note.out?.json === null)
+        ? { ...note, key }
+        : [],
     );
   }
   get busy(): boolean {
@@ -238,7 +241,10 @@ export class TableFile {
       // Main writes nothing more of it, whatever an older save still carries.
       if (json === null) removed = notes.delete(key) || removed;
       else if (note) {
-        if (note.out?.call === call) delete note.out;
+        if (note.out?.call === call) {
+          delete note.out;
+          delete note.trouble;
+        }
         if ((note.answered ?? 0) > call) continue;
         note.answered = call;
         if (full.has(key)) note.unfit = json;
@@ -254,7 +260,11 @@ export class TableFile {
     // Main answers again, so what still hangs from before goes again. What was forgotten may have made room.
     for (const note of notes.values()) {
       if (note.out?.slow && note.out.call < call) delete note.out;
-      if (removed) delete note.unfit;
+      if (removed && note.unfit !== undefined) {
+        // It is still not in the file, so the warning stays until it is.
+        delete note.unfit;
+        note.trouble ??= "save";
+      }
     }
     if (removed || [...notes.values()].some(({ trouble }) => trouble)) this.sync();
     letGoElsewhere(gone);
@@ -299,7 +309,6 @@ export class TableFile {
     const words = this.words();
     if (words === null) return this.quiet();
     if (words === this.said) return;
-    this.said = words;
     const workspaceId = this.rules!.workspaceId,
       shell = collectionChangeShell(workspaceId),
       reports =
@@ -308,8 +317,11 @@ export class TableFile {
           .find(Boolean) ??
         (shell && accountReports({ account: listAccount().account }, () => shell)),
       identity = `collection-offline-save:${this.scope}`;
-    this.unsay = () => reports?.onSettled?.(identity);
-    reports?.onError(words, cause ?? new Error(words), () => this.tryAgain(), identity);
+    // With no shell open, the next one hears it.
+    if (!reports) return;
+    this.said = words;
+    this.unsay = () => reports.onSettled?.(identity);
+    reports.onError(words, cause ?? new Error(words), () => this.tryAgain(), identity);
   }
   quiet(): void {
     this.unsay?.();
@@ -318,8 +330,10 @@ export class TableFile {
   /** Asks for everything again as if nothing had gone wrong. One that hangs may never answer, so what it carries goes too. */
   private tryAgain(): void {
     this.quiet();
-    if (this.asker())
-      for (const note of this.notes.values()) {
+    const asker = this.asker();
+    for (const [key, note] of asker ? this.notes : [])
+      // A signed-out copy only asks for removals, so what it says of a save still holds.
+      if (asker!.desks.length > 0 || settledKeys.has(key)) {
         delete note.trouble;
         delete note.unfit;
         if (note.out?.slow) delete note.out;
@@ -390,7 +404,8 @@ export class TableFile {
     const needed = this.current ? this.users().length + this.owed().length : this.notes.size;
     if (needed === 0) {
       this.quiet();
-      files.delete(this.id);
+      // A list opened again may have a new one by now.
+      if (files.get(this.id) === this) files.delete(this.id);
     }
   }
 }
@@ -421,6 +436,7 @@ export function renewTableFiles(reopened: boolean): void {
     file.accountChanged();
     // Main deleted the files of everyone else as somebody signed in.
     if (file.address === address && (account !== null || !reopened)) file.renew();
+    file.prune();
   }
 }
 export const tableFiles = (): TableFile[] => [...files.values()];
