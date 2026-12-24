@@ -1,4 +1,4 @@
-import { expect, test, type Locator, type Page } from "@playwright/test";
+import { expect, test, type Dialog, type Locator, type Page } from "@playwright/test";
 import { sendCliRequest } from "@dohc/cli/client";
 import {
   CLI_PROTOCOL_VERSION,
@@ -75,6 +75,19 @@ const sayFocus = ({ app }: LaunchedDesktopApp, event: "focus" | "blur") =>
     ({ BrowserWindow }, name) => void BrowserWindow.getAllWindows()[0]!.emit(name),
     event,
   );
+/** Starts the window again, even with a last change still saving, which holds an ordinary reload. */
+async function restartWindow({ app, page }: LaunchedDesktopApp): Promise<void> {
+  await app.evaluate(({ BrowserWindow }) => {
+    BrowserWindow.getAllWindows()[0]!.webContents.once("will-prevent-unload", (event) =>
+      event.preventDefault(),
+    );
+  });
+  // Electron has answered by now, so Playwright has nothing left to accept.
+  const leave = (dialog: Dialog) => void dialog.accept().catch(() => {});
+  page.on("dialog", leave);
+  await page.reload();
+  page.off("dialog", leave);
+}
 /** How the light's turn stands, and what else moves on its ring. */
 const turnOf = (light: Locator) =>
   light.evaluate((ring) => {
@@ -284,7 +297,7 @@ test("a Room is lit for as long as its agent's run lives, whatever the window do
     await expect(light).toHaveCount(1);
 
     // The window starting again in the middle of the run finds it too.
-    await page.reload();
+    await restartWindow(desktop);
     await waitForWorkspaceReady(page);
     await expect(light).toHaveCount(1, { timeout: 15_000 });
 
@@ -458,7 +471,7 @@ test("a thread is lit while it or its subagent works, and goes dark when T3 Code
       await expect(light).toHaveCount(1, { timeout: 12_000 });
     });
     await test.step("the window starts again in the middle", async () => {
-      await page.reload();
+      await restartWindow(desktop);
       await waitForWorkspaceReady(page);
       await expect(light).toHaveCount(1, { timeout: 15_000 });
     });
