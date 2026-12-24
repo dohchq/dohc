@@ -142,7 +142,9 @@ export interface AccountSessions {
   /**
    * Deletes one of the account's unexpired sessions while the caller's own is
    * still current, and returns when the deleted session would have expired.
-   * Null when either is missing, expired, or another account's.
+   * Null when either is missing, expired, or another account's. Ending a
+   * sign-in other than the caller's also deletes the account's unused device
+   * codes, so one approved on a lost device can't sign it back in.
    */
   revoke(input: {
     userId: string;
@@ -196,9 +198,13 @@ export function createPostgresAccountSessions(pool: Pool, turns?: SignInTurns): 
     },
     async revoke({ userId, callerSessionId, sessionId }) {
       const result = await pool.query<{ expiresAt: Date }>(
-        `delete from "session" where "id" = $1 and "userId" = $2 and "expiresAt" > now()
-          and exists (select 1 from "session" where "id" = $3 and "userId" = $2 and "expiresAt" > now())
-          returning "expiresAt"`,
+        `with ended as (
+            delete from "session" where "id" = $1 and "userId" = $2 and "expiresAt" > now()
+            and exists (select 1 from "session" where "id" = $3 and "userId" = $2 and "expiresAt" > now())
+            returning "id", "expiresAt"),
+          codes as (
+            delete from "deviceCode" where "userId" = $2 and exists (select 1 from ended where "id" <> $3))
+          select "expiresAt" from ended`,
         [sessionId, userId, callerSessionId],
       );
       return result.rows[0]?.expiresAt.getTime() ?? null;

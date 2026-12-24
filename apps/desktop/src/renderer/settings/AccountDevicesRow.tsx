@@ -45,8 +45,7 @@ function AccountDeviceList(props: { sessionKey: string; serverUrl: string }) {
   const { sessionKey } = props;
   const [asking, setAsking] = useState<AccountDevice | null>(null);
   const [removing, setRemoving] = useState<ReadonlySet<string>>(new Set());
-  const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
-  const [failed, setFailed] = useState<string | null>(null);
+  const [failed, setFailed] = useState<AccountDevice | null>(null);
   const read = useWorkspaceQuery(useWorkspaceSession(), {
     key: `account-devices:${sessionKey}`,
     load: () => bridge().listAccountDevices({ sessionKey }),
@@ -60,17 +59,14 @@ function AccountDeviceList(props: { sessionKey: string; serverUrl: string }) {
     const result = await bridge()
       .removeAccountDevice({ sessionKey, sessionId })
       .catch(() => ({ status: "not-removed" as const }));
-    if (result.status === "removed") setRemoved((before) => new Set(before).add(sessionId));
-    if (result.status === "not-removed")
-      setFailed(
-        `dohc could not confirm that ${deviceName(device)} was removed. Check your connection, then try again.`,
-      );
+    // The list on screen stays, with the failure beside it: reading again offline would replace both.
+    if (result.status === "not-removed") setFailed(device);
+    else await read.retry();
     setRemoving((before) => {
       const after = new Set(before);
       after.delete(sessionId);
       return after;
     });
-    await read.retry();
   };
 
   const result = read.value;
@@ -79,9 +75,7 @@ function AccountDeviceList(props: { sessionKey: string; serverUrl: string }) {
   if (!result && read.error === null) return null;
   const devices =
     result?.status === "available"
-      ? result.devices
-          .filter((device) => !removed.has(device.sessionId))
-          .sort((a, b) => Number(b.current) - Number(a.current))
+      ? [...result.devices].sort((a, b) => Number(b.current) - Number(a.current))
       : null;
   return (
     <>
@@ -133,9 +127,9 @@ function AccountDeviceList(props: { sessionKey: string; serverUrl: string }) {
               {devices.every((device) => device.current) ? (
                 <p className="m-0 text-[12px] text-muted">{accountWords.noOtherDevices}</p>
               ) : null}
-              {failed ? (
+              {failed && devices.some((device) => device.sessionId === failed.sessionId) ? (
                 <FieldError id="account-device-error" testId="account-device-error">
-                  {failed}
+                  {`dohc could not confirm that ${deviceName(failed)} was removed. Check your connection, then try again.`}
                 </FieldError>
               ) : null}
             </div>

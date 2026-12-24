@@ -21,6 +21,7 @@ export interface AccountDevices {
 }
 
 const Listed = z.object({ sessions: z.array(AccountDevice) });
+const Removed = z.object({ ok: z.literal(true), sessionId: z.string() });
 
 /**
  * Where the signed-in account is signed in, and ending one of those sign-ins.
@@ -65,11 +66,12 @@ export function createAccountDevices(
             init: { method: "POST" },
             label: "Removing a device",
           });
-          await response.body?.cancel().catch(() => undefined);
+          if (Removed.parse(await response.json()).sessionId !== sessionId)
+            throw new Error("The server answered for another sign-in.");
           return { status: "removed" };
         } catch (error) {
           if (error instanceof RelayUnauthorizedError) throw error;
-          // The server may have removed it before the answer was lost. Only a fresh list can say so.
+          // The server may have removed it even if its answer was lost or unreadable. Only a fresh list can say so.
           const left = await read(current);
           return {
             status: left.some((device) => device.sessionId === sessionId)

@@ -7,7 +7,7 @@ import { useSignIn } from "../src/account/AccountProvider";
 import { confirm } from "../src/confirm";
 import { ActionPill } from "../src/notices/ActionPill";
 import { signedInOnly } from "../src/sampleOnly";
-import { endSession, listSessions, type AccountSession } from "../src/server/api";
+import { listSessions, removeDevice, type AccountSession } from "../src/server/api";
 import { serverName } from "../src/server/origin";
 import {
   SettingsGroup,
@@ -61,17 +61,14 @@ function SessionsScreen() {
         !signIn.isCurrent()
       )
         return;
-      const same = (entry: AccountSession) => entry.sessionId === session.sessionId;
-      const gone = () => sessions.update((list) => list.filter((entry) => !same(entry)));
-      try {
-        await endSession(signIn.client, session.sessionId);
-        gone();
-      } catch (error) {
-        // The server may have removed it before the answer was lost. Only a fresh list can say so.
-        const left = await listSessions(signIn.client).catch(() => null);
-        if (left && !left.some(same)) gone();
-        else sessions.fail(error);
+      const result = await removeDevice(signIn.client, session.sessionId);
+      if ("removed" in result) {
+        sessions.update((list) => list.filter((entry) => entry.sessionId !== session.sessionId));
+        return;
       }
+      const { list, error } = result;
+      if (list) sessions.update(() => list);
+      if (error !== null) sessions.fail(error);
     });
 
   return (

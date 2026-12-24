@@ -87,7 +87,18 @@ describe("removing a device", () => {
   });
 
   it("says it is gone after a failure only when a fresh list no longer has it", async () => {
-    for (const failure of [failed(404), failed(500), new Error("offline")]) {
+    // A proxy's page, a refusal sent as a success and an answer about another sign-in are no proof either.
+    const unclear = [
+      () => new Response("<html></html>"),
+      () => Response.json({ ok: false }),
+      () => Response.json({ ok: true, sessionId: "computer" }),
+    ];
+    for (const answer of unclear) {
+      const { devices, requests } = setup(answer(), listed(COMPUTER, PHONE));
+      await expect(devices.remove(REMOVE)).resolves.toEqual({ status: "not-removed" });
+      expect(requests).toEqual([REVOKE, LIST]);
+    }
+    for (const failure of [failed(404), failed(500), new Error("offline"), unclear[0]!()]) {
       const { devices, requests } = setup(failure, listed(COMPUTER));
       await expect(devices.remove(REMOVE)).resolves.toEqual({ status: "removed" });
       expect(requests).toEqual([REVOKE, LIST]);

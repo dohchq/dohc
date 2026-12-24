@@ -64,9 +64,13 @@ describe("what removing a device says first", () => {
     }
   });
 
-  it("mentions alerts and the phone's own browser only for a phone", () => {
-    expect(body("phone")).toMatch(/alerts.*Its browser may still be signed in/);
-    for (const kind of ["desktop", "browser", null] as const)
-      expect(body(kind)).not.toMatch(/alerts|Its browser/);
+  it("warns that a phone's own browser can sign the app back in, also when it may be a phone", () => {
+    const warning = /browser may still be signed in, and can sign dohc back in/;
+    expect(body("phone")).toMatch(/alerts/);
+    expect(body("phone")).toMatch(warning);
+    expect(body(null)).toMatch(/If this is a phone/);
+    expect(body(null)).toMatch(warning);
+    for (const kind of ["desktop", "browser"] as const)
+      expect(body(kind)).not.toMatch(/alerts|its browser/i);
   });
 });

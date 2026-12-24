@@ -87,14 +87,42 @@ describe("the account's signed-in devices", () => {
     expect(screen.getByText("No other devices are signed in.")).toBeTruthy();
   });
 
-  it("keeps the device and says so when the removal can't be confirmed", async () => {
-    bridgeMock.listAccountDevices.mockResolvedValue(available(COMPUTER, PHONE));
+  it("keeps the device and says so when the removal can't be confirmed, even offline", async () => {
+    bridgeMock.listAccountDevices
+      .mockResolvedValueOnce(available(COMPUTER, PHONE))
+      .mockResolvedValue({ status: "unavailable" });
     bridgeMock.removeAccountDevice.mockResolvedValue({ status: "not-removed" });
     render(row());
     await removePhone();
     await act(async () => fireEvent.click(screen.getByTestId("account-device-confirm")));
     expect(names()).toHaveLength(2);
     expect(screen.getByTestId("account-device-error").textContent).toContain("dohc on iPhone");
+  });
+
+  it("drops the failure once a fresh list no longer has the device", async () => {
+    bridgeMock.listAccountDevices
+      .mockResolvedValueOnce(available(COMPUTER, PHONE, BROWSER))
+      .mockResolvedValue(available(COMPUTER));
+    bridgeMock.removeAccountDevice
+      .mockResolvedValueOnce({ status: "not-removed" })
+      .mockResolvedValue({ status: "removed" });
+    render(row());
+    await removePhone();
+    await act(async () => fireEvent.click(screen.getByTestId("account-device-confirm")));
+    expect(screen.getByTestId("account-device-error")).toBeTruthy();
+    await removePhone();
+    await act(async () => fireEvent.click(screen.getByTestId("account-device-confirm")));
+    expect(names()).toHaveLength(1);
+    expect(screen.queryByTestId("account-device-error")).toBeNull();
+  });
+
+  it("shows a device the fresh list still has, whatever the removal answered", async () => {
+    bridgeMock.listAccountDevices.mockResolvedValue(available(COMPUTER, PHONE));
+    bridgeMock.removeAccountDevice.mockResolvedValue({ status: "removed" });
+    render(row());
+    await removePhone();
+    await act(async () => fireEvent.click(screen.getByTestId("account-device-confirm")));
+    expect(names()).toHaveLength(2);
   });
 
   it("offers another try when the server can't list them", async () => {

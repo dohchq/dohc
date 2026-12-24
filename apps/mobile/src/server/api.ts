@@ -209,8 +209,27 @@ export function listSessions(client: ServerClient): Promise<AccountSession[]> {
 
 export async function endSession(client: ServerClient, sessionId: string): Promise<true> {
   return client.send("POST", `/sync/account/sessions/${segment(sessionId)}/revoke`, (body) =>
-    okAnswer(body) ? true : null,
+    okAnswer(body)?.sessionId === sessionId ? true : null,
   );
+}
+
+/**
+ * Ends one of the account's sign-ins. The server may have ended it before its answer was lost, and only a fresh list
+ * can say so: after a failure, `list` is that list, or null when it couldn't be read, and `error` is set while the
+ * sign-in may still be there.
+ */
+export async function removeDevice(
+  client: ServerClient,
+  sessionId: string,
+): Promise<{ removed: true } | { list: AccountSession[] | null; error: unknown }> {
+  try {
+    await endSession(client, sessionId);
+    return { removed: true };
+  } catch (error) {
+    const list = await listSessions(client).catch(() => null);
+    const gone = list !== null && !list.some((session) => session.sessionId === sessionId);
+    return { list, error: gone ? null : error };
+  }
 }
 
 export type PersonalAgentStatus = "active" | "signed_out" | "removed";

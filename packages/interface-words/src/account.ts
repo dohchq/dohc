@@ -196,9 +196,9 @@ export const accountWords = {
       case "desktop":
         return `${signedIn} It stops syncing and can't open your work on ${input.server} ${until}. Files already on it stay there. Agents you connected keep their own access.`;
       case "browser":
-        return `${signedIn} It can't open your work on ${input.server} ${until}. A shared page already open in it can stay open for a few minutes.`;
+        return `${signedIn} It can't open your work on ${input.server} ${until}. A shared page already open in it can stay open for a few minutes, and apps you signed in to there from a shared link keep their own sign-in.`;
       case null:
-        return `${signedIn} It can't open your work on ${input.server} ${until}. What it already saved can stay on it.`;
+        return `${signedIn} It can't open your work on ${input.server} ${until}. What it already saved can stay on it. If this is a phone, its browser may still be signed in, and can sign dohc back in. If you lost it, remove its browser too, or reset your password.`;
     }
   },
 
