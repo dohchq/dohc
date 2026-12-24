@@ -51,6 +51,7 @@ import { createOutbox, type Outbox, type OutboxState } from "../server/outbox";
 import { pendingSignOuts } from "../server/pushRegistration";
 import { createAlerts, type Alerts } from "../push/alerts";
 import { clearAlertsAtSignOut, nativeAlerts } from "../push/nativeAlerts";
+import { useAlertReplies } from "../push/nativeReplies";
 import { cacheScope, createReadCache, views, type WorkspaceData } from "../server/workspaceData";
 import { pageTimings } from "../pages/pageTimings";
 import {
@@ -404,6 +405,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     };
   }, [alerts]);
   useEffect(() => (Platform.OS === "ios" ? clearAlertsAtSignOut(account) : undefined), [account]);
+  useAlertReplies(account, signIn, alerts, outbox);
 
   // The actions keep one identity for the provider's life, so a screen that takes them doesn't render again with each
   // change here. Each reads the stores of the sign-in on screen, as the render it came from would; a stopped store

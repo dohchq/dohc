@@ -157,6 +157,15 @@ export const chatWords = {
   unsentInChat: "message not sent",
   /** Kept on the phone, withheld: nothing sends it until Send, unless `notSentMaySendOnReopen` says otherwise. */
   notSent: "This message has not been sent.",
+  /** The title of the alert about a reply typed in an alert that wasn't sent. A tap shows the reply. */
+  replyNotSent: "Not sent",
+  /** As above, when the phone can't tell: it was being kept for sending as the app ended. */
+  replyMaybeSent: "May not have been sent",
+  /** As above, for a reply the phone keeps and the server may already have. dohc asks again when it opens. */
+  replyWaiting: "Still sending. Open dohc to finish.",
+  /** The alert, without the reply, when the server ended the session while one was being sent. */
+  replyEnded: "dohc was signed out",
+  replyEndedBody: "Your last reply may not have been sent. Sign in and check the chat.",
   /** Withheld, but the phone's storage may still hold it ready to send, as after a failed commit or Discard. */
   notSentMaySendOnReopen:
     "This message has not been sent. It may send if you close dohc and open it again.",
