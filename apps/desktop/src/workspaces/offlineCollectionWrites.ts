@@ -1,6 +1,6 @@
 import { readOwnedFile } from "@dohc/workspace-core/owned-file";
 import { randomUUID } from "node:crypto";
-import { open, readdir, rename, rm } from "node:fs/promises";
+import { readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
 import { atomicReplaceFile, renameWithRetry } from "../atomicReplaceFile";
@@ -237,15 +237,7 @@ export function createOfflineCollectionWriteStore(options: {
       const serialized = JSON.stringify({ version: VERSION, binding: options.binding, tables });
       await atomicReplaceFile(
         filePath,
-        async (path) => {
-          const file = await open(path, "wx", 0o600);
-          try {
-            await file.writeFile(serialized, "utf8");
-            await file.sync();
-          } finally {
-            await file.close();
-          }
-        },
+        (path) => writeFile(path, serialized, { flag: "wx", mode: 0o600 }),
         {
           syncDirectory: true,
           rename: async (source, target) => {

@@ -18,6 +18,9 @@ export interface CloudCredentials {
   token: string;
 }
 
+/** A sign-in Disconnect removed. It has no token when this computer couldn't read it, as with a locked keychain. */
+export type RemovedSignIn = Pick<CloudCredentials, "serverUrl" | "email"> & { token?: string };
+
 export interface DeletedAccount {
   serverUrl: string;
   userId: string;
@@ -103,33 +106,47 @@ export function createCloudCredentialStore(options: { dir: string; cipher?: Toke
   const invalidFile = join(dir, INVALID_FILE_NAME);
   const deletedFile = join(dir, DELETED_FILE_NAME);
 
+  /** The saved record, with its token still sealed. */
+  async function readRecord() {
+    // Unlike the workspace registry, a missing, corrupt, or foreign
+    // credential file is not data loss — it just means "logged out" — so
+    // this never throws; the worst outcome is signing in again.
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(await readFile(file, "utf8"));
+      // Heal lax perms on existing installs: the file holds a full account
+      // credential, so it must be owner-only. No-op/ignored on Windows.
+      await chmod(file, 0o600).catch(() => undefined);
+    } catch {
+      return null;
+    }
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    const obj = parsed as Record<string, unknown>;
+    if (obj.version !== 1) return null;
+    const { serverUrl, email, userId, token } = obj;
+    if (
+      !nonEmptyString(serverUrl) ||
+      !isCloudCredentialEmail(email) ||
+      !nonEmptyString(userId) ||
+      !nonEmptyString(token)
+    ) {
+      return null;
+    }
+    return { ...obj, serverUrl, email, userId, token } as Record<string, unknown> &
+      Pick<CloudCredentials, "serverUrl" | "email" | "userId" | "token">;
+  }
+
   return {
+    async loadAccount(): Promise<RemovedSignIn | null> {
+      const saved = await readRecord();
+      return saved && { serverUrl: saved.serverUrl, email: saved.email };
+    },
+
     async load(): Promise<CloudCredentials | null> {
-      // Unlike the workspace registry, a missing, corrupt, or foreign
-      // credential file is not data loss — it just means "logged out" — so
-      // load() never throws; the worst outcome is signing in again.
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(await readFile(file, "utf8"));
-        // Heal lax perms on existing installs: the file holds a full account
-        // credential, so it must be owner-only. No-op/ignored on Windows.
-        await chmod(file, 0o600).catch(() => undefined);
-      } catch {
-        return null;
-      }
-      if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-        return null;
-      }
-      const obj = parsed as Record<string, unknown>;
-      if (obj.version !== 1) return null;
-      if (
-        !nonEmptyString(obj.serverUrl) ||
-        !isCloudCredentialEmail(obj.email) ||
-        !nonEmptyString(obj.userId) ||
-        !nonEmptyString(obj.token)
-      ) {
-        return null;
-      }
+      const obj = await readRecord();
+      if (obj === null) return null;
       let token: string;
       if (obj.token.startsWith("enc:")) {
         // A token sealed on another machine, or orphaned by a keychain

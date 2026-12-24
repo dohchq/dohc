@@ -552,8 +552,8 @@ export function createLocalOwnerAppPublicationHandler<
       if (entry.expectedAuthorityRevision !== undefined && (await activeVersionId()) !== "main")
         throw new Error(
           entry.expectedAuthorityRevision === 0
-            ? "Switch to Main to open this app."
-            : "Switch to Main to restore an earlier app version.",
+            ? "To open this app, ask your agent to switch to Main, or run dohc version switch main."
+            : "To restore an earlier app version, ask your agent to switch to Main, or run dohc version switch main.",
         );
       if (!entry.direct) entry.clear();
       const local = await deps.datasetForWorkspace(operation.workspace, operation.signal);
@@ -606,7 +606,9 @@ export function createLocalOwnerAppPublicationHandler<
       storedHistory = local.apps.readHistory?.(input.publicationId) ?? null;
       if (!storedHistory) return null;
       if ((await activeVersionId()) !== "main")
-        throw new Error("Switch to Main to restore an earlier app version.");
+        throw new Error(
+          "To restore an earlier app version, ask your agent to switch to Main, or run dohc version switch main.",
+        );
     }
     const appRoot = storedHistory
       ? storedHistory.row.appRoot
@@ -886,7 +888,9 @@ export function createLocalOwnerAppPublicationHandler<
         if ((typeof opening === "object" ? opening.direct : opening) !== digest)
           throw new Error("The app changed. Check its access again.");
         if (typeof opening === "object" && (await activeVersionId()) !== "main")
-          throw new Error("Switch to Main to open this app.");
+          throw new Error(
+            "To open this app, ask your agent to switch to Main, or run dohc version switch main.",
+          );
         current();
       }
       const clear = () => {

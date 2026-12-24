@@ -276,6 +276,9 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     directory: async () => workers,
     runtime: options.runtime,
     maxWorkers: options.maxWorkers,
+    // Everyone who opens a workspace's Collections uses its owner's turns.
+    accountOf: ({ workspaceId }) =>
+      storage.workspaces.owner(workspaceId) ?? `workspace:${workspaceId}`,
     nowMs,
     onMaintenanceError(scope) {
       console.warn("dataset_materialization_deferred", scope);

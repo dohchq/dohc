@@ -1,5 +1,5 @@
 import { ownActorPresentation } from "../workspaces/actorPresentation";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from "vitest";
 import { resolve } from "node:path";
 import { mkdir, readdir, symlink } from "node:fs/promises";
 import { createTestScratch } from "../workspaces/testTemp";
@@ -8,6 +8,7 @@ import { CHANNELS } from "./channels";
 import { workspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sync";
 import { syncPauseFor } from "../workspaces/syncPauseFor";
 import { createWorkspaceSyncStop } from "../workspaces/stopWorkspaceSync";
+import { DRIVE_SERVER_ORIGIN, SIGN_IN_UNFINISHED } from "../workspaces/cloudConfiguration";
 import { registerCloudIpcHandlers } from "./cloudIpc";
 import { usageEventFor } from "../telemetry/telemetry";
 import { workspaceSyncOperations, type SyncStatusResult } from "./bridgeContract";
@@ -138,8 +139,9 @@ async function harness() {
     })),
     credentials: vi.fn<CloudLogin["credentials"]>(async () => credentials),
     completedAttempt: vi.fn<CloudLogin["completedAttempt"]>(async () => 1),
-    logout: vi.fn(async () => {
+    logout: vi.fn<CloudLogin["logout"]>(async () => {
       steps.push("logout");
+      return credentials;
     }),
   };
   const stop = vi.fn(async () => {
@@ -157,7 +159,9 @@ async function harness() {
     envelopeJson: "existing-envelope",
     etag: "a".repeat(64),
   }));
-  const uploadKeyEnvelope = vi.fn(async () => ({ etag: "b".repeat(64) }));
+  const uploadKeyEnvelope = vi.fn<EngineRelayWorkspaceClient["uploadKeyEnvelope"]>(async () => ({
+    etag: "b".repeat(64),
+  }));
   const relay = {
     claim,
     downloadKeyEnvelope,
@@ -301,6 +305,9 @@ async function harness() {
     await options.afterActivityOpen();
   });
   const confirmAccountSwitch = vi.fn(async () => true);
+  const endSession = vi.fn<Dependencies["endSession"]>(() => {
+    steps.push("end-session");
+  });
   const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
   registerCloudIpcHandlers<string, Event, Operation>({
     registerHandler: (channel, handler) => {
@@ -320,6 +327,7 @@ async function harness() {
       steps.push("sign out");
       cache.clear();
     },
+    endSession,
     refreshCredentialCache: async () => {
       steps.push("refresh");
       await cache.refresh(login.credentials);
@@ -463,6 +471,7 @@ async function harness() {
     notify,
     changing,
     ready,
+    endSession,
     createFolder,
     cleanup,
     steps,
@@ -494,6 +503,21 @@ describe("registered cloud handlers", () => {
       await expect(h.invoke(channel, null, false)).rejects.toThrow("untrusted");
     for (const method of Object.values(h.login)) expect(method).not.toHaveBeenCalled();
     expect(h.steps).toEqual([]);
+  });
+
+  it("ends on the server exactly the session Disconnect removed, and nothing when it stays", async () => {
+    const h = await harness();
+    await h.invoke(CHANNELS.cloudLogout);
+    expect(h.endSession).toHaveBeenCalledExactlyOnceWith(credentials);
+    // The cached credentials go first, which starts the chat runners' withdrawal the ending waits for.
+    expect(h.steps.slice(0, 3)).toEqual(["sign out", "logout", "end-session"]);
+
+    h.endSession.mockClear();
+    h.login.logout.mockRejectedValueOnce(new Error("disk full"));
+    await expect(h.invoke(CHANNELS.cloudLogout)).rejects.toThrow("disk full");
+    h.login.logout.mockResolvedValueOnce(null);
+    await h.invoke(CHANNELS.cloudLogout);
+    expect(h.endSession).not.toHaveBeenCalled();
   });
 
   it("derives stop from the current window and refuses renderer-supplied identities", async () => {
@@ -641,6 +665,187 @@ describe("registered cloud handlers", () => {
     held.reject(failure);
     await expect(result).rejects.toBe(failure);
     expect(h.enable).not.toHaveBeenCalled();
+  });
+
+  it.each(["the first upload", "the window", "the protected files"])(
+    "says sync is on once the home is saved, even when %s fails next",
+    async (step) => {
+      const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      const h = await harness();
+      if (step === "the first upload")
+        h.enable.mockRejectedValueOnce(new Error("no engine could start"));
+      if (step === "the window")
+        h.enable.mockImplementationOnce(async () => {
+          h.retireRenderer();
+        });
+      if (step === "the protected files")
+        h.unlocked.mockRejectedValueOnce(new Error("could not restore"));
+      await expect(
+        h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" }),
+      ).resolves.toMatchObject({ state: expect.any(String) });
+      expect(h.workspace.remote).toEqual({
+        serverUrl: credentials.serverUrl,
+        ownerUserId: credentials.userId,
+      });
+      expect(log).toHaveBeenCalled();
+      log.mockRestore();
+    },
+  );
+
+  it("starts the homes that already sync once a sign-in it couldn't read at first can be read", async () => {
+    const h = await harness();
+    h.login.poll.mockResolvedValue({ status: "complete", email: credentials.email });
+    const locked = new Error("The keychain is locked.");
+    h.login.credentials.mockRejectedValueOnce(locked).mockRejectedValueOnce(locked);
+    const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await expect(h.invoke(CHANNELS.cloudLoginPoll, { attempt: 1 })).rejects.toMatchObject({
+      message: SIGN_IN_UNFINISHED,
+      cause: locked,
+    });
+    expect(log).toHaveBeenCalledOnce();
+    log.mockRestore();
+    expect(h.steps).not.toContain("reconcile");
+    await h.invoke(CHANNELS.cloudStatus, {});
+    expect(h.steps.filter((step) => step === "reconcile")).toHaveLength(1);
+    await h.invoke(CHANNELS.cloudStatus, {});
+    expect(h.steps.filter((step) => step === "reconcile")).toHaveLength(1);
+  });
+
+  it("keeps the server's key copy when a saved home turns sync on again without a passphrase", async () => {
+    const h = await harness();
+    h.workspace.remote = { serverUrl: credentials.serverUrl, ownerUserId: credentials.userId };
+    await h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" });
+    expect(h.enroll).toHaveBeenLastCalledWith(expect.objectContaining({ resume: true }));
+    h.setCloudActive(false);
+    await h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing", passphrase: "a new one" });
+    expect(h.enroll).toHaveBeenLastCalledWith(
+      expect.objectContaining({ resume: false, passphrase: "a new one" }),
+    );
+  });
+
+  describe("while the server fails for a moment", () => {
+    const busy = () => Object.assign(new Error("Relay request failed (429)"), { status: 429 });
+    const key = { envelopeJson: "wrapped" };
+    async function failing(step: string, failure: () => Error, times: number) {
+      const h = await harness();
+      const fail = <Args extends unknown[], Result>(
+        mock: Mock<(...args: Args) => Promise<Result>>,
+      ) => {
+        for (let n = 0; n < times; n += 1) mock.mockRejectedValueOnce(failure());
+        return mock;
+      };
+      h.enroll.mockImplementation(async ({ transport }) => {
+        await transport.downloadKeyEnvelope();
+        await transport.uploadKeyEnvelope(key);
+      });
+      h.syncHistory.mockResolvedValue("synced");
+      const steps: Record<string, { mock: { calls: unknown[] } }> = {
+        probe: h.probe,
+        claim: h.claim,
+        "key download": h.downloadKeyEnvelope,
+        "key upload": h.uploadKeyEnvelope,
+      };
+      if (step === "probe") fail(h.probe);
+      if (step === "claim") fail(h.claim);
+      if (step === "key download") fail(h.downloadKeyEnvelope);
+      if (step === "key upload") fail(h.uploadKeyEnvelope);
+      const log = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      return { ...h, log, failed: steps[step]! };
+    }
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    });
+
+    it.each(["probe", "claim", "key download", "key upload"])(
+      "asks again for the %s and turns sync on",
+      async (step) => {
+        const h = await failing(step, busy, 2);
+        const result = h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" });
+        await vi.runAllTimersAsync();
+        await expect(result).resolves.toMatchObject({ state: "synced" });
+        expect(h.failed.mock.calls).toHaveLength(3);
+        expect(h.uploadKeyEnvelope.mock.calls.every(([sent]) => sent === key)).toBe(true);
+        expect(h.enroll).toHaveBeenCalledOnce();
+        expect(h.workspace.remote).toBeDefined();
+        expect(h.enable).toHaveBeenCalledOnce();
+      },
+    );
+
+    it.each(["probe", "claim", "key download", "key upload"])(
+      "leaves sync off with the reason when the %s keeps failing",
+      async (step) => {
+        const h = await failing(step, busy, 20);
+        const result = expect(
+          h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" }),
+        ).rejects.toThrow(
+          "dohc couldn't turn on sync because relay.example.test is busy. Wait a minute, then turn on sync again.",
+        );
+        await vi.runAllTimersAsync();
+        await result;
+        expect(h.workspace.remote).toBeUndefined();
+        expect(h.enable).not.toHaveBeenCalled();
+        expect(h.sendUp).not.toHaveBeenCalled();
+        expect(h.log).toHaveBeenCalledWith(
+          `[desktop] sync setup stopped: step=${step.split(" ")[0]} error=Error status=429`,
+        );
+      },
+    );
+
+    it("names dohc Drive, not its address", async () => {
+      const h = await failing("claim", busy, 20);
+      const drive = { ...credentials, serverUrl: DRIVE_SERVER_ORIGIN };
+      h.cache.set(drive);
+      h.login.credentials.mockResolvedValue(drive);
+      const result = expect(
+        h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" }),
+      ).rejects.toThrow("dohc couldn't turn on sync because dohc Drive is busy.");
+      await vi.runAllTimersAsync();
+      await result;
+    });
+
+    it("says what failed when a home that already syncs only changes its passphrase", async () => {
+      const h = await failing("key upload", busy, 20);
+      h.workspace.remote = { serverUrl: credentials.serverUrl, ownerUserId: credentials.userId };
+      h.setCloudActive(true);
+      const result = expect(
+        h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing", passphrase: "a new one" }),
+      ).rejects.toThrow(
+        "dohc couldn't update your protected files because relay.example.test is busy. Wait a minute, then try again.",
+      );
+      await vi.runAllTimersAsync();
+      await result;
+      expect(h.claim).not.toHaveBeenCalled();
+      expect(h.workspace.remote).toBeDefined();
+    });
+
+    it.each([
+      [
+        "the window changes workspaces",
+        "Sync setup stopped because this window changed workspaces.",
+      ],
+      ["the person signs out", "you're signed out"],
+      ["the session renews", "another sign-in replaced this session"],
+      ["another account signs in", "another sign-in replaced this session"],
+    ])("stops waiting when %s", async (change, words) => {
+      const h = await failing("claim", busy, 20);
+      const result = expect(
+        h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" }),
+      ).rejects.toThrow(words);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(h.claim).toHaveBeenCalledOnce();
+      if (change.startsWith("the window")) h.retireRenderer();
+      if (change.startsWith("the person")) h.cache.clear();
+      if (change.startsWith("the session")) h.cache.set({ ...credentials, token: "renewed" });
+      if (change.startsWith("another")) h.cache.set({ ...credentials, userId: "other" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      await result;
+      expect(h.claim).toHaveBeenCalledOnce();
+      expect(h.workspace.remote).toBeUndefined();
+    });
   });
 
   it.each(["remote", "pausedRemote"] as const)(

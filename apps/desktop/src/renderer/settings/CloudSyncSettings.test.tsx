@@ -7,7 +7,11 @@ import type {
   SyncStatusResult,
 } from "../../ipc/bridgeContract";
 import { ipcWireError, readError } from "../../ipc/errorWords";
-import { driveConnectionError, DRIVE_SERVER_ORIGIN } from "../../workspaces/cloudConfiguration";
+import {
+  driveConnectionError,
+  DRIVE_SERVER_ORIGIN,
+  SIGN_IN_UNFINISHED,
+} from "../../workspaces/cloudConfiguration";
 import { deferred } from "../../testing/deferred";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
 import { CloudSyncSettings, type CloudSettings } from "./CloudSyncSettings";
@@ -104,6 +108,7 @@ beforeEach(() => {
   bridgeMock.cloudEnableSync.mockReset().mockResolvedValue(undefined);
   bridgeMock.cloudStopSync.mockReset().mockResolvedValue(stopped("ws-1"));
   bridgeMock.cloudLogout.mockReset().mockResolvedValue(undefined);
+  bridgeMock.cloudStatus.mockReset().mockResolvedValue(SIGNED_IN);
   lease.stop.mockReset().mockReturnValue(lease.keepAgain);
 });
 
@@ -133,8 +138,11 @@ describe("CloudSyncSettings", () => {
       /^Files synced as of /,
     );
     // A conflict hides a failed upload, which leaves its count behind.
-    for (const state of ["conflict", "update-required"] as const)
-      expect(line({ ...status, state, uploadedChangeCount: 500 })).toBeNull();
+    expect(line({ ...status, state: "conflict", uploadedChangeCount: 500 })).toBeNull();
+    // Sync can stop for an update right after it turns on, with only a Notices row.
+    const update = { ...status, state: "update-required" as const, uploadedChangeCount: 500 };
+    expect(line({ ...update, updateRequired: "app" })).toBe("Update dohc to sync");
+    expect(line({ ...update, updateRequired: "server" })).toBe("Server needs an update");
     // An edit on its way, or one held back, isn't synced, whenever the last sync was.
     const synced = { ...status, state: "synced" as const, lastSyncedAtMs: PAUSED_AT };
     expect(line({ ...synced, state: "syncing" })).toBe("Syncing…");
@@ -406,6 +414,66 @@ describe("CloudSyncSettings", () => {
     expect(bridgeMock.cloudEnableSync).toHaveBeenCalledOnce();
   });
 
+  it("keeps the reason beside the switch until sync is tried again", async () => {
+    const reason =
+      "dohc couldn't turn on sync because dohc Drive is busy. Wait a minute, then turn on sync again.";
+    bridgeMock.cloudEnableSync.mockRejectedValueOnce(new Error(reason));
+    const settings = cloud(SIGNED_IN);
+    const page = (status: CloudStatusResult) => (
+      <CloudSyncSettings workspaceId="ws-1" cloud={{ ...settings, status }} />
+    );
+    const { rerender } = render(page(SIGNED_IN));
+
+    fireEvent.click(syncSwitch());
+    // The notice can be replaced by the next failure's, so the row says it too.
+    expect((await screen.findByTestId("cloud-sync-stopped")).textContent).toBe(reason);
+    expect(settings.onError).toHaveBeenCalledOnce();
+    expect(syncSwitch().getAttribute("aria-checked")).toBe("false");
+
+    fireEvent.click(syncSwitch());
+    await waitFor(() => expect(syncSwitch().getAttribute("aria-checked")).toBe("true"));
+    expect(screen.queryByTestId("cloud-sync-stopped")).toBeNull();
+
+    // An old reason doesn't come back when sync is paused later.
+    rerender(page(SYNCED));
+    rerender(page({ ...SIGNED_IN, syncPause: PAUSE_BY_YOU }));
+    expect(screen.getByTestId("cloud-sync-paused")).toBeTruthy();
+    expect(screen.queryByTestId("cloud-sync-stopped")).toBeNull();
+  });
+
+  it.each([
+    "dohc couldn't turn on sync because dohc Drive is busy. Wait a minute, then turn on sync again. “Passphrases” is read-only until then.",
+    'dohc could not start syncing this workspace because it could not move Collection "My passphrase list" to dohc Drive. The server is full.',
+  ])("asks for no passphrase because a Collection's name has the word (%s)", async (reason) => {
+    bridgeMock.cloudEnableSync.mockRejectedValueOnce(new Error(reason));
+    render(<CloudSyncSettings workspaceId="ws-1" cloud={cloud(SIGNED_IN)} />);
+    fireEvent.click(syncSwitch());
+    expect((await screen.findByTestId("cloud-sync-stopped")).textContent).toBe(reason);
+    expect(screen.queryByTestId("cloud-sync-passphrase")).toBeNull();
+  });
+
+  it.each(["another account", "another workspace"])(
+    "drops the reason when the page shows %s",
+    async (next) => {
+      bridgeMock.cloudEnableSync.mockRejectedValueOnce(new Error("dohc Drive had a problem."));
+      const settings = cloud({ ...SIGNED_IN, sessionKey: "owner" });
+      const { rerender } = render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
+      fireEvent.click(syncSwitch());
+      await screen.findByTestId("cloud-sync-stopped");
+      rerender(
+        next === "another account" ? (
+          <CloudSyncSettings
+            workspaceId="ws-1"
+            cloud={{ ...settings, status: { ...SIGNED_IN, sessionKey: "other" } }}
+          />
+        ) : (
+          <CloudSyncSettings workspaceId="ws-2" cloud={settings} />
+        ),
+      );
+      expect(screen.queryByTestId("cloud-sync-stopped")).toBeNull();
+    },
+  );
+
   // Disconnect reaches every workspace, so its failure goes through the
   // installation-wide report, never the workspace-guarded one. The shell's
   // tests follow it through a workspace switch.
@@ -472,7 +540,7 @@ describe("Turn on dohc Drive", () => {
     render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
     expect(bridgeMock.cloudLoginStart).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(screen.getByTestId("settings-cloud-drive")));
-    expect(screen.getByText(/keep working locally/i)).toBeTruthy();
+    expect(screen.getByText(/paused or unavailable right now/)).toBeTruthy();
     const report = vi.mocked(settings.onError).mock.calls[0]![0];
     expect(report.message).toBe("Could not connect to dohc Drive.");
     expect(readError(report.cause).cause).toContain("drive-code-http-403");
@@ -674,8 +742,77 @@ describe("Turn on dohc Drive", () => {
     expect(settings.onError).toHaveBeenCalledWith(
       expect.objectContaining({ message: "Server sign-in was cancelled." }),
     );
-    expect(screen.queryByText(/keep working locally/i)).toBeNull();
+    expect(screen.queryByText(/paused or unavailable right now/)).toBeNull();
     expect(screen.queryByTestId("settings-drive-waiting")).toBeNull();
+  });
+
+  describe("when the sign-in finishes but this page can't go on to sync", () => {
+    const signedInOnly = "You're signed in to dohc Drive, but this home isn't syncing yet.";
+    const onDrive = { ...SIGNED_IN, serverUrl: DRIVE_SERVER_ORIGIN };
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    it("says so when the page closed during the last check, and never starts sync itself", async () => {
+      const settings = cloud(SIGNED_OUT);
+      const { unmount } = await startDrive(settings);
+      let answer!: (value: unknown) => void;
+      bridgeMock.cloudLoginPoll.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      unmount();
+      await act(async () => answer({ status: "complete", email: "sam@hollis.studio" }));
+      expect(settings.onChanged).toHaveBeenCalled();
+      expect(settings.onError).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ message: signedInOnly }),
+      );
+      // Try again opens this page, where the person turns sync on.
+      expect(vi.mocked(settings.onError).mock.calls[0]![0].retry?.()).toBe(false);
+      expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])(
+      "says so when main fails after saving the sign-in, and Try again syncs (shell knows first: %s)",
+      async (shellKnows) => {
+        const settings = cloud(SIGNED_OUT);
+        const { rerender } = await startDrive(settings);
+        bridgeMock.cloudLoginPoll.mockImplementationOnce(async () => {
+          if (shellKnows)
+            rerender(
+              <CloudSyncSettings workspaceId="ws-1" cloud={{ ...settings, status: onDrive }} />,
+            );
+          throw new Error(
+            `Error invoking remote method 'desktop:cloud-login-poll': Error: ${SIGN_IN_UNFINISHED}`,
+          );
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(3000);
+        });
+        expect(settings.onError).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ message: signedInOnly }),
+        );
+        expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
+        await act(async () => {
+          expect(vi.mocked(settings.onError).mock.calls[0]![0].retry?.()).toBe(true);
+        });
+        expect(bridgeMock.cloudEnableSync).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ workspaceId: "ws-1", loginAttempt: 7 }),
+        );
+      },
+    );
+
+    it("says nothing about it when another server's sign-in took over", async () => {
+      const settings = cloud(SIGNED_OUT);
+      await startDrive(settings);
+      bridgeMock.cloudLoginPoll.mockRejectedValueOnce(new Error("Server sign-in was cancelled."));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(settings.onError).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ message: "Server sign-in was cancelled." }),
+      );
+    });
   });
 
   it("offers the workspace's own server, not Drive, when it syncs with another one", () => {
@@ -710,10 +847,16 @@ describe("Turn on dohc Drive", () => {
     );
   });
 
-  it("offers only Drive to a signed-out home that syncs with Drive", () => {
+  it("offers only Drive to a signed-out home that syncs with Drive, also while it is paused", async () => {
     const settings = cloud({ ...SIGNED_OUT_SYNCED, workspaceServerUrl: DRIVE_SERVER_ORIGIN });
+    const wire = String(ipcWireError(driveConnectionError("discovery", 521)));
+    bridgeMock.cloudLoginStart.mockRejectedValueOnce(new Error(wire));
     render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
-    expect(screen.getByTestId("settings-cloud-drive")).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByTestId("settings-cloud-drive")));
+    expect(screen.getByText(/paused or unavailable right now/).textContent).not.toContain(
+      "your own server",
+    );
+    expect(screen.getByTestId("settings-cloud-drive").textContent).toBe("Try dohc Drive again");
     expect(screen.queryByTestId("settings-cloud-connect")).toBeNull();
   });
 

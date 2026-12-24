@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import type {
   RefreshSharedViewPayload,
   RefreshSharedViewResult,
@@ -1967,6 +1967,25 @@ describe("moving widgets on a received canvas", () => {
     expect(h.moves()[1]).toEqual([8, 16]);
   });
 
+  it("brings the whole canvas back into view with the owner's own zoom controls", async () => {
+    const area = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue({ x: 0, y: 0, left: 0, top: 0, width: 1000, height: 800 } as DOMRect);
+    onTestFinished(() => area.mockRestore());
+    const h = await openCanvas();
+    const tools = within(screen.getByRole("navigation", { name: "Canvas tools" }));
+    const zoom = () => tools.getByTitle("Reset zoom").textContent;
+    const fitted = zoom();
+    fireEvent.click(tools.getByRole("button", { name: "Zoom in" }));
+    fireEvent.click(tools.getByRole("button", { name: "Zoom in" }));
+    await waitFor(() => expect(zoom()).not.toBe(fitted));
+    fireEvent.click(tools.getByRole("button", { name: "Fit to canvas" }));
+    await waitFor(() => expect(zoom()).toBe(fitted));
+    // A widget opened full size covers the canvas these controls move.
+    fireEvent.doubleClick(within(h.widget("Plan")).getByRole("group", { name: "Plan" }));
+    expect(screen.queryByRole("navigation", { name: "Canvas tools" })).toBeNull();
+  });
+
   it("saves waiting moves when the person leaves the canvas", async () => {
     const h = await openCanvas();
     for (let i = 0; i < 3; i++) h.nudge("Plan");
@@ -1999,5 +2018,115 @@ describe("moving widgets on a received canvas", () => {
     const second = new Event("beforeunload", { cancelable: true });
     act(() => void window.dispatchEvent(second));
     expect(second.defaultPrevented).toBe(false);
+  });
+});
+
+describe("when the shared version replaced an unsent edit", () => {
+  const texts: Record<string, string> = { "moment-plan": "My plan", "moment-trip": "My trip" };
+  const plan = { path: "docs/Plan.md", momentId: "moment-plan" };
+  const trip = { path: "docs/Trip.md", momentId: "moment-trip" };
+
+  // The refresh that runs as the window opens brings the news once.
+  function openWith(keptEdits: RefreshSharedViewResult["keptEdits"], failed = false) {
+    let told = false;
+    refreshResult = (payload) => {
+      const result = failed
+        ? { ok: false as const, changedPaths: 0, errorMessage: "The server stopped answering." }
+        : UNCHANGED(payload);
+      if (told || !keptEdits) return result;
+      told = true;
+      return { ...result, keptEdits };
+    };
+    fake("readEngineMoment").mockImplementation(async ({ momentId }: { momentId: string }) => ({
+      moment: { id: momentId, afterText: texts[momentId] ?? null },
+    }));
+    render(show(withShare({ access: "edit" })));
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  }
+  const notices = () => screen.getByTestId("notices").textContent;
+
+  it("says so, and opens the person's whole version to copy", async () => {
+    const writeText = vi.fn(async (_text: string) => undefined);
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    openWith([plan]);
+    fireEvent.click(await screen.findByRole("button", { name: "Open your version" }));
+    expect(notices()).toContain(
+      "The shared version of Plan.md replaced yours. Your version is kept in History.",
+    );
+    expect((await screen.findByTestId("kept-version-text")).textContent).toBe("My plan");
+    expect(screen.getByRole("dialog", { name: "Your version" })).toBeTruthy();
+    fireEvent.click(screen.getByTestId("kept-version-copy"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("My plan"));
+    Reflect.deleteProperty(navigator, "clipboard");
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByTestId("kept-versions-dialog")).toBeNull();
+    // Closing it loses nothing: the notice opens it again.
+    fireEvent.click(screen.getByRole("button", { name: "Open your version" }));
+    expect(await screen.findByTestId("kept-version-text")).toBeTruthy();
+  });
+
+  it("says so even when that refresh failed", async () => {
+    openWith([plan], true);
+    await waitFor(() => expect(notices()).toContain("Your version is kept in History."));
+  });
+
+  it("files one notice for several files, and opens each", async () => {
+    openWith([plan, trip]);
+    fireEvent.click(await screen.findByRole("button", { name: "Open your versions" }));
+    expect(notices()).toContain(
+      "The shared versions of 2 files replaced yours. Your versions are kept in History.",
+    );
+    expect((await screen.findByTestId("kept-version-text")).textContent).toBe("My plan");
+    const dialog = screen.getByRole("dialog", { name: "Your versions" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Trip.md in docs" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("kept-version-text").textContent).toBe("My trip"),
+    );
+  });
+
+  it("offers nothing to open for a file History can't show", async () => {
+    openWith([{ path: "docs/logo.png", momentId: "moment-logo", binary: true }]);
+    await waitFor(() =>
+      expect(notices()).toContain("The shared version of logo.png replaced yours."),
+    );
+    expect(screen.queryByRole("button", { name: /Open your version/ })).toBeNull();
+  });
+
+  it("tells files of the same name apart by their folder", async () => {
+    openWith([plan, { path: "notes/Plan.md", momentId: "moment-trip" }]);
+    fireEvent.click(await screen.findByRole("button", { name: "Open your versions" }));
+    const dialog = await screen.findByRole("dialog", { name: "Your versions" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Plan.md in notes" }));
+    expect(
+      await screen.findByRole("region", { name: "Your version of notes/Plan.md" }),
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(screen.getByTestId("kept-version-text").textContent).toBe("My trip"),
+    );
+  });
+
+  it("doesn't say a file was replaced when it is gone", async () => {
+    openWith([{ path: "docs/logo.png", momentId: "moment-logo", binary: true, removed: true }]);
+    await waitFor(() => expect(notices()).toContain("logo.png was moved or removed in the share."));
+    expect(notices()).not.toContain("replaced");
+    expect(notices()).not.toContain("History");
+  });
+
+  it("says what happened when some of several files are gone", async () => {
+    openWith([plan, { ...trip, removed: true }]);
+    await waitFor(() =>
+      expect(notices()).toContain(
+        "2 files you changed were replaced, moved or removed in the share. Your versions are kept in History.",
+      ),
+    );
+  });
+
+  it("says when the file is gone from its place", async () => {
+    openWith([{ ...plan, removed: true }]);
+    await waitFor(() =>
+      expect(notices()).toContain(
+        "Plan.md was moved or removed in the share. Your version is kept in History.",
+      ),
+    );
   });
 });

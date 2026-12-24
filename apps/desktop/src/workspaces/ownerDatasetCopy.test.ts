@@ -171,6 +171,10 @@ it("persists real owner reads across restart, catches up, refuses offline writes
   const remote = {
     invoke,
     invokeMany,
+    async approvedRevision() {
+      if (offline) throw new TypeError("fetch failed");
+      return (await host.approvedArtifacts(actor, scope)).revision;
+    },
     async describe() {
       if (denied) throw new Error("Workspace not found.");
       if (offline) throw new TypeError("fetch failed");
@@ -246,6 +250,8 @@ it("persists real owner reads across restart, catches up, refuses offline writes
     const offlineDescription = await copy.data(remote, source, signal).inspect!(id(1));
     expect(parseDatasetDescription(offlineDescription.dataset)).toEqual(inspect.dataset);
     expect(offlineDescription.copy).toMatchObject({ offline: true, host: "relay" });
+    // A call by name finds its operation in the copy too, so it reads offline.
+    expect(await copy.data(remote, source, signal).approvedRevision(id(1))).toEqual(revision);
     const read = { ...pinned, operationId: id(6), input: {}, idempotencyKey: "read" };
     expect(await copy.data(remote, source, signal).invoke(read)).toMatchObject({
       result: [{ id: 1, name: "Mom" }],
@@ -415,6 +421,54 @@ it("persists real owner reads across restart, catches up, refuses offline writes
       result: kept.result,
       copy: { offline: false },
     });
+    // A call by name goes by the rules this copy has, and by the server's when it asks for those.
+    await copy.close();
+    copy = await createOwnerDatasetCopy(options);
+    expect(await copy.data(remote, source, signal).approvedRevision(id(1))).toEqual(revision);
+    const renamed = structuredClone(definition);
+    renamed.tables[0]!.name = "People";
+    const next = describeDatasetRevision({
+      definition: renamed,
+      revision: 2,
+      schemaSql,
+      operationSource,
+    });
+    const change = await host.prepareMigration(actor, {
+      workspaceId: "w",
+      revision: next,
+      schemaSql,
+      operationSource,
+      expected: (await host.replicaCapture(actor, scope)).head,
+      migrationSql: "SELECT 1;",
+    });
+    await host.approveMigration(actor, {
+      ...scope,
+      candidateId: change.candidateId,
+      checkpointSha256: change.checkpointSha256,
+    });
+    const rules = (options?: { current: boolean }) =>
+      copy.data(remote, source, signal).approvedRevision(id(1), options);
+    const update = Promise.withResolvers<void>();
+    held = update.promise;
+    expect(await rules()).toEqual(revision);
+    // The update already running began before the rename, so the copy waits for the next one too.
+    const asked = rules({ current: true });
+    held = undefined;
+    update.resolve();
+    expect(await asked).toEqual(next);
+    const latest = { ...read, revision: 2, revisionSha256: next.revisionSha256 };
+    expect(await copy.data(remote, source, signal).invoke(latest)).toMatchObject({
+      result: kept.result,
+    });
+    expect(await rules()).toEqual(next);
+    archived = true;
+    await vi.waitFor(() => expect(rules()).rejects.toThrow("This Collection is archived."));
+    archived = false;
+    await vi.waitFor(() => expect(rules()).resolves.toEqual(next));
+    // A server out of reach leaves the rules this copy has.
+    offline = true;
+    expect(await rules()).toEqual(next);
+    await expect(rules({ current: true })).rejects.toThrow("dohc could not reach relay");
   } finally {
     await copy.close();
     await host.close();

@@ -15,6 +15,7 @@ import {
 } from "./collections/recordFieldWrites";
 import {
   RecoveryCloseGuard,
+  requestGuardedReload,
   requestGuardedUpdateInstall,
   resetGuardedExits,
 } from "./RecoveryCloseGuard";
@@ -285,6 +286,62 @@ describe("RecoveryCloseGuard", () => {
     expect(harness.resumeQuit).not.toHaveBeenCalled();
     expect(harness.installUpdate).toHaveBeenCalledTimes(1);
     closeSpy.mockRestore();
+  });
+
+  it("asks about unsaved work before main ends the session for a reload", async () => {
+    const user = userEvent.setup();
+    const reloadRenderer = vi.fn(async () => undefined);
+    stubBridge({ reloadRenderer });
+    captureOrphanedDraft("ws-1", "a.md", "Kept!");
+    render(
+      <RecoveryCloseGuard>
+        <div />
+      </RecoveryCloseGuard>,
+    );
+
+    await act(() => requestGuardedReload());
+    await user.click(await screen.findByTestId("recovery-close-goback"));
+    expect(screen.queryByTestId("recovery-close-warning")).toBeNull();
+    expect(reloadRenderer).not.toHaveBeenCalled();
+
+    await act(() => requestGuardedReload());
+    const anyway = await screen.findByTestId("recovery-close-anyway");
+    expect(anyway.textContent).toBe("Reload anyway");
+    await user.click(anyway);
+    expect(reloadRenderer).toHaveBeenCalledOnce();
+    const unload = new Event("beforeunload", { cancelable: true });
+    act(() => {
+      window.dispatchEvent(unload);
+    });
+    expect(unload.defaultPrevented).toBe(false);
+  });
+
+  it("saves what is still on its way before a reload", async () => {
+    const reloadRenderer = vi.fn(async () => undefined);
+    stubBridge({ reloadRenderer });
+    render(
+      <RecoveryCloseGuard>
+        <div />
+      </RecoveryCloseGuard>,
+    );
+    const saved = deferred<void>();
+    let pending = true;
+    const unregister = registerYDocDelivery({
+      pending: () => pending,
+      flush: async () => {
+        await saved.promise;
+        pending = false;
+      },
+    });
+
+    const reload = requestGuardedReload();
+    await act(async () => {});
+    expect(reloadRenderer).not.toHaveBeenCalled();
+    saved.resolve();
+    await act(() => reload);
+    unregister();
+    expect(reloadRenderer).toHaveBeenCalledOnce();
+    expect(screen.queryByTestId("recovery-close-warning")).toBeNull();
   });
 });
 

@@ -35,10 +35,28 @@ A Data Collection keeps its records in a dataset. Every Data Collection is defin
   - `create`: `{ values: { "<fieldId>": value } }`.
   - `edit`: `{ id, expectedVersion, values: { "<fieldId>": value } }` (`expectedVersion` is `row.version` from `read`).
   - `delete`: `{ id, expectedVersion }` (no `values`).
-  - To add, change, or delete more than a few records, use `invokeMany` with one row per record instead of calling `invoke` for each.
+  - To add, change, or delete more than a few records, use `invokeMany` with one row per record instead of calling `invoke` or `dohc_call` for each.
 - **Custom business rules (`backend.ts` or `operations.js`)**: Write `dataset.json`, `schema.sql`, and `backend.ts` with `dohc_write_file`, then call `prepare` followed by `approve`.
 - **Table view needs a read**: dohc's desktop table view opens a table only through a `kind: "read"` operation on that table that takes the generated `read` input above and returns `{ rows: [{ id, version, values: { "<fieldId>": value } }], nextCursor: { id, value } | null }`, or `{ groupBy, groups, nextGroupCursor: { value } | null }` when the input has `groupBy`. A table with only `"action"` operations can't be browsed, even by its owner. Add one such read per table the owner should browse (`access: "owner"` is fine), or use generated CRUD. `prepare`, `prepareMigration`, and `create` return `warnings` naming each table without a read.
 - **App + Collection created or changed together**: Use `dohc_publish_app` `stage` -> `approveStaged` to review and apply the Collection changes and activate the local app in one approval. Staging activates only the local app and does not update live share-link publications; share-link apps still require `prepare` + `approve`.
+
+### Read and change records by name
+
+In a workspace you own, use `dohc_call`, or `dohc dataset call '<JSON>'` with a `workspaceId`. It takes operation and field names, and runs under the rules approved at that moment, so skip `describe`:
+
+```json
+{ "datasetPath": "tasks/dataset.json", "operation": "listTasks", "input": { "filters": [{ "field": "Status", "value": "Open" }] } }
+{ "datasetPath": "tasks/dataset.json", "operation": "createTask", "input": { "values": { "Title": "Ship it" } }, "idempotencyKey": "<new key>" }
+{ "datasetPath": "tasks/dataset.json", "operation": "editTask", "input": { "id": "ID", "expectedVersion": 1, "values": { "Status": "Done" } }, "idempotencyKey": "<another new key>" }
+```
+
+- If you don't know a name, call with your best guess. Where dohc made every operation, a wrong operation, field or value changes nothing, and the answer lists what the Collection takes.
+- Where someone wrote the code for any operation (`backend.ts` or `operations.js`), `input` reaches all of them unchanged, so fields go by ID and a guess may save. Read that code first.
+- Generated operations take the input shapes above with `field` in place of `fieldId` and field names as the keys of `values`, and answer the same way. For `group` and `groupBy`, use `invoke`. `limit` is 1 to 100, and `after` takes the `nextCursor` of the page before.
+- `id` and `expectedVersion` are a read row's `id` and `version`.
+- Every change needs a new `idempotencyKey`, never used before, such as a short name and random characters. If no answer comes, send the same call with the same key and `expectedDatasetId`, and it saves once. If that is refused, read the records before you use a new key.
+- `replayed: true` means an earlier call with that key saved the change, and this one changed nothing.
+- `expectedDatasetId` refuses a call when another Collection now has that path.
 
 ### Exact `dataset.json` rules
 
@@ -111,7 +129,7 @@ To link back, give `dohc_link` the Collection folder as `path`, plus `tableId` a
 
 ### `dohc_dataset` action cheat sheet
 
-Pass `{ request: { action, ... } }` to `dohc_dataset`. Through MCP, leave out `workspaceId` and dohc fills in the workspace the server serves. `expectedDatasetId` (the `datasetId` from `describe`) refuses a request when the path now names another Collection.
+Pass `{ request: { action, ... } }` to `dohc_dataset`. To read or change records, use `dohc_call` instead of `describe` and `invoke`. Through MCP, leave out `workspaceId` and dohc fills in the workspace the server serves. `expectedDatasetId` (the `datasetId` from `describe`) refuses a request when the path now names another Collection.
 
 | Action | Required fields | Notes |
 | --- | --- | --- |

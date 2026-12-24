@@ -1,13 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
-  closeSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { atomicReplaceFileSync } from "../atomicReplaceFile";
 import { dirname } from "node:path";
 
@@ -68,15 +60,12 @@ function saveNewId(file: string, onError: (message: string, error: unknown) => v
   const id = `local:${randomUUID()}`;
   try {
     mkdirSync(dirname(file), { recursive: true });
-    atomicReplaceFileSync(file, (temporary) => {
-      const descriptor = openSync(temporary, "wx", 0o600);
-      try {
-        writeFileSync(descriptor, `${JSON.stringify({ id }, null, 2)}\n`);
-        fsyncSync(descriptor);
-      } finally {
-        closeSync(descriptor);
-      }
-    });
+    atomicReplaceFileSync(file, (temporary) =>
+      writeFileSync(temporary, `${JSON.stringify({ id }, null, 2)}\n`, {
+        flag: "wx",
+        mode: 0o600,
+      }),
+    );
   } catch (error) {
     onError(
       "dohc could not save this installation's id. It uses an unsaved one until it restarts.",

@@ -201,6 +201,7 @@ export function ShareHandoffSurface(
       untitled
       onConnectionError={props.onConnectionError}
       initialServerUrl={invitation?.serverUrl ?? props.initialServerUrl}
+      onlyThere={!!invitation?.serverUrl}
     />
   );
   const [lookupAttempt, setLookupAttempt] = useState(0);

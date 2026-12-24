@@ -136,24 +136,32 @@ function forgetRoundIntent(roundId: number): "quit" | "update" | null {
   return round.kind;
 }
 
-export function requestGuardedReload(): void {
-  exitRequest += 1;
-  const attempt: PendingUnload = {
-    kind: "reload",
-    resume: () =>
-      bridge()
-        .reloadRenderer()
-        .then(
-          () => true,
-          () => false,
-        ),
-  };
+// Main ends this window's workspace session before it reloads the page, so
+// going back at beforeunload would leave a workspace that refuses every
+// change. The changes at risk are saved or asked about before the call.
+export async function requestGuardedReload(): Promise<void> {
+  const request = ++exitRequest;
+  if (hasUnsettledWrites()) await settleWritesForExit();
+  if (request !== exitRequest) return;
+  if (hasUnapprovedRisks() && openRecoveryWarning !== null) {
+    openRecoveryWarning({ kind: "reload", resume: resumeReload });
+    return;
+  }
+  await resumeReload();
+}
+
+function resumeReload(): Promise<boolean> {
+  const attempt: PendingUnload = { kind: "reload", resume: resumeReload };
   pendingUnload = attempt;
-  void bridge()
+  return bridge()
     .reloadRenderer()
-    .catch(() => {
-      if (pendingUnload === attempt) pendingUnload = null;
-    });
+    .then(
+      () => true,
+      () => {
+        if (pendingUnload === attempt) pendingUnload = null;
+        return false;
+      },
+    );
 }
 
 // Decide before the destructive call: electron-updater's

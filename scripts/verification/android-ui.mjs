@@ -1,6 +1,7 @@
 // The Android sample check: installs the sample app, opens the canvas and focused screens through dohc:// links in light,
 // then dark, and fails when the app dies, logs a crash or a JavaScript error, or a screen never shows its label.
-// It checks system Back from a canvas page and Jump to latest in the chat, and taps a wikilink in a page. When a page's
+// It checks system Back from a canvas page and Jump to latest in the chat, saves a capture from the app icon's
+// shortcut, and taps a wikilink in a page. When a page's
 // words never show, it records whether they show later and what the page's web view holds (see recordPage).
 // Usage, from the repository root, with one emulator on adb: node scripts/verification/android-ui.mjs <apk> <out dir>
 import { execFileSync } from "node:child_process";
@@ -16,6 +17,8 @@ const screens = [
   ["page", "dohc:///page?path=trip%2Fpacking-list.md", packingItem],
   ["chat", "dohc:///chat/g-planning?name=planning", 'text="#planning"'],
   ["settings", "dohc:///settings", 'text="Settings"'],
+  // The shortcut opens this one, from a cold launch.
+  ["capture", null, 'content-desc="Note"'],
 ];
 
 const adb = (...args) => execFileSync("adb", args, { encoding: "utf8", maxBuffer: 64 << 20 });
@@ -465,6 +468,67 @@ async function jumpToLatest(shot) {
   return "Jump to latest stayed after a press";
 }
 
+// What the launcher starts for the icon's shortcut, with the flags Android adds to a static shortcut: a new, cleared task.
+const captureShortcut = `am start -W -f 0x10008000 -n ${app}/app.dohc.captureshortcut.CaptureShortcutActivity > /dev/null`;
+const noteField = 'content-desc="Note"';
+// What the system says of the keyboard: whether it is asked for, and whether its window still has a picture on screen,
+// which can outlast that. Its words differ between Android versions.
+const keyboardLines = () =>
+  shell("dumpsys input_method; dumpsys window InputMethod")
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) =>
+      /\b(?:mInputShown|mImeWindowVis|mHasSurface|isOnScreen|isVisible)=/u.test(line),
+    );
+const keyboardUp = () =>
+  keyboardLines().some((line) => /\b(?:mInputShown|mHasSurface|isVisible)=true/u.test(line));
+async function waitForKeyboard(up, ms = 10_000) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (keyboardUp() === up) return "";
+    await sleep(500);
+  }
+  return `the keyboard ${up ? "never came up" : "stayed up"}: ${keyboardLines().join(", ") || "the dump says nothing of it"}`;
+}
+
+async function waitGone(label, ms = 10_000) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    try {
+      if (!screenText().includes(label)) return "";
+    } catch {
+      // uiautomator fails while the screen changes; read it again.
+    }
+    await sleep(500);
+  }
+  return `"${label}" stayed`;
+}
+
+// Capture opens ready to type, the shortcut again keeps what is typed, and Add closes it and shows the capture's
+// receipt. Returns what went wrong, or "".
+async function saveCapture(shot) {
+  if (!shell("dumpsys shortcut").includes("CaptureShortcutActivity"))
+    return "the app icon has no capture shortcut";
+  if (screenNow().includes('text="Title"')) return "Title was not folded away";
+  // This also shows that the check below can tell.
+  const ready = await waitForKeyboard(true);
+  if (ready) return ready;
+  shell("input text Paper%sbags");
+  const typed = await waitFor("Paper bags", 10_000);
+  if (typed) return typed;
+  shell("input keyevent KEYCODE_HOME");
+  // The key can arrive after the shortcut's start, and would then cover the app it brought back.
+  const left = await waitGone("Paper bags");
+  if (left) return `after Home, ${left}`;
+  shell(captureShortcut);
+  const kept = await waitFor("Paper bags", 10_000);
+  if (kept) return `after the shortcut again, ${kept}`;
+  tap('text="Add"');
+  const saved = (await waitFor("Saved to Incoming", 10_000)) || (await waitForKeyboard(false));
+  shot();
+  return saved || waitGone(noteField);
+}
+
 const [apk, out] = process.argv.slice(2);
 if (!apk || !out) throw new Error("usage: android-ui.mjs <apk> <out dir>");
 mkdirSync(out, { recursive: true });
@@ -487,8 +551,12 @@ for (const mode of ["light", "dark"]) {
   for (const [name, link, label] of screens) {
     // After uiautomator has read a page, as the canvas step just did, the emulator's WebView can give it a later page as
     // an empty editor, though the page is drawn and has its words. A freshly started app has not done that.
-    if (name === "page") shell(`am force-stop ${app}`);
-    shell(`am start -W -a android.intent.action.VIEW -d '${link}' ${app} > /dev/null`);
+    if (name === "page" || name === "capture") shell(`am force-stop ${app}`);
+    shell(
+      link
+        ? `am start -W -a android.intent.action.VIEW -d '${link}' ${app} > /dev/null`
+        : captureShortcut,
+    );
     const missing = await waitFor(label);
     // What the check last read, to see why a label it waited for was missing.
     if (missing && lastScreen) writeFileSync(`${out}/${name}-${mode}-ui.xml`, lastScreen);
@@ -503,6 +571,10 @@ for (const mode of ["light", "dark"]) {
       name === "chat" && !missing
         ? await jumpToLatest(() => shot("-scrolled-up")).catch((error) => String(error))
         : "";
+    const captured =
+      name === "capture" && !missing
+        ? await saveCapture(() => shot("-saved")).catch((error) => String(error))
+        : "";
     // The next screen reads from this read's start, so a crash between screens counts.
     const read = now();
     const logged = problems(since, uid);
@@ -516,6 +588,7 @@ for (const mode of ["light", "dark"]) {
       missing,
       back,
       jumped,
+      captured,
       missing || running ? "" : "the app stopped",
       ...logged,
       recorded,
@@ -573,7 +646,14 @@ if (linked) failed += 1;
 const late = problems(since, uid);
 if (late.length)
   console.log(`FAIL after the last screen${late.map((line) => `\n  ${line}`).join("")}`);
-writeFileSync(`${out}/logcat.txt`, adb("logcat", "-d"));
+// Only a record, so a log Android stops sending partway doesn't fail checks that passed.
+let log;
+try {
+  log = adb("logcat", "-d");
+} catch (error) {
+  log = `${error?.stdout ?? ""}\n(${reason(error)})\n`;
+}
+writeFileSync(`${out}/logcat.txt`, log);
 // The flags would otherwise stay for every web view on the device.
 shell("rm -f /data/local/tmp/webview-command-line");
 if (failed || late.length) {

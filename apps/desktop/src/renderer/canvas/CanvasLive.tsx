@@ -45,6 +45,7 @@ type LiveProps = {
   cancelAppOpen?: () => void;
   onTitle?: (title: string) => void;
   offerHistory?: (id: string, name: string, open: () => void) => () => void;
+  claimFirstRow?: () => boolean;
 };
 
 async function inspectApp(workspaceId: string, appRoot: string, current: () => boolean) {
@@ -605,6 +606,7 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
       JSON.stringify(x.view) === JSON.stringify(y.view) &&
       compactFor(a) === compactFor(b) &&
       a.offerHistory === b.offerHistory &&
+      a.claimFirstRow === b.claimFirstRow &&
       same(["workspaceId", "report", "notice", "refresh", "open", "openSettings", "changeView"])
     );
   return x === y;
@@ -623,11 +625,12 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
     () => ({
       compact,
       offerHistory: props.offerHistory,
+      claimFirstRow: props.claimFirstRow,
       value: tableView(placement.id, JSON.parse(viewKey || "null") ?? undefined),
       change: (view: CollectionTableView, defer?: DateChoice) =>
         changeView?.(placement.id, savedView(view), defer),
     }),
-    [compact, placement.id, viewKey, changeView, props.offerHistory],
+    [compact, placement.id, viewKey, changeView, props.offerHistory, props.claimFirstRow],
   );
   const onOpenFile = useCallback((path: string) => open({ kind: "file", path }), [open]);
   const report = ctx.report;

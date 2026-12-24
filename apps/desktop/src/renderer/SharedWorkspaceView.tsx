@@ -17,6 +17,7 @@ import {
 import {
   SHARE_EDITING_NOT_READY_MESSAGE,
   type CheckSharedViewAccessResult,
+  type KeptShareEdit,
   type MyShareChangeRow,
   type RefreshSharedViewPayload,
   type WorkspaceSummary,
@@ -44,6 +45,7 @@ import { forwardEditHistory } from "./editHistory";
 import { ExternalLinkConfirm } from "./ExternalLinkConfirm";
 import { FileWithComments } from "./canvas/CanvasFileComments";
 import { FileInspector } from "./FileInspector";
+import { KeptVersionsDialog, keptVersionsNotices } from "./KeptVersionsDialog";
 import type { HeadingTarget } from "./MarkdownView";
 import { ENDED_MEMBERSHIP_MARK } from "./workbench/membershipWords";
 import { loadLiveDraftRecovery, useAllOrphanedDrafts } from "./orphanedDrafts";
@@ -368,6 +370,30 @@ function View(props: SharedWorkspaceViewProps) {
     if (!admission.superseded) setSkipped(hasUnacknowledgedShareSkips(next) ? next : null);
   }, [props.refreshWorkspaceRegistry, workspaceId, admission]);
 
+  const [keptVersions, setKeptVersions] = useState<readonly KeptShareEdit[] | null>(null);
+  const reportKeptEdits = useCallback(
+    (edits: readonly KeptShareEdit[]) => {
+      for (const { message, paths, opens } of keptVersionsNotices(edits))
+        reportShellFailure({
+          // A warning, not a failure: the person's own text stays in
+          // History.
+          tone: "warning",
+          message,
+          identity: `kept-edits:${opens ? "text" : "binary"}:${edits.map((edit) => edit.momentId).join(" ")}`,
+          ...(paths ? { paths } : {}),
+          ...(opens
+            ? {
+                action: {
+                  label: opens.label,
+                  run: () => setKeptVersions(opens.edits),
+                  reads: true,
+                },
+              }
+            : {}),
+        });
+    },
+    [reportShellFailure],
+  );
   const refreshShareView = useCallback(
     async (trigger: Trigger = "manual"): Promise<ShareViewRefresh> => {
       if (!ready || admission.superseded || damaged) return "stale";
@@ -384,6 +410,8 @@ function View(props: SharedWorkspaceViewProps) {
       try {
         const outcome = await bridge().refreshSharedView({ workspaceId, trigger });
         if (admission.superseded) return "stale";
+        // First, because a refresh that failed can still have replaced a file.
+        if (outcome.keptEdits) reportKeptEdits(outcome.keptEdits);
         if (outcome.collisionRecordQuarantined)
           reportShellFailure({
             tone: "warning",
@@ -450,6 +478,7 @@ function View(props: SharedWorkspaceViewProps) {
       reloadFiles,
       reloadDatasets,
       reloadSkipped,
+      reportKeptEdits,
     ],
   );
   refreshRef.current = refreshShareView;
@@ -1129,10 +1158,11 @@ function View(props: SharedWorkspaceViewProps) {
               ) : null}
               {!ended && !damaged ? (
                 <SecondaryButton
+                  className="inline-flex items-center gap-1.5"
                   disabled={!ready || refreshing}
                   onClick={() => void refreshShareView()}
                 >
-                  <RefreshCw size={12} aria-hidden className={refreshing ? "animate-spin" : ""} />{" "}
+                  <RefreshCw size={12} aria-hidden className={refreshing ? "animate-spin" : ""} />
                   Refresh
                 </SecondaryButton>
               ) : null}
@@ -1406,6 +1436,14 @@ function View(props: SharedWorkspaceViewProps) {
                   onDismissKeptTyping={keptTyping.dismiss}
                 />
               </div>
+            ) : null}
+            {keptVersions ? (
+              <KeptVersionsDialog
+                session={session}
+                workspaceId={workspaceId}
+                edits={keptVersions}
+                onClose={() => setKeptVersions(null)}
+              />
             ) : null}
             <ExternalLinkConfirm workspaceId={workspaceId} alwaysConfirm />
           </div>

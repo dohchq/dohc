@@ -9,6 +9,7 @@ import {
   type DatasetAuthorityRoute,
   type OwnerDatasetData,
 } from "./remoteDataset";
+import type { SetupRetry } from "./setupRetry";
 
 /** The transfer record of a Collection whose move to a server finished. */
 export type FinishedTransfer = DatasetTransferStatus & { state: "imported" };
@@ -120,6 +121,8 @@ export async function sendCollectionsUp(
     >;
     /** Hears each Collection as it arrives, or with why it didn't. */
     settled?(datasetId: string, failure?: { error: unknown }): void;
+    /** Setup's tries for one Collection. With them, the first Collection that can't move ends the send. */
+    retry?: Pick<SetupRetry, "run" | "assertCurrent">;
     /** Holds what the moves announce to the windows until the returned release, so they announce once. */
     holdAnnouncements?(): (() => void) | undefined;
   },
@@ -128,26 +131,47 @@ export async function sendCollectionsUp(
   const release = input.holdAnnouncements?.();
   try {
     for (const datasetId of input.local.keptDatasetIds()) {
-      try {
-        if (input.local.transferStatus(datasetId)?.state !== "imported") {
-          if (!input.local.transferStatus(datasetId) && !input.local.transferInFlight(datasetId)) {
-            const session = await input.server();
-            input.signal.throwIfAborted();
-            await moveCollectionToServer({ ...input, ...session, datasetId });
-          }
-          await finishedTransfer({ ...input, datasetId });
+      await input.retry?.assertCurrent();
+      const send = async () => {
+        if (input.local.transferStatus(datasetId)?.state === "imported") return;
+        if (!input.local.transferStatus(datasetId) && !input.local.transferInFlight(datasetId)) {
+          const session = await input.server();
+          input.signal.throwIfAborted();
+          await moveCollectionToServer({ ...input, ...session, datasetId });
         }
+        await finishedTransfer({ ...input, datasetId });
+      };
+      try {
+        await (input.retry ? input.retry.run(send) : send());
         input.settled?.(datasetId);
       } catch (error) {
         input.signal.throwIfAborted();
         unsent.set(datasetId, error);
         input.settled?.(datasetId, { error });
+        if (input.retry) break;
       }
     }
   } finally {
     release?.();
   }
   return unsent;
+}
+
+/**
+ * A Collection an earlier setup already moved, or began to move, to another
+ * server. Its records can't follow the workspace to `relayUrl`.
+ */
+export function collectionOnAnotherServer(
+  local: Pick<LocalDatasetHost, "keptDatasetIds" | "transferStatus">,
+  relayUrl: string,
+): { datasetId: string; host: string } | null {
+  const origin = new URL(relayUrl).origin;
+  for (const datasetId of local.keptDatasetIds()) {
+    const transfer = local.transferStatus(datasetId);
+    if (transfer && transfer.targetOrigin !== origin)
+      return { datasetId, host: new URL(transfer.targetOrigin).host };
+  }
+  return null;
 }
 
 type SendUpStore = Parameters<typeof sendCollectionsUp>[0]["local"];

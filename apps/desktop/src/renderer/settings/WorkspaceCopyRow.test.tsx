@@ -140,7 +140,7 @@ it("says why a copy stopped and suggests another folder for the next try", async
 
 it("shows why a workspace can't be copied now and checks again", async () => {
   bridgeMock.previewWorkspaceCopy.mockRejectedValueOnce(
-    new Error("Switch to the Main version, then try again."),
+    new Error("Ask your agent to switch to Main, or run dohc version switch main. Then try again."),
   );
   render(row(true));
   fireEvent.click(screen.getByTestId("copy-workspace-open"));

@@ -41,6 +41,8 @@ import type { LocalDatasetBatch, LocalDatasetInvocation } from "./localDatasetHo
 import type { CloudCredentials } from "./cloudCredentialStore";
 import { credentialScopedOperation } from "./credentialScopedOperation";
 import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
+import { RelaySessionError } from "../mainChatIpcHandlers";
+import { retryAfterMs } from "./retryAfter";
 import type { DatasetTransferReceipt, DatasetTransferTarget } from "./localDatasetTransfer";
 import type {
   createDatasetHost,
@@ -50,6 +52,12 @@ import type {
 } from "@dohc/app-backend-runtime/dataset-host";
 import type { CollectionAutomationPress } from "@dohc/automation-executor/collection-automations";
 import type { AutomationPressActor } from "@dohc/workspace-engine-client";
+
+/** The HTTP status a failure carries, or 0 when no answer arrived. */
+const httpStatus = (error: unknown): number =>
+  error instanceof Error && "status" in error && typeof error.status === "number"
+    ? error.status
+    : 0;
 
 type RuntimeDatasetHost = ReturnType<typeof createDatasetHost>;
 
@@ -140,6 +148,11 @@ export interface OwnerDatasetData {
     cursor: DatasetCursor;
     checkpointSha256: string;
   }>;
+  /**
+   * The approved rules without their source. A synced Collection's copy answers with the ones it
+   * has, also offline. With `current`, its server does.
+   */
+  approvedRevision(datasetId: string, options?: { current?: boolean }): Promise<DatasetRevision>;
   /**
    * With `after`, the owner's server returns the journal from there, when it fits. `onlyHere`: the window
    * took the Collection for one on this computer alone, so a server's refuses it unsent.
@@ -332,6 +345,20 @@ export function createRemoteDatasetData(input: {
               : { depth: agent.depth, agentId: agent.agentId },
         }
       : {};
+  const approvedArtifacts: OwnerDatasetData["approvedArtifacts"] = async (datasetId) => {
+    if (input.shareId !== undefined)
+      throw new Error("Only the Collection owner can read its approved source.");
+    const result = artifacts.parse(await request(`${path(datasetId)}/artifacts`));
+    verifyDatasetArtifacts(result);
+    if (
+      result.revision.datasetId !== datasetId ||
+      result.cursor.datasetId !== datasetId ||
+      result.cursor.workspaceId !== input.workspaceId ||
+      result.cursor.approvedRevisionHash !== result.revision.revisionSha256
+    )
+      throw new Error("The server returned different Collection rules.");
+    return result;
+  };
   const invoke: OwnerDatasetData["invoke"] = async (invocation) => {
     const { datasetId, revision, revisionSha256, operationId, idempotencyKey, after, agent } =
       invocation;
@@ -589,20 +616,8 @@ export function createRemoteDatasetData(input: {
         throw new Error("The server returned a different Collection.");
       return result;
     },
-    async approvedArtifacts(datasetId) {
-      if (input.shareId !== undefined)
-        throw new Error("Only the Collection owner can read its approved source.");
-      const result = artifacts.parse(await request(`${path(datasetId)}/artifacts`));
-      verifyDatasetArtifacts(result);
-      if (
-        result.revision.datasetId !== datasetId ||
-        result.cursor.datasetId !== datasetId ||
-        result.cursor.workspaceId !== input.workspaceId ||
-        result.cursor.approvedRevisionHash !== result.revision.revisionSha256
-      )
-        throw new Error("The server returned different Collection rules.");
-      return result;
-    },
+    approvedArtifacts,
+    approvedRevision: async (datasetId) => (await approvedArtifacts(datasetId)).revision,
     async activate({ revision, schemaSql, operationSource, approvalAgent }) {
       if (input.shareId !== undefined)
         throw new Error("Only the Owner or an Admin can create a Collection.");
@@ -967,7 +982,21 @@ export function createRemoteDatasetTransferTarget(input: {
       } catch (error) {
         signal.throwIfAborted();
         session.assertCurrent();
-        const confirmed = completed(await status(value.transferId, signal).catch(() => null));
+        const confirmed = completed(
+          await status(value.transferId, signal).catch((refusal: unknown) => {
+            // An ended session, lost access or a longer wait says more than an answer
+            // that didn't arrive or may pass. A lasting refusal of the import stands.
+            const status = httpStatus(error);
+            const lasting = status >= 400 && status < 500 && status !== 408 && status !== 429;
+            if (
+              refusal instanceof RelaySessionError ||
+              httpStatus(refusal) === 403 ||
+              (!lasting && (retryAfterMs(refusal) ?? 0) > (retryAfterMs(error) ?? 0))
+            )
+              throw refusal;
+            return null;
+          }),
+        );
         if (confirmed) return confirmed;
         throw error;
       } finally {
@@ -1020,6 +1049,7 @@ export function createDatasetAuthorityRouter(
         | "list"
         | "describe"
         | "approvedArtifacts"
+        | "approvedRevision"
         | "prepareMigrationCandidate"
         | "approveMigrationCandidate"
         | "discardMigrationCandidate"
@@ -1209,6 +1239,8 @@ export function routeEachDataset(
     },
     history: async (value) => (await target(value.datasetId)).history(value),
     approvedArtifacts: async (datasetId) => (await target(datasetId)).approvedArtifacts(datasetId),
+    approvedRevision: async (datasetId, options) =>
+      (await target(datasetId)).approvedRevision(datasetId, options),
     prepareMigrationCandidate: async (value) => {
       const authority = await target(value.revision.datasetId);
       if (!authority.prepareMigrationCandidate)

@@ -26,6 +26,7 @@ import {
   runCloudLogoutTransition,
   type CloudLogin,
 } from "../workspaces/cloudLogin";
+import { SIGN_IN_UNFINISHED, signedInServerName } from "../workspaces/cloudConfiguration";
 import { chatShareSessionKey } from "../mainChatIpcHandlers";
 import {
   assertSyncEnrollmentCredentials,
@@ -45,7 +46,7 @@ import {
   type RelayWorkspaceBootstrapResult,
 } from "@dohc/workspace-contracts/relay";
 import type { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
-import type { CloudCredentials } from "../workspaces/cloudCredentialStore";
+import type { CloudCredentials, RemovedSignIn } from "../workspaces/cloudCredentialStore";
 import type { RegistryEntry } from "../workspaces/registryStore";
 import type { CreatedWorkspace } from "../workspaces/createWorkspaceFolder";
 import type { createReceivedShareEngineAccess } from "../workspaces/receivedShareEngineAccess";
@@ -58,6 +59,12 @@ import {
   type fetchRelayKeyEnvelope,
   type probeRelayWorkspace,
 } from "../workspaces/relayWorkspaceProbe";
+import {
+  createSetupRetry,
+  failureCode,
+  setupStopped,
+  type SetupRetry,
+} from "../workspaces/setupRetry";
 import type { readSyncHistory } from "../workspaces/syncHistory";
 import type {
   readWorkspaceSecretState,
@@ -89,6 +96,8 @@ export function registerCloudIpcHandlers<
   clearCachedCredentials(): void;
   /** The same, for signing out, which leaves the windows nobody's. */
   signOutCachedCredentials(): void;
+  /** Ends a session Disconnect removed from this computer on its server, in the background. */
+  endSession(session: RemovedSignIn): void;
   clearAccountCaches?: () => Promise<void>;
   refreshCredentialCache(): Promise<void>;
   warmCredentialCache(): Promise<void>;
@@ -137,7 +146,11 @@ export function registerCloudIpcHandlers<
   readWorkspaceSecretState: typeof readWorkspaceSecretState;
   readWorkspaceDataKeyForEnrollment: typeof readWorkspaceDataKeyForEnrollment;
   assertWritableWorkspace(workspace: RegistryEntry): void;
-  assertCanStartSync(workspace: RegistryEntry, signal: AbortSignal): Promise<void>;
+  assertCanStartSync(
+    workspace: RegistryEntry,
+    signal: AbortSignal,
+    retry: SetupRetry,
+  ): Promise<void>;
   relayClientForWorkspace(input: {
     workspaceId: string;
     rootPath: string;
@@ -153,7 +166,11 @@ export function registerCloudIpcHandlers<
   ): Promise<void>;
   readSyncHistory: typeof readSyncHistory;
   /** Sends the Collections this computer keeps to the workspace's server, or rejects with why one couldn't go. */
-  sendCollectionsUp(workspace: RegistryEntry, credentials: CloudCredentials): Promise<void>;
+  sendCollectionsUp(
+    workspace: RegistryEntry,
+    credentials: CloudCredentials,
+    retry: SetupRetry,
+  ): Promise<void>;
   /** Sends, in the background, the Collections this computer still keeps once the workspace syncs. */
   sendCollectionsUpLater(workspace: RegistryEntry): void;
   usableRoot(rootPath: string): string;
@@ -226,6 +243,10 @@ export function registerCloudIpcHandlers<
     desktopMarks,
   } = dependencies;
 
+  // A sign-in was saved, but its credentials couldn't be read then, so homes
+  // that already sync have no engine until a later read of them works.
+  let reconcileOwed = false;
+
   registerHandler(CHANNELS.cloudLoginStart, async (event, payload) => {
     assertTrustedSender(event);
     const input = CloudLoginStartPayload.parse(payload ?? {});
@@ -246,7 +267,12 @@ export function registerCloudIpcHandlers<
       // cleared: the immediate broadcast says where the session is going, so
       // a same-account rotation carries the same key and mounted views keep
       // their rows instead of reading a signed-out interim as a switch.
-      const incomingKey = chatShareSessionKey(await cloudLogin().credentials());
+      // A read that fails here fails again below, which this handler reports.
+      const incomingKey = chatShareSessionKey(
+        await cloudLogin()
+          .credentials()
+          .catch(() => null),
+      );
       // A completed login can rotate the bearer token without changing the
       // server or user id. Rebuild every relay-bound engine from the new
       // credential snapshot instead of letting an existing engine keep the
@@ -256,13 +282,20 @@ export function registerCloudIpcHandlers<
         stopEngines: async () => await activity.stopEngines(),
         closeRelayTransportWorkspaces: async () =>
           await closeAllRelayTransportWorkspaces({ accountChanged: true }),
-        refreshCredentialCache: async () => await refreshCredentialCache(),
+        refreshCredentialCache: async () => {
+          reconcileOwed = true;
+          await refreshCredentialCache();
+          reconcileOwed = false;
+        },
         // Attach engines to already-open cloud-enabled workspaces that were
         // opened local-only because no session existed yet.
         reconcileCloud: () => {
           reconcileCloud();
         },
         ...cloudSessionChange(() => incomingKey),
+      }).catch((error: unknown) => {
+        console.error(`[desktop] sign-in saved, change to it failed: ${failureCode(error)}`);
+        throw new Error(SIGN_IN_UNFINISHED, { cause: error });
       });
     }
     return CloudLoginPollResult.parse(result);
@@ -273,6 +306,10 @@ export function registerCloudIpcHandlers<
     const input = CloudStatusPayload.parse(payload ?? {});
     const status = await cloudLogin().status();
     await warmCredentialCache();
+    if (reconcileOwed && currentCredentials() && !dependencies.sessionChanging()) {
+      reconcileOwed = false;
+      reconcileCloud();
+    }
     let workspace: RegistryEntry | undefined;
     let workspaceSecretState: WorkspaceSecretState | undefined;
     if (input.workspaceId) {
@@ -334,7 +371,10 @@ export function registerCloudIpcHandlers<
     assertTrustedSender(event);
     await runCloudLogoutTransition({
       clearCachedCredentials: () => signOutCachedCredentials(),
-      logout: () => cloudLogin().logout(),
+      logout: async () => {
+        const removed = await cloudLogin().logout();
+        if (removed) dependencies.endSession(removed);
+      },
       clearAccountCaches: dependencies.clearAccountCaches,
       stopEngines: () => activity.stopEngines(),
       closeRelayTransportWorkspaces: () =>
@@ -358,6 +398,18 @@ export function registerCloudIpcHandlers<
   registerHandler(CHANNELS.cloudEnableSync, async (event, payload) => {
     assertTrustedSender(event);
     const input = CloudEnableSyncPayload.parse(payload);
+    // Once the home is saved as synced, sync is on whatever fails next: the
+    // engine tries again by itself, and its status says what it waits for.
+    let saved: SyncStatusResult | null = null;
+    // What the log says setup was doing when it stopped.
+    let step = "sign-in";
+    let server = "";
+    let alreadySyncs = false;
+    const status = () => SyncStatusResult.parse(activity.getStatus(input.workspaceId));
+    const afterSaving = (error: unknown) =>
+      console.error(
+        `[desktop] sync is on, but a later step of its setup failed: ${failureCode(error)}`,
+      );
     return withRendererWorkspaceOperation(
       event.sender,
       input.workspaceId,
@@ -390,6 +442,25 @@ export function registerCloudIpcHandlers<
           if (!credentials.relayUrl) {
             throw new Error("Sync requires a relay URL.");
           }
+          server = signedInServerName(credentials);
+          const retry = createSetupRetry({
+            signal: operation.signal,
+            assertCurrent: async () => {
+              operation.assertCurrent();
+              const token = currentCredentials()?.token;
+              if (token === undefined)
+                throw new Error(
+                  "dohc couldn't turn on sync because you're signed out. Sign in, then turn on sync again.",
+                );
+              // A renewed session ends setup too: its requests still carry the old one.
+              if (token !== credentials.token)
+                throw new Error(
+                  "Sync setup stopped because another sign-in replaced this session.",
+                );
+              await assertExpectedSession();
+              operation.assertCurrent();
+            },
+          });
           assertSyncEnrollmentCredentials(workspace, credentials);
           const relay = {
             baseUrl: credentials.relayUrl,
@@ -407,8 +478,10 @@ export function registerCloudIpcHandlers<
             workspace.remote !== undefined &&
             workspaceRemoteMatchesCredentials(workspace.remote, credentials) &&
             activity.isCloudActive?.(workspace.workspaceId) === true;
+          alreadySyncs = keyOnlyUpdate;
           if (!keyOnlyUpdate) {
-            await dependencies.assertCanStartSync(workspace, operation.signal);
+            step = "forms";
+            await dependencies.assertCanStartSync(workspace, operation.signal, retry);
             operation.assertCurrent();
             await assertExpectedSession();
             operation.assertCurrent();
@@ -419,23 +492,30 @@ export function registerCloudIpcHandlers<
               workspace.pausedRemote ||
               ["synced", "unknown"].includes(await readSyncHistory(workspace.rootPath))
             ) {
-              await assertServerKeepsWorkspace(
-                (signal) =>
-                  probeRelayWorkspace({ workspaceId: workspace.workspaceId, relay, signal }),
-                { signal: operation.signal },
-              ).catch((error: unknown) => {
-                if (!(error instanceof RelayWorkspaceUnavailableError)) throw error;
-                throw new RelayClaimRefusedError(
-                  `Sync stopped. ${NOT_ON_SERVER} Your work is still on this computer.`,
-                );
-              });
+              step = "probe";
+              await retry
+                .run(() =>
+                  assertServerKeepsWorkspace(
+                    (signal) =>
+                      probeRelayWorkspace({ workspaceId: workspace.workspaceId, relay, signal }),
+                    { signal: operation.signal },
+                  ),
+                )
+                .catch((error: unknown) => {
+                  if (!(error instanceof RelayWorkspaceUnavailableError)) throw error;
+                  throw new RelayClaimRefusedError(
+                    `Sync stopped. ${NOT_ON_SERVER} Your work is still on this computer.`,
+                  );
+                });
             }
             operation.assertCurrent();
             await assertExpectedSession();
             operation.assertCurrent();
-            await daemonRelay.claim();
+            step = "claim";
+            await retry.run(() => daemonRelay.claim());
             operation.assertCurrent();
           }
+          step = "key";
           const sessions = currentEngineSessions();
           if (!sessions) {
             throw new Error("Rust engine workspace sessions are unavailable.");
@@ -451,9 +531,20 @@ export function registerCloudIpcHandlers<
           await enrollWorkspaceKeyEnvelope({
             workspaceId: workspace.workspaceId,
             dataKey,
-            resume: !keyOnlyUpdate && workspace.pausedRemote !== undefined,
+            // A home already saved here keeps the server's key copy, unless the
+            // person typed a passphrase to replace it.
+            resume:
+              !keyOnlyUpdate &&
+              (workspace.pausedRemote !== undefined ||
+                (workspace.remote !== undefined && input.passphrase === undefined)),
             ...(input.passphrase === undefined ? {} : { passphrase: input.passphrase }),
-            transport: daemonRelay,
+            transport: {
+              ...daemonRelay,
+              // The same wrapped bytes go again, which the server accepts.
+              uploadKeyEnvelope: (envelope) =>
+                retry.run(() => daemonRelay.uploadKeyEnvelope(envelope)),
+              downloadKeyEnvelope: () => retry.run(() => daemonRelay.downloadKeyEnvelope()),
+            },
             installDataKey: async (unwrapped) =>
               await installWorkspaceDataKey(workspace.rootPath, unwrapped),
           });
@@ -462,28 +553,42 @@ export function registerCloudIpcHandlers<
             // Before any file syncs, so no other computer sees a Collection's folder before its records are on the server.
             await assertExpectedSession();
             operation.assertCurrent();
-            await sendCollectionsUp(workspace, credentials);
+            step = "collections";
+            await sendCollectionsUp(workspace, credentials, retry);
             await assertExpectedSession();
             operation.assertCurrent();
+            step = "save";
+            // Read first, so nothing can fail between saving and knowing it.
+            const before = status();
             await setWorkspaceRemote(workspace.workspaceId, {
               serverUrl: credentials.serverUrl,
               ownerUserId: credentials.userId,
             });
+            saved = before;
             // A Collection made here while the others went up stayed here. New ones go to the server from now on.
             sendCollectionsUpLater(workspace);
-            operation.assertCurrent();
-            await activity.enableCloud(workspace);
-            operation.assertCurrent();
+            await activity.enableCloud(workspace).catch(afterSaving);
           }
           if (dataKey !== "missing" || input.passphrase !== undefined) {
             await activity.protectedFilesUnlocked(workspace, {
               confirmed: hasLocalKey || input.passphrase !== undefined,
             });
-            operation.assertCurrent();
           }
-          return SyncStatusResult.parse(activity.getStatus(workspace.workspaceId));
+          return status();
         }),
-    );
+    ).catch((error: unknown) => {
+      if (!saved) {
+        console.error(`[desktop] sync setup stopped: step=${step} ${failureCode(error)}`);
+        throw setupStopped(error, { server, alreadySyncs }) ?? error;
+      }
+      afterSaving(error);
+      try {
+        return status();
+      } catch {
+        // The home closed meanwhile. It syncs again when it opens.
+        return saved;
+      }
+    });
   });
 
   registerOperations<typeof workspaceSyncOperations, Event, Operation>(
