@@ -23,6 +23,11 @@ export function AlertTaps() {
   );
   const alertsState = useSyncExternalStore((alerts ?? none).subscribe, (alerts ?? none).state);
   const handled = useRef<string | null>(null);
+  const recovered = useRef<{
+    readonly tap: string;
+    readonly signIn: SignIn;
+    readonly words: Promise<string | null>;
+  } | null>(null);
   const [failed, setFailed] = useState<ServerProblemKind | null>(null);
   const [attempt, setAttempt] = useState(0);
   /** A reply that wasn't sent, whose question this phone can't open, or can't yet. */
@@ -47,9 +52,18 @@ export function AlertTaps() {
     setLost(null);
     const generation = () => alerts?.generation() ?? null;
     const data = tapData(request);
-    // Saved before anything that can fail, so the words outlast the alert this tap took down.
-    const unsent = reply && recoverReply({ signIn, outbox, drafts, data, reply, generation });
-    void openTap(signIn, data, generation, workspaceList).then((target) => {
+    // Kept before anything that can fail, so the words outlast the alert this tap took down, and once, so Try again
+    // doesn't bring back what the person has since changed or sent.
+    if (recovered.current?.tap !== tap || recovered.current.signIn !== signIn) {
+      const words = reply
+        ? recoverReply({ signIn, outbox, drafts, data, reply, generation })
+        : Promise.resolve(null);
+      recovered.current = { tap, signIn, words };
+    }
+    const { words } = recovered.current;
+    void (async () => {
+      const unsent = await words;
+      const target = await openTap(signIn, data, generation, workspaceList);
       if (handled.current !== tap || !signIn.isCurrent()) return;
       if (target === null || target === "offline" || target === "server-busy") {
         handled.current = null;
@@ -71,7 +85,7 @@ export function AlertTaps() {
           ...(unsent === null ? {} : { answer: target.messageId }),
         },
       });
-    });
+    })();
   }, [
     response,
     signIn,

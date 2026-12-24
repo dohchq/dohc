@@ -117,17 +117,18 @@ async function verifiedAnswer(
 }
 
 /**
- * Keeps an unsent reply's words as a draft of its chat, and gives them to show. Null when the outbox keeps the reply,
- * which its chat shows, or when another account wrote it. An alert shown before dohc ran names its registration.
+ * Keeps an unsent reply's words in its chat's draft, with any already there, and gives them to show once they are on
+ * disk. Null when the outbox keeps the reply, which its chat shows, or when another account wrote it. An alert shown
+ * before dohc ran names its registration. Each call adds the words again, so a tap makes one.
  */
-export function recoverReply(options: {
+export async function recoverReply(options: {
   readonly signIn: Pick<SignIn, "origin" | "userId">;
   readonly outbox: Pick<Outbox, "state">;
-  readonly drafts: Pick<DraftStore, "epoch" | "edit" | "leave">;
+  readonly drafts: Pick<DraftStore, "epoch" | "edit" | "leave" | "save">;
   readonly data: unknown;
   readonly reply: { readonly id: string; readonly text: string };
   readonly generation: () => number | null;
-}): string | null {
+}): Promise<string | null> {
   const { signIn, outbox, drafts, data, reply, generation } = options;
   if (!isFields(data)) return null;
   if (outbox.state().records.some((record) => record.operationId === reply.id)) return null;
@@ -139,6 +140,7 @@ export function recoverReply(options: {
     const holder = { place, epoch: drafts.epoch() };
     drafts.edit(holder, reply.text);
     drafts.leave(holder);
+    await drafts.save();
   }
   return reply.text;
 }

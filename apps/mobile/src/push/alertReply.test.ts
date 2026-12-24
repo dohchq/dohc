@@ -2,7 +2,7 @@ import { chatWords } from "@dohc/interface-words/notices";
 import { describe, expect, it, vi } from "vitest";
 import type { AccountState, SignIn } from "../server/account";
 import { createServerClient } from "../server/client";
-import { createDraftStore } from "../conversation/drafts";
+import { createDraftStore, draftPlace } from "../conversation/drafts";
 import { createOutbox } from "../server/outbox";
 import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
 import { deferred, testServer, type Answer } from "../server/testServer";
@@ -271,19 +271,19 @@ describe("a reply typed in a question's alert", () => {
         generation: () => 4,
       });
     await f.send();
-    expect(recover({ owner: ownerOf(signIn) }, "reply-1")).toBeNull();
-    expect(recover({ owner: ownerOf({ ...signIn, userId: "u-2" }) })).toBeNull();
-    expect(recover({ generation: 3 })).toBeNull();
-    await drafts.save();
+    await expect(recover({ owner: ownerOf(signIn) }, "reply-1")).resolves.toBeNull();
+    await expect(recover({ owner: ownerOf({ ...signIn, userId: "u-2" }) })).resolves.toBeNull();
+    await expect(recover({ generation: 3 })).resolves.toBeNull();
     expect(kept()).toEqual([]);
 
-    expect(recover({ owner: ownerOf(signIn), generation: 3 })).toBe("Tuesday");
-    expect(recover({})).toBe("Tuesday");
-    await vi.waitFor(() =>
-      expect(kept()).toEqual([
-        { workspace_id: "w1", chat_id: "t1", lane: "reply", text: "Tuesday" },
-      ]),
-    );
+    // Beside what the person is typing there, and on disk by the time it's shown, so dohc can close.
+    const place = draftPlace(signIn, "w1", "t1", "reply");
+    drafts.edit({ place, epoch: drafts.epoch() }, "About lunch");
+    await expect(recover({ owner: ownerOf(signIn), generation: 3 })).resolves.toBe("Tuesday");
+    f.disk.crash();
+    expect(kept()).toEqual([
+      { workspace_id: "w1", chat_id: "t1", lane: "reply", text: "Tuesday\n\nAbout lunch" },
+    ]);
   });
 
   it("isn't shown by any of its alerts, which name the account a tap gives it back to", async () => {
