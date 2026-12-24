@@ -2153,6 +2153,17 @@ fn a_film_deleted_by_a_slow_clock_stays_deleted() {
         let [desk, laptop, studio] = &mut computers[..] else {
             unreachable!()
         };
+        // These have the films in one row, from an app. One gets all changes at
+        // once, the other has the first film by then.
+        let [mut attic, mut cellar] =
+            ["attic", "cellar"].map(|name| Computer::new(name, &Relay::default()));
+        for late in [&mut attic, &mut cellar] {
+            for number in [1, 2] {
+                late.keep_whole(number);
+            }
+            late.relay = RelaySyncClient::new(relay.clone());
+        }
+        cellar.pull();
         desk.next += 1_000;
         desk.save("cut.mov", number);
         desk.sync();
@@ -2162,15 +2173,11 @@ fn a_film_deleted_by_a_slow_clock_stays_deleted() {
         laptop.sync();
         settle(&relay, &mut [&mut *studio, &mut *desk, &mut *laptop]);
         assert_everywhere(&[desk, laptop, studio], "film.mov 1");
-        // One that has the films in one row, from an app, gets all at once.
-        let mut attic = Computer::new("attic", &Relay::default());
-        for number in [1, 2] {
-            attic.keep_whole(number);
+        for late in [&mut attic, &mut cellar] {
+            late.pull();
+            assert!(!late.has_parts());
         }
-        attic.relay = RelaySyncClient::new(relay.clone());
-        attic.pull();
-        assert!(!attic.has_parts());
-        assert_everywhere(&[&mut attic], "film.mov 1");
+        assert_everywhere(&[&mut attic, &mut cellar], "film.mov 1");
     }
 }
 
