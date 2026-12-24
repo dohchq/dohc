@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import type { SearchResultsEvent, ImportWorkspaceFilesResult } from "../../ipc/bridgeContract";
@@ -1688,6 +1688,40 @@ it("shows a table's records while a slow one still searches, then says that one 
     api.dataset.mockImplementation(listed);
   }
 }, 10_000);
+
+it("shows a recovered table's records on Try again while another still can't be reached", async () => {
+  const second = async (input: { after?: string; action?: string }) => {
+    const page = (await listed(input)) as { datasets: Record<string, unknown>[] };
+    const [stock] = page.datasets.filter(({ datasetId }) => datasetId === "stock");
+    const other = { ...stock, datasetId: "other", datasetPath: "other/dataset.json" };
+    return stock ? { ...page, datasets: [stock, other] } : page;
+  };
+  let again = false;
+  api.dataset.mockImplementation(async (input) => {
+    const asked = input as unknown as Read & { datasetPath: string };
+    if (asked.action === "cancelInvoke") return { kind: "cancelled" };
+    if (asked.action !== "invoke") return second(input);
+    if (!again) throw Error("The server is away.");
+    return asked.datasetPath.startsWith("other")
+      ? new Promise(() => {})
+      : page([{ id: "r1", status: "Open" }]);
+  });
+  try {
+    render(
+      <WorkspaceSessionProvider workspaceId="home">
+        <CanvasAdd ctx={context()} search close={vi.fn()} />
+      </WorkspaceSessionProvider>,
+    );
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "Ope" } });
+    const failed = await screen.findByText("Some tables couldn’t be searched.");
+    again = true;
+    fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+    // Well before the other table's three seconds are up.
+    await screen.findByRole("button", { name: /^Preview Open/ }, { timeout: 1_500 });
+  } finally {
+    api.dataset.mockImplementation(listed);
+  }
+});
 
 it("stops waiting for a slow table and cancels its search", async () => {
   vi.useFakeTimers({ shouldAdvanceTime: true });

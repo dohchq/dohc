@@ -530,9 +530,15 @@ export function CanvasAdd({
         },
       ),
   });
-  const foundRecords = !canFindRecords
-    ? undefined
-    : (records.value?.items ?? (soFar?.phrase === phrase ? soFar.items : undefined));
+  const foundRecords = useMemo(() => {
+    if (!canFindRecords) return;
+    const last = records.value?.items;
+    if (!records.pending || soFar?.phrase !== phrase) return last;
+    // A new search keeps the last one's records in place and adds what has answered since.
+    const key = (item: LibraryItem) => sourceKey(item.source) + item.recordId;
+    const shown = new Set(last?.map(key));
+    return [...(last ?? []), ...soFar.items.filter((item) => !shown.has(key(item)))];
+  }, [canFindRecords, records.value, records.pending, soFar, phrase]);
   useEffect(() => {
     if (!phrase || phrase.length > 1000) return;
     const searchWork = () => {
