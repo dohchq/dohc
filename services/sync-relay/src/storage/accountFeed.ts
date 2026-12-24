@@ -148,6 +148,34 @@ export function accountFeedFilePaths(
   );
 }
 
+/**
+ * Pages whose newest row on main since the last restore is a delete, newest
+ * first. A row says only that a device deleted the page: a delete that lost to
+ * someone's edit leaves the page in place, so the server's copy decides.
+ */
+export function accountDeletedPageRows(
+  storage: StorageContext,
+  input: { workspaceId: string; before: number; limit: number },
+): Array<{ relaySeq: number; objectId: string }> {
+  return storage.readTx(() =>
+    storage.db
+      .prepare(
+        `SELECT d.relay_seq, d.object_id
+       FROM sync_relay_object_moments d INDEXED BY idx_sync_relay_object_moments_path
+       WHERE d.workspace_id = ? AND d.version_id = 'main' AND d.path IS NULL AND d.relay_seq < ?
+         AND d.relay_seq > (SELECT COALESCE(epoch_log_floor, 0) FROM sync_relay_workspaces WHERE workspace_id = d.workspace_id)
+         AND NOT EXISTS (SELECT 1 FROM sync_relay_object_moments later WHERE later.workspace_id = d.workspace_id
+           AND later.version_id = 'main' AND later.object_id = d.object_id AND later.relay_seq > d.relay_seq)
+         AND (SELECT lower(p.path) LIKE '%.md' FROM sync_relay_object_moments p WHERE p.workspace_id = d.workspace_id
+           AND p.version_id = 'main' AND p.object_id = d.object_id AND p.path IS NOT NULL
+           ORDER BY p.relay_seq DESC LIMIT 1)
+       ORDER BY d.relay_seq DESC LIMIT ?`,
+      )
+      .all(input.workspaceId, input.before, input.limit)
+      .map((row) => ({ relaySeq: Number(row.relay_seq), objectId: String(row.object_id) })),
+  );
+}
+
 /** The journal's accepted edits in (after, through], at most `limit`, in cursor order, with the path each was accepted at. */
 export function accountFeedJournalRows(
   storage: StorageContext,

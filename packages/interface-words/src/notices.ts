@@ -33,6 +33,23 @@ export const noticesWords = {
   marksFailed: "dohc could not save your changes to notices.",
   /** In a mention's row when the read that would offer Reply failed. The row keeps Open, with Try again. */
   targetReadFailed: "dohc could not read this message.",
+  /** The open questions the account's agents asked, answered one after another. */
+  needsYou: "Needs you",
+  /** `more`: the server has, or may have, more than it lists. */
+  questionsNeedYou: (count: number, more: boolean) =>
+    more
+      ? `${count} or more questions need you`
+      : count === 1
+        ? "1 question needs you"
+        : `${count} questions need you`,
+  /** Keeps the question, and any answer begun, for later. */
+  skip: "Skip",
+  skippedQuestions: (count: number) =>
+    count === 1 ? "You skipped 1 question." : `You skipped ${count} questions.`,
+  showSkipped: "Show skipped",
+  questionReadFailed: "dohc could not read this question.",
+  questionsReadFailed: "dohc could not check for open questions.",
+  moreQuestions: "There may be more questions than dohc can list. Check your chats.",
 } as const;
 
 /**
@@ -97,6 +114,19 @@ export const phoneSyncBody: Record<keyof typeof syncProblemSentence, string> = {
   serverNeedsUpdate: `${syncProblemSentence.serverNeedsUpdate} Messages wait on this phone until then.`,
 };
 
+/**
+ * The phone's: what a chat's row and a canvas's Room card say of the agents in it. Working is said only of an agent the
+ * server says runs now.
+ */
+export const agentStateWords = {
+  /** After the agent's name, which is cut short before this is. */
+  isWorking: "is working",
+  manyWorking: (count: number) => `${count} agents working`,
+  /** On an agent's own chat, whose name is already there. */
+  workingHere: "Working",
+  needsYou: "Needs you",
+} as const;
+
 /** A wake's agent: its current name, or "An agent" when no computer declares it now. Never an older name. */
 const wakeAgent = (name: string | null) => name ?? "An agent";
 
@@ -141,6 +171,8 @@ export const chatWords = {
   you: "You",
   /** A message on its way: a request may have reached the server. */
   sending: "Sending",
+  answersSending: (count: number) =>
+    count === 1 ? "1 answer is still sending." : `${count} answers are still sending.`,
   /** The server has answered "pending" for a long time. It may still be saved. */
   stillSending: "Still sending",
   /**

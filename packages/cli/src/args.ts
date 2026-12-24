@@ -2170,6 +2170,8 @@ function jsonVerb<Verb extends JsonRequestCommand["verb"]>(
 
 const workspaceNote =
   "Each verb takes one JSON object that names workspaceId (or - to read the JSON from stdin, recommended in PowerShell on Windows). Find workspaceId in .dohc/manifest.json at the workspace root.";
+const widerAccessNote =
+  "A new app that uses data, one that asks for more than its active approval allows, or one whose approval was removed waits for a person, who approves it in dohc under App access. approve and approveStaged refuse it from the CLI and MCP. Say what is waiting, then stop.";
 const migrationApproval = "Review the result, then approve it with approveMigration.";
 const agentLabelNote =
   "agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.";
@@ -2460,6 +2462,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     notes: [
       "review is unapproved, approved, changed once the source differs from the approval, or unchecked when the source could not be read. sourceError says why.",
       "approval is the approved row, and ended lists this app's rows no longer approved. staged is a staged review that waits on Main; approveStaged takes its stageId.",
+      "accessApproval on a row says who gave the app its access: person, agent, or unknown. An update within that access keeps it. collectionsChanged means the app now uses another Collection than its approval names, or one with newer rules; preparing the same source again takes them. active is false once those rules stopped the approved version.",
       "Reading the source first captures edits not yet saved to history. Set sourceIfApproved to true to skip it for an app with no approval here.",
       "It fails when this computer's approvals or staged reviews can't be read.",
       versionNote,
@@ -2468,7 +2471,9 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
   prepareLocal: {
     summary: "Prepare an app to open on this computer.",
     notes: [
-      "Review the source and any Collection access it asks for, then approve. The app folder holds app.publish.json, or only an index.html with nothing to build, which gets no workspace data.",
+      "Review the source and any Collection access it asks for, then approve an app that stays within its active approval, or a new one that uses no data. The app folder holds app.publish.json, or only an index.html with nothing to build, which gets no workspace data.",
+      "change lists what the build adds to its approval's access and what it drops. approve accepts it only when adds is empty.",
+      widerAccessNote,
       versionNote,
     ],
   },
@@ -2492,6 +2497,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     ],
     notes: [
       "Applies each staged Collection change with durable receipts so interrupted runs resume cleanly, then activates the reviewed app bundle.",
+      widerAccessNote,
       agentLabelNote,
     ],
   },
@@ -2539,6 +2545,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     ],
     notes: [
       "Take approvalId and candidateDigest from prepare, prepareLocal, or reviewReactivation. Append the returned appQuery before the fragment of any link URL, including one returned by createLink.",
+      widerAccessNote,
       "For linkReads, select operationId from the prepared dataset capability's operations and fieldIds from each operation's fields[].fieldId. These selections expose reads to link holders.",
       agentLabelNote,
     ],

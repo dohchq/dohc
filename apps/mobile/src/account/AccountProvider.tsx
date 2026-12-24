@@ -25,6 +25,7 @@ import {
   createWorkspaceCollections,
   type WorkspaceCollections,
 } from "../collections/collectionStore";
+import { createAgentStates, type AgentStates } from "../agents/agentState";
 import { createChatWakes, type ChatWakes } from "../conversation/chatWakeState";
 import { createDraftStore, type DraftStore } from "../conversation/drafts";
 import { createUnsentCaptures, type UnsentCaptures } from "../home/unsentCapture";
@@ -46,6 +47,7 @@ import {
   createNoticeStore,
   type NoticeStore,
 } from "../server/noticeStore";
+import { createOpenQuestions, type OpenQuestionStore } from "../server/openQuestions";
 import { createOpenWorkspace, type OpenWorkspaceState } from "../server/openWorkspace";
 import { createOutbox, type Outbox, type OutboxState } from "../server/outbox";
 import { pendingSignOuts, readGeneration } from "../server/pushRegistration";
@@ -86,8 +88,12 @@ export interface AccountStores {
   readonly data: WorkspaceData | null;
   /** The account's Notices, whichever workspace is open. */
   readonly notices: NoticeStore | null;
+  /** The open questions the account's agents asked, in memory only. It reads while a screen wants it. */
+  readonly questions: OpenQuestionStore | null;
   /** The wakes of the conversations on screen, one sign-in's and open workspace's, in memory only. */
   readonly wakes: ChatWakes | null;
+  /** What the open workspace's chats say of their agents, in memory only. It reads while a screen wants it. */
+  readonly agents: AgentStates | null;
   /** The app running on the phone, in memory only. */
   readonly runner: AppRunner;
   /** The open workspace's published apps. */
@@ -378,6 +384,52 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     };
   }, [wakes]);
 
+  const questions = useMemo(() => (signIn ? createOpenQuestions({ signIn }) : null), [signIn]);
+  useEffect(() => {
+    if (!questions) return;
+    if (AppState.currentState === "background") questions.pause();
+    const subscription = AppState.addEventListener("change", (next) =>
+      next === "background" ? questions.pause() : questions.resume(),
+    );
+    // A Notice that arrives, or goes, can come with a question asked or answered. One only marked read can't.
+    const ids = () => JSON.stringify(notices?.state().notices.map((notice) => notice.noticeId));
+    let listed = ids();
+    const unfollow = notices?.subscribe(() => {
+      const now = ids();
+      if (now === listed) return;
+      listed = now;
+      questions.reread();
+    });
+    return () => {
+      subscription.remove();
+      unfollow?.();
+      questions.stop();
+    };
+  }, [questions, notices]);
+  const agents = useMemo(
+    () =>
+      signIn && data && wakes && questions && notices
+        ? createAgentStates({
+            workspaceId: data.workspaceId,
+            scope: { origin: signIn.origin, accountId: signIn.userId },
+            wakes,
+            questions,
+            notices,
+            outbox,
+          })
+        : null,
+    [signIn, data, wakes, questions, notices, outbox],
+  );
+  useEffect(() => agents?.start(), [agents]);
+  // The list covers only the workspaces that show, so a change to them reads it again.
+  const showing =
+    workspaces.status === "ready"
+      ? JSON.stringify(
+          workspaces.workspaces.filter((w) => w.showOnPhone && w.canOpen).map((w) => w.workspaceId),
+        )
+      : null;
+  useEffect(() => void questions?.reread(), [questions, showing]);
+
   const alerts = useMemo(
     () =>
       signIn && Platform.OS === "ios"
@@ -450,7 +502,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     sharedText,
     data,
     notices,
+    questions,
     wakes,
+    agents,
     runner,
     apps,
     collections,

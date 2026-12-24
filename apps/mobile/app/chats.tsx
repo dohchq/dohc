@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import { ChatsScreen, ServerChats } from "../src/chats/Chats";
 import { useWorkspaces } from "../src/chats/Workspaces";
 import { syncProblem } from "../src/demo";
@@ -13,11 +14,15 @@ const demo = __DEV__ || process.env.EXPO_PUBLIC_DOHC_SAMPLE === "1" ? (require("
 function ChatsFromSample() {
   const { current } = useWorkspaces();
   demo?.useDemoSheet();
+  const sections = useMemo(
+    () => current && (demo?.demoSections(current.sections) ?? current.sections),
+    [current],
+  );
   return (
     <ChatsScreen
       key={current?.id}
       current={current}
-      sections={current?.sections ?? null}
+      sections={sections}
       notice={
         <>
           {current ? null : <NotYet symbol="person.crop.circle.badge.plus" title="First run" />}

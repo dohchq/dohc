@@ -648,7 +648,7 @@ it("runs the outside calls of an app approved on the owner's computer, for the o
   };
   expect(await (await f.http("w/local-apps", { localApp: candidate })).json()).toMatchObject({
     error:
-      "This app calls outside services with a workspace secret. Approve it in the dohc window: open the app and choose Review.",
+      "This app calls outside services with a workspace secret. Approve it in the dohc window: open the app and choose App access.",
   });
   clientKind = "desktop";
   const approved = await f.http("w/local-apps", { localApp: candidate });

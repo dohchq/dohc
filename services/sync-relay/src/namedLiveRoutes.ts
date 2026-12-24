@@ -1102,7 +1102,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
           reserveBytes,
           validationBudget,
           ...(guard ? { guard } : {}),
-          personOnly: ownerBrowser,
+          personOnly: ticketed,
         });
         // A phone or browser stays on its own capture until it reads which room rows the host has saved.
         host =

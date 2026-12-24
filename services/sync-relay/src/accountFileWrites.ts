@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
 import {
+  isCaptureRecoveryOrigin,
   MAX_VERSIONED_BINARY_FILE_BYTES,
   OPERATION_ID_PREFIX,
 } from "@dohc/workspace-contracts/engine";
@@ -30,6 +31,7 @@ import {
   type WriteAuthor,
 } from "@dohc/workspace-engine-client";
 import { currentAccountFeedCursor, hiddenFile } from "./accountFeed";
+import { pathCollisionKey } from "./pathCollisionKey";
 import { badRequest, RelayError, relayError } from "./errors";
 import { liveEditors } from "./liveEditors";
 import { LiveRoomUnsavedError, type LiveRooms } from "./liveRoom";
@@ -172,6 +174,69 @@ export async function assertOutsideCollection(
     batchBytes += bytes;
   }
   await flush();
+}
+
+const EFFECTIVE_DELETE_PAGE = 20;
+
+/**
+ * The delete that left main without this file, and the newest thing recorded
+ * about it. They differ when another device's delete or edit arrived later and
+ * changed nothing here. Null when the file wasn't deleted.
+ */
+export async function effectiveDelete(
+  files: Pick<VersionedLiveAdapter, "listMoments">,
+  workspaceId: string,
+  objectId: string,
+  signal: AbortSignal,
+) {
+  let headMomentId: string | undefined;
+  let beforeMomentOrder: number | undefined;
+  for (;;) {
+    signal.throwIfAborted();
+    const page = await files.listMoments({
+      workspaceId,
+      versionId: "main",
+      objectId,
+      limit: EFFECTIVE_DELETE_PAGE,
+      metadataOnly: true,
+      ...(beforeMomentOrder === undefined ? {} : { beforeMomentOrder }),
+    });
+    headMomentId ??= page.moments[0]?.momentId;
+    const moment = page.moments.find(
+      (m) => !m.syncRecordOnly && !isCaptureRecoveryOrigin(m.metadataOrigin),
+    );
+    if (moment)
+      return moment.operation === "delete" && headMomentId !== undefined
+        ? { moment, headMomentId }
+        : null;
+    if (page.nextBeforeMomentOrder === null) return null;
+    beforeMomentOrder = page.nextBeforeMomentOrder;
+  }
+}
+
+/**
+ * Tells whether a file or folder on main has a path now, in any spelling a disk may hold as one. The server's
+ * copy decides: the relay's own index can keep a name after a settled conflict.
+ */
+export async function namesInUse(
+  files: Pick<VersionedLiveAdapter, "listTextFileMetadata">,
+  workspaceId: string,
+): Promise<(path: string) => boolean> {
+  const fileKeys = new Set<string>();
+  const folderKeys = new Set<string>();
+  const above = (key: string) =>
+    [...key.matchAll(/\//gu)].map((slash) => key.slice(0, slash.index));
+  for (const file of await files.listTextFileMetadata({ workspaceId, versionId: "main" })) {
+    const key = pathCollisionKey(file.path);
+    fileKeys.add(key);
+    for (const folder of above(key)) folderKeys.add(folder);
+  }
+  return (path) => {
+    const key = pathCollisionKey(path);
+    return (
+      fileKeys.has(key) || folderKeys.has(key) || above(key).some((folder) => fileKeys.has(folder))
+    );
+  };
 }
 
 export function parseFields(args: unknown, allowed: readonly string[]): Record<string, unknown> {
@@ -820,6 +885,21 @@ export async function runAccountFileWrite(
           async (): Promise<AccountFileWriteResult | "replay" | null> => {
             const already = await checkExisting();
             if (already) return already;
+            const deleted = await effectiveDelete(files, workspaceId, parsed.objectId, signal);
+            if (deleted?.moment.momentId !== parsed.deleteMomentId) return unavailable();
+            // Read before the name is checked, so a file that takes it after the check is refused.
+            const { latestMomentOrder } = await files.listMoments({
+              workspaceId,
+              versionId: "main",
+              limit: 1,
+              metadataOnly: true,
+            });
+            const taken = await checkExisting();
+            if (taken) return taken;
+            if ((await namesInUse(files, workspaceId))(parsed.path))
+              return refuse("path-exists", "A file with this name already exists.");
+            await assertOutsideCollection(files, workspaceId, parsed.path, rich);
+            await authorize();
             if (replica.root)
               await rm(join(replica.root, parsed.path), { force: true }).catch(() => undefined);
             try {
@@ -830,9 +910,9 @@ export async function runAccountFileWrite(
                 text,
                 publish: true,
                 createOnly: true,
-                expectedPathClearSinceOrder: moment.momentOrder,
+                expectedPathClearSinceOrder: latestMomentOrder,
                 expectedPathClearObjectId: parsed.objectId,
-                expectedPathClearHeadMomentId: parsed.deleteMomentId,
+                expectedPathClearHeadMomentId: deleted.headMomentId,
                 restoreBeforeMomentId: parsed.deleteMomentId,
                 requestId: parsed.requestId,
                 metadata: { origin: "restore", correlationId },

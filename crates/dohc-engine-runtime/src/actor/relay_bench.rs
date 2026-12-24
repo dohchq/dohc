@@ -17,6 +17,7 @@ fn deferred_large_blob_batch_benchmark() {
                     .map(|index| dohc_engine_sync::BlobDownloadSpec {
                         sha256: format!("{index:064x}"),
                         limit_bytes: body_bytes,
+                        part: None,
                     })
                     .collect(),
             };
@@ -25,6 +26,7 @@ fn deferred_large_blob_batch_benchmark() {
                     .map(|index| {
                         Ok(BlobDownloadResponse {
                             bytes: vec![u8::try_from(index).expect("byte"); body_bytes],
+                            parts: None,
                         })
                     })
                     .collect(),

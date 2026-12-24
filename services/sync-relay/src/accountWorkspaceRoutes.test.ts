@@ -96,12 +96,19 @@ describe("the account's workspace list", () => {
     });
   });
 
-  it("says where a phone can send a photo, and nothing of it where it can't", async () => {
+  it("says where a phone can send a photo and list deleted pages, and nothing of either where it can't", async () => {
     const { h } = await relay({ copies: true });
     const { workspaces } = await json(await h(list(account("ana"))));
+    const [hidden] = workspaces as Record<string, unknown>[];
+    expect(hidden).not.toHaveProperty("photoCaptureAvailable");
+    expect(hidden).not.toHaveProperty("deletedFilesAvailable");
     expect(workspaces).toEqual([
-      expect.not.objectContaining({ photoCaptureAvailable: expect.anything() }),
-      expect.objectContaining({ workspaceId: "trip", photoCaptureAvailable: true }),
+      expect.anything(),
+      expect.objectContaining({
+        workspaceId: "trip",
+        photoCaptureAvailable: true,
+        deletedFilesAvailable: true,
+      }),
     ]);
   });
 

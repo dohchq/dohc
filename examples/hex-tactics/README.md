@@ -30,7 +30,7 @@ HexClash is a two-player turn-based hex strategy game built as a workspace examp
 ## Try it
 
 1. Copy `examples/hex-tactics` into a dohc workspace folder named `hex-tactics`.
-2. Stage the app and Collection with `dohc app stage`, then approve the staged review with `dohc app approveStaged` using the returned `stageId` and `reviewDigest` (or use Review app in dohc).
+2. Stage the app and Collection with `dohc app stage`, then open **App access** in dohc and choose **Approve and open**.
 3. Open the app and click **Start demo match**. Select a stack, then click or tap a highlighted hex to lock it and read the combat forecast. Click or tap it again, press Enter, or use the order button to send it. A second tap within 400 ms of locking is ignored, so a double tap never sends an order you have not seen. Between turns, a cover hides the board until the next player clicks **Show map**.
 
 Keyboard: arrow keys move the cursor. Enter or Space selects a stack and locks a target hex. Enter on the locked target sends the order; Space never does. Escape clears, and E ends the turn once no target is locked.

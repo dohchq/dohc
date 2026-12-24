@@ -17,7 +17,7 @@ import {
   validateAppCollectionCreateFields,
   validateAppCollectionSchema,
 } from "@dohc/security-contract/app-collection-checks";
-import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
+import type { AppApprover } from "./appApproval";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import type { JournalDb } from "@dohc/app-backend-runtime/journal";
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
@@ -608,7 +608,7 @@ export function createLocalCollectionApps(options: {
     async activate(
       prepared: LocalAppPrepared,
       signal: AbortSignal,
-      agent: ApprovalAgent | null | undefined,
+      by: AppApprover,
       expectedAuthorityRevision: number | undefined,
       displace: (displaced: LocalAppRow | undefined, commit: () => void) => void,
     ) {
@@ -630,7 +630,7 @@ export function createLocalCollectionApps(options: {
           resourceId: capability.collectionPath,
           publicationId,
           prepared,
-          agent,
+          by,
           ...(expectedAuthorityRevision === undefined ? {} : { expectedAuthorityRevision }),
         },
         signal,

@@ -81,7 +81,14 @@ it("stages an app whose Collections are new in a connected home", async () => {
     const handler = createLocalOwnerAppPublicationHandler({
       // A connected home's Collection host: its apps and Collections are on the server.
       datasetForWorkspace: async () => ({
-        apps: { activate: unused, has: () => false, list: () => [], withdraw: unused },
+        apps: {
+          activate: unused,
+          approval: () => ({ revision: 0, active: null }),
+          checkApproval: () => {},
+          has: () => false,
+          list: () => [],
+          withdraw: unused,
+        },
         appHostKind: () => "server" as const,
         keptDatasetIds: () => [],
         preflightCreate: async () => {},

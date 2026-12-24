@@ -87,9 +87,10 @@ pub use flush::{FileFlusher, Flushed};
 #[cfg(feature = "fault-injection")]
 pub use flush::{FlushEvent, FlushKind};
 pub use large_file::{
-    FILE_PART_BYTES, clear_file_moves, copy_binary_blob, has_large_file_tables,
-    is_deleted_large_file, is_large_file, is_stored_in_parts, large_file_ids, large_file_paths,
-    put_file_blob, record_file_moves, track_large_file, unfinished_file_moves,
+    FILE_PART_BYTES, MAX_ORDINARY_FILE_BYTES, clear_file_moves, copy_binary_blob,
+    drop_unused_file_parts, has_large_file_tables, is_deleted_large_file, is_large_content,
+    is_large_file, is_stored_in_parts, large_file_ids, large_file_paths, put_file_blob,
+    put_file_from_parts, put_file_part, record_file_moves, track_large_file, unfinished_file_moves,
 };
 pub use limits::{
     ENGINE_BUILD, ENGINE_SCHEMA_VERSION, ENGINE_SQLITE_BUSY_TIMEOUT_MS,

@@ -80,6 +80,7 @@ tokio = { version = "1", features = [
   "rt-multi-thread",
   "time",
   "macros",
+  "test-util",
 ] }
 # Scratch workspaces + realistic file/chat fixtures for the search traces. The
 # domain crate creates versions/snapshots + chat threads/messages exactly as the

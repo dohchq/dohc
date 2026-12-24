@@ -220,6 +220,18 @@ pub(super) fn reader_retryable(error: &RuntimeError) -> bool {
     )
 }
 
+/// The reader could not check a note that sync set aside, or an earlier save
+/// of that note.
+pub(super) fn reader_unavailable(error: &RuntimeError) -> bool {
+    matches!(
+        error,
+        RuntimeError::Collab(CollabError::MarkdownReaderUnavailable)
+            | RuntimeError::Sync(SyncError::RetryableState {
+                reason: dohc_engine_sync::READER_UNAVAILABLE
+            })
+    )
+}
+
 /// The reader refused the note as larger than it can check. Asking
 /// again gives the same answer. It keeps the INTERNAL code of the reader's
 /// other final answers: clients read a LIMIT_EXCEEDED refusal as an update the

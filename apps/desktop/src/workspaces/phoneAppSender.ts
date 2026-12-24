@@ -7,7 +7,11 @@ import type { CloudCredentials } from "./cloudCredentialStore";
 import type { CloudSyncSnapshot } from "./relaySyncEngine";
 import { prepareOwnerAppPublication, readLocalAppSource } from "./ownerAppPublication";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
+import { addedAppAccess } from "@dohc/security-contract/app-access";
 import { stripAppGrants } from "@dohc/security-contract/app-grants";
+import type { AppPublicationCandidate } from "@dohc/security-contract/app-publication";
+import { asksFor, keptRule, unreadRules, type KeptRules } from "./appApproval";
+import { resolveDatasetReferences } from "./datasetAddress";
 import { validateUserWritePath } from "@dohc/workspace-core";
 
 const SIGNALS = new Set(SITE_DISCOVERY_FILE_NAMES);
@@ -53,6 +57,12 @@ const OwnerPage = z.object({
       sourceRevision: z.string().optional(),
       ownerState: z.enum(["pending", "current"]).optional(),
       needsRefresh: z.boolean().optional(),
+      datasetCapabilities: z
+        .union([
+          z.array(z.object({ datasetId: z.string(), revision: z.number().int() })),
+          z.literal("unavailable"),
+        ])
+        .optional(),
     }),
   ),
   nextCursor: z.string().nullable(),
@@ -67,6 +77,10 @@ type Failure = {
   needsRefresh?: boolean;
   staleAttempts?: number;
   failedAtMs?: number;
+  /** The approval the app was compared with, so a new one is tried at once. */
+  approvalId?: string;
+  /** Neither allowed on this computer nor on the phone. The app waits, and nothing went wrong. */
+  unapproved?: true;
   reason: string;
   seen?: Seen;
 };
@@ -91,6 +105,9 @@ type Watch = {
   unsent?: Unsent[];
   reported?: { key: string; atMs: number } | "unsupported";
 };
+const UNAPPROVED = "Allow it here first, and dohc sends it to your phone.";
+const STOPPED =
+  "This version isn't approved on this computer, so your phone keeps the version it has. Approve it in App access to send it.";
 const UNREVIEWED =
   "Someone else can edit this app. Open it here and allow it, and dohc sends it to your phone.";
 const REPORT_REFRESH_MS = 24 * 60 * 60_000;
@@ -103,6 +120,26 @@ const seenOf = (version: Version | null | undefined): Seen =>
   version
     ? { publicationId: version.publicationId, ownerState: version.ownerState ?? "current" }
     : null;
+/** The comparison with the approval couldn't run, which says nothing about the app. The next pass tries again. */
+class RulesUnreadError extends Error {}
+/**
+ * Whether the owner approved the app for another list, or newer rules of one, than the phone's version has. A list
+ * the app's source no longer `named` counts for nothing, as this computer can't send the app on it.
+ */
+const approvedNewerRules = (
+  approved: AppPublicationCandidate,
+  { datasetCapabilities }: OwnerRow,
+  named: readonly (string | undefined)[],
+) =>
+  Array.isArray(datasetCapabilities) &&
+  approved.capabilities.some(
+    (cap) =>
+      cap.kind === "dataset" &&
+      named.includes(cap.datasetId) &&
+      !datasetCapabilities.some(
+        (sent) => sent.datasetId === cap.datasetId && sent.revision >= cap.revision,
+      ),
+  );
 const reportable = (appRoot: string) => {
   const path = validateUserWritePath(appRoot);
   return (
@@ -136,6 +173,11 @@ type Publishing = Required<
   >
 >;
 
+export interface PhoneAppApproval {
+  publicationId: string;
+  candidate: AppPublicationCandidate;
+}
+
 export interface PhoneAppSenderDependencies<
   Workspace extends { workspaceId: string },
 > extends Publishing {
@@ -152,13 +194,22 @@ export interface PhoneAppSenderDependencies<
   installId: string;
   admitted(workspace: Workspace, credentials: CloudCredentials): Promise<boolean>;
   /**
-   * Whether this source may open on the owner's phone, where an app they own opens without a
-   * review: nobody else could have written it, or they approved this exact source here.
+   * The app's active approval on this computer, for Main. The phone opens an app its owner sends without a review,
+   * so an app reaches it only with one, and only within it.
    */
-  reviewed(
+  approval(workspace: Workspace, appRoot: string): Promise<PhoneAppApproval | null>;
+  /** Whether nobody else could have written this source. Otherwise only the exact approved source is sent. */
+  soleAuthor(
     workspace: Workspace,
-    app: { appRoot: string; sourceRevision: string; sourcePaths: readonly string[] },
+    app: { appRoot: string; sourcePaths: readonly string[] },
   ): Promise<boolean>;
+  /** Which lists changed rules without giving the app more reach, as `checkKeptRules` answers. */
+  keptRules(
+    workspace: Workspace,
+    held: AppPublicationCandidate,
+    next: AppPublicationCandidate,
+    signal: AbortSignal,
+  ): Promise<KeptRules>;
   sync(workspace: Workspace): Promise<boolean>;
   synced(workspace: Workspace): boolean;
   changed(workspaceId: string): void;
@@ -323,8 +374,10 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
       if (result === null) throw new Error("dohc could not read this workspace. Restart dohc.");
       return result;
     };
-    const post = async (path: string, value: unknown) => {
+    /** With `ended`, asks it last, right before the request, and sends nothing when it says so. */
+    const post = async (path: string, value: unknown, ended?: () => Promise<boolean>) => {
       await admit();
+      if (await ended?.()) return null;
       const init = { method: "POST", signal: deadline(), body: JSON.stringify(value) };
       return (await deps.relayJson(credentials, path, init)) as Version;
     };
@@ -354,13 +407,20 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
       later(workspaceId);
       return true;
     };
-    const activate = (appRoot: string, row: Version) =>
-      post(`${base}/${row.publicationId}/backend/activate`, {
-        authorityRevision: row.authorityRevision,
-      }).catch(async (error: unknown) => {
+    const activate = (appRoot: string, row: Version, ended: () => Promise<boolean>) =>
+      post(
+        `${base}/${row.publicationId}/backend/activate`,
+        { authorityRevision: row.authorityRevision },
+        ended,
+      ).catch(async (error: unknown) => {
         if (!(await moved(appRoot, row.publicationId))) throw error;
       });
-    const send = async (appRoot: string, revision: string, expected: string | null) => {
+    const send = async (
+      appRoot: string,
+      revision: string,
+      expected: string | null,
+      approval: PhoneAppApproval,
+    ) => {
       const { candidate: prepared, files } = await engine((adapter) =>
         prepareOwnerAppPublication({ workspaceId, appRoot }, null, {
           adapter,
@@ -377,21 +437,42 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
       // Agent messages and the work summary stay on the owner's computer, and no one signs in on the phone: the phone
       // gets the app without them.
       const { signIn: _, ...candidate } = stripAppGrants("ownerPhone", prepared);
+      const { kept, unread } = await deps.keptRules(
+        workspace,
+        approval.candidate,
+        candidate,
+        deadline(),
+      );
+      if (unread.length)
+        throw new RulesUnreadError(`${unreadRules(unread)} Choose Try again to send it.`);
+      const added = addedAppAccess(approval.candidate, candidate, (held, next) =>
+        kept.has(keptRule(held, next)),
+      );
+      if (added.length)
+        throw new Error(
+          `It asks to ${asksFor(added)}, which you haven't approved. Approve it in App access, and dohc sends it to your phone.`,
+        );
       await admit();
       for (const file of files) {
         signal.throwIfAborted();
         await deps.upload(credentials, workspaceId, file.sha256, file.bytes, deadline());
       }
+      // Building, uploading and sending take a while, and the approval may have ended or changed meanwhile.
+      const ended = async () => {
+        if ((await deps.approval(workspace, appRoot))?.publicationId === approval.publicationId)
+          return false;
+        later(workspaceId);
+        return true;
+      };
       const request = { audience: "owner", candidate, expectedCurrentPublicationId: expected };
-      const row = await post(base, request).catch(async (error: unknown) => {
+      const row = await post(base, request, ended).catch(async (error: unknown) => {
         if (!(await moved(appRoot, expected))) throw error;
         return null;
       });
-      if (row) {
-        seen = seenOf(row);
-        activePublished.add(appRoot);
-      }
-      if (row?.ownerState === "pending") await activate(appRoot, row);
+      if (!row) return;
+      seen = seenOf(row);
+      activePublished.add(appRoot);
+      if (row.ownerState === "pending") await activate(appRoot, row, ended);
     };
 
     await admit();
@@ -420,12 +501,18 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
         entry.inputs.add(path);
       }
     };
+    // Lists the source can't lead to now aren't there to send, and building the app says why.
+    const namedNow = (references: Parameters<typeof resolveDatasetReferences>[2]) =>
+      engine((adapter) => resolveDatasetReferences(adapter, workspaceId, references, signal)).catch(
+        () => (signal.throwIfAborted(), []),
+      );
     let seen: Seen = null;
     for (const appRoot of apps) {
       await admit();
       let revision: string | null = null;
       const head = newest(published.get(appRoot));
       const stale = head?.needsRefresh === true;
+      let approvalId: string | undefined;
       seen = seenOf(head);
       try {
         const source = await engine((adapter) =>
@@ -435,19 +522,39 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
           ),
         );
         revision = source.sourceRevision;
-        // An approval changes no source, so this failure keeps no revision and every pass asks again.
+        const approval = await deps.approval(workspace, appRoot);
         if (
-          head?.sourceRevision !== revision &&
-          !(await deps.reviewed(workspace, { appRoot, ...source }))
+          head?.sourceRevision !== revision ||
+          head.ownerState === "pending" ||
+          stale ||
+          (approval?.candidate.sourceRevision === revision &&
+            approvedNewerRules(approval.candidate, head, await namedNow(source.datasets)))
         ) {
-          settle(workspaceId, appRoot, { revision: null, reason: UNREVIEWED, seen });
-          continue;
-        }
-        if (head?.sourceRevision !== revision || head.ownerState === "pending" || stale) {
+          // An approval changes no source, so these failures keep no revision and every pass asks again.
+          if (!approval) {
+            settle(workspaceId, appRoot, {
+              revision: null,
+              // One left unfinished never reached the phone.
+              ...(published.get(appRoot)?.current
+                ? { reason: STOPPED }
+                : { reason: UNAPPROVED, unapproved: true }),
+              seen,
+            });
+            continue;
+          }
+          approvalId = approval.publicationId;
+          if (
+            approval.candidate.sourceRevision !== revision &&
+            !(await deps.soleAuthor(workspace, { appRoot, ...source }))
+          ) {
+            settle(workspaceId, appRoot, { revision: null, reason: UNREVIEWED, seen });
+            continue;
+          }
           const kept = entry.failures.get(appRoot);
           const sameFailure =
             kept?.revision === revision &&
             (kept.epoch ?? 0) === datasetEpoch &&
+            kept.approvalId === approvalId &&
             Boolean(kept.needsRefresh) === stale;
           const retryStale =
             sameFailure &&
@@ -458,8 +565,8 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
             kept.seen = seen;
             continue;
           }
-          if (!stale && head?.sourceRevision === revision) await activate(appRoot, head);
-          else await send(appRoot, revision, head?.publicationId ?? null);
+          // One left unfinished goes through the same comparison. The server answers the same build with the same app.
+          await send(appRoot, revision, head?.publicationId ?? null, approval);
         }
         settle(workspaceId, appRoot, null);
       } catch (error) {
@@ -473,8 +580,9 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
             ? (prior.staleAttempts ?? 1) + 1
             : 1;
         settle(workspaceId, appRoot, {
-          revision,
+          revision: error instanceof RulesUnreadError ? null : revision,
           epoch: datasetEpoch,
+          ...(approvalId === undefined ? {} : { approvalId }),
           needsRefresh: stale,
           ...(stale ? { staleAttempts, failedAtMs: Date.now() } : {}),
           reason: errorMessage(error),
@@ -584,10 +692,13 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
       return run(workspaceId);
     },
     notSent(workspaceId: string) {
-      return [...(watches.get(workspaceId)?.failures ?? [])].map(([appRoot, { reason }]) => ({
-        appRoot: appRoot || null,
-        reason,
-      }));
+      return [...(watches.get(workspaceId)?.failures ?? [])].map(
+        ([appRoot, { reason, unapproved }]) => ({
+          appRoot: appRoot || null,
+          reason,
+          ...(unapproved ? { unapproved } : {}),
+        }),
+      );
     },
     run,
   };

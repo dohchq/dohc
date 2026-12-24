@@ -1,4 +1,4 @@
-import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
+import type { AppApprover } from "./appApproval";
 import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { parseAppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import { parseDatasetPath } from "@dohc/security-contract/dataset";
@@ -20,7 +20,7 @@ export interface LocalAppKindAdapter {
   activate(
     prepared: LocalAppPrepared,
     signal: AbortSignal,
-    agent: ApprovalAgent | null | undefined,
+    by: AppApprover,
     expectedAuthorityRevision: number | undefined,
     /** Ends the binding of an approval this one replaces, in the same commit. */
     displace: (displaced: LocalAppRow | undefined, commit: () => void) => void,
@@ -200,11 +200,13 @@ export function createLocalApps({
     async activate(
       prepared: LocalAppPrepared,
       signal: AbortSignal,
-      agent?: ApprovalAgent | null,
+      by: AppApprover,
       expectedAuthorityRevision?: number,
       check?: () => void,
     ) {
       const candidate = parseAppPublicationCandidate(prepared.candidate, APP_PUBLICATION_LIMITS);
+      // Before anything changes, here or on the server, which keeps what it approves. The commit checks again.
+      store.checkApproval(candidate, by);
       const blocked = candidate.external
         ? external
           ? external.unavailable()
@@ -225,10 +227,14 @@ export function createLocalApps({
       const declared = candidate.capabilities[0];
       const result = await byKind[
         !declared ? "unconnected" : declared.kind === "collection-create" ? "collection" : "dataset"
-      ].activate(prepared, signal, agent, expectedAuthorityRevision, displace);
+      ].activate(prepared, signal, by, expectedAuthorityRevision, displace);
       onPublicationChanged?.();
       return result;
     },
+    /** Main's approval of an app root, for comparing another candidate with it. */
+    approval: store.approval,
+    /** Throws when `by` may not give the app what it asks for. */
+    checkApproval: store.checkApproval,
     has: (publicationId: string) => store.has(publicationId),
     history: (appRoot: string, versionId: string) =>
       versionId === "main" ? store.history(appRoot) : [],
@@ -253,6 +259,7 @@ export function createLocalApps({
             : {}),
           ...(value.candidate.agent ? { agent: true as const } : {}),
           ...(value.candidate.signIn ? { signIn: true as const } : {}),
+          accessApproval: store.accessApproval(value.publicationId),
           versionId,
         })),
     /** Only the window turns the switch. */
@@ -308,11 +315,14 @@ export function routeLocalApps(main: LocalApps, preview: LocalApps): LocalApps {
       preview.has(id) ? null : (main.workSummary?.(id, revision) ?? null),
     setWorkSummary: (appRoot, on) => main.setWorkSummary(appRoot, on),
     ...(main.localBudget ? { localBudget: main.localBudget } : {}),
-    activate: (prepared, signal, agent, expectedAuthorityRevision, check) =>
+    approval: (appRoot) => main.approval(appRoot),
+    checkApproval: (candidate, by) =>
+      (candidate.versionId === "main" ? main : preview).checkApproval(candidate, by),
+    activate: (prepared, signal, by, expectedAuthorityRevision, check) =>
       (prepared.candidate.versionId === "main" ? main : preview).activate(
         prepared,
         signal,
-        agent,
+        by,
         expectedAuthorityRevision,
         check,
       ),

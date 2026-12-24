@@ -412,6 +412,9 @@ enum GateScratchAdvance {
 #[derive(Default)]
 pub struct WriterDocCache {
     pub reader_resolver: Option<std::sync::Arc<crate::reader_resolver::ReaderResolver>>,
+    /// While a sync pass applies, whether the Markdown reader failed one of
+    /// its checks. Not cached state.
+    pub pass_check_failed: Option<Cell<bool>>,
     entries: HashMap<DocKey, CacheEntry>,
     owner_drafts: HashMap<DocKey, crate::owner_outbox::draft::CachedOwnerDraft>,
     /// The note the next update to be queued is judged on, for the one note

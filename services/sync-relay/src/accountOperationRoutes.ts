@@ -53,6 +53,7 @@ import type { ActiveRuns } from "./activeRuns";
 import type { ChatWakeWaits } from "./chatWakeRoutes";
 import { badRequest, isServerBusy, notFound, RelayError, relayError } from "./errors";
 import type { PhonePages } from "./phonePages";
+import { runDeletedFiles } from "./deletedFiles";
 import { runPhoneSearch, SearchNeedsTextError } from "./phoneSearch";
 import {
   isPhoneSketchOperation,
@@ -150,6 +151,7 @@ const COMPRESSIBLE_READ_OPS: ReadonlySet<string> = new Set([
   "documentRead",
   "chatContext",
   "searchWorkspace",
+  "deletedFiles",
   "apps",
   "appReview",
   "appSource",
@@ -369,6 +371,7 @@ export function createAccountOperationRoute(options: {
     const docCollectionRead = isPhoneDocumentCollectionReadOperation(route.operation);
     const docCollectionWrite = isPhoneDocumentCollectionWriteOperation(route.operation);
     const write = isPhoneWriteOperation(route.operation);
+    const deletedFiles = route.operation === "deletedFiles";
     const workReferences = route.operation === PHONE_WORK_REFERENCES;
     const shareFileLink =
       options.phoneShareLinks !== undefined && route.operation === PHONE_SHARE_FILE_LINK;
@@ -413,6 +416,7 @@ export function createAccountOperationRoute(options: {
         fileWrite ||
         write ||
         search ||
+        deletedFiles ||
         workReferences ||
         shareFileLink ||
         sketch ||
@@ -606,7 +610,7 @@ export function createAccountOperationRoute(options: {
     if (workReferences)
       return jsonResponse({
         ok: true,
-        result: await runPhoneWorkReferences(storage, {
+        ...(await runPhoneWorkReferences(storage, {
           workspaceId: route.workspaceId,
           userId: caller.userId,
           ownerPhone: caller.clientKind === "phone",
@@ -614,7 +618,7 @@ export function createAccountOperationRoute(options: {
           collections: options.phoneCollections,
           args,
           authorize,
-        }),
+        })),
       });
     if (shareFileLink) {
       const result = runPhoneShareFileLink(storage, options.phoneShareLinks!, {
@@ -862,6 +866,13 @@ export function createAccountOperationRoute(options: {
       );
       return jsonResponse({ ok: true, result, cursor });
     }
+    if (deletedFiles) {
+      const { result, cursor } = await runDeletedFiles(
+        { storage, copies },
+        { owner, workspaceId: route.workspaceId, args, visitor, authorize },
+      );
+      return jsonResponse({ ok: true, result, cursor });
+    }
     const { result, cursor } = await runAccountOperation(
       { storage, copies },
       {
@@ -887,6 +898,7 @@ export function createAccountOperationRoute(options: {
         request.method === "POST" &&
         (isAccountOperation(route.operation) ||
           route.operation === "searchWorkspace" ||
+          route.operation === "deletedFiles" ||
           route.operation === PHONE_WORK_REFERENCES)
       )
         return await withAccountReadDeadline(request.signal, (signal) =>

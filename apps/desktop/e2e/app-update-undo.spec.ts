@@ -194,14 +194,16 @@ test("@app-backend-local undoes an app update that migrated its Collection, from
       publicationId: earlier.publicationId,
     })) as { kind: string; approvalId: string; candidateDigest: string };
     expect(reactivation.kind).toBe("prepared");
-    expect(
-      await cli("appPublication", {
+    // The undone change gave the list other rules, so the CLI leaves the earlier version to the person.
+    await expect(
+      cli("appPublication", {
         action: "approve",
         workspaceId,
         approvalId: reactivation.approvalId,
         candidateDigest: reactivation.candidateDigest,
       }),
-    ).toMatchObject({ kind: "published" });
+    ).rejects.toThrow("Earlier versions");
+    await restoreEarlierVersion(page, widget);
     await expect.poll(appText, { timeout: 20_000 }).toContain("Blue Bottle");
     expect(await appText()).not.toContain("Control Tower 2");
     expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);

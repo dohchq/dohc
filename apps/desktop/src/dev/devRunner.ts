@@ -130,6 +130,8 @@ async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
       prepareMigrationCandidate: (input) => host.prepareMigrationCandidate(input),
       approveMigrationCandidate: (input) => host.approveMigrationCandidate(input),
       discardMigrationCandidate: (input) => host.discardMigrationCandidate(input),
+      // The store is this run's own, with only the empty lists it made. There is no one's data to ask a person about.
+      admitApp: async () => ({ agent: null, window: true }),
       activateApp: (prepared, signal, agent) => host.apps.activate(prepared, signal, agent),
       withExclusiveDatasets: (datasetIds, signal, work) =>
         host.withExclusiveDatasets(datasetIds, signal, (exclusive) =>

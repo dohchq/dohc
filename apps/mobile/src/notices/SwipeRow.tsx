@@ -43,6 +43,7 @@ export function SwipeRow({
   onRight,
   returning,
   heldOpen,
+  enabled = true,
   leftIcon,
   rightIcon,
   children,
@@ -57,6 +58,8 @@ export function SwipeRow({
   returning: boolean;
   /** Design review only: shows the swipe left's action. */
   heldOpen: boolean;
+  /** Off, the row takes no swipe, as while text in it is being edited. Its `dismiss` still works. */
+  enabled?: boolean;
   /** Under the row's left edge, for the swipe right. */
   leftIcon: ReactNode;
   rightIcon: ReactNode;
@@ -131,6 +134,7 @@ export function SwipeRow({
 
   const swipesRight = onRight !== undefined;
   const pan = usePanGesture({
+    enabled,
     activeOffsetX: swipesRight ? [-10, 10] : -10,
     failOffsetX: swipesRight ? undefined : 10,
     // Android doesn't cancel this once the list is scrolling, so a scroll that drifts sideways would swipe a row.

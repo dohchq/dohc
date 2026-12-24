@@ -15,9 +15,10 @@ import {
   phoneWire,
   type WorkDestination,
 } from "@dohc/workspace-contracts/phone-reads";
-import { hiddenFile, pathShown, threadShownByLog } from "./accountFeed";
+import { currentAccountFeedCursor, hiddenFile, pathShown, threadShownByLog } from "./accountFeed";
 import { badRequest, RelayError } from "./errors";
 import type { PhoneApps } from "./phoneApps";
+import { phoneFileChange } from "./phoneFileChanges";
 import type { PhoneCollections } from "./phoneCollections";
 import { hasDatasetAncestor } from "./phoneDocumentCollections";
 import type { SyncRelayStorage } from "./storage";
@@ -83,7 +84,12 @@ function destination(
       return {
         kind: "file",
         path,
-        ...(canvas && target.kind === "file" ? { objectId: target.objectId } : {}),
+        ...(canvas && target.kind === "file"
+          ? {
+              objectId: target.objectId,
+              ...phoneFileChange(storage, { workspaceId, userId, path, objectId: target.objectId }),
+            }
+          : {}),
       };
     case "documentCollection": {
       if (target.versionId !== "main" || !fileShown(path)) return null;
@@ -134,11 +140,13 @@ function destination(
 /**
  * The phone's `workReferences` read: where each asked reference opens, for the workspace's owner. The work-reference
  * store authorizes each one as its other readers do, then the phone narrows it as every other phone read. Every refusal
- * answers the same null.
+ * answers the same null. A canvas read's cursor says which feed changes the answer is sure to hold.
  */
 export async function runPhoneWorkReferences(storage: SyncRelayStorage, input: Reader) {
   const { references, canvas } = parseReferences(input.args);
   const context = storage as StorageContext;
+  const cursor =
+    canvas && input.ownerPhone ? currentAccountFeedCursor(storage, input.workspaceId) : undefined;
   const found = await resolveWorkReferencesInWorkspace(context, {
     workspaceId: input.workspaceId,
     references,
@@ -152,7 +160,7 @@ export async function runPhoneWorkReferences(storage: SyncRelayStorage, input: R
     }),
   );
   await input.authorize();
-  return phoneWire("workReferences", { ok: true, references: answer });
+  return { result: phoneWire("workReferences", { ok: true, references: answer }), cursor };
 }
 
 export type CanvasLibrary = {
