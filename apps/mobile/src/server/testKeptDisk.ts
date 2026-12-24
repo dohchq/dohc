@@ -45,6 +45,8 @@ export interface FileDisk<S> {
   locked: boolean;
   /** Every write statement finds a damaged page, as SQLite reports one. */
   damaged: boolean;
+  /** The next TRUNCATE checkpoint finds a damaged page. */
+  checkpointDamage: boolean;
   /** Fails this many TRUNCATE checkpoints, as a failed flush does. */
   failCheckpoints: number;
   /** Settings this disk's SQLite lacks: setting one does nothing, and reading it back gives no row. */
@@ -153,6 +155,10 @@ function fileDisk<S>(
         call(() => {
           // SQLite answers a setting its build lacks with no row.
           if (disk.ignored.has(/^PRAGMA (\w+)$/.exec(source)?.[1] ?? "")) return [];
+          if (/wal_checkpoint/.test(source) && disk.checkpointDamage) {
+            disk.checkpointDamage = false;
+            throw new Error("database disk image is malformed");
+          }
           if (/wal_checkpoint/.test(source) && disk.failCheckpoints > 0) {
             disk.failCheckpoints -= 1;
             throw ioError();
@@ -175,6 +181,7 @@ function fileDisk<S>(
     failCommits: null,
     locked: false,
     damaged: false,
+    checkpointDamage: false,
     failCheckpoints: 0,
     ignored: new Set(),
     holdCommits() {

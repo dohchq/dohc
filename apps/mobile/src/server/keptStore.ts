@@ -289,7 +289,7 @@ function createStore(
   async function sweep() {
     if (!unswept || !connection) return;
     unswept = false;
-    await connection.all(CHECKPOINT, []).catch(() => undefined);
+    await connection.all(CHECKPOINT, []).catch(judge);
   }
 
   async function setUp(): Promise<SqlConnection> {

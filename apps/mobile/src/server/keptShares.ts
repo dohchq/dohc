@@ -143,8 +143,6 @@ export function createKeptShares(options: {
     const current = () => signIn === owner && owner.isCurrent() && !held();
     // A name not known to be this account's goes before its own takes its place.
     if (published?.owner !== owner) await withdraw();
-    // A form can put its share's row back, and let go of its place, after the rows are read below.
-    const places = [...open];
     const generation = await store.transaction(async (sql) => {
       await sql.run(
         "INSERT INTO share_inbox (origin, account_id, generation) VALUES (?, ?, ?) ON CONFLICT (origin, account_id) DO NOTHING",
@@ -162,6 +160,8 @@ export function createKeptShares(options: {
         "SELECT id, payload FROM shares WHERE origin = ? AND account_id = ? ORDER BY sequence",
         key,
       );
+    // A form can put its share's row back, and let go of its place, once the rows are read.
+    const places = [...open];
     const have = new Set((await rows()).map((row) => row.id));
     if (!current()) return;
     await publish(owner, generation, new Set([...have, ...places]));
