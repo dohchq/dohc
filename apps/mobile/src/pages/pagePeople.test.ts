@@ -68,15 +68,40 @@ describe("who else has the page open", () => {
   });
 });
 
-it.each<[(string | null)[], number, string, string]>([
-  [["Sam"], 0, "Sam has this open", "Sam has this open."],
-  [[null], 0, "Someone has this open", "Someone has this open."],
-  [["Sam", "Maya"], 0, "Sam and Maya have this open", "Sam and Maya have this open."],
-  [["Sam", null], 0, "Sam and someone else have this open", "Sam and someone else have this open."],
-  [[null, null], 0, "2 people have this open", "2 people have this open."],
-  [["Sam", "Maya", "Lee"], 0, "3 people have this open", "Sam, Maya and Lee have this open."],
-  [["Sam", null], 4, "6 people have this open", "Sam and 5 others have this open."],
-])("says who has it open: %j and %i more", (names, more, short, full) => {
+it.each<[(string | null)[], number, string, string, string]>([
+  [["Sam"], 0, "Sam has this open", "Sam has this open", "Sam has this open."],
+  [[null], 0, "Someone has this open", "Someone has this open", "Someone has this open."],
+  [
+    ["Sam", "Maya"],
+    0,
+    "Sam and Maya",
+    "Sam and Maya have this open",
+    "Sam and Maya have this open.",
+  ],
+  [
+    ["Sam", null],
+    0,
+    "Sam and someone else",
+    "Sam and someone else have this open",
+    "Sam and someone else have this open.",
+  ],
+  [[null, null], 0, "2 people", "2 people have this open", "2 people have this open."],
+  [
+    ["Sam", "Maya", "Lee"],
+    0,
+    "3 have this open",
+    "3 people have this open",
+    "Sam, Maya and Lee have this open.",
+  ],
+  [
+    ["Sam", null],
+    4,
+    "6 have this open",
+    "6 people have this open",
+    "Sam and 5 others have this open.",
+  ],
+])("says who has it open: %j and %i more", (names, more, brief, short, full) => {
+  expect(documentWords.othersHereBriefly(names, more)).toBe(brief);
   expect(documentWords.othersHere(names, more)).toBe(short);
   expect(documentWords.allOthersHere(names, more)).toBe(full);
 });

@@ -79,7 +79,7 @@ export function OthersHere({ people, theme }: { people: PagePeople; theme: Theme
         numberOfLines={1}
         maxFontSizeMultiplier={HEADER_TEXT_SCALE}
       >
-        {documentWords.othersHere(people.names, people.more)}
+        {documentWords.othersHereBriefly(people.names, people.more)}
       </Text>
     </View>
   );
@@ -168,14 +168,16 @@ export const pageStyles = StyleSheet.create({
     right: 40,
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
-    padding: 12,
-    gap: 8,
+    // Five long names in the largest text are taller than a small phone, so it scrolls inside the screen.
+    maxHeight: "94%",
     elevation: 6,
     shadowColor: "#1c1b18",
     shadowOpacity: 0.14,
     shadowRadius: 16,
     shadowOffset: { width: 0, height: 6 },
   },
+  popoverScroll: { flexGrow: 0 },
+  popoverContent: { padding: 12, gap: 8 },
   popoverText: { fontSize: 15, lineHeight: 20 },
   strip: {
     flexDirection: "row",

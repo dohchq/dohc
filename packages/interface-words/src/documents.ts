@@ -31,7 +31,12 @@ const havePageOpen = (names: readonly (string | null)[], more: number, every: bo
 };
 
 export const documentWords = {
-  /** Phone, under a page's title: a name or two, or how many. */
+  /** Phone, beside their initials under a page's title, where a phone has room for little more than two names. */
+  othersHereBriefly: (names: readonly (string | null)[], more: number) =>
+    names.length + more > 2
+      ? `${names.length + more} have this open`
+      : havePageOpen(names, more, false).replace(/ have this open$/u, ""),
+  /** Phone, read with the page's title: a name or two, or how many. */
   othersHere: (names: readonly (string | null)[], more: number) => havePageOpen(names, more, false),
   /** Phone, in the title's explanation: everyone by name. */
   allOthersHere: (names: readonly (string | null)[], more: number) =>

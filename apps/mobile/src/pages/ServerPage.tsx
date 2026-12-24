@@ -25,7 +25,16 @@ import {
   useSyncExternalStore,
 } from "react";
 import { Check, EllipsisVertical, MessageSquare } from "../icons";
-import { Alert, PixelRatio, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import {
+  Alert,
+  PixelRatio,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  View,
+} from "react-native";
 import { KeyboardController, useKeyboardState } from "react-native-keyboard-controller";
 import { PortalHost } from "react-native-teleport";
 import { PageScrollTop } from "../../modules/page-scroll-top";
@@ -1179,7 +1188,10 @@ function PageScreen(props: {
             ].join(", ")}
             accessibilityValue={{
               text: [
-                ...(others ? [documentWords.allOthersHere(others.names, others.more)] : []),
+                // One or two are already named in the label.
+                ...(others && others.names.length + others.more > 2
+                  ? [documentWords.allOthersHere(others.names, others.more)]
+                  : []),
                 explanationOf(markKey),
               ].join(" "),
             }}
@@ -1352,12 +1364,16 @@ function PageScreen(props: {
               { top: 4, backgroundColor: theme.raised, borderColor: theme.raisedLine },
             ]}
           >
-            {others ? (
+            <ScrollView style={styles.popoverScroll} contentContainerStyle={styles.popoverContent}>
+              {others ? (
+                <Text style={[styles.popoverText, { color: theme.ink }]}>
+                  {documentWords.allOthersHere(others.names, others.more)}
+                </Text>
+              ) : null}
               <Text style={[styles.popoverText, { color: theme.ink }]}>
-                {documentWords.allOthersHere(others.names, others.more)}
+                {explanationOf(markKey)}
               </Text>
-            ) : null}
-            <Text style={[styles.popoverText, { color: theme.ink }]}>{explanationOf(markKey)}</Text>
+            </ScrollView>
           </View>
         </Pressable>
       ) : null}

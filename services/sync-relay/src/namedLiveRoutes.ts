@@ -1345,10 +1345,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
             userId: context.userId,
             document: ticket.binding,
             // Not the room's check, which may answer from up to a second ago.
-            assertCurrent() {
-              captured.assertCurrent();
-              if (!namedReaches(context, ticket.binding)) throw new Error("Edit access ended.");
-            },
+            assertCurrent: captured.assertCurrent.bind(captured),
           };
         membership = options.membership?.join({
           ticket,

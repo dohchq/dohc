@@ -777,8 +777,9 @@ doesn't say so:
   agents connect the same way, so a connection doesn't prove a page is on screen.
 - The owner's own agents.
 
-Removing or lowering someone's access takes them out of the answer at once. A browser that vanishes, or signs out, shows until the relay or
-share-web's gateway closes its connection.
+Removing or lowering someone's access takes them out of the answer at once. A
+browser that vanishes, or signs out, shows until the relay or share-web's gateway
+closes its connection.
 
 See the [page people tests](../../services/sync-relay/src/phonePagePeople.test.ts)
 and the [live route tests](../../services/sync-relay/src/namedLiveRoutes.test.ts).
