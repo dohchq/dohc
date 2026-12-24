@@ -1,11 +1,12 @@
 import { documentWords } from "@dohc/interface-words/documents";
-import { LoaderCircle, Lock, TriangleAlert } from "../icons";
+import { LoaderCircle, Lock, TriangleAlert, User } from "../icons";
 import type { ReactNode } from "react";
 import { Platform, StyleSheet, Text, View } from "react-native";
 import { ActionPill } from "../notices/ActionPill";
 import type { Theme } from "../theme";
 import { TOUCH } from "../touch";
 import { HoldScreen } from "../workspace/ListStates";
+import type { PagePeople } from "./pagePeople";
 
 // The page screen's parts: the state mark, the loading cover, and a strip over the text. A sketch draws the last two.
 
@@ -46,6 +47,40 @@ export function Mark({ markKey, theme }: { markKey: MarkKey; theme: Theme }) {
     <View style={pageStyles.mark}>
       {icon}
       <Text style={[pageStyles.markText, { color }]}>{labelOf(markKey)}</Text>
+    </View>
+  );
+}
+
+const FACES = 3;
+/** The most the header's two lines grow with the system's text size, so both fit the bar. */
+export const HEADER_TEXT_SCALE = 1.2;
+
+/** The others who have the page open, where a mark would be: an initial each, then the words. */
+export function OthersHere({ people, theme }: { people: PagePeople; theme: Theme }) {
+  const unnamed = Array<null>(Math.min(people.more, FACES)).fill(null);
+  return (
+    <View style={[pageStyles.mark, pageStyles.others]}>
+      {[...people.names, ...unnamed].slice(0, FACES).map((name, index) => (
+        <View
+          key={index}
+          style={[pageStyles.face, { backgroundColor: theme.panel2, borderColor: theme.outline }]}
+        >
+          {name ? (
+            <Text style={[pageStyles.initial, { color: theme.ink }]} allowFontScaling={false}>
+              {[...name][0]!.toUpperCase()}
+            </Text>
+          ) : (
+            <User size={9} color={theme.muted} strokeWidth={2.5} />
+          )}
+        </View>
+      ))}
+      <Text
+        style={[pageStyles.markText, pageStyles.here, { color: theme.muted }]}
+        numberOfLines={1}
+        maxFontSizeMultiplier={HEADER_TEXT_SCALE}
+      >
+        {documentWords.othersHereBriefly(people.names, people.more)}
+      </Text>
     </View>
   );
 }
@@ -115,6 +150,17 @@ export const pageStyles = StyleSheet.create({
   name: { fontSize: 17, fontWeight: "600" },
   mark: { flexDirection: "row", alignItems: "center", gap: 4 },
   markText: { fontSize: 12, fontWeight: "500" },
+  others: { maxWidth: "100%" },
+  here: { flexShrink: 1 },
+  face: {
+    width: 16,
+    height: 16,
+    borderRadius: 8,
+    borderWidth: StyleSheet.hairlineWidth,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  initial: { fontSize: 9, fontWeight: "700" },
   popover: {
     position: "absolute",
     alignSelf: "center",
@@ -122,13 +168,16 @@ export const pageStyles = StyleSheet.create({
     right: 40,
     borderRadius: 14,
     borderWidth: StyleSheet.hairlineWidth,
-    padding: 12,
+    // Five long names in the largest text are taller than a small phone, so it scrolls inside the screen.
+    maxHeight: "94%",
     elevation: 6,
     shadowColor: "#1c1b18",
     shadowOpacity: 0.14,
     shadowRadius: 16,
     shadowOffset: { width: 0, height: 6 },
   },
+  popoverScroll: { flexGrow: 0 },
+  popoverContent: { padding: 12, gap: 8 },
   popoverText: { fontSize: 15, lineHeight: 20 },
   strip: {
     flexDirection: "row",

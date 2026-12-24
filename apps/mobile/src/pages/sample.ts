@@ -126,17 +126,29 @@ const LINEAGE = "sample";
  * has opened live.
  */
 export const samplePageOps: SampleOps = (name, args) =>
-  name !== "openPage"
-    ? undefined
-    : args.path === LIVE_PAGE
-      ? {
-          status: "ready",
-          objectId: OBJECT_ID,
-          lineageClaimId: LINEAGE,
-          ticket: "sample",
-          editorLimits: LIMITS,
-        }
-      : { status: "refused", reason: "live-document-without-lineage" };
+  name === "pagePeople"
+    ? { ok: true, people: [], more: 0 }
+    : name !== "openPage"
+      ? undefined
+      : args.path === LIVE_PAGE
+        ? {
+            status: "ready",
+            objectId: OBJECT_ID,
+            lineageClaimId: LINEAGE,
+            ticket: "sample",
+            editorLimits: LIMITS,
+          }
+        : { status: "refused", reason: "live-document-without-lineage" };
+
+/** Who has the packing list open: one more person at each read, so a test can tell how often it was read. */
+export function createSamplePeople(): SampleOps {
+  const people = ["Sam", "Maya", null, "Lee", "Ana"].map((name) => ({ name }));
+  let reads = 0;
+  return (name, args) =>
+    name === "pagePeople" && args.objectId === OBJECT_ID
+      ? { ok: true, people: people.slice(0, ++reads), more: 0 }
+      : undefined;
+}
 
 const hex = (bytes: ArrayBuffer) =>
   [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");

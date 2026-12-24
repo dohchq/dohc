@@ -42,6 +42,8 @@ const world = vi.hoisted(() => ({
     state: { value, loading: false, stale: false, problem: null, fromCache: false },
   }),
   alerts: [] as { text: string; onPress?: () => void }[][],
+  /** The page whose people the screen asks for. */
+  peopleOf: null as string | null,
 }));
 
 vi.mock("react-native", () => ({
@@ -72,6 +74,7 @@ vi.mock("react-native-teleport", () => ({
   },
 }));
 vi.mock("expo-file-system", () => ({ File: class {} }));
+vi.mock("../conversation/useVisible", () => ({ useVisible: () => true }));
 vi.mock("expo-router", () => {
   const Pass = ({ children }: { children?: ReactNode }) => h("div", null, children);
   const Nothing = () => null;
@@ -128,6 +131,12 @@ vi.mock("./editorFile", () => ({
   cachedEditorHtmlUri: () => "file://editor",
   editorHtmlUri: async () => "file://editor",
   isOutOfSpace: () => false,
+}));
+vi.mock("./pagePeople", () => ({
+  usePagePeople: (_signIn: unknown, _data: unknown, objectId: string | null) => {
+    world.peopleOf = objectId;
+    return null;
+  },
 }));
 vi.mock("./FileCommentsSheet", () => ({ FileCommentsSheet: () => null }));
 vi.mock("./pageParts", () => ({
@@ -189,6 +198,21 @@ const end = async (page: Page) => {
   await act(async () => editorPool.lost(page.id));
   await settle();
 };
+
+it("asks who else is here only while the page is live and not deleted", async () => {
+  await settle();
+  expect(world.peopleOf).toBeNull();
+  const page = await editing();
+  expect(world.peopleOf).toBe("obj-1");
+  world.page = world.read({ kind: "missing", last: "Hello" });
+  await act(async () => page.report(facts("live", 1)));
+  expect(world.peopleOf).toBeNull();
+  world.page = world.read({ kind: "page", markdown: "Hello", objectId: "obj-1" });
+  await act(async () => page.report(facts("live")));
+  expect(world.peopleOf).toBe("obj-1");
+  await act(async () => server.latest().close());
+  expect(world.peopleOf).toBeNull();
+});
 
 it("says the latest edits may be lost when the system ends an editor that still held some", async () => {
   const page = await editing();

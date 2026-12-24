@@ -147,6 +147,32 @@ final class PageEditingTests: XCTestCase {
                    "A tap on the status bar should scroll the page back to the top")
   }
 
+  // Others who have the page open show under its title and are read with it, everyone by name. Each read brings one more
+  // person, so three after 25 seconds in the background means the phone asked once on coming back and never meanwhile.
+  @MainActor
+  func testOthersWithThePageOpenShowUnderItsTitle() {
+    let app = XCUIApplication()
+    app.launchArguments += ["-dohcTestRoute", "page", "-dohcDemo", "page-people"]
+    app.launch()
+    func title(_ words: String) -> XCUIElement {
+      app.buttons.matching(NSPredicate(format: "label == %@", "packing-list.md, Saved, \(words)")).firstMatch
+    }
+    XCTAssertTrue(title("Sam has this open").waitForExistence(timeout: 45), "One person should show under the title")
+    keep(app, "06-one-other")
+    XCTAssertTrue(title("Sam and Maya have this open").waitForExistence(timeout: 20), "A second person should join")
+    keep(app, "06-two-others")
+    XCUIDevice.shared.press(.home)
+    Thread.sleep(forTimeInterval: 25)
+    app.activate()
+    let three = title("3 people have this open")
+    XCTAssertTrue(three.waitForExistence(timeout: 20), "Coming back should ask again")
+    keep(app, "06-three-others")
+    let value = three.value as? String ?? ""
+    XCTAssertTrue(value.hasPrefix("Sam, Maya and someone else have this open."), "The title should name everyone: \(value)")
+    three.tap()
+    keep(app, "06-everyone")
+  }
+
   // Dragging a selection handle down onto the keyboard scrolls the page, so a selection can grow past what's in
   // view. The line sits just above the keyboard; its word's end handle is at the bottom of the line.
   @MainActor

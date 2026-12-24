@@ -25,7 +25,7 @@ import {
 import { chatChannelCreate, chatMessageAppend, chatThreadCreate, sequenced } from "./testing";
 import { relayError } from "./errors";
 import { observeRelayWrites } from "./relayWriteChanges";
-import { type NamedFrameNativeHost } from "./namedLiveFrameHost.js";
+import type { NamedFrameNativeHost, NamedFrameRoomHost } from "./namedLiveFrameHost.js";
 import type { LiveObjectBinding } from "@dohc/live-session-contract/live-object-binding";
 
 vi.mock(import("./namedLiveFrameHost"), async (load) => {
@@ -542,6 +542,91 @@ describe("desktop account session standing", () => {
       expect(desktop.ws.readyState).toBe(WebSocket.CLOSED);
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe("who has a page open", () => {
+  const page = { workspaceId: scope.workspaceId, objectId: binding.objectId };
+
+  it("lists an invited person once while a browser of theirs is on the page", async () => {
+    const f = await fixture();
+    expect(f.routes.peopleOnPage(page)).toEqual([]);
+    const first = f.connect((await f.mint()).token);
+    expect(await first.status).toBe(101);
+    const second = f.connect((await f.mint()).token);
+    expect(await second.status).toBe(101);
+    await vi.waitFor(() => expect(f.routes.peopleOnPage(page)).toEqual([scope.userId]));
+    expect(f.routes.peopleOnPage({ ...page, objectId: "another-page" })).toEqual([]);
+    expect(f.routes.peopleOnPage({ ...page, workspaceId: "another-workspace" })).toEqual([]);
+
+    first.ws.terminate();
+    await first.closed;
+    expect(f.routes.peopleOnPage(page)).toEqual([scope.userId]);
+    second.ws.terminate();
+    await vi.waitFor(() => expect(f.routes.peopleOnPage(page)).toEqual([]));
+  });
+
+  it.each<[string, (f: Awaited<ReturnType<typeof fixture>>) => void]>([
+    ["the workspace's live pages stop", (f) => f.routes.stopWorkspace(scope.workspaceId)],
+    ["their account is deleted", (f) => f.routes.deleteAccount(scope.userId, [])],
+    [
+      "their grant is revoked",
+      (f) =>
+        f.storage.revokeShareGrant({
+          shareId: scope.shareId,
+          grantId: scope.grantId,
+          revokedAtMs: 1000,
+        }),
+    ],
+    [
+      "their grant is lowered to Comment",
+      (f) =>
+        f.storage.retuneNamedShareGrant({
+          shareId: scope.shareId,
+          grantId: scope.grantId,
+          access: "comment",
+          changedAtMs: 1000,
+          guard() {},
+        }),
+    ],
+    ["the relay closes", (f) => f.routes.close()],
+  ])("drops someone the moment %s", async (_, end) => {
+    // A room answers for its editors' access from up to a second ago. This one never looks again.
+    const rooms = {
+      join: (host: NamedFrameRoomHost) => ({ ...host, assertCurrent() {} }),
+    } as unknown as LiveRooms;
+    const f = await fixture(
+      limits,
+      false,
+      undefined,
+      false,
+      false,
+      undefined,
+      0,
+      0,
+      false,
+      undefined,
+      undefined,
+      undefined,
+      rooms,
+    );
+    const browser = f.connect((await f.mint()).token);
+    expect(await browser.status).toBe(101);
+    await vi.waitFor(() => expect(f.routes.peopleOnPage(page)).toEqual([scope.userId]));
+    end(f);
+    expect(f.routes.peopleOnPage(page)).toEqual([]);
+  });
+
+  it("never lists a link's visitor, or a desktop, whose command line and agents connect the same way", async () => {
+    for (const f of [
+      await fixture(limits, true),
+      await fixture(limits, false, undefined, false, true),
+    ]) {
+      const socket = f.connect((await f.mint()).token);
+      expect(await socket.status).toBe(101);
+      await socket.until(() => socket.received.some((frame) => frame.kind === "welcome"));
+      expect(f.routes.peopleOnPage(page)).toEqual([]);
     }
   });
 });
