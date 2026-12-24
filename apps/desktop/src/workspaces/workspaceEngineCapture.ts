@@ -2088,7 +2088,7 @@ export function createDefaultDiskWriter(
         }
         await handle.close();
       },
-      { temporary: temporaryFor(target), syncDirectory: true },
+      { temporary: temporaryFor(target), syncDirectory: true, flush: false },
     );
   }
   return {
