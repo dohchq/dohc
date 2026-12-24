@@ -16,6 +16,8 @@ const ENTER_READ_MS = 100;
 const UNREAD_EDIT_READ_MS = 20;
 /** How long after it takes focus ProseMirror puts its own caret back. A timer set for as long before it runs first. */
 const FOCUS_RESTORE_MS = 20;
+/** A tap focuses the editor within this. The slowest one logged on an iPhone simulator took 106 ms. */
+const TAP_FOCUS_MS = 1_000;
 
 /**
  * Has the editor take the caret where the browser last put it before it shows a change from
@@ -32,7 +34,7 @@ export function caretBeforeRemoteChanges(doc: Y.Doc): Plugin {
   const agent = typeof navigator === "undefined" ? "" : navigator.userAgent;
   const enterMovesCaret = /Android \d/u.test(agent) && /Chrome\/\d/u.test(agent);
   let enterPressedAt = Number.NEGATIVE_INFINITY;
-  let tapped = false;
+  let tappedAt = Number.NEGATIVE_INFINITY;
   let readCaret = () => {};
   return new Plugin({
     props: {
@@ -42,12 +44,12 @@ export function caretBeforeRemoteChanges(doc: Y.Doc): Plugin {
           return false;
         },
         mousedown(view) {
-          tapped = !view.hasFocus();
+          if (view.editable && !view.hasFocus()) tappedAt = Date.now();
           return false;
         },
         focus() {
-          if (tapped) setTimeout(() => readCaret(), FOCUS_RESTORE_MS);
-          tapped = false;
+          if (Date.now() - tappedAt < TAP_FOCUS_MS) setTimeout(() => readCaret(), FOCUS_RESTORE_MS);
+          tappedAt = Number.NEGATIVE_INFINITY;
           return false;
         },
       },
