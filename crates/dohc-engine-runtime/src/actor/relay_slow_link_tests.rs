@@ -24,6 +24,8 @@ struct SlowLink {
     at_once: Mutex<(usize, usize)>,
     /// How long the log takes to answer.
     log_takes: Mutex<Duration>,
+    /// How many fetches have asked for the log.
+    log_asked: Mutex<usize>,
 }
 
 impl SlowLink {
@@ -45,6 +47,7 @@ impl SlowLink {
             refused: Mutex::default(),
             at_once: Mutex::default(),
             log_takes: Mutex::default(),
+            log_asked: Mutex::default(),
         })
     }
 
@@ -148,6 +151,7 @@ impl SlowLink {
     async fn answer(&self, request: RelayIoRequest) -> Result<RelayIoResponse, RelayError> {
         match request {
             RelayIoRequest::Pull(_) => {
+                *self.log_asked.lock().unwrap() += 1;
                 let takes = *self.log_takes.lock().unwrap();
                 tokio::time::sleep(takes).await;
                 Ok(RelayIoResponse::Pull(self.page()))
@@ -547,8 +551,15 @@ async fn goes_on_during(during: During, then: impl AsyncFnOnce(&ActorHandle, &dy
             During::TheNextLog => DEADLINE,
             _ => Duration::ZERO,
         };
+        let asked = *link.log_asked.lock().unwrap();
         begun(&actor, &link, &token).await;
-        as_time_passes(&actor, tokio::time::sleep(Duration::from_secs(1))).await;
+        as_time_passes(&actor, async {
+            while *link.log_asked.lock().unwrap() == asked {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        })
+        .await;
     }
     let close = || {
         supervisor.close(&path).unwrap();
@@ -594,4 +605,41 @@ async fn a_download_stops_when_the_home_closes() {
         let closes = async |_actor: &ActorHandle, close: &dyn Fn()| close();
         assert!(!goes_on_during(during, closes).await, "{during:?}");
     }
+}
+
+/// The app fetches again later after this answer, not after an internal error.
+#[tokio::test(start_paused = true)]
+async fn a_download_that_hears_the_stop_first_answers_that_the_server_is_away() {
+    let _held = hold_clock();
+    let (_scratch, path) = home();
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    let link = SlowLink::new(1, KIB, KIB);
+    let pulls = actor.pulls.clone();
+    let fetch = actor.relay_with_io(
+        AnsweredBy::default(),
+        RelayOperation::FetchPull {
+            workspace_id: "ws".into(),
+            settle_repairs: false,
+        },
+        LeaseRegistry::default(),
+        CancellationToken::new(),
+        None,
+        move |request, token| {
+            let (link, pulls) = (Arc::clone(&link), pulls.clone());
+            async move {
+                if matches!(request, RelayIoRequest::DownloadFile(_)) {
+                    pulls.stop_downloads();
+                    assert!(token.is_cancelled());
+                    return Err(relay_io_cancelled());
+                }
+                link.answer(request).await
+            }
+        },
+    );
+    let fetched = as_time_passes(&actor, fetch).await;
+    assert!(
+        matches!(fetched, Err(RuntimeError::Relay(RelayError::Partitioned))),
+        "{fetched:?}"
+    );
 }

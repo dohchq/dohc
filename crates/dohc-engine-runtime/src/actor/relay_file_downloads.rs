@@ -265,6 +265,8 @@ impl FileDownloads {
                     response.results.remove(0)
                 }
                 Ok(_) => Err(RelayError::InvalidResponse),
+                // The download can hear the stop before this task does.
+                Err(_) if token.is_cancelled() => Err(RelayError::Partitioned),
                 Err(error) => Err(error),
             };
             Downloaded {
