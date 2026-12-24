@@ -541,6 +541,50 @@ describe("App", () => {
     expect(container.textContent).not.toContain(folder);
   });
 
+  it("keeps a canvas's open note when a file that sorts before it arrives", async () => {
+    const folder = "canvas-e98863c7-2b87-4603-a7de-d0905a9c355f";
+    const file = (name: string, hash: string): SharedFile => ({
+      path: `${folder}/${name}`,
+      blobSha256: hash.repeat(64),
+      contentKind: "text",
+    });
+    const before = [file("canvas.dohc.json", "c"), file("notes.md", "b")];
+    const arrived = Promise.withResolvers<Response>();
+    let caughtUp = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn<typeof fetch>(async (input) => {
+        const path = requestPath(input);
+        if (path === "/api/view/meta") return jsonResponse(DEFAULT_META);
+        if (path === "/api/view/current") return currentPage(before, 2);
+        // The page catches up once before it shows, then waits for changes.
+        if (path.startsWith("/api/view/log?since=2&"))
+          return caughtUp++ ? arrived.promise : logOpsPage([], 2);
+        if (path.startsWith("/api/view/log?")) return new Promise<Response>(() => undefined);
+        if (path.startsWith("/api/view/blob/")) return new Response("Fly Friday night.");
+        throw new Error(`Unexpected request: ${path}`);
+      }),
+    );
+    await renderApp();
+    await settle(() => container.querySelector("h1")?.textContent === "notes");
+    const files = [file("Agenda.md", "a"), ...before];
+    arrived.resolve(
+      logOpsPage(
+        [
+          {
+            relaySeq: 3,
+            opKind: "version.create",
+            payload: { forkSnapshots: files },
+            recordedAtMs: 3,
+          },
+        ],
+        3,
+      ),
+    );
+    await settle(() => container.querySelectorAll('[role="treeitem"]').length === 2);
+    expect(container.querySelector("h1")?.textContent).toBe("notes");
+  });
+
   it("scrubs the secret fragment without changing the exchange address", async () => {
     const secret = "s".repeat(43);
     history.replaceState(null, "", `/s/?view=compact#${secret}`);

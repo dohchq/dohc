@@ -44,7 +44,6 @@ import {
   fileTitle,
   fileTree,
   isCanvasDrawing,
-  isCanvasFolder,
   isCanvasLayout,
   loadCurrentState,
   loadLog,
@@ -153,6 +152,8 @@ function accessBadge(meta: ViewMeta): { label: string; reason?: string } {
         reason: "Pages can be edited here. Open another kind of file in dohc to edit it.",
       };
 }
+
+const NO_FILES: SharedFile[] = [];
 
 function isDescriptorFile(path: string): boolean {
   return (
@@ -561,7 +562,11 @@ export function App() {
     state.status === "ready" && state.meta.lastSettledKnown,
   );
   const readySession = state.status === "ready" ? state.session : null;
-  const readyFiles = state.status === "ready" ? state.files : null;
+  const allFiles = state.status === "ready" ? state.files : null;
+  const readyFiles = useMemo(
+    () => allFiles?.filter((file) => !isCanvasLayout(file.path)) ?? null,
+    [allFiles],
+  );
   useEffect(() => {
     readyStateRef.current = state.status === "ready" ? state : null;
   }, [state]);
@@ -749,10 +754,7 @@ export function App() {
 
   const ready = state.status === "ready" ? state : null;
   const meta = ready?.meta ?? null;
-  const files = useMemo(
-    () => (ready?.files ?? []).filter((file) => !isCanvasLayout(file.path)),
-    [ready?.files],
-  );
+  const files = readyFiles ?? NO_FILES;
   const fileMap = useMemo(() => new Map(files.map((file) => [file.path, file])), [files]);
   const rawApp = new URLSearchParams(location.search).get("app");
   const appToOpen = rawApp && PUBLICATION_ID.test(rawApp) ? rawApp : null;
@@ -860,7 +862,8 @@ export function App() {
     }
     if (state.status === "loading") return <Opening />;
   }
-  const tree = withoutCanvasFolder(fileTree(files));
+  const fullTree = fileTree(files);
+  const tree = withoutCanvasFolder(fullTree);
   const several = files.length > 1;
   const filesShown = several && !editing && !appLanding && (narrow ? filesToggled : !filesToggled);
   const selectFile = (path: string) => {
@@ -991,7 +994,7 @@ export function App() {
             ) : namesLink || selected ? (
               <div className="crumbs">
                 {namesLink ? <span>{subject}</span> : null}
-                {segments.slice(isCanvasFolder(segments[0]) ? 1 : 0, -1).map((folder, index) => (
+                {segments.slice(tree === fullTree ? 0 : 1, -1).map((folder, index) => (
                   <span key={index}>{folder}</span>
                 ))}
                 {selected && (several || editing) ? <b>{segments.at(-1)}</b> : null}

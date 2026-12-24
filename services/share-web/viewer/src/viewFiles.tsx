@@ -597,7 +597,8 @@ export function isCanvasLayout(path: string): boolean {
 /** Marks drawn across a canvas. On their own they point at widgets this page doesn't show. */
 export function isCanvasDrawing(path: string): boolean {
   const [folder, name, ...rest] = path.split("/");
-  return isCanvasFolder(folder) && !!name?.startsWith("Drawing-") && rest.length === 0;
+  const id = folder?.slice("canvas-".length);
+  return isCanvasFolder(folder) && name === `Drawing-${id}.excalidraw` && rest.length === 0;
 }
 
 /** The files of the only canvas shared, without the folder around them. */
