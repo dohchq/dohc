@@ -43,7 +43,11 @@ import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { CopyButton, type CopySecret } from "../ui/CopyButton";
 import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
-import { changesUploading, filesSyncedAtMs } from "../workbench/WorkspaceSyncStatus";
+import {
+  changesUploading,
+  filesSyncedAtMs,
+  UPDATE_REQUIRED_LABEL,
+} from "../workbench/WorkspaceSyncStatus";
 import { CloudAccountRow } from "./CloudAccountRow";
 import { CloudUsageRow } from "./CloudUsageRow";
 import { PhoneConnectRow } from "./PhoneConnectRow";
@@ -287,7 +291,8 @@ export function CloudSyncSettings(props: {
         setSyncError(reason);
         return;
       }
-      if (here() && /passphrase/i.test(message)) {
+      // Without the quoted names, which can say "passphrase" too.
+      if (here() && /passphrase/i.test(message.replace(/[“"].*[”"]/gsu, ""))) {
         const nextPurpose = /unlock/i.test(message) ? "unlock" : "protect";
         setPrompt({ purpose: nextPurpose, ...options });
         // When enabling sync triggered the prompt before the user saw a field,
@@ -805,6 +810,7 @@ export function CloudSyncSettings(props: {
 function SyncProgressLine(props: { status: SyncStatusResult | null; starting: boolean }) {
   const { status } = props;
   const words = () => {
+    if (status?.updateRequired) return UPDATE_REQUIRED_LABEL[status.updateRequired];
     if (status?.state === "sync-failed")
       return status.syncFailure?.cause === "server-unreachable" ? SERVER_UNREACHABLE_KEEPS : null;
     const uploaded = status ? changesUploading(status) : undefined;

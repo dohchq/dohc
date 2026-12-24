@@ -748,7 +748,8 @@ export function createWorkspaceActivity(
         if (readyTimer) clearTimeout(readyTimer);
       }
       if (state.entry !== entry) return statusFor(workspace, state);
-      const engine = options.engineFor?.(workspace, entry.capture) ?? null;
+      // A sign-in that finished meanwhile already gave this home its engine.
+      const engine = entry.engine ? null : (options.engineFor?.(workspace, entry.capture) ?? null);
       if (engine) {
         entry.engine = engine;
         sendWorkspaceName(workspace);
@@ -914,7 +915,11 @@ export function createWorkspaceActivity(
       entry.engine = null;
     }
     const engine = options.engineFor?.(workspace, entry.capture, engineOptions) ?? null;
-    if (!engine) throw new Error("Cloud sync requires a signed-in server session");
+    if (!engine) {
+      // The home may be saved as synced by now, which its status has to show.
+      notify({ workspaceId: workspace.workspaceId });
+      throw new Error("Cloud sync requires a signed-in server session");
+    }
     entry.engine = engine;
     sendWorkspaceName(workspace);
     try {

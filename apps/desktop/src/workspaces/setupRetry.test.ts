@@ -10,7 +10,7 @@ import {
 import { CollectionMoveUnfinishedError } from "../ipc/errorWords";
 import { RelayBusyError, RelayLimitReachedError } from "./engineRelayClient";
 import { keepRetryAfter } from "./retryAfter";
-import { createSetupRetry, failureCode, setupStopped } from "./setupRetry";
+import { collectionStopped, createSetupRetry, failureCode, setupStopped } from "./setupRetry";
 
 const host = "sync.example.test";
 const refused = (status: number, retryAfter?: string) =>
@@ -155,6 +155,20 @@ describe("a request of sync setup", () => {
     expect(tries).toEqual([0]);
   });
 
+  it("sends nothing once the window or the sign-in changed, not even a first try", async () => {
+    const { run, assertCurrent, controller } = setup();
+    const changed = new Error("changed");
+    assertCurrent.mockRejectedValueOnce(changed);
+    const first = run([]);
+    expect(await first.outcome).toEqual({ error: changed, at: 0 });
+    expect(first.tries).toEqual([]);
+
+    controller.abort(changed);
+    const second = run([]);
+    expect(await second.outcome).toEqual({ error: changed, at: 0 });
+    expect(second.tries).toEqual([]);
+  });
+
   it("stops a wait at once when the home closes", async () => {
     const { run, controller } = setup();
     const { outcome, tries } = run([refused(429, "20")]);
@@ -180,6 +194,20 @@ it("says why setup stopped, what to do, and which Collection can't change until 
   expect(words(new RelayUnreachableError())).toBe(
     `dohc couldn't turn on sync because it can't reach ${host}. Check your connection, then turn on sync again.`,
   );
+});
+
+it("says a Collection is read-only whatever stopped its move", () => {
+  const words = (error: unknown, readOnly: boolean) =>
+    collectionStopped(error, { server: host, name: "Tasks", readOnly }).message;
+  expect(words(refused(429), true)).toBe(
+    `dohc couldn't turn on sync because ${host} is busy. Wait a minute, then turn on sync again. “Tasks” is read-only until then.`,
+  );
+  const full = new Error("The server is full.");
+  expect(words(full, false)).toBe(
+    `dohc could not start syncing this workspace because it could not move Collection "Tasks" to ${host}. The server is full.`,
+  );
+  expect(words(full, true)).toBe(`${words(full, false)} “Tasks” is read-only until it moves.`);
+  expect(collectionStopped(full, { server: host, name: "Tasks", readOnly: true }).cause).toBe(full);
 });
 
 it("logs a failure's kind and codes, never its words", () => {

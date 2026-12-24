@@ -963,10 +963,13 @@ export function createRemoteDatasetTransferTarget(input: {
         session.assertCurrent();
         const confirmed = completed(
           await status(value.transferId, signal).catch((refusal: unknown) => {
-            // An ended session or lost access says more than the answer that didn't arrive.
+            // An ended session, lost access or a busy server says more than the answer that didn't arrive.
+            const status = refusal instanceof Error && "status" in refusal ? refusal.status : null;
+            const answered = error instanceof Error && "status" in error;
             if (
               refusal instanceof RelaySessionError ||
-              (refusal instanceof Error && "status" in refusal && refusal.status === 403)
+              status === 403 ||
+              (status === 429 && !answered)
             )
               throw refusal;
             return null;

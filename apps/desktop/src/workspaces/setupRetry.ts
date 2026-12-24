@@ -68,8 +68,8 @@ export interface SetupRetry {
 }
 
 /**
- * The request must be safe to send twice. No try starts later than 30 s after
- * the first failure; a server that asks for a longer wait ends setup at once.
+ * The request must be safe to send twice. No try is planned for later than 30 s
+ * after the first failure; a server that asks for a longer wait ends setup at once.
  */
 export function createSetupRetry(input: {
   signal: AbortSignal;
@@ -99,6 +99,8 @@ export function createSetupRetry(input: {
       let firstFailure: number | undefined;
       let next = FIRST_WAIT_MS;
       for (;;) {
+        input.signal.throwIfAborted();
+        await input.assertCurrent();
         try {
           return await request();
         } catch (error) {
@@ -126,6 +128,22 @@ function waitWords(milliseconds: number | undefined): string {
   if (minutes < 60) return `Wait ${minutes} minutes`;
   const hours = Math.ceil(minutes / 60);
   return hours === 1 ? "Wait an hour" : `Wait ${hours} hours`;
+}
+
+/** What the person reads when setup stops at a Collection it could not move. `readOnly`: its move has started. */
+export function collectionStopped(
+  error: unknown,
+  input: { server: string; name: string; readOnly: boolean },
+): Error {
+  const { server, name } = input;
+  const stopped = setupStopped(error, { server, ...(input.readOnly ? { readOnly: name } : {}) });
+  if (stopped) return stopped;
+  const reason = error instanceof Error ? error.message : String(error);
+  const readOnly = input.readOnly ? ` “${name}” is read-only until it moves.` : "";
+  return new Error(
+    `dohc could not start syncing this workspace because it could not move Collection "${name}" to ${server}. ${reason}${readOnly}`,
+    { cause: error },
+  );
 }
 
 /**

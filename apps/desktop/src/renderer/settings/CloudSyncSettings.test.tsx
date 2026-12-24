@@ -138,8 +138,11 @@ describe("CloudSyncSettings", () => {
       /^Files synced as of /,
     );
     // A conflict hides a failed upload, which leaves its count behind.
-    for (const state of ["conflict", "update-required"] as const)
-      expect(line({ ...status, state, uploadedChangeCount: 500 })).toBeNull();
+    expect(line({ ...status, state: "conflict", uploadedChangeCount: 500 })).toBeNull();
+    // Sync can stop for an update right after it turns on, with only a Notices row.
+    const update = { ...status, state: "update-required" as const, uploadedChangeCount: 500 };
+    expect(line({ ...update, updateRequired: "app" })).toBe("Update dohc to sync");
+    expect(line({ ...update, updateRequired: "server" })).toBe("Server needs an update");
     // An edit on its way, or one held back, isn't synced, whenever the last sync was.
     const synced = { ...status, state: "synced" as const, lastSyncedAtMs: PAUSED_AT };
     expect(line({ ...synced, state: "syncing" })).toBe("Syncing…");
@@ -436,6 +439,17 @@ describe("CloudSyncSettings", () => {
     rerender(page({ ...SIGNED_IN, syncPause: PAUSE_BY_YOU }));
     expect(screen.getByTestId("cloud-sync-paused")).toBeTruthy();
     expect(screen.queryByTestId("cloud-sync-stopped")).toBeNull();
+  });
+
+  it.each([
+    "dohc couldn't turn on sync because dohc Drive is busy. Wait a minute, then turn on sync again. “Passphrases” is read-only until then.",
+    'dohc could not start syncing this workspace because it could not move Collection "My passphrase list" to dohc Drive. The server is full.',
+  ])("asks for no passphrase because a Collection's name has the word (%s)", async (reason) => {
+    bridgeMock.cloudEnableSync.mockRejectedValueOnce(new Error(reason));
+    render(<CloudSyncSettings workspaceId="ws-1" cloud={cloud(SIGNED_IN)} />);
+    fireEvent.click(syncSwitch());
+    expect((await screen.findByTestId("cloud-sync-stopped")).textContent).toBe(reason);
+    expect(screen.queryByTestId("cloud-sync-passphrase")).toBeNull();
   });
 
   it.each(["another account", "another workspace"])(

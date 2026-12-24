@@ -27,6 +27,7 @@ import { createLocalDatasetHost } from "./localDatasetHost";
 import { createRelayShareJson } from "./relayShareJson";
 import type { RelayShareCredentials } from "./relayShareResponses";
 import { createDatasetAuthorityRouter, createRemoteDatasetData } from "./remoteDataset";
+import { keepRetryAfter, retryAfterMs } from "./retryAfter";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
 const definition: DatasetDefinition = {
@@ -634,6 +635,26 @@ describe("sync setup's send", () => {
       id(1),
     ]);
     expect(await ownerInvoke(id(5), "owner-list")).toMatchObject({ result: [{ name: "Owner" }] });
+    controller.abort();
+  });
+
+  it("keeps the wait the server asks for when it refuses the check after a lost answer", async () => {
+    let lost = false;
+    const { sendUp, controller } = await collectionOnThisComputer({
+      async relay(path, init, send) {
+        if (lost && init.method === "GET")
+          throw keepRetryAfter(
+            refused(429),
+            new Response(null, { headers: { "retry-after": "120" } }),
+          );
+        if (!importing(path, init)) return send(init);
+        lost = true;
+        throw new TypeError("terminated");
+      },
+    });
+    const error = (await sendUp({ retry: retry(1) })).get(id(1));
+    expect(error).toMatchObject({ cause: { status: 429 } });
+    expect(retryAfterMs((error as Error).cause)).toBe(120_000);
     controller.abort();
   });
 

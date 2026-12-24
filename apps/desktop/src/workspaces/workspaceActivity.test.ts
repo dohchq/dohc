@@ -789,6 +789,48 @@ describe("workspaceActivity cloud sync nudge", () => {
       },
     );
 
+    it("runs one engine when a sign-in finishes while the home opens", async () => {
+      let ready!: () => void;
+      const watching = new Promise<void>((resolve) => (ready = resolve));
+      const observing = vi.fn((...input: Parameters<typeof idleObservation>) => ({
+        ...idleObservation(...input),
+        ready: watching,
+      }));
+      const [first, second] = [engine(), engine()];
+      const built = [first, second];
+      const build = () => built.shift() as never;
+      const service = createPhysicalWorkspaceActivity(() => {}, {
+        observationFor: observing,
+        cloudStateFor: () => ({}),
+        engineFor: build,
+      });
+      const state = new WorkspaceActivityState();
+      const opening = service.open(workspace(), state);
+      await vi.waitFor(() => expect(observing).toHaveBeenCalled());
+      service.reconcileCloud(state, build, false);
+      expect(first.start).toHaveBeenCalledOnce();
+      ready();
+      await opening;
+      expect(second.start).not.toHaveBeenCalled();
+      await service.stop(state);
+      expect(first.stop).toHaveBeenCalledOnce();
+    });
+
+    it("tells every window when a saved home has no engine to run", async () => {
+      const notify = vi.fn();
+      const service = createPhysicalWorkspaceActivity(notify, {
+        observationFor: idleObservation,
+        cloudStateFor: () => ({}),
+        engineFor: () => null,
+      });
+      const state = new WorkspaceActivityState();
+      await service.open(workspace(), state);
+      notify.mockClear();
+      await expect(service.enableCloud(workspace(), state)).rejects.toThrow();
+      expect(notify).toHaveBeenCalledExactlyOnceWith({ workspaceId: "activity-test" });
+      await service.stop(state);
+    });
+
     it("keeps an engine that tries again by itself", async () => {
       const first = engine();
       const { service, state, next } = await opened(first);

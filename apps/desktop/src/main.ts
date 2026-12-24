@@ -810,7 +810,7 @@ import {
   isCollectionFilePath,
   relayFetchWithTimeout,
 } from "./workspaces/sharedChannels";
-import { setupStopped } from "./workspaces/setupRetry";
+import { collectionStopped } from "./workspaces/setupRetry";
 import {
   accountReadReplicationOwner,
   resolveChatRelayIdentity,
@@ -11763,16 +11763,11 @@ function registerIpcHandlers(): AgentDoors {
       for (const [datasetId, error] of unsent) {
         // A changed window or sign-in says more than the move it stopped.
         await retry.assertCurrent();
-        const name = collectionName(local, datasetId);
-        const server = signedInServerName(credentials);
-        const started = local.transferStatus(datasetId)?.state === "ready";
-        const stopped = setupStopped(error, { server, ...(started ? { readOnly: name } : {}) });
-        if (stopped) throw stopped;
-        const reason = error instanceof Error ? error.message : String(error);
-        throw new Error(
-          `dohc could not start syncing this workspace because it could not move Collection "${name}" to ${server}. ${reason}`,
-          { cause: error },
-        );
+        throw collectionStopped(error, {
+          server: signedInServerName(credentials),
+          name: collectionName(local, datasetId),
+          readOnly: local.transferStatus(datasetId)?.state === "ready",
+        });
       }
     },
     sendCollectionsUpLater: (workspace) => {
