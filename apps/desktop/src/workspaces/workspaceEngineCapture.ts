@@ -2745,12 +2745,81 @@ export function createWorkspaceEngineCapture(
     if (stopped) {
       return Promise.reject(new Error(`Workspace engine is shutting down (${context}).`));
     }
+    syncAhead = null;
     const result = chain.then(task);
     chain = result.then(
       () => undefined,
       () => undefined,
     );
     return result;
+  }
+
+  // The relay sync that notes opened now wait behind, with no other requested
+  // work in between. Its full check reads every file, which takes seconds in a
+  // large home, and most notes need nothing from it.
+  type SyncAhead = {
+    // The paths the sync just wrote, only while their full check runs.
+    checking: ReadonlySet<string> | null;
+    waiting: Set<() => Promise<void>>;
+    opening: Promise<void>;
+  };
+  let syncAhead: SyncAhead | null = null;
+
+  // Opens a note in its turn, or earlier: while the sync ahead of it waits on its
+  // full check. Its turn stays on the chain, so later work still runs after it.
+  function enqueueOpen<T>(path: string, open: () => Promise<T>): Promise<T> {
+    const sync = stopped ? null : syncAhead;
+    if (!sync) return enqueueResult("open ydoc session", open);
+    return new Promise<T>((resolve, reject) => {
+      let opened: Promise<T> | null = null;
+      const openOnce = () => (opened ??= open());
+      enqueueResult("open ydoc session", openOnce).then(resolve, reject);
+      syncAhead = sync;
+      const openEarly = async () => {
+        if (!sync.checking || sync.checking.has(path)) return;
+        if (!(await opensWithoutCheck(path))) return;
+        sync.waiting.delete(openEarly);
+        resolve(openOnce());
+        await opened!.catch(() => undefined);
+      };
+      sync.waiting.add(openEarly);
+      if (sync.checking) sync.opening = sync.opening.then(openEarly);
+    });
+  }
+
+  // Whether the full check has nothing to add to `path`: its file is what History
+  // has, no earlier session still holds it, and no outside change to it waits to
+  // be recorded. Any doubt means the note opens in its turn.
+  async function opensWithoutCheck(path: string): Promise<boolean> {
+    if (liveYDocSessions.has(path) || outsideWritesUnrecorded.has(path)) return false;
+    const matches = async () => {
+      const engine = await engineStore();
+      const versionId = await activeVersionIdOf(engine);
+      const head = await engine.readTextFile({ workspaceId, versionId, path });
+      if (!head) return false;
+      const disk = await digestSettledFile(rootPath, path);
+      return disk.kind === "sha256" && disk.sha256 === head.sha256;
+    };
+    return options.rustEngineSessions
+      .withRetryBudget(YDOC_OPEN_RETRY_DEADLINE_MS, matches, ydocOpenAbort.signal)
+      .catch(() => false);
+  }
+
+  // The full check after a relay page. Waiting notes it did not write open
+  // meanwhile, one at a time, and the sync goes on once the last one has.
+  async function checkRelayPage(
+    engine: CaptureVersionedTextStore,
+    sync: SyncAhead,
+    written: ReadonlySet<string>,
+  ): Promise<void> {
+    sync.checking = written;
+    for (const openEarly of sync.waiting) sync.opening = sync.opening.then(openEarly);
+    try {
+      await engine.reconcileCapture?.();
+    } finally {
+      sync.checking = null;
+      await sync.opening;
+    }
   }
 
   // Keeps live notes from opening while `work` closes them, and after it until
@@ -4018,14 +4087,16 @@ export function createWorkspaceEngineCapture(
     // failed there — holding the chain for that ladder and rejecting with a
     // rebind error the surface reads as an ordinary fallback, which is the
     // writable plain editor this bound exists to prevent.
-    return enqueueResult("open ydoc session", () => {
+    const open = async () => {
       ydocOpenAbort.signal.throwIfAborted();
       return options.rustEngineSessions.withRetryBudget(
         YDOC_OPEN_RETRY_DEADLINE_MS,
         openYDocSessionTask,
         ydocOpenAbort.signal,
       );
-    });
+    };
+    // A record write is a save, so it keeps its turn.
+    return recordWrite ? enqueueResult("open ydoc session", open) : enqueueOpen(input.path, open);
 
     async function openYDocSessionTask(): Promise<
       WorkspaceEngineYDocOpenedSession | RecordEditSession
@@ -9468,7 +9539,8 @@ export function createWorkspaceEngineCapture(
       return shuttingDown || stopped;
     },
     runRelaySync(task) {
-      return enqueueResult("relay sync", async () => {
+      const sync: SyncAhead = { checking: null, waiting: new Set(), opening: Promise.resolve() };
+      const result = enqueueResult("relay sync", async () => {
         // A joined daemon can pull before any capture task has opened the
         // versioned store. The incoming moments target `main`, so create that
         // version before the relay applies them.
@@ -9549,10 +9621,16 @@ export function createWorkspaceEngineCapture(
           // caller can make its next edit. Otherwise a fast local edit can
           // coalesce with this materialization as the path's first sight, and
           // capture correctly refuses to claim the foreign sync head.
-          await engine.reconcileCapture?.();
+          await checkRelayPage(engine, sync, new Set(changed.map((change) => change.path)));
         };
-        return await task(materializePage);
+        try {
+          return await task(materializePage);
+        } finally {
+          if (syncAhead === sync) syncAhead = null;
+        }
       });
+      if (!stopped) syncAhead = sync;
+      return result;
     },
 
     restoreLockedProtectedFiles() {
