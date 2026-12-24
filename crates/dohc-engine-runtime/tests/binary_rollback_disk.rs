@@ -1,5 +1,5 @@
 use dohc_engine_domain::{
-    CaptureIngestBinary, RenameTextFile, RollbackTextFileMutation, WriteBinary,
+    CaptureIngestBinary, DeleteTextFile, RenameTextFile, RollbackTextFileMutation, WriteBinary,
     binary_rename_delete_job_id, binary_rename_write_job_id, binary_rollback_job_identity,
 };
 use dohc_engine_files::{
@@ -323,11 +323,9 @@ impl SelfWriteRecorder for Noted {
     fn forget(&self, _: &str, _: &str) {}
 }
 
-/// Another file takes the new name while a rename waits to reach the disk.
-/// The old file stays, and capture gets a hash no file has for it, so it looks
-/// at that file again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_file_a_waiting_rename_left_behind_is_looked_at_again() {
+/// Another program saves `changed` while a rename waits to reach the disk. How
+/// many of the rename's two jobs then fail, and what capture was told.
+async fn waiting_rename_meets(changed: &str) -> (usize, Vec<(String, String)>) {
     let scratch = ScratchDir::new().expect("scratch");
     let db = engine_db_path(&scratch).expect("db");
     let supervisor = WorkspaceSupervisor::new();
@@ -366,7 +364,7 @@ async fn a_file_a_waiting_rename_left_behind_is_looked_at_again() {
         .await
         .expect("committed rename with waiting jobs");
     assert!(faults.fired());
-    std::fs::write(scratch.path().join("new.bin"), UPDATED_BYTES).expect("another file");
+    std::fs::write(scratch.path().join(changed), UPDATED_BYTES).expect("another file");
 
     let noted = Arc::new(Noted::default());
     let replay = actor
@@ -377,15 +375,78 @@ async fn a_file_a_waiting_rename_left_behind_is_looked_at_again() {
             30,
         )
         .await;
-    assert!(matches!(
-        replay,
-        Err(RuntimeError::ActiveVersionMaterializationIncomplete { failed_jobs: 2 })
-    ));
-    let read = |path| std::fs::read(scratch.path().join(path)).expect(path);
-    assert_eq!(
-        (read("old.bin"), read("new.bin")),
-        (BYTES.to_vec(), UPDATED_BYTES.to_vec())
-    );
+    let Err(RuntimeError::ActiveVersionMaterializationIncomplete { failed_jobs }) = replay else {
+        panic!("{replay:?}");
+    };
+    for path in ["old.bin", "new.bin"] {
+        let expected = if path == changed {
+            UPDATED_BYTES
+        } else {
+            BYTES
+        };
+        assert_eq!(
+            std::fs::read(scratch.path().join(path)).expect(path),
+            expected
+        );
+    }
+    supervisor.close(&db).expect("close actor");
+    let noted = noted.0.lock().expect("noted").clone();
+    (failed_jobs, noted)
+}
+
+/// Either file changing stops the old one's delete. That file stays, and
+/// capture gets a hash no file has for it, so it looks at the file again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_a_waiting_rename_left_behind_is_looked_at_again() {
+    let left = ("old.bin".to_owned(), String::new());
+    for (changed, jobs) in [("new.bin", 2), ("old.bin", 1)] {
+        let (failed, noted) = waiting_rename_meets(changed).await;
+        assert_eq!((failed, noted.last()), (jobs, Some(&left)), "{changed}");
+    }
+}
+
+/// The same for a delete that runs as soon as it is saved.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_changed_file_a_delete_left_is_looked_at_again() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let db = engine_db_path(&scratch).expect("db");
+    let supervisor = WorkspaceSupervisor::new();
+    let actor = supervisor.open(&db, 1).expect("open actor").actor;
+    actor
+        .versioned_binary_write(
+            binary_write("old.bin", "delete-seed"),
+            scratch.path().to_path_buf(),
+            Arc::new(()),
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("binary seed");
+    std::fs::write(scratch.path().join("old.bin"), UPDATED_BYTES).expect("another program");
+    let noted = Arc::new(Noted::default());
+    actor
+        .versioned_text_delete(
+            DeleteTextFile {
+                workspace_id: WORKSPACE.to_owned(),
+                version_id: "main".to_owned(),
+                path: "old.bin".to_owned(),
+                moment_id: "delete".to_owned(),
+                request_id: None,
+                metadata_origin: "api".to_owned(),
+                metadata_summary: None,
+                metadata_correlation_id: None,
+                author_json: None,
+                now_ms: 20,
+            },
+            scratch.path().to_path_buf(),
+            noted.clone(),
+            Arc::new(NoFaults),
+            CancellationToken::new(),
+        )
+        .await
+        .expect("committed delete");
+    let kept = std::fs::read(scratch.path().join("old.bin")).expect("kept");
+    assert_eq!(kept, UPDATED_BYTES);
     assert_eq!(
         *noted.0.lock().expect("noted"),
         [("old.bin".to_owned(), String::new())]

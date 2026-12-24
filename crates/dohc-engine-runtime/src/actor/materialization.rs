@@ -1574,11 +1574,8 @@ fn replay_materializations(
                     Some(JobStatus::Complete) | Some(JobStatus::Cancelled) => {}
                     Some(JobStatus::Conflict) => {
                         store.mark_materialization_conflict(&job.job_id, now_ms)?;
-                        // The file stays, though History has it elsewhere and
-                        // capture may count it as known. A hash no file has
-                        // tells capture to look at it again.
                         if let Some(recorder) = scope.self_writes {
-                            recorder.record(scope.workspace_id, &job.target_path, "");
+                            look_again(recorder, scope.workspace_id, job);
                         }
                         if scope.file_outcomes_settled {
                             summary.completed += 1;
@@ -1669,6 +1666,9 @@ fn replay_materializations(
             ) && let Some(recorder) = scope.self_writes
             {
                 recorder.retract(scope.workspace_id, &job.target_path, &job.content_sha256);
+                if matches!(outcome, Ok(JobOutcome::Conflict)) {
+                    look_again(recorder, scope.workspace_id, job);
+                }
             }
             if projection_write
                 && !matches!(
@@ -2112,8 +2112,20 @@ pub(super) fn materialize_pending_job(
     };
     if !materialized {
         self_writes.retract(workspace_id, &job.target_path, &job.content_sha256);
+        if reported == PostCommitMaterializeOutcome::Conflict {
+            look_again(self_writes, workspace_id, job);
+        }
     }
     (materialized, reported)
+}
+
+/// Have capture look again at a file that a conflicted delete left in place.
+/// History has it elsewhere or not at all, while capture may count it as
+/// known, so this records a hash no file has.
+fn look_again(self_writes: &dyn SelfWriteRecorder, workspace_id: &str, job: &MaterializationJob) {
+    if job.operation == MaterializationOperation::Delete {
+        self_writes.record(workspace_id, &job.target_path, "");
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

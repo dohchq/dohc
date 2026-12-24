@@ -522,9 +522,15 @@ describe("workspaceEngineCapture relay sync materialization", () => {
     return result;
   }
 
+  const linkNotes = async (root: string) => {
+    await mkdir(join(root, "real"));
+    await symlink(join(root, "real"), join(root, "notes"), "junction");
+  };
+
   it.each<{
     page: string;
     named?: true;
+    imageOnly?: true;
     also?: Pick<RelayMaterializedPath, "path" | "operation" | "contentKind">;
     before?: (root: string) => Promise<void>;
   }>([
@@ -542,13 +548,8 @@ describe("workspaceEngineCapture relay sync materialization", () => {
       page: "an image's copy kept",
       before: (root) => write(root, "notes/a.png", new Uint8Array([0, 1])),
     },
-    {
-      page: "a folder behind a link",
-      before: async (root) => {
-        await mkdir(join(root, "real"));
-        await symlink(join(root, "real"), join(root, "notes"), "junction");
-      },
-    },
+    { page: "a folder behind a link", before: linkNotes },
+    { page: "an image alone behind a link", imageOnly: true, before: linkNotes },
   ])("names a page's files to capture only when it can check them alone: $page", async (page) => {
     const root = await createTestScratch("relay-written-files-");
     await openedLocalState({ workspaceId: WORKSPACE_ID, rootPath: root });
@@ -562,9 +563,9 @@ describe("workspaceEngineCapture relay sync materialization", () => {
     const paths = ["notes/a.md", "notes/a.png"];
     const change = { versionId: "main", operation: "write" } as const;
     const changed: RelayMaterializedPath[] = [
-      { ...change, path: "notes/a.md", contentKind: "text" },
       { ...change, path: "notes/a.png", contentKind: "binary" },
     ];
+    if (!page.imageOnly) changed.unshift({ ...change, path: "notes/a.md", contentKind: "text" });
     if (page.also) changed.push({ ...page.also, versionId: "main" });
     const requests: Request[] = [];
     const engine = liveCapture(root, loopback, { requests });
@@ -572,7 +573,9 @@ describe("workspaceEngineCapture relay sync materialization", () => {
       await engine.runRelaySync((materializePage) =>
         deliverRelayPage(materializePage, { fastForwardedPaths: changed }),
       );
-      expect(await readFile(join(root, "notes/a.md"), "utf8")).toBe("theirs\n");
+      expect([...(await readFile(join(root, "notes/a.png")))]).toEqual([0, 2]);
+      if (!page.imageOnly)
+        expect(await readFile(join(root, "notes/a.md"), "utf8")).toBe("theirs\n");
       const looks = requests.filter((request) => request.method === "capture.reconcile");
       expect(looks.map((request) => request.params)).toEqual([page.named ? { paths } : {}]);
     } finally {

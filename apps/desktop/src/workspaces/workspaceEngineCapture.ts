@@ -3191,6 +3191,7 @@ export function createWorkspaceEngineCapture(
           ? registerExpectedEngineEvents([{ path: operation.path }])
           : () => undefined;
       let copied = false;
+      let plain = false;
       let keptProtected = false;
       try {
         if (operation.kind === "write-binary" || !operation.protected) {
@@ -3205,6 +3206,8 @@ export function createWorkspaceEngineCapture(
             async (path, sha256) => copy === "unrecorded" && isRecorded(operation, path, sha256),
           );
           copied = checked.kept;
+          // Not with a copy kept, or in a folder behind a link.
+          plain = checked.engine !== null;
           if (engineHeads && operation.kind === "write" && checked.engine) {
             engineHeads.push({ path: operation.path, diskSha256: checked.engine.diskSha256 });
             written.push(operation.path);
@@ -3222,7 +3225,7 @@ export function createWorkspaceEngineCapture(
           await diskWriter.writeTextFile(absolute, operation.text);
         } else if (operation.kind === "write-binary") {
           await diskWriter.writeBinaryFile(absolute, operation.bytes);
-          if (!copied) written.push(operation.path);
+          if (plain) written.push(operation.path);
         } else {
           await diskWriter.deletePath(absolute);
         }
