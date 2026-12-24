@@ -361,15 +361,19 @@ function chatInstruction(
 
 function buildInstructions(exposes: (name: McpToolName) => boolean): string {
   const chat = chatInstruction(exposes);
+  const inWorkspace = (
+    ["dohc_dataset", "dohc_collection_access", "dohc_publish_app"] as const
+  ).filter(exposes);
   const lines = [
     [
       "dohc serves one workspace folder: files, live Markdown documents, Collections, apps, automations, and chat, with History and Versions.",
     ],
     [
       "- Markdown files are live documents.",
-      "Create them with dohc_create_document and change them with dohc_edit_document.",
+      "Create them with dohc_create_document.",
       "Read them with dohc_read_document.",
-      "dohc_write_file writes every other file and refuses Markdown.",
+      "Change them with dohc_edit_document.",
+      "dohc_write_file writes every other file and refuses Markdown and .excalidraw drawings.",
     ],
     [
       "- To leave someone a comment about a file, use dohc_start_file_chat instead of editing the file.",
@@ -379,8 +383,10 @@ function buildInstructions(exposes: (name: McpToolName) => boolean): string {
     ],
     [
       "- A Collection holds typed records and is one of two kinds. A Document Collection is a folder of Markdown records with collection.yaml.",
-      "Read it with dohc_query_collection and dohc_read_record.",
-      "Add and change its records with dohc_create_record and dohc_set_record_fields.",
+      "List its records with dohc_query_collection.",
+      "Read one with dohc_read_record.",
+      "Add one with dohc_create_record.",
+      "Change one with dohc_set_record_fields.",
       "A Data Collection keeps its records in a dataset, defined by dataset.json, with SQLite tables and approved operations.",
       "Use dohc_dataset for it.",
       "Use dohc_collection_access for it.",
@@ -391,14 +397,12 @@ function buildInstructions(exposes: (name: McpToolName) => boolean): string {
       "Start a new app with dohc_create_app.",
       "In a workspace you own, dohc_publish_app action verifyFrontend compiles and runs it in dohc's sandbox.",
       "dohc_test_app only checks the folder.",
-      "In a private Room, verify and place the app. Use prepareLocal then approve only for new apps with no data or only lists created in this run. Save edits directly. Let the owner allow other access in the widget. Outside a Room, prepareLocal, approve, then launchLocal.",
+      "In a private Room, verify the app and place it with dohc_place_widget. Use dohc_publish_app actions prepareLocal then approve only for new apps with no data or only lists created in this run. Save edits directly. Let the owner allow other access in the widget.",
+      "Outside a Room, use dohc_publish_app actions prepareLocal, approve, then launchLocal.",
     ],
-    [
-      "- dohc_dataset and dohc_publish_app fill in workspaceId for this workspace when you leave it out.",
-    ],
-    [
-      "- dohc_collection_access and dohc_publish_app fill in workspaceId for this workspace when you leave it out.",
-    ],
+    inWorkspace.length > 0
+      ? [`- You can leave out workspaceId for this workspace in ${inWorkspace.join(" and ")}.`]
+      : [],
     [
       '- Give each page, Collection, and app you create an emoji icon: a page\'s frontmatter icon (dohc_set_record_fields after dohc_create_document), a Document Collection\'s icon in collection.yaml, a Data Collection\'s "icon" in collection-views/<datasetId>/<tableId>.json (never dataset.json), and an app\'s "icon" (plus an optional short single-line "summary") in its folder\'s dohc.json. A folder with only index.html takes no dohc.json, or it stops being an app.',
     ],

@@ -538,17 +538,21 @@ describe("share-level tool profiles", () => {
   });
 
   it.each([
-    ["an owner's agent", []],
-    ["a view agent", ["--share-access", "view"]],
-    ["a comment agent", ["--share-access", "comment"]],
-    ["an edit agent", ["--share-access", "edit"]],
-    ["an agent with one tool", ["--tool", "dohc_reply_to_chat"]],
-  ])("introduces %s only to tools it has", async (_agent, access) => {
+    ["an owner's agent", "dohc_place_widget", []],
+    ["a view agent", "dohc_read_document", ["--share-access", "view"]],
+    ["a comment agent", "dohc_start_file_chat", ["--share-access", "comment"]],
+    ["an edit agent", "dohc_edit_document", ["--share-access", "edit"]],
+    ["a reply-only agent", "dohc_reply_to_chat", ["--tool", "dohc_reply_to_chat"]],
+  ])("introduces %s only to tools it has", async (_agent, tool, access) => {
     const { client, names } = await connectedToolNames(
       parseArgs(["--workspace", "/w", "--home", "/h", ...access]),
     );
-    const named = client.getInstructions()?.match(/dohc_[a-z_]+/g) ?? [];
-    expect(named.filter((tool) => !names.includes(tool))).toEqual([]);
+    const introduction = client.getInstructions() ?? "";
+    const named = introduction.match(/dohc_[a-z_]+/g) ?? [];
+    expect(named).toContain(tool);
+    expect(named.filter((name) => !names.includes(name))).toEqual([]);
+    // prepareLocal is an action of dohc_publish_app, not a tool of its own.
+    expect(introduction.includes("prepareLocal")).toBe(names.includes("dohc_publish_app"));
   });
 
   it.each(["view", "comment", "edit"] as const)(
