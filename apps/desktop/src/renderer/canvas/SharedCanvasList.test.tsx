@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, onTestFinished, vi } from "vitest";
 import type { TransactionalCollectionPageProps } from "../TransactionalCollectionPage";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import { CanvasVisible } from "../ui/CanvasTopLayer";
 import { SharedCanvasList } from "./SharedCanvasList";
 
 const backend = vi.hoisted(() => ({
@@ -60,23 +61,32 @@ const change = {
   idempotencyKey: "change-1",
 };
 function show(writable: boolean, onTitle = vi.fn()) {
-  const list = (revision: number) => (
+  const list = (revision: number, canvasShown = true) => (
     <WorkspaceSessionProvider workspaceId="received">
-      <SharedCanvasList
-        workspaceId="received"
-        placementId="card-1"
-        datasetId={id(1)}
-        tableId={id(2)}
-        writable={writable}
-        compact={false}
-        revision={revision}
-        report={vi.fn()}
-        onTitle={onTitle}
-      />
+      <CanvasVisible.Provider value={canvasShown}>
+        <SharedCanvasList
+          workspaceId="received"
+          placementId="card-1"
+          datasetId={id(1)}
+          tableId={id(2)}
+          writable={writable}
+          compact={false}
+          revision={revision}
+          since={Number.MAX_SAFE_INTEGER}
+          looked={0}
+          grant={undefined}
+          follows
+          report={vi.fn()}
+          onTitle={onTitle}
+        />
+      </CanvasVisible.Provider>
     </WorkspaceSessionProvider>
   );
   const view = render(list(0));
-  return { refresh: (revision: number) => view.rerender(list(revision)) };
+  return {
+    refresh: (revision: number) => view.rerender(list(revision)),
+    canvas: (shown: boolean) => view.rerender(list(0, shown)),
+  };
 }
 const described = (extra: object = {}) => ({
   kind: "description",
@@ -199,4 +209,43 @@ it("takes a saved copy from a change's answer, and not from one a newer read rep
   await act(() => page.props!.invoke(change, new AbortController().signal));
   expect(page.props!.copy).toEqual(copy);
   expect(page.props!.dataset.operations.map((op) => op.operationId)).toEqual([id(4)]);
+});
+
+it("reads its records again while its canvas shows, and not behind another canvas", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  onTestFinished(() => void vi.useRealTimers());
+  backend.dataset.mockResolvedValue(described());
+  const { canvas } = show(true);
+  await screen.findByTestId("records");
+  const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  await pass(33_000);
+  const read = page.props!.recordsChanged!;
+  expect(read).toBeGreaterThan(0);
+  canvas(false);
+  await pass(90_000);
+  expect(page.props!.recordsChanged).toBe(read);
+  canvas(true);
+  await pass(3_000);
+  expect(page.props!.recordsChanged).toBe(read + 1);
+});
+
+it("waits longer after a board that took many requests, so the agent keeps most of the budget", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  onTestFinished(() => void vi.useRealTimers());
+  backend.dataset.mockImplementation(async (request: { action: string }) =>
+    request.action === "describe"
+      ? described()
+      : { kind: "invoked", result: [], revision: 1, replayed: false },
+  );
+  show(true);
+  await screen.findByTestId("records");
+  const pass = (ms: number) => act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  const column = { ...change, operationId: id(4), input: { limit: 50 } };
+  for (let read = 0; read < 8; read++)
+    await act(() => page.props!.invoke(column, new AbortController().signal));
+  const before = page.props!.recordsChanged!;
+  await pass(78_000);
+  expect(page.props!.recordsChanged).toBe(before);
+  await pass(6_000);
+  expect(page.props!.recordsChanged).toBe(before + 1);
 });

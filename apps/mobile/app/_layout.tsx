@@ -18,7 +18,13 @@ import { Platform, useColorScheme, View } from "react-native";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import { KeyboardProvider } from "react-native-keyboard-controller";
 import { PortalProvider } from "react-native-teleport";
-import { AccountGate, AccountProvider, useAccount } from "../src/account/AccountProvider";
+import {
+  AccountGate,
+  AccountProvider,
+  useAccount,
+  useAccountStores,
+} from "../src/account/AccountProvider";
+import { useSheetOpen } from "../src/captureLink";
 import { demoMode } from "../src/demo";
 import { WorkspacesProvider } from "../src/chats/Workspaces";
 import { FeedNotice } from "../src/workspace/FeedNotice";
@@ -105,6 +111,21 @@ function WorkspaceToasts({ clearWorkspace }: { clearWorkspace(): void }) {
   return null;
 }
 
+/** Opens each share from another app in its own capture, once no sheet or other capture is open. */
+function OpensShared() {
+  const { sharedText } = useAccountStores();
+  const router = useRouter();
+  const capturing = usePathname() === "/capture";
+  const sheet = useSheetOpen();
+  // Its ID, which stays equal while the same share is next, so an event for another can't open it twice.
+  const next = useSyncExternalStore(sharedText.subscribe, () => sharedText.next()?.id ?? null);
+  useEffect(() => {
+    if (next !== null && !capturing && !sheet)
+      router.push({ pathname: "/capture", params: { shared: String(next) } });
+  }, [next, capturing, sheet, router]);
+  return null;
+}
+
 // The toast on screen. It alone follows the route, so a navigation renders it again and not the Notices under it.
 function ShownToast({ message, onClose }: { message: ToastMessage | null; onClose(): void }) {
   const pathname = usePathname();
@@ -159,6 +180,7 @@ function ToastHost({ children }: { children: ReactNode }) {
             <NoticesProvider>
               <View style={{ flex: 1 }}>
                 <WorkspaceToasts clearWorkspace={clearWorkspace} />
+                <OpensShared />
                 {children}
                 <ShownToast message={slots.shown} onClose={close} />
               </View>
@@ -219,6 +241,7 @@ export default function RootLayout() {
           <Stack.Screen name="room" options={{ title: canvasWords.room }} />
           <Stack.Screen name="chats" options={{ headerShown: false }} />
           <Stack.Screen name="notices" options={utility} />
+          <Stack.Screen name="needs-you" options={utility} />
           <Stack.Screen name="home" options={utility} />
           <Stack.Screen name="sharing" options={utility} />
           <Stack.Screen name="received" options={utility} />

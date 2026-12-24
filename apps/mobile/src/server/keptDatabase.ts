@@ -20,6 +20,15 @@ export function createKeptDatabase(): KeptStore {
   });
 }
 
+/** Whether the phone has 100 MB free. Below that, or when it can't tell, kept.db takes only what it must. */
+export function keptHasRoom(): boolean {
+  try {
+    return Paths.availableDiskSpace >= 100_000_000;
+  } catch {
+    return false;
+  }
+}
+
 /** cache.db through expo-sqlite, in Caches, which the system may clear. Make one per install. */
 export function createCacheDatabase(): CacheStore {
   const folder = new Directory(Paths.cache, "dohc-cache").uri;

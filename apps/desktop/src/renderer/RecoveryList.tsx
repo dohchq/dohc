@@ -4,7 +4,8 @@ import { DangerButton, SecondaryButton } from "./ui/controls";
 import { useContext, useEffect, useRef, useState } from "react";
 import { ShellErrorReporter } from "./shell/useShellError";
 import { restoreRecoveryDraftText } from "./collab/recoverySnapshot";
-import { dismissOrphanedDraft, type OrphanedDraftRow } from "./orphanedDrafts";
+import { openVersionOf } from "./documentVersionKey";
+import { dismissOrphanedDraft, isFromOpenVersion, type OrphanedDraftRow } from "./orphanedDrafts";
 
 // The path-independent recovery surface. The in-document
 // notice needs a mounted inspector, and three states have none: a path whose
@@ -134,6 +135,11 @@ export function RecoveryList(props: {
                 indistinguishable. The label is the name
                 the UI shows elsewhere (the shell registers it); scoped lists
                 need none. */}
+            {isFromOpenVersion(row.draft, openVersionOf(row.workspaceId)) ? null : (
+              <span data-testid="recovery-list-version" className="ml-2 text-[12px] text-subtle">
+                Made in another version
+              </span>
+            )}
             {props.showWorkspace === true ? (
               <span data-testid="recovery-list-workspace" className="ml-2 text-[12px] text-subtle">
                 {row.workspaceLabel}

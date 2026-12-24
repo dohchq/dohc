@@ -156,11 +156,12 @@ test("@canvas-cutover-shares a received Room reply goes only to my agent until I
       await open(root, note.post);
       await question.fill("Read it again.");
       await cli("share", "end", shared.shareId, grantId);
-      if (await send.isVisible()) await send.click();
-      await expect
-        .poll(async () => !(await ask.isVisible()) || (await ask.getByRole("alert").isVisible()))
-        .toBe(true);
-      await expect(ask).not.toContainText("Private answer");
+      // The ended share can take the question away before the press lands.
+      if (await send.isVisible()) await send.click({ timeout: 5_000 }).catch(() => undefined);
+      await expect(page.getByText(/This share was ended by/)).toBeVisible();
+      await expect(room).toContainText("This Room isn't open to you now.");
+      await expect(ask).toHaveCount(0);
+      await expect(room).not.toContainText("Private answer");
     },
     { handoff: true, room: note },
   );

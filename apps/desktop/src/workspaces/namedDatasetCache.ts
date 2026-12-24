@@ -24,7 +24,8 @@ type Scope = Saved["scopes"][number];
 type Page = Scope["pages"][number];
 export type NamedDatasetPageCache = {
   begin(): Promise<number>;
-  accept(fingerprint: string, epoch: number): Promise<void>;
+  /** Resolves true when this answer came under other access or rules than the last one since dohc started. */
+  accept(fingerprint: string, epoch: number): Promise<boolean>;
   read(key: unknown): Promise<z.infer<typeof savedPage> | null>;
   /** Current authorized metadata for online invocation checks. Never an offline saved-page fallback. */
   peek(key: unknown): Promise<unknown | null>;
@@ -113,6 +114,8 @@ export function createNamedDatasetCacheRegistry(options: {
     }
   }
   const epochs = new Map<string, number>();
+  // What each scope's last answer came under. Clearing its pages keeps this, so a later answer still shows a change.
+  const answeredUnder = new Map<string, string>();
   const enqueue = <T>(work: () => Promise<T>) => {
     const result = pending.then(work, work);
     pending = result.catch(() => undefined);
@@ -210,6 +213,7 @@ export function createNamedDatasetCacheRegistry(options: {
       if (owner === next && (next !== null || loaded)) return pending.then(() => undefined);
       const hadOwner = owner !== null;
       owner = next;
+      answeredUnder.clear();
       for (const key of epochs.keys()) epochs.set(key, epochs.get(key)! + 1);
       return enqueue(async () => {
         if (hadOwner || loaded || next === null) {
@@ -256,9 +260,14 @@ export function createNamedDatasetCacheRegistry(options: {
           run(async () => {
             digest.parse(fingerprint);
             const existing = scope();
-            if (existing?.fingerprint === fingerprint) return;
+            const before = answeredUnder.get(key);
+            if (existing?.fingerprint === fingerprint) {
+              answeredUnder.set(key, fingerprint);
+              return before !== undefined && before !== fingerprint;
+            }
             if (started !== epoch())
               throw Error("Collection access changed while loading. Refresh this view.");
+            answeredUnder.set(key, fingerprint);
             epochs.set(key, epoch() + 1);
             state ??= { version: 1, owner: input.owner, scopes: [] };
             replaceScope(key);
@@ -266,6 +275,7 @@ export function createNamedDatasetCacheRegistry(options: {
             replaceScope(key, { key, localAuthority, fingerprint, pages: [] });
             trim();
             await flush();
+            return before !== undefined && before !== fingerprint;
           }),
         read: (request) =>
           run(async () => {

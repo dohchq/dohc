@@ -63,9 +63,11 @@ async function home() {
       await work({ client: {}, workspace: "copy", sync: async () => {} } as never),
   );
   const hold = vi.fn();
+  const state = { filling: false };
   let copies: ServerCopies | undefined = {
     withServerCopy: visit,
     hold,
+    filling: () => state.filling,
   } as unknown as ServerCopies;
   const hub = new DiscussionActivityHub();
   const route = createAccountOperationRoute({
@@ -76,6 +78,7 @@ async function home() {
     limiter: new TokenBucketLimiter(1_000, 1_000, 4_096),
     feedWaits: createAccountFeedWaits(f.storage, hub),
     wakeWaits: createChatWakeWaits(f.storage, hub),
+    runs: { read: () => ({ digest: "0".repeat(32), active: [] }) },
     browser: {
       origin: SHARE_WEB,
       hasExchangeKey: (request) =>
@@ -113,6 +116,7 @@ async function home() {
     visit,
     hold,
     showOnPhone,
+    state,
     withoutCopies: () => (copies = undefined),
   };
 }
@@ -227,6 +231,43 @@ it("drops a page that is gone, replaced or hidden by the time it answers, and sa
   // Another page now has the path, so the old one's passage must not show.
   f.search.mockResolvedValue(answer([hit("docs/plan.md", "object-older")]));
   expect(await f.ask()).toEqual(found([], false));
+});
+
+it("says the server is still preparing the home, and tells a copy that keeps failing apart", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  cleanup.push(() => void vi.useRealTimers());
+  const f = await home();
+  // A copy that never opens, until the visit gives up.
+  f.visit.mockImplementation(
+    async (_owner, _workspace, visitor) =>
+      await new Promise((_resolve, reject) => {
+        const { signal } = visitor as { signal: AbortSignal };
+        signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+      }),
+  );
+  const ask = async (ms: number) => {
+    const visits = f.visit.mock.calls.length;
+    const asked = f.ask();
+    await vi.waitFor(() => expect(f.visit).toHaveBeenCalledTimes(visits + 1));
+    await vi.advanceTimersByTimeAsync(ms);
+    return await asked;
+  };
+  f.state.filling = true;
+  expect(await ask(5_000)).toEqual(says({ status: "preparing" }));
+  expect(f.hold, "kept until it asks again").toHaveBeenLastCalledWith("owner-1", workspaceId, true);
+  // It waited, and Show on phone went off meanwhile.
+  const visits = f.visit.mock.calls.length;
+  const asked = f.ask();
+  await vi.waitFor(() => expect(f.visit).toHaveBeenCalledTimes(visits + 1));
+  f.showOnPhone(false);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(await asked).toEqual(says({ status: "off" }));
+  f.showOnPhone(true);
+  f.state.filling = false;
+  expect(await ask(12_000)).toEqual({
+    status: 503,
+    body: expect.objectContaining({ code: "server_busy" }),
+  });
 });
 
 it("says a query without a letter or number has nothing to look for", async () => {

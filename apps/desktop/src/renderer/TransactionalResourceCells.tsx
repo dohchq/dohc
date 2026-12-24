@@ -315,11 +315,13 @@ export function ResourceCellEditor(props: {
   scope: CollectionResourceScope;
   field: TransactionalField;
   initial: AppBackendJson;
+  /** The stored value the person has last seen in the cell. `onSave` gets it as it was when the editor opened. */
+  seen: AppBackendJson;
   relationLabels?: ReadonlyMap<string, string>;
   upload?: CollectionResources["uploadFile"];
   resolve?: CollectionResources["resolveRelation"];
   onError: CollectionResourceError;
-  onSave(value: AppBackendJson): void;
+  onSave(value: AppBackendJson, openedOn: AppBackendJson): void;
   onClose(): void;
   /** A file started or stopped uploading, for a host that holds what would go without it. */
   onBusy?(busy: boolean): void;
@@ -327,6 +329,7 @@ export function ResourceCellEditor(props: {
   const { field } = props;
   // Compared with what it opened on, so a value an app wrote meanwhile leaves it untouched and Save writes nothing.
   const [opened] = useState(props.initial);
+  const [openedOn] = useState(props.seen);
   const [value, setValue] = useState(opened);
   const [uploading, setUploading] = useState(false);
   const root = useRef<HTMLDivElement>(null);
@@ -379,7 +382,7 @@ export function ResourceCellEditor(props: {
           data-unsaved={changed || undefined}
           disabled={uploading}
           onClick={() => {
-            if (changed) props.onSave(value);
+            if (changed) props.onSave(value, openedOn);
             props.onClose();
           }}
         >

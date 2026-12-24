@@ -175,6 +175,42 @@ export function isApnsDeviceToken(value: unknown): value is string {
   return typeof value === "string" && APNS_TOKEN.test(value);
 }
 
+// Alerts for the Android app, which Google's push service carries as Web Push. The routes are the iPhone's, with the
+// push address and its keys in place of a token: PUT `{endpoint, p256dh, auth, vapidPublicKey}`.
+export const PUSH_ANDROID_DEVICES_PATH = "/push/android-devices";
+
+// The only place the server sends an Android alert, whatever address a phone names.
+const ANDROID_PUSH_ENDPOINT =
+  /^https:\/\/fcm\.googleapis\.com\/fcm\/send\/[A-Za-z0-9:_-]{20,1024}$/u;
+// 16 bytes in base64url, whose last character holds only two bits.
+const PUSH_AUTH_SECRET = /^[A-Za-z0-9_-]{21}[AQgw]$/u;
+
+export function isAndroidPushEndpoint(value: unknown): value is string {
+  return typeof value === "string" && ANDROID_PUSH_ENDPOINT.test(value);
+}
+
+export function isPushAuthSecret(value: unknown): value is string {
+  return typeof value === "string" && PUSH_AUTH_SECRET.test(value);
+}
+
+/** What the server holds for the calling Android sign-in, and the key to register with. It never returns the address. */
+export type AndroidPushDeviceStatus =
+  | { ok: true; available: false }
+  | {
+      ok: true;
+      available: true;
+      enabled: false;
+      generation: null;
+      vapidPublicKey: string;
+    }
+  | {
+      ok: true;
+      available: true;
+      enabled: true;
+      generation: number;
+      vapidPublicKey: string;
+    };
+
 /** What the server holds for the calling phone sign-in. It never returns the token. */
 export type PushDeviceStatus =
   | { ok: true; available: false }

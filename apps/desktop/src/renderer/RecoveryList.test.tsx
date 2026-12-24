@@ -9,6 +9,7 @@ import {
   BODY_SEQUENCE_FIELD,
   BODY_SEQUENCE_SCHEMA_VERSION,
 } from "@dohc/ydoc-projection/body-sequence-yjs";
+import { noteOpenVersion } from "./documentVersionKey";
 import { RecoveryList } from "./RecoveryList";
 import { durableMarkdownFromSnapshot } from "./collab/recoverySnapshot";
 import type { OrphanedDraftRow } from "./orphanedDrafts";
@@ -106,4 +107,15 @@ it("copies the projected document, not the encoded recovery snapshot", async () 
     expect(copied).toContain("[linked](https://example.test)");
     expect(copied).toMatch(/\| Cell\s*\|/u);
   });
+});
+
+it("names text made in a version that isn't open", () => {
+  noteOpenVersion("ws-1", "main");
+  const row = rowFor("Draft words");
+  const rows = [
+    { ...row, draft: { ...row.draft, versionId: "draft" } },
+    { ...row, path: "notes/main.md", draft: { ...row.draft, id: 2, versionId: "main" } },
+  ];
+  render(<RecoveryList rows={rows} />);
+  expect(screen.getAllByTestId("recovery-list-version")).toHaveLength(1);
 });

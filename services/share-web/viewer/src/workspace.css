@@ -133,7 +133,7 @@
 /* The account's workspaces: one column of links under the page's mark. */
 .workspaces-page .workspaces { width: 100%; max-width: 480px; box-sizing: border-box; margin: 0 auto; padding: 64px 16px 32px; }
 .workspaces h1 { margin: 0 0 8px; padding: 0 8px; font-family: inherit; font-size: 20px; font-weight: 600; line-height: 28px; }
-.workspaces h2 { margin: 16px 0 4px; padding: 0 8px; color: var(--viewer-muted); font-family: inherit; font-size: 12px; font-weight: 600; line-height: 18px; }
+.workspaces section > h2 { margin: 16px 0 4px; padding: 0 8px; color: var(--viewer-muted); font-family: inherit; font-size: 12px; font-weight: 600; line-height: 18px; }
 .workspaces ul { margin: 0; padding: 0; list-style: none; }
 .workspace-row { display: flex; height: 36px; align-items: center; gap: 8px; border-radius: 6px; padding: 0 8px; color: var(--viewer-ink); text-decoration: none; }
 a.workspace-row:hover { background: var(--viewer-hover); }
@@ -145,4 +145,9 @@ a.workspace-row:hover { background: var(--viewer-hover); }
 .workspaces-account { margin: 32px 0 0; padding: 0 8px; color: var(--viewer-subtle); font-size: 12px; }
 .workspaces .launch-failure { margin: 8px 0 0; padding: 0 8px; color: var(--viewer-danger); }
 .workspaces-loading { padding: 12px 8px; }
+.device-row { display: flex; min-height: 48px; align-items: center; gap: 12px; padding: 4px 8px; }
+.device-row-text { display: flex; min-width: 0; flex: 1; flex-direction: column; }
+.device-row-name { overflow-wrap: anywhere; }
+.device-row-when { color: var(--viewer-muted); font-size: 12px; }
+.device-row .handoff-button { flex: none; }
 @media (max-width: 720px) { .workspace-row { height: 44px; } }

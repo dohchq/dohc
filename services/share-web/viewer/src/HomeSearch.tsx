@@ -12,12 +12,16 @@ const TYPING_PAUSE_MS = 250;
 // The server's steady pace for one sign-in is two reads a second.
 const BETWEEN_SEARCHES_MS = 500;
 const BUSY_RETRY_MS = 2_000;
+// The server waits a while itself before it says it is still preparing the home.
+const PREPARING_RETRY_MS = 1_000;
+// Several times what a home of 3,000 files took on a slow, busy disk.
+const PREPARING_MS = 15 * 60_000;
 // Longer than share-web waits for the relay, so its answer arrives first.
 const REQUEST_MS = 20_000;
 const MAX_QUERY = 512;
 
 type Found = BrowserSearch["result"];
-type Answer = { status: "failed" | "mismatch" } | Found;
+type Answer = { status: "failed" | "mismatch" | "unprepared" } | Found;
 type State = { status: "idle" | "loading" } | Answer;
 
 class RefusedError extends Error {}
@@ -95,6 +99,10 @@ export function HomeSearch({
   const [typed, setTyped] = useState(""),
     [attempt, setAttempt] = useState(0),
     [answered, setAnswered] = useState<{ query: string; answer: Answer } | null>(null);
+  // Since when the server has been preparing this home, whatever the query. Cleared once it answers otherwise.
+  const [preparingSince, setPreparingSince] = useState<number | null>(null);
+  const preparing = useRef(preparingSince);
+  preparing.current = preparingSince;
   const lastSent = useRef(-Infinity);
   const callbacks = useRef({ onSignedOut, onRefused });
   callbacks.current = { onSignedOut, onRefused };
@@ -104,7 +112,7 @@ export function HomeSearch({
     ? { status: "idle" }
     : answered?.query === query
       ? answered.answer
-      : { status: "loading" };
+      : { status: preparingSince === null ? "loading" : "preparing" };
   // Selecting text can end outside the dialog, which must not close it.
   const pressedOutside = useRef(false);
 
@@ -117,7 +125,10 @@ export function HomeSearch({
 
   useEffect(() => {
     setAnswered(null);
-    if (!query) return;
+    if (!query) {
+      setPreparingSince(null);
+      return;
+    }
     const show = (answer: Answer) => setAnswered({ query, answer });
     const controller = new AbortController(),
       { signal } = controller;
@@ -132,6 +143,17 @@ export function HomeSearch({
         timer = setTimeout(() => void send(retries - 1), BUSY_RETRY_MS);
         return;
       }
+      if (typeof answer === "object" && "status" in answer && answer.status === "preparing") {
+        const since = preparing.current ?? performance.now();
+        if (performance.now() - since < PREPARING_MS) {
+          setPreparingSince(since);
+          timer = setTimeout(() => void send(1), PREPARING_RETRY_MS);
+          return;
+        }
+        setPreparingSince(null);
+        return show({ status: "unprepared" });
+      }
+      setPreparingSince(null);
       if (answer === "busy") return show({ status: "failed" });
       if (answer === "mismatch") return show({ status: "mismatch" });
       if (answer instanceof Error) {
@@ -157,6 +179,7 @@ export function HomeSearch({
   const note = words(state, query);
   const retry =
     state.status === "failed" ||
+    state.status === "unprepared" ||
     (state.status === "ready" && !state.complete && !(state.truncated && found.length > 0)) ||
     (state.status === "ready" && state.indexBuilding);
 
@@ -282,6 +305,10 @@ function words(state: State, query: string): string {
       return "Searching…";
     case "failed":
       return workspaceWords.searchFailed;
+    case "preparing":
+      return "Your server is still getting this home ready to search. A large home can take several minutes. Keep search open and it will search by itself.";
+    case "unprepared":
+      return "Your server has not finished getting this home ready, so nothing was searched. Try again later.";
     case "mismatch":
       return "This page does not match its server. Reload it, then search again.";
     case "off":

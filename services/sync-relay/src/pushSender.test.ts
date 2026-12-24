@@ -560,3 +560,36 @@ it("drops a queued alert when the dependent grant's parent is revoked", async ()
   expect(rows(f.storage)[0]!.state).toBe("dropped");
   expect(transport).not.toHaveBeenCalled();
 });
+
+it("alerts the owner about a comment on a file Main doesn't have, and nobody it is shared with", async () => {
+  const f = await fileChatFixture();
+  f.bind({
+    installationId: "installation-000000002",
+    userId: "owner",
+    sessionId: "session-owner",
+    endpoint: "https://push.example.test/send/owner",
+    accountName: "Owner",
+  });
+  const thread = (id: string, linkedObjectId: string) =>
+    chatThreadCreate(id, "", {
+      channelWireId: null,
+      channelSlug: null,
+      linkedObjectId,
+      linkedAtMs: 2,
+    });
+  const say = (id: string, threadId: string) =>
+    f.append(
+      [chatMessageAppend(id, threadId, "@Owner @Alice", { authorUserId: "bob" })],
+      `bob-${id}`,
+    );
+  f.append([
+    moment("docs/draft.md", "plan", { objectId: "draft", versionId: "side" }),
+    moment("docs/.env", "plan", { objectId: "secret", versionId: "side" }),
+    thread("on-draft", "draft"),
+    thread("on-secret", "secret"),
+  ]);
+  say("m-draft", "on-draft");
+  say("m-secret", "on-secret");
+  const queued = rows(f.storage).map((row) => [row.account_user_id, row.message_id]);
+  expect(queued).toEqual([["owner", "m-draft"]]);
+});

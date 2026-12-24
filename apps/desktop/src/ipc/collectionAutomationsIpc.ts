@@ -98,7 +98,9 @@ export function registerCollectionAutomationsIpc<
   writeText(
     event: Event,
     payload: WriteWorkspaceTextPayload,
-  ): Promise<{ status: "written"; contentHash: string } | { status: "conflict" }>;
+  ): Promise<
+    { status: "written"; contentHash: string } | { status: "conflict" | "version-changed" }
+  >;
   showItemInFolder(path: string): void;
   /** A person's delete: the OS trash, or the workspace's .dohc/local/trash. */
   deletePath(event: Event, payload: DeleteWorkspacePathPayload): Promise<unknown>;
