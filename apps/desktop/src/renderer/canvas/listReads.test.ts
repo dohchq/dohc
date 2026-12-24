@@ -179,12 +179,12 @@ it("marks a deleted record once, though two views showed it", () => {
 });
 
 it("marks what a restored Collection changed, and what changes after it", () => {
-  const back = (list: ListReads, revision: number, rows: AppBackendJson[], newest: boolean) =>
+  const back = (list: ListReads, revision: number, rows: AppBackendJson[], restored: boolean) =>
     listRead(
       list,
       { operationId: "read", input: {} },
       { result: { rows, nextCursor: null }, revision },
-      newest,
+      restored,
     );
   const list = noReads();
   back(list, 9, [row(1, "b", 2)], true);

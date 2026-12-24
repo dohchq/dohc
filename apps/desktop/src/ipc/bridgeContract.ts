@@ -4266,11 +4266,9 @@ const AppDataRead = {
   read: z.string(),
   // The same read with each time in it given from now, for an app that asks about now or today.
   like: z.string().optional(),
-  // The other names of a read with a time that is both now and the start of a day.
-  or: z.array(z.string()).optional(),
   answer: z.string(),
-  // It was asked for after every earlier answer had come.
-  newest: z.boolean().optional(),
+  // It is from before a revision this app already knew when it asked, so the Collection was restored.
+  back: z.boolean().optional(),
 };
 /** What a canvas app read and wrote. A write ends with where it was saved, if it was. */
 export const AppData = z.union([
@@ -4287,7 +4285,9 @@ export const AppData = z.union([
   z.strictObject({
     kind: z.literal("wrote"),
     id: z.string(),
-    saved: z.strictObject({ dataset: z.string(), revision: z.number() }).optional(),
+    saved: z
+      .strictObject({ dataset: z.string(), revision: z.number(), back: z.boolean().optional() })
+      .optional(),
   }),
   // The newest arrival in a work summary it read.
   z.strictObject({ kind: z.literal("work"), id: z.number() }),

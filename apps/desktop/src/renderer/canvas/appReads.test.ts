@@ -191,12 +191,12 @@ it("marks what a restored Collection changed, and what changes after it", () => 
   answered(reads, at(9, "b"));
   answered(reads, at(9, "x", "other"));
   expect(answered(reads, at(4, "a"))).toBe(false);
-  expect(answered(reads, { ...at(4, "a"), newest: true })).toBe(true);
+  expect(answered(reads, { ...at(4, "a"), back: true })).toBe(true);
   readsShown(reads);
-  expect(answered(reads, { ...at(4, "a"), newest: true })).toBe(false);
+  expect(answered(reads, at(4, "a"))).toBe(false);
   expect(answered(reads, at(4, "x", "other"))).toBe(false);
-  expect(answered(reads, { ...at(5, "c"), newest: true })).toBe(true);
-  expect(answered(restart(reads), { ...at(0, "none"), newest: true })).toBe(true);
+  expect(answered(reads, at(5, "c"))).toBe(true);
+  expect(answered(restart(reads), { ...at(0, "none"), back: true })).toBe(true);
 });
 
 it("takes a record the app made quietly, and marks its deletion by someone else after a restart", () => {
@@ -210,22 +210,27 @@ it("takes a record the app made quietly, and marks its deletion by someone else 
 });
 
 it("compares a time that is both now and today with the one of them answered last", () => {
-  const both = (revision: number, answer: string) => ({
-    ...at(revision, answer, "now"),
-    or: ["day"],
-  });
+  const both = (revision: number, answer: string) => at(revision, answer, "r day?");
   const daily: AppReads = {};
   answered(daily, both(4, "old"));
-  answered(daily, at(6, "today", "day"));
+  answered(daily, at(6, "today", "r day"));
   expect(answered(daily, both(7, "today"))).toBe(false);
   const clock: AppReads = {};
   answered(clock, both(4, "old"));
-  answered(clock, at(6, "latest", "now"));
+  answered(clock, at(6, "latest", "r now"));
   expect(answered(clock, both(7, "latest"))).toBe(false);
   expect(answered(clock, both(8, "newer"))).toBe(true);
   // The afternoon's answer is the later one, though nothing changed the Collection.
   const count: AppReads = {};
   answered(count, both(4, "1"));
-  answered(count, at(4, "0", "day"));
+  answered(count, at(4, "0", "r day"));
   expect(answered(count, both(5, "1"))).toBe(true);
+  // Any number of them, each on its own, and only where the days are the same.
+  const many = (first: string) => `r now ${first} ${Array(20).fill("day").join(" ")}`;
+  const range: AppReads = {};
+  answered(range, at(4, "1", many("day")));
+  answered(range, at(4, "0", many("next")));
+  expect(answered(range, at(5, "0", `r day?${" day?".repeat(21)}`))).toBe(true);
+  expect(answered(range, at(5, "0", many("day")))).toBe(false);
+  expect(answered(range, at(5, "2", many("next")))).toBe(true);
 });

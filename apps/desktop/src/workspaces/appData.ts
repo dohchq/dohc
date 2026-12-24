@@ -16,9 +16,6 @@ export const appFilesDigest = (files: readonly { path: string; sha256: string }[
 
 const DAY = 86_400_000;
 const NOW = 60_000;
-// Past this many such times in one read, the rest count as now, or every one of them as the day.
-const MAX_BOTH = 4;
-const ALL_DAYS = -1;
 const midnight = (at: number) => new Date(at).setHours(0, 0, 0, 0);
 const utcMidnight = (at: number) => Math.floor(at / DAY) * DAY;
 
@@ -39,20 +36,20 @@ const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?$/;
 
 /**
- * The input with each time in it given from now. `clock`: it holds this very moment. `both`: how many
- * of its times are this moment and the start of a day, as in the minute after midnight. Each bit of
- * `days` takes one of them for the day.
+ * The input with each time in it given from now. This moment and the start or end of a day are left
+ * open, since for a minute they can be the same: `times` says which each one is, with a question mark
+ * where it could be either. `clock`: one of them is this very moment.
  */
-function timeless(input: unknown, now: number, days = 0) {
+function timeless(input: unknown, now: number) {
+  const times: string[] = [];
   let clock = false;
-  let both = 0;
   const take = (at: number) => {
     const given = fromNow(at, now);
-    if (Math.abs(at - now) >= NOW) return given;
-    clock = true;
-    if (given === "now") return given;
-    both += 1;
-    return days & (1 << (both - 1)) ? given : "now";
+    if (given.startsWith("minute")) return given;
+    const near = Math.abs(at - now) < NOW;
+    clock ||= near;
+    times.push(given === "now" ? given : hash(given).slice(0, 6) + (near ? "?" : ""));
+    return "time";
   };
   const walk = (value: unknown): unknown => {
     if (typeof value === "string") {
@@ -75,40 +72,44 @@ function timeless(input: unknown, now: number, days = 0) {
       return Object.fromEntries(Object.entries(value).map(([key, each]) => [key, walk(each)]));
     return value;
   };
-  return { input: walk(input), clock, both };
+  return { input: walk(input), times, clock };
 }
 
 /** What names a read. One that asks about this very moment is never asked the same way again. */
 function named(operation: unknown, input: unknown, now = Date.now()) {
   const from = timeless(input, now);
   const read = hash([operation, input]);
-  const like = hash([operation, from.input]);
-  if (from.clock) {
-    // Which of them the app means shows only in how it asked before.
-    const all = 1 << Math.min(from.both, MAX_BOTH);
-    const or = Array.from({ length: all - 1 }, (_, days) => days + 1);
-    if (from.both > MAX_BOTH) or.push(ALL_DAYS);
-    return {
-      read: like,
-      ...(or.length
-        ? { or: or.map((days) => hash([operation, timeless(input, now, days).input])) }
-        : {}),
-    };
-  }
+  const like = [hash([operation, from.input]), ...from.times].join(" ");
+  if (from.clock) return { read: like };
   return like === read ? { read } : { read, like };
 }
 
 type Invoke = { operation?: unknown; input?: unknown; dataset?: unknown };
 
-/** Call it as a read or write is asked for, and what it returns as it ends: whether none ended between. */
+/**
+ * Call it as a read or write is asked for, and what it returns with the revision that came back. True:
+ * an earlier answer already had a later one, so the Collection was restored since.
+ */
 export function askOrder() {
-  const came = new Map<string, number>();
-  return (dataset: string) => {
-    const before = came.get(dataset) ?? 0;
-    return () => {
-      const now = came.get(dataset) ?? 0;
-      came.set(dataset, now + 1);
-      return now === before;
+  const known = new Map<string, { top: number }>();
+  const now = (dataset: string) => {
+    let held = known.get(dataset);
+    if (!held) known.set(dataset, (held = { top: -1 }));
+    return held;
+  };
+  return (dataset: string, write = false) => {
+    const asked = now(dataset);
+    const { top } = asked;
+    return (revision: unknown) => {
+      if (typeof revision !== "number") return false;
+      const held = now(dataset);
+      // A write always gets a revision of its own.
+      if (held === asked && (revision < top || (write && revision === top))) {
+        known.set(dataset, { top: revision });
+        return true;
+      }
+      held.top = Math.max(held.top, revision);
+      return false;
     };
   };
 }
@@ -118,7 +119,7 @@ export function readData(
   dataset: string,
   input: Invoke,
   answer: unknown,
-  newest = false,
+  back = false,
 ): AppData | null {
   const { result, revision } = (answer ?? {}) as { result?: unknown; revision?: unknown };
   if (typeof revision !== "number" || !Number.isSafeInteger(revision)) return null;
@@ -127,7 +128,7 @@ export function readData(
     dataset,
     ...named(input.operation, input.input),
     answer: hash(result),
-    ...(newest ? { newest } : {}),
+    ...(back ? { back } : {}),
     revision,
   };
 }
@@ -136,7 +137,7 @@ export function readData(
 export async function writeData<T>(
   onData: (data: AppData) => void,
   run: () => Promise<T>,
-  saved: (answer: T) => { dataset: string; revision: unknown } | null,
+  saved: (answer: T) => { dataset: string; revision: unknown; back?: boolean } | null,
 ): Promise<T> {
   const id = randomUUID();
   onData({ kind: "write", id });
@@ -150,7 +151,13 @@ export async function writeData<T>(
       kind: "wrote",
       id,
       ...(own && typeof own.revision === "number" && Number.isSafeInteger(own.revision)
-        ? { saved: { dataset: own.dataset, revision: own.revision } }
+        ? {
+            saved: {
+              dataset: own.dataset,
+              revision: own.revision,
+              ...(own.back ? { back: true } : {}),
+            },
+          }
         : {}),
     });
   }
@@ -273,18 +280,16 @@ export function watchedRequest(
     if (!found) return run();
     // Someone the owner views the app as gets other answers than the owner does.
     const dataset = visitor ? `${found.dataset}:${visitor.user?.appUserId ?? ""}` : found.dataset;
-    const ended = asking(dataset);
+    const ended = asking(dataset, !found.readOnly);
     if (!found.readOnly)
-      return writeData(
-        onData,
-        () => run().finally(ended),
-        (answer) => ({
-          dataset,
-          revision: (answer as { revision?: unknown } | null)?.revision,
-        }),
-      );
+      return writeData(onData, run, (answer) => {
+        const { revision, replayed } = (answer ?? {}) as { revision?: unknown; replayed?: unknown };
+        // A retry gets the revision of the write it repeats.
+        return { dataset, revision, back: !replayed && ended(revision) };
+      });
     const answer = await run();
-    const data = readData(dataset, asked, answer, ended());
+    const { revision } = (answer ?? {}) as { revision?: unknown };
+    const data = readData(dataset, asked, answer, ended(revision));
     if (data) onData(data);
     return answer;
   };

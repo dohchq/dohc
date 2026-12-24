@@ -46,8 +46,6 @@ it("names a read by what it asked, and never by its words", async () => {
   await Promise.all([invoke("trips.list"), invoke("trips.list")]);
   const reads = events as Extract<AppData, { kind: "read" }>[];
   expect(reads.map(({ kind }) => kind)).toEqual(Array(6).fill("read"));
-  // Only the first of two asked for together was asked for after every answer before it.
-  expect(reads.map(({ newest }) => !!newest)).toEqual([true, true, true, true, true, false]);
   expect(reads[0]).toEqual(reads[1]);
   expect(reads[2]).toEqual({ ...reads[0], answer: reads[2]!.answer });
   expect(reads[2]!.answer).not.toBe(reads[0]!.answer);
@@ -224,19 +222,26 @@ it("knows a read about this minute at midnight, and today's in the first minute 
   const minute = (now: Date) => ({ at: Math.floor(now.getTime() / 60_000) * 60_000 });
   const day = (now: Date) => ({ from: local(now, 0, 0).toISOString() });
   const times = ["2026-03-04T23:59:30", "2026-03-05T00:00:30", "2026-03-05T00:01:30"];
-  const [before, midnight, after] = await asks(minute, ...times);
-  expect(midnight!.read).toBe(before!.read);
+  // Where a time is both, its place in the name leaves open which one is meant.
+  const open = (name: string, times: string) => name.split(" ").slice(1).join(" ") === times;
+  type Named = { read: string; like?: string };
+  const [before, midnight, after] = (await asks(minute, ...times)) as Named[];
+  expect(open(before!.read, "now")).toBe(true);
   expect(after).toEqual(before);
-  type Named = { read: string; like?: string; or?: string[] };
   const [yesterday, first, later] = (await asks(day, ...times)) as Named[];
-  expect(first!.or).toContain(yesterday!.like);
+  const today = yesterday!.like!.split(" ")[1]!;
+  expect([midnight!.read, first!.read].every((name) => open(name, `${today}?`))).toBe(true);
   expect(later!.like).toBe(yesterday!.like);
-  const range = (now: Date) => ({ ...day(now), to: minute(now).at });
-  const [before2, midnight2] = (await asks(range, ...times)) as Named[];
-  expect([midnight2!.read, ...midnight2!.or!]).toContain(before2!.read);
-  const five = (now: Date) => Array.from({ length: 5 }, () => day(now));
-  const [before5, midnight5] = (await asks(five, ...times)) as Named[];
-  expect(midnight5!.or).toContain(before5!.like);
+  const mixed = (now: Date) => [minute(now), ...Array.from({ length: 4 }, () => minute(now))];
+  const days = (now: Date) => [
+    minute(now),
+    ...Array.from({ length: 4 }, () => ({ at: +local(now, 0, 0) })),
+  ];
+  const [, both] = (await asks(mixed, ...times)) as Named[];
+  const [late, early] = (await asks(days, ...times)) as Named[];
+  expect(open(late!.read, `now ${Array(4).fill(today).join(" ")}`)).toBe(true);
+  expect(early!.read).toBe(both!.read);
+  expect(early!.read.split(" ")[0]).toBe(late!.read.split(" ")[0]);
 });
 
 it("counts two records the app made one after the other as its own, though the files are read later", async () => {
@@ -274,7 +279,7 @@ it("counts two records the app made one after the other as its own, though the f
   expect(reads[2]!.from).toBe(reads[1]!.token);
 });
 
-it("does not call a read that was asked for before a write ended the newest", async () => {
+it("does not take a read asked for before a write ended for a restored Collection", async () => {
   let answer!: (value: unknown) => void;
   let wrote!: (value: unknown) => void;
   const events: AppData[] = [];
@@ -297,7 +302,7 @@ it("does not call a read that was asked for before a write ended the newest", as
   await Promise.all([read, write]);
   const old = events.find(({ kind }) => kind === "read");
   expect(old).toMatchObject({ revision: 4 });
-  expect(old).not.toHaveProperty("newest");
+  expect(old).not.toHaveProperty("back");
 });
 
 it.each([
@@ -335,4 +340,28 @@ it.each([
     from?: string;
   }[];
   expect(second!.from === first!.token).toBe(own);
+});
+
+it("says when a Collection was restored to before what the app already knew", async () => {
+  let revision = 4;
+  let replayed = false;
+  const { events, invoke } = app({ invoke: () => ({ result: [], revision, replayed }) });
+  const back = () => {
+    const last = events.at(-1) as { back?: boolean; saved?: { back?: boolean } };
+    return !!(last.back ?? last.saved?.back);
+  };
+  const answers = async (operation: string, at: number) => {
+    revision = at;
+    await invoke(operation);
+    return back();
+  };
+  expect(await answers("trips.list", 4)).toBe(false);
+  expect(await answers("trips.list", 0)).toBe(true);
+  expect(await answers("trips.list", 0)).toBe(false);
+  expect(await answers("trips.add", 1)).toBe(false);
+  // A write always gets a later revision than what was read before it.
+  expect(await answers("trips.add", 1)).toBe(true);
+  expect(await answers("trips.list", 1)).toBe(false);
+  replayed = true;
+  expect(await answers("trips.add", 1)).toBe(false);
 });

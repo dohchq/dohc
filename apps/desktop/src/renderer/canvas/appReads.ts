@@ -18,11 +18,9 @@ export type AppRead = {
   read: string;
   // The same read with each time in it given from now, for an app that asks about now or today.
   like?: string | undefined;
-  // The other names of a read with a time that is both now and the start of a day.
-  or?: string[] | undefined;
   answer: string;
-  // It was asked for after every earlier answer had come.
-  newest?: boolean | undefined;
+  // Its Collection was restored to an earlier revision since the last answer.
+  back?: boolean | undefined;
 } & (
   | { revision: number }
   // `from`: the token before it, when this app itself made all that is new since.
@@ -62,13 +60,8 @@ function collection(reads: AppReads, dataset: string): Collection {
   return (reads[dataset] ??= { reads: [], own: [] });
 }
 
-/**
- * An answer asked for after all before it, from an earlier revision, comes from a restored Collection.
- * Whatever differs now is news. `at`: the revision, moved up through this widget's writes if one of
- * them may have ended since the answer.
- */
-function wentBack(kept: Collection, at: number): void {
-  if (![kept.low ?? 0, ...kept.reads.map((each) => each[2])].some((each) => each > at)) return;
+/** Its Collection was restored to an earlier revision, so whatever differs now is news. */
+function wentBack(kept: Collection): void {
   for (const each of kept.reads) each[2] = RESTORED;
   if (kept.low !== undefined) kept.low = RESTORED;
   if (kept.due !== undefined) kept.due = RESTORED;
@@ -93,9 +86,35 @@ export function ownWrite(reads: AppReads, dataset: string, revision: number): vo
   if (kept.covered !== undefined) kept.covered = past(kept.own, kept.covered);
 }
 
-/** Call it as an answer comes, before any write of this widget that is still out has ended. */
-export function restored(reads: AppReads, read: AppRead): void {
-  if (read.newest && !("token" in read)) wentBack(collection(reads, read.dataset), read.revision);
+/**
+ * This Collection was restored to an earlier revision. Call it as that is known, before a write of this
+ * widget that is still out has ended.
+ */
+export const restored = (reads: AppReads, dataset: string) => wentBack(collection(reads, dataset));
+
+/** The newest revision kept for each Collection. */
+export const tops = (reads: AppReads) =>
+  new Map(
+    Object.entries(reads).map(([dataset, kept]) => [
+      dataset,
+      Math.max(kept.low ?? 0, ...kept.reads.map((each) => each[2])),
+    ]),
+  );
+
+/**
+ * Whether two names can be of one read. After its hash a name says what each time in it is, with a
+ * question mark for one that is both now and the start of a day.
+ */
+function same(one: string, other: string): boolean {
+  if (one === other) return true;
+  if (!one.includes("?") && !other.includes("?")) return false;
+  const [first, second] = [one.split(" "), other.split(" ")];
+  const fits = (time: string, each: string) =>
+    time === each || (time.endsWith("?") && (each === "now" || each === time.slice(0, -1)));
+  return (
+    first.length === second.length &&
+    first.every((time, at) => fits(time, second[at]!) || fits(second[at]!, time))
+  );
 }
 
 /** Takes an answer an app got, and says whether a mark is due for a change made outside this widget. */
@@ -114,18 +133,25 @@ export function answered(reads: AppReads, read: AppRead, limit = MAX_READS): boo
     revision = kept.token!.number - (value === kept.token!.value ? 0 : 1);
   } else {
     const { revision: now } = read;
-    if (read.newest) wentBack(kept, past(kept.own, now));
     revision = past(kept.own, now);
+    // An answer from before that was still waiting has been taken since.
+    if (read.back && kept.reads.some((each) => each[2] > revision)) {
+      wentBack(kept);
+      revision = now;
+    }
   }
-  const names = [...new Set([...(read.or ?? []), ...(read.like ? [read.like] : []), read.read])];
-  const found = names.map((name) => kept.reads.find((each) => each[0] === name));
+  const asked = read.like ?? read.read;
+  const found = kept.reads.filter(([name]) => name === read.read || same(name, asked));
   // Of two meanings of one time, the app goes by the one it was answered for last.
-  const last = read.or
-    ? kept.reads.findLast((each) => names.includes(each[0]))
-    : (found.at(-1) ?? found[0]);
+  const either = asked.includes("?");
+  const last =
+    (either ? undefined : found.find(([name]) => name === read.read)) ??
+    (either ? undefined : found.find(([name]) => name === asked)) ??
+    found.at(-1);
+  const names = new Set([...(either ? found.map(([name]) => name) : []), asked, read.read]);
   // An answer from before the one shown is not news, and later ones are not compared with it.
   if (last && revision < last[2]) return false;
-  kept.reads = kept.reads.filter((each) => !found.includes(each));
+  kept.reads = kept.reads.filter(([name]) => !names.has(name));
   // The same revision with another answer changed with time alone.
   const from =
     last?.[2] ?? (kept.low === undefined ? revision : Math.max(kept.low, kept.covered ?? -1));

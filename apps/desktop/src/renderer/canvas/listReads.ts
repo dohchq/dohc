@@ -37,7 +37,12 @@ export type ListAnswer = {
   asked?: number | undefined;
 };
 /** What one write of this widget's left behind. `rules`: it approved these. */
-export type ListWrite = { result?: AppBackendJson; revision: number; rules?: string };
+export type ListWrite = {
+  result?: AppBackendJson;
+  revision: number;
+  rules?: string;
+  replayed?: boolean;
+};
 
 const hash = (value: unknown) => textHash(JSON.stringify(value) ?? "").toString(36);
 const record = (value: unknown) =>
@@ -64,30 +69,33 @@ export function listWrote(list: ListReads, writes: readonly ListWrite[]): void {
 }
 
 /**
- * An answer asked for after all before it, from an earlier revision, comes from a restored Collection.
- * Its revisions and versions are used again, so whatever differs now is news. Call it as an answer
- * comes, before any write of this widget that is still out has ended.
+ * This Collection was restored to an earlier revision. Its revisions and versions are used again, so
+ * whatever differs now is news. Call it as that is known, before a write of this widget that is still
+ * out has ended.
  */
-export function listRestored(list: ListReads, revision: number): void {
-  const revisions = [...list.rows.map((row) => row[2]), ...list.views.map((view) => view[3])];
-  if (!revisions.some((each) => each > revision)) return;
+export function listRestored(list: ListReads): void {
   for (const row of list.rows) row[2] = RESTORED;
   for (const view of list.views) view[3] = RESTORED;
   list.own = [];
   list.mine = [];
 }
 
+/** The newest revision kept. */
+export const listTop = (list: ListReads) =>
+  Math.max(-1, ...list.rows.map((row) => row[2]), ...list.views.map((view) => view[3]));
+
 /**
- * Takes an answer this widget now shows, and says whether something else changed it since. `newest`:
- * it was asked for after every answer before it, so an earlier revision is that of a restored Collection.
+ * Takes an answer this widget now shows, and says whether something else changed it since. `back`:
+ * the Collection was restored to an earlier revision since the answer before it.
  */
 export function listRead(
   list: ListReads,
   ask: ListAsk,
   { result, revision }: ListAnswer,
-  newest = false,
+  back = false,
 ): boolean {
-  if (newest) listRestored(list, past(list.own, revision));
+  // An answer from before that was still waiting may have been taken since.
+  if (back && listTop(list) > past(list.own, revision)) listRestored(list);
   const { rows: all, nextCursor, ...rest } = record(result) ?? { rest: result };
   const mine = new Map(list.mine);
   const known = new Map(list.rows.map((row) => [row[0], row]));

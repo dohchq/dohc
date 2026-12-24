@@ -3,11 +3,12 @@ import { z } from "zod";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import type { AppData } from "../../ipc/bridgeContract";
 import { textHash } from "../textHash";
-import { answered, AppReads, ownWrite, restored, readsDue, readsShown } from "./appReads";
+import { answered, AppReads, ownWrite, restored, tops, readsDue, readsShown } from "./appReads";
 import {
   listRead,
   listRestored,
   ListReads,
+  listTop,
   listWrote,
   noReads,
   type ListAnswer,
@@ -52,8 +53,11 @@ type Widget = Entry & {
   read?: string;
   // A new token of its file that its live editors have not accounted for yet.
   waiting?: { token: string; since: number };
-  // When its list last took an answer, or a write here ended.
-  taken: number;
+  // The newest revision it had of each of its app's Collections when that app started, and of its list
+  // at each time that moved. What was asked for later never comes from before it, unless the
+  // Collection was restored since.
+  tops: Map<string, number>;
+  listTops: { at: number; revision: number }[];
   // Ends what a closed editor left listening.
   leave?: () => void;
 };
@@ -328,11 +332,12 @@ export class SeenCanvas {
     if (event.kind === "wrote") {
       const { saved } = event;
       this.wrote(id, widget, event.id, () => {
-        if (saved) ownWrite((widget.app ??= {}), saved.dataset, saved.revision);
+        if (!saved) return;
+        this.appBack(widget, saved, true);
+        ownWrite((widget.app ??= {}), saved.dataset, saved.revision);
       });
     } else {
-      const read = { ...event, newest: this.local && event.newest };
-      restored((widget.app ??= {}), read);
+      const read = "token" in event ? event : { ...event, back: this.appBack(widget, event) };
       this.answer(id, widget, () => answered((widget.app ??= {}), read));
     }
   }
@@ -341,11 +346,9 @@ export class SeenCanvas {
   list(id: string, ask: ListAsk, answer: ListAnswer): void {
     if (this.later((seen) => seen.list(id, ask, answer))) return;
     const widget = this.widget(id);
-    const newest = this.local && (answer.asked ?? 0) > widget.taken;
-    widget.taken = performance.now();
-    if (newest) listRestored((widget.list ??= noReads()), answer.revision);
+    const back = this.listBack(widget, answer.revision, answer.asked);
     this.answer(id, widget, () => {
-      const due = listRead((widget.list ??= noReads()), ask, answer, newest);
+      const due = listRead((widget.list ??= noReads()), ask, answer, back);
       // What changed is taken over here, so only this says that a mark is still due.
       if (due) widget.unseen = true;
       return due;
@@ -420,11 +423,43 @@ export class SeenCanvas {
       };
     const widget = this.widget(id);
     const write = crypto.randomUUID();
+    const asked = performance.now();
     widget.writes.add(write);
     return (saved) =>
       this.wrote(id, widget, write, () => {
-        if (saved.length) listWrote((widget.list ??= noReads()), saved);
+        if (saved.length === 0) return;
+        // A retry gets the revision of the write it repeats.
+        const fresh = saved.filter(({ replayed }) => !replayed).map(({ revision }) => revision);
+        if (fresh.length) this.listBack(widget, Math.min(...fresh), asked, true);
+        listWrote((widget.list ??= noReads()), saved);
       });
+  }
+
+  /** Whether an app's Collection was restored before this answer or write, which starts its reads over. */
+  private appBack(
+    widget: Widget,
+    { dataset, revision, back }: { dataset: string; revision: number; back?: boolean | undefined },
+    write = false,
+  ): boolean {
+    const top = widget.tops.get(dataset) ?? -1;
+    if (!this.local || !(back || revision < top || (write && revision === top))) return false;
+    widget.tops.delete(dataset);
+    restored((widget.app ??= {}), dataset);
+    return true;
+  }
+
+  /** The same for its list. What was asked for before the answer that showed it is no sign of another. */
+  private listBack(widget: Widget, revision: number, asked = 0, write = false): boolean {
+    const at = performance.now();
+    const top = widget.listTops.findLast((each) => each.at < asked)?.revision ?? -1;
+    if (this.local && (revision < top || (write && revision === top))) {
+      widget.listTops = [{ at, revision }];
+      listRestored((widget.list ??= noReads()));
+      return true;
+    }
+    if (revision > (widget.listTops.at(-1)?.revision ?? -1))
+      widget.listTops = [...widget.listTops, { at, revision }].slice(-MAX_TOPS);
+    return false;
   }
 
   private answer(id: string, widget: Widget, compare: () => boolean, part?: string) {
@@ -434,7 +469,6 @@ export class SeenCanvas {
 
   private wrote(id: string, widget: Widget, write: string, take: () => void) {
     widget.writes.delete(write);
-    widget.taken = performance.now();
     take();
     for (const { waits } of widget.held) waits.delete(write);
     this.compare(id, widget);
@@ -460,6 +494,7 @@ export class SeenCanvas {
   private appFiles(id: string, digest: string): void {
     const widget = this.widget(id);
     this.restarted(id, widget);
+    widget.tops = tops(widget.app ?? {});
     const known = widget.next.get("files") ?? widget.shown.files;
     if (known !== undefined && known !== digest) {
       delete widget.app;
@@ -526,7 +561,8 @@ export class SeenCanvas {
         editors: 0,
         reports: false,
         typed: 0,
-        taken: 0,
+        tops: tops(kept?.app ?? {}),
+        listTops: kept?.list ? [{ at: 0, revision: listTop(kept.list) }] : [],
       };
       this.widgets.set(id, widget);
     }
@@ -572,7 +608,10 @@ export class SeenCanvas {
       ...(widget.list ? { list: widget.list } : {}),
       ...(widget.records ? { records: widget.records } : {}),
     };
-    keepEntry(this.prefix + id, JSON.stringify(entry));
+    let text = JSON.stringify(entry);
+    // The records are the one part without a limit, and only help with a file that can't be read.
+    if (text.length > MAX_KEPT) text = JSON.stringify({ ...entry, records: undefined });
+    keepEntry(this.prefix + id, text);
   }
 }
 
@@ -589,12 +628,12 @@ function read(key: string): Entry | undefined {
 // five million. A widget at every limit takes about 60 thousand, and a list of files 50 more for each file.
 const MAX_KEPT = 2_000_000;
 const MAX_EARLY = 200;
+// How far back it is known what a list had when something was asked for.
+const MAX_TOPS = 64;
 // The size of each record, least recently saved first.
 let sizes: Map<string, number> | undefined;
 
 function keepEntry(key: string, text: string) {
-  // It would push out every other record.
-  if (text.length > MAX_KEPT) return;
   try {
     sizes ??= new Map(
       Object.keys(localStorage)
