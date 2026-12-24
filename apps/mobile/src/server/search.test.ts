@@ -25,7 +25,7 @@ function search(...answers: Answer[]) {
     fetch: server.fetch,
     signal: new AbortController().signal,
   });
-  const wait: { since: number | null } = { since: null };
+  const wait = { answers: 0 };
   const stop = new AbortController();
   const waiting = vi.fn();
   const run = () => {
@@ -33,7 +33,7 @@ function search(...answers: Answer[]) {
     asked.catch(() => undefined);
     return asked;
   };
-  return { server, wait, stop, waiting, run };
+  return { server, client, wait, stop, waiting, run };
 }
 
 it("keeps asking while the server gets the home ready, then answers by itself", async () => {
@@ -45,27 +45,39 @@ it("keeps asking while the server gets the home ready, then answers by itself", 
   expect(await asked).toEqual(answer);
   expect(s.server.calls).toHaveLength(3);
   expect(s.server.calls[0]!.body).toEqual({ query: "plan", limit: 20 });
-  expect(s.wait.since).toBeNull();
+  expect(s.wait.answers).toBe(0);
 });
 
-it("survives one lost request while it waits, but not two, and never retries a search that wasn't waiting", async () => {
-  const lost = search(preparing, "offline", found);
+it("never takes the server's own wait for a slow connection", async () => {
+  const s = search(preparing, found);
+  s.server.on("POST", PATH, async () => {
+    await new Promise((resolve) => setTimeout(resolve, 5_000));
+    return preparing;
+  });
+  s.run();
+  await vi.advanceTimersByTimeAsync(5_500);
+  expect(s.waiting).toHaveBeenCalledTimes(1);
+  expect(s.client.slowLink?.()).toBe(false);
+});
+
+it("survives a lost network or one busy answer while it waits, but not two, and never retries a search that wasn't waiting", async () => {
+  const lost = search(preparing, "offline", "offline", "offline", found);
   const asked = lost.run();
-  await vi.advanceTimersByTimeAsync(3_000);
+  await vi.advanceTimersByTimeAsync(7_000);
   expect(await asked).toEqual(answer);
 
   const twice = search(preparing, busy, busy, found);
   const failed = twice.run();
   await vi.advanceTimersByTimeAsync(3_000);
   await expect(failed).rejects.toMatchObject({ problem: "server-busy" });
-  expect(twice.wait.since).toBeNull();
+  expect(twice.wait.answers).toBe(0);
 
   const plain = search(busy, found);
   await expect(plain.run()).rejects.toMatchObject({ problem: "server-busy" });
   expect(plain.server.calls).toHaveLength(1);
 });
 
-it("stops asking when the search closes, and gives up after 15 minutes across queries", async () => {
+it("stops asking when the search closes, and gives up after 150 answers across queries", async () => {
   const closed = search(preparing);
   const asked = closed.run();
   await vi.advanceTimersByTimeAsync(0);
@@ -73,17 +85,17 @@ it("stops asking when the search closes, and gives up after 15 minutes across qu
   await expect(asked).rejects.toMatchObject({ problem: "cancelled" });
   await vi.advanceTimersByTimeAsync(5_000);
   expect(closed.server.calls).toHaveLength(1);
-  expect(closed.wait.since, "the next query carries the wait on").not.toBeNull();
+  expect(closed.wait.answers, "the next query carries the wait on").toBe(1);
 
   const long = search(preparing);
-  long.wait.since = Date.now() - 14 * 60_000;
+  long.wait.answers = 140;
   const last = long.run();
-  await vi.advanceTimersByTimeAsync(61_000);
+  await vi.advanceTimersByTimeAsync(10_000);
   expect(await last).toBe("unprepared");
-  expect(long.wait.since).toBeNull();
+  expect(long.wait.answers).toBe(0);
 });
 
-it("shows the wait instead of a spinner or a failure, and results over both", () => {
+it("shows the wait instead of a spinner or a failure, and an old answer over neither", () => {
   const input = {
     workspaceId: "trip",
     query: "plan",
@@ -102,5 +114,5 @@ it("shows the wait instead of a spinner or a failure, and results over both", ()
       matched: { workspaceId: "trip", query: "plan", answer },
       preparing: "waiting",
     }),
-  ).toEqual({ kind: "results", results });
+  ).toEqual({ kind: "preparing" });
 });

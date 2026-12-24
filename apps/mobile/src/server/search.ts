@@ -1,6 +1,7 @@
 import type { ServerProblemKind } from "@dohc/interface-words/account";
 import { each, isFields, okAnswer, segment, text } from "./api";
 import { ServerError, type ServerClient } from "./client";
+import { sleep } from "./deviceFlow";
 
 export interface SearchHit {
   readonly path: string;
@@ -49,9 +50,9 @@ export function deriveSearchUiState(input: {
     input.matched.query === trimmed
       ? input.matched.answer
       : null;
+  if (input.preparing === "gave-up") return { kind: "unprepared" };
+  if (input.preparing === "waiting") return { kind: "preparing" };
   if (input.problem !== null && answer === null) return { kind: "error" };
-  if (answer === null && input.preparing === "gave-up") return { kind: "unprepared" };
-  if (answer === null && input.preparing === "waiting") return { kind: "preparing" };
   if (answer === null) return input.loading ? { kind: "loading" } : { kind: "idle" };
   if (answer.indexBuilding) return { kind: "indexing", results: answer.results };
   if (!answer.complete) return { kind: "incomplete", results: answer.results };
@@ -89,38 +90,25 @@ export function readSearchAnswer(body: unknown): SearchAnswer | null {
 // The server waits a while itself before it says it is still preparing the home.
 const PREPARING_RETRY_MS = 1_000;
 const BUSY_RETRY_MS = 2_000;
-// Several times what a home of 3,000 files took on a slow, busy disk.
-const PREPARING_MS = 15 * 60_000;
-
-function pause(ms: number, signal: AbortSignal): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const end = () => {
-      clearTimeout(timer);
-      reject(new ServerError("cancelled"));
-    };
-    const timer = setTimeout(() => {
-      signal.removeEventListener("abort", end);
-      resolve();
-    }, ms);
-    if (signal.aborted) end();
-    else signal.addEventListener("abort", end, { once: true });
-  });
-}
+// About 15 minutes, several times what a home of 3,000 files took on a slow, busy disk. Counting answers leaves out the
+// time the phone was locked.
+const MAX_PREPARING_ANSWERS = 150;
+// A phone that was just unlocked can take a while to find its network.
+const MAX_OFFLINE_RETRIES = 5;
 
 /**
- * Searches, and keeps asking while the server is still getting the home ready. `wait.since` says since when, and
- * carries over to the next query, so typing doesn't start the wait again.
+ * Searches, and keeps asking while the server is still getting the home ready. `wait.answers` counts how often
+ * it said so, and carries over to the next query, so typing doesn't start the wait again.
  */
 export async function searchWorkspace(
   client: ServerClient,
   workspaceId: string,
   query: string,
   signal: AbortSignal,
-  wait: { since: number | null },
+  wait: { answers: number },
   onPreparing: () => void,
 ): Promise<SearchAnswer | "unprepared"> {
-  // A phone that locks during a long wait loses the request in flight, so one failure doesn't end the wait.
-  let retry = wait.since !== null;
+  let failures = 0;
   for (;;) {
     let answer: SearchAnswer | "preparing";
     try {
@@ -131,33 +119,33 @@ export async function searchWorkspace(
         (body) => (okAnswer(body)?.preparing === true ? "preparing" : readSearchAnswer(body)),
         { query, limit: 20 },
         // The server holds these on purpose, which says nothing about the link.
-        { signal, held: wait.since !== null },
+        { signal, held: true },
       );
     } catch (error) {
       if (signal.aborted) throw error;
-      const passing =
-        error instanceof ServerError &&
-        (error.problem === "offline" || error.problem === "server-busy");
-      if (!retry || !passing) {
-        wait.since = null;
+      const problem = error instanceof ServerError ? error.problem : null;
+      const retries =
+        problem === "offline" ? MAX_OFFLINE_RETRIES : problem === "server-busy" ? 1 : 0;
+      if (wait.answers === 0 || failures >= retries) {
+        wait.answers = 0;
         throw error;
       }
-      retry = false;
-      await pause(BUSY_RETRY_MS, signal);
+      failures += 1;
+      await sleep(BUSY_RETRY_MS, signal);
       continue;
     }
     if (signal.aborted) throw new ServerError("cancelled");
     if (answer !== "preparing") {
-      wait.since = null;
+      wait.answers = 0;
       return answer;
     }
-    wait.since ??= Date.now();
-    if (Date.now() - wait.since >= PREPARING_MS) {
-      wait.since = null;
+    wait.answers += 1;
+    if (wait.answers >= MAX_PREPARING_ANSWERS) {
+      wait.answers = 0;
       return "unprepared";
     }
-    retry = true;
+    failures = 0;
     onPreparing();
-    await pause(PREPARING_RETRY_MS, signal);
+    await sleep(PREPARING_RETRY_MS, signal);
   }
 }

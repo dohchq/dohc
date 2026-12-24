@@ -116,7 +116,7 @@ export function accountOperationMaxBodyBytes(operation: string): number {
         ? SAVE_SKETCH_MAX_BODY_BYTES
         : ACCOUNT_OPERATION_MAX_BODY_BYTES;
 }
-// How long a browser's search waits for a copy still being filled before it says so. The browser asks again.
+// How long a read waits for a copy still being filled before it says so. The browser or phone asks again.
 const FILLING_WAIT_MS = 5_000;
 // How long the arguments take to arrive.
 const BODY_RECEIPT_MS = 10_000;

@@ -23,6 +23,7 @@ import { ProblemLine } from "../account/ProblemLine";
 import { pageTitle } from "../home/homeModel";
 import { KindGlyph } from "../KindGlyph";
 import { ActionPill } from "../notices/ActionPill";
+import { useVisible } from "../conversation/useVisible";
 import { requestGenerations, shownProblem } from "../server/client";
 import {
   deriveSearchUiState,
@@ -52,9 +53,11 @@ export function SearchScreen() {
   const [matched, setMatched] = useState<MatchedSearchAnswer | null>(null);
   const [problem, setProblem] = useState<ServerProblemKind | null>(null);
   const [preparing, setPreparing] = useState<"waiting" | "gave-up" | null>(null);
-  const [wait] = useState<{ since: number | null }>({ since: null });
+  const [wait] = useState({ answers: 0 });
   const [generations] = useState(requestGenerations);
   const abortRef = useRef<AbortController | null>(null);
+  const visible = useVisible();
+  const paused = useRef(false);
 
   const runSearch = useCallback(
     (raw: string) => {
@@ -67,7 +70,7 @@ export function SearchScreen() {
         setMatched(null);
         setProblem(null);
         setPreparing(null);
-        wait.since = null;
+        wait.answers = 0;
         return;
       }
       const token = generations.next();
@@ -75,14 +78,17 @@ export function SearchScreen() {
       abortRef.current = controller;
       setLoading(true);
       setProblem(null);
-      setPreparing(wait.since === null ? null : "waiting");
+      setPreparing(wait.answers === 0 ? null : "waiting");
       const stale = () =>
         controller.signal.aborted ||
         !signIn.isCurrent() ||
         !data.isOpen() ||
         !generations.isLatest(token);
       const waiting = () => {
-        if (!stale()) setPreparing("waiting");
+        if (stale()) return;
+        setPreparing("waiting");
+        // An earlier answer to the same words would come back if the wait failed.
+        setMatched(null);
       };
       void searchWorkspace(
         signIn.client,
@@ -116,7 +122,7 @@ export function SearchScreen() {
     setProblem(null);
     setLoading(false);
     setPreparing(null);
-    wait.since = null;
+    wait.answers = 0;
     abortRef.current?.abort();
     generations.next();
   }, [workspaceId, data?.instance, generations, wait]);
@@ -125,6 +131,18 @@ export function SearchScreen() {
     const timer = setTimeout(() => runSearch(query), 200);
     return () => clearTimeout(timer);
   }, [query, runSearch]);
+  // A home can take minutes to get ready, long enough for the phone to lock. The search stops while nobody can see it,
+  // and starts again when they come back.
+  useEffect(() => {
+    if (!visible) {
+      if (!loading) return;
+      abortRef.current?.abort();
+      paused.current = true;
+    } else if (paused.current) {
+      paused.current = false;
+      runSearch(query);
+    }
+  }, [visible, loading, query, runSearch]);
   useEffect(() => () => abortRef.current?.abort(), []);
 
   const ui = deriveSearchUiState({ workspaceId, query, loading, matched, problem, preparing });
