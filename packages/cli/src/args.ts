@@ -2178,6 +2178,8 @@ const workspaceNote =
   "Each verb takes one JSON object that names workspaceId (or - to read the JSON from stdin, recommended in PowerShell on Windows). Find workspaceId in .dohc/manifest.json at the workspace root.";
 const widerAccessNote =
   "A new app that uses data, one that asks for more than its active approval allows, or one whose approval was removed waits for a person, who approves it in dohc under App access. approve and approveStaged refuse it from the CLI and MCP. Say what is waiting, then stop.";
+const sharedAccessNote =
+  "Outside dohc's window, people get only what the version they have now may use. A first version that uses data, one that asks for more, or a link whose app was unpublished waits for a person, who shares it in dohc. Say what is waiting, then stop.";
 const migrationApproval = "Review the result, then approve it with approveMigration.";
 const agentLabelNote =
   "agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.";
@@ -2540,6 +2542,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     summary: "Prepare an app for a link or a canvas recipient.",
     notes: [
       "For a link, shareId and grantId come from createLink. Review the result, then approve.",
+      sharedAccessNote,
       "For one canvas recipient, use their shareId and grantId. Pass canvas with the app widget reference, generation from list and expectedCurrentPublicationId (null to include, current ID to update). Review canvasPrepared and approve the exact build. Only previously shared list actions run. Source access stays separate. Use withdraw to remove it.",
     ],
   },
@@ -2560,7 +2563,8 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     summary: "Verify an app and publish it on its share link in one step.",
     notes: [
       "Runs verifyFrontend, then prepares the app. An update with the same access and no likely secrets publishes at once and returns appQuery. An unchanged app returns unchanged true.",
-      "Otherwise returns deployReview with its reason: firstPublish, capabilitiesChanged, likelySecrets, or collectionAuthorityChanged. Show the review to the owner. On their yes, call deploy again with the same operationId, the approvalId, and the candidateDigest.",
+      "Otherwise returns deployReview with its reason: firstPublish, capabilitiesChanged (it uses less or its lists changed), or likelySecrets. Show the review to the owner. On their yes, call deploy again with the same operationId, the approvalId, and the candidateDigest.",
+      sharedAccessNote,
       "A first publication creates the link only after that yes. Reuse operationId on a retry so it returns the same link. appUrl is a bearer credential, returned only when deploy creates the link.",
       "Pass shareId and grantId when the app is live on more than one link. Pass expectedCurrentPublicationId from list to refuse if someone else updated the app first. linkReads defaults to the live version's.",
       "needsSync means the workspace doesn't sync with a server. An app that calls outside services with a workspace secret is shared only from the dohc window.",
@@ -2572,6 +2576,7 @@ const APP_HELP: Record<OwnerAppPublicationRequest["action"], JsonVerbHelp> = {
     notes: [
       "Defaults to the newest version the live one replaced, skipping versions the server operator disabled. Pass publicationId from list to choose another.",
       "Always returns deployReview for owner confirmation, because the stored bundle was never scanned for likely secrets on this computer. Confirm it with rollback, the approvalId, and the candidateDigest. Unavailable to Room agents.",
+      "An earlier version that uses more than the live one waits for a person, who republishes it in dohc under App access.",
       "Refused while the server operator holds your app publishing, and when another device or agent changed the live version first.",
       agentLabelNote,
     ],

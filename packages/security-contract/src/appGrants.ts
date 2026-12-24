@@ -64,7 +64,7 @@ function reason(rule: AppGrantRefusal["rule"], door: AppGrantDoor, grant: AppGra
   switch (rule) {
     case "window":
       return door === "share"
-        ? `${app}. Share it in the dohc window: open the app and choose Share.`
+        ? `${app}. Share it in the dohc window: open the app, choose App access, then Share links.`
         : `${app}. ${review}`;
     case "strip":
       return `${app}, so it runs only on its owner's computer.`;

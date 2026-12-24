@@ -751,12 +751,19 @@ export async function createEverydayDesktop(
 
   const refuseWiderAccess = (pending: PendingAppApproval) => {
     const locals = [...appPublications.values()].filter(
-      (pub) => pub.local && pub.appRoot === pending.appRoot,
+      (pub) =>
+        pub.local === pending.local &&
+        pub.appRoot === pending.appRoot &&
+        pub.grantId === pending.grantId,
     );
     const active = locals.find((pub) => pub.active);
+    const share =
+      "Only a person can share it, in dohc: open the app, choose App access, then Share links.";
     if (!active && locals.length)
       throw new Error(
-        "This app's approval was removed. Only a person can approve it again, in dohc: open the app and choose App access.",
+        !pending.local
+          ? `This app was unpublished from this link. ${share}`
+          : "This app's approval was removed. Only a person can approve it again, in dohc: open the app and choose App access.",
       );
     const added = addedAppAccess(
       { capabilities: active?.capabilities ?? [] },
@@ -780,6 +787,10 @@ export async function createEverydayDesktop(
         );
       },
     );
+    if (added.length && !pending.local)
+      throw new Error(
+        `This app asks to ${added.join(", ")}, ${active ? "which the version people have now can't" : "and no one has shared that yet"}. ${share}`,
+      );
     if (added.length)
       throw new Error(
         `This app asks to ${added.join(", ")}, which ${active ? "its approval doesn't allow" : "no one has approved yet"}. It is waiting for a person to approve it in dohc: open the app and choose App access.`,
@@ -2251,8 +2262,8 @@ export async function createEverydayDesktop(
           throw new Error("candidateDigest does not match prepared app.");
         }
         appApprovals.delete(req.approvalId);
-        // As the desktop does, a local approval from here stays within the active one.
-        if (pending.local) refuseWiderAccess(pending);
+        // As the desktop does, an approval from here stays within the active one for the same audience.
+        refuseWiderAccess(pending);
         const affectedDatasetIds = new Set<string>();
         if (pending.local) {
           for (const existing of appPublications.values()) {

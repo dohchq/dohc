@@ -422,8 +422,11 @@ who gave the access: an update within it leaves that unchanged.
 This limits apps, not agents. An agent you run still reads your Collections
 directly, and a process running as the same OS user can bypass dohc.
 
-The rule covers approvals for this computer and the owner's phones. Published
-links and canvas recipients keep their own review. Personal apps on a canvas
+Sharing follows the same rule, against the version its audience has now. Outside
+the window, a link or a canvas recipient gets no more than their live version may
+still use, so access its owner ended doesn't come back. A first version that uses
+data waits for a person, and so does a link whose app was unpublished. An app
+that moved keeps the access its links had. Personal apps on a canvas
 shared with you don't follow it yet: an agent can approve one. It runs only the
 actions your own access allows, and stays on this computer.
 

@@ -429,6 +429,59 @@ function withCollection(h: ReturnType<typeof harness>, declaration = collection)
   return h;
 }
 
+it("lets an agent update what a canvas recipient has, and leaves the first inclusion to a person", async () => {
+  const h = withDataset(harness(), true);
+  const using = (operationIds: string[]) =>
+    h.source.set(
+      "app/app.publish.json",
+      Buffer.from(
+        JSON.stringify({
+          entryPath: "index.js",
+          inputs: ["index.js"],
+          packageMap: {},
+          dataset: { kind: "dataset", datasetPath: "private/dataset.json", operationIds },
+        }),
+      ),
+    );
+  using([id(6)]);
+  const include = async (
+    from: (request: object) => Promise<OwnerAppPublicationResult>,
+    expectedCurrentPublicationId: string | null,
+  ) => {
+    const prepared = await from({
+      ...prepareInput,
+      canvas: { ...canvas, expectedCurrentPublicationId },
+    });
+    if (prepared.kind !== "canvasPrepared") throw Error("Expected a canvas review");
+    const { approvalId, candidateDigest } = prepared;
+    return from({ action: "approve", workspaceId: "w", approvalId, candidateDigest });
+  };
+  const agent = (request: object) => h.cli("w", request);
+  const refusal =
+    "Only a person can include it, in dohc: open the canvas, choose Share, then Manage apps in that person’s menu.";
+  await expect(include(agent, null)).rejects.toThrow(
+    `This app asks to use Responses, and no one has shared that yet. ${refusal}`,
+  );
+  expect(h.upload).not.toHaveBeenCalled();
+
+  const first = await include(h.invoke, null);
+  if (first.kind !== "published") throw Error("Expected a publication");
+  const relay = h.relay.getMockImplementation()!;
+  const sent = h.relay.mock.calls.findLast(([, path]) => path.endsWith("/app-publications"))!;
+  const { candidate } = JSON.parse(String(sent[2]!.body));
+  h.relay.mockImplementation(async (credentials, path, init) =>
+    path.endsWith(`/app-publications/${first.publicationId}`)
+      ? { candidate }
+      : relay(credentials, path, init),
+  );
+  h.source.set("app/index.js", Buffer.from("document.body.textContent='later';"));
+  await expect(include(agent, first.publicationId)).resolves.toMatchObject({ kind: "published" });
+  using([id(5), id(6)]);
+  await expect(include(agent, first.publicationId)).rejects.toThrow(
+    `which the version people have now can't. ${refusal}`,
+  );
+});
+
 describe("owner app publication", () => {
   it("captures and reviews the exact selected collection before granting access", async () => {
     const h = withCollection(harness());
@@ -544,7 +597,7 @@ describe("owner app publication", () => {
     );
     expect(h.upload).not.toHaveBeenCalled();
     await expect(h.cli("w", prepareInput)).rejects.toThrow(
-      "This app calls outside services with a workspace secret. Share it in the dohc window: open the app and choose Share.",
+      "This app calls outside services with a workspace secret. Share it in the dohc window: open the app, choose App access, then Share links.",
     );
     await h.approve(await h.prepare());
     const published = () =>

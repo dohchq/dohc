@@ -206,7 +206,7 @@ Pass `{ request: { action, ... } }` to `dohc_publish_app`:
 An owner can share a reviewed Main build with one person already invited to a canvas. Place the app on the canvas and include any lists this person needs. Placing the app alone grants nothing.
 
 1. Use `{ action: "list", workspaceId, canvasGrantId: grantId }` for the person's current grant. Keep the returned `generation` and the publication ID for the app widget's `reference`, if present.
-2. Use `{ action: "prepare", workspaceId, appRoot, shareId, grantId, canvas: { reference, generation, expectedCurrentPublicationId } }`. Pass `null` for the first inclusion. Review the recipient and requested operations in `canvasPrepared`. The app has no internet access. Keep source files outside the shared folder if they should stay private.
+2. Use `{ action: "prepare", workspaceId, appRoot, shareId, grantId, canvas: { reference, generation, expectedCurrentPublicationId } }`. Pass `null` for the first inclusion; a person includes an app that uses lists the first time, in the canvas's **Share** window. Review the recipient and requested operations in `canvasPrepared`. The app has no internet access. Keep source files outside the shared folder if they should stay private.
 3. To publish that build, use `{ action: "approve", workspaceId, approvalId, candidateDigest }`. It returns `published` without a link. Saved edits do not change the published app. Repeat these steps to update it with the same or fewer actions on the same list revisions.
 4. To stop sharing the build, use `{ action: "withdraw", workspaceId, publicationId, expectedAuthorityRevision }` with the ID and authority revision from a fresh list. To restore it or change the permissions, include it again.
 
@@ -223,9 +223,11 @@ A share link URL is a bearer credential at its stated access level: anyone holdi
 
 ### One-step deploy and rollback (`dohc_publish_app` `deploy`, `rollback`)
 
+A person shares an app that uses data for the first time, and any version that asks for more than the live one: in dohc, open the app, choose **App access**, then **Share links**. `deploy`, `rollback` and `approve` refuse it and say what it asks for. Tell the owner, then stop. The live version keeps running.
+
 For an update whose access is unchanged, `deploy` does verify + prepare + approve in one call. A first `deploy` also creates the link once the owner confirms the review; it returns the bearer `appUrl` only on that first publish. Later updates and `rollback` never return the bearer URL.
 
-1. **Deploy an update**: `{ action: "deploy", workspaceId, appRoot, operationId: "<fresh UUID>" }`. Returns `deployed` with `appQuery` when access is unchanged and the app has no likely secrets; returns `deployed` with `unchanged: true` when the candidate matches the live bundle; returns `deployReview` with its `reason` (`firstPublish`, `capabilitiesChanged`, `likelySecrets`, `collectionAuthorityChanged`) otherwise. Show the review to the owner; on their yes, call `deploy` again with the same `operationId`, the returned `approvalId`, and the returned `candidateDigest`. Reuse `operationId` on retry so the same link is reused on a first publish.
+1. **Deploy an update**: `{ action: "deploy", workspaceId, appRoot, operationId: "<fresh UUID>" }`. Returns `deployed` with `appQuery` when access is unchanged and the app has no likely secrets; returns `deployed` with `unchanged: true` when the candidate matches the live bundle; returns `deployReview` with its `reason` (`firstPublish`, `capabilitiesChanged`, `likelySecrets`) otherwise. Show the review to the owner; on their yes, call `deploy` again with the same `operationId`, the returned `approvalId`, and the returned `candidateDigest`. Reuse `operationId` on retry so the same link is reused on a first publish.
 2. **Roll back**: `{ action: "rollback", workspaceId, appRoot }` restores the newest earlier version the server operator did not disable. Pass `publicationId` from `list` to choose another. Always returns `deployReview` for `rollback` so the owner confirms before the stored bundle goes live again; confirm the same way with `approvalId` and `candidateDigest`.
 3. Pass `expectedCurrentPublicationId` from `list` to refuse the call if another device or agent changed the live version first. `linkReads` defaults to the live version's.
 

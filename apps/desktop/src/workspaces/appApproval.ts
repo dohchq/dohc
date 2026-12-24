@@ -84,6 +84,31 @@ export function assertMayApprove(
   );
 }
 
+/**
+ * Why an agent can't share this build of an app, or null. Outside dohc's window, people get what the version they
+ * have now may use, and nothing more. `ended` says that they had one and it was stopped.
+ */
+export function sharedAccessRefusal(
+  audience: "link" | "canvas",
+  next: AppPublicationCandidate,
+  live: AppPublicationCandidate | null,
+  ended: boolean,
+  keptRules?: ReadonlySet<string>,
+): string | null {
+  const share =
+    audience === "canvas"
+      ? "Only a person can include it, in dohc: open the canvas, choose Share, then Manage apps in that person’s menu."
+      : "Only a person can share it, in dohc: open the app, choose App access, then Share links.";
+  if (ended) return `This app was unpublished from this link. ${share}`;
+  const added = addedAppAccess(
+    live ?? { capabilities: [] },
+    next,
+    (held, cap) => keptRules?.has(keptRule(held, cap)) === true,
+  );
+  if (!added.length) return null;
+  return `This app asks to ${asksFor(added)}, ${live ? "which the version people have now can't" : "and no one has shared that yet"}. ${share}`;
+}
+
 /** What another build of an app adds to the access it holds and drops from it, for the person who decides. */
 export function compareAccess(
   held: AppPublicationCandidate,
