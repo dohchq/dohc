@@ -189,7 +189,7 @@ function DocumentRecords({ collectionPath }: { collectionPath: string }) {
   const view = chosenView(viewList, viewKey);
   // Sorting, filtering, a board and a calendar each need every record they can get, not the first page.
   const readsAll = sort !== null || filter !== null || viewReadsAll(view);
-  const lifecycle = useFileLifecycle(current?.name ?? "");
+  const lifecycle = useFileLifecycle(current);
   const abortRef = useRef<AbortController | null>(null);
   const loadedRef = useRef(false);
   // A calendar opens at today: once its days are laid out and read, and again each time it's picked.

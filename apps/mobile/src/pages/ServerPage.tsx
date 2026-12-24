@@ -399,7 +399,7 @@ function PageScreen(props: {
   useEffect(() => {
     if (liveShown) timing?.("live");
   }, [liveShown, timing]);
-  const lifecycle = useFileLifecycle(currentWorkspace?.name ?? "");
+  const lifecycle = useFileLifecycle(currentWorkspace);
   const readObjectId = state.value?.kind === "page" ? (state.value.objectId ?? null) : null;
   const displayedReadObjectId = holding ? (sentObjectIdTo(mount) ?? readObjectId) : readObjectId;
   const objectId =
