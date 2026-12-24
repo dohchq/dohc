@@ -4696,6 +4696,8 @@ export const WindowAccountAnswer = z.object({
   answer: z.number().int().positive(),
 });
 
+export type WindowAccountAnswer = z.infer<typeof WindowAccountAnswer>;
+
 export const CloudStatusResult = z.object({
   account: WindowAccountAnswer.optional(),
   ownPresentation: ActorPresentation.optional(),
