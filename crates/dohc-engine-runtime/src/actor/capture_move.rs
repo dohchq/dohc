@@ -211,13 +211,18 @@ fn follow_respelled_folders_on_store(
         return refuse(CaptureMoveRefusal::NotTrackable);
     }
     let ws = input.workspace_id.as_str();
-    let (version_id, files) = store.read_with(|conn| {
+    let (version_id, files, live_page) = store.read_with(|conn| {
         let version_id = dohc_engine_domain::store::get_active_version_in(conn, ws)?.version_id;
         let files = files_below(conn, ws, &version_id, &outermost.history)?;
-        Ok::<_, DomainError>((version_id, files))
+        let live_page =
+            dohc_engine_sync::live_page_under_folder(conn, ws, &version_id, &outermost.history)?;
+        Ok::<_, RuntimeError>((version_id, files, live_page))
     })?;
-    // An open page keeps its folder waiting, so most tries end here, before the
-    // work on each file.
+    // An open or shared page keeps its folder waiting, so most tries end here,
+    // before the work on each file.
+    if live_page.is_some() {
+        return refuse(CaptureMoveRefusal::LivePage);
+    }
     for (_, object_id, _) in &files {
         if leases.is_held(&DocKey::new(ws, &version_id, object_id)?) {
             return refuse(CaptureMoveRefusal::LiveSession);

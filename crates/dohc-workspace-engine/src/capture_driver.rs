@@ -2937,7 +2937,7 @@ impl DriverEnv for RealEnv {
                 self.initial_links_hold.take();
                 return Err(());
             },
-            guard = Arc::clone(&self.apply_gate).lock_owned() => guard,
+            guard = self.apply_gate.lock() => guard,
         };
         #[cfg(feature = "harness")]
         drop(gate_wait);
@@ -3291,7 +3291,7 @@ impl DriverEnv for RealEnv {
         let _apply_guard = tokio::select! {
             biased;
             () = cancel.cancelled() => return TickIo::Cancelled,
-            guard = Arc::clone(&self.apply_gate).lock_owned() => guard,
+            guard = self.apply_gate.lock() => guard,
         };
         #[cfg(feature = "harness")]
         drop(gate_wait);
