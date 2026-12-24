@@ -489,6 +489,18 @@ environment. [App compiler containment](app-compiler.md) states what each
 platform bounds. Arbitrary build scripts need a separate, credential-free sandbox before
 they can run.
 
+### dohc-dev runs a developer's own app
+
+`dohc-dev` stages, approves and launches one app through the desktop's own code, without the desktop.
+Whoever runs the command approves the app by running it, so nothing asks again.
+That approval lives in a private temporary folder with empty Collections. It never reaches a workspace, its records or its approvals.
+
+- The launch server listens on `127.0.0.1` and checks the exact `Host` and `Origin`, as for any local app.
+- The link's secret lasts until the command stops, so an open page can load each new build. Anyone who gets the link on that computer can use the app until then.
+- The page can't reach the network unless the command has `--allow-network`. With it, an app whose source seems to hold a secret key is refused.
+- Outside calls, sign-in, agent messages and the work summary are off.
+- The compiler runs [without its process bounds](app-compiler.md#dohc-dev-compiles-without-an-owner).
+
 ## A named canvas recipient runs an approved build
 
 The relay accepts an explicit canvas publication from the owner's desktop for
