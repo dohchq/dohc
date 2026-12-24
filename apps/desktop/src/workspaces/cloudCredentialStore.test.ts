@@ -192,6 +192,28 @@ describe("cloud credential store", () => {
     expect(await store.loadAccount()).toBeNull();
   });
 
+  it.each([
+    ["no token", { token: undefined }],
+    ["an empty token", { token: "" }],
+    ["no token or email", { token: undefined, email: undefined }],
+  ])("has nothing to end for a deleted account saved with %s", async (_name, damage) => {
+    const { serverUrl, userId } = credentials;
+    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
+    await store.saveDeletedAccounts([{ serverUrl, userId }]);
+    await writeFile(credentialFile(), JSON.stringify({ version: 1, ...credentials, ...damage }));
+    expect(await createCloudLogin({ store }).logout()).toBeNull();
+  });
+
+  it.each([
+    ["an address too long for the notice", { serverUrl: `https://${"a".repeat(2048)}.test` }],
+    ["no email", { email: undefined }],
+  ])("lets Disconnect say it couldn't read a sign-in saved with %s", async (_name, damage) => {
+    const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
+    await writeFile(credentialFile(), JSON.stringify({ version: 1, ...credentials, ...damage }));
+    expect(await store.load()).toBeNull();
+    expect(await createCloudLogin({ store }).logout()).toBe("unreadable");
+  });
+
   it("writes atomically and leaves no temp file behind", async () => {
     const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
     await store.save(credentials);

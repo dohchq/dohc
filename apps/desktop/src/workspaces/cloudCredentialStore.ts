@@ -1,6 +1,7 @@
 import { chmod, mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { atomicReplaceFile } from "../atomicReplaceFile";
 import { join } from "node:path";
+import { MAX_CLOUD_ORIGIN_LENGTH } from "./cloudConfiguration";
 
 // server session credentials for this desktop install. The token is
 // sealed with Electron safeStorage when the OS keychain is available, but
@@ -25,11 +26,8 @@ export interface CloudCredentials {
 export type RemovedSignIn =
   | (Pick<CloudCredentials, "serverUrl" | "email"> & { token?: string })
   | "unreadable";
-/** Whose sign-in the file holds. Null when there is no file. */
-export type SavedAccount =
-  | Pick<CloudCredentials, "serverUrl" | "email" | "userId">
-  | "unreadable"
-  | null;
+/** Whose sign-in the file holds, with what else of it can be read. Null when there is no file. */
+export type SavedAccount = (DeletedAccount & { email?: string }) | "unreadable" | null;
 
 export interface DeletedAccount {
   serverUrl: string;
@@ -116,7 +114,7 @@ export function createCloudCredentialStore(options: { dir: string; cipher?: Toke
   const invalidFile = join(dir, INVALID_FILE_NAME);
   const deletedFile = join(dir, DELETED_FILE_NAME);
 
-  /** The saved record, with its token still sealed. Null when there is no file. */
+  /** The saved record, with its account checked and the rest as it is. Null when there is no file. */
   async function readRecord() {
     // Unlike the workspace registry, a missing, corrupt, or foreign
     // credential file is not data loss — it just means "logged out" — so
@@ -136,29 +134,29 @@ export function createCloudCredentialStore(options: { dir: string; cipher?: Toke
     }
     const obj = parsed as Record<string, unknown>;
     if (obj.version !== 1) return "unreadable";
-    const { serverUrl, email, userId, token } = obj;
+    const { serverUrl, userId } = obj;
     if (
       !nonEmptyString(serverUrl) ||
-      !isCloudCredentialEmail(email) ||
-      !nonEmptyString(userId) ||
-      !nonEmptyString(token)
+      serverUrl.length > MAX_CLOUD_ORIGIN_LENGTH ||
+      !nonEmptyString(userId)
     ) {
       return "unreadable";
     }
-    return { ...obj, serverUrl, email, userId, token } as Record<string, unknown> &
-      Pick<CloudCredentials, "serverUrl" | "email" | "userId" | "token">;
+    return { ...obj, serverUrl, userId } as Record<string, unknown> & DeletedAccount;
   }
 
   return {
     async loadAccount(): Promise<SavedAccount> {
       const saved = await readRecord();
       if (saved === null || saved === "unreadable") return saved;
-      return { serverUrl: saved.serverUrl, email: saved.email, userId: saved.userId };
+      const { serverUrl, userId, email } = saved;
+      return { serverUrl, userId, ...(isCloudCredentialEmail(email) ? { email } : {}) };
     },
 
     async load(): Promise<CloudCredentials | null> {
       const obj = await readRecord();
       if (obj === null || obj === "unreadable") return null;
+      if (!isCloudCredentialEmail(obj.email) || !nonEmptyString(obj.token)) return null;
       let token: string;
       if (obj.token.startsWith("enc:")) {
         // A token sealed on another machine, or orphaned by a keychain

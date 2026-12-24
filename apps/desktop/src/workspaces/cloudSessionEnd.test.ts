@@ -65,6 +65,13 @@ describe("ending a disconnected computer's sign-in", () => {
     expect(w.options.unconfirmed).toHaveBeenCalledExactlyOnceWith(null);
   });
 
+  it("doesn't wait for the withdrawal when it has no token to send", async () => {
+    const w = setup({ runnersWithdrawn: () => new Promise<void>(() => undefined) });
+    void w.sessions.end("unreadable");
+    await turn();
+    expect(w.options.unconfirmed).toHaveBeenCalledExactlyOnceWith(null);
+  });
+
   it("still ends it when the withdrawal hangs past its limit, or fails", async () => {
     const hung = setup({ runnersWithdrawn: () => new Promise<void>(() => undefined) });
     const ended = hung.sessions.end(ANN);

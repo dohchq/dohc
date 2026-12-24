@@ -510,6 +510,7 @@ async function syncFromPrevious(
 
 test("a home synced by the previous release still syncs after the update", async () => {
   test.setTimeout(10 * 60_000);
+  const earlier = new Set(server.bearers);
   const account = newAccount();
   const updated = computer("updated", appPrevious, folder);
   const two = computer("beside-updated", appTwo, folder);
@@ -569,7 +570,7 @@ test("a home synced by the previous release still syncs after the update", async
     "Written after the update.",
   );
   // Disconnect ends this computer's sign-in on the server too, so a copy of its credential is worth nothing.
-  const credentials = await credentialsSince(new Set());
+  const credentials = await credentialsSince(earlier);
   const kept = credentials.find(({ bearer }) => home.firstBearers.has(bearer))!;
   const ended = credentials.filter(({ signIn }) => signIn !== kept.signIn);
   expect(new Set(ended.map(({ signIn }) => signIn)).size).toBe(1);

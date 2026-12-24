@@ -66,8 +66,11 @@ export function createCloudSessionEnd(options: CloudSessionEndOptions): CloudSes
   return {
     end(removed) {
       const ending = (async () => {
-        const limit = AbortSignal.any([quitting.signal, timeout(SESSION_END_WAIT_MS)]);
-        await Promise.race([options.runnersWithdrawn().catch(options.log), aborted(limit)]);
+        // With no token to send, there is nothing the withdrawal has to come before.
+        if (removed !== "unreadable" && removed.token) {
+          const limit = AbortSignal.any([quitting.signal, timeout(SESSION_END_WAIT_MS)]);
+          await Promise.race([options.runnersWithdrawn().catch(options.log), aborted(limit)]);
+        }
         try {
           await request(removed);
         } catch (error) {

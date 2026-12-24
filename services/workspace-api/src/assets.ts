@@ -439,10 +439,10 @@ for (const button of document.querySelectorAll("button[data-provider]")) {
 }
 
 // Opening the password form puts the cursor in its first field. The browser reports the opening a moment later, so
-// this leaves someone who is already in one of its fields where they are.
+// this leaves someone who is already in the form where they are.
 for (const fold of document.querySelectorAll("details.password")) {
   fold.addEventListener("toggle", () => {
-    if (fold.open && !fold.querySelector("input:focus")) fold.querySelector("input")?.focus();
+    if (fold.open && !fold.querySelector("form :focus")) fold.querySelector("input")?.focus();
   });
 }
 

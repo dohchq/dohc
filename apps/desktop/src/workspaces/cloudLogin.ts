@@ -290,7 +290,8 @@ export function createCloudLogin(options: CloudLoginOptions): CloudLogin {
     const account = await options.store.loadAccount();
     if (account === null || account === "unreadable") return account;
     if (await isDeletedAccount(account)) return null;
-    return { serverUrl: account.serverUrl, email: account.email };
+    const { serverUrl, email } = account;
+    return email === undefined ? "unreadable" : { serverUrl, email };
   }
   // Refuses the account in memory first, so this process refuses it even
   // when the record cannot be written. A later call writes it again.
