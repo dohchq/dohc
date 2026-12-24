@@ -44,6 +44,9 @@ export interface PhoneSearchFiles {
   }): Promise<WorkspaceSearchResult>;
 }
 
+/** The query has no letter or number for the index to look for. */
+export class SearchNeedsTextError extends Error {}
+
 const isInvalidQuery = (e: unknown) =>
   (e instanceof DaemonRefusalError && e.wireCode === "INVALID_PARAMS") ||
   (e instanceof EngineRequestError && e.wireError?.code === "INVALID_PARAMS");
@@ -117,6 +120,10 @@ export async function searchWorkspacePages(
     limit: number;
     signal: AbortSignal;
     nowMs?: () => number;
+    /** Filled with the object each result's path named when it was indexed. */
+    objectIds?: Map<string, string>;
+    /** Throws `SearchNeedsTextError` where the phone gets an empty answer. */
+    refuseTextless?: boolean;
   },
 ): Promise<PhoneSearchResult> {
   const { workspaceId, query, limit, signal } = input;
@@ -154,8 +161,7 @@ export async function searchWorkspacePages(
     allComplete = true,
     prefixCapped = false,
     droppedNonMd = false;
-  const collect = (raw: WorkspaceSearchResult | null) => {
-    if (!raw) return;
+  const collect = (raw: WorkspaceSearchResult) => {
     indexBuilding ||= raw.indexBuilding;
     anyTruncated ||= raw.truncated;
     allComplete &&= raw.complete;
@@ -175,6 +181,7 @@ export async function searchWorkspacePages(
       const prev = byPath.get(hit.path);
       if (!prev || next.terms > prev.terms || (next.terms === prev.terms && next.rank < prev.rank))
         byPath.set(hit.path, next);
+      if (hit.objectId) input.objectIds?.set(path, hit.objectId);
     }
   };
   const runScoped = async (allPaths: readonly string[], visible: readonly string[]) => {
@@ -187,13 +194,17 @@ export async function searchWorkspacePages(
         prefixCapped = true;
         break;
       }
-      collect(await run(prefix));
+      const raw = await run(prefix);
+      // A folder the engine would not search leaves the answer short.
+      if (raw) collect(raw);
+      else allComplete = false;
       ran += 1;
     }
   };
   let scoped = false;
   const raw = await run();
-  collect(raw);
+  if (raw) collect(raw);
+  else if (input.refuseTextless) throw new SearchNeedsTextError();
   const crowded =
     raw !== null &&
     (raw.truncated || raw.results.length >= MAX_LIMIT) &&
@@ -230,6 +241,8 @@ export async function runPhoneSearch(
     args: unknown;
     visitor: Extract<CopyVisitor, { reason: "account" }>;
     authorize(): Promise<void>;
+    /** For a browser: which results still open. It runs with nothing awaited after the last `authorize`. */
+    opens?(): (path: string, objectId: string | undefined) => boolean;
   },
 ): Promise<{ result: PhoneSearchResult; cursor: string }> {
   const { query, limit } = parsePhoneSearchArgs(input.args);
@@ -247,16 +260,25 @@ export async function runPhoneSearch(
       const files = new VersionedLiveAdapter(replica.client, replica.workspace, {
         workspaceId: input.workspaceId,
       });
-      const result = await untilAborted(
+      const objectIds = new Map<string, string>();
+      const found = await untilAborted(
         searchWorkspacePages(files, {
           workspaceId: input.workspaceId,
           query,
           limit,
           signal,
+          objectIds,
+          refuseTextless: input.opens !== undefined,
         }),
         signal,
       );
       await authorize();
+      const opens = input.opens?.();
+      const results = opens
+        ? found.results.filter(({ path }) => opens(path, objectIds.get(path)))
+        : found.results;
+      const result =
+        results.length === found.results.length ? found : { ...found, results, complete: false };
       server.copies.hold(input.visitor.userId, input.workspaceId);
       return { result, cursor };
     },

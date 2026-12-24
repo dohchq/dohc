@@ -22,6 +22,7 @@ import {
   type HomeFiles,
   type OpenCanvas,
 } from "./CanvasWidget";
+import { HomeSearch, useSearchShortcut } from "./HomeSearch";
 import { DohcMark, Icon } from "./icons";
 import { lastCanvas, rememberCanvas } from "./lastCanvas";
 import type { LiveNote } from "./liveNote";
@@ -279,6 +280,8 @@ export default function OwnerCanvas({
     },
     [latest],
   );
+  const [searching, setSearching] = useState(false);
+  useSearchShortcut(view.status === "ready", () => setSearching(true));
   const openFile = (path: string) => {
     const card = canvas?.layout.cards.find((item) => {
       const to = canvas.references[item.reference];
@@ -394,6 +397,16 @@ export default function OwnerCanvas({
               May be out of date
             </span>
           )}
+          <button
+            className="cv-item"
+            type="button"
+            aria-label="Search"
+            aria-keyshortcuts="Control+K Meta+K"
+            title="Search pages (Ctrl+K)"
+            onClick={() => setSearching(true)}
+          >
+            <Icon name="search" />
+          </button>
           <a className="cv-item" href={ownerPagePath(workspaceId)} onClick={leave}>
             Files
           </a>
@@ -489,6 +502,16 @@ export default function OwnerCanvas({
             </button>
           ))}
         </nav>
+      )}
+      {searching && (
+        <HomeSearch
+          accountId={account.id}
+          workspaceId={workspaceId}
+          onOpen={openFile}
+          onClose={() => setSearching(false)}
+          onSignedOut={onSessionEnded}
+          onRefused={recheck}
+        />
       )}
       {leaving && (
         <div className="link-page cv-dialog">

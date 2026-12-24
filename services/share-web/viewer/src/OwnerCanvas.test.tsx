@@ -218,6 +218,23 @@ async function answer(input: RequestInfo | URL, init?: RequestInit): Promise<Res
         nextCursor: 7,
         epochLogFloor: 0,
       });
+    case "/api/workspaces/search":
+      return jsonResponse({
+        ok: true,
+        userId: user?.id ?? "nobody",
+        workspaceId: HOME,
+        result: {
+          status: "ready",
+          results: [PLAN.path, "trip/far.md"].map((path) => ({
+            path,
+            title: path === PLAN.path ? "Plan" : "Far",
+            snippet: "",
+          })),
+          indexBuilding: false,
+          truncated: false,
+          complete: true,
+        },
+      });
     case "/api/view/log":
       return held(init?.signal, (done) =>
         logs.push((page) =>
@@ -493,6 +510,42 @@ it("asks before another canvas or signing out discards an unsaved list change", 
   await press("Discard");
   await settle(() => host.querySelector("h1")?.textContent === "Work");
   expect(new URLSearchParams(location.search).get("canvas")).toBe(WORK);
+});
+
+const find = async (query: string) => {
+  await act(async () => {
+    window.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true }),
+    );
+  });
+  const dialog = host.querySelector<HTMLDialogElement>("dialog.home-search")!;
+  setControlValue(dialog.querySelector("input")!, query);
+  await settle(() => dialog.querySelectorAll("a").length === 2);
+  return [...dialog.querySelectorAll("a")];
+};
+
+it("opens a page found by search in its own widget", async () => {
+  canvases = { [TRIP]: trip([card(ref("a"))], { [ref("a")]: PLAN }) };
+  await open(TRIP);
+  await shows("Leave at nine.");
+  const [plan] = await find("nine");
+  await act(async () => plan!.click());
+  expect(host.querySelector("dialog")).toBeNull();
+  expect(widget("plan").hasAttribute("data-open")).toBe(true);
+});
+
+it("asks before a page found by search takes the place of an unsaved change", async () => {
+  canvases = { [TRIP]: trip([card(ref("b"))], { [ref("b")]: LIST }) };
+  await open(TRIP);
+  await settle(() => host.querySelector("table") !== null);
+  await press("Edit Amount: 960");
+  setControlValue(host.querySelector<HTMLInputElement>("form input")!, "1010");
+  const [, far] = await find("far");
+  await act(async () => far!.click());
+  await settle(() => host.querySelector("dialog") !== null);
+  expect(host.querySelector("dialog.home-search")).toBeNull();
+  await press("Cancel", host.querySelector("dialog")!);
+  expect(host.querySelector<HTMLInputElement>("form input")!.value).toBe("1010");
 });
 
 /** Long enough for a request or a step back that shouldn't happen. */

@@ -277,6 +277,19 @@ function server(
       signedIn = false;
       return jsonResponse({ ok: true });
     }
+    if (url.pathname === "/api/workspaces/search")
+      return jsonResponse({
+        ok: true,
+        userId: user(),
+        workspaceId: "ws-1",
+        result: {
+          status: "ready",
+          results: [{ path: "trip/to-pack.md", title: "To pack", snippet: "Fuel and food." }],
+          indexBuilding: false,
+          truncated: false,
+          complete: true,
+        },
+      });
     if (url.pathname === "/api/workspaces") {
       if (!signedIn) return jsonResponse({ ok: false, error: "unauthorized" }, 401);
       if (workspacesFail > 0) {
@@ -939,6 +952,55 @@ describe("the owner's page", () => {
       "This browser is signed in as Sam Rivera. Switch to the account that owns this workspace.",
     );
     expect(button("Switch account")).toBeDefined();
+  });
+
+  const find = async (open: string) => {
+    await click(open);
+    const dialog = container.querySelector<HTMLDialogElement>("dialog.home-search")!;
+    setControlValue(dialog.querySelector("input")!, "fuel");
+    await settle(() => dialog.querySelector(".home-search-hit") !== null);
+    return dialog.querySelector<HTMLElement>(".home-search-hit")!;
+  };
+
+  it("opens a page its owner found by search", async () => {
+    server({ level: "view", session: OWNER_SESSION });
+    await render(OWNER);
+    await settle(() => text().includes("Leave at nine."));
+    const hit = await find("Search");
+    await act(async () => hit.click());
+    expect(container.querySelector("dialog")).toBeNull();
+    await settle(() => text().includes("Fuel and food."));
+  });
+
+  it("searches a home too large to open, and links to nothing it can't open", async () => {
+    server({ tooLarge: true, session: OWNER_SESSION });
+    await render(OWNER);
+    await settle(() => text().includes("too large to open in a browser"));
+    const hit = await find("Search pages");
+    expect(hit.tagName).toBe("DIV");
+    expect(text()).toContain("Open these pages in the dohc app.");
+  });
+
+  it("offers no search to someone the workspace was shared with", async () => {
+    server({ level: "view" });
+    await render();
+    await settle(() => text().includes("Leave at nine."));
+    expect(button("Search")).toBeUndefined();
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }));
+    });
+    expect(container.querySelector("dialog")).toBeNull();
+  });
+
+  it("says when a linked page is gone, and still opens a linked folder", async () => {
+    server({ level: "view", session: OWNER_SESSION });
+    await render({ ...OWNER, file: "trip/gone.md" });
+    await settle(() => document.body.textContent!.includes("dohc could not find gone"));
+    await act(async () => root.unmount());
+    root = createRoot(container);
+    await render({ ...OWNER, file: "trip" });
+    await settle(() => text().includes("Leave at nine."));
+    expect(document.body.textContent).not.toContain("could not find");
   });
 });
 

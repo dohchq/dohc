@@ -10,6 +10,7 @@ import {
 } from "react";
 import type { Ended } from "./ChatChannel";
 import { createPortal } from "react-dom";
+import { HomeSearch, useSearchShortcut } from "./HomeSearch";
 import { DohcMark, Icon } from "./icons";
 import { MemberChats, MemberComments, useMemberListing, LISTING_FAILED } from "./MemberChats";
 import {
@@ -55,7 +56,12 @@ import {
   ViewResponseError,
   waitForRetry,
 } from "./viewFiles";
-import { ownerCanvasPath, viewSession, type WorkspaceTarget } from "./workspaceTarget";
+import {
+  ownerCanvasPath,
+  ownerFilePath,
+  viewSession,
+  type WorkspaceTarget,
+} from "./workspaceTarget";
 import { WorkspaceList, WorkspacesOpening } from "./WorkspaceList";
 import "./join.css";
 import "./workspace.css";
@@ -857,6 +863,20 @@ function MemberWorkspace({
         : (folderFile(files.files, path) ?? files.files[0]?.path ?? ""),
     );
   }, [files]);
+  // A link can name a page that has since moved. The page says so, since it opens another file in its place.
+  const linked = useRef((owner && target.file) || null),
+    [missing, setMissing] = useState<string | null>(null);
+  useEffect(() => {
+    const path = linked.current;
+    if (!files || !path) return;
+    linked.current = null;
+    if (!files.files.some((file) => file.path === path) && !folderFile(files.files, path))
+      setMissing(path);
+  }, [files]);
+  const [searching, setSearching] = useState(false);
+  useSearchShortcut(owner && (view.status === "ready" || view.status === "too-large"), () =>
+    setSearching(true),
+  );
   const listing = useMemberListing(view.status === "ready" ? place : null, account.id, (reason) =>
       placeGone(reason),
     ),
@@ -928,6 +948,20 @@ function MemberWorkspace({
     });
   }, [access]);
 
+  const searchDialog = (onOpen: (path: string) => void, opensFiles: boolean) =>
+    owner &&
+    searching && (
+      <HomeSearch
+        accountId={account.id}
+        workspaceId={target.workspaceId}
+        opensFiles={opensFiles}
+        onOpen={onOpen}
+        onClose={() => setSearching(false)}
+        onSignedOut={onSessionEnded}
+        onRefused={recheckFiles}
+      />
+    );
+
   // An owner's workspace does not end as a membership does. Its refusal says which account owns it.
   if (view.status === "ended" && !owner)
     return (
@@ -973,6 +1007,16 @@ function MemberWorkspace({
     return (
       <StatePage icon="info" title="This workspace is too large to open in a browser.">
         <p>Open it in the dohc desktop app.</p>
+        {owner && (
+          <button
+            className="handoff-button secondary"
+            type="button"
+            onClick={() => setSearching(true)}
+          >
+            Search pages
+          </button>
+        )}
+        {searchDialog(() => {}, false)}
         {kept}
       </StatePage>
     );
@@ -1122,6 +1166,18 @@ function MemberWorkspace({
             <DohcMark />
           </span>
           <h1 className="workspace-name">{name}</h1>
+          {owner && (
+            <button
+              className="icon-button workspace-search"
+              type="button"
+              aria-label="Search"
+              aria-keyshortcuts="Control+K Meta+K"
+              title="Search pages (Ctrl+K)"
+              onClick={() => setSearching(true)}
+            >
+              <Icon name="search" />
+            </button>
+          )}
           {owner && (
             <a
               className="icon-button workspace-canvas"
@@ -1394,6 +1450,23 @@ function MemberWorkspace({
             body={CHECK_CONNECTION}
             onRetry={retryFiles}
             onDismiss={() => setBehindDismissed(true)}
+          />,
+          toastSlot,
+        )}
+      {searchDialog((path) => {
+        // A page that arrived since this list was read opens by its address, which reads the list again.
+        if (files.files.some((file) => file.path === path)) choose(path);
+        else if (owner)
+          guardLeave(() => window.location.assign(ownerFilePath(target.workspaceId, path)));
+      }, true)}
+      {missing &&
+        toastSlot &&
+        createPortal(
+          <Toast
+            title={`dohc could not find ${fileTitle(missing)}.`}
+            body="It may have been moved or deleted."
+            tone="warning"
+            onDismiss={() => setMissing(null)}
           />,
           toastSlot,
         )}
