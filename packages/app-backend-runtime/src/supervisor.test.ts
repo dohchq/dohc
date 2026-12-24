@@ -1025,19 +1025,20 @@ it("keeps room for other accounts' large requests", workerWait, async () => {
   const first = f.invoke({ id: "first", value: "saved" });
   await hold.holding;
   const cancel = new AbortController();
-  /** Two rows, 1.7 MiB together. */
-  const save = (datasetId: string, workspaceId = f.scope.workspaceId) =>
+  /** Each row is 0.85 MiB. */
+  const save = (rows: number, datasetId: string, workspaceId = f.scope.workspaceId) =>
     f.invokeMany(
-      ["one", "two"].map((id) => ({ id, value: "x".repeat(890_000) })),
+      Array.from({ length: rows }, (_, row) => ({ id: `row-${row}`, value: "x".repeat(890_000) })),
       { scope: { workspaceId, datasetId }, profile: "bulk", signal: cancel.signal },
     );
-  const waiting = Array.from({ length: 5 }, () => save("b"));
-  await expect(save("b")).rejects.toMatchObject({
+  const waiting = [save(5, "b")];
+  // The limit has room for this one, but then not for another account's.
+  await expect(save(7, "b")).rejects.toMatchObject({
     code: "queue_full",
     message:
-      "This account has 8.5 MiB of Collection work waiting. With this request's 1.7 MiB it would pass the 7.5 MiB dohc has left for everyone. Try again in a moment.",
+      "This account has 4.2 MiB of Collection work waiting. With this request's 5.9 MiB it would pass the 8.0 MiB it can have waiting now. Try again in a moment.",
   });
-  waiting.push(save("theirs", "another"));
+  waiting.push(save(7, "theirs", "another"));
   await new Promise(setImmediate);
   cancel.abort(new Error("The import stopped."));
   for (const request of waiting) await expect(request).rejects.toThrow("The import stopped.");

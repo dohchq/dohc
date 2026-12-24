@@ -232,7 +232,7 @@ A free worker goes to the waiting account that holds the fewest. When none is fr
 
 A waiting account can still wait for one long operation to end. A request that gets no worker within 30 seconds fails with `queue_deadline`.
 
-Up to 128 operations and 16 MiB of input can wait. An operation is refused with `queue_full` if it would take what its account has waiting past the room left before it. One account alone stops at 64 operations, or near 8 MiB: 9 MiB if its last request is a full 2 MiB. An account with nothing waiting can use whatever room is left.
+Up to 128 operations and 16 MiB of input can wait. An operation is refused with `queue_full` if it would take what its account has waiting past half of either limit, or past the room left before it. An account with nothing waiting can use whatever room is left, so one large operation is never refused for its account's share. Input is counted with the file details dohc adds to each row, so it can be several times larger than the request.
 
 The desktop passes no `accountOf`: everything there belongs to one person, and datasets get workers in the order they ask.
 

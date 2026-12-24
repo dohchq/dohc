@@ -532,7 +532,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     requestId = orderedRequestIds(now);
   /**
    * Requests queued in lanes or waiting for a worker share one limit. An account with work waiting is refused once
-   * that and its new request pass the room left, so others always have room. One with none waiting may use what is left.
+   * that and its new request pass half the limit, or the room left. One with none waiting may use all that is left.
    */
   function refuseWaiting(account: string, bytes: number): void {
     let requests = 0,
@@ -559,9 +559,13 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       throw tooMuchWork(
         `This account has ${ownRequests} Collection requests waiting, and dohc keeps its last ${MAX_WAITING_REQUESTS - requests} places for others. Try again in a moment.`,
       );
-    if (ownBytes + bytes > MAX_WAITING_BYTES - waitingBytes)
+    const ownLimit = Math.min(
+      MAX_WAITING_BYTES / (ownRequests ? 2 : 1),
+      MAX_WAITING_BYTES - waitingBytes,
+    );
+    if (ownBytes + bytes > ownLimit)
       throw tooMuchWork(
-        `This account has ${mebibytes(ownBytes)} MiB of Collection work waiting. With this request's ${mebibytes(bytes)} MiB it would pass the ${mebibytes(MAX_WAITING_BYTES - waitingBytes)} MiB dohc has left for everyone. Try again in a moment.`,
+        `This account has ${mebibytes(ownBytes)} MiB of Collection work waiting. With this request's ${mebibytes(bytes)} MiB it would pass the ${mebibytes(ownLimit)} MiB it can have waiting now. Try again in a moment.`,
       );
   }
 
