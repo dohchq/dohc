@@ -562,15 +562,18 @@ export function createShareRosters(dependencies: {
       state.retry = null;
     }
     const running = (async () => {
-      let status: "requested" | "unavailable";
-      do {
-        state.again = false;
-        status = await listOnce(workspaceId, state);
-      } while (state.again && !state.retired);
-      return status;
-    })().finally(() => {
-      state.running = null;
-    });
+      try {
+        let status: "requested" | "unavailable";
+        do {
+          state.again = false;
+          status = await listOnce(workspaceId, state);
+        } while (state.again && !state.retired);
+        return status;
+      } finally {
+        // In the same turn as the last look at `again`, so no request joins a listing that ended.
+        state.running = null;
+      }
+    })();
     state.running = running;
     retry?.settle(running);
     return running;
@@ -703,6 +706,20 @@ export function createShareRosters(dependencies: {
         problem: { kind: "unchecked", next: state.noAnswer?.next ?? "Try again in a moment." },
       };
     return await known(workspaceId, state, pulledSinceListing(workspaceId, state));
+  }
+
+  /**
+   * The shares as the relay lists them now, from a listing that starts after
+   * this call, or null when none dohc can use answers within the relay's
+   * timeout. A pull doesn't matter here, unlike in `forShare`: it can bring
+   * someone's edits, but only the relay's own listing says who has a share.
+   */
+  async function sharesNow(workspaceId: string): Promise<RosterListing | null> {
+    let listed: "requested" | "unavailable" | undefined;
+    await bounded(refresh(workspaceId).then((status) => (listed = status)));
+    if (listed !== "requested") return null;
+    const { listing, freshness } = observation(workspaceId);
+    return freshness === "fresh" ? listing : null;
   }
 
   // What this computer knows now, with no listing.
@@ -914,6 +931,7 @@ export function createShareRosters(dependencies: {
 
     forRun,
     forShare,
+    sharesNow,
 
     /**
      * What the roster says now, without listing again, for showing reach.

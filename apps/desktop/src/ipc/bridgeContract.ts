@@ -21,6 +21,7 @@ export {
   ListRelayShareLinkAgentsResult,
   RelayShareLinkAgent,
 } from "@dohc/workspace-contracts/share-link-agents";
+import { EditorDraftsAskedEvent } from "./canvasFileMoveOperations";
 import { SaveStateSchema } from "@dohc/workspace-contracts/save-state-schema";
 import { EMOJI_GRAPHEME_PATTERN, nameByteLength } from "@dohc/workspace-contracts/names";
 import { LIVE_UPDATE_IDENTIFIER_MAX_BYTES } from "@dohc/live-session-contract/live-update-admission";
@@ -10126,6 +10127,12 @@ export const windowEvents = {
   captureHolds: {
     channel: "desktop:capture-holds",
     payload: CaptureHoldsEvent,
+    audience: "workspace",
+  },
+  // Main is about to move a file. Each window on the workspace answers with answerEditorDrafts.
+  editorDraftsAsked: {
+    channel: "desktop:editor-drafts-asked",
+    payload: EditorDraftsAskedEvent,
     audience: "workspace",
   },
 } as const satisfies WindowEventTable;
