@@ -770,6 +770,8 @@ export interface WorkspaceEngineCapture {
     conflictId: string,
     resolution: WorkspaceVersionConflictResolution,
     pair?: { sourceVersionId: string; targetVersionId: string },
+    // The review the choice was made from. A later change to the file refuses it.
+    reviewId?: string,
   ): Promise<WorkspaceVersionConflictResolveOutcome>;
   // Writes the files a person approved from a private copy. Nothing is written
   // unless every file is still as they saw it.
@@ -8321,7 +8323,7 @@ export function createWorkspaceEngineCapture(
         } while (afterConflictId !== undefined);
         const combinable = open
           .filter(isLayout)
-          .flatMap(({ id, path, targetVersionId, base, current, incoming }) => {
+          .flatMap(({ id, path, targetVersionId, base, current, incoming, review }) => {
             // Settling one of several leaves the others out of date, so the person chooses.
             const alone = !open.some(
               (other) =>
@@ -8336,7 +8338,8 @@ export function createWorkspaceEngineCapture(
             )
               return [];
             try {
-              return [{ id, path, text: combineLayouts(base.text, current.text, incoming.text) }];
+              const text = combineLayouts(base.text, current.text, incoming.text);
+              return [{ id, path, text, reviewId: review?.id }];
             } catch {
               // Both changed one widget, so the person chooses.
               return [];
@@ -8345,12 +8348,13 @@ export function createWorkspaceEngineCapture(
         if (combinable.length === 0) return 0;
         await engine.flushCapture?.();
         let combined = 0;
-        for (const { id, path, text } of combinable) {
+        for (const { id, path, text, reviewId } of combinable) {
           try {
             const result = await engine.resolveTextConflict({
               workspaceId,
               conflictId: id,
               resolution: { kind: "apply-merged", text },
+              ...(reviewId !== undefined ? { reviewId } : {}),
               metadata: {
                 origin: "api",
                 summary: "Combined canvas changes made apart",
@@ -8360,7 +8364,7 @@ export function createWorkspaceEngineCapture(
             combined += 1;
             if (!result.placed) throw new Error("The combined layout is not in the folder.");
           } catch (error) {
-            // The canvas changed again after the conflict opened, so the person chooses.
+            // The canvas changed again meanwhile. A later pass combines what it is then.
             if (isConflictStaleTargetCause(error)) continue;
             onError(`combine canvas layout ${path}`, error);
           }
@@ -8370,7 +8374,7 @@ export function createWorkspaceEngineCapture(
       });
     },
 
-    resolveConflict(conflictId, resolution, pair) {
+    resolveConflict(conflictId, resolution, pair, reviewId) {
       return enqueueVersionChange("resolve conflict", async () => {
         const engine = await engineStore();
         // The engine refuses to resolve a file an open document holds, so
@@ -8381,6 +8385,7 @@ export function createWorkspaceEngineCapture(
           workspaceId,
           conflictId,
           resolution,
+          ...(reviewId !== undefined ? { reviewId } : {}),
           metadata: {
             origin: "api",
             summary: "Resolved a merge conflict",

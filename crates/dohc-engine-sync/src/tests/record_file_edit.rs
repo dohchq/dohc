@@ -60,16 +60,24 @@ pub(super) fn device(origin: &str) -> (ScratchDir, EngineStore) {
     (scratch, a)
 }
 
-pub(super) fn a_journals(
+pub(super) fn a_changes(
     a: &mut EngineStore,
     moment: &str,
     change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(), SyncError>,
-) -> ReplicationEnvelope {
+) {
     a.write_with(&NoFaults, |tx| {
         change(tx)?;
         journal_moment_append_in_tx(tx, "ws", moment)
     })
     .expect("A changes the file");
+}
+
+pub(super) fn a_journals(
+    a: &mut EngineStore,
+    moment: &str,
+    change: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<(), SyncError>,
+) -> ReplicationEnvelope {
+    a_changes(a, moment, change);
     a.read_with(|conn| {
         conn.query_row(
             "SELECT origin_id,origin_seq,payload_json,recorded_at_ms FROM replication_log \
@@ -397,9 +405,22 @@ pub(super) fn resolve_named(
             )
         })
         .expect("open conflict");
+    resolve_reviewed(b, &conflict_id, resolution, None, name, object)
+        .expect("resolve the record's conflict");
+}
+
+/// Answer `conflict_id` as `review` showed it.
+pub(super) fn resolve_reviewed(
+    b: &mut EngineStore,
+    conflict_id: &str,
+    resolution: ResolveConflictKind,
+    review: Option<&str>,
+    name: &str,
+    object: &str,
+) -> Result<(), dohc_engine_domain::DomainError> {
     let input = ResolveTextConflict {
         workspace_id: "ws".into(),
-        conflict_id,
+        conflict_id: conflict_id.into(),
         resolution,
         object_id: object.into(),
         write_moment_id: name.into(),
@@ -417,25 +438,33 @@ pub(super) fn resolve_named(
             error,
         ))
     };
-    let result = VersionedTextStore::new(b)
-        .resolve_text_conflict_with(
-            &input,
-            &NoFaults,
-            |tx, conflict, _| {
-                crate::prepare_local_conflict_resolve_v1_in_tx(tx, &input, conflict)
-                    .map_err(map_error)
-            },
-            |tx, result, prepared| {
-                crate::commit_local_conflict_resolve_v1_in_tx(tx, &prepared, result)
-                    .map(drop)
-                    .map_err(map_error)
-            },
-        )
-        .expect("resolve the record's conflict");
+    let still_shows = |tx: &rusqlite::Transaction<'_>,
+                       conflict: &mut dohc_engine_domain::TextConflict,
+                       id: &str| {
+        crate::answer_review_in_tx(tx, conflict, id, input.now_ms)
+            .map_err(map_error)?
+            .then_some(())
+            .ok_or(dohc_engine_domain::DomainError::ConflictStaleTarget)
+    };
+    let result = VersionedTextStore::new(b).resolve_reviewed_text_conflict_with(
+        &input,
+        review.map(|id| (id, &still_shows as &dohc_engine_domain::ReviewedAnswer<'_>)),
+        &NoFaults,
+        |tx, conflict, _| {
+            crate::prepare_local_conflict_resolve_v1_in_tx(tx, &input, conflict, review.is_some())
+                .map_err(map_error)
+        },
+        |tx, result, prepared| {
+            crate::commit_local_conflict_resolve_v1_in_tx(tx, &prepared, result)
+                .map(drop)
+                .map_err(map_error)
+        },
+    )?;
     assert_eq!(
         result.conflict.status,
         dohc_engine_domain::ConflictStatus::Resolved
     );
+    Ok(())
 }
 
 #[test]

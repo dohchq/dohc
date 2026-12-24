@@ -380,6 +380,7 @@ impl Fixture {
                             request_id: Some(key.clone()),
                             conflict_answer_budget_bytes: usize::MAX,
                         },
+                        None,
                         LeaseRegistry::new(),
                         self.root().into(),
                         Arc::new(()),

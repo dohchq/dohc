@@ -25,6 +25,9 @@ import {
   conflictPreview,
 } from "./conflictPane";
 
+const CHANGED_BEFORE_CHOICE =
+  "This file changed before your choice was applied, so nothing was replaced. Read it again, then choose.";
+
 const shownPath = (path: string) =>
   `${path.slice(0, path.lastIndexOf("/") + 1)}${fileDisplayName(path)}`;
 
@@ -36,6 +39,9 @@ function ConflictSidePane(props: {
   /// What the pane says when it has no text to show: this side is a binary
   /// copy, or this side has no file at all.
   note: string;
+  /// Where this side has the file, as shown when the two sides have it at two
+  /// paths.
+  path: string | null;
 }) {
   // How many preview windows this side is showing. One press of "Show more"
   // adds one, so the pane paints a bounded amount per press and the rest of
@@ -50,6 +56,14 @@ function ConflictSidePane(props: {
       <SectionLabel as="div" className="border-b border-line bg-panel-2 px-2 py-1">
         {props.heading}
       </SectionLabel>
+      {props.path === null ? null : (
+        <p
+          data-testid="version-conflict-side-path"
+          className="m-0 truncate border-b border-line px-2 py-1 text-[12px] leading-4 text-ink"
+        >
+          {props.path}
+        </p>
+      )}
       {preview === null ? (
         <p className="m-0 px-2 py-2 text-[12px] italic leading-4 text-subtle">{props.note}</p>
       ) : (
@@ -185,18 +199,49 @@ function ConflictResolver(props: {
   names: readonly [source: string, target: string];
   pair?: { sourceVersionId: string; targetVersionId: string };
   expanded: boolean;
+  /// The file left the list while the person was writing a combined copy.
+  closed: boolean;
   onToggle: () => void;
+  onDraft: (conflictId: string, draft: WorkspaceVersionConflict | null) => void;
   onResolved: (remaining: ResolveWorkspaceVersionConflictResult) => void;
+  onStale?: () => void;
 }) {
-  const { conflict, expanded, workspaceId } = props;
+  const { closed, conflict, expanded, onDraft, workspaceId } = props;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [combined, setCombined] = useState<string | null>(null);
+  const [combineStart, setCombineStart] = useState("");
+  // This card holds the only copy of what the person wrote.
+  const { conflictId } = conflict;
+  const hasDraft = combined !== null && combined !== combineStart;
+  useEffect(() => {
+    onDraft(conflictId, hasDraft ? conflict : null);
+  }, [conflict, conflictId, hasDraft, onDraft]);
+  useEffect(() => () => onDraft(conflictId, null), [conflictId, onDraft]);
+  // A combined copy answers the copies it was started from. After a refusal
+  // told the person that the file changed, it answers the newer copies they
+  // see: those already shown, or else those the next list shows. It never
+  // answers later ones.
+  const reviewId = conflict.review?.id;
+  const [combinedReviewId, setCombinedReviewId] = useState(reviewId);
+  const [refusedConflict, setRefusedConflict] = useState<WorkspaceVersionConflict | null>(null);
+  useEffect(() => {
+    if (refusedConflict === null || refusedConflict === conflict) return;
+    setRefusedConflict(null);
+    setCombinedReviewId(reviewId);
+  }, [conflict, refusedConflict, reviewId]);
   // The last change refused for being over the apply cap, in bytes. See the
   // change handler: the combined copy in state is never over the cap, so this
   // is how the attempt is reported.
   const [refusedBytes, setRefusedBytes] = useState<number | null>(null);
   const isBinary = conflict.contentKind === "binary";
+  // Two names that would look the same are shown in full.
+  const [currentPath, incomingPath] =
+    conflict.incomingPath === null
+      ? [null, null]
+      : [conflict.path, conflict.incomingPath].map((path, _, both) =>
+          shownPath(both[0]!) === shownPath(both[1]!) ? path : shownPath(path),
+        );
   const labels = conflictSideLabels(conflict.origin, props.names);
   const { currentName, incomingName, currentMissing, incomingMissing } = labels;
   const combineSeed = useMemo<CombineSeed | null>(
@@ -230,9 +275,12 @@ function ConflictResolver(props: {
   // at its last good content and names the size the user tried. Opening the
   // box is the one place that clears the last refusal; the warning only
   // renders inside the box, so a clear on Cancel would be dead code.
-  const startCombine = useCallback((seed: string) => {
+  const startCombine = useCallback((seed: string, answers: string | undefined) => {
     setRefusedBytes(null);
     setCombined(seed);
+    setCombineStart(seed);
+    setCombinedReviewId(answers);
+    setRefusedConflict(null);
   }, []);
 
   const onCombinedChange = useCallback((next: string) => {
@@ -252,6 +300,7 @@ function ConflictResolver(props: {
         | { kind: "keep-incoming" }
         | { kind: "keep-combined"; text: string },
     ) => {
+      const answers = resolution.kind === "keep-combined" ? combinedReviewId : reviewId;
       const token = liveToken.next();
       setBusy(true);
       setError(null);
@@ -268,14 +317,24 @@ function ConflictResolver(props: {
           workspaceId,
           conflictId: conflict.conflictId,
           resolution,
+          ...(answers === undefined ? {} : { reviewId: answers }),
           ...(props.pair ? { pair: props.pair } : {}),
         });
         props.onWorkspaceStateChanged();
         if (!liveToken.isCurrent(token)) return;
+        onDraft(conflict.conflictId, null);
         props.onResolved(result);
       } catch (caught) {
         if (resolveIssued) props.onWorkspaceStateChanged();
         if (!liveToken.isCurrent(token)) return;
+        const stale = isConflictStaleTarget(caught);
+        if (stale) {
+          if (resolution.kind === "keep-combined") {
+            if (answers === reviewId) setRefusedConflict(conflict);
+            else setCombinedReviewId(reviewId);
+          }
+          props.onStale?.();
+        }
         const error =
           readError(caught).refusal === "synced-deletion"
             ? new SyncedDeletionRevivalError(conflict.path, { cause: caught })
@@ -283,11 +342,15 @@ function ConflictResolver(props: {
                 conflict.contentKind === "text" &&
                 conflict.currentText !== null &&
                 conflict.incomingText === null &&
-                isConflictStaleTarget(caught)
+                answers === undefined &&
+                stale
               ? new SyncedDeletionStaleError(conflict.path, { cause: caught })
               : caught;
         setError(
-          readError(error).title ?? ipcErrorMessage(error, "dohc could not apply that choice."),
+          stale && answers !== undefined
+            ? CHANGED_BEFORE_CHOICE
+            : (readError(error).title ??
+                ipcErrorMessage(error, "dohc could not apply that choice.")),
         );
         props.onError?.("dohc could not apply that choice.", error);
         setBusy(false);
@@ -296,15 +359,14 @@ function ConflictResolver(props: {
       }
     },
     [
-      conflict.conflictId,
-      conflict.path,
-      conflict.origin,
-      conflict.contentKind,
-      conflict.currentText,
-      conflict.incomingText,
+      conflict,
+      reviewId,
+      combinedReviewId,
+      onDraft,
       props.beginLineageOperation,
       props.onError,
       props.onResolved,
+      props.onStale,
       props.onWorkspaceStateChanged,
       props.pair,
       workspaceId,
@@ -333,7 +395,7 @@ function ConflictResolver(props: {
         <span className="min-w-0 flex-1 truncate text-[12px] text-ink">
           {shownPath(conflict.path)}
         </span>
-        {!expanded && combined !== null ? (
+        {!expanded && !closed && combined !== null ? (
           <span
             data-testid="version-conflict-draft-marker"
             className="shrink-0 text-[12px] text-subtle"
@@ -347,7 +409,26 @@ function ConflictResolver(props: {
           className={`shrink-0 text-subtle ${expanded ? "" : "-rotate-90"}`}
         />
       </button>
-      {expanded ? (
+      {closed && !busy ? (
+        <p
+          data-testid="version-conflict-closed"
+          role="status"
+          className="mb-0 mt-2 text-[12px] leading-4 text-muted"
+        >
+          dohc no longer asks about this file. Copy your text if you still need it.
+        </p>
+      ) : null}
+      {expanded && closed ? (
+        <textarea
+          data-testid="version-conflict-closed-text"
+          aria-label="Combined copy"
+          value={combined ?? ""}
+          readOnly
+          rows={6}
+          className="mt-2 w-full resize-y rounded-md border border-line bg-bg px-2 py-1.5 font-mono text-[11px] leading-4 text-ink dohc-focus-input"
+        />
+      ) : null}
+      {expanded && !closed ? (
         <div className="pt-2">
           {conflict.origin === "sync" && conflict.waitingVersion ? (
             <p
@@ -371,6 +452,7 @@ function ConflictResolver(props: {
             <div className="flex min-w-0 flex-col gap-1.5">
               <ConflictSidePane
                 heading={labels.currentHeading}
+                path={currentPath}
                 text={conflict.currentText}
                 note={sideNote(conflict.currentBinary, labels.currentMissing)}
               />
@@ -387,6 +469,7 @@ function ConflictResolver(props: {
             <div className="flex min-w-0 flex-col gap-1.5">
               <ConflictSidePane
                 heading={labels.incomingHeading}
+                path={incomingPath}
                 text={conflict.incomingText}
                 note={sideNote(conflict.incomingBinary, labels.incomingMissing)}
               />
@@ -406,7 +489,7 @@ function ConflictResolver(props: {
               type="button"
               data-testid="version-conflict-combine"
               disabled={busy}
-              onClick={() => startCombine(combineSeed.text)}
+              onClick={() => startCombine(combineSeed.text, reviewId)}
               className="mt-2 h-7 cursor-pointer rounded-md px-2 text-[12px] text-subtle hover:bg-hover hover:text-ink disabled:cursor-wait disabled:opacity-50"
             >
               Combine by hand…
@@ -474,7 +557,7 @@ function ConflictResolver(props: {
         user opening another conflict mid-request — and a refusal that renders
         only inside the expanded body tells them nothing at all.
       */}
-      {error ? (
+      {error && !closed ? (
         <p
           data-testid="version-conflict-error"
           role="alert"
@@ -507,11 +590,16 @@ export function ConflictList(props: {
   beginLineageOperation: () => Promise<() => void>;
   onWorkspaceStateChanged: () => void;
   conflicts: WorkspaceVersionConflict[];
+  // Files that left the list while the person was writing a combined copy.
+  closedDrafts: WorkspaceVersionConflict[];
+  onDraft: (conflictId: string, draft: WorkspaceVersionConflict | null) => void;
   hasMore: boolean;
   onLoadMore: () => Promise<void>;
   namesFor: (conflict: WorkspaceVersionConflict) => readonly [source: string, target: string];
   pair?: { sourceVersionId: string; targetVersionId: string };
   onResolved: (remaining: ResolveWorkspaceVersionConflictResult) => void;
+  // Reads the window again after a refusal, because a file in it changed.
+  onStale?: () => void;
 }) {
   // `undefined` means the user has not chosen yet. `null` means the user
   // collapsed the open card, which is a state they are allowed to be in — the
@@ -519,8 +607,9 @@ export function ConflictList(props: {
   const [chosenId, setChosenId] = useState<string | null | undefined>(undefined);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
-  const openId = openConflictId(props.conflicts, chosenId);
-  const { conflicts, onLoadMore } = props;
+  const { closedDrafts, conflicts, onLoadMore } = props;
+  const cards = [...closedDrafts, ...conflicts];
+  const openId = openConflictId(cards, chosenId);
   // The pending flag belongs to the loaded window: when the
   // window changes identity (a resolution replaced it, or a page appended),
   // any in-flight Show more belongs to the old window — clear the flag now
@@ -548,7 +637,7 @@ export function ConflictList(props: {
 
   return (
     <div className="flex flex-col gap-3">
-      {props.conflicts.map((conflict) => (
+      {cards.map((conflict) => (
         <ConflictResolver
           key={conflict.conflictId}
           workspaceId={props.workspaceId}
@@ -559,8 +648,11 @@ export function ConflictList(props: {
           names={props.namesFor(conflict)}
           pair={props.pair}
           expanded={conflict.conflictId === openId}
+          closed={closedDrafts.includes(conflict)}
+          onDraft={props.onDraft}
           onToggle={() => setChosenId(conflict.conflictId === openId ? null : conflict.conflictId)}
           onResolved={props.onResolved}
+          onStale={props.onStale}
         />
       ))}
       {props.hasMore ? (
@@ -849,7 +941,18 @@ export function ConflictReviewDialog(props: {
     };
   }, [workspaceId, rereadQuery.retry]);
 
+  const [drafts, setDrafts] = useState<readonly WorkspaceVersionConflict[]>([]);
+  const onDraft = useCallback((conflictId: string, draft: WorkspaceVersionConflict | null) => {
+    setDrafts((current) => {
+      const others = current.filter((held) => held.conflictId !== conflictId);
+      if (draft !== null) return [...others, draft];
+      return others.length === current.length ? current : others;
+    });
+  }, []);
   const conflicts = state.status === "ready" ? state.conflicts : [];
+  const closedDrafts = drafts.filter(
+    (draft) => !conflicts.some((conflict) => conflict.conflictId === draft.conflictId),
+  );
   const hasMoreConflicts = state.status === "ready" && state.nextAfterConflictId !== null;
   // A continuation with an empty window still means open conflicts exist —
   // the empty state and the close discipline must not read it as "all done".
@@ -857,7 +960,7 @@ export function ConflictReviewDialog(props: {
   // Same close discipline as the merge dialog: while conflicts are open,
   // closing is explicit only — Escape must not discard a hand-written
   // combined copy.
-  const canCloseByEscape = state.status !== "ready" || !anyOpen;
+  const canCloseByEscape = state.status !== "ready" || (!anyOpen && closedDrafts.length === 0);
 
   return (
     <Overlay onClose={() => (canCloseByEscape ? props.onClose() : undefined)}>
@@ -893,7 +996,7 @@ export function ConflictReviewDialog(props: {
               }}
             />
           ) : null}
-          {state.status === "ready" && !anyOpen ? (
+          {state.status === "ready" && !anyOpen && closedDrafts.length === 0 ? (
             <p
               data-testid="conflict-review-empty"
               className="m-0 text-[13px] leading-5 text-muted"
@@ -902,13 +1005,15 @@ export function ConflictReviewDialog(props: {
               {state.resolvedAny ? "You chose a copy for every file." : "No files have two copies."}
             </p>
           ) : null}
-          {state.status === "ready" && conflicts.length > 0 ? (
+          {state.status === "ready" && conflicts.length + closedDrafts.length > 0 ? (
             <ConflictList
               workspaceId={workspaceId}
               onError={props.onError}
               beginLineageOperation={props.beginLineageOperation}
               onWorkspaceStateChanged={props.onWorkspaceStateChanged}
               conflicts={conflicts}
+              closedDrafts={closedDrafts}
+              onDraft={onDraft}
               hasMore={hasMoreConflicts}
               onLoadMore={loadMoreConflicts}
               namesFor={(conflict) => [
@@ -916,6 +1021,7 @@ export function ConflictReviewDialog(props: {
                 versionNames.get(conflict.targetVersionId) ?? "Main",
               ]}
               onResolved={onResolved}
+              onStale={() => refreshRef.current?.schedule()}
             />
           ) : null}
         </div>
