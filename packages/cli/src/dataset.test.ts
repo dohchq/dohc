@@ -277,6 +277,38 @@ describe("dataset CLI", () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it("sends a call by name as it was typed, with no input meaning an empty one", async () => {
+    const send = vi.fn(async (_request: unknown) => ({
+      kind: "invoked",
+      result: { rows: [] },
+      revision: 1,
+      replayed: false,
+    }));
+    const call = {
+      workspaceId: "workspace",
+      datasetPath: "tasks/dataset.json",
+      operation: "listTasks",
+    };
+    const run = (value: object) =>
+      executeCli({ argv: ["dataset", "call", JSON.stringify(value)], request: send, env: {} });
+    expect((await run(call)).exitCode).toBe(0);
+    expect(send).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        verb: "dataset",
+        args: expect.objectContaining({ request: { action: "call", ...call, input: {} } }),
+      }),
+    );
+    for (const refused of [
+      { ...call, operation: undefined },
+      { ...call, revision: 1 },
+      { ...call, caller: { kind: "owner" } },
+      { ...call, datasetId: id(1) },
+      { ...call, idempotencyKey: "two words" },
+    ])
+      expect((await run(refused)).exitCode).toBe(1);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
   it("requires a chosen export destination and returns no private archive bytes", async () => {
     const send = vi.fn(async () => ({
       kind: "exported",

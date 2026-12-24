@@ -6,7 +6,6 @@ import {
   copyFile,
   lstat,
   mkdir,
-  open,
   readdir,
   readFile,
   rm,
@@ -26,15 +25,6 @@ import { PINNED_NODE } from "../../scripts/pinned-node.mjs";
 // After a crash, the launcher must not name a file whose bytes never reached
 // the disk. Each file is flushed before its rename, and its folder after it,
 // so the launcher's rename comes last.
-async function flushFile(filePath: string): Promise<void> {
-  const handle = await open(filePath, "r+");
-  try {
-    await handle.sync();
-  } finally {
-    await handle.close();
-  }
-}
-
 const DURABLE_RENAME = { syncDirectory: true };
 
 async function publishAtomically(
@@ -47,7 +37,6 @@ async function publishAtomically(
     async (tempPath) => {
       await copyFile(sourcePath, tempPath);
       if (mode !== undefined) await chmod(tempPath, mode);
-      await flushFile(tempPath);
     },
     DURABLE_RENAME,
   );
@@ -63,7 +52,6 @@ async function publishContentAtomically(
     async (tempPath) => {
       await writeFile(tempPath, content);
       if (mode !== undefined) await chmod(tempPath, mode);
-      await flushFile(tempPath);
     },
     DURABLE_RENAME,
   );
@@ -127,7 +115,6 @@ async function publishNode(sourcePath: string, targetPath: string, sha256: strin
       if ((await sha256InWorker(tempPath)) !== sha256) {
         throw new Error("dohc's Node.js does not match its pinned release.");
       }
-      await flushFile(tempPath);
     },
     DURABLE_RENAME,
   );
