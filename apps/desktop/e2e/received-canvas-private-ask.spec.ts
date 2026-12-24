@@ -6,7 +6,7 @@ import { withReceivedCanvas } from "./helpers/receivedCanvas";
 test("@canvas-cutover-shares a private question can update a granted list while the owner is offline", async () => {
   test.setTimeout(300_000);
   await withReceivedCanvas(
-    async ({ page, stock, dataset, whileOwnerOffline, cli, shared, grantId }) => {
+    async ({ page, stock, dataset, whileOwnerOffline, cli, shared, grantId, ...recipient }) => {
       const { revision, revisionSha256, datasetId } = stock;
       const read = () =>
         dataset<{
@@ -111,13 +111,14 @@ test("@canvas-cutover-shares a private question can update a granted list while 
       await expect(allow).not.toBeChecked();
       await question.fill("Read it again");
       await cli("share", "end", shared.shareId, grantId);
-      if (await send.isVisible()) await send.click();
-      await expect
-        .poll(async () => !(await ask.isVisible()) || (await ask.getByRole("alert").isVisible()), {
-          timeout: 30_000,
-        })
-        .toBe(true);
-      await expect(ask).not.toContainText("Private answer from claude");
+      // The window hears of it at once and closes the question. A press that comes first starts no agent.
+      await send.click({ timeout: 2_000 }).catch(() => undefined);
+      await expect(ask).toBeHidden({ timeout: 30_000 });
+      await expect(page.getByText("Private answer from claude")).toHaveCount(0);
+      expect(await recipient.closeRecipientAndListAsks()).toEqual([
+        "How many shirts can we order without a backorder?",
+        expect.stringContaining("Ask MCP "),
+      ]);
     },
     { handoff: true },
   );

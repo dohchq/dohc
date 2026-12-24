@@ -52,6 +52,8 @@ const routes = [
   ["GET", "/api/account/session"],
   ["POST", "/api/account/sign-in"],
   ["POST", "/api/account/sign-out"],
+  ["GET", "/api/account-devices"],
+  ["POST", "/api/account-devices/remove"],
   ...[
     "link-document",
     "link-document-state",

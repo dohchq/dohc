@@ -278,6 +278,18 @@
   }
 }
 
+/* On its way from a widget to a canvas tab, above both. */
+.cv-flight {
+  position: fixed;
+  z-index: 9;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  pointer-events: none;
+  border: 2px solid var(--cv-accent);
+  border-radius: 13px;
+}
+
 .cv-guide {
   position: absolute;
   top: 0;

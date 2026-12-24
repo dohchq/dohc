@@ -1,6 +1,7 @@
+import { existsSync } from "node:fs";
 import { chmod, cp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createRequire } from "node:module";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import * as esbuild from "esbuild";
 import { buildClosedAppBuiltins } from "../src/workspaces/closedAppBuiltins.ts";
@@ -13,9 +14,10 @@ const INSTALLED = ["esbuild", "quickjs-emscripten-core", "@jitl/quickjs-wasmfile
 // The app kit's own packages, which reach the package already built.
 const IN_THE_KIT = ["react", "react-dom", "scheduler", "lucide-react", "tailwindcss"];
 
-const LAUNCHER = `#!/usr/bin/env node
-if (Number(process.versions.node.split(".")[0]) < 24) {
-  console.error("dohc-dev needs Node.js 24 or newer. This is " + process.version + ".");
+const launcher = (major, minor) => `#!/usr/bin/env node
+const [major, minor] = process.versions.node.split(".").map(Number);
+if (major < ${major} || (major === ${major} && minor < ${minor})) {
+  console.error("dohc-dev needs Node.js ${major}.${minor} or newer. This is " + process.version + ".");
   process.exit(2);
 }
 // The compiler runs only the esbuild that came with it.
@@ -103,22 +105,37 @@ export async function buildDevPackage({
       }),
     },
   });
+  const kitRoot = join(repoRoot, "packages/app-kit");
+  // This repository's MIT packages need their notice too.
+  const ours = new Set([kitRoot]);
   const bundled = new Map();
   const [output] = Object.values(metafile.outputs);
   for (const [input, { bytesInOutput }] of Object.entries(output.inputs)) {
     if (!bytesInOutput) continue;
     const at = input.lastIndexOf("node_modules/");
-    if (at < 0) continue;
+    if (at < 0) {
+      const file = resolve(desktopRoot, input);
+      // Data from elsewhere keeps its license beside it.
+      const beside = file.replace(/\.\w+$/, ".LICENSE");
+      if (existsSync(beside))
+        await cp(beside, join(licenses, `${basename(beside, ".LICENSE")}.txt`));
+      const [, name] = /^\.\.\/\.\.\/packages\/([^/]+)\//.exec(input) ?? [];
+      if (name) ours.add(join(repoRoot, "packages", name));
+      continue;
+    }
     const parts = input.slice(at + "node_modules/".length).split("/");
     const name = parts.slice(0, parts[0].startsWith("@") ? 2 : 1).join("/");
     bundled.set(name, resolve(desktopRoot, input.slice(0, at), "node_modules", name));
   }
-  const kitRoot = join(repoRoot, "packages/app-kit");
   for (const name of IN_THE_KIT) {
     const from =
       name === "scheduler" ? (await packageRoot("react-dom", desktopRoot)).folder : desktopRoot;
     const { folder } = await packageRoot(name, from).catch(() => packageRoot(name, kitRoot));
     bundled.set(name, folder);
+  }
+  for (const folder of ours) {
+    const { name, license } = JSON.parse(await readFile(join(folder, "package.json"), "utf8"));
+    if (license === "MIT") bundled.set(name, folder);
   }
   for (const [name, folder] of bundled) await copyLicense(name, folder, licenses);
 
@@ -126,26 +143,31 @@ export async function buildDevPackage({
   const dependencies = {};
   for (const name of INSTALLED) dependencies[name] = (await packageRoot(name, runtimeRoot)).version;
   const { version } = JSON.parse(await readFile(join(desktopRoot, "package.json"), "utf8"));
+  const { engines } = JSON.parse(await readFile(join(repoRoot, "package.json"), "utf8"));
   await writeFile(
     join(destination, "package.json"),
     `${JSON.stringify(
       {
         name: "dohc-dev",
         version,
-        // Nothing publishes this yet, so npm refuses to.
+        // Releases carry the package. npm refuses to publish it to its registry.
         private: true,
         description: "Runs a dohc app from a terminal, without the dohc desktop app.",
         license: "AGPL-3.0-only",
+        repository: { type: "git", url: "git+https://github.com/dohchq/dohc.git" },
         type: "module",
         bin: { "dohc-dev": "dohc-dev.mjs" },
-        engines: { node: ">=24" },
+        engines: { node: engines.node },
         dependencies,
       },
       null,
       2,
     )}\n`,
   );
-  await writeFile(join(destination, "dohc-dev.mjs"), LAUNCHER);
+  await writeFile(
+    join(destination, "dohc-dev.mjs"),
+    launcher(...engines.node.match(/\d+/g).map(Number)),
+  );
   await chmod(join(destination, "dohc-dev.mjs"), 0o755);
   await cp(join(repoRoot, "LICENSE"), join(destination, "LICENSE"));
   await cp(join(desktopRoot, "src/dev/README.md"), join(destination, "README.md"));

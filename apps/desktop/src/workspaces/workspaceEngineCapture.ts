@@ -1357,6 +1357,10 @@ export type HistoryBehindDiskReason =
   | "untracked"
   | "refused";
 
+/** Where the engine keeps a drawing's pictures (`scene_asset_ref_is_owned` in Rust). */
+const DRAWING_PICTURE_PATH =
+  /^assets\/excalidraw\/[0-9a-f]{64}\/[0-9a-f]{64}\.(?:svg|png|jpg|gif|webp|bmp|ico|avif|jfif|bin)$/u;
+
 const HISTORY_BEHIND_DISK = "history-behind-disk";
 
 function historyBehindDiskReason(code: string): HistoryBehindDiskReason | undefined {
@@ -6986,8 +6990,12 @@ export function createWorkspaceEngineCapture(
         );
         continue;
       }
-      // A drawing is a `.excalidraw` path: every surface keeps scenes at that extension.
-      if (earliest.payload.before === null && liveDocumentKindForPath(path) === "scene") {
+      // A drawing is a `.excalidraw` path: every surface keeps scenes at that extension. Undo
+      // never removes one, so it leaves the pictures kept for drawings too.
+      if (
+        earliest.payload.before === null &&
+        (liveDocumentKindForPath(path) === "scene" || DRAWING_PICTURE_PATH.test(path))
+      ) {
         pushSkipped(
           path,
           "drawing",

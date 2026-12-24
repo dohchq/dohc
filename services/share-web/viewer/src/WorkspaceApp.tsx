@@ -36,6 +36,7 @@ import { forgetCanvases } from "./lastCanvas";
 import { accountUser, namedRequest } from "./namedRecipient";
 import { SignInForm, signInErrorMessage } from "./NamedSignIn";
 import { WORKSPACES_PATH } from "./pages";
+import { DEVICES_HASH } from "./workspacesWire";
 import { RETRY_INITIAL_MS, RETRY_MAX_MS } from "./retry";
 import {
   EpochFloorChangedError,
@@ -115,6 +116,7 @@ function levelChangedWords(access: ShareAccess, by: string | null | undefined): 
 const SESSION_ENDED = "Your session ended. Sign in again to keep reading.";
 const CHECK_FAILED = "dohc could not open this workspace. Check your connection.";
 const SIGN_OUT_FAILED = "dohc could not sign you out. Retry sign-out.";
+const SIGN_IN = `/account/sign-in?next=${encodeURIComponent(WORKSPACES_PATH)}`;
 const SIGN_UP = `/account/sign-up?next=${encodeURIComponent(WORKSPACES_PATH)}`;
 // On the page for another account, the control that signs out is Switch account.
 const SWITCH_FAILED = "dohc could not sign you out. Choose Switch account to try again.";
@@ -428,7 +430,8 @@ function MemberEntry({
     void namedRequest("/api/account/sign-in", controller.signal, credentials).then(
       () => {
         // Leaving the list for a canvas would make the browser ask about text this tab still holds.
-        setLanding(!holding);
+        // Someone who came for their devices stays with them.
+        setLanding(!holding && location.hash !== DEVICES_HASH);
         check(controller);
       },
       (reason: unknown) => {
@@ -506,6 +509,8 @@ function MemberEntry({
             />
             {target.kind === "list" && (
               <p className="join-aside">
+                No password? <a href={SIGN_IN}>Sign in another way</a>
+                <br />
                 New to dohc? <a href={SIGN_UP}>Create an account</a>
               </p>
             )}

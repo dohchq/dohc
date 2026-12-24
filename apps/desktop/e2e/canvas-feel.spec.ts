@@ -705,3 +705,70 @@ test("@canvas-feel holding Z shows the whole canvas over a running app, and lett
     await cleanupDesktopWorkspace(desktop, workspace);
   }
 });
+
+test("@canvas-feel a running app dropped on a tab is added there once, and stays where it was", async () => {
+  test.setTimeout(120_000);
+  const workspace = await createTempWorkspace();
+  let desktop: LaunchedDesktopApp | null = null;
+  try {
+    await writeWorkspaceFiles(workspace, [
+      { path: "demo/index.html", contents: "<!doctype html><title>Demo</title>Demo" },
+    ]);
+    desktop = await launchDesktopApp({ workspace });
+    const { app, page } = desktop;
+    await openWorkspaceFromFirstRun(page, workspace);
+    const add = page.getByRole("button", { name: "New canvas", exact: true });
+    await add.click();
+    await add.click();
+    const demo = await placeCanvasApp(page, "demo");
+    await expect(demo.getByTestId("app-view-webview")).toBeVisible();
+    await page.emulateMedia({ reducedMotion: "no-preference" });
+    await cameraStill(page);
+    const guests = () =>
+      app.evaluate(({ webContents }) =>
+        webContents
+          .getAllWebContents()
+          .filter((contents) => contents.getType() === "webview")
+          .map((contents) => contents.id),
+      );
+    const running = await guests();
+    const home = await placed(demo);
+    await page.evaluate(() => {
+      const seen = window as unknown as { flights: number };
+      seen.flights = 0;
+      new MutationObserver((changes) => {
+        for (const { addedNodes } of changes)
+          for (const node of addedNodes)
+            if (node instanceof Element && node.matches(".cv-flight")) seen.flights++;
+      }).observe(document.body, { childList: true, subtree: true });
+    });
+    const flights = () => page.evaluate(() => (window as unknown as { flights: number }).flights);
+    const other = page.locator("[data-cv-tab]:not([aria-current])");
+    const notice = page.getByTestId("workspace-shell-notice");
+    const drop = async () => {
+      const grip = (await demo.locator(".cv-grip").boundingBox())!;
+      const tab = (await other.boundingBox())!;
+      await page.mouse.move(grip.x + 20, grip.y + 12);
+      await page.mouse.down();
+      await page.mouse.move(tab.x + tab.width / 2, tab.y + tab.height / 2, { steps: 12 });
+      await expect(other).toHaveAttribute("data-cv-reuse", "");
+      await page.mouse.up();
+    };
+    await drop();
+    await expect(notice).toContainText("Added to");
+    await expect.poll(flights).toBe(1);
+    await expect(page.locator(".cv-flight")).toHaveCount(0);
+    expect(await placed(demo)).toEqual(home);
+    expect(await guests()).toEqual(running);
+    // The canvas has it already, so nothing flies.
+    await drop();
+    await expect(notice).toContainText("already on");
+    await waitForVisibleAnimations(page);
+    expect(await flights()).toBe(1);
+    expect(await placed(demo)).toEqual(home);
+    await other.click();
+    await expect(page.locator("[data-current-canvas] .cv-card[data-cv-kind=app]")).toHaveCount(1);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
