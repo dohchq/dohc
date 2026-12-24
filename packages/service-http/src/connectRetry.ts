@@ -1,3 +1,5 @@
+import { holdSource } from "./holdSource";
+
 const RETRYABLE_CONNECT_CODES = new Set([
   "ECONNREFUSED",
   "ENOTFOUND",
@@ -59,13 +61,20 @@ export function withConnectRetry(
           (typeof retryRequestBody === "function" ? retryRequestBody(input) : retryRequestBody)) &&
         !input.bodyUsed
       : !(init?.body instanceof ReadableStream);
-    if (!canRetry) return send(input, init);
+    // The caller can still cancel while the answer is being read.
+    const answered = (response: Response) => {
+      if (isRequest && response.body) holdSource(response.body, input);
+      return response;
+    };
+    if (!canRetry) return answered(await send(input, init));
 
     const deadline = Date.now() + timeoutMs;
     for (;;) {
-      const attemptInput = isRequest ? input.clone() : input;
       try {
-        return await send(attemptInput, init);
+        // A copy's own signal isn't reliable, so each try carries the original's.
+        return answered(
+          await (isRequest ? send(input.clone(), { ...init, signal }) : send(input, init)),
+        );
       } catch (error) {
         const remaining = deadline - Date.now();
         if (signal?.aborted || remaining <= 0 || !isPreConnectError(error)) throw error;

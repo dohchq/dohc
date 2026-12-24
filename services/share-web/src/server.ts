@@ -29,6 +29,7 @@ import { readFile } from "node:fs/promises";
 import { extname, join } from "node:path";
 import { LINK_SECRET_PATTERN, SHA256_HEX_PATTERN } from "@dohc/security-contract/wire-patterns";
 import {
+  holdSource,
   matchesIfNoneMatch,
   negotiateEncoding,
   precompressStaticAsset,
@@ -1056,7 +1057,7 @@ export function createShareWebApplication({
   const fetchRelay: RelayFetch = (request) => {
     const headers = new Headers(request.headers);
     headers.set(RELAY_API_VERSION_HEADER, String(RELAY_API_VERSION));
-    return sendToRelay(new Request(request, { headers }));
+    return sendToRelay(holdSource(new Request(request, { headers }), request));
   };
   const publicEditRelease = parsePublicEditRelease(releaseInput);
   if (publicEditRelease && !linkLiveConfig)
