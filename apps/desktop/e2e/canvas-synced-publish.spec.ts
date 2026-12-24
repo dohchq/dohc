@@ -213,8 +213,8 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
         .poll(refused, { timeout: 60_000 })
         .toContain(`asks to run "records.list" in ${LIST}`);
       await writeFile(file("app.publish.json"), saved);
-      const html = await readFile(file("index.html"), "utf8");
-      await writeFile(file("index.html"), html.replaceAll("Orders form", "Orders form 2"));
+      const source = await readFile(file("frontend.js"), "utf8");
+      await writeFile(file("frontend.js"), source.replaceAll("Orders form", "Orders form 2"));
       await expect
         .poll(async () => (await deploy()).unchanged ?? false, { timeout: 60_000 })
         .toBe(false);
