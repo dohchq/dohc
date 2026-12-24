@@ -625,6 +625,7 @@ it("keeps what it shows again when the same sketch, opened above it, let its row
   (world.sketchDrafts as SketchDrafts).write(world.signIn as SignIn, "home", "sketch", null, {
     had: new Set(['["stroke",1,7]']),
     given: new Set(),
+    drawn: new Set(),
     owns: true,
   });
   await settle();
@@ -935,7 +936,7 @@ it("never puts an old copy back over a stroke read from the server just as its p
   expect(late.versions()).toEqual(["stroke@1"]);
 });
 
-it.each(["goes back", "closes the app"])(
+it.each(["goes back", "closes the app", "goes back, having changed those too"])(
   "keeps a change made over strokes it gave back when the person %s",
   async (then) => {
     const saved = { id: "saved", type: "freedraw", version: 1, versionNonce: 7, isDeleted: false };
@@ -950,13 +951,25 @@ it.each(["goes back", "closes the app"])(
     await save();
     const lower = await reopen();
     expect(lower.versions()).toEqual(["newer@1"]);
+    const changed = then === "goes back, having changed those too";
+    if (changed) {
+      lower.strokes = lower.strokes.map((e) => ({ ...e, version: 2 }));
+      await act(async () => lower.postDraft(lower.handed!.turn));
+      await settle();
+    }
     const above = await openAbove();
     expect(above.upper.versions()).toEqual([]);
     above.upper.strokes = [{ ...saved, version: 2 }];
     await act(async () => above.upper.postDraft(above.upper.handed!.turn));
     await settle();
+    if (changed) {
+      // Another device changes the same saved stroke, and the phone reads that.
+      server.scene = server.scene.map((e) => (e.id === "saved" ? { ...e, version: 3 } : e));
+      openWorkspace().state().data!.invalidate(views.sketch("Plan.excalidraw"));
+      await settle();
+    }
     let next: Page;
-    if (then === "goes back") {
+    if (then !== "closes the app") {
       await act(async () => sketchPool.lost(above.upper.id));
       await above.back();
       next = await reopen();
@@ -966,6 +979,6 @@ it.each(["goes back", "closes the app"])(
       await settle();
       next = await launch();
     }
-    expect(next.versions()).toEqual(["saved@2", "newer@1"]);
+    expect(next.versions()).toEqual(["saved@2", changed ? "newer@2" : "newer@1"]);
   },
 );

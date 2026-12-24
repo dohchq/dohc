@@ -236,6 +236,45 @@ it.each([true, false])(
   },
 );
 
+it("keeps changes to a stroke it was given set aside, so they never replace another canvas's draft", async () => {
+  let room = true;
+  const drafts = createSketchDrafts({
+    store: keptDisk().launch(),
+    held: () => false,
+    hasRoom: () => room,
+  });
+  const me = account("a");
+  const moved = (version: number): SketchDraft => ({
+    elements: [{ ...stroke("given"), version }],
+    base: { given: null },
+  });
+  const edit: SketchDraft = {
+    elements: [{ ...stroke("saved"), version: 2 }],
+    base: { saved: '["saved",1,1]' },
+  };
+  const lower = canvasFor({ elements: [], base: {}, aside: draft("given") }, true);
+  drafts.write(me, "home", "sketch", moved(2), lower);
+  expect(await home(drafts, me)).toEqual({ elements: [], base: {}, aside: moved(2) });
+  drafts.write(me, "home", "sketch", edit, canvas());
+  // Another device changes the same saved stroke. The server can send one without a version.
+  const { version: _, ...unversioned } = stroke("given");
+  drafts.onServer(me, "home", "sketch", [
+    { ...stroke("saved"), version: 3 },
+    unversioned as ReturnType<typeof stroke>,
+  ]);
+  drafts.write(me, "home", "sketch", moved(3), lower);
+  expect(await home(drafts, me)).toEqual({ ...edit, aside: moved(3) });
+  drafts.write(me, "home", "sketch", null, lower);
+  expect(await home(drafts, me)).toEqual(edit);
+  room = false;
+  drafts.write(me, "home", "sketch", moved(4), lower);
+  expect(await home(drafts, me)).toEqual(edit);
+  // Once saved, a change to it is the canvas's own.
+  const saved = { ...moved(5), base: { given: '["given",4,1]' } };
+  drafts.write(me, "home", "sketch", saved, lower);
+  expect(await home(drafts, me)).toEqual(saved);
+});
+
 it("keeps only the canvas's own draft while the phone is almost full", async () => {
   const { drafts, fill, lower, me, row, upper } = twice();
   upper(draft("x", "y"));

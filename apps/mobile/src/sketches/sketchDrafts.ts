@@ -25,8 +25,10 @@ export interface KeptSketch extends SketchDraft {
 export interface CanvasDraft {
   /** The revisions it wrote, and those it was given and no longer has: saved, discarded, erased or changed. */
   readonly had: Set<string>;
-  /** The revisions it was given from those set aside, and still has. */
+  /** The revisions set aside that it was given, or changed since, and still has. */
   readonly given: Set<string>;
+  /** The new strokes it was given. Until they're saved, its changes to them are set aside too, not written as its own. */
+  readonly drawn: ReadonlySet<string>;
   /** Whether it had changes of its own at its last write, so having none now is written too. */
   owns: boolean;
 }
@@ -94,6 +96,9 @@ export function draftFor(kept: KeptSketch | null, alone: boolean): SketchDraft |
 export const canvasFor = (kept: KeptSketch | null, alone: boolean): CanvasDraft => ({
   had: new Set(kept?.elements.map(serverKey)),
   given: new Set(alone ? kept?.aside?.elements.map(serverKey) : []),
+  drawn: new Set(
+    alone ? kept?.aside?.elements.flatMap((e) => (isNew(e, kept.aside!) ? [e.id] : [])) : [],
+  ),
   owns: !!kept?.elements.length,
 });
 
@@ -102,11 +107,11 @@ function merge(before: KeptSketch, { kept, had, replaces }: Waiting): KeptSketch
   const { aside: older = NONE, ...draft } = before;
   const { aside: newer = NONE, ...written } = kept;
   const own = replaces ? written : draft;
-  const all = replaces ? join(older, draft) : older;
-  // One drawn and erased again without a Save leaves nothing to keep.
-  const others = pick(all, (e) => !had.has(serverKey(e)) && !(e.isDeleted && isNew(e, all)));
+  const others = pick(replaces ? join(older, draft) : older, (e) => !had.has(serverKey(e)));
+  const all = join(newer, others);
   const ids = new Set(own.elements.map((e) => e.id));
-  const aside = pick(join(newer, others), (e) => !ids.has(e.id));
+  // One drawn and erased again without a Save leaves nothing to keep.
+  const aside = pick(all, (e) => !ids.has(e.id) && !(e.isDeleted && isNew(e, all)));
   return aside.elements.length ? { ...own, aside } : own;
 }
 
@@ -197,7 +202,7 @@ export function createSketchDrafts({
           });
           const before = readable(row);
           // Only the row has the draft that this write leaves as it is.
-          if (!before && !newest.replaces) return newest;
+          if (row && !before && !newest.replaces) return newest;
           const kept = current(newest.signIn, id, merge(before ?? NONE, newest));
           await (isEmpty(kept)
             ? sql.run(
@@ -231,8 +236,8 @@ export function createSketchDrafts({
       let kept = mine?.kept;
       if (!mine?.replaces) {
         const [row] = await store.read(ROW, key);
-        if (!row) return null;
-        kept = mine ? merge(parse(row.draft), mine) : parse(row.draft);
+        const before = row ? parse(row.draft) : NONE;
+        kept = mine ? merge(before, mine) : before;
       }
       const now = current(signIn, id, kept ?? NONE);
       return isEmpty(now) ? null : now;
@@ -242,19 +247,23 @@ export function createSketchDrafts({
     write(signIn, workspaceId, objectId, draft, canvas) {
       const key = [signIn.origin, signIn.userId, workspaceId, objectId];
       const id = JSON.stringify(key);
-      const { had, given, owns } = canvas;
+      const { had, given, drawn, owns } = canvas;
       const has = new Set(draft?.elements.map(serverKey));
       const gone = [...given].filter((revision) => !has.has(revision));
       for (const revision of gone) {
         given.delete(revision);
         had.add(revision);
       }
-      const own = pick(draft ?? NONE, (e) => !given.has(serverKey(e)));
+      const changed = pick(draft ?? NONE, (e) => !given.has(serverKey(e)));
+      const isAside = (e: ElementSnapshot) => drawn.has(e.id) && isNew(e, changed);
+      const own = pick(changed, (e) => !isAside(e));
+      const aside = pick(changed, isAside);
       for (const e of own.elements) had.add(serverKey(e));
+      for (const e of aside.elements) given.add(serverKey(e));
       canvas.owns = own.elements.length > 0;
       const replaces = owns || canvas.owns;
-      if (!replaces && !gone.length) return;
-      const next = { signIn, key, kept: own, had: new Set(had), replaces };
+      if (!replaces && !gone.length && !aside.elements.length) return;
+      const next = { signIn, key, kept: { ...own, aside }, had: new Set(had), replaces };
       // The write before this one may never have reached kept.db, so this one takes over what it held.
       const before = waiting.get(id);
       waiting.set(
@@ -276,8 +285,11 @@ export function createSketchDrafts({
       saved.set(signIn, sketches);
       const versions = sketches.get(id) ?? new Map<string, number>();
       sketches.set(id, versions);
-      for (const e of elements)
-        versions.set(e.id, Math.max(e.version, versions.get(e.id) ?? -Infinity));
+      for (const e of elements) {
+        // The server can send an element without a version.
+        if (Number.isSafeInteger(e.version))
+          versions.set(e.id, Math.max(e.version, versions.get(e.id) ?? -Infinity));
+      }
     },
     async count(signIn) {
       const account = [signIn.origin, signIn.userId];
@@ -292,8 +304,9 @@ export function createSketchDrafts({
       return [...new Set([...sketches.keys(), ...mine.keys()])].filter((id) => {
         const row = readable(sketches.get(id));
         const newest = mine.get(id);
-        const kept = newest && (row || newest.replaces) ? merge(row ?? NONE, newest) : row;
-        return kept ? !isEmpty(current(signIn, id, kept)) : sketches.has(id);
+        if (!row && sketches.has(id) && !newest?.replaces) return true;
+        const kept = newest ? merge(row ?? NONE, newest) : row;
+        return !!kept && !isEmpty(current(signIn, id, kept));
       }).length;
     },
   };
