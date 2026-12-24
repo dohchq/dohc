@@ -540,7 +540,7 @@ describe("Turn on dohc Drive", () => {
     render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
     expect(bridgeMock.cloudLoginStart).not.toHaveBeenCalled();
     await act(async () => fireEvent.click(screen.getByTestId("settings-cloud-drive")));
-    expect(screen.getByText(/keep working locally/i)).toBeTruthy();
+    expect(screen.getByText(/paused or unavailable right now/)).toBeTruthy();
     const report = vi.mocked(settings.onError).mock.calls[0]![0];
     expect(report.message).toBe("Could not connect to dohc Drive.");
     expect(readError(report.cause).cause).toContain("drive-code-http-403");
@@ -742,7 +742,7 @@ describe("Turn on dohc Drive", () => {
     expect(settings.onError).toHaveBeenCalledWith(
       expect.objectContaining({ message: "Server sign-in was cancelled." }),
     );
-    expect(screen.queryByText(/keep working locally/i)).toBeNull();
+    expect(screen.queryByText(/paused or unavailable right now/)).toBeNull();
     expect(screen.queryByTestId("settings-drive-waiting")).toBeNull();
   });
 
@@ -847,10 +847,16 @@ describe("Turn on dohc Drive", () => {
     );
   });
 
-  it("offers only Drive to a signed-out home that syncs with Drive", () => {
+  it("offers only Drive to a signed-out home that syncs with Drive, also while it is paused", async () => {
     const settings = cloud({ ...SIGNED_OUT_SYNCED, workspaceServerUrl: DRIVE_SERVER_ORIGIN });
+    const wire = String(ipcWireError(driveConnectionError("discovery", 521)));
+    bridgeMock.cloudLoginStart.mockRejectedValueOnce(new Error(wire));
     render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
-    expect(screen.getByTestId("settings-cloud-drive")).toBeTruthy();
+    await act(async () => fireEvent.click(screen.getByTestId("settings-cloud-drive")));
+    expect(screen.getByText(/paused or unavailable right now/).textContent).not.toContain(
+      "your own server",
+    );
+    expect(screen.getByTestId("settings-cloud-drive").textContent).toBe("Try dohc Drive again");
     expect(screen.queryByTestId("settings-cloud-connect")).toBeNull();
   });
 

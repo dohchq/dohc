@@ -506,6 +506,9 @@ export function CloudSyncSettings(props: {
       );
   const otherServer =
     workspaceServer !== null && workspaceServer !== DRIVE_SERVER_ORIGIN ? workspaceServer : null;
+  // A home that belongs to Drive syncs nowhere else.
+  const ownServer = workspaceServer !== DRIVE_SERVER_ORIGIN;
+  const ownInstead = ownServer && drive.kind === "failed";
   const connectRow = otherServer ? (
     <SettingRow
       title="Server"
@@ -539,7 +542,7 @@ export function CloudSyncSettings(props: {
             {drive.reason}
           </span>
         ) : drive.kind === "failed" ? (
-          <DriveConnectionHelp />
+          <DriveConnectionHelp ownServer={ownServer} />
         ) : !props.sharedView && !status.workspaceSynced ? (
           <>
             Signing in uploads all of {home} and keeps it in sync. You choose what to share
@@ -568,8 +571,15 @@ export function CloudSyncSettings(props: {
         </>
       ) : (
         <>
-          {/* A home that belongs to Drive syncs nowhere else. */}
-          {workspaceServer === DRIVE_SERVER_ORIGIN ? null : (
+          {ownInstead ? (
+            <PrimaryButton
+              ref={connectButton}
+              data-testid="settings-cloud-connect"
+              onClick={() => props.cloud.onConnect()}
+            >
+              Use your own server
+            </PrimaryButton>
+          ) : ownServer ? (
             <SecondaryButton
               data-testid="settings-cloud-connect"
               disabled={drive.kind === "starting"}
@@ -577,15 +587,25 @@ export function CloudSyncSettings(props: {
             >
               Use your own server
             </SecondaryButton>
+          ) : null}
+          {ownInstead ? (
+            <SecondaryButton data-testid="settings-cloud-drive" onClick={() => void turnOnDrive()}>
+              Try dohc Drive again
+            </SecondaryButton>
+          ) : (
+            <PrimaryButton
+              ref={connectButton}
+              data-testid="settings-cloud-drive"
+              disabled={drive.kind === "starting"}
+              onClick={() => void turnOnDrive()}
+            >
+              {drive.kind === "starting"
+                ? "Starting…"
+                : drive.kind === "failed"
+                  ? "Try dohc Drive again"
+                  : "Turn on dohc Drive"}
+            </PrimaryButton>
           )}
-          <PrimaryButton
-            ref={connectButton}
-            data-testid="settings-cloud-drive"
-            disabled={drive.kind === "starting"}
-            onClick={() => void turnOnDrive()}
-          >
-            {drive.kind === "starting" ? "Starting…" : "Turn on dohc Drive"}
-          </PrimaryButton>
         </>
       )}
     </SettingRow>
