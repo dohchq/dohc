@@ -51,6 +51,7 @@ import { useCardMotion } from "./cardMotion";
 import { usePeek } from "./peek";
 import { flyToTab } from "./tabFlight";
 import type { Bounds, Camera, Move, MoveInput, Placement, Point } from "./types";
+import { isMain } from "../../canvasLayout";
 import { overlaps, widgetSize } from "./canvasPlacement";
 import { isTypingAhead } from "./typeAhead";
 import { WidgetFrame } from "./WidgetSettings";
@@ -86,7 +87,7 @@ interface Props {
   onExitFocus?(): void;
   wheelZoom?: boolean;
   onShowRecords?(id: string): void;
-  onAppAccess?(appRoot: string): void;
+  onAppAccess?(appRoot: string, versionId?: string): void;
   onPublish?(appRoot: string): void;
   onRoomSettings?(): void;
   placements: readonly Placement[];
@@ -1452,15 +1453,15 @@ function CanvasStageInner(props: Props) {
           const b = p.bounds;
           const actions: MenuEntry[] = [];
           if (p.source?.kind === "app" && props.onAppAccess) {
-            const appRoot = p.source.path;
+            const { path: appRoot, versionId } = p.source;
             actions.push({
               id: "access",
               label: "App access",
               icon: <ShieldCheck size={15} />,
-              onSelect: () => props.onAppAccess?.(appRoot),
+              onSelect: () => props.onAppAccess?.(appRoot, versionId),
             });
           }
-          if (p.source?.kind === "app" && props.onPublish) {
+          if (p.source?.kind === "app" && isMain(p.source.versionId) && props.onPublish) {
             const appRoot = p.source.path;
             actions.push({
               id: "publish",

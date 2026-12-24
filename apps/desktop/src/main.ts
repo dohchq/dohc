@@ -344,7 +344,7 @@ import { canvasFileMoveOperations } from "./ipc/canvasFileMoveOperations";
 import { createCanvasFileMoves } from "./workspaces/canvasFileMoves";
 import { createShareChangeGate } from "./workspaces/shareChangeGate";
 import { createEditorDraftAsks } from "./window/editorDraftAsks";
-import { createWorkspaceFilesIpc } from "./ipc/workspaceFilesIpc";
+import { atOneVersion, createWorkspaceFilesIpc } from "./ipc/workspaceFilesIpc";
 import {
   removeEarlierMarkedCopies,
   removeMarkedCopies,
@@ -1776,6 +1776,9 @@ const desktopWindows = createDesktopWindows({
   },
   get exitRounds() {
     return exitRounds;
+  },
+  get versionRounds() {
+    return versionRounds;
   },
 });
 const {
@@ -8733,7 +8736,7 @@ const agentRunUndo = createAgentRunUndoActions<WebContents>({
 const workspaceVersions = createWorkspaceVersionActions({
   requireEngineCapture,
   // Created after the windows, so read when a version change runs.
-  versionRound: (workspaceId, change, announce) => versionRounds.run(workspaceId, change, announce),
+  versionRound: (...round) => versionRounds.run(...round),
   notifyRenderer,
   refreshPendingShare: (workspaceId) => ownerPendingShare.refresh(workspaceId),
   queueCloudSync: (workspaceId) => activity.queueCloudSync(workspaceId),
@@ -11497,7 +11500,7 @@ function registerIpcHandlers(): AgentDoors {
 
   const withWorkspaceVersionLock = async <T>(
     workspace: Pick<CreatedWorkspace, "workspaceId" | "rootPath">,
-    work: () => Promise<T>,
+    work: (changes?: number) => Promise<T>,
   ): Promise<T> => {
     const capture = activity.engineCaptureFor(workspace.workspaceId, workspace.rootPath);
     return capture ? await capture.withVersionLock(work) : await work();
@@ -11506,15 +11509,16 @@ function registerIpcHandlers(): AgentDoors {
     workspace: CreatedWorkspace,
     work: (activeVersionId: string | null) => Promise<T>,
   ): Promise<T> =>
-    withWorkspaceVersionLock(workspace, async () => {
-      const activeVersionId =
-        (
-          await withEngineAdapter(workspace, (adapter) =>
+    atOneVersion(
+      () =>
+        withWorkspaceVersionLock(workspace, async (changes) => {
+          const active = await withEngineAdapter(workspace, (adapter) =>
             adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
-          )
-        )?.id ?? null;
-      return await work(activeVersionId);
-    });
+          );
+          return { versionId: active?.id ?? null, changes };
+        }),
+      work,
+    );
 
   const captureNow = (workspace: RegistryEntry) =>
     withEngineAdapter(workspace, async (adapter) => {
@@ -14587,6 +14591,7 @@ function registerIpcHandlers(): AgentDoors {
       authorNames: (workspaceId, event: IpcMainInvokeEvent) =>
         workspaceEngineIpc.authorNames(workspaceId, event.sender, () => []),
       onRefusalsChanged: notifyNoticesChanged,
+      windowOf: ({ sender }: IpcMainInvokeEvent) => sender.id,
       versions: workspaceVersions,
     }),
     rendererUsage.version,

@@ -548,6 +548,66 @@ describe("CanvasRuntimeHost", () => {
     expect(hasPendingEditorDrafts()).toBe(false);
   });
 
+  it("keeps the version when a file's save failed, although a recovery copy holds the text", async () => {
+    const switchWorkspaceVersion = vi.fn(async () => ({ activeVersionId: "main" }));
+    const { api, emitVersionRound } = setupBridge({
+      switchWorkspaceVersion,
+      listWorkspaceVersions: vi.fn(async () => ({
+        versions: [{ id: "draft", name: "Cheaper trip", kind: "named", createdAtMs: 1 }],
+        activeVersionId: "draft",
+      })),
+    });
+    let runtime: CanvasRuntimeHandle | null = null;
+    renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
+    await waitFor(() => expect(runtime?.openVersion?.name).toBe("Cheaper trip"));
+    // As a text file's autosave does: a failed save for an exit leaves its text in recovery.
+    let pending = true;
+    let fails = true;
+    const unregister = registerPendingEditorDraft(
+      () => pending,
+      async (options) => {
+        if (fails && options?.captureOnFailure) pending = false;
+        if (fails) throw new Error("disk full");
+        pending = false;
+      },
+      () => undefined,
+      () => ({ workspaceId: WORKSPACE.workspaceId, path: "list.csv" }),
+      () => !fails && !pending,
+    );
+    try {
+      await act(async () => runtime!.openVersion!.backToMain());
+      await waitFor(() => expect(runtime!.openVersion!.switching).toBe(false));
+      expect(switchWorkspaceVersion).not.toHaveBeenCalled();
+      expect(pending).toBe(true);
+      const begin = async (roundId: number) =>
+        act(async () => {
+          emitVersionRound({ kind: "begin", roundId, workspaceId: WORKSPACE.workspaceId });
+        });
+      await begin(7);
+      await waitFor(() =>
+        expect(api.answerVersionRound).toHaveBeenCalledWith({
+          roundId: 7,
+          ready: false,
+          reason: expect.stringContaining("could not be saved"),
+        }),
+      );
+      fails = false;
+      await begin(8);
+      await waitFor(() =>
+        expect(api.answerVersionRound).toHaveBeenCalledWith({ roundId: 8, ready: true }),
+      );
+      // An agent's change is under way, so Back to Main waits for it.
+      expect(runtime!.openVersion!.switching).toBe(true);
+      await act(async () => {
+        emitVersionRound({ kind: "end", roundId: 8, changed: false });
+      });
+      expect(runtime!.openVersion!.switching).toBe(false);
+    } finally {
+      pending = false;
+      unregister();
+    }
+  });
+
   it("wires app menu commands for Settings and Check for updates", async () => {
     const { api, emitMenuCommand } = setupBridge();
     const openCanvasSettings = vi.fn();
@@ -1781,6 +1841,9 @@ describe("CanvasRuntimeHost", () => {
     let runtime: CanvasRuntimeHandle | null = null;
     renderHost(vi.fn(), { onRuntime: (next) => (runtime = next) });
     await screen.findAllByTestId("sharing-declined-toast");
+    // The canvas reads which version is open once, before anything is asked for.
+    await waitFor(() => expect(answers).toHaveLength(1));
+    await act(async () => answers.pop()!());
 
     for (const objectId of ["object-a", "object-b"])
       act(() => runtime!.openNoticeTarget({ to: "sharing-declined", versionId: "main", objectId }));

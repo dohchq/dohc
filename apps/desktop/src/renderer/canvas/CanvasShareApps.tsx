@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { isSharedWithMePath } from "@dohc/workspace-contracts/workspace-paths";
-import { workReferences } from "../../canvasLayout";
+import { isMain, workReferences } from "../../canvasLayout";
 import type { OwnerAppPublicationResult } from "../../ipc/ownerAppPublicationContract";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
@@ -61,7 +61,8 @@ export function CanvasShareApps({
         ...new Set([...placed, ...included.keys()]),
       ]);
       for (const [reference, source] of sources)
-        if (source.kind === "app" && !isSharedWithMePath(source.path))
+        // A share gives Main's apps, so one resolved in another version stays out.
+        if (source.kind === "app" && isMain(source.versionId) && !isSharedWithMePath(source.path))
           roots.set(reference, source.path);
       return {
         generation: current.generation,
