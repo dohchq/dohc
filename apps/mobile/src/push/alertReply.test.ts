@@ -383,11 +383,11 @@ describe("a reply typed in a question's alert", () => {
       await new Promise((resolve) => setTimeout(resolve, 30));
       // It can be retried, and says so, for as long as the fault lasts.
       if (tapped.words(REPLY.id, f.signIn) === undefined)
-        expect(tapped.state().unsaved || tapped.state().unread).toBeTruthy();
+        expect(tapped.state().unsaved || tapped.state().unread.length).toBeTruthy();
       f.disk.failCommits = f.disk.failReads = null;
-      tapped.retry();
+      tapped.retry([REPLY.id]);
       await vi.waitFor(() => expect(tapped.words(REPLY.id, f.signIn)).toBe(REPLY.text));
-      expect(tapped.state()).toEqual({ unread: false, unsaved: null });
+      expect(tapped.state()).toEqual({ unread: [], unsaved: null });
       stop();
     }
     f.disk.failCommits = f.disk.failReads = null;

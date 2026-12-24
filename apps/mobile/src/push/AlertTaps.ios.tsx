@@ -129,7 +129,9 @@ export function AlertTaps() {
     setAttempt((count) => count + 1);
   };
 
-  if (signIn && (held.unsaved || held.unread))
+  // Of one reply it can't save, or else of all it can't read. Try again and closing act on those alone.
+  const said = held.unsaved ? [held.unsaved.id] : held.unread;
+  if (signIn && said.length > 0)
     return (
       <Toast
         message={{
@@ -139,13 +141,14 @@ export function AlertTaps() {
           action: {
             label: noticesWords.tryAgain,
             onPress: () => {
-              tappedReplies.retry();
-              again();
+              tappedReplies.dismiss(said, false);
+              tappedReplies.retry(said);
+              if (replyId !== null && said.includes(replyId)) again();
             },
           },
         }}
         keyboardHeight={keyboardHeight}
-        onClose={tappedReplies.dismiss}
+        onClose={() => tappedReplies.dismiss(said)}
       />
     );
   if (lost && lost.signIn === signIn)

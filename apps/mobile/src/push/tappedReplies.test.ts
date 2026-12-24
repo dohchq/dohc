@@ -53,7 +53,7 @@ async function launch(options: { keychain?: () => boolean; unread?: RegExp } = {
     Object.fromEntries(
       disk.sql("SELECT chat_id, text FROM message_drafts").map((row) => [row.chat_id, row.text]),
     );
-  return { disk, account, outbox, drafts, tapped, signedIn, kept };
+  return { disk, store, account, outbox, drafts, tapped, signedIn, kept };
 }
 
 it.each(["sign-in", "sign-out"] as const)(
@@ -69,14 +69,16 @@ it.each(["sign-in", "sign-out"] as const)(
     f.tapped.hold(alert("r2", "t2", "Friday", { owner: ownerOf(OWNER) }));
     f.tapped.hold(alert("r1", "t1", "Tuesday"));
     // The screen says what can't be read. Nothing here shows a word before the sign-in is.
-    expect(f.tapped.state()).toEqual({ unread: false, unsaved: null });
+    expect(f.tapped.state()).toEqual({ unread: [], unsaved: null });
 
     locked = false;
     f.disk.failReads = null;
     await f.account.restore();
     await vi.waitFor(() => expect(f.kept()).toEqual({ t1: "Tuesday", t2: "Friday" }));
     const signIn = f.signedIn()!;
-    await vi.waitFor(() => expect(f.tapped.words("r1", signIn)).toBe("Tuesday"));
+    // Only the last one's chat opens, so only its words are still held.
+    await vi.waitFor(() => expect(f.tapped.words("r2", signIn)).toBe("Friday"));
+    expect(f.tapped.words("r1", signIn)).toBeNull();
   },
 );
 
@@ -130,7 +132,7 @@ it("forgets them at Sign out, and keeps no other account's", async () => {
   f.disk.failCommits = { match: /message_drafts/, lands: false };
   f.tapped.hold(alert("r2", "t2", "Friday", { owner: ownerOf(OWNER) }));
   await vi.waitFor(() => expect(f.tapped.state().unsaved?.text).toBe("Friday"));
-  f.tapped.dismiss();
+  f.tapped.dismiss(["r2"]);
   expect(f.tapped.state().unsaved).toBeNull();
 
   f.disk.failCommits = null;
@@ -138,18 +140,35 @@ it("forgets them at Sign out, and keeps no other account's", async () => {
   expect(f.account.state().status).toBe("signed-out");
   f.tapped.hold(alert("r3", "t3", "Late", { owner: ownerOf(OWNER) }));
   expect(f.tapped.words("r2", signIn)).toBeUndefined();
-  f.tapped.retry();
+  f.tapped.retry(["r2"]);
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(f.kept()).toEqual({});
-  expect(f.tapped.state()).toEqual({ unread: false, unsaved: null });
+  expect(f.tapped.state()).toEqual({ unread: [], unsaved: null });
 });
 
 it("reads the outbox again by itself when it couldn't, and saves the words", async () => {
   const f = await launch({ unread: /outbox/ });
   expect(f.outbox.state().status).toBe("failed");
   f.tapped.hold(alert("r1", "t1", "Tuesday"));
-  expect(f.tapped.state().unread).toBe(true);
+  expect(f.tapped.state().unread).toEqual(["r1"]);
   f.disk.failReads = null;
   await vi.waitFor(() => expect(f.kept()).toEqual({ t1: "Tuesday" }));
-  expect(f.tapped.state()).toEqual({ unread: false, unsaved: null });
+  expect(f.tapped.state()).toEqual({ unread: [], unsaved: null });
+});
+
+it("shows no words while it can't tell whose they are, however long that takes", async () => {
+  const f = await launch();
+  const signIn = f.signedIn()!;
+  const said: unknown[] = [];
+  f.tapped.subscribe(() => said.push(f.tapped.state().unsaved));
+  // Reads wait behind this commit.
+  const release = f.disk.holdCommits();
+  const waits = saveRegistration(f.store, OWNER, true, 4);
+  f.tapped.hold(alert("r1", "t1", "Another registration's", { generation: 3 }));
+  await vi.waitFor(() => expect(f.tapped.state().unread).toEqual(["r1"]));
+  release();
+  await waits;
+  await vi.waitFor(() => expect(f.tapped.words("r1", signIn)).toBeNull());
+  expect(said.filter(Boolean)).toEqual([]);
+  expect(f.kept()).toEqual({});
 });

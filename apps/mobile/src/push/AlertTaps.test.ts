@@ -321,6 +321,35 @@ it("says of each reply it can't save, though the person closed what it said of a
   expect(world.toasts.at(-1)).toMatchObject({ title: chatWords.replyNotKept, body: "Friday" });
 });
 
+it.each<[string, object, RegExp | null]>([
+  ["can't be saved", { owner: ownerOf(OWNER) }, null],
+  ["can't be read", {}, /push_registrations/],
+])("opens no other reply's chat on Try again for one that %s", async (_, first, unread) => {
+  const f = await openFrom(first, opens(), (disk) => {
+    disk.failReads = unread;
+    disk.failCommits = { match: /message_drafts/, lands: false };
+  });
+  await f.settle();
+  await f.tap("reply-2", {
+    threadId: "t2",
+    messageId: "q2",
+    reply: "Friday",
+    owner: ownerOf(OWNER),
+  });
+  await f.settle();
+  // Closes what it says of the second, which it shows first when it can't read the other.
+  const close = () => act(async () => world.toasts.at(-1)!.onClose!());
+  if (unread) {
+    expect(world.toasts.at(-1)).toMatchObject({ body: "Friday" });
+    await close();
+  } else expect(world.toasts.at(-1)).toMatchObject({ body: "Tuesday" });
+  f.disk.failReads = f.disk.failCommits = null;
+  await f.again();
+  await f.settle();
+  expect(f.kept()).toHaveLength(2);
+  expect(world.router.push).not.toHaveBeenCalled();
+});
+
 it("doesn't open by itself what the person closed the offline word about", async () => {
   const server = opens();
   server.on("GET", "/sync/account/workspaces", "offline");

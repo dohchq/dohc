@@ -9,8 +9,8 @@ const AGAIN_MS = 5_000;
 const shut = (status: OutboxState["status"]) => status !== "ready" && status !== "loading";
 
 export interface TappedRepliesState {
-  /** The phone can't read what says whose a tapped reply is, or what it keeps. */
-  readonly unread: boolean;
+  /** The tapped replies, by ID, of which the phone can't read whose they are, or what it keeps of them. */
+  readonly unread: readonly string[];
   /** A tapped reply whose words the phone hasn't saved. Closing one shows the next. */
   readonly unsaved: { readonly id: string; readonly text: string } | null;
 }
@@ -55,7 +55,7 @@ export function createTappedReplies(options: {
   /** The outbox couldn't be read when it last tried. Asked to try again, it isn't said until that has failed too. */
   let closed = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  let state: TappedRepliesState = { unread: false, unsaved: null };
+  let state: TappedRepliesState = { unread: [], unsaved: null };
 
   const waiting = () => [...held.values()].filter((each) => each.words === undefined);
 
@@ -63,7 +63,9 @@ export function createTappedReplies(options: {
     const left = signIn ? waiting().filter((each) => !each.dismissed) : [];
     const unsaved = left.find((each) => each.problem === "unsaved")?.reply ?? null;
     state = {
-      unread: left.length > 0 && (closed || left.some((each) => each.problem === "unread")),
+      unread: left
+        .filter((each) => closed || each.problem === "unread")
+        .map((each) => each.reply.id),
       unsaved: unsaved?.id === state.unsaved?.id ? state.unsaved : unsaved,
     };
     for (const listener of listeners) listener();
@@ -78,9 +80,10 @@ export function createTappedReplies(options: {
   async function recover(each: Tapped, at: SignIn) {
     if (each.running || each.words !== undefined) return;
     each.running = true;
-    // A read or a write that never ends keeps the words from the disk as surely as one that fails.
+    // A read or a write that never ends keeps the words from the disk as surely as one that fails. They show only once
+    // they are known to be this account's.
     const slow = setTimeout(() => {
-      each.problem ??= "unsaved";
+      each.problem ??= each.recovered ? "unsaved" : "unread";
       changed();
     }, againMs);
     try {
@@ -143,6 +146,11 @@ export function createTappedReplies(options: {
     hold(request: Request) {
       const reply = replyOf(request);
       if (!reply || signedOut || held.has(reply.id) || done.has(reply.id)) return;
+      // Only the last tap opens a chat, also when no screen has seen the others.
+      for (const each of held.values()) {
+        each.released = true;
+        drop(each);
+      }
       held.set(reply.id, {
         data: request.content.data,
         reply,
@@ -161,6 +169,7 @@ export function createTappedReplies(options: {
      * itself, and undefined while that isn't settled.
      */
     words(id: string, of: SignIn): string | null | undefined {
+      if (done.has(id)) return null;
       const each = held.get(id);
       return each && each.owner === ownerOf(of) ? each.words : undefined;
     },
@@ -176,18 +185,17 @@ export function createTappedReplies(options: {
       each.released = true;
       drop(each);
     },
-    retry() {
+    /** Tries these again. The others are tried too, but what the person closed of them stays closed. */
+    retry(ids: readonly string[]) {
       closed = false;
       for (const each of waiting())
-        Object.assign(each, { dismissed: false, problem: each.running ? each.problem : null });
+        if (ids.includes(each.reply.id) && !each.running) each.problem = null;
       outbox.wake();
       look();
     },
-    /** Closes what `state` says: of the reply it can't save, or else of every one it can't read. */
-    dismiss() {
-      const { unsaved } = state;
-      for (const each of waiting())
-        if (!unsaved || each.reply.id === unsaved.id) each.dismissed = true;
+    /** Closes what `state` says of these, until the person asks to try them again. */
+    dismiss(ids: readonly string[], dismissed = true) {
+      for (const each of waiting()) if (ids.includes(each.reply.id)) each.dismissed = dismissed;
       changed();
     },
     follow(account: { state(): AccountState; subscribe(listener: () => void): () => void }) {
@@ -195,7 +203,10 @@ export function createTappedReplies(options: {
         const next = account.state();
         signIn = next.status === "signed-in" ? next.signIn : null;
         signedOut = next.status === "signed-out";
-        if (signedOut) held.clear();
+        if (signedOut) {
+          held.clear();
+          done.clear();
+        }
         look();
       };
       let { status } = outbox.state();
