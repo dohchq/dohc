@@ -218,7 +218,10 @@ test("@canvas-cutover-shares an email invitation opens its canvas on a computer 
       await expect(play).toBeVisible({ timeout: 60_000 });
       await expect(running).toHaveCount(0);
       await play.click();
-      await expect(running).toBeVisible();
+      await expect(running.contentFrame().locator("body")).toHaveCSS(
+        "background-color",
+        "rgb(34, 68, 102)",
+      );
       await shoot(guest.page, "invitation-background");
       await guest.page.getByRole("button", { name: "Stop background" }).click();
       await expect(running).toHaveCount(0);
