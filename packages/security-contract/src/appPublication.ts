@@ -80,7 +80,7 @@ export interface AppCapabilityDiff {
   addedOperationNames: Record<string, string[]>;
 }
 
-const exactCapabilityJson = (value: unknown) =>
+export const exactCapabilityJson = (value: unknown) =>
   JSON.stringify(value, (_key, entry: unknown) =>
     entry && typeof entry === "object" && !Array.isArray(entry)
       ? Object.fromEntries(Object.entries(entry).sort(([a], [b]) => compare(a, b)))

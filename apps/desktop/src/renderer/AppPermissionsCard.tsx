@@ -11,6 +11,7 @@ import {
   Monitor,
   Pencil,
   Play,
+  Minus,
   Plus,
   Send,
   ShieldCheck,
@@ -22,6 +23,7 @@ import {
   Bot,
   LogIn,
 } from "lucide-react";
+import type { AppAccessChange } from "@dohc/cli/app-publication";
 import type { AddressedDatasetDescription } from "@dohc/cli/dataset";
 import type { AppDatasetCapability, DatasetRevision } from "@dohc/security-contract/dataset";
 import { hasGeneratedDatasetOperations } from "@dohc/security-contract/dataset-operations";
@@ -250,16 +252,7 @@ function NewMark() {
 
 export type WorkSummarySwitch = { on: boolean; busy: boolean; onChange(on: boolean): void };
 
-function WorkSummaryRow({
-  added,
-  ending,
-  control,
-}: {
-  added: boolean;
-  /** Only the approved version asks for it. */
-  ending: boolean;
-  control: WorkSummarySwitch | null;
-}) {
+function WorkSummaryRow({ added, control }: { added: boolean; control: WorkSummarySwitch | null }) {
   const id = useId();
   return (
     <div
@@ -273,9 +266,8 @@ function WorkSummaryRow({
         </span>
         {added ? <NewMark /> : null}
         <span className="block text-muted">
-          {ending
-            ? "Only the approved version asks for it. Approving the changes ends it."
-            : "Each day, whether you or your agent worked on a page or an app. Never which one or what changed."}
+          Each day, whether you or your agent worked on a page or an app. Never which one or what
+          changed.
         </span>
       </span>
       {control ? (
@@ -551,6 +543,8 @@ export function ExternalCallsCard({ operations }: { operations: readonly AppExte
 }
 
 export function AppAccessSummary({
+  pending = false,
+  change,
   capabilities,
   approved,
   external = null,
@@ -567,6 +561,10 @@ export function AppAccessSummary({
   failure = null,
   onRetry,
 }: {
+  /** What a change asks for, shown apart from what the app may use now. */
+  pending?: boolean;
+  /** What main says it adds and drops, which covers rules no action or field shows. */
+  change?: AppAccessChange | undefined;
   capabilities: readonly AppCapability[] | null;
   approved: readonly AppCapability[] | null;
   external?: readonly AppExternalOperation[] | null;
@@ -594,11 +592,33 @@ export function AppAccessSummary({
   return (
     <section aria-labelledby={id}>
       <h3 id={id} className="m-0 mb-2 text-[13px] font-medium text-ink">
-        What it can reach
+        {pending ? "Waiting for your approval" : "What it can reach"}
       </h3>
-      <div data-testid="app-access" className="rounded-lg border border-line bg-bg">
+      <div
+        data-testid={pending ? "app-access-pending" : "app-access"}
+        className="rounded-lg border border-line bg-bg"
+      >
         {capabilities ? (
           <>
+            {change?.adds.length || change?.drops.length ? (
+              <ul
+                data-testid="app-access-change"
+                className="m-0 list-none space-y-1 border-b border-line px-3 py-2 text-[13px] text-ink"
+              >
+                {change.adds.map((words) => (
+                  <li key={`+${words}`} className="flex items-start gap-2">
+                    <Plus size={14} aria-hidden className="mt-0.5 shrink-0 text-warning" />
+                    <span className="min-w-0 break-words">Can also {words}</span>
+                  </li>
+                ))}
+                {change.drops.map((words) => (
+                  <li key={`-${words}`} className="flex items-start gap-2">
+                    <Minus size={14} aria-hidden className="mt-0.5 shrink-0 text-muted" />
+                    <span className="min-w-0 break-words">Can no longer {words}</span>
+                  </li>
+                ))}
+              </ul>
+            ) : null}
             <div className="flex flex-col gap-4 py-3">
               {capabilities.length ? (
                 capabilities.map((capability) => {
@@ -620,30 +640,30 @@ export function AppAccessSummary({
                 />
               ))}
               {workSummary || workSummarySwitch ? (
-                <WorkSummaryRow
-                  added={approvedWorkSummary === false}
-                  ending={!workSummary}
-                  control={workSummarySwitch}
-                />
+                <WorkSummaryRow added={approvedWorkSummary === false} control={workSummarySwitch} />
               ) : null}
               {agent ? <AgentRow added={approvedAgent === false} /> : null}
               {signIn ? <SignInRow added={approvedSignIn === false} /> : null}
             </div>
-            <p
-              data-testid="app-access-boundary"
-              className="m-0 flex items-start gap-2 border-t border-line px-3 py-2 text-[12px] text-muted"
-            >
-              <ShieldCheck size={12} aria-hidden className="mt-0.5 shrink-0 text-subtle" />
-              <span className="min-w-0">{boundaryLineFor(capabilities, workSummary)}</span>
-            </p>
-            <p className="m-0 flex items-start gap-2 border-t border-line px-3 py-2 text-[12px] text-muted">
-              <Globe size={12} aria-hidden className="mt-0.5 shrink-0 text-subtle" />
-              <span className="min-w-0">
-                {external?.length
-                  ? "It can send what it receives, including what these services return, to other websites."
-                  : "It can send what it receives to other websites."}
-              </span>
-            </p>
+            {pending ? null : (
+              <>
+                <p
+                  data-testid="app-access-boundary"
+                  className="m-0 flex items-start gap-2 border-t border-line px-3 py-2 text-[12px] text-muted"
+                >
+                  <ShieldCheck size={12} aria-hidden className="mt-0.5 shrink-0 text-subtle" />
+                  <span className="min-w-0">{boundaryLineFor(capabilities, workSummary)}</span>
+                </p>
+                <p className="m-0 flex items-start gap-2 border-t border-line px-3 py-2 text-[12px] text-muted">
+                  <Globe size={12} aria-hidden className="mt-0.5 shrink-0 text-subtle" />
+                  <span className="min-w-0">
+                    {external?.length
+                      ? "It can send what it receives, including what these services return, to other websites."
+                      : "It can send what it receives to other websites."}
+                  </span>
+                </p>
+              </>
+            )}
             {failure ? (
               <div role="alert" className="border-t border-line px-1">
                 <RetryRow testId="app-access-retry" onRetry={onRetry}>
@@ -656,7 +676,7 @@ export function AppAccessSummary({
           <>
             {workSummarySwitch ? (
               <div className="border-b border-line py-3">
-                <WorkSummaryRow added={false} ending={false} control={workSummarySwitch} />
+                <WorkSummaryRow added={false} control={workSummarySwitch} />
               </div>
             ) : null}
             <div role={failure ? "alert" : undefined}>

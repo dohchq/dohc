@@ -91,6 +91,14 @@ const localPublication = {
   agent: z.literal(true).optional(),
   // Present when a share link's visitors may sign in to the app.
   signIn: z.literal(true).optional(),
+  // Who gave the app the access it holds. unknown: the command line, or a dohc from before it kept this.
+  accessApproval: z
+    .object({
+      by: z.enum(["person", "agent", "unknown"]),
+      atMs: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+    })
+    .strict()
+    .optional(),
 };
 const LocalPublicationHistory = z
   .object({
@@ -211,6 +219,15 @@ export type StagedAppCollectionSummary = z.infer<typeof StagedAppCollectionSumma
 const LikelySecrets = z
   .array(z.object({ path: z.string().min(1).max(1024), prefix: z.enum(SECRET_PREFIXES) }).strict())
   .max(512);
+/** How many entries each side of an access change holds, and how many characters each entry has. */
+export const APP_ACCESS_CHANGE_LIMITS = { entries: 64, characters: 1200 };
+const accessWords = z
+  .array(z.string().min(1).max(APP_ACCESS_CHANGE_LIMITS.characters))
+  .max(APP_ACCESS_CHANGE_LIMITS.entries);
+/** What a build adds to the access its approval gives and drops from it, in words. Absent with no approval. */
+const AppAccessChange = z.object({ adds: accessWords, drops: accessWords }).strict();
+export type AppAccessChange = z.infer<typeof AppAccessChange>;
+const approvalRevision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const StagedAppSummary = z
   .object({
     stageId: z.string().uuid(),
@@ -226,6 +243,9 @@ export const StagedAppSummary = z
     workSummary: z.literal(true).optional(),
     agent: z.literal(true).optional(),
     signIn: z.literal(true).optional(),
+    change: AppAccessChange.optional(),
+    /** The approval `change` compares with, by its revision. The window sends it back when a person approves. */
+    approvalRevision: approvalRevision.optional(),
     externalNetwork: z.literal(true),
   })
   .strict();
@@ -535,6 +555,7 @@ const APP_PUBLICATION_REQUEST_OPTIONS = [
     workspaceId: id,
     stageId: z.string().uuid(),
     reviewDigest: hash,
+    approvalRevision: approvalRevision.optional(),
     agentLabel: z.string().min(1).max(160).optional(),
   }),
   appPublicationAction({
@@ -693,6 +714,7 @@ const PreparedApp = z
     workSummary: z.literal(true).optional(),
     agent: z.literal(true).optional(),
     signIn: z.literal(true).optional(),
+    change: AppAccessChange.optional(),
     externalNetwork: z.literal(true),
     local: z.literal(true).optional(),
   })
@@ -790,6 +812,10 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
         .strict()
         .optional(),
       sourceError: z.string().min(1).max(1024).optional(),
+      // The app uses another Collection than the approval names, or one with newer rules.
+      collectionsChanged: z.literal(true).optional(),
+      // dohc couldn't read a Collection's rules in time, so it doesn't know whether the approved version still runs.
+      collectionsUnchecked: z.literal(true).optional(),
       staged: StagedAppSummary.optional(),
     })
     .strict(),
