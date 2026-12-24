@@ -1,0 +1,141 @@
+import { confirmWords } from "@dohc/interface-words/confirmations";
+import { useCallback, useRef } from "react";
+import { ScrollView, StyleSheet, View } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { useAccountStores, useSignIn } from "../account/AccountProvider";
+import { useWorkspaces } from "../chats/Workspaces";
+import type { PhoneWorkspace } from "../chats/types";
+import { ActionPill } from "../notices/ActionPill";
+import type { ServerClient } from "../server/client";
+import { listDeletedFiles, type DeletedFile } from "../server/deletedFiles";
+import { editableStem, newFileRequestId, parentFolder } from "../server/fileWrites";
+import { serverName } from "../server/origin";
+import {
+  SettingsGroup,
+  SettingsLoaded,
+  SettingsRow,
+  settingsStyles,
+} from "../settings/SettingsChrome";
+import { useRowPending, useServerList } from "../settings/useServerList";
+import { useTheme } from "../theme";
+import { EmptyLine, NoWorkspace } from "../workspace/ListStates";
+import { useFileLifecycle } from "./FileNameSheet";
+
+const OLDER = "older";
+/** Room to scroll Show older clear of the Undo a delete leaves on screen. */
+const TOAST_ROOM = 176;
+const deletedOn = (ms: number) =>
+  confirmWords.deletedOn(
+    new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }),
+  );
+
+/** Pages deleted from the open workspace, each with Restore, or why it can't be restored now. */
+export function DeletedFiles() {
+  const theme = useTheme();
+  const insets = useSafeAreaInsets();
+  const { current } = useWorkspaces();
+  return (
+    <ScrollView
+      contentInsetAdjustmentBehavior="automatic"
+      style={{ backgroundColor: theme.bg }}
+      contentContainerStyle={[settingsStyles.page, { paddingBottom: TOAST_ROOM + insets.bottom }]}
+    >
+      {current ? <DeletedList key={current.id} workspace={current} /> : <NoWorkspace />}
+    </ScrollView>
+  );
+}
+
+function DeletedList({ workspace }: { workspace: PhoneWorkspace }) {
+  const signIn = useSignIn();
+  const { data } = useAccountStores();
+  const { restore } = useFileLifecycle(workspace);
+  const read = useCallback(
+    (client: ServerClient) => listDeletedFiles(client, workspace.id, null),
+    [workspace.id],
+  );
+  const deleted = useServerList(signIn, read);
+  const { pending, act } = useRowPending(signIn);
+  // One request per deletion, so trying again after a lost answer can't restore twice.
+  const requests = useRef(new Map<string, string>());
+
+  const restoreFile = (file: DeletedFile) =>
+    act(file.deleteMomentId, async () => {
+      if (data?.workspaceId !== workspace.id) return;
+      const known = requests.current.get(file.deleteMomentId);
+      const requestId = known ?? newFileRequestId();
+      requests.current.set(file.deleteMomentId, requestId);
+      const outcome = await restore(data, file, file.deleteMomentId, requestId);
+      const change = (to: (row: DeletedFile) => DeletedFile[]) =>
+        deleted.update((page) => ({
+          ...page,
+          files: page.files.flatMap((row) =>
+            row.deleteMomentId === file.deleteMomentId ? to(row) : [row],
+          ),
+        }));
+      if (outcome === "restored") change(() => []);
+      else if (outcome === "path-exists" || outcome === "restore-unavailable")
+        change((row) => [{ ...row, blocked: outcome }]);
+    });
+  const showOlder = (before: number) =>
+    act(OLDER, async () => {
+      await listDeletedFiles(signIn.client, workspace.id, before).then((older) => {
+        deleted.update((page) =>
+          page.nextBefore === before
+            ? { files: [...page.files, ...older.files], nextBefore: older.nextBefore }
+            : page,
+        );
+      }, deleted.fail);
+    });
+
+  return (
+    <SettingsLoaded load={deleted.load} server={serverName(signIn.origin)} onRetry={deleted.reload}>
+      {({ files, nextBefore }) => (
+        <>
+          <SettingsGroup>
+            {files.length === 0 ? (
+              <EmptyLine text={confirmWords.noDeletedPages} />
+            ) : (
+              files.map((file) => {
+                const name = editableStem(file.path);
+                const folder = parentFolder(file.path);
+                const blocked =
+                  file.blocked === "path-exists"
+                    ? confirmWords.restoreNameTaken
+                    : file.blocked && confirmWords.restoreUnavailable;
+                return (
+                  <SettingsRow
+                    key={file.deleteMomentId}
+                    title={name}
+                    detail={[folder, deletedOn(file.deletedAtMs)].filter(Boolean).join(" · ")}
+                    {...(blocked && { secondDetail: blocked })}
+                    trailing={
+                      blocked ? undefined : (
+                        <ActionPill
+                          label={confirmWords.restore}
+                          busy={pending.has(file.deleteMomentId)}
+                          accessibilityLabel={`${confirmWords.restore}: ${name}`}
+                          onPress={() => void restoreFile(file)}
+                        />
+                      )
+                    }
+                  />
+                );
+              })
+            )}
+          </SettingsGroup>
+          {nextBefore === null ? null : (
+            <View style={styles.older}>
+              <ActionPill
+                label={confirmWords.showOlder}
+                busy={pending.has(OLDER)}
+                onPress={() => void showOlder(nextBefore)}
+              />
+            </View>
+          )}
+        </>
+      )}
+    </SettingsLoaded>
+  );
+}
+
+const styles = StyleSheet.create({ older: { alignItems: "center" } });

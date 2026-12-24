@@ -116,6 +116,8 @@ export interface AccountWorkspace {
   readonly showOnPhone: boolean;
   /** Whether the server supports owner file lifecycle writes for this workspace. */
   readonly fileWritesAvailable?: boolean;
+  /** Whether the server lists this workspace's deleted pages. An older one doesn't say. */
+  readonly deletedFilesAvailable?: boolean;
 }
 
 export function selectOpenWorkspace(
@@ -134,7 +136,8 @@ export const accountWorkspace = (item: unknown): AccountWorkspace | null =>
   typeof item.canOpen === "boolean" &&
   typeof item.showOnPhone === "boolean" &&
   (item.role === undefined || item.role === "owner") &&
-  (item.fileWritesAvailable === undefined || typeof item.fileWritesAvailable === "boolean")
+  (item.fileWritesAvailable === undefined || typeof item.fileWritesAvailable === "boolean") &&
+  (item.deletedFilesAvailable === undefined || typeof item.deletedFilesAvailable === "boolean")
     ? {
         workspaceId: item.workspaceId,
         name: item.name,
@@ -142,6 +145,9 @@ export const accountWorkspace = (item: unknown): AccountWorkspace | null =>
         showOnPhone: item.showOnPhone,
         ...(item.fileWritesAvailable !== undefined
           ? { fileWritesAvailable: item.fileWritesAvailable }
+          : {}),
+        ...(item.deletedFilesAvailable !== undefined
+          ? { deletedFilesAvailable: item.deletedFilesAvailable }
           : {}),
       }
     : null;

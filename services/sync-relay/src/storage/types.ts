@@ -1258,6 +1258,12 @@ export interface SyncRelayStorage {
     limit: number;
   }): import("./accountFeed").AccountFeedLogRow[];
   accountFeedFilePaths(workspaceId: string): Array<{ objectId: string; path: string }>;
+  accountDeletedPageRows(input: {
+    workspaceId: string;
+    before: number;
+    limit: number;
+  }): Array<{ relaySeq: number; objectId: string }>;
+  pathTaken(workspaceId: string, path: string): boolean;
   accountFeedJournalRows(input: {
     workspaceId: string;
     after: number;

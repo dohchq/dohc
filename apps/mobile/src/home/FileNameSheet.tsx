@@ -18,6 +18,7 @@ import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useAccountStores, useSignIn } from "../account/AccountProvider";
 import { useBackCloses } from "../backCloses";
+import type { PhoneWorkspace } from "../chats/types";
 import { askDiscardEdits, choose, confirm } from "../confirm";
 import { useOptionalNoticesActions } from "../notices/NoticesState";
 import { useHideToast, useShowToast } from "../notices/Toast";
@@ -30,6 +31,7 @@ import {
   fileWriteRefusalText,
   newFileRequestId,
   parentFolder,
+  type FileWriteRefusal,
 } from "../server/fileWrites";
 import { views, type WorkspaceData } from "../server/workspaceData";
 import { useTheme } from "../theme";
@@ -51,7 +53,17 @@ type SheetState =
   | { readonly mode: "create"; readonly onCreated: (path: string) => void }
   | ({ readonly mode: "rename" } & FileTarget);
 
-export function useFileLifecycle(workspaceName: string) {
+/** What happened to a restore: done, refused for a reason, or null when it failed or its screen is out of date. */
+export type RestoreOutcome = "restored" | FileWriteRefusal | null;
+
+const undoDeleteToast = (path: string, deleteMomentId: string) =>
+  `deleted:${path}:${deleteMomentId}`;
+
+export function useFileLifecycle(
+  workspace: Pick<PhoneWorkspace, "name" | "deletedFilesAvailable"> | null | undefined,
+) {
+  const workspaceName = workspace?.name ?? "";
+  const listsDeleted = workspace?.deletedFilesAvailable === true;
   const { data } = useAccountStores();
   const signIn = useSignIn();
   const showToast = useShowToast();
@@ -249,8 +261,8 @@ export function useFileLifecycle(workspaceName: string) {
       target: Pick<FileTarget, "path" | "objectId" | "onRestored">,
       deleteMomentId: string,
       restoreRequestId: string,
-    ) => {
-      if (!alive(active) || restoringRef.current.has(restoreRequestId)) return;
+    ): Promise<RestoreOutcome> => {
+      if (!alive(active) || restoringRef.current.has(restoreRequestId)) return null;
       restoringRef.current.add(restoreRequestId);
       const fileName = target.path.split("/").pop() ?? target.path;
       const noticeId = `restore:${target.path}:${deleteMomentId}`;
@@ -263,7 +275,7 @@ export function useFileLifecycle(workspaceName: string) {
             requestId: restoreRequestId,
           },
         );
-        if (!alive(active)) return;
+        if (!alive(active)) return null;
         if (!res.ok) {
           reportFailure(
             noticeId,
@@ -273,7 +285,7 @@ export function useFileLifecycle(workspaceName: string) {
               ? () => void runRestore(active, target, deleteMomentId, restoreRequestId)
               : undefined,
           );
-          return;
+          return res.refusal;
         }
         hideToast(noticeId);
         notices?.dismiss(noticeId);
@@ -281,19 +293,22 @@ export function useFileLifecycle(workspaceName: string) {
         active.invalidate(views.page(target.path), true);
         active.invalidate(views.documentCollections);
         if (mountedRef.current) target.onRestored?.(target.path);
+        hideToast(undoDeleteToast(target.path, deleteMomentId));
         showToast({
           id: `restored:${target.path}:${deleteMomentId}`,
           tone: "success",
           title: confirmWords.restoredFile(fileName),
         });
+        return "restored";
       } catch (error) {
-        if (!alive(active)) return;
+        if (!alive(active)) return null;
         reportFailure(
           noticeId,
           confirmWords.couldntRestore(fileName),
           errorText(error, confirmWords.couldntRestore(fileName)),
           () => void runRestore(active, target, deleteMomentId, restoreRequestId),
         );
+        return null;
       } finally {
         restoringRef.current.delete(restoreRequestId);
       }
@@ -334,7 +349,7 @@ export function useFileLifecycle(workspaceName: string) {
           const restoreRequestId = newFileRequestId();
           const fileName = target.path.split("/").pop() ?? target.path;
           showToast({
-            id: `deleted:${target.path}:${deleteMomentId}`,
+            id: undoDeleteToast(target.path, deleteMomentId),
             tone: "success",
             title: confirmWords.deletedFile(fileName),
             holdsUndo: true,
@@ -374,14 +389,17 @@ export function useFileLifecycle(workspaceName: string) {
       const active = data;
       void confirm({
         title: confirmWords.deleteFilesTitle([target.path]),
-        message: confirmWords.deleteFilesBody(1, workspaceName),
+        message:
+          listsDeleted && fileExtension(target.path) === ".md"
+            ? confirmWords.deletePageBody(workspaceName)
+            : confirmWords.deleteFilesBody(1, workspaceName),
         confirm: confirmWords.delete,
         destructive: true,
       }).then((ok) => {
         if (ok && alive(active)) void runDelete(active, target, newFileRequestId());
       });
     },
-    [alive, data, runDelete, workspaceName],
+    [alive, data, listsDeleted, runDelete, workspaceName],
   );
 
   const openCreate = useCallback(
@@ -448,7 +466,15 @@ export function useFileLifecycle(workspaceName: string) {
     />
   );
 
-  return { sheet, openCreate, openRename, confirmDelete, openActions, deletingPath };
+  return {
+    sheet,
+    openCreate,
+    openRename,
+    confirmDelete,
+    openActions,
+    deletingPath,
+    restore: runRestore,
+  };
 }
 
 export function SheetModal(props: {

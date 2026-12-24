@@ -1101,7 +1101,7 @@ function approvedDatasetFolder(
 // folder must go would keep the new file from ever reaching a disk. Index
 // lookups only: "/" sorts just before "0", so the keys under `key/` fall
 // in [`key/`, `key0`).
-function spellingTaken(storage: StorageContext, workspaceId: string, path: string): boolean {
+export function spellingTaken(storage: StorageContext, workspaceId: string, path: string): boolean {
   const key = pathCollisionKey(path);
   const parts = key.split("/");
   const atOrAbove = parts.map((_, index) => parts.slice(0, index + 1).join("/"));
