@@ -1,8 +1,16 @@
 import { realpath, stat } from "node:fs/promises";
-import { dirname, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { parseArgs } from "node:util";
 import { isInside } from "../security/pathContainment";
-import { checkApp, DEV_DEFAULT_PORT, watchApp, type DevCall, type DevEvent } from "./devRunner";
+import {
+  checkApp,
+  DEV_DEFAULT_PORT,
+  removeLeftStores,
+  watchApp,
+  type DevCall,
+  type DevEvent,
+  type DevRecords,
+} from "./devRunner";
 
 export const DEV_HELP = `Usage: dohc-dev [app folder] [options]
 
@@ -13,19 +21,27 @@ open page reloads.
 The app folder needs an app.publish.json. Without a folder, dohc-dev uses this one.
 
   --root <folder>        The workspace folder that paths in app.publish.json start
-                         at. Default: the folder that holds the app folder.
+                         at. Default: the workspace around the app folder, or
+                         the folder that holds it.
   --call <name[=json]>   Run an operation after the first build, for example
                          --call 'addItem={"name":"Tea"}'. Repeat it to run more, in
                          order. With several Collections, use alias.name.
   --check                Build once, load the page, run each --call, then exit.
                          Exits 1 if anything failed. It does not run the page's code.
+  --migration <Collection=file.sql>
+                         The SQL that changes a private copy's records to fit new
+                         tables. Name the Collection by its dataset.json or alias.
+                         Both paths start at --root. Repeat it for more.
+  --empty                Start every Collection empty, also in a private copy.
   --port <number>        From 1024. Default: ${DEV_DEFAULT_PORT}, or a free port if that is in use.
   --allow-network        Let the page reach the internet, as an approved app can.
   --json                 Print one JSON object per line.
   --help                 Show this help.
 
-Records are temporary. Each run starts with empty Collections, and so does a
-change to a Collection's tables. dohc-dev then runs each --call again.
+Records are temporary. Each run starts with empty Collections. In a private copy
+that dohc copy create made, it starts with the copy's records, and never changes
+them there. A change to a Collection's tables or migration starts the records
+over and runs each --call again.
 `;
 
 export class DevUsageError extends Error {}
@@ -42,6 +58,8 @@ export function parseDevArgs(argv: readonly string[]) {
         check: { type: "boolean" },
         port: { type: "string" },
         "allow-network": { type: "boolean" },
+        migration: { type: "string", multiple: true },
+        empty: { type: "boolean" },
         json: { type: "boolean" },
         help: { type: "boolean", short: "h" },
       },
@@ -72,6 +90,17 @@ export function parseDevArgs(argv: readonly string[]) {
       );
     }
   });
+  const migrations = (values.migration ?? []).map((text) => {
+    const equals = text.lastIndexOf("="),
+      sides = [text.slice(0, equals), text.slice(equals + 1)] as const;
+    if (equals < 0 || !sides.every(Boolean))
+      throw new DevUsageError(
+        `--migration needs a Collection and a file, for example --migration my-app/dataset.json=my-app/add-notes.sql.`,
+      );
+    return sides.map((side) => side.replaceAll("\\", "/")) as [string, string];
+  });
+  if (values.empty && migrations.length)
+    throw new DevUsageError("--empty leaves no records to change, so it takes no --migration.");
   return {
     folder: positionals[0] ?? ".",
     root: values.root,
@@ -79,6 +108,8 @@ export function parseDevArgs(argv: readonly string[]) {
     calls,
     check: values.check === true,
     allowNetwork: values["allow-network"] === true,
+    migrations: Object.fromEntries(migrations),
+    empty: values.empty === true,
     json: values.json === true,
     help: values.help === true,
   };
@@ -88,15 +119,25 @@ export function parseDevArgs(argv: readonly string[]) {
 const plain = (text: string) => text.replace(/[^\P{Cc}\n\t]/gu, "");
 const seconds = (ms: number) => `${(ms / 1000).toFixed(1)} s`;
 const listed = (names: readonly string[]) => (names.length ? names.join(", ") : "none");
+const from = (records: readonly DevRecords[]) =>
+  records
+    .map(({ collection, savedAtMs }) => `${collection} as of ${new Date(savedAtMs).toISOString()}`)
+    .join(", ");
 
 export function describeDevEvent(event: DevEvent): string {
   switch (event.event) {
     case "ready":
-      return `Built in ${seconds(event.ms)}. Operations: ${listed(event.operations)}.\n\n  ${event.url}\n\nSave a file to rebuild. Press Ctrl+C to stop.`;
+      return plain(
+        `Built in ${seconds(event.ms)}. Operations: ${listed(event.operations)}.${event.records.length ? `\nRecords from this private copy: ${from(event.records)}.` : ""}\n\n  ${event.url}\n\nSave a file to rebuild. Press Ctrl+C to stop.`,
+      );
     case "rebuilt":
-      return event.emptied
-        ? `Rebuilt in ${seconds(event.ms)}. The tables changed, so the Collections started empty.`
-        : `Rebuilt in ${seconds(event.ms)}.`;
+      return plain(
+        `Rebuilt in ${seconds(event.ms)}.${
+          event.restarted
+            ? ` The tables or a migration changed, so the records started over${event.restarted.records.length ? ` from this private copy: ${from(event.restarted.records)}` : ", empty"}.`
+            : ""
+        }`,
+      );
     case "unchanged":
       return "Saved. Nothing in the app changed.";
     case "failed":
@@ -119,12 +160,23 @@ export function describeDevEvent(event: DevEvent): string {
       return plain(`Warning: ${event.message}`);
     case "checked":
       return event.ok
-        ? `Checked in ${seconds(event.ms)}: the app builds and its page loads. The page's code was not run.`
+        ? plain(
+            `Checked in ${seconds(event.ms)}: the app builds and its page loads. The page's code was not run.${event.records.length ? ` Records from this private copy: ${from(event.records)}.` : ""}`,
+          )
         : `Check failed after ${seconds(event.ms)}.`;
   }
 }
 
-/** The app's folder and the folder its paths start at: the one above it, unless --root names another. */
+/** The workspace whose files hold this folder, or null. */
+async function workspaceAround(folder: string): Promise<string | null> {
+  for (let at = folder; ; at = dirname(at)) {
+    const manifest = await stat(join(at, ".dohc", "manifest.json")).catch(() => null);
+    if (manifest?.isFile()) return at;
+    if (dirname(at) === at) return null;
+  }
+}
+
+/** The app's folder, its workspace, and the folder its paths start at: that workspace or the one above the app, unless --root names another. */
 async function devFolders(cwd: string, args: { folder: string; root?: string }) {
   const real = async (name: string) => {
     const path = resolve(cwd, name);
@@ -133,14 +185,16 @@ async function devFolders(cwd: string, args: { folder: string; root?: string }) 
     return realpath(path);
   };
   const folder = await real(args.folder);
-  const root = args.root === undefined ? dirname(folder) : await real(args.root);
+  const above = dirname(folder);
+  const workspace = await workspaceAround(above);
+  const root = args.root === undefined ? (workspace ?? above) : await real(args.root);
   if (folder === root)
     throw new DevUsageError(`The app folder must be a folder inside ${root}, not ${root} itself.`);
   if (!isInside(root, folder))
     throw new DevUsageError(
       `${folder} is not inside ${root}. Choose a --root that holds the app folder.`,
     );
-  return { folder, root };
+  return { folder, root, workspace };
 }
 
 /** Runs the command and returns its exit code. */
@@ -169,11 +223,14 @@ export async function runDevCommand(
       ...(await devFolders(io.cwd, args)),
       calls: args.calls,
       allowNetwork: args.allowNetwork,
+      migrations: args.migrations,
+      empty: args.empty,
       runtime: io.runtime,
       report: (event: DevEvent) =>
         io.print(args.json ? JSON.stringify(event) : describeDevEvent(event)),
       signal: io.signal,
     };
+    await removeLeftStores();
     if (args.check) return (await checkApp(options)) ? 0 : 1;
     await watchApp({ ...options, port: args.port });
     return 0;

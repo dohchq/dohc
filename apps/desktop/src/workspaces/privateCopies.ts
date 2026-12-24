@@ -11,6 +11,7 @@ import {
   type PrivateCopyInput,
   type PrivateCopyListResult,
   type PrivateCopyMergeResult,
+  type PrivateCopyRecords,
   type PrivateCopyRefusal,
   type PrivateCopyResolveInput,
   type PrivateCopyResolveResult,
@@ -51,6 +52,8 @@ import {
   type OpenCopy,
   type OpenFolder,
 } from "./privateCopyFiles";
+import { takeRecords, type WorkspaceCollections } from "./privateCopyRecords";
+import type { LocalStateWorkspace } from "./workspaceLocalState";
 import { folderAround } from "./workspaceRootIdentity";
 
 // Private copies on this computer: which ones exist, and what dohc copy does
@@ -68,6 +71,8 @@ const Row = z.object({
   // Null until every file is in and the copy can be used.
   baseVersionId: z.string().min(1).nullable(),
   createdAtMs: z.number().int().nonnegative(),
+  // Someone chose to leave the records out.
+  empty: z.literal(true).optional(),
   // Set while a merge writes, so one that dohc never finished is known.
   merging: z.literal(true).optional(),
   // What the last update found both changed, until someone chooses.
@@ -91,6 +96,7 @@ export interface CopiedWorkspace {
   name: string;
   rootPath: string;
   read<T>(work: (engine: VersionedLiveAdapter) => Promise<T>): Promise<T>;
+  collections(): Promise<WorkspaceCollections>;
   /** Writes approved files once the windows showing it saved their edits. */
   write(approved: ApprovedFiles): Promise<void>;
 }
@@ -125,7 +131,7 @@ export interface PrivateCopiesDependencies {
   /** Runs work in a folder's own engine, then closes it. */
   openFolder<T>(
     copy: { workspaceId: string; rootPath: string },
-    work: (engine: VersionedLiveAdapter) => Promise<T>,
+    work: (engine: VersionedLiveAdapter, folder: LocalStateWorkspace) => Promise<T>,
   ): Promise<T>;
   /** Asks a person in dohc. Nothing on the command line can answer. */
   askToMerge(question: MergeQuestion): Promise<boolean>;
@@ -321,7 +327,10 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
     await dependencies.trashItem(folder.rootPath);
   }
 
-  const inFolder = async <T>(row: Row, work: (copy: OpenCopy) => Promise<T>): Promise<T> => {
+  const inFolder = async <T>(
+    row: Row,
+    work: (copy: OpenCopy, folder: LocalStateWorkspace) => Promise<T>,
+  ): Promise<T> => {
     ready(row);
     const folder = { workspaceId: row.id, rootPath: row.rootPath };
     if ((await copyFolder(folder)) === null)
@@ -329,8 +338,8 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
         "failed",
         `${row.rootPath} isn't the folder dohc made for ${row.name}. Put it back, or run dohc copy finish ${typed(row.name)} --discard.`,
       );
-    return dependencies.openFolder(folder, (engine) =>
-      work({ ...folder, engine, baseVersionId: row.baseVersionId }),
+    return dependencies.openFolder(folder, (engine, opened) =>
+      work({ ...folder, engine, baseVersionId: row.baseVersionId }, opened),
     );
   };
 
@@ -346,7 +355,33 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
     return { ...done, conflicts: pathsOf(done.conflicts) };
   }
 
-  async function make(workspace: CopiedWorkspace, name: string): Promise<PrivateCopyCreateResult> {
+  /** Takes today's records into an open copy, unless it was made without them. */
+  async function records(
+    row: Row,
+    workspace: CopiedWorkspace,
+    folder: LocalStateWorkspace,
+  ): Promise<PrivateCopyRecords> {
+    if (row.empty) return { records: [], recordsLeftOut: [] };
+    const { workspaceId, rootPath } = workspace;
+    const files = await workspace.read((engine) =>
+      engine.listTextFileMetadata({ workspaceId, versionId: "main" }),
+    );
+    const { records, recordsLeftOut } = await takeRecords(
+      folder,
+      {
+        rootPath,
+        paths: files.map(({ path }) => path),
+        collections: () => workspace.collections(),
+      },
+      dependencies.now(),
+    );
+    return { records: listed(records), recordsLeftOut: listed(recordsLeftOut) };
+  }
+
+  async function make(
+    workspace: CopiedWorkspace,
+    { name, empty }: PrivateCopyCreateInput,
+  ): Promise<PrivateCopyCreateResult> {
     const source = await readCopySource(workspace.rootPath, { leave: new Set() });
     const folder = await dependencies.freeFolder(workspace.name, name);
     if (folder === null)
@@ -361,6 +396,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
       rootPath: created.rootPath,
       baseVersionId: null,
       createdAtMs: dependencies.now(),
+      ...(empty && { empty }),
     };
     // Until it's ready, finish waits for it.
     return runInKeyedLane(lanes, row.id, () => fill(workspace, source, row));
@@ -376,15 +412,17 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
     const identity = await copyFolder(folder);
     try {
       const skipped = await seedCopy(workspace.rootPath, row.rootPath, source);
-      const { baseVersionId, missing } = await dependencies.openFolder(folder, async (engine) => {
-        const baseVersionId = await startBase({ engine, workspaceId: row.id });
-        const { rootPath } = row;
-        await update(row, { engine, workspaceId: row.id, rootPath, baseVersionId });
-        const missing: string[] = [];
-        for (const path of skipped)
-          if (!(await stat(join(row.rootPath, path)).catch(() => null))) missing.push(path);
-        return { baseVersionId, missing };
-      });
+      const { baseVersionId, missing, taken } = await dependencies.openFolder(
+        folder,
+        async (engine, opened) => {
+          const baseVersionId = await startBase({ engine, workspaceId: row.id });
+          await update(row, { ...folder, engine, baseVersionId });
+          const missing: string[] = [];
+          for (const path of skipped)
+            if (!(await stat(join(row.rootPath, path)).catch(() => null))) missing.push(path);
+          return { baseVersionId, missing, taken: await records(row, workspace, opened) };
+        },
+      );
       await patch(row.id, { baseVersionId });
       const leftOut = [...staysBehind(source), ...missing].sort();
       return {
@@ -395,11 +433,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
         files: source.files.length - missing.length,
         leftOut: listed(leftOut),
         leftOutTotal: leftOut.length,
-        recordsLeftOut: listed(
-          source.files.flatMap(({ path }) =>
-            basename(path) === "dataset.json" ? [path.slice(0, -"/dataset.json".length)] : [],
-          ),
-        ),
+        ...taken,
       };
     } catch (error) {
       // The folder holds only what dohc just copied.
@@ -450,7 +484,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
               "name-taken",
               `This workspace already has a copy named ${input.name}. Choose another name.`,
             );
-          return make(workspace, input.name);
+          return make(workspace, input);
         });
       }),
 
@@ -474,7 +508,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
 
     update: (input: PrivateCopyInput, caller: CopyCaller): Promise<PrivateCopyUpdateResult> =>
       inCopy(input, caller, (row) =>
-        inFolder(row, async (copy) => {
+        inFolder(row, async (copy, folder) => {
           const { updated, conflicts, notUpdated } = await update(row, copy);
           return {
             ok: true as const,
@@ -482,6 +516,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
             updated,
             conflicts: listed(conflicts),
             notUpdated: listed(notUpdated),
+            ...(await records(row, await dependencies.workspace(row.workspaceId), folder)),
           };
         }),
       ),

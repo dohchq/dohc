@@ -3082,11 +3082,11 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
       "For you and agents you run only.",
     ],
     verbs: {
-      create: declaredWrite("privateCopyCreate", ({ operands }) => {
+      create: declaredWrite("privateCopyCreate", ({ operands, flags }) => {
         const [name, ...extra] = operands;
         if (!name) fail("copy create requires a name, such as faster-checkout");
         noExtraArgs(extra, "copy create");
-        return { name };
+        return { name, ...(flags.has("--empty") ? { empty: true } : {}) };
       }),
       list: declaredWrite("privateCopyList", ({ operands }) => {
         noExtraArgs(operands, "copy list");

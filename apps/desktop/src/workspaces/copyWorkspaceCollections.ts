@@ -37,7 +37,7 @@ export interface KeptCollection {
   /** Changes made offline that were never sent. They stay in the old workspace. */
   unsent: number;
   /** The records as they are now, and when they were last brought up to date. */
-  records(signal?: AbortSignal): Promise<{ bytes: Uint8Array; savedAtMs: number }>;
+  records(signal: AbortSignal): Promise<{ bytes: Uint8Array; savedAtMs: number }>;
 }
 
 export interface CollectionSource {
@@ -72,7 +72,8 @@ export interface CollectionPlan {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
-type Named = {
+/** A Collection as its dataset.json and the files that names describe it. */
+export type NamedCollection = {
   path: string;
   datasetId: string | null;
   name: string;
@@ -87,9 +88,12 @@ async function readNamed(
   rootPath: string,
   path: string,
   files: ReadonlySet<string>,
-): Promise<Named | null> {
+): Promise<NamedCollection | null> {
   const folder = dirname(path) === "." ? "dataset.json" : dirname(path);
-  const unreadable = (datasetId: string | null, sources: readonly unknown[] = []): Named => ({
+  const unreadable = (
+    datasetId: string | null,
+    sources: readonly unknown[] = [],
+  ): NamedCollection => ({
     path,
     datasetId,
     name: folder,
@@ -107,13 +111,16 @@ async function readNamed(
     read: null,
     describe: () => null,
   });
-  // A model's own dataset.json can be too large to read as text.
-  if ((await stat(join(rootPath, path))).size > DATASET_METADATA_MAX_BYTES) return null;
-  const text = await readFile(join(rootPath, path), "utf8");
+  let text: string;
   let value: unknown;
   try {
+    // A model's own dataset.json can be too large to read as text.
+    if ((await stat(join(rootPath, path))).size > DATASET_METADATA_MAX_BYTES) return null;
+    text = await readFile(join(rootPath, path), "utf8");
     value = JSON.parse(text);
-  } catch {
+  } catch (error) {
+    // Deleted a moment ago.
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     // It may be a Collection whose file broke, so it is named and not passed over.
     return unreadable(null);
   }
@@ -162,6 +169,18 @@ async function readNamed(
   }
 }
 
+/** The Collections these files name, broken ones too. */
+export async function namedCollections(
+  rootPath: string,
+  paths: readonly string[],
+): Promise<NamedCollection[]> {
+  const files = new Set(paths);
+  const named = await Promise.all(
+    paths.filter(isDatasetDescriptor).map((path) => readNamed(rootPath, path, files)),
+  );
+  return named.filter((entry) => entry !== null);
+}
+
 /** Whether this file is a Collection's dataset.json, even a broken one. */
 export async function namesCollection(rootPath: string, path: string): Promise<boolean> {
   return isDatasetDescriptor(path) && (await readNamed(rootPath, path, new Set())) !== null;
@@ -178,15 +197,10 @@ export async function planCollections(
   source: CollectionSource,
   signal?: AbortSignal,
 ): Promise<CollectionPlan> {
-  const files = new Set(paths);
-  const named = (
-    await Promise.all(
-      paths.filter(isDatasetDescriptor).map((path) => readNamed(rootPath, path, files)),
-    )
-  ).filter((entry) => entry !== null);
+  const named = await namedCollections(rootPath, paths);
   const plan: CollectionPlan = { coming: [], left: [], leave: new Set() };
   if (named.length === 0) return plan;
-  const leave = (entry: Named, reason: CollectionLeftReason) => {
+  const leave = (entry: NamedCollection, reason: CollectionLeftReason) => {
     plan.left.push({ name: entry.name, reason });
     for (const path of entry.files.keys()) plan.leave.add(path);
   };
@@ -219,7 +233,7 @@ export async function planCollections(
           files: entry.files,
           savedAtMs: kept.savedAtMs,
           unsent: kept.unsent,
-          start: async (startSignal) => {
+          start: async (startSignal = new AbortController().signal) => {
             const { bytes, savedAtMs } = await kept.records(startSignal);
             return { start: { revision: kept.revision, ...read, records: bytes }, savedAtMs };
           },

@@ -1769,11 +1769,13 @@ A copy is a folder with the workspace's files. The workspace changes only when a
 dohc copy create <name> [options]
 ```
 
-Copy this workspace's files into a folder of their own.
+Copy this workspace's files and records into a folder of their own.
 
-Run it in the workspace's folder. It prints the new folder. Work there with any tool. Records, chats, canvas layouts, automations, access rules, secrets and files dohc doesn't track stay in the workspace. The answer lists what the copy leaves out.
+Run it in the workspace's folder. It prints the new folder. Work there with any tool. Each Collection's records come as a SQLite database, and dohc-dev runs an app in the copy on them. No merge takes them back. Files attached to records, chats, canvas layouts, automations, access rules, secrets and files dohc doesn't track stay in the workspace. The answer lists the files and records the copy leaves out.
 
-With `--json`, prints `{ schemaVersion, ok: true, name, workspace, folder, files, leftOut, leftOutTotal, recordsLeftOut }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+- `--empty`: Leave the records out, so Collections start empty in the copy.
+
+With `--json`, prints `{ schemaVersion, ok: true, name, workspace, folder, files, leftOut, leftOutTotal, records: { name, file, savedAtMs }[], recordsLeftOut: { name, reason }[] }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
 
 #### `dohc copy list`
 
@@ -1791,11 +1793,11 @@ With `--json`, prints `{ schemaVersion, ok: true, copies: { name, workspace, fol
 dohc copy update [name] [options]
 ```
 
-Bring the workspace's changes into the copy.
+Bring the workspace's changes and today's records into the copy.
 
-Changes to different lines combine. Where both sides changed the same lines, the copy keeps its file and dohc lists a conflict. Settle it with dohc copy resolve.
+Changes to different lines combine. Where both sides changed the same lines, the copy keeps its file and dohc lists a conflict. Settle it with dohc copy resolve. The workspace's records replace the copy's. Where the answer says they didn't come, the copy keeps the ones it had. A copy made with --empty stays without them.
 
-With `--json`, prints `{ schemaVersion, ok: true, name, updated, conflicts, notUpdated }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+With `--json`, prints `{ schemaVersion, ok: true, name, updated, conflicts, notUpdated, records: { name, file, savedAtMs }[], recordsLeftOut: { name, reason }[] }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
 
 #### `dohc copy review`
 

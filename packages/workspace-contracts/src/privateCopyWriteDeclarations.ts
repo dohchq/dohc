@@ -46,11 +46,15 @@ export const PRIVATE_COPY_WRITE_DECLARATIONS = {
     },
     cli: {
       command: ["copy", "create"],
-      summary: "Copy this workspace's files into a folder of their own.",
+      summary: "Copy this workspace's files and records into a folder of their own.",
       operands: "<name>",
+      flags: [
+        { name: "--empty", text: "Leave the records out, so Collections start empty in the copy." },
+      ],
       notes: [
         "Run it in the workspace's folder. It prints the new folder. Work there with any tool.",
-        "Records, chats, canvas layouts, automations, access rules, secrets and files dohc doesn't track stay in the workspace. The answer lists what the copy leaves out.",
+        "Each Collection's records come as a SQLite database, and dohc-dev runs an app in the copy on them. No merge takes them back.",
+        "Files attached to records, chats, canvas layouts, automations, access rules, secrets and files dohc doesn't track stay in the workspace. The answer lists the files and records the copy leaves out.",
       ],
       example: [sample],
     },
@@ -87,10 +91,11 @@ export const PRIVATE_COPY_WRITE_DECLARATIONS = {
     },
     cli: {
       command: ["copy", "update"],
-      summary: "Bring the workspace's changes into the copy.",
+      summary: "Bring the workspace's changes and today's records into the copy.",
       operands: name,
       notes: [
         "Changes to different lines combine. Where both sides changed the same lines, the copy keeps its file and dohc lists a conflict. Settle it with dohc copy resolve.",
+        "The workspace's records replace the copy's. Where the answer says they didn't come, the copy keeps the ones it had. A copy made with --empty stays without them.",
       ],
       example: [sample],
     },
