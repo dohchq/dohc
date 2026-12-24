@@ -4,7 +4,7 @@ import {
   clearAgentColorOverrides,
 } from "./workbench/actorPresentation";
 import { useRequestSequence } from "./useRequestSequence";
-import { lazy, Suspense, useCallback, useContext, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useId, useRef, useState } from "react";
 import {
   DesktopUserSettingsResult,
   ShareHandoffStatus,
@@ -18,6 +18,7 @@ import { applyLookSettings, differsOnlyInLook } from "./theme";
 import { ServerLinkDialog } from "./CloudLogin";
 import { JoinSyncedWorkspace } from "./JoinSyncedWorkspace";
 import { Overlay, dialogPanel } from "./Overlay";
+import { preloadableLazy } from "./preloadableLazy";
 import { ShareHandoffSurface } from "./ShareHandoffSurface";
 import { Titlebar, workspaceName } from "./Titlebar";
 import { ChevronDown, ChevronRight, CircleAlert, LockKeyhole } from "lucide-react";
@@ -55,15 +56,16 @@ import { keepSeenHomes } from "./canvas/seen";
 
 // Welcome renders from the entry chunk. The canvas home is fetched as soon as
 // a workspace window knows it needs one, so it parses while Welcome shows.
-const loadCanvasShell = () => import("./canvas/CanvasShell");
-const CanvasShell = lazy(() =>
-  loadCanvasShell().then((module) => ({ default: module.CanvasShell })),
+// None of these screens sit in a Suspense: React waits up to 300 ms to replace
+// a fallback, even an empty one, after the code has loaded.
+const CanvasShell = preloadableLazy(() =>
+  import("./canvas/CanvasShell").then((module) => module.CanvasShell),
 );
-const WorkspaceManager = lazy(() =>
-  import("./WorkspaceManager").then((module) => ({ default: module.WorkspaceManager })),
+const WorkspaceManager = preloadableLazy(() =>
+  import("./WorkspaceManager").then((module) => module.WorkspaceManager),
 );
-const SharedWorkspaceView = lazy(() =>
-  import("./SharedWorkspaceView").then((module) => ({ default: module.SharedWorkspaceView })),
+const SharedWorkspaceView = preloadableLazy(() =>
+  import("./SharedWorkspaceView").then((module) => module.SharedWorkspaceView),
 );
 
 // A window with no workspace shell, for the registry error and a copy that
@@ -623,7 +625,7 @@ export function DesktopRoot() {
   const wantsCanvasShell =
     loaded && !loadError && !isManagerWindow && !oldWindow && !workspace?.shareView;
   useEffect(() => {
-    if (wantsCanvasShell) void loadCanvasShell().catch(() => undefined);
+    if (wantsCanvasShell) void CanvasShell.preload();
   }, [wantsCanvasShell]);
 
   if (!loaded) return null;
@@ -681,21 +683,19 @@ export function DesktopRoot() {
     // then this one closes. Nothing else ever renders here.
     return (
       <WorkspacePathOpenFailures.Provider value={pathOpenFailures}>
-        <Suspense fallback={null}>
-          <WorkspaceManager
-            workspaces={workspaces}
-            current={null}
-            handoffStatus={shareHandoffStatus}
-            onDismissShareHandoff={dismissShareHandoff}
-            onShareHandoffOpened={dismissShareHandoff}
-            onForgot={refreshWorkspaceRegistry}
-            onOpenWorkspace={(next) =>
-              bridge()
-                .openWorkspaceWindow({ workspaceId: next.workspaceId })
-                .then(() => bridge().closeThisWindow())
-            }
-          />
-        </Suspense>
+        <WorkspaceManager
+          workspaces={workspaces}
+          current={null}
+          handoffStatus={shareHandoffStatus}
+          onDismissShareHandoff={dismissShareHandoff}
+          onShareHandoffOpened={dismissShareHandoff}
+          onForgot={refreshWorkspaceRegistry}
+          onOpenWorkspace={(next) =>
+            bridge()
+              .openWorkspaceWindow({ workspaceId: next.workspaceId })
+              .then(() => bridge().closeThisWindow())
+          }
+        />
       </WorkspacePathOpenFailures.Provider>
     );
   }
@@ -774,7 +774,7 @@ export function DesktopRoot() {
               {linksOverlay}
             </StandaloneNotices>
           ) : workspace.shareView ? (
-            <Suspense fallback={null}>
+            <>
               <SharedWorkspaceView
                 workspace={workspace}
                 workspaces={workspaces}
@@ -788,7 +788,7 @@ export function DesktopRoot() {
                 onActivationHandled={handleActivationHandled}
               />
               {linksOverlay}
-            </Suspense>
+            </>
           ) : workspace.joinBootstrapPending ? (
             <StandaloneNotices>
               <UnfinishedDownload onWorkspaceReady={openWorkspace} />
@@ -802,7 +802,7 @@ export function DesktopRoot() {
               {linksOverlay}
             </StandaloneNotices>
           ) : (
-            <Suspense fallback={null}>
+            <>
               <CanvasShell
                 workspace={workspace}
                 workspaces={workspaces}
@@ -816,7 +816,7 @@ export function DesktopRoot() {
                 onActivationHandled={handleActivationHandled}
               />
               {linksOverlay}
-            </Suspense>
+            </>
           )}
           {accountDeletion.dialog}
         </PendingSendsProvider>
