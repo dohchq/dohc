@@ -16,6 +16,7 @@ import {
   RelayUnauthorizedError,
   RelayUnreachableError,
   SharedChannelPushError,
+  ShareUnavailableError,
 } from "@dohc/workspace-contracts/relay";
 import {
   allowInsecureLoopbackRelayForTests,
@@ -492,6 +493,60 @@ describe("EngineRelayClient", () => {
       wholeWorkspace: true,
       reach,
     });
+    await sessions.closeAll();
+  });
+
+  // A page can apply some changes before the relay refuses the next file. The
+  // retry need not report those, and an ended share has no retry.
+  it.each([
+    ["asks again", true],
+    ["says the share ended", false],
+  ])("syncs what a refused page applied before it %s", async (_name, stands) => {
+    let syncFails = true;
+    const daemon = new MockDaemon((request) => {
+      if (request.method === "automations.makeDurable") {
+        if (syncFails) throw new Error("the disk is full");
+        return {};
+      }
+      if (request.method !== "share.view.pull") return undefined;
+      const synced = daemon.requests.some(({ method }) => method === "automations.makeDurable");
+      if (!synced || syncFails || !stands) {
+        throw new DaemonRefusalError(
+          { code: "SHARE_UNAVAILABLE", message: "workspace operation failed", retry: "no" },
+          undefined,
+        );
+      }
+      return {
+        fetched: 0,
+        applied: 0,
+        skipped: 0,
+        refusals: [],
+        hasMore: false,
+        nextCursor: 0,
+        changedPaths: [],
+        pendingCursor: { kind: "shareView", token: "share-cursor-0" },
+        reachChanged: { signature: "r2", visibilitySignature: "v1" },
+      };
+    });
+    const { sessions, client } = await harness(daemon);
+    const pull = () =>
+      client.pullShareView({
+        shareId: "share-view",
+        grantedSelector: { paths: ["docs"], versionId: null, access: "view" },
+        shareStands: async () => stands,
+      });
+    await expect(pull()).rejects.not.toBeInstanceOf(ShareUnavailableError);
+    syncFails = false;
+    daemon.requests.length = 0;
+    if (stands) await expect(pull()).resolves.toMatchObject({ applied: 0 });
+    else await expect(pull()).rejects.toBeInstanceOf(ShareUnavailableError);
+    expect(
+      daemon.requests.map(({ method }) => method).filter((method) => method !== "workspace.open"),
+    ).toEqual([
+      "share.view.pull",
+      "automations.makeDurable",
+      ...(stands ? ["share.view.pull"] : []),
+    ]);
     await sessions.closeAll();
   });
 

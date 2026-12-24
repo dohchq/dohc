@@ -1249,6 +1249,7 @@ mod note_format_two;
 mod ordinary_pull_progress;
 mod outbound_authors;
 pub(crate) mod owner_publication;
+mod power_cut;
 mod queued_updates;
 mod record_file_edit;
 mod recover;

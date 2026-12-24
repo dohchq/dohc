@@ -1298,7 +1298,12 @@ export class EngineRelayClient {
           });
         for (;;) {
           const page = await requestPage().catch(async (error: unknown) => {
-            if (!(error instanceof ShareUnavailableError) || !(await shareStands?.())) throw error;
+            if (!(error instanceof ShareUnavailableError)) throw error;
+            // The page may have applied changes before the relay refused it.
+            // No later page need report them, and an ended share's refresh
+            // clears its marker, so they are synced here.
+            await request("automations.makeDurable", {});
+            if (!(await shareStands?.())) throw error;
             return requestPage().catch((again: unknown) => {
               throw again instanceof ShareUnavailableError
                 ? new Error("A shared file changed while dohc was downloading it. Try again.")

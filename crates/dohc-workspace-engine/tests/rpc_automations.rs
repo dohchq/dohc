@@ -50,7 +50,6 @@ async fn received_share_handles_refuse_local_automation_claims_and_execution() {
         "automations.press",
         "automations.claimSchedule",
         "automations.runNow",
-        "automations.makeDurable",
         "automations.settle",
     ] {
         let error = call_error(&transport, &handle, &mut id, method, json!({})).await;
@@ -60,6 +59,11 @@ async fn received_share_handles_refuse_local_automation_claims_and_execution() {
             "{method}"
         );
     }
+    let method = "automations.makeDurable";
+    call(&transport, &handle, &mut id, method, json!({})).await;
+    let no_claim = json!({ "claimId": "unknown" });
+    let error = call_error(&transport, &handle, &mut id, method, no_claim).await;
+    assert_eq!(error.code, ErrorCode::InvalidParams);
     call(&transport, &handle, &mut id, "workspace.close", json!({})).await;
 }
 
@@ -1238,8 +1242,7 @@ fn make_durable_barrier_cost() {
     let mut samples = Vec::new();
     for index in 0..260 {
         let start = std::time::Instant::now();
-        dohc_engine_domain::make_automation_writes_durable(&mut store, WORKSPACE_ID, &NoFaults)
-            .unwrap();
+        dohc_engine_domain::make_writes_durable(&mut store, WORKSPACE_ID, &NoFaults).unwrap();
         if index >= 10 {
             samples.push(start.elapsed().as_secs_f64() * 1000.0);
         }
