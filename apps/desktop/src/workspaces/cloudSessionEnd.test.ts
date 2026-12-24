@@ -71,7 +71,9 @@ describe("ending a disconnected computer's sign-in", () => {
 
   it.each([
     ["can't be reached", async () => Promise.reject(new TypeError("fetch failed"))],
-    ["can't confirm it", async () => new Response(null, { status: 503 })],
+    ["can't confirm it", async () => Response.json({}, { status: 503 })],
+    ["is behind a page that answers for it", async () => new Response("<p>Sign in</p>")],
+    ["is behind a proxy that refuses", async () => new Response(null, { status: 401 })],
   ])("says the sign-in may still be active when the server %s", async (_name, answer) => {
     const w = setup({ fetch: vi.fn<typeof fetch>(answer) });
     await w.sessions.end(ANN);
@@ -99,14 +101,6 @@ describe("ending a disconnected computer's sign-in", () => {
     w.limits.get(SESSION_END_REQUEST_MS)!.abort();
     await ended;
     expect(w.options.unconfirmed).toHaveBeenCalledOnce();
-  });
-
-  it("counts a sign-in the server had already ended as ended", async () => {
-    const w = setup({
-      fetch: vi.fn<typeof fetch>(async () => new Response(null, { status: 401 })),
-    });
-    await w.sessions.end(ANN);
-    expect(w.options.unconfirmed).not.toHaveBeenCalled();
   });
 
   it("quitting right after Disconnect skips the wait and still ends it", async () => {

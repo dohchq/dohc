@@ -9,6 +9,7 @@ import {
   type WorkspaceErrorNotice,
 } from "../workbench/NoticeCenter";
 import { noticeRows } from "./noticeRows";
+import { useSignInNotEndedNotice } from "./useSignInNotEndedNotice";
 import {
   ShellErrorReporter,
   ShellNoticeClear,
@@ -132,7 +133,10 @@ export function useConnectionNoticeOwner(): ConnectionNoticeOwner {
  * reaches a toast and a Notices row, with Try again.
  */
 export function StandaloneNotices(props: { children: ReactNode }) {
-  return <NoticeSurface owner={useConnectionNotices()}>{props.children}</NoticeSurface>;
+  const owner = useConnectionNotices();
+  // An unfinished download offers Disconnect too.
+  useSignInNotEndedNotice(owner.reportFailure);
+  return <NoticeSurface owner={owner}>{props.children}</NoticeSurface>;
 }
 
 export function NoticeSurface(props: { owner: ConnectionNoticeOwner; children: ReactNode }) {

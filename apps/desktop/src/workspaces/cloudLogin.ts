@@ -161,7 +161,7 @@ export async function settleStartupAccountCaches(options: {
 
 export interface CloudLogoutTransitionOptions {
   clearCachedCredentials(): void;
-  logout(): Promise<unknown>;
+  logout(): Promise<void>;
   clearAccountCaches?: () => Promise<void>;
   stopEngines(): Promise<void>;
   closeRelayTransportWorkspaces(): Promise<void>;

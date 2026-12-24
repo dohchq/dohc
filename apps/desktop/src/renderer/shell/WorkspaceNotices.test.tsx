@@ -23,6 +23,7 @@ import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
 import { deferred } from "../../testing/deferred";
 import { resetOrphanedDrafts } from "../orphanedDrafts";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import { StandaloneNotices } from "./connectionNotices";
 import { reportInstallationFailure } from "./installationNotices";
 import { CAPTURE_RECOVERY_TITLE } from "./useCaptureRecoveryNotices";
 import type { SentNotices } from "./useSentNotices";
@@ -491,6 +492,22 @@ describe("WorkspaceNotices", () => {
     expect(row.textContent).toContain("files.example.test");
     expect(row.textContent).toContain("sam@example.test");
     expect(row.textContent).toContain("Settings › Sessions");
+    expect(row.textContent).toContain("Unknown device");
+  });
+
+  it("says so on a screen with no workspace shell, such as an unfinished download", async () => {
+    const user = userEvent.setup();
+    render(
+      <StandaloneNotices>
+        <p>Download</p>
+      </StandaloneNotices>,
+    );
+    act(() =>
+      signInNotEnded?.({ serverUrl: "https://files.example.test", email: "sam@example.test" }),
+    );
+    expect(
+      await within(await openNotices(user)).findByText(/may still be active there/),
+    ).toBeTruthy();
   });
 
   it("leads to sync settings only when the server doesn't have the workspace", async () => {

@@ -53,10 +53,11 @@ export function createCloudSessionEnd(options: CloudSessionEndOptions): CloudSes
       credentials: "omit",
       signal: timeout(SESSION_END_REQUEST_MS),
     });
-    await response.body?.cancel();
-    // 401: the server had already ended it.
-    if (!response.ok && response.status !== 401)
-      throw new Error(`The server answered ${response.status} to ending a sign-in.`);
+    // The server says this for a sign-in it had already ended too. Anything else, such as a page from a proxy in
+    // front of it, confirms nothing.
+    const answer: unknown = await response.json().catch(() => null);
+    if (!response.ok || (answer as { success?: unknown } | null)?.success !== true)
+      throw new Error(`The server answered ${response.status} without ending a sign-in.`);
   }
 
   return {
