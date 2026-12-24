@@ -20,12 +20,16 @@ it("takes a restored page off the list and stops offering others that had its na
     row("second", "notes/Plan.md"),
     row("first", "notes/plan.md"),
     row("lost", "notes/plan.md", "restore-unavailable"),
+    row("inside", "notes/plan.md/part.md"),
     row("other", "notes/other.md"),
+    row("longer", "notes/plan.md2.md"),
   ];
   expect(afterRestores(files, [ended("second", "notes/Plan.md", "restored")])).toEqual([
     row("first", "notes/plan.md", "path-exists"),
     row("lost", "notes/plan.md", "restore-unavailable"),
+    row("inside", "notes/plan.md/part.md", "path-exists"),
     row("other", "notes/other.md"),
+    row("longer", "notes/plan.md2.md"),
   ]);
 });
 

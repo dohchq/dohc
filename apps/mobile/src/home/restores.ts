@@ -37,16 +37,18 @@ export function afterRestores(
   files: readonly DeletedFile[],
   ended: readonly EndedRestore[],
 ): readonly DeletedFile[] {
-  const names = new Set(
-    ended.filter((e) => e.outcome === "restored").map((e) => pathCollisionKey(e.path)),
-  );
+  const restored = ended
+    .filter((e) => e.outcome === "restored")
+    .map((e) => `${pathCollisionKey(e.path)}/`);
+  // The same name, or one a folder of the other, as the server checks it.
+  const nameTaken = (path: string) => {
+    const key = `${pathCollisionKey(path)}/`;
+    return restored.some((name) => name.startsWith(key) || key.startsWith(name));
+  };
   return files.flatMap((file) => {
     const outcome = ended.filter((e) => e.deleteMomentId === file.deleteMomentId).at(-1)?.outcome;
     if (outcome === "restored") return [];
-    const blocked =
-      file.blocked ??
-      outcome ??
-      (names.has(pathCollisionKey(file.path)) ? "path-exists" : undefined);
+    const blocked = file.blocked ?? outcome ?? (nameTaken(file.path) ? "path-exists" : undefined);
     return blocked === file.blocked ? [file] : [{ ...file, blocked }];
   });
 }

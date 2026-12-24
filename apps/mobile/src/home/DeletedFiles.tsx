@@ -56,7 +56,8 @@ function DeletedList({ workspace }: { workspace: PhoneWorkspace }) {
   );
   const deleted = useServerList(signIn, read);
   const { pending, act } = useRowPending(signIn);
-  // Undo and a failed restore's Try again end here too, so a row never offers what one of them already did.
+  // Undo and a failed restore's Try again end here too, so a row never offers what one of them already did. Kept
+  // while the list is open: a read that fails leaves its old rows.
   const [ended, setEnded] = useState<readonly EndedRestore[]>([]);
   useEffect(
     () =>
@@ -78,14 +79,7 @@ function DeletedList({ workspace }: { workspace: PhoneWorkspace }) {
     });
 
   return (
-    <SettingsLoaded
-      load={deleted.load}
-      server={serverName(signIn.origin)}
-      onRetry={() => {
-        setEnded([]);
-        deleted.reload();
-      }}
-    >
+    <SettingsLoaded load={deleted.load} server={serverName(signIn.origin)} onRetry={deleted.reload}>
       {({ files: listed, nextBefore }) => {
         const files = afterRestores(listed, ended);
         return (

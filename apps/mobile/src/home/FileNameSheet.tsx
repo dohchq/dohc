@@ -280,16 +280,15 @@ export function useFileLifecycle(
         if (!res.ok) {
           const { refusal } = res;
           if (refusal === "path-exists" || refusal === "restore-unavailable") {
-            // Undo stays where it is the only way back, for when the name is free again.
-            if (refusal === "restore-unavailable" || inDeletedList(path))
-              hideToast(undoDeleteToast(path, deleteMomentId));
+            hideToast(undoDeleteToast(path, deleteMomentId));
             tellRestoreEnded({ workspaceId, path, deleteMomentId, outcome: refusal });
           }
           reportFailure(
             noticeId,
             confirmWords.couldntRestore(fileName),
             fileWriteRefusalText(refusal),
-            refusal === "live-active"
+            // Where no list has the file, this is the only way back once the name is free again.
+            refusal === "live-active" || (refusal === "path-exists" && !inDeletedList(path))
               ? () => void runRestore(active, target, deleteMomentId)
               : undefined,
           );
