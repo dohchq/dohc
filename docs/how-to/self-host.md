@@ -701,6 +701,37 @@ To check the setup, open **Settings** in the phone app while signed in to this s
 To turn alerts off, clear all five settings, then run `node tools/self-host/bootstrap.mjs start`.
 To replace the key, install the new file at the same path, update `DOHC_RELAY_APNS_KEY_ID`, then run `node tools/self-host/bootstrap.mjs start`.
 
+## Send Android alerts
+
+The server can send alerts to the dohc phone app on Android. Google's push service carries them, so the phone needs Google Play services.
+You need no Google account or Firebase project: the server signs its alerts with a key pair that you make.
+Alerts stay off until you set all three settings.
+
+Each alert is encrypted for the phone it goes to. Google sees that phone's push address, your server's public key and contact, and each alert's time, size, urgency and lifetime, but not its words or chat.
+
+1. Make a key pair. This prints two settings and needs no network:
+
+   ```sh
+   node -e 'const j = require("node:crypto").generateKeyPairSync("ec", { namedCurve: "prime256v1" }).privateKey.export({ format: "jwk" });
+   const point = Buffer.concat([Buffer.from([4]), Buffer.from(j.x, "base64url"), Buffer.from(j.y, "base64url")]);
+   console.log(`DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY=${point.toString("base64url")}\nDOHC_RELAY_PUSH_VAPID_PRIVATE_KEY=${j.d}`);'
+   ```
+
+2. Add both lines to `.env.self-host`, with a contact Google can reach if your alerts cause trouble:
+
+   ```dotenv
+   DOHC_RELAY_PUSH_VAPID_SUBJECT=mailto:admin@example.com
+   ```
+
+3. Run `node tools/self-host/bootstrap.mjs start` to apply the updated settings.
+
+Keep the private key secret, and keep the same pair.
+After you change it, each phone gets no alerts until dohc is next opened on it, which registers it again.
+
+To turn alerts off, clear all three settings, then run `node tools/self-host/bootstrap.mjs start`.
+
+`DOHC_RELAY_PUSH_HOSTS` optionally lists the push services the server may contact. Leave it empty unless you need to: a list without `fcm.googleapis.com` turns Android alerts off.
+
 ## Replace the Markdown reader
 
 The amd64 and arm64 images include the Markdown reader. The relay refuses to start without it, because Edit shares need it.

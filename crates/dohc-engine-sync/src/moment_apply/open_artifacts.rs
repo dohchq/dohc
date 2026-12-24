@@ -39,6 +39,12 @@ pub(crate) struct ReaderWait {
     failed: bool,
 }
 
+impl ReaderWait {
+    pub(crate) fn failed(&self) -> bool {
+        self.failed
+    }
+}
+
 pub(super) fn enqueue(
     tx: &Transaction<'_>,
     envelope: &ReplicationEnvelope,

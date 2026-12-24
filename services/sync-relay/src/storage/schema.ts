@@ -53,6 +53,7 @@ import { initializeCurrentFileKeySchema, rebuildObjectPlaces } from "./currentFi
 import {
   initializePushDeviceSchema,
   initializePushRevokedSessionSchema,
+  initializeAndroidPushDeviceSchema,
   initializePushSchema,
 } from "./pushSchema";
 import { initializeNativePushDeliveries, initializePushDeliveries } from "./pushDeliveries";
@@ -1756,6 +1757,7 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializePushDeviceSchema(db);
   initializePushRevokedSessionSchema(db);
   initializeNativePushDeliveries(db);
+  initializeAndroidPushDeviceSchema(db);
   initializeOpenQuestionIndex(db);
   initializePushPreferencesSchema(db);
   initializeLiveClaimIndex(db);

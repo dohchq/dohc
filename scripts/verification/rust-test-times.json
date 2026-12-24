@@ -132,6 +132,7 @@
     "dohc-workspace-engine::integration rpc_chats::chat_rpc_surface_is_bounded_scoped_and_covers_dispatch_lifecycle": 3.647,
     "dohc-workspace-engine::integration rpc_chats::passive_store_pulls_chat_rows_but_refuses_local_actor_key_admission": 2.004,
     "dohc-workspace-engine::integration rpc_read_surface::the_read_surface_reflects_rpc_writes_and_autonomous_capture": 2.143,
+    "dohc-workspace-engine::integration rpc_relay::artifact_recovery::a_failed_note_check_waits_for_a_new_reader": 13.13,
     "dohc-workspace-engine::integration rpc_relay::ended_session_recovers_typing_after_settlement_crash": 3.582,
     "dohc-workspace-engine::integration rpc_relay::fetched_pull_tokens_reject_replacement_reuse_foreign_handles_and_cursor_changes": 2.11,
     "dohc-workspace-engine::integration rpc_relay::rebuild::a_departure_marked_after_a_first_pulls_first_page_leaves_nothing_after_the_rebuild": 2.291,
