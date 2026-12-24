@@ -1096,7 +1096,6 @@ export function CollectionPage({
             null,
             row.text,
           );
-        refused({});
         const why = mayNotWrite.current() ?? "The field changed, or this view no longer shows it.";
         const message = `dohc did not save what you typed in the ${field} field of the new record. ${why} You typed: ${typed}`;
         rowHost.current.onError(message, new TextNotSavedError(message, typed));

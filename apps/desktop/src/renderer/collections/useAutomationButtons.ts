@@ -270,7 +270,7 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
     /**
      * Presses a button on one record. The press id stays with this press, so
      * Try again after a lost answer sends the same press, not a second one.
-     * Answers whether the press was refused.
+     * `refused` hears that the press was turned down, as a Try again of it may be.
      */
     async press(
       field: string,
@@ -278,9 +278,10 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
       pressId: string = crypto.randomUUID(),
       confirmed: readonly string[] = [],
       landed?: () => boolean,
-    ): Promise<boolean> {
+      refused?: () => void,
+    ): Promise<void> {
       const key = runKey(field, record.id);
-      if (closed || runs.has(key)) return false;
+      if (closed || runs.has(key)) return;
       const run: Run = { field, label: record.label, claimId: null, waiting: null, landed };
       runs.set(key, run);
       notes.delete(key);
@@ -294,11 +295,12 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
           pressId,
           confirmed: [...confirmed],
         });
-        if (closed) return false;
+        if (closed) return;
         if (result.busy) {
           notes.set(key, result.reason);
           finish(key);
-          return true;
+          refused?.();
+          return;
         }
         if ("relayed" in result) {
           // The owner's computer runs it. Its changes arrive as synced
@@ -306,7 +308,7 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
           // reports nothing and the button is free again.
           finish(key);
           buttonResult(workspaceId, "relayed");
-          return false;
+          return;
         }
         run.claimId = result.claimId;
         const settled = result.settled ?? earlySettles.get(result.claimId);
@@ -315,16 +317,15 @@ export function createAutomationButtons(scope: { workspaceId: string; of: Button
         earlyWaits.delete(result.claimId);
         if (settled) settle(key, run, settled);
         else changed(key);
-        return false;
       } catch (error) {
-        if (closed) return false;
+        if (closed) return;
         finish(key);
         report().onError(
           `dohc could not start ${field}.`,
           error,
-          () => void live()?.press(field, record, pressId, confirmed, landed),
+          () => void live()?.press(field, record, pressId, confirmed, landed, refused),
         );
-        return !isUnanswered(error);
+        if (!isUnanswered(error)) refused?.();
       }
     },
 

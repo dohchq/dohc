@@ -106,7 +106,7 @@ export function RecordButton(props: {
   const press = (confirmed: readonly IrreversibleAction[] = []) => {
     onScreen.current = true;
     setLanded(false);
-    const pressed = props.buttons.press(
+    void props.buttons.press(
       props.field,
       { id: props.recordId, label: props.recordLabel },
       undefined,
@@ -115,10 +115,10 @@ export function RecordButton(props: {
         [...(landers.get(props.buttons)?.get(key) ?? [])]
           .map((each) => each.current())
           .includes(true),
+      () => {
+        if (now.current === key) refuse(button.current);
+      },
     );
-    void pressed.then((refused) => {
-      if (refused && now.current === key) refuse(button.current);
-    });
   };
   useEffect(() => {
     if (!running || !button.current || typeof IntersectionObserver === "undefined") return;

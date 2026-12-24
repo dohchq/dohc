@@ -2905,6 +2905,7 @@ function Desk({
     viewOf,
     threadsToClear,
     change,
+    refuseOn,
     announce,
     removeWidgets,
     isOpen,
@@ -3925,6 +3926,7 @@ interface LayerDeskBridge {
     update: (layout: Layout) => Layout,
     more?: Partial<Omit<Step, "cards">>,
   ) => { changed: boolean; step: Step; saving: Promise<unknown> | undefined };
+  refuseOn: (canvas: string, ids: readonly string[]) => void;
   announce: (message: string, canvas: string, step: Step) => void;
   isOpen: (canvas: string, card: string) => boolean;
   removeWidgets: (canvas: string, cards: readonly Card[], threads: ThreadChange[]) => void;
@@ -4277,11 +4279,15 @@ const CanvasLayer = memo(function CanvasLayer({
       const d = deskRef.current;
       const tab = d.tabs.find((t) => t.id === target);
       if (!visible || !tab || target === canvas) return;
+      const refused = (why?: string) => {
+        d.refuseOn(canvas, [key]);
+        if (why) d.notice(why);
+      };
       const card = cards.find((c) => c.id === key);
       const source = card && sourceFor(card);
       if (!card || !source)
-        return d.notice("Open this widget’s source before adding it to another canvas.");
-      if (source.kind === "room") return d.notice("Each canvas has its own Room.");
+        return refused("Open this widget’s source before adding it to another canvas.");
+      if (source.kind === "room") return refused("Each canvas has its own Room.");
       const copyId = crypto.randomUUID();
       const threads = await d.threadsToClear(target);
       const { center, size } = d.viewOf(target);
@@ -4297,8 +4303,8 @@ const CanvasLayer = memo(function CanvasLayer({
         present = next === layout;
         return next;
       });
-      if (present) return d.notice("This widget is already on " + tab.title + ".");
-      if (!changed) return;
+      if (present) return refused("This widget is already on " + tab.title + ".");
+      if (!changed) return refused();
       d.announce("Added to " + tab.title + ". The original stayed here.", target, step);
       return true;
     },
@@ -4313,7 +4319,8 @@ const CanvasLayer = memo(function CanvasLayer({
       const d = deskRef.current;
       // A key gives no warning, so an app or web page in use stays.
       const ids = input ? all.filter((id) => !d.isOpen(canvas, id)) : all;
-      if (ids.length < all.length) stageRef?.current?.refuse(all.filter((id) => !ids.includes(id)));
+      const kept = all.filter((id) => !ids.includes(id));
+      if (kept.length) d.refuseOn(canvas, kept);
       if (!ids.length) return;
       d.removeWidgets(
         canvas,
@@ -4550,13 +4557,14 @@ const CanvasLayer = memo(function CanvasLayer({
               const saved =
                 !!url &&
                 !!deskRef.current.edit(canvas, (v) => ({ ...v, cards: v.cards.map(start) }));
-              if (!saved) stageRef?.current?.refuse([p.id]);
-              if (!saved)
+              if (!saved) {
+                deskRef.current.refuseOn(canvas, [p.id]);
                 deskRef.current.report(
                   url
                     ? "Couldn’t update the start page."
                     : `dohc can’t save this start page. ${LIMIT}`,
                 );
+              }
               return saved;
             }}
             onTitle={d.namesFor.current.get(key)}

@@ -66,6 +66,7 @@ export async function importCanvasFiles(
       return;
     }
   }
+  const unread = problems.length > 0;
   let result;
   try {
     result = await bridge().importWorkspaceFiles({
@@ -76,7 +77,7 @@ export async function importCanvasFiles(
     });
   } catch (cause) {
     ctx.refresh();
-    if (problems.length || !isUnanswered(cause)) ctx.refuseAdd();
+    if (unread || !isUnanswered(cause)) ctx.refuseAdd();
     ctx.report(
       [
         `Could not confirm the import to ${ctx.title}. Check Files before trying again.`,
@@ -107,7 +108,9 @@ export async function importCanvasFiles(
       ? `Created ${namedPaths(folders)}.`
       : "";
   if (problems.length) {
-    ctx.refuseAdd();
+    // A large file the person chose to leave out was not refused.
+    const declined = skippedSources?.filter(({ reason }) => reason === "large-declined").length;
+    if (unread || stop || interrupted || skipped !== declined) ctx.refuseAdd();
     ctx.report([copied, ...problems].filter(Boolean).join(" "));
   } else if (!imported.length && copied) ctx.notice(copied);
 }

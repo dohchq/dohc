@@ -1259,7 +1259,7 @@ const UNANSWERED_CODES = wordSet(
   "WORKSPACE_UNAVAILABLE DEADLINE_EXCEEDED OVERLOADED SESSION_EXPIRED CANCELLED RELAY_NO_PROGRESS RELAY_INVALID_RESPONSE transport-error ETIMEDOUT ECONNRESET ECONNREFUSED ENOTFOUND EPIPE",
 );
 const UNANSWERED_NAMES = wordSet(
-  "EngineDaemonUnavailableError EngineRequestDeadlineError EngineWorkspaceRetryDeadlineError EngineWorkspaceRebuildingError EngineWorkspaceFolderTimeoutError EngineWorkspaceShuttingDownError EngineWorkspaceSessionsClosedError CollectionServerUnreachableError DatasetReopenWaitError RelayUnreachableError AbortError TimeoutError NetworkError",
+  "EngineDaemonUnavailableError EngineRequestDeadlineError EngineWorkspaceRetryDeadlineError EngineWorkspaceRebuildingError EngineWorkspaceFolderTimeoutError EngineWorkspaceShuttingDownError EngineWorkspaceSessionsClosedError CollectionServerUnreachableError DatasetReopenWaitError RelayUnreachableError AbortError TimeoutError NetworkError LargeFileDeclinedError",
 );
 const UNANSWERED_MESSAGE =
   /^The workspace engine is (?:not running|unavailable)|\b(?:timed out|fetch failed|failed to fetch|network (?:error|failure|request failed)|temporarily unavailable|ECONN\w+|ETIMEDOUT|failed \(5\d\d\))/i;
@@ -1272,7 +1272,10 @@ const TRANSIENT_PEEK_PLAIN_EXACT = new Set([
 const TRANSIENT_PEEK_PLAIN_MESSAGE =
   /^The workspace engine is not running\.?$|^The workspace engine is unavailable\.?|\b(?:timed? ?out|timeout|overloaded|network(?: error| request failed| failure)?|fetch failed|failed to fetch|temporarily unavailable|ECONN\w*|ETIMEDOUT|EBUSY|EAGAIN)\b/i;
 
-/** The call got no answer, or none about what it asked, so nobody said no to it. */
+/**
+ * The call got no answer, or none about what it asked, or the person turned it down themselves, so dohc
+ * did not say no to it.
+ */
 export function isUnanswered(error: unknown): boolean {
   const { name, code, message, stopped } = parse(error);
   if (stopped !== undefined || UNANSWERED_NAMES.has(name)) return true;

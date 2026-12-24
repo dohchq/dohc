@@ -23,7 +23,7 @@ import { useColorScheme } from "../useColorScheme";
 import type { Retry } from "../ErrorBoundary";
 import { pointExcalidrawAtAppFonts } from "../excalidrawFonts";
 import { preloadableLazy } from "../preloadableLazy";
-import { isPathTaken } from "../../ipc/errorWords";
+import { isPathTaken, isUnanswered } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import { useEngineDoc } from "../collab/useEngineDoc";
 import {
@@ -544,10 +544,7 @@ export function CanvasInk(props: Props) {
       ]);
       if (!request.isCurrent(token)) return;
       const relativePath = attachment.paths[0];
-      if (!relativePath) {
-        refuseDrawing();
-        throw Error("The picture could not be attached.");
-      }
+      if (!relativePath) throw Error("The picture could not be attached.");
       const widgets = nearby.map(({ id, bounds, reference }, i) => ({
         number: i + 1,
         id,
@@ -579,7 +576,9 @@ export function CanvasInk(props: Props) {
       if (appendDrawingDraft(ctx, [relativePath, details])) close();
       else refuseDrawing();
     } catch (error) {
-      if (request.isCurrent(token)) ctx.report("Couldn’t prepare the drawing for Room.", error);
+      if (!request.isCurrent(token)) return;
+      if (!isUnanswered(error)) refuseDrawing();
+      ctx.report("Couldn’t prepare the drawing for Room.", error);
     } finally {
       if (request.isCurrent(token)) setBusy(false);
     }

@@ -208,6 +208,11 @@ describe("RecordButtonsRow in an Edit share view", () => {
     if (failure) await waitFor(() => expect(onError).toHaveBeenCalled());
     await act(async () => {});
     expect(shaken).toEqual(shakes ? [button] : []);
+    if (!failure || shakes) return;
+    // Trying again gets a no.
+    bridge.pressAutomationButton.mockRejectedValueOnce(new Error("You cannot run this."));
+    await act(async () => onError.mock.calls[0]![2]());
+    expect(shaken).toEqual([button]);
   });
 
   it("keeps the newest answer when an older read lands late, and reads nothing for a closed workspace", async () => {

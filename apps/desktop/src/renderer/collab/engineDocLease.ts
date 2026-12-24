@@ -34,6 +34,7 @@ import {
   bindEngineYDoc,
   ENGINE_SOURCED_ORIGIN,
   EngineYDocDeliveryRefusedError,
+  EngineYDocUpdateTooLargeError,
   type EngineRemovalInProgress,
   type EngineYDocBinding,
   type EngineYDocTransport,
@@ -351,7 +352,7 @@ export type EngineDocLeaseSnapshot = {
     draftId: number | null;
     retry?: () => void;
   } | null;
-  permanentFailure: { token: number; draftId: number | null } | null;
+  permanentFailure: { token: number; draftId: number | null; unanswered: boolean } | null;
   // The file changed outside dohc while this session held it, and whether
   // the document then had edits no save carried.
   changedOutside: { token: number; unsaved: boolean } | null;
@@ -1066,7 +1067,11 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
     if (!disposed) {
       publish((current) => ({
         ...current,
-        permanentFailure: { token, draftId: recovery.draftId },
+        permanentFailure: {
+          token,
+          draftId: recovery.draftId,
+          unanswered: !(error instanceof EngineYDocUpdateTooLargeError),
+        },
       }));
       reportSaveState(
         saveProblem("error", "dohc could not confirm the file was saved."),

@@ -320,8 +320,15 @@ export function CalendarView({
     [setView],
   );
 
+  // A drag that was refused ends in a click, which opens nothing.
+  const dragged = useRef(false);
   const handleSelectEvent = useMemo(
-    () => (onOpenRecord ? (event: CalendarRecordEvent) => onOpenRecord(event.record) : undefined),
+    () =>
+      onOpenRecord
+        ? (event: CalendarRecordEvent) => {
+            if (!dragged.current) onOpenRecord(event.record);
+          }
+        : undefined,
     [onOpenRecord],
   );
 
@@ -468,7 +475,11 @@ export function CalendarView({
       <div
         className="min-h-0 flex-1"
         onPointerDown={(event) => {
-          if (!onCellChange) refuseDrag(event, (event.target as Element).closest(".rbc-event"));
+          dragged.current = false;
+          if (onCellChange) return;
+          refuseDrag(event, (event.target as Element).closest(".rbc-event"), () => {
+            dragged.current = true;
+          });
         }}
       >
         <DnDCalendar

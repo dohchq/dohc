@@ -675,6 +675,29 @@ it("keeps an app in use when Delete is pressed on it, and shakes it", async () =
   seen.mockRestore();
 });
 
+it("shakes a widget dropped on the tab of a canvas that can't take it", async () => {
+  const room = { ...card, id: "00000000-0000-4000-8000-000000000003", reference: "room" };
+  const home = await openHome([card, room]);
+  const tab = document.querySelector("[data-cv-tab]:not([aria-current])")!;
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, value: () => tab });
+  const seen = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0, 1000, 800));
+  // One is there already, and each canvas has its own Room.
+  for (const { id } of [card, room]) {
+    const widget = document.querySelector(`[data-current-canvas] [data-cv-id="${id}"]`)!;
+    const shaken = recordShakes();
+    const at = { button: 0, buttons: 1, pointerId: 1, clientX: 10, clientY: 10 };
+    fireEvent.pointerDown(widget.querySelector(".cv-grip")!, at);
+    fireEvent.pointerMove(widget, { ...at, clientX: 400, clientY: 300 });
+    fireEvent.pointerUp(widget, { ...at, buttons: 0, clientX: 400, clientY: 300 });
+    await home.settle();
+    expect(shaken).toEqual([widget.querySelector(".cv-head")]);
+  }
+  seen.mockRestore();
+  Reflect.deleteProperty(document, "elementFromPoint");
+});
+
 it("keeps the Undo key to the version its steps were made in", async () => {
   const home = await openHome([card], undefined, "Cheaper trip");
   const widget = () => document.querySelector(`[data-current-canvas] [data-cv-id="${card.id}"]`);

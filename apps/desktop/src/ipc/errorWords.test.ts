@@ -120,6 +120,7 @@ it.each<[string, Error, boolean]>([
   ["a relay that went quiet", named("RelayUnreachableError", "No answer."), true],
   ["an automation's computer", Object.assign(new Error("Busy."), { code: "engine" }), true],
   ["a file name that sounds like one", new Error("network.md could not be saved."), false],
+  ["a large file they left out", named("LargeFileDeclinedError", "a.mov was not added."), true],
   ["a full disk", Object.assign(new Error("no space left"), { code: "ENOSPC" }), false],
   ["a rule", actionRefusedError("You cannot move this."), false],
 ])("tells no answer from a no: %s", (_, error, unanswered) => {

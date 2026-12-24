@@ -101,8 +101,9 @@ export interface MentionComposerHandle {
 export type AddMessageFiles = ((
   link: (paths: readonly string[]) => number,
   files?: readonly File[],
-) => Promise<boolean>) & {
-  // Answers false when dohc turned a file down.
+  // Hears that dohc turned a file down, now or when the person tries again.
+  onRefused?: () => void,
+) => Promise<void>) & {
   // The workspace folder copies go into, "" for the top one. With it the box
   // shows Attach files and says where a copy goes before it copies anything.
   readonly into?: string;
@@ -882,10 +883,9 @@ export function MentionComposer(props: {
       if (request === addRequest.current) setAdding((count) => count - 1);
     };
     setAdding((count) => count + 1);
-    void add(linkFiles(request), files).then((all) => {
-      done();
-      if (!all && request === addRequest.current) refuse(formRef.current);
-    }, done);
+    void add(linkFiles(request), files, () => {
+      if (request === addRequest.current) refuse(formRef.current);
+    }).then(done, done);
   };
 
   const acceptFileDrag = (event: DragEvent<HTMLFormElement>) => {

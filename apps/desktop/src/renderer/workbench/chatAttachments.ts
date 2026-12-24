@@ -19,6 +19,8 @@ export interface ChatFilesAdded {
   left: number;
   refused: ChatFileRefused[];
   stoppedAt?: string;
+  /** How many of `left` got no answer, so nobody said no to them. */
+  unanswered: number;
 }
 
 type ChatFilesBridge = Pick<
@@ -41,6 +43,7 @@ export async function addChatFiles(
       paths: picked.imported,
       left: picked.skipped,
       refused: [],
+      unanswered: 0,
       ...(picked.stop ? { stoppedAt: picked.stop.file } : {}),
     };
   }
@@ -68,6 +71,7 @@ export async function addChatFiles(
     stoppedAt = imported.stop?.file;
   }
   let failure: unknown;
+  let unanswered = 0;
   for (const file of pasted) {
     try {
       const bytes = new Uint8Array(await file.arrayBuffer());
@@ -76,12 +80,14 @@ export async function addChatFiles(
       await api.writeWorkspaceAsset({ workspaceId, relativePath, bytes });
       paths.push(relativePath);
     } catch (error) {
-      failure ??= error;
+      // A real no is the one to tell of.
+      if (failure === undefined || isUnanswered(failure)) failure = error;
+      if (isUnanswered(error)) unanswered += 1;
       left += 1;
     }
   }
   if (failure !== undefined && paths.length === 0) throw failure;
-  return { paths, left, refused, ...(stoppedAt ? { stoppedAt } : {}) };
+  return { paths, left, refused, unanswered, ...(stoppedAt ? { stoppedAt } : {}) };
 }
 
 // Why each file that didn't come in stayed out, in the words a notice shows.
@@ -122,18 +128,19 @@ export function createChatFileAdder(input: {
   report: ReportChatFiles;
 }): AddMessageFiles {
   const { api, workspaceId, folder, report } = input;
-  const add = async (link: (paths: readonly string[]) => number, files?: readonly File[]) => {
+  const add: AddMessageFiles = async (link, files, onRefused) => {
     try {
       const added = await addChatFiles(api(), workspaceId, folder, files);
       const unlinked = link(added.paths);
       const problems = chatFilesProblems(added, unlinked, folder);
       for (const problem of problems) report(problem);
-      return problems.length === 0;
+      if (unlinked > 0 || added.refused.length || added.stoppedAt || added.left > added.unanswered)
+        onRefused?.();
     } catch (error) {
       report(ipcErrorMessage(error, "dohc could not add the files."), error, () => {
-        void add(link, files);
+        void add(link, files, onRefused);
       });
-      return isUnanswered(error);
+      if (!isUnanswered(error)) onRefused?.();
     }
   };
   return add;

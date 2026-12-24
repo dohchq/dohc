@@ -12,6 +12,7 @@ import {
   hasPendingCollectionFieldWrites,
   resetCollectionFieldWritesForTests,
   retryCollectionFieldWrite,
+  setCollectionFieldWriteAccess,
 } from "./recordFieldWrites";
 
 const docMock = vi.hoisted(() => ({
@@ -190,6 +191,31 @@ describe("retained failures", () => {
     );
   });
 
+  it("tells the page once when a newer edit of the same field is refused with the older one", () => {
+    docMock.current = engineDocState({ opening: true });
+    render(<CollectionFieldWriteHost />);
+    const refused = vi.fn();
+    const no = undefined;
+    act(() => {
+      for (const value of ["one", "two"])
+        enqueueCollectionFieldWrite(
+          "ws-1",
+          "tasks",
+          { ...CHANGE, value },
+          no,
+          no,
+          no,
+          no,
+          no,
+          false,
+          no,
+          () => refused(value),
+        );
+      setCollectionFieldWriteAccess("ws-1", "You can no longer edit here.");
+    });
+    expect(refused).toHaveBeenCalledExactlyOnceWith("two");
+  });
+
   it("tells the page that made an edit when the answer is no, and not when none came", async () => {
     render(<CollectionFieldWriteHost />);
     const refused = vi.fn();
@@ -220,5 +246,16 @@ describe("retained failures", () => {
     doc.getMap("frontmatter").set("id", "another record");
     await attempt({ available: true, doc });
     expect(refused).toHaveBeenCalledOnce();
+    const held = new Y.Doc();
+    held.getMap("frontmatter").set("id", CHANGE.recordId);
+    const lost = {
+      available: true,
+      doc: held,
+      saveState: { kind: "error", reason: "Lost.", issueId: null },
+    } as const;
+    await attempt({ ...lost, saveUnanswered: true });
+    expect(refused).toHaveBeenCalledOnce();
+    await attempt({ ...lost, saveUnanswered: false });
+    expect(refused).toHaveBeenCalledTimes(2);
   });
 });

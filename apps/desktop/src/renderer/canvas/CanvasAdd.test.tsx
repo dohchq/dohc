@@ -1333,6 +1333,26 @@ it("keeps successful copies and explains each failure in a mixed drop", async ()
   expect(ctx.refresh).toHaveBeenCalledOnce();
 });
 
+it("shakes for a file dohc left out, and not for a large one the person did", async () => {
+  const ctx = context();
+  const declined = { path: "a.mov", reason: "large-declined" } as const;
+  api.importWorkspaceFiles.mockResolvedValueOnce({
+    imported: [],
+    skipped: 1,
+    skippedSources: [declined],
+  });
+  await importCanvasFiles(ctx);
+  expect(ctx.report).toHaveBeenCalledOnce();
+  expect(ctx.refuseAdd).not.toHaveBeenCalled();
+  api.importWorkspaceFiles.mockResolvedValueOnce({
+    imported: [],
+    skipped: 2,
+    skippedSources: [declined, { path: "c", reason: "link" }],
+  });
+  await importCanvasFiles(ctx);
+  expect(ctx.refuseAdd).toHaveBeenCalledOnce();
+});
+
 it("does nothing when the native picker is cancelled", async () => {
   const ctx = context();
   api.importWorkspaceFiles.mockResolvedValueOnce({ imported: [], skipped: 0 });

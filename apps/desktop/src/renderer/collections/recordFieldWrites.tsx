@@ -249,6 +249,8 @@ export function CollectionRecordFieldWrite({
           : result.detail
             ? `dohc could not update this Collection. ${result.detail}`
             : null,
+        false,
+        result.status === "error" && result.unanswered,
       );
     });
   }, [
@@ -387,7 +389,11 @@ export function CollectionRecordFieldWrite({
       case "error":
       case "changed-on-disk":
       case "kept-in-history":
-        onFailed(docState.saveError ? `${WRITE_NOT_SAVED_MESSAGE} ${docState.saveError}` : null);
+        onFailed(
+          docState.saveError ? `${WRITE_NOT_SAVED_MESSAGE} ${docState.saveError}` : null,
+          false,
+          docState.saveUnanswered,
+        );
         return;
       case "unknown":
         break;
@@ -398,6 +404,7 @@ export function CollectionRecordFieldWrite({
     docState.deletedWhileEditing,
     docState.readOnlyWhileEditing,
     docState.saveError,
+    docState.saveUnanswered,
     change.recordPath,
     onSettled,
     onHeldDurably,
@@ -619,10 +626,16 @@ function recordWriteOrder(write: CollectionFieldWrite): boolean {
   return superseded;
 }
 
-function retainFailure(write: CollectionFieldWrite, message: string, recoveryOnly = false): void {
+/** Answers whether a newer edit of the same field took its place. */
+function retainFailure(
+  write: CollectionFieldWrite,
+  message: string,
+  recoveryOnly = false,
+): boolean {
   const superseded = recordWriteOrder(write);
   failures = [...failures, { ...write, message, superseded, recoveryOnly }];
   write.onRetained?.();
+  return superseded;
 }
 
 /**
@@ -699,14 +712,14 @@ export function setCollectionFieldWriteAccess(workspaceId: string, refusal: stri
     );
     for (const write of blocked) {
       schemaPreparations.get(write.id)?.abort();
-      retainFailure(write, WRITE_NOT_SAVED_MESSAGE);
+      const superseded = retainFailure(write, WRITE_NOT_SAVED_MESSAGE);
       const key = keyFor(workspaceId, write.collectionPath);
       statuses.set(key, {
         ...(statuses.get(key) ?? EMPTY_STATUS),
         error: WRITE_NOT_SAVED_MESSAGE,
         waiting: null,
       });
-      write.onRefused?.();
+      if (!superseded) write.onRefused?.();
     }
     queue = queue.filter(
       (write) => write.workspaceId !== workspaceId || write.id === appliedWrite?.id,
@@ -880,10 +893,10 @@ function failCollectionFieldWrite(
     return;
   }
   const line = message ?? WRITE_NOT_SAVED_MESSAGE;
-  retainFailure(head, line, recoveryOnly);
+  const superseded = retainFailure(head, line, recoveryOnly);
   statuses.set(key, { ...current, error: line, waiting: null });
   notify();
-  if (!unanswered) head.onRefused?.();
+  if (!unanswered && !superseded) head.onRefused?.();
 }
 
 type FailureRetry = "ready" | "paused" | "refused" | "never";

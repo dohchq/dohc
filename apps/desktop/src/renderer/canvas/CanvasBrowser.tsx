@@ -176,7 +176,7 @@ export function CanvasBrowser(props: Props) {
         {...props}
         onSaveStart={(url, title) => {
           const saved = cleanStartPageUrl(url);
-          if (!saved || !props.onSaveStart(url, title)) return false;
+          if (!props.onSaveStart(url, title) || !saved) return false;
           const next = startOf(saved, source.profile);
           setShown(next);
           widget?.show("start", next, true);

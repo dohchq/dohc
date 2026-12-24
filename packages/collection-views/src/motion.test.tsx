@@ -151,7 +151,7 @@ it.each(["board", "calendar"])("shakes a record dragged on a %s that cannot move
         onOpenRecord={open}
       />
     ) : (
-      <CalendarView schema={schema} records={[record]} dateField="due" />
+      <CalendarView schema={schema} records={[record]} dateField="due" onOpenRecord={open} />
     ),
   );
   const card = screen.getByText("Write the spec").closest("[data-record-id]")!;
@@ -166,6 +166,9 @@ it.each(["board", "calendar"])("shakes a record dragged on a %s that cannot move
   // The click that ends the drag opens nothing.
   fireEvent.click(card);
   expect(open).not.toHaveBeenCalled();
+  fireEvent.pointerDown(card, { button: 0, pointerId: 1 });
+  fireEvent.click(card);
+  expect(open).toHaveBeenCalledOnce();
 });
 
 it("shakes a value in a record's panel that a click cannot open", () => {

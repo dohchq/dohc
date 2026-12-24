@@ -131,6 +131,8 @@ export type UseEngineDoc = {
   // A local update exceeded the permanent transport limit, or main refused a
   // delivery outright. The rejected document is retained for recovery only.
   permanentFailureWhileEditing: boolean;
+  // That failure was not a no: the edit got no answer, rather than being over a limit.
+  saveUnanswered: boolean;
   // The recovery row that refusal created.
   permanentFailureDraftId: number | null;
   // The file changed outside dohc while this session held it: "saved" when
@@ -439,6 +441,7 @@ export function useEngineDoc(input: EngineDocInput): UseEngineDoc {
     deletedDraftId,
     recoveryAssets,
     permanentFailureWhileEditing,
+    saveUnanswered: permanentFailureWhileEditing && settled?.permanentFailure?.unanswered === true,
     permanentFailureDraftId,
     changedOutside,
     unsavedEditsPending: () => committedRequestRef.current?.lease?.unsavedEditsPending() ?? false,

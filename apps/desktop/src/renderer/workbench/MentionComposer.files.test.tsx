@@ -67,7 +67,6 @@ describe("MentionComposer files", () => {
     const onAddFiles = vi.fn<AddMessageFiles>(async (link) => {
       await saving.promise;
       link(["team/image-1.png", "team/My notes.pdf"]);
-      return true;
     });
     render(<Harness onAddFiles={onAddFiles} onSend={onSend} />);
     const composer = screen.getByTestId<HTMLTextAreaElement>("chats-composer");
@@ -75,7 +74,7 @@ describe("MentionComposer files", () => {
 
     fireEvent.paste(composer, { clipboardData: transfer([picture]) });
 
-    expect(onAddFiles).toHaveBeenCalledWith(expect.any(Function), [picture]);
+    expect(onAddFiles).toHaveBeenCalledWith(expect.any(Function), [picture], expect.any(Function));
     expect(screen.getByTestId("chats-adding-files")).toBeTruthy();
     expect(screen.getByTestId<HTMLButtonElement>("chats-send").disabled).toBe(true);
     fireEvent.keyDown(composer, { key: "Enter" });
@@ -97,7 +96,6 @@ describe("MentionComposer files", () => {
     const onAddFiles = vi.fn<AddMessageFiles>(async (link) => {
       await saving.promise;
       link(["team/image-1.png"]);
-      return true;
     });
     const { rerender } = render(<Harness onAddFiles={onAddFiles} />);
     fireEvent.paste(screen.getByTestId("chats-composer"), {
@@ -116,9 +114,9 @@ describe("MentionComposer files", () => {
 
   it("links at most 20 files in a message and says how many it left out", async () => {
     let unlinked = -1;
-    const onAddFiles = vi.fn<AddMessageFiles>(async (link) => {
+    const onAddFiles = vi.fn<AddMessageFiles>(async (link, _files, onRefused) => {
       unlinked = link(["c.png", "d.png", "e.png"]);
-      return false;
+      onRefused?.();
     });
     const initial = Array.from({ length: 18 }, (_, index) => `@[f${index}.md]`).join(" ");
     render(<Harness onAddFiles={onAddFiles} initial={`${initial} `} />);
