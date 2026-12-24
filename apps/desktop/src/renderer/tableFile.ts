@@ -45,6 +45,9 @@ type Note = {
 /** Whether the file holds this, and nothing that is still out can replace it. */
 const holds = (note: Note, json: string): boolean =>
   note.saved === json && [...note.pending.values()].every((out) => out === json);
+/** Whether something else asked for since the last answer may still replace it. Main saves in the order it was asked. */
+const replaceable = (note: Note, json: string): boolean =>
+  [...note.pending].some(([call, out]) => out !== json && call > (note.answered ?? 0));
 
 const files = new Map<string, TableFile>();
 /** The server address main last named, which each account has a file of its own for. */
@@ -170,8 +173,11 @@ export class TableFile {
       for (const [key, entry] of asker.desks.flatMap((queue) => [...queue.toSave()])) {
         const json = JSON.stringify(entry),
           note = this.notes.get(key);
-        if (json !== (note?.out ? note.out.json : note?.saved) && json !== note?.unfit)
-          put.push(entry);
+        // What an older save may still replace goes again, behind it.
+        const due = note?.out
+          ? note.out.json !== json
+          : note?.saved !== json || replaceable(note, json);
+        if (due && json !== note?.unfit) put.push(entry);
       }
       const remove = this.owed().flatMap(({ key, out }) => (out?.json === null ? [] : key));
       for (let at = 0; at === 0 || at < put.length; at += MAX_OFFLINE_WRITES_PER_TABLE)
@@ -242,7 +248,8 @@ export class TableFile {
     { notKept, gone }: OfflineCollectionWritesSaved,
   ): void {
     const full = new Set(notKept.map(({ key }) => key));
-    let removed = false;
+    let removed = false,
+      fits = false;
     for (const [key, json] of sent) {
       const note = notes.get(key);
       // Main writes nothing more of it, whatever an older save still carries.
@@ -258,10 +265,11 @@ export class TableFile {
         if (full.has(key)) note.unfit = json;
         else {
           note.saved = json;
+          fits = note.unfit !== undefined || fits;
           delete note.unfit;
-          if (note.trouble === json) delete note.trouble;
-          // Whatever else was asked to save the same has nothing left to do.
-          if (note.out?.json === json && holds(note, json)) delete note.out;
+          // Unless something still out may replace it, and no newer save that goes well follows.
+          if (note.trouble === json && (holds(note, json) || (note.out && !note.out.slow)))
+            delete note.trouble;
           // The person was asked about this one too, so it leaves memory, whatever address the file is for now.
           const now = this.discarded && files.get(idNow(this.scope, this.owner))?.get(key);
           if (now) now.saved = json;
@@ -277,7 +285,8 @@ export class TableFile {
         delete note.unfit;
       }
     }
-    if (removed || [...notes.values()].some(({ trouble }) => trouble !== undefined)) this.sync();
+    if (removed || fits || [...notes.values()].some(({ trouble }) => trouble !== undefined))
+      this.sync();
     letGoElsewhere(gone);
     this.report(notKept[0] && new Error(notKept[0].reason));
   }
@@ -298,10 +307,11 @@ export class TableFile {
   private lacks(): boolean {
     return this.desks().some((queue) =>
       [...queue.wanted()].some(([key, entry]) => {
-        const note = this.notes.get(key),
-          json = JSON.stringify(entry);
+        const note = this.notes.get(key);
         if (!note || settledKeys.has(key)) return false;
-        return note.unfit === json || (note.trouble !== undefined && !holds(note, json));
+        // No room for one form is no room for any, until another is on its way.
+        const wrong = note.trouble !== undefined || (note.unfit !== undefined && !note.out);
+        return wrong && !holds(note, JSON.stringify(entry));
       }),
     );
   }
@@ -316,14 +326,19 @@ export class TableFile {
   }
   /** Keeps one row in Notices to what is wrong now. `cause`: something just went wrong. */
   private report(cause?: unknown): void {
-    // What went wrong with a change is over once the file has it, so its next save starts afresh.
+    // Once the file has a change, what went wrong is over, and whatever else was asked to save the same has nothing to do.
     for (const [key, entry] of this.desks().flatMap((queue) => [...queue.wanted()])) {
       const note = this.notes.get(key);
-      if (note && holds(note, JSON.stringify(entry))) delete note.trouble;
+      if (!note || settledKeys.has(key) || !holds(note, JSON.stringify(entry))) continue;
+      delete note.trouble;
+      delete note.out;
     }
     const words = this.words();
-    if (words === null) return this.quiet();
     if (words === this.said) return;
+    if (words === null) {
+      this.quiet();
+      return tellTableChanges();
+    }
     const workspaceId = this.rules!.workspaceId,
       shell = collectionChangeShell(workspaceId),
       reports =

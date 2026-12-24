@@ -1502,6 +1502,156 @@ describe("the warning says what is so, whoever can act on it", () => {
     },
   );
 
+  /** Saves of one form, another, and the first again, all out at once. */
+  const threeSaves = async ({ a }: Opened, file: Disk) => {
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    a.page.sync({ ...a, offline: false });
+    await pass();
+    a.page.sync({ ...a, offline: true });
+    a.queue.rulesChanged();
+    await pass();
+    const saves = file.puts("Lisbon");
+    const [was, between, again] = saves.map((call) => call.change.put[0]!);
+    expect([saves.length, again]).toEqual([3, was]);
+    expect(between).not.toEqual(was);
+    return { first: saves[0]!, second: saves[1]!, third: saves[2]!, wanted: was! };
+  };
+
+  it.each(["fails", "hangs"] as const)(
+    "when the last of three saves %s before the first, which was the same, works",
+    async (how) => {
+      const all = await opened([], { offline: true }),
+        file = all.slowly(),
+        { first, second, third, wanted } = await threeSaves(all, file);
+      const said = () => [all.words(), tableDelivery("w")];
+      if (how === "fails") await third.fails();
+      else await pass(SAVE_WAIT_MS + 100);
+      expect(said()).toEqual([[notKept], "attention"]);
+      await first.works();
+      expect(said()).toEqual([[notKept], "attention"]);
+      await second.works();
+      expect(said()).toEqual([[notKept], "attention"]);
+      await file.recovers();
+      expect([said(), all.pc.entries(), all.a.sent]).toEqual([[[], "waiting"], [wanted], []]);
+    },
+  );
+
+  it.each(["works", "fails", "hangs"] as const)(
+    "as Try again asks for what a slow save may still replace, and the new save %s",
+    async (how) => {
+      const all = await opened([], { offline: true }),
+        file = all.slowly(),
+        { first, second, wanted } = await threeSaves(all, file);
+      await first.works();
+      await pass(SAVE_WAIT_MS + 100);
+      all.tryAgain();
+      await pass();
+      const last = file.puts("Lisbon").at(-1)!;
+      expect(file.puts("Lisbon")).toHaveLength(3);
+      await second.works();
+      await file.puts("Lisbon")[0]!.fails();
+      if (how === "works") await last.works();
+      else if (how === "fails") await last.fails();
+      else await pass(SAVE_WAIT_MS + 100);
+      expect([all.words(), tableDelivery("w")]).toEqual(
+        how === "works" ? [[], "waiting"] : [[notKept], "attention"],
+      );
+      if (how === "works") expect(all.pc.entries()).toEqual([wanted]);
+    },
+  );
+
+  it("not of the form about to go, which had no room, once the one the file has is wanted again", async () => {
+    const all = await opened([], { offline: true }),
+      call = await takenBack(all, all.slowly());
+    const { key } = call.change.put[0]!;
+    await call.answers({ notKept: [{ key, reason: "full" }], gone: [] });
+    expect([all.words(), tableDelivery("w")]).toEqual([[], "waiting"]);
+  });
+
+  it("and what was saved last isn't asked for again with each change, though an older save hangs", async () => {
+    const all = await opened([], { offline: true }),
+      file = all.slowly(),
+      { first, third } = await threeSaves(all, file);
+    await first.works();
+    await third.works();
+    all.a.queue.enqueue(create("Porto"));
+    await pass();
+    expect([file.puts("Lisbon").length, file.puts("Porto").length]).toEqual([1, 1]);
+  });
+
+  it("nor lists a second save of what the file has, once the one between fails", async () => {
+    const all = await opened([], { offline: true }),
+      file = all.slowly(),
+      { first, second } = await threeSaves(all, file);
+    await first.works();
+    await pass(SAVE_WAIT_MS + 100);
+    await second.fails();
+    expect([all.words(), tableDelivery("w"), tableChangesAtRisk()]).toEqual([[], "waiting", []]);
+  });
+
+  it("when the form about to go had no room, and the session then ran out", async () => {
+    const { a, slowly, words } = await opened();
+    const file = slowly();
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    const [save] = file.puts("Lisbon");
+    await turn(stay("A", { expired: true }));
+    const { key } = save!.change.put[0]!;
+    await save!.answers({ notKept: [{ key, reason: "full" }], gone: [] });
+    expect([words(), tableDelivery("w")]).toEqual([[notKept], "attention"]);
+  });
+
+  it("until a newer form is on its way, which the sync mark says at once", async () => {
+    const { a, pc, slowly, words } = await opened([], { offline: true });
+    const file = slowly();
+    const marks: unknown[] = [];
+    const stop = subscribeToTableChanges(() => marks.push(tableDelivery("w")));
+    const full = async () => {
+      const save = file.puts("Lisbon")[0]!;
+      await save.answers({
+        notKept: [{ key: save.change.put[0]!.key, reason: "full" }],
+        gone: [],
+      });
+      expect([words(), marks.at(-1)]).toEqual([[notKept], "attention"]);
+    };
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    await full();
+    a.page.sync({ ...a, offline: false });
+    await pass();
+    expect([words(), marks.at(-1)]).toEqual([[], "pending"]);
+    // The newer form has no room either, and goes. Then there is room for the earlier one, so for this one too.
+    await full();
+    a.sent[0]!.answer.reject(refused("offline"));
+    await pass();
+    a.page.sync({ ...a, offline: true });
+    a.page.sync({ ...a, offline: false });
+    await pass();
+    await file.recovers();
+    expect(pc.entries()).toEqual([...a.queue.wanted().values()]);
+    expect(pc.entries()[0]).toHaveProperty("sentRequest");
+    stop();
+  });
+
+  it("of a removal that failed while the server has yet to answer the change", async () => {
+    const { a, copy, slowly, words } = await opened([]);
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    expect(a.sent).toHaveLength(1);
+    await turn(stay("A", { expired: true }));
+    const file = slowly();
+    copy().discard("Lisbon");
+    await pass();
+    for (let at = 0; at < 3 && !file.calls.every(({ ended }) => ended); at++)
+      await file.calls.find(({ ended }) => !ended)!.fails();
+    expect([words(), tableDelivery("w"), tableChangesAtRisk()]).toEqual([
+      [notRemoved],
+      "attention",
+      expect.arrayContaining([expect.objectContaining({ reason: notRemovedYet(true) })]),
+    ]);
+  });
+
   it("while a slow save may still replace what the file has, though another change was saved", async () => {
     const all = await opened([], { offline: true }),
       file = all.slowly();
