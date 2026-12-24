@@ -6,7 +6,7 @@ Give your agent a small job first. Here you'll build a guest list for a trip and
 
 - Use **+ → Room** for canvas updates. People you invite to the canvas can read earlier messages. In an unshared Room, choose **Add to message** to ask a local agent once. Mentioning an agent or replying to its message can also start it.
 - Use **Ask my agent** on a message for a private question. You can copy the answer or add it to an unsent Room draft.
-- Use **+ → New thread** or **Link thread** to work in T3 Code. Choose a project and send a first message, or pick an existing thread. Add more widgets to follow separate tasks. Each shows recent messages, with related threads in **…**. Answer questions in the widget or open T3 Code for approvals and private prompts. The agent runs with its project's permissions. It can work outside the canvas.
+- Use **+ → New thread** or **Link thread** to work in T3 Code. Choose a project and send a first message, or pick an existing thread. Add more widgets to follow separate tasks. Each shows recent messages, with related threads in **…**. Answer questions in the widget or open T3 Code for approvals and private prompts. When a thread needs you, a Notice on this computer takes you to its widget, even on a settled canvas. The agent runs with its project's permissions. It can work outside the canvas.
 
 Thread widgets stay on this device. Removing one leaves its thread in T3 Code. Sharing a canvas leaves out these widgets. For a separate invitation, open the thread in T3 Code and use [Share with guest](https://github.com/pingdotgg/t3code/blob/a51d631f74308794d281878fb1e8234741c59d5d/docs/user/guest-links.md). Review guest suggestions in T3 Code and choose **Send** or **Dismiss**.
 
