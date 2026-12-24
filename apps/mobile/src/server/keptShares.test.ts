@@ -538,4 +538,54 @@ describe("keptShares", () => {
     expect(shared.marker()).not.toBeNull();
     expect(shared.marker()).not.toBe(before);
   });
+
+  it("deletes a damaged store and its files at Sign out only once the person agreed", async () => {
+    const disk = keptDisk();
+    const shared = shareFolder();
+    const phone = launch(disk, shared, signedIn("ana"));
+    await settle(phone.shares);
+    shared.share("anas-file");
+    disk.crash();
+    writeFileSync(disk.path, "not a database, but long enough to be read as one".repeat(100));
+    const next = launch(disk, shared, signedIn("ana"));
+    const outbox = createOutbox({ store: next.store, deleting: around(next.shares) });
+    outbox.follow(next.account);
+    await vi.waitFor(() => expect(outbox.state().status).toBe("damaged"));
+    const destroy = vi.spyOn(next.store, "destroy");
+    const leave = vi.fn(async () => undefined);
+    await expect(outbox.signOut(leave)).rejects.toThrow();
+    expect(destroy).not.toHaveBeenCalled();
+    expect(leave).not.toHaveBeenCalled();
+    expect(shared.files.size).toBe(1);
+    await vi.waitFor(() => expect(outbox.state().status).toBe("damaged"));
+    outbox.agreeToDestroy();
+    await outbox.signOut(leave);
+    expect(destroy).toHaveBeenCalledTimes(1);
+    expect(leave).toHaveBeenCalledWith(null);
+    expect(shared.files.size).toBe(0);
+  });
+
+  it("ends a share as last asked, while a Discard of its capture is still under way", async () => {
+    for (const later of [true, false]) {
+      const disk = keptDisk();
+      const shared = shareFolder();
+      const phone = launch(disk, shared, signedIn("ana"));
+      await settle(phone.shares);
+      shared.share("s-1");
+      await phone.refresh();
+      const queue = createCaptureQueue({ store: phone.store });
+      queue.follow(phone.account);
+      disk.failCommits = { match: /DELETE FROM shares/, lands: true };
+      const capture = { workspaceId: "ws-1", body: "s-1", kind: "note", share: "s-1" } as const;
+      await expect(queue.enqueue({ ...capture, requestId: "r-1" })).rejects.toThrow();
+      disk.failCommits = null;
+      const back = { id: "s-1", payload: encodeShare({ text: "s-1", title: "" }) };
+      await Promise.all([
+        queue.discard("r-1", later ? undefined : back),
+        queue.discard("r-1", later ? back : undefined),
+      ]);
+      expect(rows(disk)).toHaveLength(later ? 1 : 0);
+      expect(disk.sql("SELECT request_id FROM captures")).toEqual([]);
+    }
+  });
 });
