@@ -312,7 +312,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         } catch (error) {
           if (needed && error instanceof SyncRelayQuotaExceededError)
             throw new DatasetStorageFullError(
-              "This Collection can't open because this workspace has reached its storage limit. Its owner needs to free up space.",
+              "This Collection can't open because this workspace has reached its storage limit. Its owner can permanently delete a Collection they don't need, or ask whoever runs the server for more room.",
               { cause: error },
             );
           throw error;
@@ -1231,8 +1231,9 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       accountCheckpointStage(_auth, allocation) {
         account(allocation.scope.workspaceId, allocation.scope.datasetId, allocation.bytes);
       },
-      accountMetadata(_auth, allocation) {
-        account(allocation.workspaceId, allocation.datasetId, allocation.bytes);
+      accountMetadata(_auth, { workspaceId, datasetId, bytes, archiving }) {
+        // An owner with no room left archives a Collection before deleting it to make some.
+        account(workspaceId, datasetId, bytes, false, archiving && (() => {}));
       },
       wakeAutomations(scope, failed) {
         for (const wake of automationListeners) wake(scope.workspaceId, failed);

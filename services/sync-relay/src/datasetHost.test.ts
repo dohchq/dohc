@@ -6,7 +6,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { type AppDatasetBinding, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import { resolveAppDatasetCapability } from "@dohc/security-contract/dataset-authorization";
-import { fixture as appFixture, limits, owner } from "./datasetTestFixture";
+import { fixture as appFixture, limits, owner, pushFile } from "./datasetTestFixture";
 import type { AppBackendAuth } from "./appBackendAuthority";
 import { type AppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import { disableAppPublication } from "./storage/publications";
@@ -16,7 +16,11 @@ import {
   type RelayDatasetHost,
   type RelayDatasetHostOptions,
 } from "./datasetHost";
-import { ACCOUNT_STORAGE_BYTES_SQL, writeAccountPlan } from "./storage/accountPlans";
+import {
+  ACCOUNT_STORAGE_BYTES_SQL,
+  readAccountPlan,
+  writeAccountPlan,
+} from "./storage/accountPlans";
 import { workspaceUsageBytes } from "./storage/workspaces";
 import {
   fenceAccount,
@@ -1380,7 +1384,7 @@ const leaveAccountFree = (f: Fixture, free: number) =>
     storageQuotaBytes: accountBytes(f) + free,
     maxWorkspaces: null,
     maxPublications: null,
-    updatedAtMs: 1,
+    updatedAtMs: (readAccountPlan(f.storage, "owner")?.updatedAtMs ?? 0) + 1,
   });
 
 /** A Collection with three changes no copy holds yet, in an account with no storage left. */
@@ -1418,12 +1422,43 @@ it("opens a Collection whose changes need a saved copy when its account has no s
   );
 });
 
+it("gets an account back under its limit when a Collection is permanently deleted, not a file", async () => {
+  const f = await fullAccount();
+  const note = { path: "note.md", text: "A note. ".repeat(1024) };
+  leaveAccountFree(f, 64 * 1024);
+  pushFile(f.storage, "note", null, note);
+  leaveAccountFree(f, 0);
+  const limit = accountBytes(f);
+  await f.reopen();
+  await f.invoke(owner, id(6), {}, undefined, "read");
+  const over = accountBytes(f);
+  expect(over).toBeGreaterThan(limit);
+
+  // Sync history keeps a deleted file's contents.
+  pushFile(f.storage, "note", note, null);
+  await f.storage.collectUnreferencedBlobs("w", { nowMs: Date.now() });
+  expect(accountBytes(f)).toBeGreaterThanOrEqual(over);
+
+  // The workspace has no room left either.
+  leaveFree(f, 0);
+  f.host.archiveDataset(owner, scope);
+  const preview = f.host.deletePreview(owner, scope);
+  await f.host.deleteDataset(owner, {
+    ...scope,
+    expected: preview.cursor,
+    reviewToken: preview.reviewToken,
+    acknowledge: true,
+  });
+  expect(accountBytes(f)).toBeLessThan(limit);
+  pushFile(f.storage, "later", null, { path: "later.md", text: "Room again." });
+});
+
 it.each([
   {
     refused: "the workspace is close to its limit",
     prepare: (f: Fixture) => leaveFree(f, 6 * 1024 * 1024),
     words:
-      "This Collection can't open because this workspace has reached its storage limit. Its owner needs to free up space.",
+      "This Collection can't open because this workspace has reached its storage limit. Its owner can permanently delete a Collection they don't need, or ask whoever runs the server for more room.",
   },
   {
     refused: "the disk that holds the database is nearly full",
