@@ -331,7 +331,11 @@ pub(crate) fn read_stat_hints(
     store_folder: &Path,
     workspace_id: &str,
 ) -> (StatHints, Option<[u8; 32]>) {
-    match read_sidecar(store_folder, STAT_HINTS_FILE_NAME) {
+    match read_sidecar(
+        store_folder,
+        STAT_HINTS_FILE_NAME,
+        MAX_STAT_HINTS_FILE_BYTES,
+    ) {
         Ok(Some(bytes)) => match decode(&bytes, workspace_id) {
             Some(hints) => {
                 let digest = digest_of(&bytes);
@@ -353,7 +357,11 @@ pub(crate) fn read_stat_hints(
 /// The bytes of the sidecar `name` in `store_folder`, or `None` when there
 /// is none. A link at the folder, `.dohc` or the file, anything but a
 /// regular file, and a file past the size bound are errors.
-pub(crate) fn read_sidecar(store_folder: &Path, name: &str) -> std::io::Result<Option<Vec<u8>>> {
+pub(crate) fn read_sidecar(
+    store_folder: &Path,
+    name: &str,
+    max_bytes: u64,
+) -> std::io::Result<Option<Vec<u8>>> {
     if !store_folder_is_trusted(store_folder) {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
@@ -367,13 +375,11 @@ pub(crate) fn read_sidecar(store_folder: &Path, name: &str) -> std::io::Result<O
         return Err(std::io::ErrorKind::InvalidData.into());
     }
     let metadata = file.metadata()?;
-    if !metadata.file_type().is_file() || metadata.len() > MAX_STAT_HINTS_FILE_BYTES {
+    if !metadata.file_type().is_file() || metadata.len() > max_bytes {
         return Err(std::io::ErrorKind::InvalidData.into());
     }
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    (&mut file)
-        .take(MAX_STAT_HINTS_FILE_BYTES + 1)
-        .read_to_end(&mut bytes)?;
+    (&mut file).take(max_bytes + 1).read_to_end(&mut bytes)?;
     Ok(Some(bytes))
 }
 
@@ -385,6 +391,7 @@ pub(crate) fn write_stat_hints(store_folder: &Path, encoded: &[u8]) -> std::io::
         STAT_HINTS_FILE_NAME,
         STAT_HINTS_PENDING_NAME,
         encoded,
+        MAX_STAT_HINTS_FILE_BYTES,
     )
 }
 
@@ -397,8 +404,9 @@ pub(crate) fn write_sidecar(
     name: &str,
     pending_name: &str,
     encoded: &[u8],
+    max_bytes: u64,
 ) -> std::io::Result<()> {
-    if encoded.len() as u64 > MAX_STAT_HINTS_FILE_BYTES {
+    if encoded.len() as u64 > max_bytes {
         return Err(std::io::ErrorKind::InvalidInput.into());
     }
     if !store_folder_is_trusted(store_folder) {

@@ -12,6 +12,7 @@
 use crate::bounds::ScanBounds;
 use crate::error::FilesError;
 use crate::folder_names::HistoryFolders;
+use crate::identity::FileIdentity;
 use crate::scan::{FileEntry, ScanListing};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -29,27 +30,32 @@ pub struct ManifestEntry {
     pub mtime_ms: i64,
     /// Which file the path named when that scan read it, recorded only
     /// beside a non-zero `mtime_ms`. A hint, never part of the diff.
-    pub file_identity: Option<crate::identity::FileIdentity>,
+    pub file_identity: Option<FileIdentity>,
 }
 
 impl ManifestEntry {
-    /// Whether a file found at this entry's path with this size and mtime
-    /// still has the recorded hash, so its content need not be read. A file
-    /// moved over another can bring the same size and mtime, so an identity
-    /// read there now has to be the recorded one.
-    pub(crate) fn still_describes(
+    /// The recorded hash and the identity to keep beside it, when a file
+    /// found at this entry's path with this size and mtime still has that
+    /// hash, so its content need not be read. A file moved over another can
+    /// bring the same size and mtime, so an identity `found` there on
+    /// `volume`, the one where identities last, has to be the recorded one.
+    /// One that can't be compared isn't kept: it could be another file's.
+    pub(crate) fn hash_without_reading(
         &self,
         size: u64,
         mtime_ms: i64,
-        identity: Option<crate::identity::FileIdentity>,
-    ) -> bool {
-        mtime_ms != 0
+        found: Option<FileIdentity>,
+        volume: Option<u64>,
+    ) -> Option<(String, Option<FileIdentity>)> {
+        let found = found.filter(|found| found.is_on(volume));
+        let same = mtime_ms != 0
             && self.mtime_ms == mtime_ms
             && self.size == size
-            && identity.is_none_or(|found| {
+            && found.is_none_or(|found| {
                 self.file_identity
                     .is_some_and(|recorded| !recorded.replaced_by(found))
-            })
+            });
+        same.then(|| (self.sha256.clone(), found.or(self.file_identity)))
     }
 }
 
@@ -331,4 +337,31 @@ pub(crate) fn gone_untracked<'a>(
         })
         .cloned()
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A scan that can't tell which volume it is on keeps the hash, and the
+    /// next one that can still finds the file moved over it.
+    #[test]
+    fn a_hash_kept_unchecked_keeps_the_identity_it_was_read_with() {
+        let file = |inode| FileIdentity::Unix {
+            device: 7,
+            inode,
+            born_ns: 1,
+        };
+        let recorded = ManifestEntry {
+            size: 5,
+            sha256: "old".to_owned(),
+            mtime_ms: 9,
+            file_identity: Some(file(1)),
+        };
+        let kept = recorded.hash_without_reading(5, 9, Some(file(2)), None);
+        assert_eq!(kept, Some(("old".to_owned(), Some(file(1)))));
+        let found = |inode| recorded.hash_without_reading(5, 9, Some(file(inode)), Some(7));
+        assert_eq!(found(2), None);
+        assert_eq!(found(1), kept);
+    }
 }

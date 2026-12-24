@@ -954,8 +954,8 @@ const FILE_IDS: &str = ".dohc/engine/capture-file-ids";
 /// Capture remembers which file each settled path named, beside the stat
 /// hints, but never a secret or a file inside the racy-write fence. A reopen
 /// that reads neither note writes the same record from what it remembered.
-/// So does a reopen after the record is lost: a settled pass reads each
-/// note's identity again without hashing it.
+/// A reopen after the record is lost hashes each file again and writes the
+/// same record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn file_ids_name_each_settled_file_across_reopens() {
     let scratch = ScratchDir::new().expect("scratch");

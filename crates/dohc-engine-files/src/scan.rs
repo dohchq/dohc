@@ -325,20 +325,12 @@ impl Scanner {
         let mut post_hash: Vec<PostHashExpectation> = Vec::new();
         for candidate in &candidates.files {
             let hash = prior.get(&candidate.rel).and_then(|entry| {
-                entry
-                    .still_describes(
-                        candidate.size,
-                        candidate.mtime_ms,
-                        candidate.file_identity.filter(|found| found.is_on(volume)),
-                    )
-                    .then(|| {
-                        let file_identity = if cfg!(windows) {
-                            candidate.file_identity.or(entry.file_identity)
-                        } else {
-                            candidate.file_identity
-                        };
-                        (entry.sha256.clone(), file_identity)
-                    })
+                entry.hash_without_reading(
+                    candidate.size,
+                    candidate.mtime_ms,
+                    candidate.file_identity,
+                    volume,
+                )
             });
             if hash.is_none() {
                 inputs.push(HashInput {
@@ -1313,7 +1305,10 @@ mod scoped {
         }
 
         // Hash-reuse fast path: zero content open, preserving Unix birth-time identity refresh.
-        if prior_entry.still_describes(stat_size, stat_mtime_ms, None) {
+        if prior_entry
+            .hash_without_reading(stat_size, stat_mtime_ms, None, volume)
+            .is_some()
+        {
             let Ok(md) = std::fs::symlink_metadata(root.join(rel)) else {
                 return ProbeOne::Escalate;
             };
@@ -1328,17 +1323,15 @@ mod scoped {
                 return ProbeOne::Escalate;
             }
             let file_identity = FileIdentity::of_metadata(&md);
-            if prior_entry.still_describes(
-                stat_size,
-                stat_mtime_ms,
-                file_identity.filter(|found| found.is_on(volume)),
-            ) {
+            if let Some((sha256, file_identity)) =
+                prior_entry.hash_without_reading(stat_size, stat_mtime_ms, file_identity, volume)
+            {
                 return ProbeOne::Entry(FileEntry {
                     media_type: media_type_for_path(rel),
                     path: rel.to_owned(),
                     size: stat_size,
                     mtime_ms: stat_mtime_ms,
-                    sha256: prior_entry.sha256.clone(),
+                    sha256,
                     file_identity,
                 });
             }
@@ -1572,18 +1565,16 @@ mod scoped {
 
         // Hash-reuse fast path: attributes-only probe, zero content open.
         let file_identity = FileIdentity::of_file(&entry_file);
-        if prior_entry.still_describes(
-            stat_size,
-            stat_mtime_ms,
-            file_identity.filter(|found| found.is_on(volume)),
-        ) {
+        if let Some((sha256, file_identity)) =
+            prior_entry.hash_without_reading(stat_size, stat_mtime_ms, file_identity, volume)
+        {
             return ProbeOne::Entry(FileEntry {
                 media_type: media_type_for_path(rel),
                 path: rel.to_owned(),
                 size: stat_size,
                 mtime_ms: stat_mtime_ms,
-                sha256: prior_entry.sha256.clone(),
-                file_identity: file_identity.or(prior_entry.file_identity),
+                sha256,
+                file_identity,
             });
         }
 
