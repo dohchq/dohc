@@ -2,6 +2,7 @@ import { WRITE_ASSET_MAX_BYTES } from "../../ipc/bridgeConstants";
 import { CHAT_FILE_REFERENCES_MAX, type DohcDesktopBridge } from "../../ipc/bridgeContract";
 import { DROP_IMPORT_LIMITS } from "../../ipc/channels";
 import { generateAssetFilename } from "../editor/imagePaste";
+import { isUnanswered } from "../../ipc/errorWords";
 import { ipcErrorMessage } from "../ipcError";
 import { chatFolderWords } from "./chatFileLook";
 import type { AddMessageFiles } from "./MentionComposer";
@@ -132,7 +133,7 @@ export function createChatFileAdder(input: {
       report(ipcErrorMessage(error, "dohc could not add the files."), error, () => {
         void add(link, files);
       });
-      return false;
+      return isUnanswered(error);
     }
   };
   return add;

@@ -1011,19 +1011,6 @@ export function isActionRefused(error: unknown): boolean {
   return parse(error).code === ACTION_REFUSED;
 }
 
-const UNANSWERED = new Set<string | undefined>([
-  "WORKSPACE_UNAVAILABLE",
-  "DEADLINE_EXCEEDED",
-  "OVERLOADED",
-  "SESSION_EXPIRED",
-  "CANCELLED",
-]);
-
-/** The call got no answer, so nobody said no to it. */
-export function isUnanswered(error: unknown): boolean {
-  return UNANSWERED.has(parse(error).code);
-}
-
 /** The code an error carries, read back from the string main's IPC boundary sends. */
 export function refusalCode(error: unknown): string | undefined {
   return parse(error).code;
@@ -1268,6 +1255,14 @@ const FATAL_ENGINE_UNAVAILABLE = new Set([
 const TRANSIENT_PEEK_NAMES = wordSet(
   "EngineRequestDeadlineError EngineWorkspaceRetryDeadlineError EngineWorkspaceRebuildingError EngineWorkspaceFolderTimeoutError EngineRequestError EngineClientError PersistentRuntimeError CollectionServerUnreachableError DatasetReopenWaitError CollectionMoveUnfinishedError RelayUnreachableError RelayWorkspaceUnavailableError TimeoutError NetworkError",
 );
+const UNANSWERED_CODES = wordSet(
+  "WORKSPACE_UNAVAILABLE DEADLINE_EXCEEDED OVERLOADED SESSION_EXPIRED CANCELLED RELAY_NO_PROGRESS RELAY_INVALID_RESPONSE transport-error ETIMEDOUT ECONNRESET ECONNREFUSED ENOTFOUND EPIPE",
+);
+const UNANSWERED_NAMES = wordSet(
+  "EngineDaemonUnavailableError EngineRequestDeadlineError EngineWorkspaceRetryDeadlineError EngineWorkspaceRebuildingError EngineWorkspaceFolderTimeoutError EngineWorkspaceShuttingDownError EngineWorkspaceSessionsClosedError CollectionServerUnreachableError DatasetReopenWaitError RelayUnreachableError AbortError TimeoutError NetworkError",
+);
+const UNANSWERED_MESSAGE =
+  /^The workspace engine is (?:not running|unavailable)|\b(?:timed out|fetch failed|failed to fetch|network (?:error|failure|request failed)|temporarily unavailable|ECONN\w+|ETIMEDOUT|failed \(5\d\d\))/i;
 const PERMANENT_PEEK_MESSAGE =
   /\b(?:outside\b.*(?:shared|scope|workspace)|no longer available|not found|does not exist|no such file|forbidden|unauthorized|permission|access (?:denied|ended|changed|refused)|not permitted|not allowed|owner only|open the original workspace|not a (?:detected )?app|collection reference broken|collection source unavailable|version changed)\b/i;
 const TRANSIENT_PEEK_PLAIN_EXACT = new Set([
@@ -1276,6 +1271,20 @@ const TRANSIENT_PEEK_PLAIN_EXACT = new Set([
 ]);
 const TRANSIENT_PEEK_PLAIN_MESSAGE =
   /^The workspace engine is not running\.?$|^The workspace engine is unavailable\.?|\b(?:timed? ?out|timeout|overloaded|network(?: error| request failed| failure)?|fetch failed|failed to fetch|temporarily unavailable|ECONN\w*|ETIMEDOUT|EBUSY|EAGAIN)\b/i;
+
+/** The call got no answer, or none about what it asked, so nobody said no to it. */
+export function isUnanswered(error: unknown): boolean {
+  const { name, code, message, stopped } = parse(error);
+  if (stopped !== undefined || UNANSWERED_NAMES.has(name)) return true;
+  if (code !== undefined)
+    return (
+      UNANSWERED_CODES.has(code) ||
+      (name === "PersistentRuntimeError" && /^(?:worker|queue)_/.test(code)) ||
+      // An automation's own wait, as for the computer that runs it.
+      (name === "Error" && /^(?:busy|engine|roster|held|moved)$/.test(code))
+    );
+  return (name === "Error" || name === "TypeError") && UNANSWERED_MESSAGE.test(message);
+}
 
 export function isTransientPeekReadError(error: unknown): boolean {
   const { name, code, message } = parse(error);

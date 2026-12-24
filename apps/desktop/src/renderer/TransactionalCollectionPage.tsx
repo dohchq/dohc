@@ -1087,8 +1087,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       onSettled: props.onSettled,
       confirmed,
       dropped,
-      denied: (write) =>
-        refused({ recordId: write.record?.key, fields: Object.keys(write.values) }),
+      denied: (write, fields) => refused({ recordId: write.record?.key, fields }),
       unconfirmed,
       queuedOffline,
       read: readForQueue,

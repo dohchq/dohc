@@ -79,7 +79,7 @@ import { z } from "zod";
 import { canvasNumberKey } from "../../shortcuts/canvasNumberKey";
 import { bridge } from "../bridge";
 import { activityAffectsFiles } from "../../ipc/bridgeConstants";
-import { isWorkFileRefused, readError } from "../../ipc/errorWords";
+import { isUnanswered, isWorkFileRefused, readError } from "../../ipc/errorWords";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import { deferCalendarDate } from "../collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "../fieldRemoval";
@@ -165,7 +165,7 @@ import {
   type CanvasStageHandle,
 } from "./CanvasStage";
 import { CanvasZoom } from "./CanvasZoom";
-import { importCanvasFiles, refuseAdd } from "./canvasImport";
+import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile, FileWidget } from "./CanvasFile";
 import { IntakeDeliveryMonitor } from "./intakeDeliveryMonitor";
 import {
@@ -243,7 +243,7 @@ import { endTypeAhead, isTypingAhead, takeTypeAhead, type TypeAheadHold } from "
 import "./shell.css";
 
 type CanvasActions = Required<
-  Pick<CanvasContext, "open" | "openSettings" | "openChat" | "changeView">
+  Pick<CanvasContext, "open" | "openSettings" | "openChat" | "changeView" | "refuseAdd">
 >;
 
 type Props = {
@@ -953,12 +953,11 @@ function Desk({
               : "Could not move the thread.",
           cause,
         );
-      refuseOn(
-        canvasId,
-        changes.flatMap(({ linkId }, i) =>
-          saves[i]!.status === "rejected" ? ["thread:" + linkId] : [],
-        ),
-      );
+      const refused = changes.flatMap(({ linkId }, i) => {
+        const save = saves[i]!;
+        return save.status === "rejected" && !isUnanswered(save.reason) ? ["thread:" + linkId] : [];
+      });
+      if (refused.length) refuseOn(canvasId, refused);
     }
     return {
       done: changes.filter((_, i) => {
@@ -970,7 +969,8 @@ function Desk({
   }
   // Shakes what could not be changed on the canvas in front, or Add when none of it is in view.
   function refuseOn(canvas: string, ids: readonly string[]) {
-    if (live.current && selected.current === canvas && !stage.current?.refuse(ids)) refuseAdd();
+    if (live.current && selected.current === canvas && !stage.current?.refuse(ids))
+      refuse(document.querySelector(".cv-add-button"));
   }
   // Makes this person's change and keeps it for Undo. A change that came from elsewhere goes through `edit`.
   // Adding something that opens is not kept: Undo would close an app or web page in use without a word.
@@ -2381,7 +2381,7 @@ function Desk({
         if (source.kind !== "browser") return [source];
         const url = cleanStartPageUrl(source.url);
         if (!url) {
-          refuseAdd();
+          refuseOn(canvas, []);
           report(`dohc can’t place this web address. ${LIMIT}`);
         } else fullUrls.push(source.url);
         return url ? [{ ...source, url }] : [];
@@ -2405,7 +2405,7 @@ function Desk({
           if (result.status === "rejected") {
             // Trying again repeats the refusal, so there is no Try again.
             const refused = isWorkFileRefused(result.reason);
-            refuseAdd();
+            if (!isUnanswered(result.reason)) refuseOn(canvas, []);
             report(
               refused
                 ? (readError(result.reason).words ?? "")
@@ -2533,6 +2533,7 @@ function Desk({
         }
       },
       openChat: (target) => openChatTarget(target),
+      refuseAdd: () => refuseOn(canvas, []),
       changeView: (key, view, defer) => {
         if (defer) return deferCalendarDate(defer, layout, key, edit);
         edit(canvas, (v) => changeView(v, key, view));
@@ -2578,6 +2579,7 @@ function Desk({
     try {
       reference = await referenceFor(workspaceId, chosen);
     } catch (cause) {
+      if (!isUnanswered(cause)) refuseOn(target.canvas, [target.card]);
       report("Couldn’t point the widget at " + sourceName(chosen) + ".", cause, () =>
         pointWidgetAt(target, chosen),
       );
@@ -2819,6 +2821,7 @@ function Desk({
       };
       const stable: CanvasActions = {
         open: (...args) => refreshLatest()?.open(...args) ?? Promise.resolve(),
+        refuseAdd: () => refreshLatest()?.refuseAdd(),
         openSettings: (action) => refreshLatest()?.openSettings(action),
         openChat: (target) => refreshLatest()?.openChat?.(target),
         changeView: (key, view, defer) => {
@@ -4310,6 +4313,7 @@ const CanvasLayer = memo(function CanvasLayer({
       const d = deskRef.current;
       // A key gives no warning, so an app or web page in use stays.
       const ids = input ? all.filter((id) => !d.isOpen(canvas, id)) : all;
+      if (ids.length < all.length) stageRef?.current?.refuse(all.filter((id) => !ids.includes(id)));
       if (!ids.length) return;
       d.removeWidgets(
         canvas,

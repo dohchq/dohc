@@ -283,7 +283,7 @@ function LiveBrowser(props: Props) {
           onTitle?.(safeBrowserTitle(event.title, at) || hostOf(at));
         } else if (event.kind === "download-blocked") {
           const page = here.current.url;
-          refuseWidget(address.current);
+          if (event.asked) refuseWidget(address.current);
           ctx.report(
             `dohc did not download ${event.filename}. Download it from your own browser.`,
             undefined,

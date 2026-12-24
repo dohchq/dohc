@@ -6,7 +6,6 @@ import { CanvasFooter, clipBrowserToNote, createMarkdown, pasteOnCanvas } from "
 import { holdTypeAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import type { CanvasContext } from "./types";
 import type { MenuEntry } from "../ui/Menu";
-import { recordShakes } from "../shakes.testSupport";
 
 afterEach(() => {
   cleanup();
@@ -29,6 +28,7 @@ function context(
     open: vi.fn(),
     refresh: vi.fn(),
     report: vi.fn(),
+    refuseAdd: vi.fn(),
   } as unknown as CanvasContext & { open: ReturnType<typeof vi.fn> };
 }
 
@@ -203,13 +203,9 @@ it("lets go of typing when creation fails, after a press elsewhere, in a field, 
   const failing = context(async () => {
     throw new Error("disk full");
   });
-  const add = document.body.appendChild(document.createElement("button"));
-  add.className = "cv-add-button";
-  const shaken = recordShakes();
   await createMarkdown(failing);
   expect(failing.report).toHaveBeenCalledOnce();
-  expect(shaken).toEqual([add]);
-  add.remove();
+  expect(failing.refuseAdd).toHaveBeenCalledOnce();
   expect(fireEvent.keyDown(document.body, { key: "a" })).toBe(true);
 
   const ctx = context(() => new Promise(() => undefined));

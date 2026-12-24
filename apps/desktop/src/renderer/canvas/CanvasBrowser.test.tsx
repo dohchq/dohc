@@ -59,6 +59,7 @@ function context(): CanvasContext {
     revision: 0,
     open: vi.fn(),
     report: vi.fn(),
+    refuseAdd: vi.fn(),
     notice: vi.fn(),
     refresh: vi.fn(),
     openSettings: vi.fn(),
@@ -166,6 +167,23 @@ it("keeps a running page on its first address and profile, and closes it when it
     workspaceId: "home",
     viewId: viewId(),
   });
+});
+
+it("shakes the widget for a download the person's own click began, not one the page began", async () => {
+  render(
+    <div className="cv-card">
+      <div className="cv-head" />
+      {browser(context(), { running: true })}
+    </div>,
+  );
+  await act(async () => {});
+  const blocked = (asked: boolean) =>
+    act(() => emit({ viewId: viewId(), kind: "download-blocked", filename: "a.zip", asked }));
+  const shaken = recordShakes();
+  blocked(false);
+  expect(shaken).toEqual([]);
+  blocked(true);
+  expect(shaken).toEqual([document.querySelector(".cv-head")]);
 });
 
 it("follows the page and navigates only to an address it can open", async () => {

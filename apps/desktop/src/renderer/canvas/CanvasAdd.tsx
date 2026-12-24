@@ -36,6 +36,7 @@ import { activityAffectsFiles } from "../../ipc/bridgeConstants";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import {
   HELD_COLLECTIONS_REFUSALS,
+  isUnanswered,
   KEEPABLE_COLLECTIONS_REFUSALS,
   readCollectionsRefusal,
 } from "../../ipc/errorWords";
@@ -218,7 +219,7 @@ function NewFolder({
         ctx.report("Could not create the folder.", cause);
         return;
       }
-      refuse(field.current);
+      if (!isUnanswered(cause)) refuse(field.current);
       setError(ipcErrorMessage(cause, "Could not create the folder."));
       setBusy(false);
     }
@@ -320,7 +321,7 @@ function NewList({
       ctx.refresh();
       setRetry(plan);
       setError(cause);
-      refuse(field.current);
+      if (!isUnanswered(cause)) refuse(field.current);
       setBusy(false);
     }
   }

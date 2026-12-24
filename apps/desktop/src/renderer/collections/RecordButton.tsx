@@ -91,6 +91,9 @@ export function RecordButton(props: {
     return seen;
   };
   const key = JSON.stringify([props.field, props.recordId]);
+  // The panel can step to another record before a press is answered.
+  const now = useRef(key);
+  now.current = key;
   useEffect(() => {
     const mine = landers.get(props.buttons) ?? new Map<string, Set<{ current: () => boolean }>>();
     const shown = mine.get(key) ?? new Set();
@@ -113,7 +116,9 @@ export function RecordButton(props: {
           .map((each) => each.current())
           .includes(true),
     );
-    void pressed.then((refused) => refused && refuse(button.current));
+    void pressed.then((refused) => {
+      if (refused && now.current === key) refuse(button.current);
+    });
   };
   useEffect(() => {
     if (!running || !button.current || typeof IntersectionObserver === "undefined") return;
@@ -226,8 +231,9 @@ export function RecordButton(props: {
         aria-controls={asking !== null ? confirmId : undefined}
         onClick={() => {
           if (blocked) {
-            // One that runs or is still being checked has not said no.
-            if (!running && !checking && state?.kind !== "checking") refuse(button.current);
+            // One that runs, or that dohc has no answer about, has not said no.
+            if (!running && (state?.kind === "disabled" || state?.kind === "no-automation"))
+              refuse(button.current);
             return;
           }
           if (irreversible.length === 0) press();

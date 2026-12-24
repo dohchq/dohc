@@ -1219,9 +1219,9 @@ function CanvasStageInner(props: Props) {
     if (event.ctrlKey || event.metaKey) return;
     if (event.key === "Delete" || event.key === "Backspace") {
       const ids = selection().map((p) => p.id);
-      const on = grip && target.closest<HTMLElement>(".cv-card")?.dataset.cvId;
       if (!ids.length || !props.onRemove) {
-        if (on && !event.repeat) refuseWidgets(ids.length ? ids : [on]);
+        const on = grip && target.closest<HTMLElement>(".cv-card")?.dataset.cvId;
+        if (!event.repeat) refuseWidgets(ids.length ? ids : on ? [on] : []);
         return;
       }
       props.onRemove(ids, "key");
@@ -1353,7 +1353,18 @@ function CanvasStageInner(props: Props) {
     }
     const dir = directions[event.key];
     const id = target.closest<HTMLElement>(".cv-card")?.dataset.cvId;
-    if (id === expandedId && dir && !event.repeat && target.matches(".cv-grip"))
+    // A widget that fills the canvas stays where it is.
+    if (
+      expandedId &&
+      id === expandedId &&
+      (dir || event.key === "Delete" || event.key === "Backspace") &&
+      !event.repeat &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !gesture.current &&
+      !isTypingAhead() &&
+      target.matches(".cv-grip")
+    )
       refuseWidgets([expandedId]);
     if (
       expandedId ||

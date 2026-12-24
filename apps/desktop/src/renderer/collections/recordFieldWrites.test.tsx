@@ -10,7 +10,6 @@ import {
   CollectionFieldWriteHost,
   enqueueCollectionFieldWrite,
   hasPendingCollectionFieldWrites,
-  onCollectionWriteRefused,
   resetCollectionFieldWritesForTests,
   retryCollectionFieldWrite,
 } from "./recordFieldWrites";
@@ -174,13 +173,9 @@ describe("retained failures", () => {
   it("keeps the original value when the session cannot open, and shows it with no page mounted", async () => {
     docMock.current = engineDocState({ available: false });
     render(<CollectionFieldWriteHost />);
-    const refused = vi.fn();
-    const stop = onCollectionWriteRefused("ws-1", "tasks", refused);
     enqueue();
 
     await waitFor(() => expect(collectionWriteFailures()).toHaveLength(1));
-    expect(refused).toHaveBeenCalledExactlyOnceWith(CHANGE);
-    stop();
     expect(collectionWriteFailures()[0]?.change).toEqual(CHANGE);
     expect(hasPendingCollectionFieldWrites()).toBe(false);
 
@@ -193,5 +188,37 @@ describe("retained failures", () => {
     expect(screen.getByTestId("collection-write-discard").textContent).toBe(
       "Discard unsaved change",
     );
+  });
+
+  it("tells the page that made an edit when the answer is no, and not when none came", async () => {
+    render(<CollectionFieldWriteHost />);
+    const refused = vi.fn();
+    const attempt = async (doc: Partial<UseEngineDoc>) => {
+      docMock.current = engineDocState(doc);
+      const before = collectionWriteFailures().length;
+      const no = undefined;
+      act(() => {
+        enqueueCollectionFieldWrite(
+          "ws-1",
+          "tasks",
+          CHANGE,
+          no,
+          no,
+          no,
+          no,
+          no,
+          false,
+          no,
+          refused,
+        );
+      });
+      await waitFor(() => expect(collectionWriteFailures()).toHaveLength(before + 1));
+    };
+    await attempt({ available: false });
+    expect(refused).not.toHaveBeenCalled();
+    const doc = new Y.Doc();
+    doc.getMap("frontmatter").set("id", "another record");
+    await attempt({ available: true, doc });
+    expect(refused).toHaveBeenCalledOnce();
   });
 });

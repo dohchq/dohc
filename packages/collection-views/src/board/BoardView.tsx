@@ -485,7 +485,10 @@ const BoardCard = memo(function BoardCard({
       }`}
       onPointerDown={(event) => {
         dragged.current = false;
-        if (!canDrag) refuseDrag(event, event.currentTarget);
+        if (!canDrag)
+          refuseDrag(event, event.currentTarget, () => {
+            dragged.current = true;
+          });
       }}
       onClick={
         onOpen

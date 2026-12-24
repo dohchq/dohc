@@ -1,7 +1,7 @@
 import { Plus, Search, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
-import { isPathTaken } from "../../ipc/errorWords";
+import { isPathTaken, isUnanswered } from "../../ipc/errorWords";
 import { refuse } from "../reducedMotion";
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
@@ -119,7 +119,7 @@ export function CanvasHomeFilesModal(props: {
           used.add(relativePath.toLowerCase());
           continue;
         }
-        refuse(newNote.current);
+        if (!isUnanswered(cause)) refuse(newNote.current);
         setError(ipcErrorMessage(cause, "Could not create that note."));
         setBusy(false);
         return;

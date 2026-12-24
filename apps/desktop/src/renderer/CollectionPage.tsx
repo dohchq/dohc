@@ -77,7 +77,6 @@ import {
   currentCollectionWriteLineage,
   EDITS_PAUSED_MESSAGE,
   enqueueCollectionFieldWrite,
-  onCollectionWriteRefused,
   type CollectionFieldUndo,
   retainUnsavedCollectionRecord,
   retainUnsavedFieldText,
@@ -202,6 +201,8 @@ export interface NewRecordOptions {
     partial?: boolean;
     /** The record a failed resume belongs to. Its only retry is that resume. */
     recordId?: string;
+    /** No answer came, as with no connection, so nothing said no. */
+    unanswered?: boolean;
   }): boolean;
 }
 
@@ -753,6 +754,8 @@ export function CollectionPage({
     },
     [makeNewRecord, seen],
   );
+  const pageAnchor = useRef<HTMLDivElement | null>(null);
+  const refused = useRefusals(pageAnchor);
   const enqueueCellChange = useCallback(
     // `settled`: the write landed, or is kept in the list of unsaved changes with its value. It runs once.
     (
@@ -809,10 +812,11 @@ export function CollectionPage({
         },
         opensNewRecord,
         undoing,
+        () => refused({ recordId: change.recordId, fields: [change.field] }),
       );
       return editId;
     },
-    [workspaceId, collectionPath, lineage, seen],
+    [workspaceId, collectionPath, lineage, seen, refused],
   );
   // File and version operations disable new edits until their paths settle.
   const writesPaused = useCollectionWritesPaused(workspaceId);
@@ -825,15 +829,6 @@ export function CollectionPage({
   };
   const undoByKey = useRef((): boolean => false);
   const stopUndoKeys = useRef<(() => void) | null>(null);
-  const pageAnchor = useRef<HTMLDivElement | null>(null);
-  const refused = useRefusals(pageAnchor);
-  useEffect(
-    () =>
-      onCollectionWriteRefused(workspaceId, collectionPath, ({ recordId, field }) =>
-        refused({ recordId, fields: [field] }),
-      ),
-    [workspaceId, collectionPath, refused],
-  );
   // The frame holds the record panel too, where an edit can leave focus.
   const setPageAnchor = useCallback((node: HTMLDivElement | null) => {
     pageAnchor.current = node;
@@ -922,8 +917,8 @@ export function CollectionPage({
         },
         {
           open: false,
-          onFailure: () => {
-            refused({});
+          onFailure: ({ unanswered }) => {
+            if (!unanswered) refused({});
             return false;
           },
         },
@@ -976,8 +971,9 @@ export function CollectionPage({
       retry: (() => void) | null,
       left?: { field: string; text: string },
       made = false,
+      unanswered = false,
     ) => {
-      refused({});
+      if (!unanswered) refused({});
       if (collectionChangeShell(workspaceId)) {
         const message = made
           ? `${reason} You typed: ${typed}`
@@ -1057,7 +1053,7 @@ export function CollectionPage({
             ended();
             // A record with nothing typed in it has nothing to keep, so the shell reports it as it does any creation.
             if (typed === "") {
-              refused({});
+              if (!failure.unanswered) refused({});
               return false;
             }
             // No row is left to say why, so what it held is kept with the failure. A file that exists and is not
@@ -1070,6 +1066,7 @@ export function CollectionPage({
               failure.retry ?? (failure.partial ? null : () => void save(values, made)),
               undefined,
               failure.partial,
+              failure.unanswered,
             );
             return true;
           },

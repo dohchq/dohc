@@ -114,9 +114,9 @@ export interface WriteQueueHost
   dropped(write: QueuedWrite, reason: string, refused: boolean): boolean;
   /**
    * The answer to a change this page made was no, for a reason of the change's own. Never for one
-   * that found no connection or may have saved.
+   * that found no connection or may have saved. `fields` leaves out what the person has replaced since.
    */
-  denied?(write: QueuedWrite): void;
+  denied?(write: QueuedWrite, fields: readonly string[]): void;
   unconfirmed(write: QueuedWrite): void;
   /** An in-flight write moved into the offline queue after a never-sent refusal, so a waiting form can close. */
   queuedOffline?(write: QueuedWrite): void;
@@ -846,7 +846,7 @@ export class WriteQueue {
     this.outcome();
     for (const write of queued) {
       const ranNothing = !write.doubted && !write.request;
-      this.drop(write, HOST_EPOCH_RESET, { refused: true, ranNothing, denied: ranNothing });
+      this.drop(write, HOST_EPOCH_RESET, { refused: true, ranNothing });
     }
     this.lastPersistedJson = null;
     this.changed();
@@ -1831,6 +1831,17 @@ export class WriteQueue {
       );
   }
 
+  /** Whether a change to the cell made after `id`, sent or kept, took its place. */
+  private replaced(id: number, key: string, fieldId: string): boolean {
+    return (
+      (this.held.get(key)?.get(fieldId)?.id ?? 0) > id ||
+      this.writes.some(
+        (later) =>
+          later.id > id && later.record?.key === key && Object.hasOwn(later.values, fieldId),
+      )
+    );
+  }
+
   /**
    * Takes a change out for good. What the person gave stays for them: in a
    * page's form that shows why, on its cells, or, for a new record or a
@@ -1857,7 +1868,11 @@ export class WriteQueue {
     // The page that made the change shows how it ended. Another page takes it, as by opening a new record's form again, only once that page has closed.
     const from = this.madeBy.get(write),
       maker = from && [...this.pages].find((page) => page.view === from);
-    if (denied) maker?.host?.denied?.(write);
+    const given = Object.keys(write.values);
+    const latest = given.filter(
+      (fieldId) => !write.record || !this.replaced(write.id, write.record.key, fieldId),
+    );
+    if (denied && (latest.length || !given.length)) maker?.host?.denied?.(write, latest);
     if (
       maker
         ? maker.host?.dropped(write, reason, refused)
@@ -1892,16 +1907,7 @@ export class WriteQueue {
     const { key, id } = write.record;
     for (const [fieldId, typed] of fields) {
       // A later change to the cell, or a later value kept on it, replaced this one.
-      if (
-        (this.held.get(key)?.get(fieldId)?.id ?? 0) > write.id ||
-        this.writes.some(
-          (later) =>
-            later.id > write.id &&
-            later.record?.key === key &&
-            Object.hasOwn(later.values, fieldId),
-        )
-      )
-        continue;
+      if (this.replaced(write.id, key, fieldId)) continue;
       const fieldName =
         this.rules?.fields.find((field) => field.fieldId === fieldId)?.name ?? typed.under.name;
       const seen = write.seen?.[fieldId];

@@ -60,7 +60,7 @@ const record = makeRecord("rec-a", [
 /** Presses `target`, moves by `by` pixels, and lets go. */
 function drag(target: Element, by: number, end: "pointerUp" | "pointerCancel" = "pointerUp") {
   fireEvent.pointerDown(target, { button: 0, pointerId: 1, clientX: 10, clientY: 10 });
-  fireEvent.pointerMove(window, { pointerId: 1, clientX: 10 + by, clientY: 10 });
+  fireEvent.pointerMove(window, { pointerId: 1, buttons: 1, clientX: 10 + by, clientY: 10 });
   fireEvent[end](window, { pointerId: 1, clientX: 10 + by, clientY: 10 });
 }
 
@@ -134,14 +134,21 @@ it("shakes an editor that holds a value it cannot save, and not on Escape", () =
   expect(shaken).toEqual([]);
 });
 
+it("shakes a checkbox nobody may change when it is pressed", () => {
+  const box = table({}).cell("done").querySelector("input")!;
+  fireEvent.pointerDown(box, { button: 0 });
+  expect(shaken).toEqual([box]);
+});
+
 it.each(["board", "calendar"])("shakes a record dragged on a %s that cannot move it", (kind) => {
+  const open = vi.fn();
   render(
     kind === "board" ? (
       <BoardView
         schema={schema}
         groups={[makeGroup("todo", [record])]}
         groupBy="status"
-        onOpenRecord={vi.fn()}
+        onOpenRecord={open}
       />
     ) : (
       <CalendarView schema={schema} records={[record]} dateField="due" />
@@ -150,9 +157,15 @@ it.each(["board", "calendar"])("shakes a record dragged on a %s that cannot move
   const card = screen.getByText("Write the spec").closest("[data-record-id]")!;
   drag(card, 3);
   drag(card, 0, "pointerCancel");
+  // Let go over a web page, which the window does not hear.
+  fireEvent.pointerDown(card, { button: 0, pointerId: 1, clientX: 10, clientY: 10 });
+  fireEvent.pointerMove(window, { pointerId: 1, buttons: 0, clientX: 90, clientY: 10 });
   expect(shaken).toEqual([]);
   drag(card, 40);
   expect(shaken).toEqual([kind === "board" ? card : card.closest(".rbc-event")]);
+  // The click that ends the drag opens nothing.
+  fireEvent.click(card);
+  expect(open).not.toHaveBeenCalled();
 });
 
 it("shakes a value in a record's panel that a click cannot open", () => {

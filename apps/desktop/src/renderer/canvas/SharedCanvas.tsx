@@ -179,6 +179,9 @@ export function SharedCanvas(props: Props) {
   useCanvasListChanges(workspaceId, writable, changeReports);
 
   const stage = useRef<CanvasStageHandle>(null);
+  // Widgets whose move was refused, which shake once they are back in their place.
+  const [sentBack, setSentBack] = useState<readonly string[]>([]);
+  useEffect(() => void stage.current?.refuse(sentBack), [sentBack]);
   const onScreen = useRef<readonly Placement[]>([]);
   const { held, move } = useSharedMoves({
     enabled: canArrange,
@@ -198,11 +201,11 @@ export function SharedCanvas(props: Props) {
     },
     onChanged: (ids) => {
       report("This widget changed before your move was saved. Move it again if you still want to.");
-      stage.current?.refuse(ids);
+      setSentBack(ids);
     },
     onFailed: (error, ids) => {
       report("dohc could not move this widget.", error);
-      if (isActionRefused(error)) stage.current?.refuse(ids);
+      if (isActionRefused(error)) setSentBack(ids);
     },
   });
 

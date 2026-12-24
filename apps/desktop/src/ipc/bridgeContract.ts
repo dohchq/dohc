@@ -4252,7 +4252,13 @@ const CanvasInputEvent = z.strictObject({
   delta: z.number(),
 });
 const DownloadBlockedEvent = z
-  .object({ viewId: AppViewId, kind: z.literal("download-blocked"), filename: z.string() })
+  .object({
+    viewId: AppViewId,
+    kind: z.literal("download-blocked"),
+    filename: z.string(),
+    // The person's own click began it, rather than the page.
+    asked: z.boolean().optional(),
+  })
   .strict();
 const ExternalLinkEvent = z
   .object({ viewId: AppViewId, kind: z.literal("external-link"), url: z.string() })

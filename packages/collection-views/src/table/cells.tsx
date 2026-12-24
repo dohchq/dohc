@@ -534,7 +534,10 @@ function Checkbox({
       type="checkbox"
       disabled={onToggle === undefined}
       onPointerDown={(event) => {
-        if (!onToggle && event.button === 0) refuse(event.currentTarget);
+        // The copy of a value that was not saved is not the value itself.
+        if (onToggle || event.button !== 0 || event.currentTarget.closest("[data-cell-unsaved]"))
+          return;
+        refuse(event.currentTarget);
       }}
       onChange={() => {
         noteTick(box.current, !input.checked);

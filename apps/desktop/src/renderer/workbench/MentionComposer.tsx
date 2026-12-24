@@ -102,7 +102,7 @@ export type AddMessageFiles = ((
   link: (paths: readonly string[]) => number,
   files?: readonly File[],
 ) => Promise<boolean>) & {
-  // Answers whether every file came in.
+  // Answers false when dohc turned a file down.
   // The workspace folder copies go into, "" for the top one. With it the box
   // shows Attach files and says where a copy goes before it copies anything.
   readonly into?: string;

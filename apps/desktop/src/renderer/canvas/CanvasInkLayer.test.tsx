@@ -16,6 +16,7 @@ import type { Bounds, CameraLink, CanvasContext, Placement } from "./types";
 import { recordShakes } from "../shakes.testSupport";
 
 const drawing = vi.hoisted(() => ({
+  paths: ["Fair/Selection.png"],
   picture:
     vi.fn<
       (
@@ -52,7 +53,7 @@ vi.mock("./DrawingEditor", () => ({
   },
 }));
 vi.mock("../workbench/chatAttachments", () => ({
-  addChatFiles: async () => ({ paths: ["Fair/Selection.png"] }),
+  addChatFiles: async () => ({ paths: drawing.paths }),
 }));
 const files = vi.hoisted(() => ({ create: vi.fn(async (_: { initialText: string }) => {}) }));
 vi.mock("../bridge", () => ({ bridge: () => ({ createWorkspaceFile: files.create }) }));
@@ -88,6 +89,7 @@ const ctx = {
   versionEpoch: 0,
   channel: { id: "channel" },
   report: vi.fn(),
+  refuseAdd: vi.fn(),
   notice: vi.fn(),
   refresh: vi.fn(),
 } as unknown as CanvasContext;
@@ -264,6 +266,13 @@ it("asks in Room with only the selected marks and the labels inside them", async
   const shaken = recordShakes();
   fireEvent.click(ask);
   await waitFor(() => expect(shaken).toEqual([document.querySelector(".cv-ink-tools")]));
+  // Nor one too large to attach.
+  editor.selected = { ids: new Set([box.id]) };
+  drawing.paths = [];
+  const again = recordShakes();
+  fireEvent.click(ask);
+  await waitFor(() => expect(again).toEqual([document.querySelector(".cv-ink-tools")]));
+  drawing.paths = ["Fair/Selection.png"];
 });
 
 it("stays unsaved until every image is stored, though the file is open", async () => {

@@ -147,6 +147,7 @@ function context() {
     revision: 1,
     open,
     report,
+    refuseAdd: vi.fn(),
     refresh: vi.fn(),
     notice: vi.fn(),
     openSettings: vi.fn(),
@@ -177,12 +178,8 @@ it("leaves out a pasted picture too large to sync, and says how to add it", asyn
   const ctx = context();
   const image = new File([], "virtual", { type: "image/png" });
   Object.defineProperty(image, "size", { value: 10 * 1024 * 1024 + 1 });
-  const add = document.body.appendChild(document.createElement("button"));
-  add.className = "cv-add-button";
-  const shaken = recordShakes();
   await importCanvasFiles(ctx, [image]);
-  expect(shaken).toEqual([add]);
-  add.remove();
+  expect(ctx.refuseAdd).toHaveBeenCalledOnce();
   expect(api.writeWorkspaceAsset).not.toHaveBeenCalled();
   expect(ctx.open).not.toHaveBeenCalled();
   expect(ctx.report).toHaveBeenCalledWith(

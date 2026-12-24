@@ -104,7 +104,8 @@ export function CollectionRecordFieldWrite({
   onHeldDurably: (message: string) => void;
   // The change did NOT reach the engine: the queue must retain it. The full
   // state line to show, or null for the generic one.
-  onFailed: (message: string | null, recoveryOnly?: boolean) => void;
+  // `unanswered`: nothing was asked of the record, as with no connection, so nothing said no.
+  onFailed: (message: string | null, recoveryOnly?: boolean, unanswered?: boolean) => void;
   onWaiting?: (message: string | null) => void;
 }) {
   // The record's file is checked before its session opens, and the session's
@@ -126,7 +127,7 @@ export function CollectionRecordFieldWrite({
   const checkedClear = source.state === "clear" && session === "clear";
   useEffect(() => {
     if (source.state === "lossy" || session === "lossy") onFailed(LOSSY_RECORD_MESSAGE);
-    else if (source.state === "unreadable") onFailed(UNREAD_RECORD_MESSAGE);
+    else if (source.state === "unreadable") onFailed(UNREAD_RECORD_MESSAGE, false, true);
   }, [source.state, session, onFailed]);
   const applied = useRef(false);
   const sawSaving = useRef(false);
@@ -176,7 +177,7 @@ export function CollectionRecordFieldWrite({
     if (createOption === undefined || prepStarted.current || docState.opening) return;
     if (!docState.available || !docState.doc) {
       if (openWaiting) return;
-      onFailed(docState.sharedWaiting?.message ?? null);
+      onFailed(docState.sharedWaiting?.message ?? null, false, true);
       return;
     }
     if (docState.doc.getMap(FRONTMATTER_FIELD).get("id") !== change.recordId) {
@@ -279,7 +280,7 @@ export function CollectionRecordFieldWrite({
     if (!docState.available || !docState.doc) {
       // The open settled without a session (conflict, deletion, engine off).
       if (openWaiting) return;
-      onFailed(docState.sharedWaiting?.message ?? null);
+      onFailed(docState.sharedWaiting?.message ?? null, false, true);
       return;
     }
     const doc = docState.doc;
@@ -345,7 +346,7 @@ export function CollectionRecordFieldWrite({
     // state says nothing about the edit. Unless the engine already holds the
     // edit, fail it so Retry applies it again.
     if (docState.doc !== appliedDoc.current) {
-      if (lockedReport.current === null) onFailed(null);
+      if (lockedReport.current === null) onFailed(null, false, true);
       return;
     }
     if (docState.deletedWhileEditing || docState.readOnlyWhileEditing) {
@@ -431,6 +432,8 @@ export type CollectionFieldWrite = {
   opensNewRecord?: boolean;
   // An undo: finding its field changed since, it leaves the newer value and keeps nothing to retry.
   undo?: CollectionFieldUndo;
+  // The answer was no, now or after a retry.
+  onRefused?: () => void;
 };
 
 // A write that did NOT reach the engine, retained whole: the accepted value
@@ -498,26 +501,6 @@ const workspaceLineages = new Map<string, number>();
 const schemaMutations = new Map<symbol, { workspaceId: string }>();
 const schemaPreparations = new Map<number, AbortController>();
 const listeners = new Set<() => void>();
-type RefusedListener = (write: CollectionFieldWrite) => void;
-const refusedListeners = new Set<RefusedListener>();
-
-/** Hears each edit of one Collection at the moment dohc does not save it, never one kept from before. */
-export function onCollectionWriteRefused(
-  workspaceId: string,
-  collectionPath: string,
-  listener: (change: CollectionCellChange) => void,
-): () => void {
-  const hear: RefusedListener = (write) => {
-    if (write.workspaceId === workspaceId && write.collectionPath === collectionPath)
-      listener(write.change);
-  };
-  refusedListeners.add(hear);
-  return () => refusedListeners.delete(hear);
-}
-
-function refusedWrite(write: CollectionFieldWrite): void {
-  for (const listener of [...refusedListeners]) listener(write);
-}
 
 function settleNewRecordWrites(write: CollectionFieldWrite): void {
   if (!write.opensNewRecord) return;
@@ -723,7 +706,7 @@ export function setCollectionFieldWriteAccess(workspaceId: string, refusal: stri
         error: WRITE_NOT_SAVED_MESSAGE,
         waiting: null,
       });
-      refusedWrite(write);
+      write.onRefused?.();
     }
     queue = queue.filter(
       (write) => write.workspaceId !== workspaceId || write.id === appliedWrite?.id,
@@ -793,6 +776,7 @@ export function enqueueCollectionFieldWrite(
   onRetained?: () => void,
   opensNewRecord = false,
   undo?: CollectionFieldUndo,
+  onRefused?: () => void,
 ): boolean {
   nextWriteId += 1;
   const key = keyFor(workspaceId, collectionPath);
@@ -809,6 +793,7 @@ export function enqueueCollectionFieldWrite(
     onRetained,
     opensNewRecord,
     undo,
+    onRefused,
   };
   if (
     accessRefusals.has(workspaceId) ||
@@ -825,7 +810,7 @@ export function enqueueCollectionFieldWrite(
     statuses.set(key, { ...current, error: message });
     trimStatuses();
     notify();
-    refusedWrite(write);
+    onRefused?.();
     return false;
   }
   // A new write is a new attempt: clear the stale failure.
@@ -874,7 +859,12 @@ function completeCollectionFieldWrite(id: number, held: string | null = null): v
 // failures whole, so a retry can replay the exact accepted value and only an
 // explicit discard may drop it. The collection's status line repaints too,
 // for a page that is still mounted.
-function failCollectionFieldWrite(id: number, message: string | null, recoveryOnly = false): void {
+function failCollectionFieldWrite(
+  id: number,
+  message: string | null,
+  recoveryOnly = false,
+  unanswered = false,
+): void {
   const head = queue[0];
   if (head?.id !== id) return;
   if (appliedWrite?.id === id) appliedWrite = null;
@@ -886,14 +876,14 @@ function failCollectionFieldWrite(id: number, message: string | null, recoveryOn
     statuses.set(key, { ...current, error: UNDO_CHANGED_MESSAGE, waiting: null });
     head.onRetained?.();
     notify();
-    refusedWrite(head);
+    head.onRefused?.();
     return;
   }
   const line = message ?? WRITE_NOT_SAVED_MESSAGE;
   retainFailure(head, line, recoveryOnly);
   statuses.set(key, { ...current, error: line, waiting: null });
   notify();
-  refusedWrite(head);
+  if (!unanswered) head.onRefused?.();
 }
 
 type FailureRetry = "ready" | "paused" | "refused" | "never";
@@ -929,6 +919,7 @@ export function retryCollectionFieldWrite(id: number): void {
     failure.onRetained,
     failure.opensNewRecord,
     failure.undo,
+    failure.onRefused,
   );
 }
 
@@ -1543,8 +1534,8 @@ export function CollectionFieldWriteHost() {
           }}
           onSettled={() => completeCollectionFieldWrite(head.id)}
           onHeldDurably={(message) => completeCollectionFieldWrite(head.id, message)}
-          onFailed={(message, recoveryOnly) =>
-            failCollectionFieldWrite(head.id, message, recoveryOnly)
+          onFailed={(message, recoveryOnly, unanswered) =>
+            failCollectionFieldWrite(head.id, message, recoveryOnly, unanswered)
           }
         />
       )}

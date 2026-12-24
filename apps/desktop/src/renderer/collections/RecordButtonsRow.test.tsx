@@ -185,6 +185,7 @@ const checkAgain = () =>
 describe("RecordButtonsRow in an Edit share view", () => {
   it.each<[string, AutomationButtonState, string | null, boolean]>([
     ["cannot run", { kind: "disabled", reason: DENIED }, null, true],
+    ["could not be checked", { kind: "unchecked", reason: UNCHECKED }, null, false],
     ["is refused", READY, "You cannot run this.", true],
     ["finds no answer", READY, "DaemonRefusalError [WORKSPACE_UNAVAILABLE]: Not now.", false],
   ])("shakes a button pressed when it %s", async (_, state, failure, shakes) => {

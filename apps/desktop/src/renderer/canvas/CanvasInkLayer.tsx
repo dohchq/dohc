@@ -19,7 +19,6 @@ import { addChatFiles } from "../workbench/chatAttachments";
 import { hasBlockingModal } from "../modalFocus";
 import { refuse } from "../reducedMotion";
 import { useRequestSequence } from "../useRequestSequence";
-import { refuseAdd } from "./canvasImport";
 import { useColorScheme } from "../useColorScheme";
 import type { Retry } from "../ErrorBoundary";
 import { pointExcalidrawAtAppFonts } from "../excalidrawFonts";
@@ -438,7 +437,7 @@ export function CanvasInk(props: Props) {
 
   const tools = useRef<HTMLDivElement>(null);
   // The drawing covers the canvas, so its tools shake, or Add once they are gone.
-  const refuseDrawing = () => (tools.current ? refuse(tools.current) : refuseAdd());
+  const refuseDrawing = () => (tools.current ? refuse(tools.current) : ctx.refuseAdd());
   function attempt(action: () => void) {
     try {
       action();
@@ -545,7 +544,10 @@ export function CanvasInk(props: Props) {
       ]);
       if (!request.isCurrent(token)) return;
       const relativePath = attachment.paths[0];
-      if (!relativePath) throw Error("The picture could not be attached.");
+      if (!relativePath) {
+        refuseDrawing();
+        throw Error("The picture could not be attached.");
+      }
       const widgets = nearby.map(({ id, bounds, reference }, i) => ({
         number: i + 1,
         id,

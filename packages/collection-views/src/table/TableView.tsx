@@ -1721,7 +1721,10 @@ export function TableView({
    * the host's and the row is gone, and Enter starts the next row at once,
    * so the next key is typed in it.
    */
-  const commitNewRow = (enter: boolean): "none" | "removed" | "kept" | "sent" | "invalid" => {
+  const commitNewRow = (
+    enter: boolean,
+    escaped = false,
+  ): "none" | "removed" | "kept" | "sent" | "invalid" => {
     const host = contract.current;
     if (!newRow.row() || !newRecord || !host) return "none";
     if (editingDisabled) return "kept";
@@ -1731,7 +1734,8 @@ export function TableView({
       newRow.stop(stopped);
       const field = fieldsNow.current.find((entry) => entry.name === stopped.field);
       const row = newRowElement.current;
-      refuse(row?.querySelector(`[data-field="${CSS.escape(stopped.field)}"]`) ?? row);
+      if (!escaped)
+        refuse(row?.querySelector(`[data-field="${CSS.escape(stopped.field)}"]`) ?? row);
       if (!field) return "invalid";
       setEditing(null);
       setSelected({ recordId: NEW_RECORD_ROW, field: field.name });
@@ -1744,7 +1748,7 @@ export function TableView({
     return typed ? "sent" : "removed";
   };
   /** The cursor leaves the new row. False when a value that stops the save keeps it there. */
-  const leaveNewRow = () => commitNewRow(false) !== "invalid";
+  const leaveNewRow = (escaped = false) => commitNewRow(false, escaped) !== "invalid";
 
   const discardNewRow = () => {
     if (!newRow.row()) return;
@@ -1976,7 +1980,7 @@ export function TableView({
     if (key === "Escape") {
       // The row takes this Escape, so it is not the host's.
       event.stopPropagation();
-      if (leaveNewRow()) setSelected(null);
+      if (leaveNewRow(true)) setSelected(null);
       return;
     }
     const arrow = ARROWS[key];
@@ -2534,9 +2538,9 @@ export function TableView({
       }}
       onPaste={(event) => {
         if (event.target !== event.currentTarget || editing) return;
-        if (hasDraft || editingDisabled) return refuse(selectedCellElement());
         const raw = event.clipboardData.getData("text/plain");
         if (!raw) return;
+        if (hasDraft || editingDisabled) return refuse(selectedCellElement() ?? scrollRef.current);
         event.preventDefault();
         const text = raw.replace(/(?:\r\n?|\n)$/u, "");
         if (/[\t\r\n]/.test(text) || (!records.length && onPasteRows)) {

@@ -43,31 +43,35 @@ export function refuse(target: Element | null | undefined): void {
 
 /**
  * Shakes `target` once the press that `down` began becomes a drag, for something that cannot be
- * dragged. A press that stays a click does nothing.
+ * dragged. A press that stays a click does nothing. `dragged` hears that it became one.
  */
 export function refuseDrag(
   down: { button: number; pointerId: number; clientX: number; clientY: number },
   target: Element | null,
+  dragged?: () => void,
 ): void {
   if (down.button !== 0 || !target) return;
   const events = new AbortController();
   const { signal } = events;
-  const own = (then?: (event: PointerEvent) => void) => (event: PointerEvent) => {
-    if (event.pointerId !== down.pointerId) return;
-    if (then) then(event);
-    else events.abort();
+  const end = () => events.abort();
+  const own = (then: (event: PointerEvent) => void) => (event: PointerEvent) => {
+    if (event.pointerId === down.pointerId) then(event);
   };
   window.addEventListener(
     "pointermove",
     own((event) => {
+      // Let go where the window does not hear it, as over a web page.
+      if (!(event.buttons & 1)) return end();
       if (Math.hypot(event.clientX - down.clientX, event.clientY - down.clientY) < 5) return;
-      events.abort();
+      end();
+      dragged?.();
       refuse(target);
     }),
     { capture: true, signal },
   );
-  window.addEventListener("pointerup", own(), { capture: true, signal });
-  window.addEventListener("pointercancel", own(), { capture: true, signal });
+  window.addEventListener("pointerup", own(end), { capture: true, signal });
+  window.addEventListener("pointercancel", own(end), { capture: true, signal });
+  window.addEventListener("blur", end, { signal });
 }
 
 /** Shakes a value that a click would open for typing where the person may change it. */

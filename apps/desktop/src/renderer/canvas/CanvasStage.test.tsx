@@ -1401,10 +1401,14 @@ it("offers a move only on the widgets that can move, and shakes the title bar of
   const head = card("room").querySelector(".cv-head");
   const drag = (id: string) => {
     fireEvent.pointerDown(grip(id), { button: 0, clientX: 0, clientY: 0, pointerId: 1 });
-    fireEvent.pointerMove(grip(id), { button: 0, clientX: 90, clientY: 0, pointerId: 1 });
+    fireEvent.pointerMove(grip(id), { buttons: 1, clientX: 90, clientY: 0, pointerId: 1 });
   };
   fireEvent.keyDown(grip("room"), { key: "ArrowRight" });
   expect(shaken).toEqual([head]);
+  // Nothing here can be removed.
+  const kept = recordShakes();
+  fireEvent.keyDown(grip("room"), { key: "Delete" });
+  expect(kept).toEqual([head]);
   const dragged = recordShakes();
   drag("room");
   fireEvent.pointerUp(grip("room"), { button: 0, clientX: 90, clientY: 0, pointerId: 1 });

@@ -656,6 +656,25 @@ it("shakes a widget whose move Undo can no longer take back", async () => {
   seen.mockRestore();
 });
 
+it("keeps an app in use when Delete is pressed on it, and shakes it", async () => {
+  const home = await openHome([card]);
+  home.apps.set(reference, "garden");
+  await home.after(() => home.sync({ files: false }));
+  await waitFor(() => expect(home.appOpens).toEqual(["main"]));
+  const seen = vi
+    .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+    .mockReturnValue(new DOMRect(0, 0, 1000, 800));
+  const widget = () =>
+    document.querySelector<HTMLElement>(`[data-current-canvas] [data-cv-id="${card.id}"]`);
+  act(() => widget()!.querySelector<HTMLElement>(".cv-grip")!.focus());
+  const shaken = recordShakes();
+  fireEvent.keyDown(document.activeElement!, { key: "a", code: "KeyA", ctrlKey: true });
+  fireEvent.keyDown(document.activeElement!, { key: "Delete" });
+  await home.settle();
+  expect(shaken).toEqual([widget()!.querySelector(".cv-head")]);
+  seen.mockRestore();
+});
+
 it("keeps the Undo key to the version its steps were made in", async () => {
   const home = await openHome([card], undefined, "Cheaper trip");
   const widget = () => document.querySelector(`[data-current-canvas] [data-cv-id="${card.id}"]`);

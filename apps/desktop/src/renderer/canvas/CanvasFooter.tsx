@@ -15,14 +15,14 @@ import {
   Table2,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { isPathTaken } from "../../ipc/errorWords";
+import { isPathTaken, isUnanswered } from "../../ipc/errorWords";
 import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
 import { bridge } from "../bridge";
 import { refuse } from "../reducedMotion";
 import { isContextMenuKey } from "../ui/keys";
 import { Menu, type MenuEntry } from "../ui/Menu";
 import { registerMenuCloser } from "../ui/useDismiss";
-import { importCanvasFiles, refuseAdd } from "./canvasImport";
+import { importCanvasFiles } from "./canvasImport";
 import { useTabDrag } from "./tabDrag";
 import { holdTypeAhead, takeTypeAhead } from "./typeAhead";
 import { pageTitle, quoteExcerpt } from "./browserUrl";
@@ -126,7 +126,7 @@ export async function createMarkdown(
       }
       takeTypeAhead(hold);
       ctx.refresh();
-      refuseAdd();
+      if (!isUnanswered(cause)) ctx.refuseAdd();
       ctx.report("Couldn’t create a note.", cause, () => void createMarkdown(ctx, options));
       return;
     }

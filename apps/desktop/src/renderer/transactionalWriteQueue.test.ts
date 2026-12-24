@@ -608,8 +608,10 @@ describe("what a person has seen", () => {
     given.calls[0]!.answer.reject(stale());
     await vi.waitFor(() => expect(given.calls).toHaveLength(2));
     expect(given.onError).not.toHaveBeenCalled();
+    expect(given.denied).not.toHaveBeenCalled();
     given.calls[1]!.answer.reject(stale());
     await vi.waitFor(() => expect(given.onError).toHaveBeenCalledOnce());
+    expect(given.denied).toHaveBeenCalledOnce();
   });
 
   it("keeps a refused empty value when a read leaves its field out", async () => {

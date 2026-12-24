@@ -136,6 +136,8 @@ function PanelName(
   >,
 ) {
   const { canRename = false, onNameChange } = props;
+  // A new record's heading is no name to change.
+  const named = props.canRename !== undefined;
   const name = props.nameText ?? props.name;
   const [editing, setEditing] = useState(() => props.startRenaming === true && canRename);
   const input = useRef<HTMLInputElement>(null);
@@ -181,7 +183,10 @@ function PanelName(
   const shown = name.trim() === "" ? <span className="text-subtle">Untitled</span> : name;
   if (!editing && !canRename)
     return (
-      <h2 className={`${heading} whitespace-pre-wrap break-words`} onClick={refuseClick}>
+      <h2
+        className={`${heading} whitespace-pre-wrap break-words`}
+        onClick={named ? refuseClick : undefined}
+      >
         {shown}
       </h2>
     );
