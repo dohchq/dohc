@@ -786,7 +786,10 @@ export function createAccountOperationRoute(options: {
     if (browser) {
       const filling = new AbortController();
       const timer = setTimeout(() => {
-        if (copies.filling(route.workspaceId)) filling.abort();
+        if (!copies.filling(route.workspaceId)) return;
+        // The copy stays for the page's next try, a second later.
+        copies.hold(caller.userId, route.workspaceId, true);
+        filling.abort();
       }, FILLING_WAIT_MS);
       const found = await runPhoneSearch(
         { storage, copies },
@@ -794,7 +797,11 @@ export function createAccountOperationRoute(options: {
           owner,
           workspaceId: route.workspaceId,
           args,
-          visitor: { ...visitor, signal: AbortSignal.any([visitor.signal, filling.signal]) },
+          visitor: {
+            ...visitor,
+            signal: AbortSignal.any([visitor.signal, filling.signal]),
+            filled: true,
+          },
           authorize,
           opens: () => {
             const shown = fileSideOf({
@@ -819,7 +826,7 @@ export function createAccountOperationRoute(options: {
       )
         .catch(async (error: unknown) => {
           if (error instanceof SearchNeedsTextError) return "needs-text" as const;
-          if (!filling.signal.aborted || visitor.signal.aborted) throw error;
+          if (error !== filling.signal.reason || visitor.signal.aborted) throw error;
           await authorize();
           return "preparing" as const;
         })

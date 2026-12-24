@@ -799,6 +799,47 @@ describe("the automation replicas", () => {
     expect(running.filling(WORKSPACE), "filled").toBe(false);
   });
 
+  it("does not call an empty home that caught up filling", async () => {
+    const { storage } = await relay();
+    fakeEngine();
+    const { running } = await stepped(storage, () => automation([WORKSPACE]));
+    expect(running.replica(WORKSPACE)?.pulledHead).toBe(0);
+    expect(running.filling(WORKSPACE)).toBe(false);
+  });
+
+  it("forgets old failures, so a later fill is not taken for one that keeps failing", async () => {
+    const { storage, log } = await relay();
+    log(1);
+    const engine = fakeEngine();
+    engine.failPush(true);
+    const { running, pass } = await stepped(storage, () => automation([WORKSPACE]), {
+      onError: () => {},
+    });
+    for (let tries = 0; tries < 5; tries++) await pass(WORKSPACE);
+    expect(running.filling(WORKSPACE)).toBe(false);
+    const now = performance.now.bind(performance);
+    const later = vi.spyOn(performance, "now").mockImplementation(() => now() + 3 * 60_000);
+    cleanup.push(async () => later.mockRestore());
+    expect(running.filling(WORKSPACE)).toBe(true);
+    await pass(WORKSPACE);
+    expect(running.filling(WORKSPACE), "one new failure").toBe(true);
+  });
+
+  it("fills in the pass after one whose engine did not start", async () => {
+    const { storage, log } = await relay();
+    log(1);
+    const gate = fakeEngine().holdPulls();
+    spawn.mockRejectedValueOnce(new Error("the engine started too late"));
+    const { running } = await stepped(storage, () => automation([WORKSPACE]), {
+      onError: () => {},
+    });
+    expect(running.filling(WORKSPACE)).toBe(false);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await gate.reached;
+    expect(running.filling(WORKSPACE)).toBe(true);
+    gate.release();
+  });
+
   it("fills during the first pass after the server starts, and not without an engine", async () => {
     const { storage, log } = await relay();
     log(1);

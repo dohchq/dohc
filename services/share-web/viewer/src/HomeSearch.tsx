@@ -125,7 +125,10 @@ export function HomeSearch({
 
   useEffect(() => {
     setAnswered(null);
-    if (!query) return;
+    if (!query) {
+      setPreparingSince(null);
+      return;
+    }
     const show = (answer: Answer) => setAnswered({ query, answer });
     const controller = new AbortController(),
       { signal } = controller;
@@ -232,7 +235,7 @@ export function HomeSearch({
         <div
           className="home-search-body"
           data-idle={!note || undefined}
-          aria-busy={state.status === "loading" || state.status === "preparing"}
+          aria-busy={state.status === "loading"}
         >
           <div className="home-search-note">
             <span role="status">{note}</span>

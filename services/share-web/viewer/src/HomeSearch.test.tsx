@@ -150,6 +150,8 @@ it("says the server is still preparing the home, keeps asking by itself, then sh
   await type("plan");
   expect(status()).toContain("still getting this home ready to search");
   expect(button("Try again")).toBeUndefined();
+  // A busy region may keep its announcements to itself.
+  expect(host.querySelector('[role="status"]')!.closest('[aria-busy="true"]')).toBeNull();
   const said = host.querySelector('[role="status"]')!.firstChild;
   await pass(5 * 60_000);
   // One second apart here, where the server answers at once. It waits five of its own.
@@ -192,6 +194,18 @@ it("stops waiting for a home that is never ready, and starts over when asked", a
   reply = () => jsonResponse({ ok: false }, 503);
   await pass(10_000);
   expect(status()).toBe("dohc could not search this workspace.");
+});
+
+it("starts the wait again after the field was emptied, when nobody was asking", async () => {
+  reply = () => found({ status: "preparing" });
+  await open();
+  await type("plan");
+  await type("");
+  await pass(16 * 60_000);
+  await act(async () => setControlValue(host.querySelector("input")!, "trip"));
+  expect(status()).toBe("Searching…");
+  await pass(600);
+  expect(status()).toContain("still getting this home ready to search");
 });
 
 it("stops asking once search closes", async () => {

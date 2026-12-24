@@ -253,6 +253,7 @@ it("says the server is still preparing the home, and tells a copy that keeps fai
   };
   f.state.filling = true;
   expect(await ask(5_000)).toEqual(says({ status: "preparing" }));
+  expect(f.hold, "kept until it asks again").toHaveBeenLastCalledWith("owner-1", workspaceId, true);
   // It waited, and Show on phone went off meanwhile.
   const visits = f.visit.mock.calls.length;
   const asked = f.ask();
