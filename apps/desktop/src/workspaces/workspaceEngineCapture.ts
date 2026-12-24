@@ -625,6 +625,9 @@ export interface WorkspaceEngineCapture {
   openYDocSession(input: {
     allowLossySourceSha256?: string;
     path: string;
+    // An editor's open, which need not wait for a sync's full check. Any other
+    // open is there to change the note, so it keeps its turn as a save does.
+    fromEditor?: boolean;
     assertRecordWritable?: () => void;
     // `head` is the file head this state was read with, when the engine sent
     // one. An update with a head may be empty.
@@ -2771,16 +2774,16 @@ export function createWorkspaceEngineCapture(
     const sync = stopped ? null : syncAhead;
     if (!sync) return enqueueResult("open ydoc session", open);
     return new Promise<T>((resolve, reject) => {
-      let opened: Promise<T> | null = null;
-      const openOnce = () => (opened ??= open());
-      enqueueResult("open ydoc session", openOnce).then(resolve, reject);
+      let early: Promise<T> | null = null;
+      enqueueResult("open ydoc session", () => early ?? open()).then(resolve, reject);
       syncAhead = sync;
       const openEarly = async () => {
         if (!sync.checking || sync.checking.has(path)) return;
-        if (!(await opensWithoutCheck(path))) return;
+        if (!(await opensWithoutCheck(path)) || !sync.checking) return;
         sync.waiting.delete(openEarly);
-        resolve(openOnce());
-        await opened!.catch(() => undefined);
+        early = open();
+        // What refuses it now may be gone by its turn, so it opens again then.
+        await early.then(resolve, () => (early = null));
       };
       sync.waiting.add(openEarly);
       if (sync.checking) sync.opening = sync.opening.then(openEarly);
@@ -4095,8 +4098,9 @@ export function createWorkspaceEngineCapture(
         ydocOpenAbort.signal,
       );
     };
-    // A record write is a save, so it keeps its turn.
-    return recordWrite ? enqueueResult("open ydoc session", open) : enqueueOpen(input.path, open);
+    return input.fromEditor
+      ? enqueueOpen(input.path, open)
+      : enqueueResult("open ydoc session", open);
 
     async function openYDocSessionTask(): Promise<
       WorkspaceEngineYDocOpenedSession | RecordEditSession

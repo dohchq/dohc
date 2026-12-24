@@ -850,6 +850,7 @@ class EngineYDocSessionIpc implements LiveDocumentSessions {
               : {}),
             path: canonicalPath,
             contentKind: documentKind,
+            fromEditor: true,
             assertRecordWritable: () => {
               if (recordWriteHeld())
                 throw new Error(

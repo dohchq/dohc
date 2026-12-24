@@ -1,10 +1,12 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { VERSIONED_METHOD } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { mockDaemonSessions } from "../testing/liveEngineSessions";
 import { openedLocalState } from "../testing/preparedLocalState";
+import { createEngineYDocSessionIpc } from "./engineYDocSessionIpc";
 import { createTestScratch } from "./testTemp";
 import { createWorkspaceEngineCapture } from "./workspaceEngineCapture";
 
@@ -33,7 +35,10 @@ async function home() {
   const events: string[] = [];
   const opened = new Map<string, string>();
   const heldOpens = new Map<string, Promise<void>>();
+  // Paths whose next open fails, and engine methods that fail until removed.
+  const failsOnce = new Set<string>();
   const refused = new Set<string>();
+  const heldReads = new Map<string, Promise<void>>();
   let check: PromiseWithResolvers<void> | null = null;
   const checked = Promise.withResolvers<void>();
   const capture = createWorkspaceEngineCapture({
@@ -47,6 +52,8 @@ async function home() {
       loopback,
       beforeRequest: async (request) => {
         if (refused.has(request.method)) throw new Error("refused");
+        const { path } = (request.params ?? {}) as { path?: string };
+        if (request.method === VERSIONED_METHOD.textRead && path) await heldReads.get(path);
         if (request.method !== "capture.reconcile" || !check) return;
         events.push("check");
         await check.promise;
@@ -59,12 +66,13 @@ async function home() {
       events.push(`opening ${options.path}`);
       opened.set(options.path, options.versionId);
       await heldOpens.get(options.path);
+      if (failsOnce.delete(options.path)) throw new Error("the engine is busy");
       const doc = new Y.Doc();
       return {
         doc,
         initialUpdate: Y.encodeStateAsUpdate(doc),
         path: options.path,
-        contentKind: "plaintext",
+        contentKind: options.contentKind,
         head: "present",
         lineage: "absent",
         unsettled: false,
@@ -76,10 +84,12 @@ async function home() {
     },
   });
   const open = (path: string) =>
-    capture.openYDocSession({ path, onRemoteUpdate: () => undefined }).then((session) => {
-      events.push(`opened ${path}`);
-      return session;
-    });
+    capture
+      .openYDocSession({ path, fromEditor: true, onRemoteUpdate: () => undefined })
+      .then((session) => {
+        events.push(`opened ${path}`);
+        return session;
+      });
   const sync = (pages = 1) => {
     check = Promise.withResolvers<void>();
     return capture.runRelaySync(async (materializePage) => {
@@ -92,9 +102,12 @@ async function home() {
     });
   };
   return {
+    rootPath,
     capture,
     events,
     heldOpens,
+    heldReads,
+    failsOnce,
     opened,
     refused,
     open,
@@ -171,6 +184,104 @@ it("keeps a note waiting for the check while its last session is unfinished", as
     expect(events).toEqual(["check"]);
     endCheck();
     await Promise.all([synced, ...again]);
+  } finally {
+    endCheck();
+    await capture.stop();
+  }
+});
+
+it("opens a note in its turn when opening it during the check fails", async () => {
+  const { capture, events, failsOnce, open, sync, checking, endCheck } = await home();
+  try {
+    failsOnce.add("other.md");
+    const synced = sync();
+    await checking();
+    const other = open("other.md");
+    await vi.waitFor(() => expect(events).toContain("opening other.md"));
+    await settle();
+    expect(events).toEqual(["check", "opening other.md"]);
+    endCheck();
+    await Promise.all([synced, other]);
+    expect(events.slice(2)).toEqual(["commit", "opening other.md", "opened other.md"]);
+  } finally {
+    endCheck();
+    await capture.stop();
+  }
+});
+
+it("starts no early open once the check has ended", async () => {
+  const { capture, events, heldReads, open, sync, checking, checked, endCheck } = await home();
+  const read = Promise.withResolvers<void>();
+  try {
+    const synced = sync();
+    await checking();
+    heldReads.set("other.md", read.promise);
+    const other = open("other.md");
+    await settle();
+    endCheck();
+    await checked;
+    await settle();
+    read.resolve();
+    await Promise.all([synced, other]);
+    expect(events).toEqual(["check", "commit", "opening other.md", "opened other.md"]);
+  } finally {
+    read.resolve();
+    endCheck();
+    await capture.stop();
+  }
+});
+
+it("keeps an agent's edit to a closed note waiting for the check, and not the editor", async () => {
+  const { rootPath, capture, events, sync, checking, endCheck } = await home();
+  const attachmentId = Symbol("open-during-sync-window");
+  const workspace = { workspaceId: WORKSPACE_ID, rootPath, attachmentId };
+  const ipc = createEngineYDocSessionIpc({
+    localPersonId: () => "person-local",
+    sessionFor: () => ({
+      workspaceId: WORKSPACE_ID,
+      attachmentId,
+      generation: 1,
+      isCurrent: () => true,
+    }),
+    authorities: { isCurrentAttachment: () => true },
+    acquireWorkspace: () => ({
+      workspace,
+      assertCurrent: () => undefined,
+      release: () => undefined,
+    }),
+    captureFor: () => capture,
+    ensureCaptureFor: async () => undefined,
+    isSharedView: () => false,
+    resolveDocumentPath: async (_workspace, path) => path,
+    onError: () => undefined,
+  });
+  const sender = {
+    id: 1,
+    isDestroyed: () => false,
+    send: () => undefined,
+    once() {
+      return this;
+    },
+  };
+  try {
+    const synced = sync();
+    await checking();
+    const editor = await ipc.open(sender, {
+      workspaceId: WORKSPACE_ID,
+      sessionId: "editor",
+      path: "third.md",
+    });
+    expect(editor.available).toBe(true);
+    const edited = ipc.editLiveDocument(
+      { workspaceId: WORKSPACE_ID, path: "other.md", kind: "richdoc" },
+      async () => void events.push("edited other.md"),
+    );
+    await settle();
+    expect(events).toEqual(["check", "opening third.md"]);
+    endCheck();
+    await Promise.all([synced, edited]);
+    expect(events.indexOf("commit")).toBeLessThan(events.indexOf("opening other.md"));
+    expect(events).toContain("edited other.md");
   } finally {
     endCheck();
     await capture.stop();
