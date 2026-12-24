@@ -1,5 +1,5 @@
 import { cleanup } from "@testing-library/react";
-import { afterAll, afterEach } from "vitest";
+import { afterAll } from "vitest";
 import { RESTORED_PROTOTYPES } from "../vitest.projects.ts";
 import { forgetPendingEditorDraftsForTests } from "./renderer/pendingEditorDrafts";
 import {
@@ -37,6 +37,9 @@ function reset(): void {
   } catch (error) {
     console.error("[shared jsdom] could not unmount what the last file rendered:", error);
   }
+  // An editor whose save never answers stays registered after it unmounts, as
+  // it must in the app. A later file would wait for it to save.
+  forgetPendingEditorDraftsForTests();
   document.body.replaceChildren();
   const root = document.documentElement;
   for (const { name } of [...root.attributes])
@@ -50,7 +53,3 @@ function reset(): void {
 
 reset();
 afterAll(reset);
-
-// An editor whose save never answers stays registered after it unmounts, as it
-// must in the app. A later test in the worker would wait for it to save.
-afterEach(() => forgetPendingEditorDraftsForTests());
