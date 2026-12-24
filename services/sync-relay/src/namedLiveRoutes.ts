@@ -48,7 +48,7 @@ import {
 } from "./liveBrowserContext.js";
 import { type LinkAuthorityResolver, type PersonalAuthority } from "./linkAuthority.js";
 import type { PersonalAgents } from "./personalAgents.js";
-import { errorResponse, relayError, RelayError } from "./errors.js";
+import { errorResponse, isServerBusy, privateBusy, relayError, RelayError } from "./errors.js";
 import type { CapacityLiveAdmissionValidator } from "./ownerOutboxDelivery.js";
 import { hashRelayExchangeKey, verifyRelayExchangeKey } from "./linkSecurity.js";
 import {
@@ -660,6 +660,7 @@ function createLiveRoutes(input: BrowserRouteOptions | OwnerRouteOptions | Perso
             (error.statusCode === 503 || error.statusCode === 429)
             ? errorResponse(error)
             : refusal();
+        if (kind === "named" && !signal.aborted && isServerBusy(error)) return privateBusy();
         const failed =
           vouched && wellFormed && !(error instanceof RelayError && error.statusCode < 500);
         if (kind === "link" && failed && !signal.aborted)

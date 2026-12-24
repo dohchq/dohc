@@ -843,52 +843,79 @@ impl EngineService {
         let open = self.open(request.workspace.as_ref())?;
         let cancellation = OperationCancellation::new(ctx);
         let refuse = |code: &'static str| Err(WireError::new(ErrorCode::InvalidParams, code));
-        if matches!(
-            params.change,
-            Some(PathChange::MoveFolder | PathChange::Delete)
-        ) {
-            let live = Self::read_under_ctx(
+        // The disk can have a folder under another name than History, which can
+        // have files under several.
+        let mut paths = vec![params.path.clone()];
+        if dohc_engine_domain::validate_addressable_plaintext_path(&params.path).is_ok() {
+            let named = Self::read_under_ctx(
                 &cancellation,
                 "versionedText.checkMove",
-                open.actor.live_page_under_folder(
+                open.actor.history_paths(
                     open.workspace_id.clone(),
-                    params.version_id.clone(),
-                    params.path.clone(),
+                    Some(params.version_id.clone()),
+                    open.root.clone(),
+                    vec![params.path.clone(), format!("{}/", params.path)],
                 ),
             )
             .await?;
-            match live {
-                None if params.change == Some(PathChange::MoveFolder) => {
-                    return Ok(json!({"allowed":true}));
+            for path in named.concat() {
+                let path = path.trim_end_matches('/').to_owned();
+                if !paths.contains(&path) {
+                    paths.push(path);
                 }
-                None => {}
-                Some(LivePageUnderFolder::Hosted) => return refuse("live-document-binding-active"),
-                Some(LivePageUnderFolder::Owned) => return refuse("live-folder-page-owned"),
             }
-        } else {
-            Self::read_under_ctx(
+        }
+        for path in paths {
+            if matches!(
+                params.change,
+                Some(PathChange::MoveFolder | PathChange::Delete)
+            ) {
+                let live = Self::read_under_ctx(
+                    &cancellation,
+                    "versionedText.checkMove",
+                    open.actor.live_page_under_folder(
+                        open.workspace_id.clone(),
+                        params.version_id.clone(),
+                        path.clone(),
+                    ),
+                )
+                .await?;
+                match live {
+                    None if params.change == Some(PathChange::MoveFolder) => continue,
+                    None => {}
+                    Some(LivePageUnderFolder::Hosted) => {
+                        return refuse("live-document-binding-active");
+                    }
+                    Some(LivePageUnderFolder::Owned) => return refuse("live-folder-page-owned"),
+                }
+            } else {
+                Self::read_under_ctx(
+                    &cancellation,
+                    "versionedText.checkMove",
+                    open.actor.ensure_no_adopted_owner_under_path(
+                        open.workspace_id.clone(),
+                        params.version_id.clone(),
+                        path.clone(),
+                    ),
+                )
+                .await?;
+            }
+            if params.change.is_none() {
+                continue;
+            }
+            let owned = Self::read_under_ctx(
                 &cancellation,
                 "versionedText.checkMove",
-                open.actor.ensure_no_adopted_owner_under_path(
+                open.actor.live_page_owned(
                     open.workspace_id.clone(),
                     params.version_id.clone(),
-                    params.path.clone(),
+                    path,
                 ),
             )
             .await?;
-        }
-        if params.change.is_none() {
-            return Ok(json!({"allowed":true}));
-        }
-        let owned = Self::read_under_ctx(
-            &cancellation,
-            "versionedText.checkMove",
-            open.actor
-                .live_page_owned(open.workspace_id.clone(), params.version_id, params.path),
-        )
-        .await?;
-        if owned {
-            return refuse("live-page-owned");
+            if owned {
+                return refuse("live-page-owned");
+            }
         }
         Ok(json!({"allowed":true}))
     }
@@ -1396,8 +1423,17 @@ mod tests {
             ("notes/owned.md", Some("delete"), "live-page-owned"),
             ("notes", Some("delete"), "live-folder-page-owned"),
             ("notes", Some("moveFolder"), "live-folder-page-owned"),
+            // The disk can have the folder under another name than History.
+            ("Notes/owned.md", Some("movePage"), "live-page-owned"),
+            ("Notes/owned.md", Some("delete"), "live-page-owned"),
+            ("Notes", Some("delete"), "live-folder-page-owned"),
+            ("Notes", Some("moveFolder"), "live-folder-page-owned"),
         ];
+        let ignores_case = scratch.path().join("Notes").is_dir();
         for (path, change, code) in refused {
+            if path.starts_with('N') && !ignores_case {
+                continue;
+            }
             assert_eq!(
                 check_move(&service, &handle, path, change)
                     .await

@@ -37,7 +37,7 @@ export function createDatasetRecoveryExport(
       {
         dataset: JSON.stringify([route.workspaceId, route.datasetId]),
         participant: auth.userId,
-        organizer: true,
+        owner: auth.userId,
       },
       "export",
       options.nowMs(),

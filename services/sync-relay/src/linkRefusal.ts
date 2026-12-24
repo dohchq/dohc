@@ -100,7 +100,10 @@ export async function normalizeLinkRefusal(
         : null;
     if (code === "link_live_stopped" || code === "link_live_starting") return linkRefusal(code);
     await response.body?.cancel().catch(() => undefined);
-    return linkRefusal(liveEditing ? "link_live_unavailable" : "link_unavailable");
+    const refused = linkRefusal(liveEditing ? "link_live_unavailable" : "link_unavailable");
+    const retryAfter = response.headers.get("retry-after");
+    if (retryAfter !== null) refused.headers.set("retry-after", retryAfter);
+    return refused;
   }
   if (![401, 403, 404].includes(response.status)) return response;
   const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;

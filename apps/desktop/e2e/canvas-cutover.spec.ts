@@ -236,6 +236,7 @@ test("@canvas-cutover @canvas-relink a widget whose file was replaced outside do
     await writeWorkspaceFiles(workspace, [
       { path: "Price list.txt", contents: "Tote bag 12\n" },
       { path: "Notes.txt", contents: "Bring tape\n" },
+      { path: "demo/index.html", contents: "<!doctype html><title>Demo</title><main>Demo</main>" },
     ]);
     await writeFile(
       join(workspace.rootPath, "Flyer.pdf"),
@@ -284,7 +285,7 @@ test("@canvas-cutover @canvas-relink a widget whose file was replaced outside do
 
     await replaceWithCopy(workspace.rootPath, "Price list.txt", "Prices.txt");
     await expect(widget).toHaveAttribute("data-cv-kind", "unavailable");
-    await expect(widget).toContainText("If you moved or renamed it, choose it again");
+    await expect(widget).toContainText("If you moved or renamed this item, choose it again");
     // A second missing file must also go straight to Unavailable.
     await replaceWithCopy(workspace.rootPath, "Flyer.pdf", "Poster.pdf");
     await expect(flyer).toHaveAttribute("data-cv-kind", "unavailable");
@@ -307,6 +308,15 @@ test("@canvas-cutover @canvas-relink a widget whose file was replaced outside do
     await expect(widget).toContainText("Tote bag 14");
     await notice.getByRole("button", { name: "Undo" }).click();
     await expect(widget).toHaveAttribute("data-cv-kind", "unavailable");
+
+    // Undo could close an app in use, so choosing one offers none.
+    await notes.getByRole("button", { name: "Choose again", exact: true }).click();
+    const library = page.getByRole("dialog", { name: "Add to canvas" });
+    await library.getByRole("textbox", { name: "Search library", exact: true }).fill("demo");
+    await library.getByRole("button", { name: /^(?:Add|Open) .+, app, demo/ }).click();
+    await expect(notes).toHaveAttribute("data-cv-kind", "app");
+    await expect(notice).toContainText("Changed the widget to ");
+    await expect(notice.getByRole("button", { name: "Undo" })).toHaveCount(0);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);
   }

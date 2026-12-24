@@ -198,6 +198,7 @@ mod tests {
                 volume,
                 manifest: Vec::new(),
                 listing: ScanListing {
+                    respelled_folders: Vec::new(),
                     files: Vec::new(),
                     skipped: Vec::new(),
                     failed: Vec::new(),

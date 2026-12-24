@@ -120,25 +120,32 @@ export async function sendCollectionsUp(
     >;
     /** Hears each Collection as it arrives, or with why it didn't. */
     settled?(datasetId: string, failure?: { error: unknown }): void;
+    /** Holds what the moves announce to the windows until the returned release, so they announce once. */
+    holdAnnouncements?(): (() => void) | undefined;
   },
 ): Promise<Map<string, unknown>> {
   const unsent = new Map<string, unknown>();
-  for (const datasetId of input.local.keptDatasetIds()) {
-    try {
-      if (input.local.transferStatus(datasetId)?.state !== "imported") {
-        if (!input.local.transferStatus(datasetId) && !input.local.transferInFlight(datasetId)) {
-          const session = await input.server();
-          input.signal.throwIfAborted();
-          await moveCollectionToServer({ ...input, ...session, datasetId });
+  const release = input.holdAnnouncements?.();
+  try {
+    for (const datasetId of input.local.keptDatasetIds()) {
+      try {
+        if (input.local.transferStatus(datasetId)?.state !== "imported") {
+          if (!input.local.transferStatus(datasetId) && !input.local.transferInFlight(datasetId)) {
+            const session = await input.server();
+            input.signal.throwIfAborted();
+            await moveCollectionToServer({ ...input, ...session, datasetId });
+          }
+          await finishedTransfer({ ...input, datasetId });
         }
-        await finishedTransfer({ ...input, datasetId });
+        input.settled?.(datasetId);
+      } catch (error) {
+        input.signal.throwIfAborted();
+        unsent.set(datasetId, error);
+        input.settled?.(datasetId, { error });
       }
-      input.settled?.(datasetId);
-    } catch (error) {
-      input.signal.throwIfAborted();
-      unsent.set(datasetId, error);
-      input.settled?.(datasetId, { error });
     }
+  } finally {
+    release?.();
   }
   return unsent;
 }

@@ -1243,10 +1243,8 @@ fn replay_materializations(
         // Replay changes disk and the job ledger, never active tips.
         let mut active_paths: std::collections::HashMap<String, Vec<String>> = Default::default();
         let mut paths_loaded = false;
-        // A delete planned earlier must not remove a file that an active head
-        // at another spelling now reaches, as on a disk that ignores case or
-        // normalization. That head owns the file, so the delete completes
-        // without removing it, unless the head's own write is still pending.
+        // A delete planned earlier completes without removing a file that
+        // [`another_head_has_file`].
         let mut retire_delete = |store: &mut EngineStore, job: &MaterializationJob| {
             if scope.planned_against_active_heads
                 || std::fs::canonicalize(root_dir.join(&job.target_path)).is_err()
@@ -1285,16 +1283,7 @@ fn replay_materializations(
                 return Ok(false);
             };
             // The replay cache already narrowed this to one collision group.
-            let active_targets: HashSet<&str> = candidates.iter().map(String::as_str).collect();
-            if active_targets.contains(job.target_path.as_str()) {
-                return Ok(false);
-            }
-            let Some(alias) =
-                projection_target_alias(root_dir, &job.target_path, &active_targets, &mut None)
-            else {
-                return Ok(false);
-            };
-            if store.read_with(|conn| projection_write_pending(conn, scope.workspace_id, alias))? {
+            if !another_head_has_file(store, root_dir, scope.workspace_id, job, candidates)? {
                 return Ok(false);
             }
             store.mark_materialization_complete(&job.job_id, now_ms)?;
@@ -1960,11 +1949,13 @@ const ACTIVE_PROJECTION_PATHS: &str =
             OR path GLOB '*[. ]/*' OR path GLOB '*[. ]')";
 
 fn active_projection_paths(
-    store: &mut EngineStore,
+    store: &EngineStore,
     workspace_id: &str,
     collision_key: Option<&str>,
 ) -> Result<Vec<String>, RuntimeError> {
-    let version = match VersionedTextStore::new(store).get_active_version(workspace_id) {
+    let version = match store
+        .read_with(|conn| dohc_engine_domain::store::get_active_version_in(conn, workspace_id))
+    {
         Ok(version) => version,
         Err(DomainError::WorkspaceNotFound) => return Ok(Vec::new()),
         Err(error) => return Err(error.into()),
@@ -1985,8 +1976,45 @@ fn active_projection_paths(
     })
 }
 
-// A pending create still needs the old entry removed before it can place
-// its bytes. Only retire an alias delete after that write has settled.
+/// Whether the file `job` would delete belongs to a head at another spelling of
+/// its path, one of `heads`, as on a disk that ignores case or normalization.
+/// The delete must then leave the file, unless that head's own write is still
+/// pending: it needs the old entry removed before it can place its bytes.
+fn another_head_has_file(
+    store: &EngineStore,
+    root_dir: &std::path::Path,
+    workspace_id: &str,
+    job: &MaterializationJob,
+    heads: &[String],
+) -> Result<bool, RuntimeError> {
+    let heads: HashSet<&str> = heads.iter().map(String::as_str).collect();
+    if heads.contains(job.target_path.as_str()) {
+        return Ok(false);
+    }
+    let Some(head) = projection_target_alias(root_dir, &job.target_path, &heads, &mut None) else {
+        return Ok(false);
+    };
+    Ok(!store.read_with(|conn| projection_write_pending(conn, workspace_id, head))?)
+}
+
+/// [`another_head_has_file`] for a delete that runs as soon as it is recorded.
+/// A rename that changes only capitals deletes the name its file still has.
+fn delete_leaves_file(
+    store: &EngineStore,
+    root_dir: &std::path::Path,
+    workspace_id: &str,
+    job: &MaterializationJob,
+) -> Result<bool, RuntimeError> {
+    if job.operation != MaterializationOperation::Delete
+        || std::fs::symlink_metadata(root_dir.join(&job.target_path)).is_err()
+    {
+        return Ok(false);
+    }
+    let key = dohc_engine_files::floor::path_collision_key(&job.target_path);
+    let heads = active_projection_paths(store, workspace_id, Some(&key))?;
+    another_head_has_file(store, root_dir, workspace_id, job, &heads)
+}
+
 fn projection_write_pending(
     conn: &rusqlite::Connection,
     workspace_id: &str,
@@ -2015,6 +2043,18 @@ pub(super) fn materialize_pending_job(
 ) -> (bool, PostCommitMaterializeOutcome) {
     if job.job_id.starts_with("restore-delete-mat_") {
         return (false, PostCommitMaterializeOutcome::Skipped);
+    }
+    match delete_leaves_file(store, root_dir, workspace_id, job) {
+        Ok(false) => {}
+        Ok(true)
+            if store
+                .mark_materialization_complete(&job.job_id, now_ms)
+                .is_ok() =>
+        {
+            return (true, PostCommitMaterializeOutcome::Applied);
+        }
+        // The delete stays pending, and replay asks again.
+        Ok(true) | Err(_) => return (false, PostCommitMaterializeOutcome::Error),
     }
     // Register before replacement: the watcher may observe the write as soon
     // as the atomic rename lands. Every non-applied outcome retracts the

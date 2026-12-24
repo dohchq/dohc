@@ -107,11 +107,12 @@ describe.skipIf(loopbackListenDenied)("sync relay main process", () => {
     const read = () =>
       fetch(`${relay.baseUrl}/sync/${WORKSPACE_ID}/log?since=0`, {
         headers: { authorization: "Bearer unknown-session" },
-      }).then((response) => response.status);
+      }).then((response) => [response.status, response.headers.get("retry-after")]);
 
-    expect(await read()).toBe(500);
+    // Nobody is let in unchecked, and the caller is told to ask again.
+    expect(await read()).toEqual([503, "2"]);
     // The next request gets a new connection, whose empty answer means nobody is signed in.
-    expect(await read()).toBe(401);
+    expect(await read()).toEqual([401, null]);
     expect(lookups).toBe(2);
     await relay.settleOutput();
     expect(relay.stderr()).toContain("[sync-relay] A database connection failed.");

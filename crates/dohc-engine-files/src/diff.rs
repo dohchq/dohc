@@ -11,8 +11,10 @@
 
 use crate::bounds::ScanBounds;
 use crate::error::FilesError;
+use crate::folder_names::HistoryFolders;
 use crate::scan::{FileEntry, ScanListing};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 /// One entry in a prior scan generation's manifest: what a file's size and hash
 /// were when it was last reconciled.
@@ -35,14 +37,16 @@ pub struct ManifestEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ScanManifest {
     entries: BTreeMap<String, ManifestEntry>,
+    /// The folder names of every file History has, which a scan lists its
+    /// files under. It covers more files than `entries`, which leave out
+    /// those not on disk yet.
+    history_folders: Arc<HistoryFolders>,
 }
 
 impl ScanManifest {
     /// An empty manifest (the baseline before the first scan).
     pub fn empty() -> Self {
-        ScanManifest {
-            entries: BTreeMap::new(),
-        }
+        ScanManifest::default()
     }
 
     /// Build a manifest from explicit (path, entry) pairs — used to reconstruct
@@ -52,7 +56,31 @@ impl ScanManifest {
     pub fn from_entries(entries: impl IntoIterator<Item = (String, ManifestEntry)>) -> Self {
         ScanManifest {
             entries: entries.into_iter().collect(),
+            history_folders: Arc::default(),
         }
+    }
+
+    /// The same manifest, whose scans name each folder as `history_folders`
+    /// does.
+    pub fn with_history_folders(mut self, history_folders: Arc<HistoryFolders>) -> Self {
+        self.history_folders = history_folders;
+        self
+    }
+
+    pub fn history_folders(&self) -> &Arc<HistoryFolders> {
+        &self.history_folders
+    }
+
+    /// Whether a tracked file is below exactly this folder.
+    pub(crate) fn has_folder(&self, folder: &str) -> bool {
+        let below = format!("{folder}/");
+        self.entries
+            .range::<str, _>((
+                std::ops::Bound::Excluded(below.as_str()),
+                std::ops::Bound::Unbounded,
+            ))
+            .next()
+            .is_some_and(|(path, _)| path.starts_with(&below))
     }
 
     /// The prior entry for a path, if tracked.
@@ -101,7 +129,7 @@ impl ScanManifest {
     }
 
     /// Every entry, in path order.
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &ManifestEntry)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &ManifestEntry)> + Clone {
         self.entries.iter()
     }
 }
@@ -310,21 +338,17 @@ mod tests {
     }
 
     fn manifest(rows: &[(&str, u64, &str)]) -> ScanManifest {
-        let entries = rows
-            .iter()
-            .map(|(p, s, h)| {
-                (
-                    (*p).to_owned(),
-                    ManifestEntry {
-                        size: *s,
-                        sha256: (*h).to_owned(),
-                        mtime_ms: 0,
-                        file_identity: None,
-                    },
-                )
-            })
-            .collect();
-        ScanManifest { entries }
+        ScanManifest::from_entries(rows.iter().map(|(p, s, h)| {
+            (
+                (*p).to_owned(),
+                ManifestEntry {
+                    size: *s,
+                    sha256: (*h).to_owned(),
+                    mtime_ms: 0,
+                    file_identity: None,
+                },
+            )
+        }))
     }
 
     #[test]
@@ -335,6 +359,7 @@ mod tests {
             ("gone.md", 4, "hGONE"),
         ]);
         let current = ScanListing {
+            respelled_folders: Vec::new(),
             files: vec![
                 entry("same.md", 5, "hSAME"),
                 entry("changed.md", 6, "hNEW"),

@@ -17,6 +17,7 @@
 
 use crate::diff::{ManifestEntry, ScanDiff, ScanManifest, diff_scans, gone_untracked};
 use crate::error::FilesError;
+use crate::folder_names::{RespelledFolder, joined, only_respells};
 use crate::identity::FileIdentity;
 use crate::scan::{FileEntry, ScanListing, ScanOutcome, Scanner, ScopedScanOutcome};
 use std::collections::{BTreeMap, BTreeSet};
@@ -155,6 +156,8 @@ pub struct ReconcilePlan {
     /// before acknowledgement increments the controller epoch, preventing this
     /// older receipt from clearing newer evidence.
     pub dirty_epoch: u64,
+    /// See [`crate::ScanListing::respelled_folders`].
+    pub respelled_folders: Vec<RespelledFolder>,
 }
 
 impl ReconcilePlan {
@@ -314,6 +317,7 @@ impl ReconcilePlan {
             degraded_paths,
             prepared_from_dirty,
             dirty_epoch,
+            respelled_folders: Vec::new(),
         }
     }
 
@@ -450,13 +454,14 @@ impl AbsenceProbe for StdAbsenceProbe {
 /// normalization; NTFS ignores case. A lookup of `notes.md` can therefore
 /// find a file renamed to `Notes.md`. The stored spelling shows that
 /// `relative` itself is gone. A symlink is never another spelling, and a
-/// renamed folder is not proven: its files keep their old handling.
+/// folder's other spelling proves nothing by itself: a scan lists the files
+/// below it under History's name for it (see [`crate::folder_names`]).
 pub fn stored_under_other_spelling(root: &Path, relative: &str) -> bool {
     stored_spelling(root, relative).is_some()
 }
 
-/// The spelling under which `relative`'s entry is stored, when that differs
-/// from `relative` only in case or Unicode normalization. See
+/// `relative` with the file name its entry is stored under, when that differs
+/// from its own only in case or Unicode normalization. See
 /// [`stored_under_other_spelling`]. NTFS keeps normalization forms distinct.
 pub fn stored_spelling(root: &Path, relative: &str) -> Option<String> {
     let root = root.canonicalize().ok()?;
@@ -464,27 +469,15 @@ pub fn stored_spelling(root: &Path, relative: &str) -> Option<String> {
 }
 
 pub(crate) fn stored_spelling_in(root: &Path, relative: &str) -> Option<String> {
-    let spelling = disk_spelling_in(root, &root.join(relative)).ok()??;
-    let stored: Vec<&str> = spelling.split('/').collect();
-    let tracked: Vec<&str> = relative.split('/').collect();
-    if stored.len() != tracked.len() {
-        return None;
-    }
-    let mut lookup = root.to_path_buf();
-    let leaf = tracked.len() - 1;
-    for (index, (stored, tracked)) in stored.into_iter().zip(tracked).enumerate() {
-        lookup.push(tracked);
-        if stored != tracked
-            && (index < leaf
-                || crate::floor::fold_segment(stored) != crate::floor::fold_segment(tracked)
-                || std::fs::symlink_metadata(&lookup)
-                    .ok()
-                    .is_none_or(|entry| entry.file_type().is_symlink()))
-        {
-            return None;
-        }
-    }
-    (spelling != relative).then_some(spelling)
+    let path = root.join(relative);
+    let stored = disk_spelling_in(root, &path).ok()??;
+    let (folder, name) = relative.rsplit_once('/').unwrap_or(("", relative));
+    let (stored_folder, stored_name) = stored.rsplit_once('/').unwrap_or(("", &stored));
+    let respelled = name != stored_name
+        && crate::floor::fold_segment(name) == crate::floor::fold_segment(stored_name)
+        && std::fs::symlink_metadata(&path).is_ok_and(|entry| !entry.file_type().is_symlink())
+        && only_respells(root, folder, stored_folder);
+    respelled.then(|| joined(folder, stored_name))
 }
 
 /// The path below `root` that `relative` reaches, spelled as the disk stores
@@ -1357,6 +1350,7 @@ impl ReconcileController {
             }
         }
         plan.removed_sha256 = removed_sha256;
+        plan.respelled_folders = listing.respelled_folders;
         self.outstanding = true;
         self.outstanding_scoped = false;
         self.pending_unpaired_deadlines = pending_unpaired_deadlines;
@@ -2131,6 +2125,7 @@ mod ack_receipt_tests {
             degraded_paths: Vec::new(),
             prepared_from_dirty: true,
             dirty_epoch: controller.dirty_epoch,
+            respelled_folders: Vec::new(),
         }
     }
 
