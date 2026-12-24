@@ -159,8 +159,8 @@ export const chatWords = {
   notSent: "This message has not been sent.",
   /** The title of the alert about a reply typed in an alert that wasn't sent. Its body is the reply. */
   replyNotSent: "Not sent",
-  /** As above, for a reply the phone keeps and sends by itself later. */
-  replyWaiting: "Not sent yet. Open dohc to send it.",
+  /** As above, for a reply the phone keeps and the server may already have. dohc asks again when it opens. */
+  replyWaiting: "Still sending. Open dohc to finish.",
   /** Withheld, but the phone's storage may still hold it ready to send, as after a failed commit or Discard. */
   notSentMaySendOnReopen:
     "This message has not been sent. It may send if you close dohc and open it again.",
