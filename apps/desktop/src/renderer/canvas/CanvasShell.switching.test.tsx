@@ -37,7 +37,7 @@ afterEach(() => {
 });
 
 /** Fair, Shop, a settled Old, and Copy. Each has a file, and Copy has Shop's. Shop has a list and an app too. */
-async function openHome({ missing = false } = {}) {
+async function openHome({ missing = false, emptyFair = false } = {}) {
   const link = (name: string) => name.padEnd(43, "A");
   const opens = new Map<string, WorkReferenceOpen>(
     ["Fair", "Shop", "Old"].map((name) => [link(name), { to: "file", path: `Notes/${name}.txt` }]),
@@ -53,14 +53,17 @@ async function openHome({ missing = false } = {}) {
   const layouts = ["Fair", "Shop", "Old", "Copy"].map((title, index) => ({
     ...newCanvas(title),
     roomId: `room-${index}`,
-    cards: (title === "Shop" ? [title, "prices", "till"] : [title === "Copy" ? "Shop" : title]).map(
-      (name, z) => ({
-        id: `00000000-0000-4000-8000-0000000${index}000${z}`,
-        reference: link(name),
-        z,
-        bounds: { x: z * 420, y: 0, width: 400, height: 300 },
-      }),
-    ),
+    cards: (title === "Shop"
+      ? [title, "prices", "till"]
+      : title === "Fair" && emptyFair
+        ? []
+        : [title === "Copy" ? "Shop" : title]
+    ).map((name, z) => ({
+      id: `00000000-0000-4000-8000-0000000${index}000${z}`,
+      reference: link(name),
+      z,
+      bounds: { x: z * 420, y: 0, width: 400, height: 300 },
+    })),
   }));
   localStorage.setItem(
     "dohc:canvas:home",
@@ -156,7 +159,8 @@ async function openHome({ missing = false } = {}) {
     lookup.answer = new Promise((resolve) => (release = resolve));
     return release;
   };
-  await vi.waitFor(() => expect(lookups).toEqual([["Fair"]]), 20_000);
+  await vi.waitFor(() => screen.getByRole("navigation", { name: "Open canvases" }), 20_000);
+  await vi.waitFor(() => expect(lookups).toEqual(emptyFair ? [] : [["Fair"]]), 20_000);
   await pass(500);
   calls.length = 0;
   const release = hold();
@@ -311,7 +315,8 @@ it("never opens a second canvas with a file hidden while the first one waits", a
 });
 
 it("never opens a second canvas with a file hidden after its own read failed on the first", async () => {
-  const home = await openHome();
+  // Leaving an empty canvas asks for nothing new, so Copy opens on the answer Shop got.
+  const home = await openHome({ emptyFair: true });
   await home.ready();
   home.breakOne("Shop");
   home.open("Shop");
