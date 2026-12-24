@@ -235,7 +235,7 @@ interface CurrentFileStatements {
   remove: ReturnType<SqliteDb["prepare"]>;
   ofObject: ReturnType<SqliteDb["prepare"]>;
   begunWith: ReturnType<SqliteDb["prepare"]>;
-  isAnotherFile: ReturnType<SqliteDb["prepare"]>;
+  isKnown: ReturnType<SqliteDb["prepare"]>;
   follows: ReturnType<SqliteDb["prepare"]>;
 }
 
@@ -343,28 +343,22 @@ export function currentFileStatements(db: SqliteDb): CurrentFileStatements {
        WHERE m.workspace_id = ? AND m.object_id = ? AND m.version_id = ?
        ORDER BY m.relay_seq DESC LIMIT 1`,
     ),
-    // The same for a file that is still as its version began with it.
+    // What is where the version began with this file, and what put it there.
     begunWith: db.prepare(
-      `SELECT f.path, f.blob_sha256, s.relay_seq,
-         (SELECT json_extract(e.value, '$.latestMomentId')
-          FROM sync_relay_log l, json_each(l.payload_json, '$.forkSnapshots') e
-          WHERE l.relay_seq = s.relay_seq
-            AND json_extract(e.value, '$.objectId') = s.object_id
-            AND json_extract(e.value, '$.path') = s.path) AS moment_id
+      `SELECT f.path, f.blob_sha256, f.state_relay_seq AS relay_seq, l.payload_json
        FROM sync_relay_work_reference_snapshot_objects s
        JOIN sync_relay_current_files f INDEXED BY idx_sync_relay_current_files_path
-         ON f.workspace_id = s.workspace_id AND f.version_id = s.version_id
-        AND f.path = s.path AND f.state_relay_seq = s.relay_seq
+         ON f.workspace_id = s.workspace_id AND f.version_id = s.version_id AND f.path = s.path
+       JOIN sync_relay_log l ON l.relay_seq = f.state_relay_seq
        WHERE s.workspace_id = ? AND s.object_id = ? AND s.version_id = ?`,
     ),
-    isAnotherFile: db.prepare(
-      `SELECT 1 FROM sync_relay_current_files f INDEXED BY idx_sync_relay_current_files_path
-       JOIN sync_relay_log l ON l.relay_seq = f.state_relay_seq
-       LEFT JOIN sync_relay_work_reference_snapshot_objects s
-         ON s.workspace_id = f.workspace_id AND s.version_id = f.version_id
-        AND s.path = f.path AND s.relay_seq = f.state_relay_seq
-       WHERE f.workspace_id = ? AND f.version_id = ? AND f.path = ?
-         AND COALESCE(s.object_id, json_extract(l.payload_json, '$.objectId')) <> ?`,
+    isKnown: db.prepare(
+      `SELECT 1 FROM sync_relay_object_moments
+         WHERE workspace_id = ?1 AND object_id = ?2 AND version_id = ?3
+       UNION ALL
+       SELECT 1 FROM sync_relay_work_reference_snapshot_objects
+         WHERE workspace_id = ?1 AND object_id = ?2 AND version_id = ?3 AND relay_seq < ?4
+       LIMIT 1`,
     ),
     follows: db.prepare(
       `SELECT json_extract(l.payload_json, '$.beforeLatestMomentId') AS before,
@@ -394,6 +388,30 @@ function optionalPathAliasMatches(value: unknown, expected: string | null): bool
 
 function digest(value: unknown): string | null {
   return typeof value === "string" && /^[a-f0-9]{64}$/u.test(value) ? value : null;
+}
+
+/** The file `objectId` as it is in a version now. */
+function currentFileOf(
+  statements: CurrentFileStatements,
+  workspaceId: string,
+  objectId: string,
+  versionId: string,
+): Record<string, unknown> | undefined {
+  const changed = statements.ofObject.get(workspaceId, objectId, versionId);
+  if (changed) return changed;
+  const row = statements.begunWith.get(workspaceId, objectId, versionId);
+  const payload = row && asRecord(JSON.parse(String(row.payload_json)));
+  const files = Array.isArray(payload?.forkSnapshots) ? payload.forkSnapshots : [];
+  const begunWith = files
+    .map(asRecord)
+    .find(
+      (file) =>
+        file?.objectId === objectId &&
+        file.path === row?.path &&
+        file.blobSha256 === row?.blob_sha256 &&
+        file.forkBaseOnly !== true,
+    );
+  return begunWith ? { ...row, moment_id: begunWith.latestMomentId } : undefined;
 }
 
 /** How far back a change to a large file may start from the file that is here. */
@@ -460,6 +478,7 @@ export function applyCurrentFileOp(
   if (opKind === "version.create") {
     const versionId = readableString(payload.versionId);
     if (!versionId || !Array.isArray(payload.forkSnapshots)) return;
+    let known = 0;
     for (const rawSnapshot of payload.forkSnapshots) {
       const snapshot = asRecord(rawSnapshot);
       // The version moved on from such a file. Only a merge still needs it.
@@ -467,6 +486,16 @@ export function applyCurrentFileOp(
       const path = trackedPath(snapshot.path);
       const blobSha256 = digest(snapshot.blobSha256);
       if (!path || !blobSha256) continue;
+      // Each computer that has a large file's content can send it for the version.
+      const objectId = readableString(snapshot.objectId);
+      if (
+        objectId !== null &&
+        statements.isKnown.get(workspaceId, objectId, versionId, relaySeq) &&
+        wasLarge(objectId)
+      ) {
+        known += 1;
+        continue;
+      }
       if (statements.get.get(workspaceId, versionId, path) !== undefined) continue;
       putCurrentFile(statements, {
         workspaceId,
@@ -477,7 +506,7 @@ export function applyCurrentFileOp(
         relaySeq,
       });
     }
-    return;
+    return known > 0 && known === payload.forkSnapshots.length ? "outdated" : undefined;
   }
 
   if (opKind !== "moment.append") return;
@@ -497,15 +526,11 @@ export function applyCurrentFileOp(
 
   const objectId = readableString(payload.objectId);
   if (objectId !== null && wasLarge(objectId)) {
-    const here =
-      statements.ofObject.get(workspaceId, objectId, versionId) ??
-      statements.begunWith.get(workspaceId, objectId, versionId);
+    // No computer can take a change without these, and none could be found again.
+    if (!objectMomentFromMomentValue(payload)) return "outdated";
+    const here = currentFileOf(statements, workspaceId, objectId, versionId);
     // Another file at the name it starts from is not the file it is about.
-    if (
-      !here &&
-      before &&
-      statements.isAnotherFile.get(workspaceId, versionId, before.path, objectId)
-    )
+    if (!here && before && statements.get.get(workspaceId, versionId, before.path))
       return "outdated";
     if (here && (before?.path !== here.path || before?.blobSha256 !== here.blob_sha256)) {
       if (!comesAfter(statements, { workspaceId, objectId, versionId, payload, here }))

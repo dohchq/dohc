@@ -688,6 +688,58 @@ describe("access", () => {
     }
   });
 
+  it("shows a file that a version began with once, though two computers send it", async () => {
+    const { h, now, storage, write } = await shared();
+    await write("docs/clip.mov", sha256Hex("first"), file.sha256);
+    const row = {
+      path: "docs/clip.mov",
+      objectId: "clip",
+      blobSha256: sha256Hex("first"),
+      contentKind: "binary",
+      updatedAtMs: 1,
+      latestMomentId: "moment-0",
+      metadata: {},
+    };
+    const forkSnapshots = [row];
+    const version = { versionId: "copy", name: "Copy", kind: "named", createdAtMs: 1 };
+    const begin = { ...logOp("version.create", { ...version, forkSnapshots }), originSeq: 0 };
+    const renamed = names(sha256Hex("last"), {
+      versionId: "copy",
+      objectId: "clip",
+      momentId: "copy-1",
+      operation: "rename",
+      path: "docs/cut.mov",
+      payloadBeforePath: "docs/clip.mov",
+      payloadBeforeBlobSha256: sha256Hex("first"),
+      payloadBeforeContentKind: "binary",
+      payloadAfterPath: "docs/cut.mov",
+      beforePresent: "present",
+      beforeObjectId: "clip",
+      beforePath: "docs/clip.mov",
+      beforeLatestMomentId: "moment-0",
+    });
+    for (const [origin, ops] of [
+      ["origin-b", [begin, { ...renamed, originSeq: 1 }]],
+      ["origin-c", [begin]],
+    ] as const) {
+      const response = await now.append([...ops], origin);
+      expect(response.status, await response.clone().text()).toBe(200);
+    }
+    const share = await createShare(h, OWNER, HOME, {
+      recipientUserId: "copy-edit",
+      paths: ["docs"],
+      access: "edit",
+      versionId: "copy",
+    });
+    const log = await h(request("copy-edit", `/sync/shares/${share}/log?since=0`));
+    const { ops } = (await json(log)) as { ops: RelayOp[] };
+    expect(filesFromLog(ops).map(({ path }) => path)).toEqual(["docs/cut.mov"]);
+    const { db } = storage as unknown as { db: SqliteDb };
+    expect(
+      db.prepare("SELECT path FROM sync_relay_current_files WHERE version_id='copy'").all(),
+    ).toEqual([{ path: "docs/cut.mov" }]);
+  });
+
   it("keeps the earlier content of an answer that started outside the folder", async () => {
     const { write, linked, h, shares } = await shared();
     const [first, last, note] = ["first", "last", "note"].map(sha256Hex) as [

@@ -336,15 +336,16 @@ it("leaves a large file as it is when an answer can't take its name, then goes o
   }
 });
 
+const forkRow = (objectId: string, path: string) => ({
+  objectId,
+  path,
+  blobSha256: sha("a"),
+  contentKind: "binary",
+  latestMomentId: `${objectId}-0`,
+});
 /** A version that began with these files, and what each is there. */
 function versionOf(home: ReturnType<typeof largeFileHome>, files: Record<string, string>) {
-  const forkSnapshots = Object.entries(files).map(([objectId, path]) => ({
-    objectId,
-    path,
-    blobSha256: sha("a"),
-    contentKind: "binary",
-    latestMomentId: `${objectId}-0`,
-  }));
+  const forkSnapshots = Object.entries(files).map(([id, path]) => forkRow(id, path));
   home.append("version.create", { versionId: "copy", forkSnapshots });
   return (objectId: string) => ({ id: `${objectId}-0`, path: files[objectId]!, sha: sha("a") });
 }
@@ -391,14 +392,128 @@ it("removes no other file that a version began with", () => {
   }
 });
 
-it("goes on from a change to a large file that has no time", () => {
+it("removes no other file that a version was given again", () => {
   const home = largeFileHome();
   try {
-    const start = home.change("m0", null, { path: "film.mov", sha: sha("a") });
-    const after = { path: "cut.mov", sha: sha("b") };
-    const moved = home.change("m1", start, after, { recordedAtMs: undefined });
-    home.change("m2", moved, { path: "cut.mov", sha: sha("c") });
-    expect(home.files()).toEqual(["cut.mov=c"]);
+    const files = { film: "film.mov", other: "cut.mov" };
+    const begun = versionOf(home, files);
+    home.change("n1", begun("other"), null, { ...copy, objectId: "other" });
+    expect(home.files("copy")).toEqual(["film.mov=a"]);
+    versionOf(home, files);
+    expect(home.files("copy")).toEqual(["cut.mov=a", "film.mov=a"]);
+    home.change("m1", begun("film"), null, copy);
+    const moved = home.change("m2", begun("film"), { path: "cut.mov", sha: sha("a") }, copy);
+    home.change("m3", moved, null, { ...copy, answersMomentId: "m1" });
+    expect(home.files("copy")).toEqual(["cut.mov=a"]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("takes the large file a version began with once, though two computers send it", () => {
+  for (const after of [{ path: "cut.mov", sha: sha("b") }, null]) {
+    const home = largeFileHome();
+    try {
+      versionOf(home, { other: "other.mov" });
+      const late = { versionId: "copy", forkSnapshots: [forkRow("film", "film.mov")] };
+      expect(home.append("version.create", late)).toBeUndefined();
+      expect(home.append("version.create", late)).toBe("outdated");
+      home.change("m1", { id: "film-0", path: "film.mov", sha: sha("a") }, after, copy);
+      expect(home.append("version.create", late)).toBe("outdated");
+      expect(home.files("copy")).toEqual(after ? ["cut.mov=b", "other.mov=a"] : ["other.mov=a"]);
+    } finally {
+      home.db.close();
+    }
+  }
+});
+
+it("does not list a large file again where the version has moved on from it", () => {
+  const home = largeFileHome();
+  try {
+    const film = forkRow("film", "film.mov");
+    const movedOn = { versionId: "copy", forkSnapshots: [{ ...film, forkBaseOnly: true }] };
+    home.append("version.create", movedOn);
+    const start = { id: "film-0", path: "film.mov", sha: sha("a") };
+    home.change("m1", start, { path: "cut.mov", sha: sha("b") }, copy);
+    const late = { versionId: "copy", forkSnapshots: [film] };
+    expect(home.append("version.create", late)).toBe("outdated");
+    expect(home.files("copy")).toEqual(["cut.mov=b"]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("takes a new file that comes with one a version already began with", () => {
+  const home = largeFileHome();
+  try {
+    versionOf(home, { film: "film.mov" });
+    const forkSnapshots = [forkRow("film", "film.mov"), forkRow("other", "other.mov")];
+    expect(home.append("version.create", { versionId: "copy", forkSnapshots })).toBeUndefined();
+    expect(home.files("copy")).toEqual(["film.mov=a", "other.mov=a"]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("does not take another file for the one a version began with", () => {
+  const home = largeFileHome();
+  try {
+    const start = versionOf(home, { film: "film.mov" })("film");
+    const moved = home.change("m1", start, { path: "cut.mov", sha: sha("a") }, copy);
+    home.change("m2", moved, null, copy);
+    const other = { ...copy, objectId: "other" };
+    home.change("n1", null, { path: "film.mov", sha: sha("a") }, other);
+    home.change("m3", moved, { path: "cut.mov", sha: sha("b") }, copy);
+    expect(home.files("copy")).toEqual(["cut.mov=b", "film.mov=a"]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("takes no change to a large file that no computer could take", () => {
+  const home = largeFileHome();
+  try {
+    const start = versionOf(home, { film: "film.mov", other: "cut.mov" })("film");
+    const moved = home.change("m1", start, { path: "cut.mov", sha: sha("a") }, copy);
+    const other = { ...copy, objectId: "other" };
+    home.change("n1", { id: "other-0", path: "cut.mov", sha: sha("a") }, null, other);
+    const end = { path: "end.mov", sha: sha("b") };
+    home.change("m2", start, end, { ...copy, recordedAtMs: undefined });
+    expect(home.files("copy")).toEqual(["film.mov=a"]);
+    home.change("m3", moved, moved, { ...copy, answersMomentId: "m2" });
+    expect(home.files("copy")).toEqual(["cut.mov=a"]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("removes no file that has no id", () => {
+  const home = largeFileHome();
+  try {
+    const { objectId: _, ...unnamed } = forkRow("other", "cut.mov");
+    const forkSnapshots = [forkRow("film", "film.mov"), unnamed];
+    home.append("version.create", { versionId: "copy", forkSnapshots });
+    const start = { id: "film-0", path: "film.mov", sha: sha("a") };
+    home.change("m1", start, null, copy);
+    home.change("m2", { ...start, path: "cut.mov" }, null, { ...copy, answersMomentId: "m1" });
+    expect(home.files("copy")).toEqual(["cut.mov=a"]);
+  } finally {
+    home.db.close();
+  }
+});
+
+it("goes on from a large file next to a damaged one in its version", () => {
+  const home = largeFileHome();
+  try {
+    const film = forkRow("film", "film.mov");
+    const merging = { ...film, latestMomentId: "older", forkBaseOnly: true };
+    const forkSnapshots = ["note", null, merging, film];
+    home.append("version.create", { versionId: "copy", forkSnapshots });
+    const start = { id: "film-0", path: "film.mov", sha: sha("a") };
+    // The film changed twice before this computer sent it.
+    const more = { ...copy, beforeLatestMomentId: "film-0" };
+    home.change("m1", { ...start, sha: sha("c") }, { path: "cut.mov", sha: sha("b") }, more);
+    expect(home.files("copy")).toEqual(["cut.mov=b"]);
   } finally {
     home.db.close();
   }
@@ -423,10 +538,7 @@ it("finds a large file here without reading every other file", () => {
     const plans: string[] = [];
     const spy = {
       prepare: (sql: string) => {
-        const names = [
-          ["ws", "film", "main"],
-          ["ws", "main", "film.mov", "film"],
-        ].find(({ length }) => length === sql.split("?").length - 1);
+        const names = sql.split("?").length === 4 ? ["ws", "film", "main"] : null;
         if (names && sql.includes("sync_relay_current_files f INDEXED"))
           plans.push(
             ...db
@@ -438,12 +550,8 @@ it("finds a large file here without reading every other file", () => {
       },
     };
     currentFileStatements(spy as unknown as SqliteDb);
-    expect(plans.filter((step) => step.startsWith("SEARCH f "))).toHaveLength(3);
-    // The one list read through is that of the version the file is in.
-    expect(plans.filter((step) => !/^SEARCH .*=\?/u.test(step))).toEqual([
-      expect.stringMatching(/^CORRELATED SCALAR SUBQUERY/u),
-      expect.stringMatching(/^SCAN e VIRTUAL TABLE/u),
-    ]);
+    expect(plans.filter((step) => step.startsWith("SEARCH f "))).toHaveLength(2);
+    expect(plans.filter((step) => !/^SEARCH .*=\?/u.test(step))).toEqual([]);
     expect(plans.join("\n")).toMatch(/SEARCH m USING .* AND object_id=\?\)/u);
   } finally {
     db.close();

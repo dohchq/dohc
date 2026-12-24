@@ -268,10 +268,12 @@ export function createShareReadQueries(
     const isLarge = (sha256: unknown) =>
       typeof sha256 === "string" && storage.largeFiles.holds(workspaceId, sha256);
     if (row.opKind === "version.create") {
-      if (Array.isArray(served.forkSnapshots))
+      if (Array.isArray(served.forkSnapshots)) {
+        const isOutdated = storage.largeFiles.outdated(row.relaySeq);
         served.forkSnapshots = served.forkSnapshots.filter(
-          (snapshot: Record<string, unknown>) => !isLarge(snapshot.blobSha256),
+          (snapshot: Record<string, unknown>) => !isOutdated && !isLarge(snapshot.blobSha256),
         );
+      }
       return served;
     }
     if (row.opKind !== "moment.append") return served;
