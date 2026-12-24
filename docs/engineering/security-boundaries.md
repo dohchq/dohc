@@ -1133,6 +1133,10 @@ A View or Comment grant reads current files only, by link or by name.
 The relay serves such a grant a file's content only while it is that file's
 current state. No log op, content hash, blob, or live document
 session gives it a version replaced earlier. It keeps following later changes.
+A file moved into the share arrives as a new file, and one moved out is removed,
+at every level. Neither names the path outside the share. A person
+shared with by name gets an arrived version only while it is the current file,
+even at Edit.
 The relay reads the level from the current grant on every request, so a
 narrowed grant loses history on its next read. Bytes a device already holds stay there.
 

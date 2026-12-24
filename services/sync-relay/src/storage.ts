@@ -2631,6 +2631,14 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return readCanvasListFolders(this.db, workspaceId);
   }
 
+  currentFileRelaySeq(input: {
+    workspaceId: string;
+    versionId: string;
+    path: string;
+  }): number | null {
+    return currentFilesStorage.currentFileRelaySeq(this, input);
+  }
+
   isCurrentFileState(input: {
     workspaceId: string;
     versionId: string;
