@@ -767,7 +767,8 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
         inputSchema: schema.shape,
         annotations: HINTS[mcp.hints],
       },
-      async (args) => text(await requestDeclaredWriteTool(ctx, mcp.tool, args)),
+      async (args, extra) =>
+        text(await requestDeclaredWriteTool(ctx, mcp.tool, args, extra.signal)),
     );
   }
   register(

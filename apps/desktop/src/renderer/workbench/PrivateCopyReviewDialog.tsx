@@ -3,6 +3,7 @@ import type { ReadPrivateCopyReviewResult } from "../../ipc/privateCopyReviewOpe
 import { bridge } from "../bridge";
 import { ipcErrorMessage } from "../ipcError";
 import { Overlay } from "../Overlay";
+import { plain } from "../plainText";
 import { PrimaryButton, SecondaryButton } from "../ui/controls";
 import { PendingState } from "../ui/PendingState";
 import { useRequestSequence } from "../useRequestSequence";
@@ -24,20 +25,19 @@ const CHANGES = {
   moved: "Moved",
 } as const;
 const UNSHOWN = {
-  binary: "dohc can’t show this kind of file. Look at it in the copy’s folder.",
-  large: "This file is too large to show. Look at it in the copy’s folder.",
+  binary: "dohc can’t show this kind of file.",
+  large: "This file is too large to show.",
   changed:
-    "This file changed after dohc was asked to merge it, so a merge will refuse. Choose Don’t merge, then ask again.",
+    "This file changed after dohc was asked to merge it. Leave it out, or choose Don’t merge and ask again.",
 } as const;
 
 const counted = (count: number) => `${count} ${count === 1 ? "file" : "files"}`;
-// A name can hold a mark that shows the text after it backwards.
-const plain = (path: string) => path.replace(/[\p{Cc}\p{Bidi_Control}]/gu, "\uFFFD");
 const whole = (file: ReviewFile) =>
   plain(file.from === undefined ? file.path : `${file.from} to ${file.path}`);
 
-function FileChange(props: { workspaceId: string; reviewId: string; file: number }) {
-  const { workspaceId, reviewId, file } = props;
+function FileChange(props: { workspaceId: string; reviewId: string; file: ReviewFile }) {
+  const { workspaceId, reviewId } = props;
+  const { index: file, change } = props.file;
   const { value, error } = useWorkspaceQuery(useWorkspaceSession(), {
     key: JSON.stringify([workspaceId, reviewId, file]),
     load: () => bridge().readPrivateCopyReviewFile({ workspaceId, reviewId, file }),
@@ -59,7 +59,14 @@ function FileChange(props: { workspaceId: string; reviewId: string; file: number
     );
   if (!value) return <PendingState label="Loading this file…" className="px-3 py-2" />;
   if (value.state !== "text")
-    return <p className="m-0 px-3 py-2 text-xs leading-5 text-muted">{UNSHOWN[value.state]}</p>;
+    return (
+      <p className="m-0 px-3 py-2 text-xs leading-5 text-muted">
+        {UNSHOWN[value.state]}
+        {value.state === "changed"
+          ? null
+          : ` Look at it in the ${change === "deleted" ? "workspace" : "copy"}’s folder.`}
+      </p>
+    );
   return <UnifiedDiffLines lines={lines} testId="private-copy-review-diff" />;
 }
 
@@ -111,10 +118,39 @@ function FileRow(props: {
       </div>
       {open ? (
         <div className="border-t border-line">
-          <FileChange workspaceId={props.workspaceId} reviewId={props.reviewId} file={file.index} />
+          <FileChange workspaceId={props.workspaceId} reviewId={props.reviewId} file={file} />
         </div>
       ) : null}
     </section>
+  );
+}
+
+// One checkbox for several files. A dash says that only some of them merge.
+function GroupCheckbox(props: {
+  title: string;
+  /** What each file merges together with. */
+  groups: readonly number[];
+  left: ReadonlySet<number>;
+  disabled: boolean;
+  onChoose: (groups: readonly number[], merge: boolean) => void;
+}) {
+  const { groups, left } = props;
+  const merging = groups.filter((together) => !left.has(together)).length;
+  const all = merging === groups.length;
+  return (
+    <label className="flex cursor-pointer items-center gap-2 pl-3 text-[12px] font-medium text-ink">
+      <input
+        type="checkbox"
+        ref={(box) => {
+          if (box) box.indeterminate = merging > 0 && !all;
+        }}
+        checked={all}
+        disabled={props.disabled}
+        onChange={() => props.onChoose(groups, !all)}
+        className="size-3.5 cursor-pointer accent-accent"
+      />
+      {props.title}
+    </label>
   );
 }
 
@@ -150,24 +186,26 @@ export function PrivateCopyReviewDialog(props: {
   const live = useRequestSequence();
 
   const sections = useMemo(() => sectionsOf(review?.files ?? []), [review]);
-  const sizes = useMemo(
-    () => Map.groupBy(review?.files ?? [], ({ together }) => together),
+  // What each file merges together with, the ones that aren't listed too.
+  const every = useMemo(
+    () => (review ? [...review.files.map(({ together }) => together), ...review.unlisted] : []),
     [review],
   );
-  const total = review?.filesTotal ?? 0;
-  const unlisted = total - (review?.files.length ?? 0);
-  const chosen = (review?.files.filter((file) => !left.has(file.together)).length ?? 0) + unlisted;
+  const sizes = useMemo(() => Map.groupBy(every, (together) => together), [every]);
+  const total = every.length;
+  const unlisted = review?.unlisted ?? [];
+  const chosen = every.filter((together) => !left.has(together)).length;
 
   // An answer given here says why it ended. One given elsewhere just ends it.
   const over = answered || !props.waiting;
   useEffect(() => {
-    if (over && settling === null && problem === null) onClose();
-  }, [over, settling, problem, onClose]);
+    if (over && settling === null && !(answered && problem !== null)) onClose();
+  }, [over, answered, settling, problem, onClose]);
 
-  const choose = (files: readonly ReviewFile[], merge: boolean) =>
+  const choose = (groups: readonly number[], merge: boolean) =>
     setLeft((current) => {
       const next = new Set(current);
-      for (const { together } of files) {
+      for (const together of groups) {
         if (merge) next.delete(together);
         else next.add(together);
       }
@@ -249,7 +287,6 @@ export function PrivateCopyReviewDialog(props: {
                 You can restore each one from History afterwards.
               </p>
               {sections.map(({ records, files }) => {
-                const all = files.every((file) => !left.has(file.together));
                 const title = records === null ? "Files" : `Records in ${plain(records)}`;
                 return (
                   <div
@@ -258,16 +295,13 @@ export function PrivateCopyReviewDialog(props: {
                     aria-label={title}
                     className="flex flex-col gap-2"
                   >
-                    <label className="flex cursor-pointer items-center gap-2 pl-3 text-[12px] font-medium text-ink">
-                      <input
-                        type="checkbox"
-                        checked={all}
-                        disabled={disabled}
-                        onChange={() => choose(files, !all)}
-                        className="size-3.5 cursor-pointer accent-accent"
-                      />
-                      {title}
-                    </label>
+                    <GroupCheckbox
+                      title={title}
+                      groups={files.map(({ together }) => together)}
+                      left={left}
+                      disabled={disabled}
+                      onChoose={choose}
+                    />
                     {files.map((file) => (
                       <FileRow
                         key={file.index}
@@ -278,17 +312,20 @@ export function PrivateCopyReviewDialog(props: {
                         startOpen={total === 1}
                         chosen={!left.has(file.together)}
                         disabled={disabled}
-                        onToggle={() => choose([file], left.has(file.together))}
+                        onToggle={() => choose([file.together], left.has(file.together))}
                       />
                     ))}
                   </div>
                 );
               })}
-              {unlisted > 0 ? (
-                <p className="m-0 text-[13px] leading-5 text-warning">
-                  {counted(unlisted)} more {unlisted === 1 ? "merges" : "merge"} too, but{" "}
-                  {unlisted === 1 ? "isn’t" : "aren’t"} listed here.
-                </p>
+              {unlisted.length > 0 ? (
+                <GroupCheckbox
+                  title={`${counted(unlisted.length)} more, too many to list here`}
+                  groups={unlisted}
+                  left={left}
+                  disabled={disabled}
+                  onChoose={choose}
+                />
               ) : null}
               {review.notMergedTotal > 0 ? (
                 <details className="text-[12px] text-muted">
@@ -302,6 +339,9 @@ export function PrivateCopyReviewDialog(props: {
                         {plain(path)}
                       </li>
                     ))}
+                    {review.notMergedTotal > review.notMerged.length ? (
+                      <li>and {counted(review.notMergedTotal - review.notMerged.length)} more</li>
+                    ) : null}
                   </ul>
                 </details>
               ) : null}

@@ -163,8 +163,8 @@ const copyConflicts = (conflicts: readonly string[]): string[] =>
         "  Settle each with dohc copy resolve <path> --keep copy or --keep workspace.",
       ];
 
-const notMerged = (paths: readonly string[], intro: string): string[] =>
-  paths.length === 0 ? [] : [intro, ...listOf(paths)];
+const notMerged = (paths: readonly string[], intro: string, total?: number): string[] =>
+  paths.length === 0 ? [] : [intro, ...listOf(paths, total)];
 
 // Each database's path, which any SQLite tool opens.
 const copyRecords = ({
@@ -778,7 +778,11 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
               `Merged ${counted(done.changesTotal, "file", "files")} into ${lineSafe(done.workspace)}:`,
               ...copyChanges(done),
             ]),
-        ...notMerged(done.notApproved, "The person left these out, so they stay in the copy:"),
+        ...notMerged(
+          done.notApproved,
+          "The person left these out, so they stay in the copy:",
+          done.notApprovedTotal,
+        ),
         ...notMerged(done.notMerged, "The merge left these behind:"),
       ].join("\n");
     }

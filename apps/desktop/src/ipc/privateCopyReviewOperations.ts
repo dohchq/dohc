@@ -5,7 +5,7 @@ import type { OperationTable } from "./operationTable";
 // The merges of private copies that wait for a person. Only a window can list,
 // read or answer them: an agent that could would approve its own work.
 
-/** The most files one review lists. The total counts them all. */
+/** The most files one review lists. It counts the others. */
 export const PRIVATE_COPY_REVIEW_FILES = 2500;
 
 const workspace = { workspaceId: z.string().min(1).max(256) };
@@ -31,12 +31,13 @@ const ReadPrivateCopyReviewResult = z
         PrivateCopyChange.extend({
           // Files with the same number merge together or not at all.
           together: fileIndex,
-          // The Document Collection whose record this page is.
+          // The folder of the Document Collection whose record this page is.
           records: z.string().optional(),
         }).strict(),
       )
       .max(PRIVATE_COPY_REVIEW_FILES),
-    filesTotal: total,
+    // What each file that isn't listed merges together with.
+    unlisted: z.array(fileIndex),
     notMerged: z.array(z.string()).max(PRIVATE_COPY_REVIEW_FILES),
     notMergedTotal: total,
   })
@@ -61,8 +62,8 @@ const SettlePrivateCopyReviewPayload = z
   .object({
     ...review,
     decision: z.enum(["merge", "decline"]),
-    // The files to leave in the copy, by their place in the review.
-    leaveOut: z.array(fileIndex).max(PRIVATE_COPY_REVIEW_FILES).optional(),
+    // The files to leave in the copy, each by what it merges together with.
+    leaveOut: z.array(fileIndex).optional(),
   })
   .strict();
 export type SettlePrivateCopyReviewPayload = z.infer<typeof SettlePrivateCopyReviewPayload>;

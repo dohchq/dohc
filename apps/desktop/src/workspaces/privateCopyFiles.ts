@@ -241,9 +241,6 @@ const inWriteOrder = (steps: readonly CopyStep[]) =>
     (a, b) => ORDER[a.change] - ORDER[b.change] || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0),
   );
 
-export const sameSteps = (a: readonly CopyStep[], b: readonly CopyStep[]): boolean =>
-  JSON.stringify(a) === JSON.stringify(b);
-
 type ContentReader = (file: FileContent) => Promise<string | Uint8Array>;
 const contentReader =
   (engine: VersionedLiveAdapter, workspaceId: string): ContentReader =>
@@ -473,7 +470,7 @@ const leaves = (step: CopyStep) =>
 export async function changesIn(
   copy: OpenCopy,
   workspace: OpenFolder,
-): Promise<{ all: CopyStep[]; steps: CopyStep[]; notMerged: string[] }> {
+): Promise<{ steps: CopyStep[]; notMerged: string[] }> {
   const { steps: all, mine } = await workIn(copy);
   const theirs = await sideOf(workspace);
   const { rootPath } = workspace;
@@ -507,7 +504,6 @@ export async function changesIn(
   }
   const left = all.filter((step) => !able.has(step)).map(({ path }) => path);
   return {
-    all,
     steps: inWriteOrder([...able.keys()]),
     notMerged: [...new Set([...mine.apart, ...left])].sort(),
   };

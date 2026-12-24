@@ -847,8 +847,7 @@ export function CanvasRuntimeHost(props: {
     reviewingAccountDeletion: props.accountDeletion.reviewing,
     onChangePrivacy: changePrivacy,
     onOpenTarget: openNoticeTarget,
-    privateCopyReviews: privateCopyReviews.reviews,
-    onReviewPrivateCopy: openPrivateCopyReview,
+    privateCopyNotices: privateCopyReviews.notices,
     bellContainer: workspaceStopped ? null : bellSlot,
   });
   noticesRef.current = notices;

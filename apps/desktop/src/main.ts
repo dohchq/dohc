@@ -3271,6 +3271,7 @@ const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
     cachedAgentThreads?.canvasLinksChanged();
     forwardProblems.delete(workspaceId);
     chatDispatchNotices.clear(workspaceId, "forward-stuck");
+    privateCopyReviews.forget(workspaceId);
   },
   confirmRemoval: keptTypingRemoval.confirmRemoval,
   removeDrafts: keptTypingRemoval.removeDrafts,
@@ -10649,7 +10650,6 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
         isPackaged: app.isPackaged,
       }),
       beginEngineShutdown: () => {
-        privateCopyReviews.close();
         automationScheduler.dispose();
         for (const workspaceId of workspaceAuthorities.workspaceIds()) {
           activity.engineCaptureFor(workspaceId)?.beginShutdown();
@@ -10664,6 +10664,7 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
           automationWakeConsumer.stop(),
           chatWakes.stop(),
           cloudSessionEnd.stop(),
+          privateCopyReviews.close(),
         ]);
       },
       stopSearch: () => workspaceSearchOwner.dispose(),

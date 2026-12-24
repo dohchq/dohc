@@ -21,7 +21,7 @@ const REVIEW = {
     { path: "app/index.ts", change: "added", together: 0 },
     { path: "Guests/Mina.md", change: "edited", together: 3, records: "Guests" },
   ],
-  ...{ filesTotal: 4, notMerged: [".env"], notMergedTotal: 1 },
+  ...{ unlisted: [], notMerged: [".env"], notMergedTotal: 1 },
 };
 const onMerged = vi.fn();
 const onClose = vi.fn();
@@ -50,7 +50,8 @@ it("shows each change and merges only the files left checked", async () => {
   render(dialog());
   await screen.findByRole("heading", { name: "Merge “Night train” into Trip?" });
   // A stray key press can't approve it.
-  expect(document.activeElement?.getAttribute("role")).toBe("dialog");
+  await user.keyboard("{Enter} ");
+  expect(bridgeMock.settlePrivateCopyReview).not.toHaveBeenCalled();
 
   await user.click(screen.getByRole("button", { name: /^plan\.md/u }));
   expect(bridgeMock.readPrivateCopyReviewFile).toHaveBeenCalledWith({
@@ -73,6 +74,22 @@ it("shows each change and merges only the files left checked", async () => {
   });
   await waitFor(() => expect(onClose).toHaveBeenCalled());
   expect(onMerged).toHaveBeenCalledWith("Merged 1 file from “Night train” into Trip.");
+});
+
+it("counts and leaves out the files it can't list", async () => {
+  bridgeMock.readPrivateCopyReview.mockResolvedValue({ ...REVIEW, unlisted: [0, 5] });
+  const user = userEvent.setup();
+  render(dialog());
+  const more = await screen.findByRole<HTMLInputElement>("checkbox", { name: /^2 files more/u });
+  // One of them goes with a file in the list.
+  await user.click(screen.getByRole("checkbox", { name: "Merge app" }));
+  expect([more.checked, more.indeterminate]).toEqual([false, true]);
+  screen.getByRole("button", { name: "Merge 3 of 6 files" });
+  await user.click(more);
+  screen.getByRole("button", { name: "Merge 6 files" });
+  for (const name of [/^2 files more/u, "Merge plan.md", "Records in Guests"])
+    await user.click(screen.getByRole("checkbox", { name }));
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: /^Merge/u }).disabled).toBe(true);
 });
 
 it("says why a merge failed, and closes when the question ends elsewhere", async () => {

@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { readFile, stat } from "node:fs/promises";
-import { basename, dirname, join } from "node:path";
+import { lstat, readFile, stat } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import type {
   PrivateCopyChange,
@@ -43,7 +43,8 @@ interface Review extends WaitingMerge {
   askedAtMs: number;
   /** For each step, the first of the steps it can only merge together with. */
   together: readonly number[];
-  settling: boolean;
+  /** The merge that writes the person's choice, once they made it. */
+  settling?: Promise<PrivateCopyMergeResult>;
   answer: PromiseWithResolvers<PrivateCopyMergeResult>;
 }
 
@@ -63,7 +64,7 @@ const declined = (reason: string): PrivateCopyMergeResult => ({
 
 // A step that frees a name goes with the one that takes it, or that needs a
 // folder there. Merging only one of them would always fail.
-export function stepsTogether(steps: readonly CopyStep[]): number[] {
+function stepsTogether(steps: readonly CopyStep[]): number[] {
   const first = steps.map((_, index) => index);
   const root = (index: number): number =>
     first[index] === index ? index : (first[index] = root(first[index]!));
@@ -100,7 +101,7 @@ async function sideOf(
 ): Promise<{ text: string } | "binary" | "large" | "changed"> {
   if (kind === "binary") return "binary";
   const absolute = join(rootPath, path);
-  const size = await stat(absolute).then(
+  const size = await lstat(absolute).then(
     (found) => (found.isFile() ? found.size : null),
     () => null,
   );
@@ -130,6 +131,14 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
     dependencies.changed(review.workspace.workspaceId);
     return answer;
   }
+  function endUnanswered(reason: string, workspaceId?: string): void {
+    for (const review of waiting.values())
+      if (
+        !review.settling &&
+        (workspaceId === undefined || review.workspace.workspaceId === workspaceId)
+      )
+        end(review, declined(reason));
+  }
 
   return {
     isWaiting: (copyId: string): boolean =>
@@ -142,7 +151,6 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
         id: randomUUID(),
         askedAtMs: dependencies.now(),
         together: stepsTogether(merge.steps),
-        settling: false,
         answer: Promise.withResolvers(),
       };
       waiting.set(review.id, review);
@@ -172,7 +180,6 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
 
     async read(workspaceId: string, reviewId: string): Promise<ReadPrivateCopyReviewResult> {
       const { copy, workspace, steps, notMerged, together } = find(workspaceId, reviewId);
-      // A Document Collection keeps each record as a page in its folder.
       const collections = new Map<string, Promise<boolean>>();
       const isCollection = (folder: string) => {
         const known =
@@ -188,11 +195,11 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
         collections.set(folder, known);
         return known;
       };
+      // A Document Collection's records are the pages directly in its folder.
       const collectionOf = async (path: string) => {
-        if (!path.toLowerCase().endsWith(".md")) return null;
-        for (let folder = dirname(path); folder !== "."; folder = dirname(folder))
-          if (await isCollection(folder)) return folder;
-        return null;
+        const folder = dirname(path);
+        const record = folder !== "." && path.toLowerCase().endsWith(".md");
+        return record && (await isCollection(folder)) ? folder : null;
       };
       return {
         name: copy.name,
@@ -205,11 +212,11 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
             return {
               ...changeOf(step),
               together: together[index]!,
-              ...(collection !== null && { records: basename(collection) }),
+              ...(collection !== null && { records: collection }),
             };
           }),
         ),
-        filesTotal: steps.length,
+        unlisted: together.slice(PRIVATE_COPY_REVIEW_FILES),
         notMerged: notMerged.slice(0, PRIVATE_COPY_REVIEW_FILES),
         notMergedTotal: notMerged.length,
       };
@@ -257,24 +264,27 @@ export function createPrivateCopyReviews(dependencies: PrivateCopyReviewsDepende
       const out = new Set(leaveOut.map((file) => together[file]));
       const chosen = steps.filter((_, index) => !out.has(together[index]));
       if (chosen.length === 0) throw new Error("Choose at least one file to merge.");
-      review.settling = true;
-      try {
-        return end(review, await review.merge(chosen));
-      } catch (error) {
-        end(review, {
-          ok: false,
-          code: "failed",
-          reason: `The merge failed: ${error instanceof Error ? error.message : String(error)}`,
-        });
-        throw error;
-      }
+      review.settling = review.merge(chosen).catch((error: unknown): PrivateCopyMergeResult => ({
+        ok: false,
+        code: "failed",
+        reason: `The merge failed: ${error instanceof Error ? error.message : String(error)}`,
+      }));
+      return end(review, await review.settling);
     },
 
-    /** Before dohc quits: whoever asked hears that nobody answered. */
-    close(): void {
-      for (const review of waiting.values())
-        if (!review.settling)
-          end(review, declined("dohc closed before anyone answered, so nothing was merged."));
+    /** A workspace that left dohc's list has no window to answer in. */
+    forget: (workspaceId: string): void =>
+      endUnanswered(
+        "The workspace was removed from dohc's list before anyone answered, so nothing was merged.",
+        workspaceId,
+      ),
+
+    /** Before dohc quits. Resolves once the merges people approved are written. */
+    async close(): Promise<void> {
+      endUnanswered("dohc closed before anyone answered, so nothing was merged.");
+      await Promise.all(
+        [...waiting.values()].flatMap(({ settling }) => (settling ? [settling] : [])),
+      );
     },
   };
 }

@@ -39,7 +39,6 @@ import {
   filesOnDisk,
   MergeStoppedError,
   recordMerged,
-  sameSteps,
   seedCopy,
   settleConflict,
   startBase,
@@ -89,6 +88,8 @@ const Row = z.object({
 type Row = z.infer<typeof Row>;
 type ReadyRow = Row & { baseVersionId: string };
 type Changes = Awaited<ReturnType<typeof changesIn>>;
+/** What dohc asked a person about, and the folder it named. */
+type Asked = { steps: readonly CopyStep[]; workspaceFolder: string };
 const Rows = z.object({ version: z.literal(1), copies: z.array(Row) });
 
 /** The workspace a copy came from, open in dohc. */
@@ -323,28 +324,42 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
   const merged = (
     row: Row,
     { notMerged }: Changes,
+    asked: readonly CopyStep[],
     chosen: readonly CopyStep[],
-    left: readonly string[],
-  ) => ({
-    ok: true as const,
-    name: row.name,
-    workspace: workspaceOf(row),
-    changes: listed(inPathOrder(chosen)),
-    changesTotal: chosen.length,
-    notApproved: listed(left),
-    notMerged: listed(notMerged),
-  });
+  ) => {
+    const left = asked.filter((step) => !chosen.includes(step)).map(({ path }) => path);
+    const notApproved = [...new Set(left)].sort();
+    return {
+      ok: true as const,
+      name: row.name,
+      workspace: workspaceOf(row),
+      changes: listed(inPathOrder(chosen)),
+      changesTotal: chosen.length,
+      notApproved: listed(notApproved),
+      notApprovedTotal: notApproved.length,
+      notMerged: listed(notMerged),
+    };
+  };
 
-  // Writes what a person approved, once every file is still what they saw.
-  const write = (row: Row, asked: Changes, chosen: readonly CopyStep[]) =>
+  // Writes what a person approved, once each of those files is still what they
+  // saw. Work may go on in the copy's other files.
+  const write = (row: Row, asked: Asked, chosen: readonly CopyStep[]) =>
     inFolder(row, async (copy) => {
-      const now = await beside(row, (workspace) => changesIn(copy, workspace));
-      if (!sameSteps(asked.all, now.all) || !sameSteps(asked.steps, now.steps))
+      const workspace = await dependencies.workspace(row.workspaceId);
+      if (workspace.rootPath !== asked.workspaceFolder)
         throw refuse(
           "changed",
-          `Files changed after dohc asked about ${row.name}, so nothing was merged. Merge again to review them.`,
+          `The workspace moved to ${workspace.rootPath} after dohc asked about ${row.name}, so nothing was merged. Merge again to review it.`,
         );
-      const workspace = await dependencies.workspace(row.workspaceId);
+      const now = await beside(row, (folder) => changesIn(copy, folder));
+      const current = new Set(now.steps.map((step) => JSON.stringify(step)));
+      const changed = chosen.filter((step) => !current.has(JSON.stringify(step)));
+      if (changed.length > 0)
+        throw refuse(
+          "changed",
+          `${counted(changed.length)} changed after dohc asked about ${row.name}, so nothing was merged. Merge again to review what changed.`,
+          changed.map(({ path }) => path).sort(),
+        );
       await patch(row.id, { merging: true });
       try {
         await workspace.write({
@@ -380,8 +395,7 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
       }
       await recordMerged(copy, chosen);
       await patch(row.id, { merging: undefined });
-      const left = asked.steps.filter((step) => !chosen.includes(step)).map(({ path }) => path);
-      return merged(row, now, chosen, left.sort());
+      return merged(row, now, asked.steps, chosen);
     });
 
   /** Takes today's records into an open copy, unless it was made without them. */
@@ -642,7 +656,12 @@ export function createPrivateCopies(dependencies: PrivateCopiesDependencies) {
               },
               steps,
               notMerged,
-              merge: (chosen) => answering(() => alone(row.id, (now) => write(now, found, chosen))),
+              merge: (chosen) =>
+                answering(() =>
+                  alone(row.id, (now) =>
+                    write(now, { steps, workspaceFolder: workspace.rootPath }, chosen),
+                  ),
+                ),
             });
             return { ok: true as const, answer };
           });

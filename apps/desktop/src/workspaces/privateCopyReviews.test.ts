@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
+import { PRIVATE_COPY_REVIEW_FILES } from "../ipc/privateCopyReviewOperations";
 import type { CopyStep, FileContent } from "./privateCopyFiles";
 import { createPrivateCopyReviews, type WaitingMerge } from "./privateCopyReviews";
 import { createTestScratch } from "./testTemp";
@@ -21,17 +22,17 @@ async function folderWith(files: Record<string, string>): Promise<string> {
   return root;
 }
 
-async function asked(show: () => Promise<void> = async () => {}) {
+async function asked(show = async (): Promise<void> => {}, more: CopyStep[] = []) {
   const workspaceRoot = await folderWith({
     "plan.md": "Train at nine\n",
     app: "old app\n",
-    "Guests/collection.yaml": "name: Guests\n",
-    "Guests/Mina.md": "Mina\n",
+    "Trip/Guests/collection.yaml": "name: Guests\n",
+    "Trip/Guests/Mina.md": "Mina\n",
   });
   const copyRoot = await folderWith({
     "plan.md": "Train at ten\n",
     "app/index.ts": "new app\n",
-    "Guests/Mina.md": "Mina, two seats\n",
+    "Trip/Guests/Mina.md": "Mina, two seats\n",
   });
   const edited = (path: string, before: string, after: string): CopyStep => ({
     ...{ path, change: "edited" },
@@ -40,13 +41,14 @@ async function asked(show: () => Promise<void> = async () => {}) {
   const steps: CopyStep[] = [
     { path: "app", change: "deleted", before: text("old app\n") },
     edited("plan.md", "Train at nine\n", "Train at ten\n"),
-    edited("Guests/Mina.md", "Mina\n", "Mina, two seats\n"),
+    edited("Trip/Guests/Mina.md", "Mina\n", "Mina, two seats\n"),
     { path: "app/index.ts", change: "added", after: text("new app\n") },
-    { path: "photo.png", change: "added", after: picture },
+    { path: "Trip/Guests/notes/seats.md", change: "added", after: picture },
+    ...more,
   ];
   const merge = vi.fn<WaitingMerge["merge"]>(async () => ({
     ...{ ok: true, name: "work", workspace: "Trip", changes: [], changesTotal: 0 },
-    ...{ notApproved: [], notMerged: [] },
+    ...{ notApproved: [], notApprovedTotal: 0, notMerged: [] },
   }));
   const reviews = createPrivateCopyReviews({ changed: () => {}, show, now: () => 1 });
   const answer = reviews.ask({
@@ -70,10 +72,11 @@ it("shows each file as the merge would write it, and writes only what a person k
   expect(files.map(({ path, together, records }) => [path, together, records])).toEqual([
     ["app", 0, undefined],
     ["plan.md", 1, undefined],
-    ["Guests/Mina.md", 2, "Guests"],
+    ["Trip/Guests/Mina.md", 2, "Trip/Guests"],
     // It needs a folder where a file is, so it goes with the delete.
     ["app/index.ts", 0, undefined],
-    ["photo.png", 4, undefined],
+    // Only the pages directly in the Collection's folder are its records.
+    ["Trip/Guests/notes/seats.md", 4, undefined],
   ]);
   const read = (file: number) => reviews.readFile("trip", reviewId, file);
   expect(await read(1)).toEqual({
@@ -99,10 +102,48 @@ it("answers whoever asked when no window can, or when dohc closes", async () => 
   });
   expect(await unseen.answer).toMatchObject({ ok: false, code: "failed" });
   const open = await asked();
-  open.reviews.close();
+  await open.reviews.close();
   expect(await open.answer).toMatchObject({
     code: "declined",
     reason: expect.stringContaining("dohc closed"),
   });
   expect(open.merge).not.toHaveBeenCalled();
+  const removed = await asked();
+  removed.reviews.forget("other");
+  expect(removed.reviews.isWaiting("copy")).toBe(true);
+  removed.reviews.forget("trip");
+  expect(await removed.answer).toMatchObject({ code: "declined" });
+});
+
+it("finishes a merge a person approved before dohc closes", async () => {
+  const { reviews, reviewId, merge } = await asked();
+  const written = Promise.withResolvers<never>();
+  merge.mockReturnValue(written.promise);
+  const settled = reviews.settle({ workspaceId: "trip", reviewId, decision: "merge" });
+  let closed = false;
+  const closing = reviews.close().then(() => (closed = true));
+  await Promise.resolve();
+  expect(closed).toBe(false);
+  written.reject(new Error("The disk is full."));
+  await closing;
+  expect(await settled).toMatchObject({
+    code: "failed",
+    reason: "The merge failed: The disk is full.",
+  });
+});
+
+it("lets a person leave out files past the ones it lists", async () => {
+  const many = Array.from({ length: PRIVATE_COPY_REVIEW_FILES }, (_, i): CopyStep => ({
+    ...{ path: i === 0 ? "app/last.ts" : `${i}.png`, change: "added", after: picture },
+  })).reverse();
+  const { reviews, reviewId, merge, steps } = await asked(undefined, many);
+  const { files, unlisted } = await reviews.read("trip", reviewId);
+  expect(files).toHaveLength(PRIVATE_COPY_REVIEW_FILES);
+  // The last one goes with the file in its folder's place.
+  expect(unlisted).toEqual([...steps.keys()].slice(files.length, -1).concat(0));
+  await reviews.settle({ workspaceId: "trip", reviewId, decision: "merge", leaveOut: unlisted });
+  const kept = new Set(merge.mock.calls[0]![0]);
+  expect(steps.filter((step) => !kept.has(step)).map(({ path }) => path)).toEqual([
+    ...["app", "app/index.ts", "4.png", "3.png", "2.png", "1.png", "app/last.ts"],
+  ]);
 });

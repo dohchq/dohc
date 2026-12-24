@@ -1,21 +1,16 @@
-import { useEffect, useRef, useSyncExternalStore } from "react";
-import type { ListPrivateCopyReviewsResult } from "../../ipc/privateCopyReviewOperations";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { GitMerge } from "lucide-react";
 import { bridge } from "../bridge";
-import { isOverlayOpen, onOverlayClose, onOverlayOpen } from "../overlayStack";
+import { plain } from "../plainText";
+import type { StatusNotice } from "../workbench/NoticeCenter";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import type { WorkspaceSession } from "../workspace/workspaceSession";
 
-export type WaitingPrivateCopyReview = ListPrivateCopyReviewsResult["reviews"][number];
-
-const NONE: readonly WaitingPrivateCopyReview[] = [];
-const onOverlays = (changed: () => void) => {
-  const stops = [onOverlayOpen(changed), onOverlayClose(changed)];
-  return () => stops.forEach((stop) => stop());
-};
+const NONE: readonly StatusNotice[] = [];
 
 /**
- * The merges of private copies that wait for an answer. Each review opens by
- * itself once, when no other dialog is open, and stays in Notices until then.
+ * The merges of private copies that wait for an answer, as rows in Notices.
+ * Each also shows a toast until someone closes it or opens the review.
  */
 export function usePrivateCopyReviews(input: {
   session: WorkspaceSession;
@@ -38,20 +33,51 @@ export function usePrivateCopyReviews(input: {
     });
   }, [ready, workspaceId, retry]);
 
-  const reviews = value?.reviews ?? NONE;
-  const busy = useSyncExternalStore(onOverlays, isOverlayOpen);
-  const opened = useRef(new Set<string>());
-  const next = reviews.find(({ reviewId }) => !opened.current.has(reviewId))?.reviewId;
-  useEffect(() => {
-    if (!ready || busy || next === undefined) return;
-    opened.current.add(next);
-    open(next);
-  }, [ready, busy, next, open]);
-
+  const [seen, setSeen] = useState<ReadonlySet<string>>(new Set());
+  const see = useCallback(
+    (reviewId: string) =>
+      setSeen((current) => (current.has(reviewId) ? current : new Set(current).add(reviewId))),
+    [],
+  );
+  const reviews = value?.reviews;
+  const notices = useMemo(
+    () =>
+      ready && reviews
+        ? reviews.map(({ reviewId, name, files }): StatusNotice => ({
+            id: `private-copy-${reviewId}`,
+            revision: reviewId,
+            tone: "neutral",
+            title: `“${plain(name)}” is ready to merge`,
+            body:
+              files === 1
+                ? "1 file waits for your answer."
+                : `${files} files wait for your answer.`,
+            actions: [
+              {
+                label: "Review",
+                onClick: () => {
+                  see(reviewId);
+                  open(reviewId);
+                },
+              },
+            ],
+            onRead: () => see(reviewId),
+            Icon: GitMerge,
+            ...(!seen.has(reviewId) && {
+              toast: {
+                testId: "private-copy-toast",
+                actionTestId: "private-copy-toast-review",
+                closeLabel: "Close",
+              },
+            }),
+          }))
+        : NONE,
+    [ready, reviews, seen, see, open],
+  );
   return {
-    reviews,
+    notices,
     // Until the list is read, nothing says that a review is over.
     isWaiting: (reviewId: string) =>
-      value === undefined || reviews.some((review) => review.reviewId === reviewId),
+      reviews === undefined || reviews.some((review) => review.reviewId === reviewId),
   };
 }

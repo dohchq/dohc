@@ -72,7 +72,7 @@ export const PrivateCopyRefusal = z
       "conflicts",
       // Finishing would throw changes away.
       "unmerged",
-      // A person chose Cancel.
+      // A person chose Don't merge, or nobody could answer.
       "declined",
       // A file changed after someone looked at it. Nothing was written.
       "changed",
@@ -186,6 +186,7 @@ export const PrivateCopyMergeResult = answer({
   changesTotal: Total,
   // The person left these out, so they stay in the copy.
   notApproved: Paths,
+  notApprovedTotal: Total,
   // As review lists it.
   notMerged: Paths,
 });

@@ -81,3 +81,27 @@ describe("wait for messages", () => {
     await pending;
   });
 });
+
+it("stops waiting for a merge's answer when the client cancels the call", async () => {
+  const entered = deferred();
+  const cancelled = deferred();
+  const request: NonNullable<ToolContext["request"]> = (_request, options) =>
+    new Promise((_resolve, reject) => {
+      options!.signal!.addEventListener("abort", () => {
+        cancelled.resolve();
+        reject(new Error("cancelled"));
+      });
+      entered.resolve();
+    });
+  const { client } = await connect({ root: "/workspace", home: "/state", request });
+  const call = new AbortController();
+  const pending = client
+    .callTool({ name: "dohc_merge_private_copy", arguments: { name: "work" } }, undefined, {
+      signal: call.signal,
+    })
+    .catch(() => undefined);
+  await entered.promise;
+  call.abort();
+  await cancelled.promise;
+  await pending;
+});

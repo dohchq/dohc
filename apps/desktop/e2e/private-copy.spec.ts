@@ -113,11 +113,13 @@ test("@canvas-cutover-home an agent's private copy merges once a person approves
 
     // dohc shows each change, and the command waits for the answer.
     const declined = inCopy("copy", "merge").catch((error: DohcCliFailure) => error);
+    const toast = page.getByTestId("private-copy-toast");
+    await toast.getByRole("button", { name: "Review" }).click();
     const review = page.getByTestId("private-copy-review");
     await expect(review.getByRole("heading")).toContainText("Merge “Night train” into");
     await expect(review.getByTestId("private-copy-review-file")).toHaveText([
-      "Old route.md to Route.mdMoved",
       "Plan.mdEdited",
+      "Old route.md to Route.mdMoved",
       "Tickets.mdAdded",
     ]);
     await review.getByRole("button", { name: /^Plan\.md/ }).click();
@@ -135,9 +137,8 @@ test("@canvas-cutover-home an agent's private copy merges once a person approves
 
     // Put off, the question waits in Notices.
     const merged = inCopy("copy", "merge");
-    await expect(review.getByRole("button", { name: "Merge 3 files" })).toBeEnabled();
-    await page.keyboard.press("Escape");
-    await expect(review).toBeHidden();
+    await toast.getByRole("button", { name: "Close" }).click();
+    await expect(toast).toBeHidden();
     await page.getByRole("button", { name: /Notices/ }).click();
     await page.getByRole("button", { name: "Review", exact: true }).click();
     await review.getByRole("button", { name: "Merge 3 files" }).click();

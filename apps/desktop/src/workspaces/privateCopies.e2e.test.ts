@@ -76,6 +76,7 @@ async function open(files: Files, answer: Answer) {
     write: (approved: ApprovedFiles): Promise<unknown> => real.capture.writeApprovedFiles(approved),
     closed: async (): Promise<void> => {},
     name: "Shop" as string | null,
+    rootPath: real.root,
     records: null as WorkspaceCollections["local"],
   };
   readLocalStateFrom(real.sessions);
@@ -106,7 +107,7 @@ async function open(files: Files, answer: Answer) {
       workspace: async (workspaceId) => ({
         workspaceId,
         name: "Shop",
-        rootPath: real.root,
+        rootPath: world.rootPath,
         read: (work) => real.withEngine(work),
         collections: async () => ({
           local: world.records,
@@ -337,6 +338,19 @@ it.skipIf(engine.missing)("merges only the files a person keeps", async () => {
   try {
     const copy = await w.create("work");
     await copy.put({ "a.txt": "a2\n", "b.txt": "b2\n", "c.txt": null });
+    const { answer } = w.world;
+    // The dialog named the folder that dohc would write to.
+    w.world.answer = async () => {
+      w.world.rootPath = join(w.home, "moved");
+      return true;
+    };
+    expect(await copy.merge()).toMatchObject({ ok: false, code: "changed" });
+    w.world.rootPath = w.real.root;
+    // Work on a file they leave out can go on meanwhile.
+    w.world.answer = async (review) => {
+      await copy.put({ "b.txt": "b3\n" });
+      return answer(review);
+    };
     expect(await copy.merge()).toMatchObject({
       ok: true,
       changes: [
@@ -344,6 +358,7 @@ it.skipIf(engine.missing)("merges only the files a person keeps", async () => {
         { path: "c.txt", change: "deleted" },
       ],
       notApproved: ["b.txt"],
+      notApprovedTotal: 1,
     });
     expect(await onDisk(w.real.root)).toEqual({ "a.txt": "a2\n", "b.txt": "b\n" });
     // The copy keeps the rest, and can ask again.
