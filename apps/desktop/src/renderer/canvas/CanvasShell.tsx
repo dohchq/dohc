@@ -37,7 +37,6 @@ import {
   LayoutGrid,
   FileQuestion,
   MessageCircle,
-  Minus,
   Moon,
   PenLine,
   Pin,
@@ -55,7 +54,6 @@ import {
   Waypoints,
   Palette,
   UserPlus,
-  Maximize,
   Trash2,
   RotateCcw,
   Zap,
@@ -141,6 +139,7 @@ import { workspaceName } from "../Titlebar";
 import { useWindowFullScreen } from "../windowFullScreen";
 import { inkPath } from "../../canvasFolder";
 import { CanvasStage, type CanvasPosition, type CanvasStageHandle } from "./CanvasStage";
+import { CanvasZoom } from "./CanvasZoom";
 import { importCanvasFiles } from "./canvasImport";
 import { CanvasFile, FileWidget } from "./CanvasFile";
 import { IntakeDeliveryMonitor } from "./intakeDeliveryMonitor";
@@ -3011,38 +3010,7 @@ function Desk({
               <PenLine size={16} />
             </button>
           )}
-          <button
-            className="cv-icon"
-            aria-label="Zoom out"
-            title="Zoom out"
-            onClick={() => stage.current?.zoomBy(1 / 1.2)}
-          >
-            <Minus size={16} />
-          </button>
-          <button
-            ref={zoomLabel}
-            id="cv-reset"
-            title="Reset zoom"
-            onClick={() => stage.current?.reset()}
-          >
-            {`${Math.round(camera.zoom * 100)}%`}
-          </button>
-          <button
-            className="cv-icon"
-            aria-label="Zoom in"
-            title="Zoom in"
-            onClick={() => stage.current?.zoomBy(1.2)}
-          >
-            <Plus size={16} />
-          </button>
-          <button
-            className="cv-icon"
-            title="Fit to canvas · Shift+1"
-            aria-label="Fit to canvas"
-            onClick={() => stage.current?.fit()}
-          >
-            <Maximize size={15} />
-          </button>
+          <CanvasZoom stage={stage} label={zoomLabel} zoom={camera.zoom} />
         </CanvasFooter>
       )}
       {!runtime.workspaceStopped && (

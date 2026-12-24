@@ -9,7 +9,6 @@
 import { McpServer, type ToolCallback } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { ToolAnnotations } from "@modelcontextprotocol/sdk/types.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import { Readable } from "node:stream";
 import { pathToFileURL } from "node:url";
 import { z } from "zod";
@@ -31,7 +30,8 @@ import { MESSAGE_DELETE_ID_MAX_CHARS } from "@dohc/security-contract/message-del
 import { GUIDE_TEXT, GUIDES } from "./guides";
 import { MCP_TOOL_LEVELS } from "./mcpAdvertisement";
 import { OwnerAppPublicationRequest } from "@dohc/cli/app-publication";
-import { DATASET_CLI_BASE64_CHARS, DatasetRequest, ReceivedListRequest } from "@dohc/cli/dataset";
+import { MAX_UPLOAD_LINE, messageLines } from "./stdioLines";
+import { DatasetRequest, ReceivedListRequest } from "@dohc/cli/dataset";
 import { BROWSER_READS, BrowserRequest } from "@dohc/cli/browser";
 import {
   chatWorkReportSchema,
@@ -1773,40 +1773,6 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
   return server;
 }
 
-// The SDK's default stdin buffer is 10 MiB. Only a Collection upload can
-// exceed it, with room for the JSON-RPC envelope around the encoded file.
-const MAX_UPLOAD_LINE = DATASET_CLI_BASE64_CHARS + 1024 * 1024;
-const uploadCall = z.object({
-  method: z.literal("tools/call"),
-  params: z.object({
-    name: z.literal("dohc_dataset"),
-    arguments: z.object({ request: z.object({ action: z.literal("upload") }) }),
-  }),
-});
-
-async function* uploadLines() {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of process.stdin) {
-    let start = 0;
-    while (start < chunk.length) {
-      const newline = chunk.indexOf(10, start);
-      const end = newline === -1 ? chunk.length : newline + 1;
-      size += end - start;
-      if (size > MAX_UPLOAD_LINE)
-        throw Error(`MCP upload limit is ${MAX_UPLOAD_LINE} bytes. Received ${size} bytes.`);
-      chunks.push(chunk.subarray(start, end));
-      if (newline === -1) break;
-      const line = chunks.length === 1 ? chunks[0]! : Buffer.concat(chunks, size);
-      if (size > STDIO_DEFAULT_MAX_BUFFER_SIZE) uploadCall.parse(JSON.parse(line.toString("utf8")));
-      chunks.length = 0;
-      size = 0;
-      yield line;
-      start = end;
-    }
-  }
-}
-
 async function main() {
   const argv = process.argv.slice(2);
   if (argv.includes("--help") || argv.includes("-h")) {
@@ -1815,8 +1781,8 @@ async function main() {
   }
   const ctx = parseArgs(argv);
   const server = createDohcMcpServer(ctx);
-  if (!toolExposure(ctx)("dohc_dataset")) return server.connect(new StdioServerTransport());
-  const input = Readable.from(uploadLines(), { highWaterMark: 1 });
+  const lines = messageLines(process.stdin, (line) => process.stdout.write(line));
+  const input = Readable.from(lines, { highWaterMark: 1 });
   const transport = new StdioServerTransport(input, process.stdout, {
     maxBufferSize: MAX_UPLOAD_LINE,
   });
