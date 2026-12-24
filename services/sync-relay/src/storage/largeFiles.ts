@@ -101,8 +101,6 @@ export interface LargeFiles {
     path: string;
     relaySeq: number;
   }): boolean;
-  /** Whether the file that a version has at `path` now was ever large. */
-  isAt(workspaceId: string, versionId: string, path: string): boolean;
   /**
    * Sorts the digests an operation names as file content. `large` ones are stored
    * in parts. `refused` ones the writer can't name: it can't read parts, or the file
@@ -137,18 +135,6 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
                   SELECT 1 FROM sync_relay_large_file_outdated_ops o WHERE o.relay_seq=m.relay_seq)
                 OR EXISTS (SELECT 1 FROM sync_relay_log l WHERE l.relay_seq=m.relay_seq
                   AND json_extract(l.payload_json,'$.operation')='delete')))`)
-    : null;
-  const at = present
-    ? db.prepare(`SELECT 1 FROM sync_relay_current_files f
-        JOIN sync_relay_large_file_objects o ON o.workspace_id=f.workspace_id
-        WHERE f.workspace_id=?1 AND f.version_id=?2 AND f.path=?3
-          AND o.object_id IN (
-            SELECT m.object_id FROM sync_relay_object_moments m
-              WHERE m.workspace_id=?1 AND m.version_id=?2 AND m.relay_seq=f.state_relay_seq
-            UNION ALL
-            SELECT s.object_id FROM sync_relay_work_reference_snapshot_objects s
-              WHERE s.workspace_id=?1 AND s.version_id=?2 AND s.path=?3
-                AND s.relay_seq=f.state_relay_seq)`)
     : null;
   const tracked = present
     ? db.prepare("SELECT 1 FROM sync_relay_large_file_objects WHERE workspace_id=? AND object_id=?")
@@ -318,9 +304,6 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
     },
     beginsWith({ workspaceId, versionId, objectId, path, relaySeq }) {
       return begins?.get(workspaceId, versionId, objectId, relaySeq, path) !== undefined;
-    },
-    isAt(workspaceId, versionId, path) {
-      return at?.get(workspaceId, versionId, path) !== undefined;
     },
     named(workspaceId, sha256s, readsParts) {
       const large: string[] = [];

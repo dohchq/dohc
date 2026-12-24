@@ -767,12 +767,17 @@ describe("access", () => {
     },
   );
 
-  it.each(["same", "later"])(
-    "shares no small file that a version names where it has a large one (%s operation)",
-    async (sent) => {
+  it.each([
+    ["same", "with"],
+    ["later", "with"],
+    ["same", "without"],
+    ["later", "without"],
+  ])(
+    "shares no small file that a version names where it has a large one (%s operation, %s its id)",
+    async (sent, id) => {
       const { h, now } = await synced();
       await putBlob(h, OWNER, HOME, "note");
-      const row = (objectId: string, blobSha256: string) => ({
+      const row = (objectId: string | undefined, blobSha256: string) => ({
         path: "docs/clip.mov",
         objectId,
         blobSha256,
@@ -781,7 +786,7 @@ describe("access", () => {
         latestMomentId: `${objectId}-0`,
         metadata: {},
       });
-      const film = row("video", file.sha256);
+      const film = row(id === "with" ? "video" : undefined, file.sha256);
       const note = row("note", sha256Hex("note"));
       const rows = [{ ...film, path: undefined }, film];
       const version = { versionId: "copy", name: "Copy", kind: "named", createdAtMs: 1 };

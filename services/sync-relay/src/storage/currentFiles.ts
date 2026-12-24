@@ -457,7 +457,7 @@ export function applyCurrentFileOp(
   opKind: string,
   payloadJson: string,
   relaySeq: number,
-  largeFiles: Pick<LargeFiles, "wasLarge" | "beginsWith" | "isAt" | "takenSnapshots">,
+  largeFiles: Pick<LargeFiles, "wasLarge" | "beginsWith" | "holds" | "takenSnapshots">,
   replacesStoredFile: () => boolean = () => false,
 ): LargeFileChange | undefined {
   let parsed: unknown;
@@ -479,10 +479,8 @@ export function applyCurrentFileOp(
       if (!snapshot || snapshot.forkBaseOnly === true) continue;
       const path = trackedPath(snapshot.path);
       const blobSha256 = digest(snapshot.blobSha256);
-      const isFree =
-        path !== null &&
-        blobSha256 !== null &&
-        statements.get.get(workspaceId, versionId, path) === undefined;
+      const held = path === null ? undefined : statements.get.get(workspaceId, versionId, path);
+      const isFree = path !== null && blobSha256 !== null && held === undefined;
       const objectId = readableString(snapshot.objectId);
       if (objectId !== null && largeFiles.wasLarge(workspaceId, objectId)) {
         if (
@@ -495,7 +493,7 @@ export function applyCurrentFileOp(
       }
       if (!isFree) {
         // A large file has the name, so a share must not show this one there.
-        if (path !== null && largeFiles.isAt(workspaceId, versionId, path)) leftOut.push(ordinal);
+        if (held && largeFiles.holds(workspaceId, String(held.blob_sha256))) leftOut.push(ordinal);
         continue;
       }
       putCurrentFile(statements, {
