@@ -1064,7 +1064,6 @@ import {
 } from "./workspaces/shareViewFiles";
 import {
   resolveRegisteredShareViewFilesTarget,
-  shareMountRegistryIsPresent,
   storedShareMounts,
 } from "./workspaces/shareViewFilesTarget";
 import { createOwnedProjectionRepairer } from "./workspaces/ownedProjectionRepair";
