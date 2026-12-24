@@ -51,8 +51,6 @@ export function useDemoSheet() {
 const agents: Readonly<Record<string, Pick<ChatRowData, "agentKind" | "agentName" | "agentText">>> =
   {
     "g-food": { agentKind: "working", agentName: "Scout", agentText: agentStateWords.isWorking },
-    "g-general": { agentKind: "ended", agentText: agentStateWords.replied },
-    "g-announcements": { agentKind: "ended", agentText: agentStateWords.unfinished },
     "a-nova": { agentKind: "needs-you", agentText: agentStateWords.needsYou },
     "a-scout": { agentKind: "working", agentText: agentStateWords.workingHere },
   };

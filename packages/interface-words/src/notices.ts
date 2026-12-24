@@ -115,8 +115,8 @@ export const phoneSyncBody: Record<keyof typeof syncProblemSentence, string> = {
 };
 
 /**
- * The phone's: what a chat's row and a canvas's Room card say of the agents in it. Working names an agent only when the
- * server says it runs now. The rest say how the last run ended, and only "Replied" means the agent answered.
+ * The phone's: what a chat's row and a canvas's Room card say of the agents in it. Working is said only of an agent the
+ * server says runs now.
  */
 export const agentStateWords = {
   /** After the agent's name, which is cut short before this is. */
@@ -125,11 +125,6 @@ export const agentStateWords = {
   /** On an agent's own chat, whose name is already there. */
   workingHere: "Working",
   needsYou: "Needs you",
-  replied: "Replied",
-  noReply: "Didn't reply",
-  notStarted: "Didn't start",
-  unfinished: "Didn't finish",
-  stopped: "Stopped",
 } as const;
 
 /** A wake's agent: its current name, or "An agent" when no computer declares it now. Never an older name. */

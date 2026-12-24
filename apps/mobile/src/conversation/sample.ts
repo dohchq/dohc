@@ -841,8 +841,6 @@ export function createSampleWakes(demo: string | null): ChatWakes {
     want: () => nothing,
     wantRuns: () => nothing,
     runs: () => (demo === "agents-live" ? liveRuns : NO_RUNS),
-    runsHeard: () => (demo === "agents-live" ? liveRuns : NO_RUNS),
-    runsKnown: () => true,
     view: (_workspaceId, target) => (isPlanning(target) ? planning : other),
     version: () => version,
     subscribe(listener) {

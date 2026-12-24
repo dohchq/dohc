@@ -186,7 +186,6 @@ export function createSampleNoticeStore(demo: string | null): NoticeStore {
   const shown = (): NoticeListState => ({
     notices: rows.filter((row) => row.dismissedAtMs === null),
     agentRuns: rows.filter((row) => row.kind === "agent-run"),
-    current: true,
     confirmed: true,
     reads: NONE,
     marks: NONE,

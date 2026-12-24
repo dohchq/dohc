@@ -21,7 +21,7 @@ export interface ChatRowData {
   readonly initials?: string;
   readonly hue?: string;
   readonly unsent?: boolean;
-  /** What the agents in it are doing, or how the last run ended. */
+  /** What the agents in it are doing. */
   readonly agentKind?: AgentState["kind"];
   readonly agentName?: string;
   readonly agentText?: string;

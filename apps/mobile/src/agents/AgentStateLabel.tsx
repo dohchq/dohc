@@ -16,7 +16,7 @@ const BREATHE = {
 export function AgentStateLabel({ kind, name, text }: AgentState) {
   const theme = useTheme();
   const reduced = useReducedMotion();
-  const color = kind === "needs-you" ? theme.danger : kind === "working" ? theme.ink : theme.muted;
+  const color = kind === "needs-you" ? theme.danger : theme.ink;
   return (
     <View style={styles.label}>
       {kind === "working" ? (
@@ -27,10 +27,7 @@ export function AgentStateLabel({ kind, name, text }: AgentState) {
           {name}
         </Text>
       ) : null}
-      <Text
-        numberOfLines={1}
-        style={[styles.text, { color, fontWeight: kind === "ended" ? "400" : "600" }]}
-      >
+      <Text numberOfLines={1} style={[styles.text, { color }]}>
         {text}
       </Text>
     </View>
@@ -40,7 +37,7 @@ export function AgentStateLabel({ kind, name, text }: AgentState) {
 const styles = StyleSheet.create({
   label: { flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 1 },
   dot: { width: 7, height: 7, borderRadius: 4 },
-  text: { fontSize: 15, flexShrink: 1 },
+  text: { fontSize: 15, fontWeight: "600", flexShrink: 1 },
   // A long name gives way first, so what the agent is doing stays in sight.
-  name: { fontWeight: "600", flexShrink: 1_000 },
+  name: { flexShrink: 1_000 },
 });

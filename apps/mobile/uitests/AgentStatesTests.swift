@@ -22,7 +22,7 @@ final class AgentStatesTests: XCTestCase {
     let app = open("chats")
     XCTAssertTrue(app.buttons["food, unread, Scout is working"].waitForExistence(timeout: 45), "No row said Scout is working")
     for row in [
-      "general, Replied", "announcements, Didn't finish", "Nova, agent, unread, 1 new, Needs you",
+      "Nova, agent, unread, 1 new, Needs you",
       "Scout, connected agent, Working",
     ] {
       XCTAssertTrue(app.buttons[row].exists, "Missing \(row)")

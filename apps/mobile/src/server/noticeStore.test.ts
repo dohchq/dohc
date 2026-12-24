@@ -263,7 +263,6 @@ describe("the account's Notices", () => {
       senderKind: "agent",
       target: { thread, run: id },
       createdAtMs,
-      runResult: { outcome: "finished", askedBy: "owner" },
     });
     store.resume();
     await reply(
@@ -281,22 +280,6 @@ describe("the account's Notices", () => {
     await store.mark("new", "dismissed");
     expect(ids()).not.toContain("new");
     expect(runs()[0]).toEqual(["new", expect.any(Number)]);
-  });
-
-  it("isn't current from the background until a read catches up again, though its list stays confirmed", async () => {
-    const { server, store } = setup();
-    const is = () => [store.state().confirmed, store.state().current];
-    store.resume();
-    expect(is()).toEqual([false, false]);
-    await reply(server, await server.read(), [relayRow("a")], { replace: true, nextCursor: "5" });
-    expect(is()).toEqual([true, true]);
-    store.pause();
-    expect(is()).toEqual([true, false]);
-    store.resume();
-    const again = await server.read();
-    expect(is()).toEqual([true, false]);
-    await reply(server, again, [relayRow("a")], { replace: true, nextCursor: "5" });
-    expect(is()).toEqual([true, true]);
   });
 
   it("restarts from no cursor after a relaunch, never taking a part-read list as whole", async () => {

@@ -221,23 +221,13 @@ it("counts a lease from the earliest the server can have answered, on a clock no
   expect(ids()).toEqual([]);
 });
 
-it("knows what runs only once the server says, and gives up on one without this read", async () => {
+it("gives up on a server without this read", async () => {
   const { wakes, waits } = setup();
   wakes.wantRuns("w1");
   await settle();
-  expect(wakes.runsKnown("w1")).toBe(false);
-  await waits[0]!.answer(answered("7", "a"));
-  expect(wakes.runsKnown("w1")).toBe(true);
-  wakes.pause();
-  expect(wakes.runsKnown("w1")).toBe(false);
-  wakes.stop();
-
-  const older = setup();
-  older.wakes.wantRuns("w1");
-  await settle();
-  await older.waits[0]!.answer({ ok: false, error: "not found", code: "not_found" }, 404);
+  await waits[0]!.answer({ ok: false, error: "not found", code: "not_found" }, 404);
   await vi.advanceTimersByTimeAsync(120_000);
-  expect([older.waits.length, older.wakes.runsKnown("w1")]).toEqual([1, true]);
+  expect(waits).toHaveLength(1);
 });
 
 it("counts a wait a wake change ended early from when it was sent, though the runs are the same", async () => {
@@ -264,22 +254,4 @@ it("keeps a run whose lease already proved longer when another run's end answers
   await vi.advanceTimersByTimeAsync(24_000);
   await waits[1]!.answer(answered("7", "c", run("r-1", 21_000)));
   expect(ids()).toEqual(["r-1"]);
-});
-
-it("says nothing is known, once, of an answer whose runs may have lapsed on the way", async () => {
-  const { wakes, waits, ids } = setup();
-  wakes.wantRuns("w1");
-  await settle();
-  const told: [boolean, number, number][] = [];
-  wakes.subscribe(() =>
-    told.push([wakes.runsKnown("w1"), ids().length, wakes.runsHeard("w1").length]),
-  );
-  await vi.advanceTimersByTimeAsync(12_000);
-  await waits[0]!.answer(answered("7", "b", run("r-1", 10_000)));
-  expect(told).toEqual([[false, 0, 1]]);
-  await waits[1]!.answer(answered("7", "b", run("r-1", 10_000)));
-  expect(told, "known and shown together").toEqual([
-    [false, 0, 1],
-    [true, 1, 1],
-  ]);
 });

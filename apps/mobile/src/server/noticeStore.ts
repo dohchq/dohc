@@ -116,14 +116,11 @@ export interface NoticeListState {
   /** The Notices this phone shows, newest first, with its waiting marks applied. */
   readonly notices: readonly NoticeRecord[];
   /**
-   * Every agent-run Notice, newest first, those dismissed among them: a run is over whatever became of its Notice, and
-   * dismissing how it ended never makes the run before it the last one.
+   * Every agent-run Notice, newest first, those dismissed among them: a run is over whatever became of its Notice.
    */
   readonly agentRuns: readonly NoticeRecord[];
   /** The latest read from the server, this run, caught up with the list: an empty one means there are none. */
   readonly confirmed: boolean;
-  /** `confirmed` since the app last came forward, too: nothing changed on another device while it was away. */
-  readonly current: boolean;
   readonly reads: NoticeFailure;
   readonly marks: NoticeFailure;
 }
@@ -158,7 +155,6 @@ const EMPTY: NoticeListState = {
   notices: [],
   agentRuns: [],
   confirmed: false,
-  current: false,
   reads: NONE,
   marks: NONE,
 };
@@ -314,8 +310,6 @@ export function createNoticeStore(options: {
   const acked = new Map<string, { readonly seq: number; readonly result: MarkResult }>();
   let known = false;
   let confirmed = false;
-  // The app went to the background, and no read has caught up since.
-  let away = false;
   const refreshes: (() => void)[] = [];
   const settleRefreshes = () => {
     for (const settle of refreshes.splice(0)) settle();
@@ -414,7 +408,6 @@ export function createNoticeStore(options: {
       notices,
       agentRuns: all.filter((row) => row.kind === "agent-run"),
       confirmed,
-      current: confirmed && !away,
       reads,
       marks: markFailure,
     };
@@ -639,7 +632,6 @@ export function createNoticeStore(options: {
         fullEtag = { etag: answer.etag ?? sentEtag.etag, cursor: sentEtag.cursor };
         cursor = sentEtag.cursor;
         caughtUp = confirmed = true;
-        away = false;
         publish();
         settleRefreshes();
         continue;
@@ -665,7 +657,6 @@ export function createNoticeStore(options: {
       cursor = page.nextCursor;
       caughtUp = !page.hasMore;
       confirmed = caughtUp;
-      if (caughtUp) away = false;
       publish();
       if (caughtUp) settleRefreshes();
       // A held read that answers at once with nothing new, as over the relay's limit on held reads, backs off.
@@ -928,8 +919,6 @@ export function createNoticeStore(options: {
     },
     pause() {
       running = false;
-      away = true;
-      publish();
       armExpiry();
       nudge();
       pull?.abort();

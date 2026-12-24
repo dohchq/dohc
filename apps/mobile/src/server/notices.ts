@@ -1,5 +1,4 @@
 import {
-  agentRunResult,
   isNoticeBody,
   isNoticeLine,
   isNoticeTarget,
@@ -7,7 +6,6 @@ import {
   NOTICE_KINDS,
   NOTICE_SENDER_LABEL_MAX_CHARS,
   NOTICE_TITLE_MAX_CHARS,
-  type AgentRunResult,
   type NoticeKind,
   type NoticeMark,
   type NoticeSenderKind,
@@ -36,8 +34,6 @@ export interface NoticeRecord {
   readonly title: string;
   readonly body: string;
   readonly target: NoticeTarget | null;
-  /** How an agent's run ended, for an agent-run Notice whose computer said so in a way this build knows. */
-  readonly runResult?: AgentRunResult;
   readonly createdAtMs: number;
   readonly readAtMs: number | null;
   readonly dismissedAtMs: number | null;
@@ -98,7 +94,6 @@ export function noticeRecord(item: unknown): NoticeRecord | null {
     !time(item.expiresAtMs)
   )
     return null;
-  const runResult = item.kind === "agent-run" ? agentRunResult(item.runResult) : null;
   return {
     noticeId: item.noticeId,
     changeSeq: item.changeSeq,
@@ -110,7 +105,6 @@ export function noticeRecord(item: unknown): NoticeRecord | null {
     title: item.title,
     body: item.body,
     target: item.target,
-    ...(runResult && { runResult }),
     createdAtMs: item.createdAtMs,
     readAtMs: item.readAtMs,
     dismissedAtMs: item.dismissedAtMs,
