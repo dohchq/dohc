@@ -281,7 +281,7 @@ type Held = {
   conflict?: true;
   /** The row in Notices that says so. */
   notice?: string;
-  /** The stored value under the cell as the person last saw it, or, when that is not known, the version it was at. */
+  /** The stored value under the cell as the person last saw it, and the version the value was given at. */
   seen?: AppBackendJson;
   base?: number;
 };
@@ -1899,7 +1899,9 @@ export class WriteQueue {
         ...doubt,
         ...(refused ? { refused: true as const } : {}),
         ...(conflict ? { conflict: true as const, notice: this.identity(write) } : {}),
-        ...(seen !== undefined ? { seen } : { base: write.read ?? write.baseVersion }),
+        ...(seen !== undefined ? { seen } : {}),
+        // A conflict came after the version the host was sent.
+        base: (conflict ? write.sent : undefined) ?? write.read ?? write.baseVersion,
       });
     }
   }
