@@ -9,6 +9,7 @@ import { accountUser, namedRequest } from "./namedRecipient";
 import { LaunchFailure } from "./OpenSharedApp";
 import { CopyMessage } from "./Toast";
 import { landingHome } from "./lastCanvas";
+import { SignedInDevices } from "./SignedInDevices";
 import { ownerCanvasPath } from "./workspaceTarget";
 
 const LIST_FAILED = "dohc could not load your workspaces. Check your connection.";
@@ -36,7 +37,7 @@ export function WorkspacesOpening() {
   );
 }
 
-/** The signed-in account's own workspaces, each linking to its canvas. */
+/** The signed-in account's own workspaces, each linking to its canvas, and the devices it is signed in on. */
 export function WorkspaceList({
   account,
   landing,
@@ -123,6 +124,10 @@ export function WorkspaceList({
               ))}
             </ul>
           </section>
+        )}
+        {/* Shown even when the workspaces fail to load, and held back while a canvas may open instead. */}
+        {!(landing && list === "loading") && (
+          <SignedInDevices accountId={account.id} onSessionEnded={onSessionEnded} />
         )}
         <p className="workspaces-account">
           Signed in as <span className="join-name">{account.name}</span> ·{" "}

@@ -1,7 +1,11 @@
 import { readBoundedJson, type TokenBucketLimiter } from "@dohc/service-http";
 import { parseLiveUpdateIdentifier } from "@dohc/live-session-contract/live-update-admission";
 import { APP_BACKEND_REQUEST_BYTES } from "@dohc/security-contract/app-backend";
-import type { AccountSession, ResolveAccountSession } from "@dohc/workspace-auth/session";
+import {
+  UnauthorizedError,
+  type AccountSession,
+  type ResolveAccountSession,
+} from "@dohc/workspace-auth/session";
 import { isServerBusy, notFound, RelayError } from "./errors";
 import type { PhoneCollections } from "./phoneCollections";
 import { parseWorkspaceId } from "./requestInputs";
@@ -37,11 +41,17 @@ interface NamedCollectionRouteOptions {
   nowMs(): number;
 }
 
-/** A `browser` session's request, sent by share-web with the account cookie, its Origin and the exchange key. */
+/**
+ * A `browser` session's request, sent by share-web with the account cookie, its Origin and the exchange key. A cookie
+ * whose sign-in ended answers `ended`; every other refusal is a 404.
+ */
 export async function admitBrowserCaller(
   request: Request,
-  options: Omit<NamedCollectionRouteOptions, "collections">,
+  options: Omit<NamedCollectionRouteOptions, "collections" | "limiter"> & {
+    limiter: Pick<TokenBucketLimiter, "allow">;
+  },
   requireJsonContentType: boolean,
+  ended: "not-found" | "unauthorized" = "not-found",
 ): Promise<{
   caller: AccountSession;
   session(): Promise<AccountSession>;
@@ -66,7 +76,10 @@ export async function admitBrowserCaller(
         new Request(request.url, { headers: { cookie }, signal: request.signal }),
       )
       .catch((error: unknown) => {
-        throw isServerBusy(error) ? error : notFound();
+        throw isServerBusy(error) ||
+          (ended === "unauthorized" && error instanceof UnauthorizedError)
+          ? error
+          : notFound();
       });
   const caller = await session();
   if (caller.clientKind !== "browser" || accountIsFenced(options.storage, caller.userId)) {
