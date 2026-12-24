@@ -529,22 +529,26 @@ describe("relaySyncEngine", () => {
       expect(pullMock).not.toHaveBeenCalled();
     });
 
-    it("does not take a pass that skipped its download for the server coming back", async () => {
+    it("learns nothing about the server from a pass that skipped its download", async () => {
       const afterSuccessfulPull = vi.fn(async () => undefined);
       const sync = engine({ capture: capture(), afterSuccessfulPull });
       await sync.start();
-      pushMock.mockRejectedValue(timedOut());
-      await sync.retryNow({ countsAsAttempt: true });
+      afterSuccessfulPull.mockClear();
       const waiting = new AbortController();
+      pushMock.mockRejectedValue(timedOut());
       pushMock.mockImplementationOnce(async () => {
         waiting.abort();
         throw timedOut();
       });
       await sync.catchUp({ signal: waiting.signal });
-      await sync.retryNow({ countsAsAttempt: true });
-      expect(afterSuccessfulPull).toHaveBeenLastCalledWith(
-        expect.objectContaining({ uploadRefused: true, recovered: false }),
-      );
+      expect(afterSuccessfulPull).not.toHaveBeenCalled();
+      // The next download may be the server coming back, so it says so once.
+      for (const recovered of [true, false]) {
+        await sync.retryNow({ countsAsAttempt: true });
+        expect(afterSuccessfulPull).toHaveBeenLastCalledWith(
+          expect.objectContaining({ uploadRefused: true, recovered }),
+        );
+      }
       await sync.stop();
     });
 

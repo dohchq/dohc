@@ -9435,8 +9435,10 @@ const backgroundLiveStart = createBackgroundLiveStart({
   },
   showsOnPhone: (workspaceId) => showOnPhone.shows(workspaceId),
   catchUp: async (workspaceId, signal) => {
-    // Does nothing while sync fails. The note then waits for the next upload
-    // that gets through.
+    // While sync fails, a catch-up does nothing. The note is set aside at once
+    // and waits for the next upload that gets through. One still waiting for
+    // its catch-up would keep the others from that retry.
+    if (activity.syncSnapshot(workspaceId)?.syncFailure) return false;
     await activity.catchUpCloudSync(workspaceId, signal);
     return !signal.aborted && !activity.cloudSyncOffline(workspaceId);
   },
