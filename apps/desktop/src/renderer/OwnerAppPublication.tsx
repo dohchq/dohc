@@ -44,7 +44,14 @@ import { Overlay } from "./Overlay";
 import { OwnerAppResponses } from "./OwnerAppResponses";
 import { ConfirmDialog } from "./ui/ConfirmDialog";
 import { CopyButton } from "./ui/CopyButton";
-import { GhostButton, IconButton, Pill, PrimaryButton, SecondaryButton } from "./ui/controls";
+import {
+  GhostButton,
+  IconButton,
+  Pill,
+  PrimaryButton,
+  RetryRow,
+  SecondaryButton,
+} from "./ui/controls";
 import { PendingState } from "./ui/PendingState";
 import { formatDayClock } from "./time";
 import { syncNamesServer } from "./workbench/WorkspaceSyncStatus";
@@ -1570,6 +1577,16 @@ function PublicationDialog(
   // Main compares the two as it does before it refuses an agent. Without its answer, the change shows.
   const asksForNothingNew =
     !!askedAccess?.change && !askedAccess.change.adds.length && !askedAccess.change.drops.length;
+  const uncompared =
+    approval && askedAccess && !askedAccess.change ? (
+      <RetryRow
+        testId="app-access-uncompared"
+        disabled={checking}
+        onRetry={() => setLocalReload((value) => value + 1)}
+      >
+        dohc couldn’t compare this with the access the app has now.
+      </RetryRow>
+    ) : null;
   const candidateFailed = candidateState === "failed";
   const showsPending = !!approval && changed && (candidateFailed || !asksForNothingNew);
   const firstAccess = activeAccess ?? askedAccess;
@@ -1944,6 +1961,7 @@ function PublicationDialog(
                   onRetry={retryLocal}
                 />
               ) : null}
+              {uncompared}
               {activeAccess && asksForNothingNew ? null : (
                 <AppAccessSummary
                   pending={!!activeAccess}
@@ -2155,6 +2173,7 @@ function PublicationDialog(
                     failure={showsPending ? null : localFailure}
                     onRetry={retryLocal}
                   />
+                  {uncompared}
                   {showsPending ? (
                     <AppAccessSummary
                       pending

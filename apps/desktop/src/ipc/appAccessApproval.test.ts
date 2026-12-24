@@ -272,6 +272,7 @@ async function home() {
     withdraw,
     changeRules,
     changeCode,
+    applyRules,
   };
 }
 
@@ -627,6 +628,33 @@ describe("what the card reads about the active approval", () => {
     },
   );
 
+  it.each([false, true])(
+    "doesn't promise that an app runs on when its list's rules changed more than once, synced %s",
+    async (synced) => {
+      const h = await home();
+      h.save([LIST]);
+      await h.open(h.person);
+      const original = h.host.approvedArtifacts(id(1));
+      await h.changeCode();
+      await h.applyRules({
+        definition: original.revision.definition,
+        schemaSql: original.schemaSql,
+        operationSource: original.operationSource,
+        migrationSql: "SELECT 1;",
+      });
+      if (synced) {
+        asSynced(h);
+        h.host.appHostKind = () => "server";
+      }
+      // Here the store knows that the step between stopped it. A server's answer comes only when the app opens.
+      expect(await h.check()).toMatchObject(
+        synced
+          ? { collectionsChanged: true, collectionsUnchecked: true }
+          : { collectionsChanged: true, approval: { active: false } },
+      );
+    },
+  );
+
   it("answers from what it has when a list's rules can't be read in time", async () => {
     const h = await home();
     h.save([LIST]);
@@ -664,10 +692,9 @@ describe("what the card reads about the active approval", () => {
     const started = performance.now();
     const answer = await h.check();
     expect(performance.now() - started).toBeLessThan(APPROVED_LISTS_WAIT_MS + 1500);
-    expect(answer).toMatchObject({
-      collectionsUnchecked: true,
-      staged: { change: { adds: ["use the changed rules of All costs"] } },
-    });
+    expect(answer).toMatchObject({ collectionsUnchecked: true, staged: { appRoot: "app" } });
+    // A comparison that failed says nothing about what the app asks for.
+    expect(answer.staged).not.toHaveProperty("change");
   });
 
   it("tells an agent the rules couldn't be read, not that the app asks for more", async () => {

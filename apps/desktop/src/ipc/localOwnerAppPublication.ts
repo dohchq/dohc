@@ -326,6 +326,9 @@ export function createLocalOwnerAppPublicationHandler<
     ): Promise<AppApprover> => {
       if (fromWindow) return { agent, window: true };
       if (room) return { agent, roomLists: room.created };
+      const by = { agent, ...(restoring ? { restoring: true as const } : {}) };
+      // Without a way to read rules, as for Personal apps, the store decides on the app alone.
+      if (!deps.listRules) return by;
       const { kept, unread } = await checkKeptRules(
         apps.approval(candidate.appRoot).active,
         candidate,
@@ -335,9 +338,10 @@ export function createLocalOwnerAppPublicationHandler<
       current();
       if (unread.length)
         throw new Error(`${unreadRules(unread)} Try again, or ask a person to approve it in dohc.`);
-      return { agent, ...(restoring ? { restoring: true } : {}), keptRules: kept };
+      return { ...by, keptRules: kept };
     };
-    // What a review shows and the approval it was compared with, read at one moment.
+    // What a review shows and the approval it was compared with, read at one moment. It shows no change when the
+    // rules it needs couldn't be read.
     const compareApp = async (
       apps: Apps,
       candidate: Candidate,
@@ -346,9 +350,12 @@ export function createLocalOwnerAppPublicationHandler<
     ) => {
       const { active, revision: approvalRevision } = apps.approval(candidate.appRoot);
       if (!active) return { approvalRevision };
-      const { kept } = await checkKeptRules(active, candidate, async () => rules, staged);
+      const { kept, unread } = await checkKeptRules(active, candidate, async () => rules, staged);
       current();
-      return { approvalRevision, change: compareAccess(active, candidate, kept) };
+      return {
+        approvalRevision,
+        ...(unread.length ? {} : { change: compareAccess(active, candidate, kept) }),
+      };
     };
     // A person approves what their review showed. The store checks the same revision again as it commits.
     const assertCompared = (apps: Apps, appRoot: string, approvalRevision: number | undefined) => {
@@ -747,7 +754,7 @@ export function createLocalOwnerAppPublicationHandler<
       const shared = boundedListRules(openRules, operation.signal);
       const reading =
         approval && held && deps.listRules && versionId === "main" && !input.sourceIfApproved
-          ? readApprovedLists(held, shared)
+          ? readApprovedLists(held, shared, local.appHostKind?.() === "server")
           : null;
       // Staged reviews live under the workspace's root, on Main, and never for Personal apps.
       const listed =

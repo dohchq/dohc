@@ -211,11 +211,14 @@ export const unreadRules = (lists: readonly string[]) =>
 /**
  * An approval's lists as the card shows them: what each action does under the rules it was approved with, whether
  * any list has other rules now, and whether those stopped the app. It reads every list at once and keeps what it
- * learns before a read fails. `unchecked` says that it can't tell whether the app still runs.
+ * learns before a read fails. `unchecked` says that it can't tell whether the app still runs. With the home on a
+ * server, that includes rules that changed more than once: any step between can have stopped the app, and only the
+ * server knows them all.
  */
 export async function readApprovedLists(
   held: AppPublicationCandidate,
   rules: ListRules,
+  onServer: boolean,
 ): Promise<{
   shown: Map<string, AppDatasetCapability>;
   changed: boolean;
@@ -235,6 +238,7 @@ export async function readApprovedLists(
         stopped ||= !now.active;
         const then = moved ? await rules.saved(cap.datasetId, cap.revisionSha256) : now;
         stopped ||= moved && !datasetRevisionsCompatibleWithSources(then, now);
+        unread ||= onServer && now.revision.revision > cap.revision + 1;
         shown.set(
           cap.datasetId,
           displayAppDatasetCapability(

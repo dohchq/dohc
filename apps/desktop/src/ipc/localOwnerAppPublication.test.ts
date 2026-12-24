@@ -487,7 +487,7 @@ describe("local app publication review", () => {
     expect(h.activate).toHaveBeenCalledWith(
       { candidate, files: [], likelySecrets: [] },
       h.controller.signal,
-      { agent: null, keptRules: new Set() },
+      { agent: null },
     );
     expect(
       await h.handler(

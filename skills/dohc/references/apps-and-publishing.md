@@ -181,7 +181,7 @@ Pass `{ request: { action, ... } }` to `dohc_publish_app`:
   3. `{ action: "launchLocal", workspaceId, publicationId }` -> returns a local `url` while dohc is open.
 - **Combined app + Collection staging** (creates or migrates bound Collections and approves the local app in one review):
   1. `{ action: "stage", workspaceId, appRoot, migrations?: { "<datasetPath>": "<migration.sql>" } }` -> returns `stage.stageId` and `stage.reviewDigest`. Omit a Collection's entry from `migrations` (or omit `migrations`) for operations-only updates without schema SQL changes.
-  2. `{ action: "approveStaged", workspaceId, stageId, reviewDigest }` -> applies Collection changes and activates the local app. It works from here only when the app stays within its approval and no Collection is created or changed; otherwise the person approves the staged review in dohc.
+  2. `{ action: "approveStaged", workspaceId, stageId, reviewDigest }` -> applies Collection changes and activates the local app. It works from here only when the app stays within its approval, no Collection is created, and none changes what the app reaches; otherwise the person approves the staged review in dohc.
 - **Rolling back a local approval**:
   1. `{ action: "listLocal", workspaceId, appRoot }` -> returns `publications` (active approval) and up to 3 earlier approved versions in `history` (newest first).
   2. `{ action: "reviewReactivation", workspaceId, publicationId }` -> prepares the stored earlier bundle for review (re-binding Collection operations if the Collection changed without removing or changing those operations) and returns `approvalId`, `candidateDigest`. Restoring changes only the approved bundle, not the source files on disk.

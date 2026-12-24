@@ -1026,6 +1026,22 @@ describe("owner app publication", () => {
           expect(actions("approve")).toMatchObject([{ approvalId: secondId }]);
         });
 
+        it("says a comparison failed, and makes it again, instead of calling it more access", async () => {
+          const row = approvedFor(wide[0]!);
+          let change: typeof same | undefined;
+          api.publishOwnerApp.mockImplementation(async (request) =>
+            local([row], { revision: "e".repeat(64), change })(request),
+          );
+          renderLocal();
+          await openLocal();
+          const failed = await screen.findByTestId("app-access-uncompared");
+          expect(failed.textContent).toContain("couldn’t compare");
+          change = same;
+          await userEvent.setup().click(within(failed).getByRole("button", { name: "Try again" }));
+          await waitFor(() => expect(screen.queryByTestId("app-access-uncompared")).toBeNull());
+          expect(actions("prepareLocal")).toHaveLength(2);
+        });
+
         it("tells Main which approval a staged review was compared with", async () => {
           const moved = listen();
           const hold = later<void>();

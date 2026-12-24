@@ -443,7 +443,8 @@ export function createPhoneAppSender<Workspace extends { workspaceId: string }>(
         candidate,
         deadline(),
       );
-      if (unread.length) throw new RulesUnreadError(`${unreadRules(unread)} dohc tries again.`);
+      if (unread.length)
+        throw new RulesUnreadError(`${unreadRules(unread)} Choose Try again to send it.`);
       const added = addedAppAccess(approval.candidate, candidate, (held, next) =>
         kept.has(keptRule(held, next)),
       );
