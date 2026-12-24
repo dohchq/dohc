@@ -1480,6 +1480,7 @@ function createEngineDocSession(input: EngineDocInput, requestKey: string): Engi
           // before open returns, so subscribe before opening the transport.
           unsubscribeSaveState = bridge().onEngineYDocSaveState(onSaveState);
           const bound = await bindEngineYDoc(transport, undefined, {
+            target: { workspaceId, path },
             onDeliveryFailure: captureDeliveryFailure,
             onDeliveryPendingChange,
             hasUnresolvedCheckpoint: () => typingUnresolved,

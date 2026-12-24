@@ -100,6 +100,18 @@ function discoverAppInputs(
     a < b ? -1 : a > b ? 1 : 0,
   );
 }
+/**
+ * Whether the app in `appRoot` is built from `path`: publishing's own answer for that one file.
+ * `manifest` is its app.publish.json, or null without one. One dohc can't read selects as none does.
+ */
+export function appIsBuiltFrom(appRoot: string, manifest: Uint8Array | null, path: string) {
+  let inputs: readonly string[] | undefined;
+  try {
+    if (manifest)
+      ({ inputs } = parseAppPublicationDeclaration(manifest, appRoot, { folder: [path] }));
+  } catch {}
+  return (inputs ?? discoverAppInputs(appRoot, "", [path], [])).includes(path);
+}
 export interface OwnerPublicationSelection {
   workspaceId: string;
   appRoot: string;

@@ -16,6 +16,7 @@ import {
   cleanupDesktopWorkspace,
   createTempWorkspace,
   closeCanvasSyncSettings,
+  closeHomeFile,
   openCanvasSyncSettings,
   openHomeFile,
   openWorkspaceFromFirstRun,
@@ -170,6 +171,43 @@ test("@self-host-onboarding a real account connects two fresh desktops and keeps
       serverUrl: stack.account.origin,
       relayUrl: stack.relayUrl,
     });
+
+    await closeHomeFile(left.page);
+    // The first computer finds the second in the account's list and removes it, as for a lost one.
+    await openCanvasSyncSettings(left.page);
+    const devices = left.page.getByTestId("account-device");
+    const others = devices.filter({ has: left.page.getByTestId("account-device-remove") });
+    await expect(devices.filter({ hasText: "This computer" })).toHaveCount(1);
+    const lost = others.filter({ hasText: /dohc on (Windows|macOS|Linux)/u });
+    await expect(lost).toHaveCount(1);
+    // The browsers that approved the two computers are signed in as well.
+    await expect(others).toHaveCount(3);
+    await devices.first().scrollIntoViewIfNeeded();
+    await left.page.screenshot({ path: testInfo.outputPath("signed-in-devices.png") });
+    await lost.getByTestId("account-device-remove").click();
+    await expect(left.page.getByTestId("account-device-dialog")).toContainText(
+      "Files already on it stay there.",
+    );
+    await left.page.screenshot({ path: testInfo.outputPath("remove-device.png") });
+    await left.page.getByTestId("account-device-confirm").click();
+    await expect(others).toHaveCount(2);
+    await expect(lost).toHaveCount(0);
+    const connected = (desktop: LaunchedDesktopApp) =>
+      desktop.page.evaluate(
+        async () =>
+          (
+            await (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop.cloudStatus(
+              {},
+            )
+          ).connected,
+      );
+    await expect.poll(() => connected(right!), { timeout: 60_000 }).toBe(false);
+    expect(await connected(left)).toBe(true);
+    // What it already had stays on it.
+    expect(await readFileIfPresent(join(second.rootPath, "welcome.md"))).toContain(
+      "Edited through the connected desktop.",
+    );
+    await closeCanvasSyncSettings(left.page);
     expect(
       left.logs.concat(joinedLogs, right.logs).filter((entry) => entry.level === "pageerror"),
     ).toEqual([]);

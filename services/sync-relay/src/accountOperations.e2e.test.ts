@@ -59,6 +59,9 @@ const WORKSPACE = "workspace-trip";
 const DEADLINE_MS = 30_000;
 // This server's public origin, which issues the account's actor key.
 const RELAY_ORIGIN = "https://relay.example.test";
+// Where the owner's browser asks from, through share-web.
+const SHARE_WEB = "https://share.example.test",
+  EXCHANGE_KEY = "k".repeat(43);
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -74,13 +77,16 @@ const testActor: ResolveActor = (request, workspaceId) => {
   return { userId: match[1]!, workspaceId };
 };
 const resolveAccountSession: ResolveAccountSession = async (request) => {
-  const match = /^Bearer session:([\w-]+)$/u.exec(request.headers.get("authorization") ?? "");
+  const bearer = request.headers.get("authorization");
+  const match = bearer
+    ? /^Bearer session:([\w-]+)$/u.exec(bearer)
+    : /^account=([\w-]+)$/u.exec(request.headers.get("cookie") ?? "");
   if (!match) throw new UnauthorizedError();
   return {
     userId: match[1]!,
-    sessionId: "phone",
+    sessionId: bearer ? "phone" : "browser",
     expiresAtMs: Number.MAX_SAFE_INTEGER,
-    clientKind: "phone",
+    clientKind: bearer ? "phone" : "browser",
   };
 };
 
@@ -233,6 +239,8 @@ async function relayAndOwner(
     resolvePhoneCapableAccountSession: resolveAccountSession,
     serverCopies: () => copies,
     relayPublicOrigin: RELAY_ORIGIN,
+    shareWebOrigin: SHARE_WEB,
+    relayExchangeKey: EXCHANGE_KEY,
     ...(lookupUserDisplayName ? { lookupUserDisplayName } : {}),
   });
   const replicas = createServiceHostReplication({
@@ -469,6 +477,60 @@ it.skipIf(engine.missing)(
     await expect
       .poll(restarted.snapshot, { timeout: DEADLINE_MS })
       .toMatchObject({ status: "unavailable", canvases: [], drawn: [] });
+  },
+  120_000,
+);
+
+it.skipIf(engine.missing)(
+  "searches the owner's pages from a browser as they change, with the computer away",
+  async () => {
+    const { owner, openCopy, relay, storage } = await relayAndOwner();
+    const write = async (path: string, text: string) => {
+      await owner.request(
+        "versionedText.write",
+        { versionId: "main", path, text, origin: "api", publish: true },
+        owner.workspace,
+      );
+    };
+    await write("trip/Lisbon.md", "# Lisbon\n\nTake the metro to Baixa.\n");
+    await write("trip/stops.json", '{ "metro": "Baixa" }\n');
+    await owner.sync();
+    await openCopy();
+    const search = async (query: string) => {
+      const response = await relay(
+        new Request(`${RELAY_ORIGIN}/sync/${WORKSPACE}/ops/searchWorkspace`, {
+          method: "POST",
+          headers: {
+            cookie: "account=owner",
+            origin: SHARE_WEB,
+            "x-dohc-relay-exchange-key": EXCHANGE_KEY,
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ query }),
+        }),
+      );
+      expect(response.status, await response.clone().text()).toBe(200);
+      return ((await response.json()) as { result: Record<string, unknown> }).result;
+    };
+    const settled = (query: string) =>
+      expect.poll(() => search(query), { timeout: DEADLINE_MS, interval: 500 });
+    await settled("metro").toMatchObject({
+      status: "ready",
+      results: [{ path: "trip/Lisbon.md", title: "Lisbon" }],
+      complete: true,
+    });
+    expect(await search("ferry")).toMatchObject({ results: [], complete: true });
+    expect(await search("???")).toEqual({ status: "needs-text" });
+
+    // The computer writes, sends it and goes offline. The browser finds it.
+    await write("trip/Madeira.md", "# Madeira\n\nCatch the ferry at noon.\n");
+    await owner.sync();
+    await settled("ferry").toMatchObject({
+      results: [{ path: "trip/Madeira.md", title: "Madeira" }],
+      complete: true,
+    });
+    storage.setShowOnPhone({ workspaceId: WORKSPACE, userId: "owner", showOnPhone: false });
+    expect(await search("ferry")).toEqual({ status: "off" });
   },
   120_000,
 );

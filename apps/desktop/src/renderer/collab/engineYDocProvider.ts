@@ -1,4 +1,4 @@
-import { registerYDocDelivery } from "../pendingYDocDeliveries";
+import { registerYDocDelivery, type EditedFile } from "../pendingYDocDeliveries";
 import type { SharedDocumentOpenState } from "../../ipc/sharedDocumentOpenState";
 
 import * as Y from "yjs";
@@ -195,6 +195,8 @@ function isPermanentDeliveryError(error: unknown): boolean {
 }
 
 interface EngineYDocBindOptions {
+  // The file these edits belong to, so main can have them sent before it moves the file.
+  target?: EditedFile;
   // A permanent delivery failure (an oversized update, or a refusal main
   // returned as data). The mirror's edits can no longer reach the engine, so
   // the full canonical state is handed over before anything destroys it. The
@@ -565,6 +567,8 @@ export async function bindEngineYDoc(
   let drainRevision = 0;
   let drainedRevision = 0;
   const unregisterDelivery = registerYDocDelivery({
+    ...(options.target && { target: options.target }),
+    refused: () => localUpdatesRefused,
     pending: () =>
       deliveryPending ||
       (options.hasUnresolvedCheckpoint?.() === true && drainedRevision !== drainRevision),

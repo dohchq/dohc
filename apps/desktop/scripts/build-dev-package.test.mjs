@@ -1,0 +1,91 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { cp, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
+import { buildDevPackage } from "./build-dev-package.mjs";
+
+const run = promisify(execFile);
+const repoRoot = fileURLToPath(new URL("../../..", import.meta.url));
+
+/** Copies an installed package and what it needs, as npm would install them, without the network. */
+async function install(name, from, modules, copied = new Set()) {
+  if (copied.has(name)) return;
+  const paths = createRequire(join(from, "package.json")).resolve.paths(name);
+  let source, manifest;
+  for (const path of paths) {
+    source = await realpath(join(path, name)).catch(() => null);
+    if (source) break;
+  }
+  if (!source) return; // esbuild's binary for another computer.
+  copied.add(name);
+  manifest = JSON.parse(await readFile(join(source, "package.json"), "utf8"));
+  await cp(source, join(modules, name), {
+    recursive: true,
+    filter: (path) => !path.slice(source.length).split(/[\\/]/).includes("node_modules"),
+  });
+  for (const child of Object.keys({ ...manifest.dependencies, ...manifest.optionalDependencies }))
+    await install(child, source, modules, copied);
+}
+
+test("the package runs an app outside this repository", async (t) => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "dohc-dev-package-"));
+  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const built = join(root, "built"),
+    modules = join(root, "install/node_modules"),
+    installed = join(modules, "dohc-dev");
+  const { dependencies } = await buildDevPackage({ destination: built });
+  // npm decides which files a package holds, so the test runs what npm would send.
+  await mkdir(installed, { recursive: true });
+  const npm = join(dirname(process.execPath), "node_modules/npm/bin/npm-cli.js");
+  const unixNpm = join(dirname(process.execPath), "../lib/node_modules/npm/bin/npm-cli.js");
+  const cli = await realpath(npm).catch(() => realpath(unixNpm));
+  const { stdout: packed } = await run(process.execPath, [cli, "pack", "--dry-run", "--json"], {
+    cwd: built,
+  });
+  for (const { path } of JSON.parse(packed)[0].files)
+    await cp(join(built, path), join(installed, path));
+  for (const name of Object.keys(dependencies))
+    await install(name, join(repoRoot, "packages/app-backend-runtime"), modules);
+
+  const app = join(root, "work/personal-control-tower");
+  await cp(join(repoRoot, "examples/personal-control-tower"), app, { recursive: true });
+  const bin = join(installed, "dohc-dev.mjs");
+  const { stdout, stderr } = await run(
+    process.execPath,
+    [
+      bin,
+      "--check",
+      "--json",
+      "--call",
+      'workouts.logWorkout={"date":"2026-01-02","activity":"Swim","minutes":30,"effort":"Easy"}',
+      "--call",
+      "workouts.listWorkouts",
+    ],
+    { cwd: app },
+  );
+  assert.equal(stderr, "");
+  const events = stdout.trim().split("\n").map(JSON.parse);
+  assert.equal(events[0].ok, true);
+  assert.equal(events[1].result[0].activity, "Swim");
+  assert.equal(events[2].event, "checked");
+  assert.equal(events[2].ok, true);
+
+  await assert.rejects(run(process.execPath, [bin, "--chekc"], { cwd: app }), (error) => {
+    assert.equal(error.code, 2);
+    assert.match(error.stderr, /^Unknown option '--chekc'\.$/m);
+    return true;
+  });
+});
+
+test("building the package replaces only an earlier one", async (t) => {
+  const root = await mkdtemp(join(tmpdir(), "dohc-dev-package-"));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  await writeFile(join(root, "notes.txt"), "mine");
+  await assert.rejects(buildDevPackage({ destination: root }), /holds something else/);
+  assert.equal(await readFile(join(root, "notes.txt"), "utf8"), "mine");
+});

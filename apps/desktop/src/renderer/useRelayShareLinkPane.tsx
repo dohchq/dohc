@@ -581,6 +581,7 @@ export function useRelayShareLinkPane(props: {
   people: ReactNode;
   // The grants of the people `people` lists.
   peopleGrantIds: ReadonlySet<string>;
+  linkHolders: string;
   close: () => void;
 } {
   const agentDisconnects = useLinkAgentDisconnects(props.shareRemovals, props.disconnectedAgents);
@@ -3200,9 +3201,7 @@ export function useRelayShareLinkPane(props: {
         </SectionLabel>
         {props.target.kind === "paths" && props.target.canvas ? (
           <p data-testid="canvas-share-link-terms" className="m-0 text-[12px] leading-4 text-muted">
-            A link shares the canvas files and layout without the Room or lists. Updated servers
-            leave out web widgets, saved searches and filters. Older servers and existing copies may
-            still show them.
+            A link shares the canvas files and layout without the Room or lists.
           </p>
         ) : null}
 
@@ -3302,6 +3301,10 @@ export function useRelayShareLinkPane(props: {
     ) : null,
     people: peopleGroups.length > 0 ? <>{peopleGroups}</> : null,
     peopleGrantIds,
+    // Changes when a link here is made or ends, or someone joins or leaves through one.
+    linkHolders: links
+      .map((row) => [row.grantId, row.status, ...row.dependents.map((d) => d.grantId)].join())
+      .join(" "),
     close: closeDialog,
   };
 }

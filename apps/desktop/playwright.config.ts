@@ -22,8 +22,8 @@ const desktopWorkers = configuredWorkers > 0 ? configuredWorkers : 1;
 export default defineConfig({
   testDir: "./e2e",
   testMatch: "**/*.spec.ts",
-  // The editing-together tests start no desktop app and have their own config.
-  testIgnore: ["**/profiling/**", "**/together/**"],
+  // The editing-together tests and the packaged release check have their own configs.
+  testIgnore: ["**/profiling/**", "**/together/**", "**/release-sync/**"],
   workers: desktopWorkers,
   timeout: 60_000,
   expect: {

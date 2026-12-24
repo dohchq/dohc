@@ -270,7 +270,7 @@ export default function RootLayout() {
           />
           <Stack.Screen
             name="settings-sessions"
-            options={{ title: accountWords.sessions, headerShadowVisible: false }}
+            options={{ title: accountWords.signedInDevices, headerShadowVisible: false }}
           />
           <Stack.Screen
             name="settings-agents"
