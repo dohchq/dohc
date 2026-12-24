@@ -248,6 +248,8 @@ test("a sale in an app travels to the list beside it, and nothing else does", as
     await expect.poll(done).toBe("3");
     await tabs.filter({ hasText: name }).first().click();
     await expect(rows(sales, "Tea")).toHaveCount(2);
+    // Long enough for one to have come.
+    await page.waitForTimeout(1_000);
     expect(await sparks(page)).toEqual({ travels: 2, edges: 4 });
 
     // Three sales at once are one or two sparks, never three on top of each other.

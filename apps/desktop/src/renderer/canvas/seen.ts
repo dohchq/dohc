@@ -378,14 +378,15 @@ export class SeenCanvas {
   list(id: string, ask: ListAsk, answer: ListAnswer): void {
     if (this.later((seen) => seen.list(id, ask, answer))) return;
     const widget = this.widget(id);
-    const back = this.listBack(widget, answer.revision, answer.asked);
-    if (back) this.sparks?.listRestored(id, answer.revision);
+    const back = this.listBack(id, answer.revision, answer.asked);
     this.answer(id, widget, () => {
       let since = answer.revision;
       const due = listRead((widget.list ??= noReads()), ask, answer, back, (last) => {
         since = Math.min(since, last);
       });
-      if (due) this.sparks?.changed(id, since, answer.revision);
+      // One that waited for a write while the Collection was restored is from before that.
+      const top = widget.listTops.at(-1)?.revision ?? -1;
+      if (due && answer.revision <= top) this.sparks?.changed(id, since, answer.revision);
       // What changed is taken over here, so only this says that a mark is still due.
       if (due) widget.unseen = true;
       return due;
@@ -467,7 +468,7 @@ export class SeenCanvas {
         if (saved.length === 0) return;
         // A retry gets the revision of the write it repeats.
         const fresh = saved.filter(({ replayed }) => !replayed).map(({ revision }) => revision);
-        if (fresh.length) this.listBack(widget, Math.min(...fresh), asked, true);
+        if (fresh.length) this.listBack(id, Math.min(...fresh), asked, true);
         listWrote((widget.list ??= noReads()), saved);
       });
   }
@@ -482,17 +483,19 @@ export class SeenCanvas {
     if (!this.local || !(back || revision < top || (write && revision === top))) return false;
     widget.tops.delete(dataset);
     restored((widget.app ??= {}), dataset);
-    this.sparks?.restored(dataset, revision, write);
+    this.sparks?.restored(dataset);
     return true;
   }
 
   /** The same for its list. What was asked for before the answer that showed it is no sign of another. */
-  private listBack(widget: Widget, revision: number, asked = 0, write = false): boolean {
+  private listBack(id: string, revision: number, asked = 0, write = false): boolean {
+    const widget = this.widget(id);
     const at = performance.now();
     const top = widget.listTops.findLast((each) => each.at < asked)?.revision ?? -1;
     if (this.local && (revision < top || (write && revision === top))) {
       widget.listTops = [{ at, revision }];
       listRestored((widget.list ??= noReads()));
+      this.sparks?.listRestored(id);
       return true;
     }
     if (revision > (widget.listTops.at(-1)?.revision ?? -1))

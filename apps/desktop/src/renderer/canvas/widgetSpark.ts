@@ -30,11 +30,11 @@ function nearest(a: number, aSize: number, b: number, bSize: number): [number, n
 
 function inView(card: Element, stage: DOMRect): boolean {
   const box = card.getBoundingClientRect();
+  // Half a pixel less, since a whole widget can measure a hair under its own size.
+  const enough = (seen: number, size: number) => seen > 0 && seen >= Math.min(IN_VIEW, size) - 0.5;
   return (
-    Math.min(box.right, stage.right) - Math.max(box.left, stage.left) >=
-      Math.min(IN_VIEW, box.width) &&
-    Math.min(box.bottom, stage.bottom) - Math.max(box.top, stage.top) >=
-      Math.min(IN_VIEW, box.height)
+    enough(Math.min(box.right, stage.right) - Math.max(box.left, stage.left), box.width) &&
+    enough(Math.min(box.bottom, stage.bottom) - Math.max(box.top, stage.top), box.height)
   );
 }
 
@@ -87,8 +87,17 @@ export function drawSpark(plane: HTMLElement, from: string, to: string): void {
   const whole = { ...b, y: b.y - BAR, height: b.height + BAR };
   add("cv-spark-edge", whole, (light) => flash(light, arrive, ALL_MS, STILL_MS));
   if (prefersReducedMotion()) return;
-  const [x1, x2] = nearest(a.x, a.width, b.x, b.width);
-  const [y1, y2] = nearest(a.y, a.height, b.y, b.height);
+  // Between the parts on screen, so it never passes out of sight.
+  const [left, top] = [(stage.left - origin.left) / scale, (stage.top - origin.top) / scale];
+  const inside = ({ x, y, width, height }: Box): Box => {
+    const across = (at: number) => Math.min(Math.max(at, left), left + stage.width / scale);
+    const down = (at: number) => Math.min(Math.max(at, top), top + stage.height / scale);
+    const [x1, y1] = [across(x), down(y)];
+    return { x: x1, y: y1, width: across(x + width) - x1, height: down(y + height) - y1 };
+  };
+  const [start, end] = [inside(a), inside(b)];
+  const [x1, x2] = nearest(start.x, start.width, end.x, end.width);
+  const [y1, y2] = nearest(start.y, start.height, end.y, end.height);
   const distance = Math.hypot(x2 - x1, y2 - y1);
   // Touching widgets have nothing between them to cross. Their edges say it.
   if (distance === 0) return;

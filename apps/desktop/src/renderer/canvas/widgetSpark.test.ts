@@ -205,6 +205,60 @@ it("forgets a save from before a restore", async () => {
   expect(draw).not.toHaveBeenCalled();
 });
 
+it("starts over whoever finds the restore first, at whatever revision", async () => {
+  seen.local = true;
+  lists = [list("list"), list("again")];
+  // The app's own save finds it, at a revision a list already showed.
+  shows("list", 4, "a");
+  shows("list", 5, "b");
+  saves(5, { back: true });
+  await soon();
+  expect(draw).not.toHaveBeenCalled();
+  // A list finds it, at the same revision as an unmatched save. The other list starts over too.
+  shows("again", 6, "a");
+  shows("again", 8, "b");
+  saves(6);
+  shows("list", 4, "b");
+  shows("list", 6, "someone else");
+  sparks.saved("app", "shop", 7);
+  await soon();
+  expect(draw).not.toHaveBeenCalled();
+});
+
+it("starts over when the list's own write finds the restore", async () => {
+  seen.local = true;
+  shows("list", 4, "a");
+  saves(6);
+  shows("list", 7, "a");
+  vi.advanceTimersByTime(1);
+  seen.writing("list")([{ id: 1, revision: 4, replayed: false } as never]);
+  shows("list", 6, "someone else");
+  await soon();
+  expect(draw).not.toHaveBeenCalled();
+});
+
+it("forgets what a list showed after a minute, and when it is removed", async () => {
+  shows("list", 4, "a");
+  shows("list", 5, "b");
+  await vi.advanceTimersByTimeAsync(60_000);
+  saves(5);
+  await soon();
+  expect(dataset).not.toHaveBeenCalled();
+  let answer!: (value: object) => void;
+  dataset.mockImplementationOnce(() => new Promise((done) => (answer = done)));
+  saves(6);
+  shows("list", 6, "c");
+  // Removed, brought back and changed again, all before History answers.
+  lists = [];
+  sparks.keep(new Set(["app"]));
+  lists = [list("list")];
+  sparks.keep(new Set(["app", "list"]));
+  shows("list", 7, "d");
+  answer({ kind: "history", entries: [{ revision: 6, changesetBytes: 9, tableIds: ["sales"] }] });
+  await soon();
+  expect(draw).not.toHaveBeenCalled();
+});
+
 it("forgets a save whose widget was removed, even if Undo brings it back", async () => {
   let answer!: (value: object) => void;
   dataset.mockImplementationOnce(() => new Promise((done) => (answer = done)));
@@ -230,7 +284,7 @@ it("forgets a save when its canvas leaves the screen, and after a minute", async
   expect(draw).not.toHaveBeenCalled();
 });
 
-function stage(boxes: Record<string, [number, number, number, number]>) {
+function stage(boxes: Record<string, [number, number, number, number]>, scale = 1) {
   const rect = ([x, y, width, height]: [number, number, number, number]) =>
     ({ left: x, top: y, width, height, right: x + width, bottom: y + height }) as DOMRect;
   const root = document.createElement("div");
@@ -238,7 +292,7 @@ function stage(boxes: Record<string, [number, number, number, number]>) {
   root.append(plane);
   document.body.append(root);
   root.getBoundingClientRect = plane.getBoundingClientRect = () => rect([0, 0, 1000, 800]);
-  Object.defineProperty(plane, "offsetWidth", { value: 1000 });
+  Object.defineProperty(plane, "offsetWidth", { value: 1000 / scale });
   for (const [id, box] of Object.entries(boxes)) {
     const card = document.createElement("article");
     card.className = "cv-card";
@@ -263,7 +317,6 @@ it("draws only between two widgets that can both be seen, and takes itself away"
       b: [400, 0, 200, 300],
       touching: [200, 0, 200, 300],
       away: [2000, 0, 200, 300],
-      tiny: [400, 400, 24, 16],
     });
     drawSpark(plane, "a", "away");
     expect(animate).not.toHaveBeenCalled();
@@ -271,14 +324,24 @@ it("draws only between two widgets that can both be seen, and takes itself away"
     expect(plane.querySelectorAll(".cv-spark")).toHaveLength(1);
     expect(plane.querySelectorAll(".cv-spark-edge")).toHaveLength(2);
     for (const animation of running) animation.onfinish?.({} as AnimationPlaybackEvent);
-    expect(plane.children).toHaveLength(5);
+    expect(plane.children).toHaveLength(4);
     drawSpark(plane, "a", "touching");
     expect(plane.querySelectorAll(".cv-spark")).toHaveLength(0);
     expect(plane.querySelectorAll(".cv-spark-edge")).toHaveLength(2);
     for (const animation of running) animation.onfinish?.({} as AnimationPlaybackEvent);
-    // Far out, a small widget is all there.
-    drawSpark(plane, "a", "tiny");
-    expect(plane.querySelectorAll(".cv-spark")).toHaveLength(1);
+    // Far out, a small widget is all there, though it measures a hair under its size.
+    const far = stage(
+      { a: [0, 0, 40, 30], tiny: [400, 300.3, 24, 19.2], none: [0, 0, 0, 0] },
+      0.12,
+    );
+    drawSpark(far, "a", "none");
+    expect(far.querySelectorAll(".cv-spark-edge")).toHaveLength(0);
+    drawSpark(far, "a", "tiny");
+    expect(far.querySelectorAll(".cv-spark")).toHaveLength(1);
+    // Two that reach far below the screen: it crosses where it can be seen.
+    const tall = stage({ a: [0, 100, 200, 5000], b: [400, 100, 200, 5000] });
+    drawSpark(tall, "a", "b");
+    expect(parseFloat(tall.querySelector<HTMLElement>(".cv-spark")!.style.top)).toBeLessThan(800);
     for (const animation of running) animation.onfinish?.({} as AnimationPlaybackEvent);
     // Without motion, both edges still say it.
     document.documentElement.dataset.systemReducedMotion = "true";
