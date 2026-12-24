@@ -133,6 +133,8 @@
   overflow: auto;
   overscroll-behavior: contain;
   min-height: 44px;
+  /* A tile's own min-height would let a row shrink below it, onto the next, once the list scrolls. */
+  grid-auto-rows: max-content;
 }
 .cv-add-results > :is(p, [role="alert"]),
 .cv-folder-form [role="alert"] {

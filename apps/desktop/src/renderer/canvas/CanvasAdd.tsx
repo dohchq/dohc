@@ -295,7 +295,8 @@ function NewList({
       const source = await createList(ctx.workspaceId, plan);
       if (!requests.isCurrent(token)) return;
       ctx.refresh();
-      ctx.open(source);
+      // Only a table has a first row to type in.
+      ctx.open(source, undefined, kind === "table" ? "edit" : undefined);
       done();
     } catch (cause) {
       if (!requests.isCurrent(token)) return;
