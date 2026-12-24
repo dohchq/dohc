@@ -72,7 +72,7 @@ it("drops the text once the try it was typed for is kept or withheld, and at Sig
   settleUnsent(forms, queue, ana, "r-1", false);
   expect(takeUnsent(forms, queue, ana)).toBeNull();
   const { epoch } = forms;
-  forms.clear(ana);
+  forms.clear([ana]);
   keepUnsent(forms, queue, ana, typed, epoch);
   expect(takeUnsent(forms, queue, ana)).toBeNull();
 });
@@ -102,7 +102,7 @@ it("counts the form Sign out deletes, once, and leaves another account's", () =>
   expect(countUnsent(forms, ana)).toBe(1);
   const words = accountWords.signOutBody({ unsent: 0, maySend: 0 }, countUnsent(forms, ana), 0, 0);
   expect(words).toBe("1 note or photo for Incoming hasn't been sent. Signing out deletes it.");
-  forms.clear(ana);
+  forms.clear([ana]);
   expect([countUnsent(forms, ana), countUnsent(forms, ben)]).toEqual([0, 1]);
   forms.clear(null);
   expect(countUnsent(forms, ben)).toBe(0);

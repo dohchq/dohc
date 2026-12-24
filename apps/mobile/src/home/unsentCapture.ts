@@ -41,10 +41,10 @@ export function createUnsentCaptures() {
       if (forms.get(account)?.tried === tried) forms.delete(account);
     },
     get: (account: string) => forms.get(account),
-    /** Sign out's: the departing account's form, or every one when it isn't known. */
-    clear(account: Account | null) {
+    /** Sign out's: the forms of the accounts it deleted, or every one when null, as when it deleted the whole file. */
+    clear(accounts: readonly Account[] | null) {
       store.epoch += 1;
-      if (account) forms.delete(keyOf(account));
+      if (accounts) for (const account of accounts) forms.delete(keyOf(account));
       else forms.clear();
     },
   };

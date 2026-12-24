@@ -222,9 +222,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         clearBinaryFileCache();
         await captureQueue.holdForSignOut();
         try {
-          await outbox.signOut(async () => {
+          await outbox.signOut(async (deleted) => {
             drafts.clear();
-            unsentCaptures.clear(ending);
+            unsentCaptures.clear(deleted);
             await leave();
           }, ending);
         } finally {

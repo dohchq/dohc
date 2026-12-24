@@ -834,6 +834,36 @@ describe("signing out", () => {
     expect(records(disk)).toEqual([]);
     expect(outbox.state()).toMatchObject({ status: "ready", records: [] });
   });
+
+  it("says whose rows it deleted once a session has ended, and that a damaged file went whole", async () => {
+    const disk = keptDisk();
+    const outbox = createOutbox({ store: disk.launch(), sleep: waits().sleep });
+    const listeners = new Set<() => void>();
+    let state = { status: "signed-out" } as AccountState;
+    const become = (userId: string | null) => {
+      const signIn = userId && { origin: ORIGIN, userId, isCurrent: () => true };
+      state = (signIn ? { status: "signed-in", signIn } : { status: "signed-out" }) as AccountState;
+      for (const listener of listeners) listener();
+    };
+    const stop = outbox.follow({
+      state: () => state,
+      subscribe: (listener) => (listeners.add(listener), () => listeners.delete(listener)),
+    });
+    await ready(outbox);
+    // Ana's session ends, then Ben's does while Sign out asks, so the account is no longer known to its caller.
+    for (const userId of ["ana", null, "ben", null]) become(userId);
+    const deleted: unknown[] = [];
+    const leave = async (accounts: unknown) => void deleted.push(accounts);
+    await outbox.signOut(leave, null);
+    become("ana");
+    disk.damaged = true;
+    await expect(outbox.enqueue({ workspaceId: "ws-1", write: post("Kept") })).rejects.toThrow();
+    expect(outbox.state().status).toBe("damaged");
+    outbox.agreeToDestroy();
+    await outbox.signOut(leave, null);
+    expect(deleted).toEqual([[{ origin: ORIGIN, userId: "ben" }], null]);
+    stop();
+  });
 });
 
 describe("discard", () => {
