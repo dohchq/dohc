@@ -3,31 +3,47 @@ import type { SignIn } from "../server/account";
 import { deleteAccountRows } from "../server/keptStore";
 import { keptDisk } from "../server/testKeptDisk";
 import type { SketchDraft } from "./sketchDelta";
-import { createSketchDrafts, type SketchDrafts } from "./sketchDrafts";
+import { createSketchDrafts, draftFor, type SketchDrafts } from "./sketchDrafts";
 
 const account = (userId: string, current = () => true) =>
   ({ origin: "https://example.test", userId, isCurrent: current }) as unknown as SignIn;
-const draft = (id: string): SketchDraft => ({
-  elements: [{ id, type: "freedraw", version: 1, versionNonce: 1, isDeleted: false }],
-  base: { [id]: null },
+const stroke = (id: string) => ({
+  id,
+  type: "freedraw",
+  version: 1,
+  versionNonce: 1,
+  isDeleted: false,
+});
+const draft = (...ids: string[]): SketchDraft => ({
+  elements: ids.map(stroke),
+  base: Object.fromEntries(ids.map((id) => [id, null])),
 });
 
 const home = (drafts: SketchDrafts, signIn: SignIn) => drafts.read(signIn, "home", "sketch");
+/** Writes as one canvas, which had every stroke these tests draw. */
 const write = (drafts: SketchDrafts, signIn: SignIn, value: SketchDraft | null) =>
-  drafts.write(signIn, "home", "sketch", value);
+  drafts.write(signIn, "home", "sketch", value, new Set(["one", "two", "late", "theirs"]));
 
 beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
 it("keeps each sketch's changes across a launch, for its own account and workspace", async () => {
   const disk = keptDisk();
-  const first = createSketchDrafts({ store: disk.launch(), held: () => false });
+  const first = createSketchDrafts({
+    store: disk.launch(),
+    held: () => false,
+    hasRoom: () => true,
+  });
   const me = account("a");
   write(first, me, draft("one"));
   write(first, me, draft("two"));
   expect(await first.count(me)).toBe(1);
   disk.crash();
-  const again = createSketchDrafts({ store: disk.launch(), held: () => false });
+  const again = createSketchDrafts({
+    store: disk.launch(),
+    held: () => false,
+    hasRoom: () => true,
+  });
   expect(await home(again, me)).toEqual(draft("two"));
   expect(await again.read(me, "studio", "sketch")).toBeNull();
   expect(await home(again, account("b"))).toBeNull();
@@ -37,15 +53,19 @@ it("keeps each sketch's changes across a launch, for its own account and workspa
 
 it("tries a failed write again, and reads what it still has to write", async () => {
   const disk = keptDisk();
-  const drafts = createSketchDrafts({ store: disk.launch(), held: () => false });
+  const drafts = createSketchDrafts({
+    store: disk.launch(),
+    held: () => false,
+    hasRoom: () => true,
+  });
   const me = account("a");
   write(drafts, me, draft("one"));
   await drafts.count(me);
   disk.failWrites = /sketch_drafts/;
   write(drafts, me, draft("two"));
   write(drafts, me, null);
-  drafts.write(me, "home", "other", draft("three"));
-  drafts.write(me, "home", "third", draft("four"));
+  drafts.write(me, "home", "other", draft("three"), new Set());
+  drafts.write(me, "home", "third", draft("four"), new Set());
   expect(await home(drafts, me)).toBeNull();
   expect(await drafts.count(me)).toBe(2);
   const onDisk = () => disk.sql("SELECT object_id FROM sketch_drafts ORDER BY object_id");
@@ -61,7 +81,7 @@ it("Sign out deletes them, and nothing is added after it", async () => {
   let held = false;
   let current = true;
   const me = account("a", () => current);
-  const drafts = createSketchDrafts({ store, held: () => held });
+  const drafts = createSketchDrafts({ store, held: () => held, hasRoom: () => true });
   write(drafts, me, draft("one"));
   write(drafts, account("b"), draft("theirs"));
   await drafts.count(me);
@@ -80,9 +100,150 @@ it("Sign out deletes them, and nothing is added after it", async () => {
 
 it("rejects a row it can't read rather than calling it none", async () => {
   const disk = keptDisk();
-  const drafts = createSketchDrafts({ store: disk.launch(), held: () => false });
+  const drafts = createSketchDrafts({
+    store: disk.launch(),
+    held: () => false,
+    hasRoom: () => true,
+  });
   write(drafts, account("a"), draft("one"));
   await drafts.count(account("a"));
   disk.sql(`UPDATE sketch_drafts SET draft = '{"elements":[{}],"base":{}}'`);
   await expect(home(drafts, account("a"))).rejects.toThrow();
+});
+
+/** The sketch open twice: `lower` had only the stroke `x`, and `upper` drew `y` too. */
+function twice() {
+  const disk = keptDisk();
+  const me = account("a");
+  let room = true;
+  const start = () =>
+    createSketchDrafts({ store: disk.launch(), held: () => false, hasRoom: () => room });
+  let drafts = start();
+  const canvas =
+    (...had: string[]) =>
+    (value: SketchDraft | null) =>
+      drafts.write(me, "home", "sketch", value, new Set(had));
+  return {
+    disk,
+    me,
+    drafts: () => drafts,
+    lower: canvas("x"),
+    upper: canvas("x", "y"),
+    fill: () => (room = false),
+    relaunch() {
+      disk.crash();
+      drafts = start();
+    },
+    /** The row as it is once every write asked for so far has run. */
+    async row() {
+      await drafts.count(me);
+      const [row] = disk.sql("SELECT draft FROM sketch_drafts");
+      return row ? JSON.parse(String(row.draft)) : null;
+    },
+  };
+}
+const ASIDE = { ...draft("x"), aside: [stroke("y")] };
+
+it("sets aside a stroke that the canvas writing never had, for the next to open alone", async () => {
+  const { drafts, lower, me, relaunch, row, upper } = twice();
+  upper(draft("x", "y"));
+  await row();
+  lower(draft("x"));
+  expect(await row()).toEqual(ASIDE);
+  lower(null);
+  expect(await row()).toEqual({ ...draft(), aside: [stroke("y")] });
+  expect(await drafts().count(me)).toBe(1);
+  relaunch();
+  const kept = await home(drafts(), me);
+  expect(draftFor(kept, true)).toEqual(draft("y"));
+  expect(draftFor(kept, false)).toBeNull();
+  upper(null);
+  expect(await row()).toBeNull();
+});
+
+it("sets aside no stroke that was erased, saved, or only changed", async () => {
+  const { drafts, lower, me, row, upper } = twice();
+  const cases: [SketchDraft, () => void][] = [
+    [{ ...draft("x", "y"), base: { x: null, y: "1" } }, () => lower(draft("x"))],
+    [
+      { ...draft("x", "y"), elements: [stroke("x"), { ...stroke("y"), isDeleted: true }] },
+      () => lower(draft("x")),
+    ],
+    [draft("x", "y"), () => upper(draft("x"))],
+  ];
+  for (const [before, next] of cases) {
+    upper(before);
+    await row();
+    next();
+    expect(await row()).toEqual(draft("x"));
+  }
+  upper(draft("x", "y"));
+  await row();
+  lower(draft("x"));
+  await row();
+  drafts().onServer(me, "home", "sketch", [stroke("y")]);
+  lower(draft("x"));
+  expect(await row()).toEqual(draft("x"));
+});
+
+it("keeps only the canvas's own draft while the phone is almost full", async () => {
+  const { fill, lower, row, upper } = twice();
+  upper(draft("x", "y"));
+  await row();
+  lower(draft("x"));
+  expect(await row()).toEqual(ASIDE);
+  fill();
+  lower(draft("x"));
+  expect(await row()).toEqual(draft("x"));
+});
+
+it.each([
+  ["fails", null],
+  ["fails to commit", false],
+  ["commits, though it says it failed", true],
+])("sets a stroke aside when the write that had it %s", async (_, lands) => {
+  const { disk, drafts, lower, me, relaunch, row, upper } = twice();
+  if (lands === null) disk.failWrites = /sketch_drafts/;
+  else disk.failCommits = { match: /sketch_drafts/, lands };
+  upper(draft("x", "y"));
+  await row();
+  lower(draft("x"));
+  await row();
+  expect(await home(drafts(), me)).toEqual(ASIDE);
+  disk.failWrites = null;
+  disk.failCommits = null;
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(await row()).toEqual(ASIDE);
+  relaunch();
+  expect(await home(drafts(), me)).toEqual(ASIDE);
+});
+
+it("sets a stroke aside when it was written during another write's commit", async () => {
+  const { disk, lower, row, upper } = twice();
+  lower(draft("x"));
+  await row();
+  const release = disk.holdCommits();
+  lower(draft("x"));
+  await vi.waitFor(() => expect(disk.waiting()).toBe(1));
+  upper(draft("x", "y"));
+  lower(draft("x"));
+  release();
+  expect(await row()).toEqual(ASIDE);
+});
+
+it("writes a canvas's draft over a row it can't read, and ignores strokes set aside that it can't", async () => {
+  const { disk, drafts, lower, me, row, upper } = twice();
+  for (const damage of [
+    () => (disk.failReads = /SELECT draft FROM sketch_drafts/),
+    () => disk.sql("UPDATE sketch_drafts SET draft = '{'"),
+  ]) {
+    upper(draft("x", "y"));
+    await row();
+    damage();
+    lower(draft("x"));
+    expect(await row()).toEqual(draft("x"));
+    disk.failReads = null;
+  }
+  disk.sql("UPDATE sketch_drafts SET draft = json_set(draft, '$.aside', json('[{}]'))");
+  expect(await home(drafts(), me)).toEqual(draft("x"));
 });

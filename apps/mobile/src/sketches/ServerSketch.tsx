@@ -43,6 +43,7 @@ import { fileRoute } from "../workspace/fileRoute";
 import { useKeptContentProblem, useProblemText, useView } from "../workspace/useView";
 import type { SketchDraft } from "./sketchDelta";
 import { cachedSketchHtmlUri, sketchHtmlUri } from "./sketchFile";
+import { draftFor, type KeptSketch } from "./sketchDrafts";
 import { sketchTitle } from "./sketchList";
 
 const CLEAN_EDIT = {
@@ -53,7 +54,10 @@ const CLEAN_EDIT = {
   missingAssets: 0,
 };
 
-const NOT_KEPT = { draft: null as SketchDraft | null, keeps: false };
+const NOT_KEPT = { draft: null as KeptSketch | null, keeps: false };
+
+/** How many canvases each sketch is open in, by account, workspace and object ID. */
+const openCanvases = new Map<string, number>();
 
 /** The draft in one of the page's messages. */
 const draftIn = (message: Record<string, unknown>): SketchDraft => ({
@@ -153,6 +157,18 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   // over a draft not yet read. A sketch that can't be edited here leaves its draft for when it can.
   const activeObjectId = activeScene?.objectId ?? null;
   const readsDraft = writable && !conflictReadOnly;
+  const canvasKey = JSON.stringify([
+    signIn.origin,
+    signIn.userId,
+    data?.workspaceId,
+    activeObjectId,
+  ]);
+  // Before any canvas reads, so two that open together both see the other.
+  useLayoutEffect(() => {
+    if (activeObjectId === null) return;
+    openCanvases.set(canvasKey, (openCanvases.get(canvasKey) ?? 0) + 1);
+    return () => void openCanvases.set(canvasKey, openCanvases.get(canvasKey)! - 1);
+  }, [activeObjectId, canvasKey]);
   const [readDraft, setReadDraft] = useState<
     (typeof NOT_KEPT & { readonly id: number; readonly objectId: string }) | null
   >(null);
@@ -161,7 +177,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     let active = true;
     const settle = (read: typeof NOT_KEPT) => {
       if (!active) return;
-      if (read.draft) {
+      if (draftFor(read.draft, openCanvases.get(canvasKey) === 1)) {
         // The scene the phone holds may be older than what these changes were made on.
         if (!data.state(sketchView).loading) void data.refresh(sketchView);
         setFresh(false);
@@ -176,7 +192,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       active = false;
       setReadDraft(null);
     };
-  }, [activeObjectId, data, readsDraft, shownId, signIn, sketchDrafts, sketchView]);
+  }, [activeObjectId, canvasKey, data, readsDraft, shownId, signIn, sketchDrafts, sketchView]);
   const kept = !readsDraft
     ? NOT_KEPT
     : readDraft?.id === shownId && readDraft?.objectId === activeObjectId
@@ -190,6 +206,8 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   /** Raised when what the page posts next must not be mixed with what it posted before: a load, a Save, a Discard. */
   const turnRef = useRef(1);
   const draftRef = useRef<SketchDraft | null>(null);
+  /** The strokes this web view was given unsaved, or has posted since. */
+  const hadRef = useRef(new Set<string>());
   const savedOnMountRef = useRef(false);
   const collectToken = useRef(0);
   const pendingCollect = useRef<{
@@ -243,12 +261,19 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       const none = !draft?.elements.length;
       if (none && !draftRef.current?.elements.length) return;
       draftRef.current = draft;
-      sketchDrafts.write(signIn, workspaceId, objectId, draft);
+      for (const { id } of draft?.elements ?? []) hadRef.current.add(id);
+      sketchDrafts.write(signIn, workspaceId, objectId, draft, hadRef.current);
     },
     [signIn, sketchDrafts, workspaceId],
   );
   // The same sketch opened again above this one may have saved or discarded its row. This canvas still shows its own.
+  // New strokes drawn above are set aside in the row until the sketch is next opened with no other canvas of it open.
   useFocusEffect(useCallback(() => keepDraft(draftRef.current), [keepDraft]));
+
+  useEffect(() => {
+    if (activeScene && workspaceId !== undefined)
+      sketchDrafts.onServer(signIn, workspaceId, activeScene.objectId, activeScene.elements);
+  }, [activeScene, signIn, sketchDrafts, workspaceId]);
 
   const scenePayload = useCallback(
     (scene: SketchScene, fresh: boolean, { draft, keeps }: typeof NOT_KEPT) =>
@@ -345,9 +370,12 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       return;
     }
     turnRef.current += 1;
-    draftRef.current = kept.draft;
-    sendScene(activeScene, "__dohcSketchLoad", activeFresh, kept);
-  }, [webPhase, activeScene, activeFresh, kept, sendScene, shownId]);
+    // Counted again: another canvas can have opened since the read.
+    const draft = draftFor(kept.draft, openCanvases.get(canvasKey) === 1);
+    draftRef.current = draft;
+    for (const { id } of draft?.elements ?? []) hadRef.current.add(id);
+    sendScene(activeScene, "__dohcSketchLoad", activeFresh, { draft, keeps: kept.keeps });
+  }, [webPhase, activeScene, activeFresh, canvasKey, kept, sendScene, shownId]);
 
   useEffect(() => {
     if (webPhase !== "idle")
@@ -397,6 +425,8 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
         },
         controller.signal,
       );
+      if (answer.kind === "saved")
+        sketchDrafts.onServer(signIn, data.workspaceId, answer.objectId, answer.elements);
       if (controller.signal.aborted || !signIn.isCurrent() || !data.isOpen()) return false;
       saveAttemptRef.current = null;
       if (answer.kind === "saved") {
@@ -454,7 +484,18 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
         setEdit((prev) => (prev.saving ? { ...prev, saving: false } : prev));
       }
     }
-  }, [collectFromWeb, data, editable, keepDraft, keepsDraft, path, problemText, sendScene, signIn]);
+  }, [
+    collectFromWeb,
+    data,
+    editable,
+    keepDraft,
+    keepsDraft,
+    path,
+    problemText,
+    sendScene,
+    signIn,
+    sketchDrafts,
+  ]);
 
   const discardDraft = useCallback(() => {
     turnRef.current += 1;
@@ -534,6 +575,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       saveAbortRef.current?.abort();
       saveAttemptRef.current = null;
       sceneRef.current = null;
+      hadRef.current = new Set();
       turnRef.current += 1;
       setShownId(null);
       setWebPhase("idle");

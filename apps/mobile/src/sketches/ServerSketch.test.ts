@@ -86,6 +86,7 @@ const world = vi.hoisted(() => ({
   prompts: [] as { text: string; onPress?: () => void }[][],
   guard: { on: false, ask: (_event: { repeat(): void }) => {} },
   focus: () => {},
+  path: "",
   save: null as (() => void) | null,
   retry: null as (() => void) | null,
 }));
@@ -127,7 +128,7 @@ vi.mock("expo-router", () => {
     Stack: { Screen: () => null, Toolbar: Object.assign(Pass, { Button, Menu, View: Pass }) },
     useFocusEffect: (effect: () => void) => (world.focus = effect),
     useLocalSearchParams: () => ({
-      path: "Plan.excalidraw",
+      path: world.path,
       workspace: "home",
       objectId: world.objectId,
     }),
@@ -189,6 +190,7 @@ let server: {
   readOnly?: true;
   slow?: Promise<void>;
   down?: boolean;
+  reads: number;
   lost: string[];
   saved: string[][];
   saving?: Promise<void>;
@@ -215,8 +217,9 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   disk = keptDisk();
-  server = { objectId: "sketch", lost: [], saved: [] };
+  server = { objectId: "sketch", reads: 0, lost: [], saved: [] };
   world.objectId = undefined;
+  world.path = "Plan.excalidraw";
   world.pages = [];
   world.prompts = [];
 });
@@ -253,6 +256,7 @@ async function launch(load = true): Promise<Page> {
         return read({ ok: true, result: { ...scene, lostElementIds: server.lost } });
       }
       if (!url.endsWith("/readSketch")) throw new Error(`Not in this test: ${url}`);
+      server.reads += 1;
       await server.slow;
       if (server.down) throw new ServerError("offline");
       const result = server.refusal ? { ok: false, refusal: server.refusal } : scene;
@@ -281,7 +285,11 @@ async function launch(load = true): Promise<Page> {
     setShowOnPhone() {},
   } as unknown as WorkspaceListStore;
   world.signIn = signIn;
-  world.sketchDrafts = createSketchDrafts({ store: disk.launch(), held: () => false });
+  world.sketchDrafts = createSketchDrafts({
+    store: disk.launch(),
+    held: () => false,
+    hasRoom: () => true,
+  });
   world.open = createOpenWorkspace({ signIn, list, cache: createReadCache() });
   await mount();
   if (load) return page();
@@ -599,7 +607,13 @@ it("discards them for good even if the phone couldn't write at that moment", asy
 
 it("keeps what it shows again when the same sketch, opened above it, let its row go", async () => {
   await draw(await launch(), "stroke");
-  (world.sketchDrafts as SketchDrafts).write(world.signIn as SignIn, "home", "sketch", null);
+  (world.sketchDrafts as SketchDrafts).write(
+    world.signIn as SignIn,
+    "home",
+    "sketch",
+    null,
+    new Set(["stroke"]),
+  );
   await settle();
   expect(kept()).toEqual([]);
   await act(async () => world.focus());
@@ -672,4 +686,138 @@ it("keeps saying that an open sketch with changes is gone, while it is read agai
   await settle();
   expect(screen.textContent).toBe(gone);
   expect(open.ids()).toEqual(["stroke"]);
+});
+
+/** Opens the same sketch over what is on screen. `back` closes it, and the one below is in front again. */
+async function openAbove() {
+  const below = { unmount: unmount!, screen, focus: world.focus };
+  await mount();
+  const close = unmount!;
+  unmount = async () => {
+    await close();
+    await below.unmount();
+  };
+  const upper = await page();
+  const back = async () => {
+    await close();
+    ({ unmount, screen } = below);
+    await act(async () => below.focus());
+    await settle();
+  };
+  return { upper, back };
+}
+
+/** The sketch closed and opened again, in the same run of the app. */
+async function reopen() {
+  await unmount?.();
+  await mount();
+  return page();
+}
+
+/** A stroke drawn in a canvas above the one on screen, which then died. The lower one shows and keeps only its own. */
+async function drawAbove() {
+  const lower = await launch();
+  await draw(lower, "stroke");
+  const { upper, back } = await openAbove();
+  expect(upper.ids()).toEqual(["stroke"]);
+  await draw(upper, "newer");
+  await act(async () => sketchPool.lost(upper.id));
+  return { lower, upper, back };
+}
+
+it("keeps a stroke drawn in the same sketch opened above it", async () => {
+  const { lower, back } = await drawAbove();
+  await back();
+  expect(lower.ids()).toEqual(["stroke"]);
+  await draw(lower, "later");
+  expect((await reopen()).ids()).toEqual(["stroke", "later", "newer"]);
+  await save();
+  expect(server.saved).toEqual([["stroke", "later", "newer"]]);
+  expect(kept()).toEqual([]);
+});
+
+it("keeps it when the one below, under another name, posts late and the app then closes", async () => {
+  const lower = await launch();
+  world.path = "Renamed.excalidraw";
+  const { upper } = await openAbove();
+  await draw(upper, "newer");
+  // Its page was stuck.
+  await settle(6_000);
+  await draw(lower, "stroke");
+  expect(kept()).toEqual([["sketch", ["stroke"]]]);
+  expect((await launch()).ids()).toEqual(["stroke", "newer"]);
+});
+
+it("keeps every stroke of three open together", async () => {
+  await draw(await launch(), "stroke");
+  const second = await openAbove();
+  await draw(second.upper, "second");
+  const third = await openAbove();
+  expect(third.upper.ids()).toEqual(["stroke", "second"]);
+  await draw(third.upper, "third");
+  await act(async () => sketchPool.lost(third.upper.id));
+  await third.back();
+  await act(async () => sketchPool.lost(second.upper.id));
+  await second.back();
+  expect((await launch()).ids().sort()).toEqual(["second", "stroke", "third"]);
+});
+
+it("gives strokes set aside to no canvas while another of the sketch is open", async () => {
+  const { back } = await drawAbove();
+  await back();
+  const { reads } = server;
+  const { upper } = await openAbove();
+  expect(upper.ids()).toEqual(["stroke"]);
+  await act(async () => sketchPool.lost(upper.id));
+  await act(async () => world.retry?.());
+  const again = await page();
+  expect(again.ids()).toEqual(["stroke"]);
+  // Both canvases hold what they'd hold with nothing set aside, down to how often they ask the server.
+  expect(server.reads - reads).toBe(2);
+  expect((await reopen()).ids()).toEqual(["stroke", "newer"]);
+});
+
+it("gives them to neither of two that open together, and to neither when one opens during the read", async () => {
+  const { back } = await drawAbove();
+  await back();
+  await unmount?.();
+  const roots = [
+    createRoot(document.createElement("div")),
+    createRoot(document.createElement("div")),
+  ];
+  unmount = () => act(async () => roots.forEach((root) => root.unmount()));
+  const first = world.pages.length;
+  await act(async () => roots.forEach((root) => root.render(h(ServerSketch))));
+  await settle();
+  const both = (world.pages as Page[]).slice(first);
+  await act(async () => both.forEach((each) => each.start()));
+  await settle();
+  expect(both.map((each) => each.ids())).toEqual([["stroke"], ["stroke"]]);
+  await unmount();
+  // Read alone, then joined by another before its page has started.
+  await mount();
+  await settle();
+  const alone = world.pages.at(-1) as Page;
+  const { upper } = await openAbove();
+  await act(async () => alone.start());
+  await settle();
+  expect([alone.ids(), upper.ids()]).toEqual([["stroke"], ["stroke"]]);
+  expect((await reopen()).ids()).toEqual(["stroke", "newer"]);
+});
+
+it.each(["discarded", "erased"])("lets a stroke it gave back go once it's %s", async (how) => {
+  const { back } = await drawAbove();
+  await back();
+  const again = await reopen();
+  expect(again.ids()).toEqual(["stroke", "newer"]);
+  if (how === "discarded") {
+    await act(async () => world.guard.ask({ repeat() {} }));
+    await act(async () => world.prompts.at(-1)!.at(-1)!.onPress!());
+    expect((await launch()).ids()).toEqual([]);
+  } else {
+    again.strokes = again.strokes.slice(0, 1);
+    await act(async () => again.postDraft(again.handed!.turn));
+    await settle();
+    expect((await launch()).ids()).toEqual(["stroke"]);
+  }
 });

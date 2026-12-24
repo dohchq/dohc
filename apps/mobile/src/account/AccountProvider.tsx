@@ -33,7 +33,7 @@ import { createAccount, type Account, type AccountState, type SignIn } from "../
 import { clearBinaryCacheOnSignInChange, clearBinaryFileCache } from "../server/binaryFiles";
 import { createCacheRows, type CacheRows } from "../server/cacheRows";
 import { createCaptureQueue, type CaptureQueue } from "../server/captureQueue";
-import { createCacheDatabase, createKeptDatabase } from "../server/keptDatabase";
+import { createCacheDatabase, createKeptDatabase, keptHasRoom } from "../server/keptDatabase";
 import { pictureFiles } from "../server/pictureFiles";
 import { openNow } from "../server/keptStore";
 import {
@@ -160,7 +160,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [cache] = useState(() => createReadCache(cacheRows, pictureFiles));
   const [outbox] = useState(() => createOutbox({ store: kept }));
   const [drafts] = useState(() => createDraftStore({ store: kept, held: outbox.holding }));
-  const [sketchDrafts] = useState(() => createSketchDrafts({ store: kept, held: outbox.holding }));
+  const [sketchDrafts] = useState(() =>
+    createSketchDrafts({ store: kept, held: outbox.holding, hasRoom: keptHasRoom }),
+  );
   const openRef = useRef<ReturnType<typeof createOpenWorkspace> | null>(null);
   const [captureQueue] = useState(() =>
     createCaptureQueue({
