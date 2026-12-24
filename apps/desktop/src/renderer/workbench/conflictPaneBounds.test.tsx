@@ -58,6 +58,7 @@ function conflict(overrides: Partial<WorkspaceVersionConflict> = {}): WorkspaceV
     incomingText: "feature side\n",
     baseText: null,
     waitingVersion: null,
+    review: null,
     ...overrides,
   };
 }

@@ -1,3 +1,4 @@
+import { ConflictReview } from "@dohc/workspace-contracts/conflict-review";
 import { WorkRecordId, WorkReference } from "@dohc/workspace-contracts/links";
 import { WRITE_ASSET_MAX_BYTES } from "./bridgeConstants";
 import { RESTORE_FENCED_RECOVERY_LIMIT } from "../workspaces/ownerLiveRecoveryLimits";
@@ -3744,6 +3745,7 @@ export const WorkspaceVersionConflict = z.object({
     .strict()
     .nullable()
     .default(null),
+  review: ConflictReview.nullable().default(null),
 });
 export type WorkspaceVersionConflict = z.infer<typeof WorkspaceVersionConflict>;
 
@@ -3776,7 +3778,9 @@ export const ResolveWorkspaceVersionConflictPayload = z.object({
     z.object({ kind: z.literal("keep-current") }),
     z.object({ kind: z.literal("keep-incoming") }),
     z.object({ kind: z.literal("keep-combined"), text: VERSION_TEXT }),
+    z.object({ kind: z.literal("keep-save"), saveId: OPAQUE_ID }),
   ]),
+  reviewId: z.string().min(1).max(200).optional(),
   pair: VersionConflictPair.optional(),
 });
 export type ResolveWorkspaceVersionConflictPayload = z.infer<

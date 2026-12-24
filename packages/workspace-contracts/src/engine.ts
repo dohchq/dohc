@@ -1,3 +1,4 @@
+import type { ConflictReview } from "./conflictReview";
 import type { ChatLinksEngineInput, ChatLinksEnginePage } from "./chatLinks";
 import type { ChatFileMentionsPage, ChatFileMentionsEngineInput } from "./chatFileMentions";
 import type { AutomationRunAttribution } from "./collection";
@@ -344,6 +345,7 @@ export interface VersionedTextConflictRecord {
   resolution?: VersionedTextConflictResolution;
   /** Read from conflict listings; `null` elsewhere. */
   waitingVersion: VersionedTextConflictWaitingVersion | null;
+  review: ConflictReview | null;
 }
 
 type VersionedTextMergeResult =
@@ -722,7 +724,9 @@ export interface VersionedTextStore {
     resolution:
       | { kind: "keep-current" }
       | { kind: "apply-incoming" }
-      | { kind: "apply-merged"; text: string };
+      | { kind: "apply-merged"; text: string }
+      | { kind: "apply-save"; saveId: string };
+    reviewId?: string;
     metadata: ActorNeutralWriteMetadata;
   }): Promise<VersionedTextConflictResolveResult>;
   renameTextFile(input: {

@@ -1222,6 +1222,7 @@ fn version_create_with_shipped_snapshots(
 // Keep child modules after assert_invalid_refusal so they inherit its macro scope.
 mod bound_device_change;
 mod chat;
+mod conflict_saves;
 mod enrolment_seed;
 mod file_export_lane;
 mod hosted_replica;

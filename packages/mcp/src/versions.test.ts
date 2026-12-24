@@ -3,7 +3,8 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { expect, it, vi } from "vitest";
 import { advertisedCapabilityTools } from "./capabilityExposure.fixture";
 import { createDohcMcpServer } from "./server";
-import { listVersionConflicts, type ToolContext } from "./tools";
+import { listVersionConflicts, resolveVersionConflict, type ToolContext } from "./tools";
+import { versionResolutionSchema } from "@dohc/cli/protocol";
 
 const tools = [
   "dohc_list_versions",
@@ -154,4 +155,43 @@ it("lists a newer version waiting behind a conflict, and refuses a malformed one
     };
     await expect(listVersionConflicts(ctx, {})).resolves.toMatchObject({ ok: false });
   }
+});
+
+it("names both saves of a joined file, and keeps either from the review it read", async () => {
+  const review = {
+    id: "review-1",
+    file: "joined",
+    saves: [
+      { id: "save-a", thisComputer: true, savedAtMs: 100, text: "suitcase" },
+      { id: "save-b", thisComputer: false, savedAtMs: 200, text: "small bag" },
+    ],
+  };
+  const answer = {
+    ok: true,
+    conflicts: [
+      {
+        conflictId: "c1",
+        path: "notes.md",
+        sourceVersionId: "main",
+        targetVersionId: "main",
+        origin: "sync",
+        contentKind: "text",
+        currentText: "suitcasesmall bag",
+        incomingText: "small bag",
+        baseText: "bag",
+        review,
+      },
+    ],
+    nextAfterConflictId: null,
+  };
+  const request = vi.fn<NonNullable<ToolContext["request"]>>(async () => answer as never);
+  const ctx = { root: process.cwd(), home: process.cwd(), request };
+  await expect(listVersionConflicts(ctx, {})).resolves.toEqual(answer);
+  for (const save of ["save-a", "save-b"]) {
+    const resolution = { keep: "save" as const, save, review: "review-1" };
+    await resolveVersionConflict(ctx, { conflictId: "c1", resolution });
+    expect(request.mock.lastCall?.[0]).toMatchObject({ args: { resolution } });
+  }
+  // A save is only kept against the texts it was read beside.
+  expect(versionResolutionSchema.safeParse({ keep: "save", save: "save-a" }).success).toBe(false);
 });

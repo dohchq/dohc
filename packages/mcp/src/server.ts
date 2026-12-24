@@ -825,7 +825,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_list_version_conflicts",
     {
       description:
-        "Read one page of open conflicts from merges and from sync, with each side's text. origin sync means two computers changed the file; waiting says another computer's newer version waits until that conflict is resolved. Files History does not track are left out. Continue with afterConflictId set to nextAfterConflictId until it is null. Owner workspace only.",
+        "Read one page of open conflicts from merges and from sync, with each side's text. origin sync means two computers changed the file; waiting says another computer's newer version waits until that conflict is resolved. In sync, review says what currentText is: one side, text dohc joined from changes made apart, or an edit made since the conflict opened. review.saves holds each computer's last save, when dohc is certain which computer made it. Files History does not track are left out. Continue with afterConflictId set to nextAfterConflictId until it is null. Owner workspace only.",
       inputSchema: { afterConflictId: z.string().min(1).max(200).optional() },
       annotations: READ,
     },
@@ -885,7 +885,7 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_resolve_version_conflict",
     {
       description:
-        "Resolve an open conflict from dohc_list_version_conflicts. keep current or incoming keeps that side; keep combined with text replaces both. In a merge, current is Main and incoming is the version; in an update, current is the version and incoming is Main; in sync, current is this computer. A binary conflict takes no combined text. Returns the open conflicts that remain. Owner workspace only.",
+        "Resolve an open conflict from dohc_list_version_conflicts. keep current or incoming keeps that side; keep combined with text replaces both. keep save with a save id from review.saves and review set to review.id keeps that computer's save. Pass review with any answer to refuse it if the file changed since you read it. In a merge, current is Main and incoming is the version; in an update, current is the version and incoming is Main; in sync, current is this computer. A binary conflict takes no combined text. Returns the open conflicts that remain. Owner workspace only.",
       inputSchema: { conflictId: z.string().min(1).max(200), resolution: versionResolutionSchema },
       annotations: CHANGE,
     },

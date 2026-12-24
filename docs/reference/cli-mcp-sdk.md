@@ -1028,7 +1028,7 @@ Changes the workspace, so a shared view does not offer it.
 
 - `version`: `string`. Required.
 
-Returns `{ ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
+Returns `{ ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting?, review? }[], nextAfterConflictId } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 ### `dohc_update_version`
 
@@ -1038,7 +1038,7 @@ Changes the workspace, so a shared view does not offer it.
 
 - `version`: `string`. Required.
 
-Returns `{ ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId, skippedProtectedFileCount } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
+Returns `{ ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting?, review? }[], nextAfterConflictId, skippedProtectedFileCount } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 ### `dohc_archive_version`
 
@@ -1053,24 +1053,24 @@ Returns `{ ok: true, version: { id, name }, archived } | { ok: false, reason }`.
 
 ### `dohc_list_version_conflicts`
 
-Read one page of open conflicts from merges and from sync, with each side's text. origin sync means two computers changed the file; waiting says another computer's newer version waits until that conflict is resolved. Files History does not track are left out. Continue with afterConflictId set to nextAfterConflictId until it is null. Owner workspace only.
+Read one page of open conflicts from merges and from sync, with each side's text. origin sync means two computers changed the file; waiting says another computer's newer version waits until that conflict is resolved. In sync, review says what currentText is: one side, text dohc joined from changes made apart, or an edit made since the conflict opened. review.saves holds each computer's last save, when dohc is certain which computer made it. Files History does not track are left out. Continue with afterConflictId set to nextAfterConflictId until it is null. Owner workspace only.
 
 A shared view keeps no versions of its own, so it does not offer this tool.
 
 - `afterConflictId`: `string`
 
-Returns `{ ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
+Returns `{ ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting?, review? }[], nextAfterConflictId } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 ### `dohc_resolve_version_conflict`
 
-Resolve an open conflict from dohc_list_version_conflicts. keep current or incoming keeps that side; keep combined with text replaces both. In a merge, current is Main and incoming is the version; in an update, current is the version and incoming is Main; in sync, current is this computer. A binary conflict takes no combined text. Returns the open conflicts that remain. Owner workspace only.
+Resolve an open conflict from dohc_list_version_conflicts. keep current or incoming keeps that side; keep combined with text replaces both. keep save with a save id from review.saves and review set to review.id keeps that computer's save. Pass review with any answer to refuse it if the file changed since you read it. In a merge, current is Main and incoming is the version; in an update, current is the version and incoming is Main; in sync, current is this computer. A binary conflict takes no combined text. Returns the open conflicts that remain. Owner workspace only.
 
 Changes the workspace, so a shared view does not offer it.
 
 - `conflictId`: `string`. Required.
-- `resolution`: `{ keep: "current" | "incoming" } | { keep: "combined", text: string }`. Required.
+- `resolution`: `{ keep: "current" | "incoming", review?: string } | { keep: "save", save: string, review: string } | { keep: "combined", text: string, review?: string }`. Required.
 
-Returns `{ ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
+Returns `{ ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting?, review? }[], nextAfterConflictId } | { ok: false, reason } | { ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 ### `dohc_list_changes`
 
@@ -3743,11 +3743,11 @@ dohc version conflicts [options]
 
 List open conflicts from merges and from sync.
 
-With --json, print each conflict's sides.
+With --json, print each conflict's sides, and each computer's save.
 
 - `--after <conflict>`: Continue after this conflict ID from the previous page.
 
-With `--json`, prints `{ schemaVersion, ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting?, review? }[], nextAfterConflictId }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 #### `dohc version create`
 
@@ -3781,7 +3781,7 @@ Merge a version into Main.
 
 Only versions made from Main can merge into Main. Prints the open conflicts the merge leaves.
 
-With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting?, review? }[], nextAfterConflictId }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 #### `dohc version update`
 
@@ -3793,7 +3793,7 @@ Bring Main's changes into a version made from Main.
 
 Prints the open conflicts the update leaves. A protected file both sides changed stays as the version has it.
 
-With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId, skippedProtectedFileCount }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, version: { id, name }, mergedFileCount, unchangedFileCount, conflictCount, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting?, review? }[], nextAfterConflictId, skippedProtectedFileCount }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 #### `dohc version archive`
 
@@ -3827,12 +3827,14 @@ dohc version resolve <conflict> [-] [options]
 
 Resolve an open conflict.
 
-Use - to read the combined text from stdin. Give exactly one of --keep, --text or -. In a merge, current is Main and incoming is the version. In an update, current is the version and incoming is Main. In sync, current is this computer.
+Use - to read the combined text from stdin. Give exactly one of --keep, --save, --text or -. In a merge, current is Main and incoming is the version. In an update, current is the version and incoming is Main. In sync, current is this computer.
 
 - `--keep <side>`: Keep current or incoming, as version conflicts names the sides.
 - `--text <text>`: Replace both sides with this combined text.
+- `--save <save>`: Keep this save. Needs --review.
+- `--review <review>`: Refuse if the file changed since version conflicts printed this review.
 
-With `--json`, prints `{ schemaVersion, ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting? }[], nextAfterConflictId }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
+With `--json`, prints `{ schemaVersion, ok: true, conflicts: { conflictId, path, sourceVersionId, targetVersionId, origin, contentKind, currentText, incomingText, baseText, currentBinary?, incomingBinary?, baseBinary?, waiting?, review? }[], nextAfterConflictId }` or `{ schemaVersion, ok: false, reason }` or `{ schemaVersion, ok: false, status: "policy-unreadable", unreadable, reason }`.
 
 ### `dohc automation`
 

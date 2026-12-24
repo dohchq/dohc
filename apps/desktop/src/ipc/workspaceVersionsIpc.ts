@@ -172,10 +172,12 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
           ? ({ kind: "keep-current" } as const)
           : input.resolution.kind === "keep-incoming"
             ? ({ kind: "apply-incoming" } as const)
-            : ({ kind: "apply-merged", text: input.resolution.text } as const);
+            : input.resolution.kind === "keep-save"
+              ? ({ kind: "apply-save", saveId: input.resolution.saveId } as const)
+              : ({ kind: "apply-merged", text: input.resolution.text } as const);
       const outcome = await versions.resolve(
         operation,
-        { conflictId: input.conflictId, resolution, pair: input.pair },
+        { conflictId: input.conflictId, resolution, pair: input.pair, reviewId: input.reviewId },
         "window",
       );
       return {

@@ -45,6 +45,17 @@ function conflictLines(
             "  A newer version from another computer is waiting. It comes in after you resolve this conflict.",
           ]
         : []),
+      ...(conflict.review && conflict.review.file !== "side"
+        ? [
+            conflict.review.file === "joined"
+              ? "  dohc joined changes made apart, so the file is not what either computer saved."
+              : "  The file was edited after this conflict opened.",
+          ]
+        : []),
+      ...(conflict.review?.saves ?? []).map(
+        (save) =>
+          `  ${save.thisComputer ? "This" : "Another"} computer saved it ${new Date(save.savedAtMs).toISOString()} · keep it with --save ${save.id} --review ${conflict.review!.id}`,
+      ),
     ]),
     ...(page.nextAfterConflictId
       ? [`More conflicts; use --after ${page.nextAfterConflictId}`]

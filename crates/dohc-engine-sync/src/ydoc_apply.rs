@@ -5822,7 +5822,7 @@ fn settle_ydoc_marker_to_text(
 }
 
 /// The conflict side that names a text head exactly, as resolution checks it.
-fn text_snapshot_side(
+pub(crate) fn text_snapshot_side(
     snapshot: &dohc_engine_domain::TextSnapshot,
 ) -> crate::moment_apply::ConflictSide {
     crate::moment_apply::ConflictSide {

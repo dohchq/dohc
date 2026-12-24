@@ -136,6 +136,7 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
         conflictId: string;
         resolution: WorkspaceVersionConflictResolution;
         pair?: { sourceVersionId: string; targetVersionId: string } | undefined;
+        reviewId?: string | undefined;
       },
       door: VersionDoor,
     ) {
@@ -147,6 +148,7 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
             input.conflictId,
             input.resolution,
             input.pair,
+            input.reviewId,
           );
           // Push the resolution promptly: "keep mine" changes nothing on disk, so
           // without this nudge the other machine's mirrored conflict would stay

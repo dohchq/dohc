@@ -13,6 +13,7 @@
     "./actor-identity": "./src/actorIdentity.ts",
     "./access": "./src/access.ts",
     "./held-changes": "./src/heldChanges.ts",
+    "./conflict-review": "./src/conflictReview.ts",
     "./browser-url": "./src/browserUrl.ts",
     "./canvas": "./src/canvas.ts",
     "./browser-search": "./src/browserSearch.ts",

@@ -252,7 +252,9 @@ type CliCommandBody =
   | {
       verb: "versionResolve";
       conflictId: string;
-      keep: "current" | "incoming" | "combined";
+      keep: "current" | "incoming" | "combined" | "save";
+      save?: string;
+      review?: string;
       text: string;
       stdin: boolean;
     }
@@ -3544,7 +3546,7 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             text: "Continue after this conflict ID from the previous page.",
           },
         ],
-        notes: ["With --json, print each conflict's sides."],
+        notes: ["With --json, print each conflict's sides, and each computer's save."],
         parse: (input) => {
           noExtraArgs(input.operands, "version conflicts");
           const afterConflictId = lastValue(input, "--after");
@@ -3640,9 +3642,15 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             text: "Keep current or incoming, as version conflicts names the sides.",
           },
           { name: "--text", value: "text", text: "Replace both sides with this combined text." },
+          { name: "--save", value: "save", text: "Keep this save. Needs --review." },
+          {
+            name: "--review",
+            value: "review",
+            text: "Refuse if the file changed since version conflicts printed this review.",
+          },
         ],
         notes: [
-          "Use - to read the combined text from stdin. Give exactly one of --keep, --text or -.",
+          "Use - to read the combined text from stdin. Give exactly one of --keep, --save, --text or -.",
           "In a merge, current is Main and incoming is the version. In an update, current is the version and incoming is Main. In sync, current is this computer.",
         ],
         parse: (input) => {
@@ -3653,14 +3661,19 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
             fail("version resolve takes - to read combined text from stdin");
           const keep = lastValue(input, "--keep");
           const text = lastValue(input, "--text");
-          if ([keep, text, body].filter((value) => value !== undefined).length !== 1)
-            fail("use exactly one of --keep <side>, --text <text> or -");
+          const save = lastValue(input, "--save");
+          const review = lastValue(input, "--review");
+          if ([keep, save, text, body].filter((value) => value !== undefined).length !== 1)
+            fail("use exactly one of --keep <side>, --save <save>, --text <text> or -");
+          if (save !== undefined && review === undefined) fail("--save needs --review <review>");
           if (keep !== undefined && keep !== "current" && keep !== "incoming")
             fail("--keep takes current or incoming");
           return {
             verb: "versionResolve",
             conflictId,
-            keep: keep ?? "combined",
+            keep: keep ?? (save === undefined ? "combined" : "save"),
+            ...(save === undefined ? {} : { save }),
+            ...(review === undefined ? {} : { review }),
             text: text ?? "",
             stdin: body === "-",
           };

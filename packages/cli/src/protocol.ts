@@ -16,6 +16,7 @@ import {
 } from "@dohc/workspace-contracts/operation-declaration";
 import type { CapabilityId } from "@dohc/workspace-contracts/capabilities";
 import type { WriteDeclaration } from "@dohc/workspace-contracts/write-declaration";
+import { ConflictReview } from "@dohc/workspace-contracts/conflict-review";
 import { HeldChange } from "@dohc/workspace-contracts/held-changes";
 import { LiveNoteRecord } from "@dohc/workspace-contracts/live-note";
 import {
@@ -673,14 +674,21 @@ const versionUpdateArgsSchema = versionSwitchArgsSchema;
 const versionArchiveArgsSchema = versionSwitchArgsSchema.extend({ restore: z.boolean() }).strict();
 // Keep one side of a conflict, or replace both with combined text. Combined
 // text replaces the file, so it has the file write limit.
+// `review` is the review id of the conflict the answer was chosen from. With
+// it, the answer is refused if the file changed since.
+const conflictReviewId = ConflictReview.shape.id;
 export const versionResolutionSchema = z.discriminatedUnion("keep", [
-  z.object({ keep: z.enum(["current", "incoming"]) }).strict(),
+  z.object({ keep: z.enum(["current", "incoming"]), review: conflictReviewId.optional() }).strict(),
+  z
+    .object({ keep: z.literal("save"), save: z.string().min(1).max(512), review: conflictReviewId })
+    .strict(),
   z
     .object({
       keep: z.literal("combined"),
       text: z.string().refine((value) => fitsUtf8Bytes(value, MAX_FILE_WRITE_BYTES), {
         message: "Combined text is at most 10 MiB as UTF-8.",
       }),
+      review: conflictReviewId.optional(),
     })
     .strict(),
 ]);
@@ -2154,6 +2162,7 @@ const versionConflictsPage = {
           })
           .strict()
           .optional(),
+        review: ConflictReview.optional(),
       })
       .strict(),
   ),

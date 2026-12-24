@@ -29,8 +29,9 @@ use dohc_engine_storage::{
     Preimage, StorageError, TxnOutcome, hex_sha256,
 };
 use dohc_engine_sync::{
-    ApplyDisposition, ApplyOutcome, ConflictApplyResult, ReplicationEnvelope,
-    apply_conflict_envelope, read_replayed_refusal, retain_refusal_for_direct_retry,
+    ApplyDisposition, ApplyOutcome, ConflictApplyResult, ConflictReview, ReplicationEnvelope,
+    apply_conflict_envelope, prepare_reviewed_answer, read_replayed_refusal,
+    retain_refusal_for_direct_retry, review_conflict_in,
 };
 use rusqlite::{OptionalExtension, params};
 use std::collections::HashSet;
@@ -721,7 +722,7 @@ impl ActorHandle {
         status: Option<String>,
         after_conflict_id: Option<String>,
         token: CancellationToken,
-    ) -> Result<Vec<ListedTextConflict>, RuntimeError> {
+    ) -> Result<Vec<(ListedTextConflict, Option<ConflictReview>)>, RuntimeError> {
         self.run(move |store, _| {
             if token.is_cancelled() {
                 return Err(RuntimeError::Cancelled);
@@ -736,13 +737,18 @@ impl ActorHandle {
                 .map(|conflict| conflict.conflict_id.as_str())
                 .collect();
             let mut waiting = dohc_engine_sync::waiting_versions(store, &workspace_id, &ids)?;
-            Ok(conflicts
+            conflicts
                 .into_iter()
-                .map(|conflict| ListedTextConflict {
-                    waiting_version: waiting.remove(&conflict.conflict_id),
-                    conflict,
+                .map(|mut conflict| {
+                    let review = store.read_with(|conn| review_conflict_in(conn, &mut conflict))?;
+                    let waiting_version = waiting.remove(&conflict.conflict_id);
+                    let listed = ListedTextConflict {
+                        conflict,
+                        waiting_version,
+                    };
+                    Ok((listed, review))
                 })
-                .collect())
+                .collect()
         })
         .await
     }
@@ -775,10 +781,13 @@ impl ActorHandle {
 
     /// Resolve and index a text conflict with the workspace root owned by the
     /// calling session, then place the result in that root. The flag is false
-    /// when a file the resolution queued could not be placed.
+    /// when a file the resolution queued could not be placed. `reviewed` is the
+    /// id of the review the answer was given to, and the save it chose, if any.
+    #[expect(clippy::too_many_arguments)]
     pub async fn conflict_resolve_indexed(
         &self,
-        input: ResolveTextConflict,
+        mut input: ResolveTextConflict,
+        reviewed: Option<(String, Option<String>)>,
         leases: LeaseRegistry,
         root_dir: PathBuf,
         self_writes: Arc<dyn SelfWriteRecorder>,
@@ -791,6 +800,17 @@ impl ActorHandle {
                 .into_iter()
                 .map(|job| job.job_id)
                 .collect();
+            if let Some((review, save)) = &reviewed
+                && !prepare_reviewed_answer(
+                    store,
+                    &mut input,
+                    review,
+                    save.as_deref(),
+                    faults.as_ref(),
+                )?
+            {
+                return Err(DomainError::ConflictStaleTarget.into());
+            }
             let outcome = conflict_resolve_on_store(
                 store,
                 &input,

@@ -123,3 +123,59 @@ it("updates a version from Main, and archives or restores one", async () => {
   }
   expect(request).not.toHaveBeenCalled();
 });
+
+it("names each computer's save of a joined file, and keeps one from the review it was read in", async () => {
+  const conflict = {
+    conflictId: "c1",
+    path: "notes.md",
+    sourceVersionId: "main",
+    targetVersionId: "main",
+    origin: "sync",
+    contentKind: "text",
+    currentText: "suitcasesmall bag",
+    incomingText: "small bag",
+    baseText: "bag",
+    review: {
+      id: "review-1",
+      file: "joined",
+      saves: [
+        { id: "save-a", thisComputer: true, savedAtMs: 0, text: "suitcase" },
+        { id: "save-b", thisComputer: false, savedAtMs: 60_000, text: "small bag" },
+      ],
+    },
+  };
+  const request = vi.fn(async (_sent: unknown) => ({
+    ok: true,
+    conflicts: [conflict],
+    nextAfterConflictId: null,
+  }));
+  expect((await executeCli({ argv: ["version", "conflicts"], request })).stdout).toBe(
+    [
+      "c1 · sync · notes.md",
+      "  dohc joined changes made apart, so the file is not what either computer saved.",
+      "  This computer saved it 1970-01-01T00:00:00.000Z · keep it with --save save-a --review review-1",
+      "  Another computer saved it 1970-01-01T00:01:00.000Z · keep it with --save save-b --review review-1",
+      "",
+    ].join("\n"),
+  );
+  const resolves = async (...flags: string[]) =>
+    (await executeCli({ argv: ["version", "resolve", "c1", ...flags], request })).exitCode;
+  expect(await resolves("--save", "save-a", "--review", "review-1")).toBe(0);
+  expect(request).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      args: expect.objectContaining({
+        resolution: { keep: "save", save: "save-a", review: "review-1" },
+      }),
+    }),
+  );
+  expect(await resolves("--keep", "current", "--review", "review-1")).toBe(0);
+  expect(request).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      args: expect.objectContaining({ resolution: { keep: "current", review: "review-1" } }),
+    }),
+  );
+  const sent = request.mock.calls.length;
+  expect(await resolves("--save", "save-a")).toBe(1);
+  expect(await resolves("--save", "save-a", "--review", "review-1", "--keep", "current")).toBe(1);
+  expect(request).toHaveBeenCalledTimes(sent);
+});

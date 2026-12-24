@@ -481,7 +481,8 @@ export interface AuthoredPathChanges {
 export type WorkspaceVersionConflictResolution =
   | { kind: "keep-current" }
   | { kind: "apply-incoming" }
-  | { kind: "apply-merged"; text: string };
+  | { kind: "apply-merged"; text: string }
+  | { kind: "apply-save"; saveId: string };
 
 export interface WorkspaceVersionConflictResolveOutcome {
   conflict: VersionedTextConflictRecord;
@@ -758,6 +759,8 @@ export interface WorkspaceEngineCapture {
     conflictId: string,
     resolution: WorkspaceVersionConflictResolution,
     pair?: { sourceVersionId: string; targetVersionId: string },
+    // The review the choice was made from. A later change to the file refuses it.
+    reviewId?: string,
   ): Promise<WorkspaceVersionConflictResolveOutcome>;
   // History reads: the active version's moment timeline and one
   // moment's full payload. Reads drain the capture chain first so the
@@ -8167,7 +8170,7 @@ export function createWorkspaceEngineCapture(
       });
     },
 
-    resolveConflict(conflictId, resolution, pair) {
+    resolveConflict(conflictId, resolution, pair, reviewId) {
       return enqueueResult("resolve conflict", async () => {
         const engine = await engineStore();
         // The engine refuses to resolve a file an open document holds, so
@@ -8178,6 +8181,7 @@ export function createWorkspaceEngineCapture(
           workspaceId,
           conflictId,
           resolution,
+          ...(reviewId !== undefined ? { reviewId } : {}),
           metadata: {
             origin: "api",
             summary: "Resolved a merge conflict",

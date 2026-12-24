@@ -1,4 +1,5 @@
 import { ProtocolShapeError, mutableStruct } from "../wireSchema";
+import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Result from "effect/Result";
 import * as Schema from "effect/Schema";
@@ -841,6 +842,24 @@ const ConflictWaitingVersionSchema = mutableStruct({
   originSeq: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
 });
 
+const ConflictReviewSchema = mutableStruct({
+  id: Schema.NonEmptyString,
+  file: Schema.Literals(["side", "joined", "edited"]),
+  saves: Schema.mutable(
+    Schema.Array(
+      mutableStruct({
+        id: Schema.NonEmptyString,
+        thisComputer: Schema.Boolean,
+        savedAtMs: Schema.Int,
+        blobSha256: Schema.String,
+        byteLength: Schema.Int,
+        /** Read by its hash where a listing reads bodies. The engine sends none. */
+        text: Schema.String.pipe(Schema.withDecodingDefaultKey(Effect.succeed(""))),
+      }),
+    ),
+  ),
+});
+
 const ConflictRecordSchema = mutableStruct({
   id: Schema.String,
   workspaceId: Schema.String,
@@ -864,6 +883,7 @@ const ConflictRecordSchema = mutableStruct({
   incoming: ConflictFileStateSchema,
   /** Listings carry it; resolve answers do not. */
   waitingVersion: Schema.optionalKey(Schema.NullOr(ConflictWaitingVersionSchema)),
+  review: Schema.optionalKey(Schema.NullOr(ConflictReviewSchema)),
 });
 
 const ReplicatedConflictResultSchema = Schema.Union([

@@ -14,6 +14,7 @@ mod collection_rules;
 mod conflict_apply;
 mod conflict_outbox;
 mod conflict_resolve_v1;
+mod conflict_saves;
 mod cursor;
 mod deferred;
 mod drain_report;
@@ -68,6 +69,9 @@ pub use conflict_apply::{ConflictApplyResult, apply_conflict_envelope};
 pub use conflict_resolve_v1::{
     FormatTwoConversion, PreparedLocalConflictResolveV1, commit_local_conflict_resolve_v1_in_tx,
     convert_note_to_format_two_in_tx, prepare_local_conflict_resolve_v1_in_tx,
+};
+pub use conflict_saves::{
+    ConflictFile, ConflictReview, ConflictSave, prepare_reviewed_answer, review_conflict_in,
 };
 pub use cursor::{
     CursorCommit, CursorKind, OrdinaryPullCompletion, RelayCursor, ShareCursor, SharedPeerPosition,

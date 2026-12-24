@@ -18,6 +18,7 @@ import { PrimaryButton, RetryRow, SecondaryButton, SectionLabel } from "../ui/co
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
+import { formatDayClock } from "../time";
 import { createActivityCoalescer } from "../workspaceActivityCoalescer";
 import {
   CONFLICT_COMBINED_EDIT_MAX_BYTES,
@@ -132,6 +133,63 @@ function conflictSideLabels(
   };
 }
 
+type ConflictReview = NonNullable<WorkspaceVersionConflict["review"]>;
+type ConflictChoice = Parameters<
+  ReturnType<typeof bridge>["resolveWorkspaceVersionConflict"]
+>[0]["resolution"];
+
+/// Says what a file that is neither save holds.
+function reviewSentence({ file, saves }: ConflictReview): string {
+  const history =
+    saves.length < 2 ? "" : ` ${saves.length === 2 ? "Both" : "All"} saves are in History.`;
+  if (file === "edited") return `This file was edited after the question opened.${history}`;
+  return history
+    ? `dohc joined saves made apart, so this file is not what any computer saved.${history}`
+    : "dohc joined changes made apart in this file. It can't tell what each computer saved.";
+}
+
+/// The texts to choose from, each with the answer that keeps it.
+function conflictSides(
+  conflict: WorkspaceVersionConflict,
+  labels: ReturnType<typeof conflictSideLabels>,
+  review: ConflictReview | null,
+) {
+  const current = {
+    key: "current",
+    heading: labels.currentHeading,
+    text: conflict.currentText,
+    note: sideNote(conflict.currentBinary, labels.currentMissing),
+    keep: labels.keepCurrent,
+    resolution: { kind: "keep-current" } as ConflictChoice,
+  };
+  const incoming = {
+    key: "incoming",
+    heading: labels.incomingHeading,
+    text: conflict.incomingText,
+    note: sideNote(conflict.incomingBinary, labels.incomingMissing),
+    keep: labels.keepIncoming,
+    resolution: { kind: "keep-incoming" } as ConflictChoice,
+  };
+  if (!review) return [current, incoming];
+  const saves = review.saves.map((save) => ({
+    key: save.id,
+    heading: `${save.thisComputer ? "This computer" : "Another computer"} · ${formatDayClock(save.savedAtMs)}`,
+    text: save.text,
+    note: "",
+    keep: save.thisComputer ? "Keep this computer's save" : "Keep the other computer's save",
+    resolution: { kind: "keep-save", saveId: save.id } as ConflictChoice,
+  }));
+  const joined = review.file === "joined";
+  return [
+    ...(saves.length > 0 ? saves : [incoming]),
+    {
+      ...current,
+      heading: joined ? "Joined by dohc" : "Edited since",
+      keep: joined ? "Keep the joined text" : "Keep the edited text",
+    },
+  ];
+}
+
 /// One side, as a candidate to start a hand-written combined copy from.
 type SeedCandidate = {
   /// null means the side has no file at all, which is a legitimate — and
@@ -187,6 +245,7 @@ function ConflictResolver(props: {
   expanded: boolean;
   onToggle: () => void;
   onResolved: (remaining: ResolveWorkspaceVersionConflictResult) => void;
+  onStale?: () => void;
 }) {
   const { conflict, expanded, workspaceId } = props;
   const [busy, setBusy] = useState(false);
@@ -198,7 +257,11 @@ function ConflictResolver(props: {
   const [refusedBytes, setRefusedBytes] = useState<number | null>(null);
   const isBinary = conflict.contentKind === "binary";
   const labels = conflictSideLabels(conflict.origin, props.names);
-  const { currentName, incomingName, currentMissing, incomingMissing } = labels;
+  const review = conflict.review && conflict.review.file !== "side" ? conflict.review : null;
+  const sides = conflictSides(conflict, labels, review);
+  const { currentMissing, incomingMissing } = labels;
+  const currentName = review ? "this file" : labels.currentName;
+  const incomingName = review ? "another computer" : labels.incomingName;
   const combineSeed = useMemo<CombineSeed | null>(
     () =>
       expanded && !isBinary
@@ -246,12 +309,7 @@ function ConflictResolver(props: {
   }, []);
 
   const resolve = useCallback(
-    async (
-      resolution:
-        | { kind: "keep-current" }
-        | { kind: "keep-incoming" }
-        | { kind: "keep-combined"; text: string },
-    ) => {
+    async (resolution: ConflictChoice) => {
       const token = liveToken.next();
       setBusy(true);
       setError(null);
@@ -268,6 +326,7 @@ function ConflictResolver(props: {
           workspaceId,
           conflictId: conflict.conflictId,
           resolution,
+          ...(conflict.review ? { reviewId: conflict.review.id } : {}),
           ...(props.pair ? { pair: props.pair } : {}),
         });
         props.onWorkspaceStateChanged();
@@ -286,8 +345,13 @@ function ConflictResolver(props: {
                 isConflictStaleTarget(caught)
               ? new SyncedDeletionStaleError(conflict.path, { cause: caught })
               : caught;
+        const stale = isConflictStaleTarget(error);
+        if (stale) props.onStale?.();
         setError(
-          readError(error).title ?? ipcErrorMessage(error, "dohc could not apply that choice."),
+          stale && conflict.review
+            ? "This file changed before your choice was applied, so nothing was replaced. Read it again, then choose."
+            : (readError(error).title ??
+                ipcErrorMessage(error, "dohc could not apply that choice.")),
         );
         props.onError?.("dohc could not apply that choice.", error);
         setBusy(false);
@@ -302,9 +366,11 @@ function ConflictResolver(props: {
       conflict.contentKind,
       conflict.currentText,
       conflict.incomingText,
+      conflict.review,
       props.beginLineageOperation,
       props.onError,
       props.onResolved,
+      props.onStale,
       props.onWorkspaceStateChanged,
       props.pair,
       workspaceId,
@@ -367,39 +433,34 @@ function ConflictResolver(props: {
               Binary file. Choose which copy to keep.
             </div>
           ) : null}
+          {review ? (
+            <p
+              data-testid="version-conflict-review"
+              className="mb-2 mt-0 text-[12px] leading-4 text-muted"
+            >
+              {reviewSentence(review)}
+            </p>
+          ) : null}
           <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            <div className="flex min-w-0 flex-col gap-1.5">
-              <ConflictSidePane
-                heading={labels.currentHeading}
-                text={conflict.currentText}
-                note={sideNote(conflict.currentBinary, labels.currentMissing)}
-              />
-              <SecondaryButton
-                size="compact"
-                type="button"
-                data-testid="version-conflict-keep-current"
-                disabled={busy}
-                onClick={() => void resolve({ kind: "keep-current" })}
+            {sides.map((side) => (
+              <div
+                key={side.key}
+                role="group"
+                aria-label={side.heading}
+                className="flex min-w-0 flex-col gap-1.5 sm:[&:last-child:nth-child(odd)]:col-span-2"
               >
-                {labels.keepCurrent}
-              </SecondaryButton>
-            </div>
-            <div className="flex min-w-0 flex-col gap-1.5">
-              <ConflictSidePane
-                heading={labels.incomingHeading}
-                text={conflict.incomingText}
-                note={sideNote(conflict.incomingBinary, labels.incomingMissing)}
-              />
-              <SecondaryButton
-                size="compact"
-                type="button"
-                data-testid="version-conflict-keep-incoming"
-                disabled={busy}
-                onClick={() => void resolve({ kind: "keep-incoming" })}
-              >
-                {labels.keepIncoming}
-              </SecondaryButton>
-            </div>
+                <ConflictSidePane heading={side.heading} text={side.text} note={side.note} />
+                <SecondaryButton
+                  size="compact"
+                  type="button"
+                  data-testid={`version-conflict-${side.resolution.kind}`}
+                  disabled={busy}
+                  onClick={() => void resolve(side.resolution)}
+                >
+                  {side.keep}
+                </SecondaryButton>
+              </div>
+            ))}
           </div>
           {combined === null && combineSeed !== null ? (
             <button
@@ -512,6 +573,8 @@ export function ConflictList(props: {
   namesFor: (conflict: WorkspaceVersionConflict) => readonly [source: string, target: string];
   pair?: { sourceVersionId: string; targetVersionId: string };
   onResolved: (remaining: ResolveWorkspaceVersionConflictResult) => void;
+  // Reads the window again after an answer to texts that changed since.
+  onStale?: () => void;
 }) {
   // `undefined` means the user has not chosen yet. `null` means the user
   // collapsed the open card, which is a state they are allowed to be in — the
@@ -561,6 +624,7 @@ export function ConflictList(props: {
           expanded={conflict.conflictId === openId}
           onToggle={() => setChosenId(conflict.conflictId === openId ? null : conflict.conflictId)}
           onResolved={props.onResolved}
+          onStale={props.onStale}
         />
       ))}
       {props.hasMore ? (
@@ -916,6 +980,7 @@ export function ConflictReviewDialog(props: {
                 versionNames.get(conflict.targetVersionId) ?? "Main",
               ]}
               onResolved={onResolved}
+              onStale={() => refreshRef.current?.schedule()}
             />
           ) : null}
         </div>

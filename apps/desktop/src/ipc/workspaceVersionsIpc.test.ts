@@ -52,6 +52,7 @@ const conflict: VersionedTextConflictRecord = {
   chosenFrom: "current",
   metadata: { origin: "sync" },
   waitingVersion: null,
+  review: null,
   base: { exists: false, path: "notes.md" },
   current: { exists: true, path: "notes.md", text: "current" },
   incoming: {

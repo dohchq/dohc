@@ -311,6 +311,7 @@ export function versionConflictForIpc(conflict: {
     byteLength?: number;
   };
   waitingVersion?: WorkspaceVersionConflict["waitingVersion"];
+  review?: WorkspaceVersionConflict["review"];
 }): WorkspaceVersionConflict {
   // Record-level kind answers one question: can these two sides be combined as
   // text? Only the live sides decide it. A binary BASE is history, and keying
@@ -349,6 +350,7 @@ export function versionConflictForIpc(conflict: {
     origin: conflict.metadata?.origin === "sync" ? "sync" : "merge",
     contentKind,
     waitingVersion: conflict.waitingVersion ?? null,
+    review: conflict.review ?? null,
     currentText: textSide(conflict.current),
     incomingText: textSide(conflict.incoming),
     baseText: textSide(conflict.base),
