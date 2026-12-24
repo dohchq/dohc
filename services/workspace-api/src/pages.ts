@@ -107,7 +107,7 @@ function quickSignIn(
     )
     .join("\n");
   const link = quick.magicLink
-    ? `<form id="magic-form">
+    ? `<form id="magic-form" method="post">
 ${field("magic-email", "Email for sign-in link", 'type="email" name="email" autocomplete="username" required')}
 <button type="submit">Email me a sign-in link</button>
 </form>`
@@ -137,7 +137,7 @@ ${options.failed ? SIGN_IN_FAILED : ""}
 ${newHere(next, options.serverName)}
 ${quickSignIn(
   options.quick,
-  `<form id="form">
+  `<form id="form" method="post">
 ${field("email", "Email", 'type="email" name="email" autocomplete="username" required autofocus')}
 ${field("password", "Password", 'type="password" name="password" autocomplete="current-password" required')}
 <button type="submit">Sign in</button>
@@ -164,7 +164,7 @@ export function signUpPage(
 ${newHere(next, options.serverName)}
 ${quickSignIn(
   quick,
-  `<form id="form">
+  `<form id="form" method="post">
 ${closed ? "" : field("name", "Name", 'type="text" name="name" autocomplete="name" required autofocus')}
 ${field("email", "Email", `type="email" name="email" autocomplete="username" required${closed ? " autofocus" : ""}`)}
 ${closed ? "" : field("password", "Password", 'type="password" name="password" autocomplete="new-password" minlength="8" required')}
@@ -204,7 +204,7 @@ export function verifyEmailPage(
     main: `<h1>${heading}</h1>
 <p>${lead}</p>
 <p id="verified" hidden><a href="${escapeHtml(next ?? "/account")}">${next?.startsWith("/device?") ? "Continue connecting your device" : next === "/join" ? "Continue joining the workspace" : next === "/workspaces" ? "Open your workspaces" : "Go to your account"}</a></p>
-<form id="form"${token || sent ? " hidden" : ""}>
+<form id="form" method="post"${token || sent ? " hidden" : ""}>
 ${field("email", "Email", `type="email" name="email" autocomplete="username" required value="${escapeHtml(email ?? "")}"`)}
 <button type="submit">Send a new link</button>
 </form>
@@ -245,7 +245,7 @@ export function forgotPasswordPage(): string {
     page: "forgot-password",
     main: `<h1>Reset your password</h1>
 <p>dohc sends a reset link to the address on your account. The link works for one hour.</p>
-<form id="form">
+<form id="form" method="post">
 ${field("email", "Email", 'type="email" name="email" autocomplete="username" required autofocus')}
 <button type="submit">Send the reset link</button>
 </form>
@@ -276,7 +276,7 @@ export function resetPasswordPage(
     page: "reset-password",
     data: { token },
     main: `<h1>${heading}</h1>
-<form id="form">
+<form id="form" method="post">
 ${setup ? field("name", "Name", 'type="text" name="name" autocomplete="name" required autofocus') : ""}
 ${field("password", setup ? "Password" : "New password", `type="password" name="password" autocomplete="new-password" minlength="8" required${setup ? "" : " autofocus"}`)}
 ${field("confirm", setup ? "Confirm password" : "Confirm new password", 'type="password" name="confirm" autocomplete="new-password" minlength="8" required')}

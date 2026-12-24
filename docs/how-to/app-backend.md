@@ -450,7 +450,7 @@ Restore to clean local host storage with the same workspace identity and no exis
 Do not create an empty Collection first. Recovery refuses every existing dataset, including an inactive or transferred copy.
 The target must also have no permanent-deletion record for this dataset. Removing those records is not a supported recovery procedure.
 
-Choose **Restore a Collection**, or prepare a private archive through the CLI:
+Ask your agent to restore the archive, or prepare it through the CLI:
 
 ```sh
 dohc dataset prepareRecovery '{"workspaceId":"WORKSPACE_ID","sourcePath":"C:/Backups/fundraiser.dohc-recovery"}'

@@ -60,6 +60,7 @@ import {
   type RelationChipWrapper,
 } from "./cells";
 import { composing, pickerWidth, type CellMove, type TablePerson } from "./pickers";
+import { noteTick } from "../useTickLanding";
 
 /**
  * One inline edit, surfaced for the host to apply through its own write path
@@ -869,13 +870,16 @@ function CellContent(props: {
               onToggle({ recordId: record.id, recordPath: record.path, field: field.name, value })
           : undefined
       }
+      recordId={record.id}
+      status={status}
       editable={props.editable}
       onOpenLink={props.onOpenLink}
       onOpenRelation={onOpenRelation ? (target) => onOpenRelation(target, record) : undefined}
       wrapRelationChip={props.wrapRelationChip}
     />
   );
-  if (!status && !changeMark) return content;
+  // A checkbox keeps its element from the tick to the save, to land on.
+  if (!status && !changeMark && field.type !== "checkbox") return content;
   const tintClass =
     changeMark && (!status || status.state === "pending")
       ? changeMark.actorKind === "agent"
@@ -1328,6 +1332,12 @@ export function TableView({
   const editingRowIndex = editing === null ? -1 : rowIndexOf(editing.recordId);
   const editingRow = editingRowIndex >= 0 ? rows[editingRowIndex] : undefined;
   const editingNew = editing !== null && hasDraft && editingRowIndex === newRowIndex;
+  // An editor goes with its record. Kept, it would open again, and take focus, when the record came back.
+  const editingGone =
+    editing !== null && editing.recordId !== NEW_RECORD_ROW && editingRowIndex < 0;
+  useEffect(() => {
+    if (editingGone) setEditing(null);
+  }, [editingGone]);
   const editingField =
     editing === null ? undefined : fields.find((field) => field.name === editing.field);
   const editingValue =
@@ -2158,6 +2168,7 @@ export function TableView({
       )?.value ?? null;
     if (field.type === "checkbox" && (key === "Enter" || key === " ")) {
       event.preventDefault();
+      noteTick(selectedCellElement()?.querySelector("input[type=checkbox]"), value !== true);
       return onCellChange({ ...cell, value: value !== true });
     }
     if (key === " ") return;

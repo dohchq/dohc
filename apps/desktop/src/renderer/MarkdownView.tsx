@@ -1,3 +1,4 @@
+import { documentWords } from "@dohc/interface-words/documents";
 import { hasPrimaryModifier, shortcutText } from "../shortcuts/shortcutRegistry";
 import { COMMAND_ROWS } from "./commands/commandRows";
 import { PENDING_SHARE } from "@dohc/workspace-contracts/save-state";
@@ -332,6 +333,8 @@ export function MarkdownView(props: {
   documentKey: string;
   truncated?: boolean;
   truncatedNotice?: React.ReactNode;
+  // The file isn't UTF-8, so the text here has lost characters.
+  notUtf8?: boolean;
   historyEnabled?: boolean;
   receivedShare?: boolean;
   changeMarksRefreshKey?: number;
@@ -584,6 +587,7 @@ export function MarkdownView(props: {
     // offer any retry.
     engine.readOnlyReason !== null ||
     props.lossyNote === "lossy" ||
+    props.notUtf8 ||
     (props.truncated && !engine.available);
   // Assigned during render, so a handler that runs after the flip sees it.
   const readOnlyRef = useRef(readOnly);
@@ -952,9 +956,11 @@ export function MarkdownView(props: {
     readOnlyWords ||
     (lossy && !tooLarge
       ? LOSSY_NOTE_TITLE
-      : props.truncated || tooLarge
-        ? SAVE_STATE["too-large"].title
-        : undefined);
+      : props.notUtf8
+        ? documentWords.notUtf8
+        : props.truncated || tooLarge
+          ? SAVE_STATE["too-large"].title
+          : undefined);
   // The rich editor's handle is kept as state only while a new page waits
   // for it, so no other document renders again when its editor mounts.
   const { onEditorReady } = props;
@@ -1867,11 +1873,12 @@ export function MarkdownView(props: {
                   }
             }
             // A truncated doc only loaded a bounded prefix into
-            // serializeDraftRef — copying/exporting it would silently emit a
-            // partial document. No menu until the full file is loaded (same
-            // gate as the inline properties below).
+            // serializeDraftRef, and one that isn't UTF-8 lost characters —
+            // copying/exporting either would silently emit a damaged document.
+            // No menu until the full file is loaded (same gate as the inline
+            // properties below).
             menu={
-              props.truncated
+              props.truncated || props.notUtf8
                 ? null
                 : {
                     workspaceId: props.workspaceId,
@@ -1909,7 +1916,7 @@ export function MarkdownView(props: {
           dohc can't show this note as a page, so you edit its Markdown. Changes save to the file
           and aren't shared live.
         </div>
-      ) : largeForRichEditor && !opening && !props.truncated && !lossy ? (
+      ) : largeForRichEditor && !opening && !props.truncated && !props.notUtf8 && !lossy ? (
         <div
           data-testid="large-note-notice"
           role="status"

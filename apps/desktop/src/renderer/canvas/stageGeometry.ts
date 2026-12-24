@@ -120,15 +120,6 @@ export function tidyCards<T extends { bounds: Bounds }>(
   });
 }
 
-// Where Undo returns a widget Tidy moved. Null once it lies somewhere else.
-export function beforeTidy(
-  bounds: Bounds,
-  move: { from: Point; to: Point } | undefined,
-): Bounds | null {
-  if (!move || bounds.x !== move.to.x || bounds.y !== move.to.y) return null;
-  return { ...bounds, x: move.from.x, y: move.from.y };
-}
-
 export function fitCamera(
   rect: DOMRect,
   placements: readonly Pick<Placement, "bounds">[],
@@ -179,6 +170,31 @@ const sides = {
   x: { size: "width", across: "y", breadth: "height", low: "w", high: "e" },
   y: { size: "height", across: "x", breadth: "width", low: "n", high: "s" },
 } as const;
+
+// Tidies only the picked widgets, as one block from their top left corner, or as near to it as is clear.
+export function tidySome<T extends { id: string; bounds: Bounds }>(
+  cards: readonly T[],
+  picked: ReadonlySet<string>,
+  area: Pick<Bounds, "width" | "height">,
+): T[] {
+  const some = cards.filter((c) => picked.has(c.id));
+  const tidied = tidyCards(some, area);
+  const x = Math.min(...some.map((c) => c.bounds.x));
+  const y = Math.min(...some.map((c) => c.bounds.y));
+  const width = Math.max(...tidied.map(({ bounds: b }) => b.x + b.width));
+  const height = Math.max(...tidied.map(({ bounds: b }) => b.y + b.height));
+  const at = freeSpace(
+    cards.filter((c) => !picked.has(c.id)),
+    { x, y, width, height },
+    { x, y },
+    area,
+    { x, y },
+  );
+  return tidied.map((c) => ({
+    ...c,
+    bounds: { ...c.bounds, x: c.bounds.x + at.x, y: c.bounds.y + at.y },
+  }));
+}
 
 // Move or resize like `adjust`, pulling each axis to the nearest neighbor within
 // `radius`: the same edge of any card, or one gap away from a card beside it.

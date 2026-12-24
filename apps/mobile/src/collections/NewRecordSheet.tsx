@@ -1,6 +1,7 @@
 import { collectionWords } from "@dohc/interface-words/collections";
 import { confirmWords } from "@dohc/interface-words/confirmations";
 import { haptics } from "../haptics";
+import { useHoldsLinks } from "../captureLink";
 import { askDiscardEdits } from "../confirm";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -119,6 +120,7 @@ export function NewRecordSheet(props: {
       ),
     [table.createFields, setField, pickAttachment, clearAttachment],
   );
+  useHoldsLinks(props.open);
   useEffect(() => {
     upload.reset();
     if (!open) return;

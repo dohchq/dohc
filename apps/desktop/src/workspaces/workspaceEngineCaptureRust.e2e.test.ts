@@ -5,6 +5,7 @@ import * as Y from "yjs";
 import { patchFrontmatter } from "@dohc/ydoc-projection/frontmatter-map";
 import { DaemonRefusalError, openEngineYdocProviderSession } from "@dohc/workspace-engine-client";
 import { deferred } from "../testing/deferred";
+import { listChanges } from "../cli/listChanges";
 import { engine, openRealCapture } from "./workspaceEngineCaptureRust.fixture";
 import { WYSIWYG_MARKDOWN_THRESHOLD_BYTES } from "./workspaceTextLimits";
 
@@ -165,6 +166,48 @@ it
       release.resolve();
       await editor?.close();
       await (closing ?? stop());
+    }
+  },
+  90000,
+);
+
+it.skipIf(engine.missing)(
+  "lists an agent every change to a home, one answer after another",
+  async () => {
+    const { capture, workspaceId, stop, root, withEngine } = await openRealCapture("list-changes");
+    try {
+      for (const text of ["One\n", "Two\n", "Three\n"]) {
+        await writeFile(join(root, "note.md"), text);
+        await writeFile(join(root, ".env"), `KEY=${text}`);
+        await withEngine((client) => client.reconcileCapture());
+        await capture.flush();
+      }
+      const { moments } = await capture.listMoments();
+      expect(moments.some((moment) => moment.protected)).toBe(true);
+      const expected = moments.filter((moment) => !moment.protected).map(({ id }) => id);
+      expect(expected.length).toBeGreaterThanOrEqual(3);
+      const newest = await capture.readMoment(expected[0]!);
+      if (!newest || newest.protected) throw new Error("The note's change can't be read.");
+      const { objectId } = newest.moment;
+      for (const scope of [{}, { objectId }]) {
+        const listed: string[] = [];
+        for (let more = true; more;) {
+          const answer = await listChanges(capture, {
+            workspaceId,
+            limit: 1,
+            admitted: () => true,
+            ...scope,
+            ...(listed.length > 0 ? { before: listed.at(-1)! } : {}),
+          });
+          if ("status" in answer) throw new Error(answer.status);
+          expect(answer.changes).toHaveLength(1);
+          listed.push(answer.changes[0]!.id);
+          more = answer.more;
+        }
+        expect(listed).toEqual(expected);
+      }
+    } finally {
+      await stop();
     }
   },
   90000,

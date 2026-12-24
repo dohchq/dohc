@@ -13,7 +13,7 @@ import { markdownToYDoc, yDocToMarkdown } from "@dohc/ydoc-projection";
 import { createLiveValidationExecutor } from "../../sync-relay/src/liveValidation.js";
 import { createLiveMarkdownRegistrationValidator } from "../../../packages/ydoc-projection/src/liveDocumentValidation.js";
 import { createEngineClient } from "../../../packages/workspace-engine-client/src/daemon/engineClient.js";
-import { serveFetchHandler } from "@dohc/service-http";
+import { closeServer, serveFetchHandler } from "@dohc/service-http";
 import { createWorkspaceAuth } from "@dohc/workspace-auth/betterAuth";
 import { createSessionActorResolver } from "@dohc/workspace-auth/session";
 import {
@@ -362,7 +362,7 @@ it("authenticates two accounts through the production browser transport and pres
       });
       authHttp.listen(0, "127.0.0.1");
       await once(authHttp, "listening");
-      closes.push(() => new Promise<void>((done) => authHttp.close(() => done())));
+      closes.push(() => closeServer(authHttp, 0));
       const authUrl = `http://127.0.0.1:${(authHttp.address() as { port: number }).port}`;
       const { storage } = deployment;
       expect(
@@ -551,7 +551,7 @@ it("authenticates two accounts through the production browser transport and pres
       });
       publicHttp.listen(0, "127.0.0.1");
       await once(publicHttp, "listening");
-      closes.push(() => new Promise<void>((done) => publicHttp.close(() => done())));
+      closes.push(() => closeServer(publicHttp, 0));
       closes.push(async () => gateway.close());
       const port = (publicHttp.address() as { port: number }).port;
       async function signIn(user: (typeof users)[number]) {

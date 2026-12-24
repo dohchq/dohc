@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { CanvasFooter, clipBrowserToNote, createMarkdown, pasteOnCanvas } from "./CanvasFooter";
 import { holdTypeAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
 import type { CanvasContext } from "./types";
+import type { MenuEntry } from "../ui/Menu";
 
 afterEach(() => {
   cleanup();
@@ -12,6 +13,7 @@ afterEach(() => {
   fireEvent.pointerDown(document.body);
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function context(
@@ -261,7 +263,7 @@ const tabs = ["Shop", "Print fair", "Stock"].map((title) => ({
   title,
   style: "Paper" as const,
   pinned: false,
-  actions: () => [],
+  actions: (): MenuEntry[] => [],
 }));
 
 // jsdom has no layout, so tests call what the tab row's ResizeObserver would.
@@ -280,7 +282,11 @@ function observeResizes() {
   );
 }
 
-function setup(focusMode = false, canvases = tabs) {
+function setup(
+  focusMode = false,
+  canvases = tabs,
+  { moveCanvas = vi.fn(), select = vi.fn() } = {},
+) {
   // jsdom has no layout to scroll the current tab into.
   const scrollIntoView = vi.fn();
   Element.prototype.scrollIntoView = scrollIntoView;
@@ -292,8 +298,8 @@ function setup(focusMode = false, canvases = tabs) {
       tabs={canvases}
       picker={null}
       createLabel="New canvas"
-      moveCanvas={vi.fn()}
-      select={vi.fn()}
+      moveCanvas={moveCanvas}
+      select={select}
       create={vi.fn()}
       creating={false}
       add={vi.fn()}
@@ -343,19 +349,182 @@ it("keeps the current tab in view when the tab row narrows, unless the strip is 
   expect(scrollIntoView).not.toHaveBeenCalled();
 });
 
-it("keeps the drop marker while dragging over a tab's own label", () => {
-  setup();
-  const [shop, fair] = screen.getAllByRole("button", { name: /Shop|Print fair/ });
-  fireEvent.dragStart(shop!, { dataTransfer: { effectAllowed: "" } });
-  fireEvent.dragOver(fair!);
-  expect(fair!.dataset.drop).toBe("after");
-  // jsdom has no DragEvent, so send one that keeps its relatedTarget.
-  const leave = (to: Element | null) =>
-    fireEvent(fair!, new MouseEvent("dragleave", { bubbles: true, relatedTarget: to }));
-  leave(fair!.querySelector("span"));
-  expect(fair!.dataset.drop).toBe("after");
-  leave(document.body);
-  expect(fair!.dataset.drop).toBeUndefined();
+// Tabs 100 wide with a gap of 3, which jsdom can't lay out.
+function layOutTabs() {
+  const place = (tab: HTMLElement) => [...tab.parentElement!.children].indexOf(tab) * 103;
+  vi.spyOn(HTMLElement.prototype, "offsetLeft", "get").mockImplementation(function (
+    this: HTMLElement,
+  ) {
+    return this.dataset.cvTab ? place(this) : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(100);
+}
+
+function dragSetup(canvases = tabs) {
+  layOutTabs();
+  const moveCanvas = vi.fn();
+  const select = vi.fn();
+  const { nav } = setup(false, canvases, { moveCanvas, select });
+  const tab = (name: string) => screen.getByRole("button", { name });
+  const at = (clientX: number) => ({ clientX, pointerId: 1, button: 0, detail: 1 });
+  const shifts = () =>
+    [...nav.children].map((item) => (item as HTMLElement).style.transform || "home");
+  return { moveCanvas, select, tab, at, shifts };
+}
+
+it("moves a dragged tab past its neighbors, which make room, and does not open it", () => {
+  const rename = vi.fn();
+  const { moveCanvas, select, tab, at, shifts } = dragSetup(
+    tabs.map((item) => ({
+      ...item,
+      actions: () => [{ id: "rename", label: "Rename", onSelect: rename }],
+    })),
+  );
+  const shop = tab("Shop");
+  fireEvent.pointerDown(shop, at(50));
+  fireEvent.pointerMove(shop, at(53));
+  expect(shifts()).toEqual(["home", "home", "home"]);
+  fireEvent.pointerMove(shop, at(130));
+  expect(shifts()).toEqual(["translateX(80px)", "translateX(-103px)", "home"]);
+  fireEvent.pointerMove(shop, at(900));
+  expect(shifts()).toEqual(["translateX(206px)", "translateX(-103px)", "translateX(-103px)"]);
+  expect(moveCanvas).not.toHaveBeenCalled();
+  fireEvent.pointerUp(shop, at(900));
+  fireEvent.click(shop, at(900));
+  expect(moveCanvas.mock.calls).toEqual([["Shop", "Stock"]]);
+  expect(select).not.toHaveBeenCalled();
+  expect(shifts()).toEqual(["home", "home", "home"]);
+  // Neither is a press that leaves the row, nor a drag that starts as a second click.
+  fireEvent.pointerDown(tab("Stock"), at(250));
+  fireEvent.pointerMove(tab("Stock"), { ...at(250), clientY: -80 });
+  fireEvent.pointerUp(tab("Stock"), { ...at(250), clientY: -80 });
+  fireEvent.click(tab("Stock"), at(250));
+  fireEvent.doubleClick(tab("Stock"), { ...at(250), detail: 2 });
+  expect(select).not.toHaveBeenCalled();
+  expect(rename).not.toHaveBeenCalled();
+  // A press that barely moves is still a click.
+  fireEvent.pointerDown(tab("Stock"), at(250));
+  fireEvent.pointerMove(tab("Stock"), at(252));
+  fireEvent.pointerUp(tab("Stock"), at(252));
+  fireEvent.click(tab("Stock"), at(252));
+  expect(select).toHaveBeenCalledWith("Stock");
+});
+
+it("keeps a dragged tab among the pinned or the unpinned ones", () => {
+  const { moveCanvas, tab, at, shifts } = dragSetup(
+    tabs.map((item) => ({ ...item, pinned: item.id === "Shop" })),
+  );
+  // The only pinned tab has nowhere to go.
+  fireEvent.pointerDown(tab("Shop"), at(50));
+  fireEvent.pointerMove(tab("Shop"), at(300));
+  fireEvent.pointerUp(tab("Shop"), at(300));
+  expect(moveCanvas).not.toHaveBeenCalled();
+  fireEvent.pointerDown(tab("Stock"), at(250));
+  fireEvent.pointerMove(tab("Stock"), at(0));
+  expect(shifts()).toEqual(["home", "translateX(103px)", "translateX(-103px)"]);
+  fireEvent.pointerUp(tab("Stock"), at(0));
+  expect(moveCanvas.mock.calls).toEqual([["Stock", "Print fair"]]);
+});
+
+it("puts a dragged tab back on Escape, which goes no further", () => {
+  const { moveCanvas, select, tab, at, shifts } = dragSetup();
+  const heard = vi.fn();
+  window.addEventListener("keydown", heard);
+  const shop = tab("Shop");
+  fireEvent.pointerDown(shop, at(50));
+  fireEvent.pointerMove(shop, at(200));
+  expect(fireEvent.keyDown(shop, { key: "Escape" })).toBe(false);
+  expect(shifts()).toEqual(["home", "home", "home"]);
+  fireEvent.pointerMove(shop, at(220));
+  fireEvent.pointerUp(shop, at(220));
+  fireEvent.click(shop, at(220));
+  expect(moveCanvas).not.toHaveBeenCalled();
+  expect(select).not.toHaveBeenCalled();
+  expect(heard).not.toHaveBeenCalled();
+  // Without a drag, Escape is the canvas's.
+  expect(fireEvent.keyDown(shop, { key: "Escape" })).toBe(true);
+  expect(heard).toHaveBeenCalledOnce();
+  window.removeEventListener("keydown", heard);
+});
+
+it("scrolls the row while a dragged tab is held at an end, once it is taken there", () => {
+  vi.useFakeTimers();
+  const { tab, at } = dragSetup();
+  const shop = tab("Shop");
+  const nav = shop.parentElement!;
+  vi.spyOn(nav, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 200, 40));
+  Object.defineProperty(nav, "clientWidth", { value: 200 });
+  // Whole pixels only, as on most screens.
+  let left = 0;
+  Object.defineProperty(nav, "scrollLeft", {
+    get: () => left,
+    set: (to: number) => {
+      left = Math.max(0, Math.trunc(to));
+    },
+  });
+  const hold = (frames: number) => {
+    for (let i = 0; i < frames; i++) vi.advanceTimersToNextFrame();
+  };
+  fireEvent.pointerDown(shop, at(195));
+  fireEvent.pointerMove(shop, at(170));
+  hold(3);
+  expect(left).toBe(0);
+  // Back to the edge without leaving it, or passing where the drag began.
+  fireEvent.pointerMove(shop, at(161));
+  fireEvent.pointerMove(shop, at(194));
+  hold(3);
+  expect(left).toBeGreaterThan(20);
+  hold(30);
+  expect(left).toBe(106);
+  // A pointer only just inside the edge still scrolls, slowly.
+  fireEvent.pointerMove(shop, at(39));
+  hold(10);
+  expect(left).toBeLessThan(106);
+  expect(left).toBeGreaterThan(98);
+  // Neither end cancels what is left of a step toward the other.
+  fireEvent.pointerUp(shop, at(39));
+  left = 50;
+  fireEvent.pointerDown(shop, at(100));
+  fireEvent.pointerMove(shop, at(161));
+  hold(1);
+  fireEvent.pointerMove(shop, at(100));
+  hold(1);
+  fireEvent.pointerMove(shop, at(39));
+  hold(20);
+  expect(left).toBeLessThan(50);
+  fireEvent.pointerUp(shop, at(39));
+  vi.useRealTimers();
+});
+
+it("leaves the row to a finger, whose tap still opens a canvas", () => {
+  const { moveCanvas, select, tab, at, shifts } = dragSetup();
+  const finger = (x: number) => ({ ...at(x), pointerType: "touch" });
+  fireEvent.pointerDown(tab("Stock"), finger(250));
+  fireEvent.pointerMove(tab("Stock"), finger(60));
+  expect(shifts()).toEqual(["home", "home", "home"]);
+  fireEvent.pointerUp(tab("Stock"), finger(60));
+  expect(moveCanvas).not.toHaveBeenCalled();
+  fireEvent.pointerDown(tab("Stock"), finger(250));
+  fireEvent.pointerUp(tab("Stock"), finger(250));
+  fireEvent.click(tab("Stock"), at(250));
+  expect(select).toHaveBeenCalledWith("Stock");
+});
+
+it("puts a dragged tab back when its menu opens or the window loses focus", () => {
+  const { moveCanvas, tab, at, shifts } = dragSetup();
+  const shop = tab("Shop");
+  for (const interrupt of [
+    () => fireEvent.keyDown(shop, { key: "F10", shiftKey: true }),
+    () => fireEvent.blur(window),
+  ]) {
+    fireEvent.pointerDown(shop, at(50));
+    fireEvent.pointerMove(shop, at(200));
+    expect(shifts()[0]).toBe("translateX(150px)");
+    interrupt();
+    expect(shifts()).toEqual(["home", "home", "home"]);
+    fireEvent.pointerUp(shop, at(200));
+  }
+  expect(moveCanvas).not.toHaveBeenCalled();
 });
 
 it("opens Rename for the canvas whose tab is double-clicked", () => {

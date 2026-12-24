@@ -427,29 +427,20 @@ impl EngineService {
         let params: ChatPageParams = parse(params)?;
         let open = self.open(handle.as_ref())?;
         let workspace_id = open.workspace_id.clone();
-        let page_limit = chat_page_limit(params.page_limit)? as usize;
+        let page_limit = chat_page_limit(params.page_limit)?;
         let binding = chat_cursor_binding("chats.threads.list", &workspace_id, &[]);
-        let cursor = decode_chat_cursor(params.cursor.as_deref(), &binding)?;
+        let after = decode_chat_cursor(params.cursor.as_deref(), &binding)?
+            .map(|cursor| (cursor.first, cursor.second));
         let cancellation = OperationCancellation::new(ctx);
         let threads = Self::read_under_ctx(
             &cancellation,
             "chats.threads.list",
-            open.actor.chat_threads_list(workspace_id),
+            open.actor
+                .chat_threads_list(workspace_id, after, page_limit + 1),
         )
         .await?;
-        let threads: Vec<_> = threads
-            .into_iter()
-            .filter(|thread| match cursor.as_ref() {
-                Some(cursor) => {
-                    (thread.created_at_ms, thread.thread_id.as_str())
-                        > (cursor.first, cursor.second.as_str())
-                }
-                None => true,
-            })
-            .take(page_limit + 1)
-            .collect();
         let row_values: Vec<Value> = threads.iter().map(thread_json).collect();
-        let included = bounded_chat_page_len(&row_values)?.min(page_limit);
+        let included = bounded_chat_page_len(&row_values)?.min(page_limit as usize);
         let next_cursor = chat_page_cursor(&threads, included, binding, |thread| {
             (thread.created_at_ms, thread.thread_id.clone())
         })?;

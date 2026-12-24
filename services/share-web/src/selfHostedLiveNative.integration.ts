@@ -30,7 +30,7 @@ import { readOrdinaryActivationBasis } from "../../sync-relay/src/storage/ordina
 import { createEngineClient } from "../../../packages/workspace-engine-client/src/daemon/engineClient.js";
 import { VersionedLiveAdapter } from "../../../packages/workspace-engine-client/src/versioned/versionedLiveAdapter.js";
 import { YdocLiveAdapter } from "../../../packages/workspace-engine-client/src/ydoc/ydocLiveAdapter.js";
-import { serveFetchHandler } from "@dohc/service-http";
+import { closeServer, serveFetchHandler } from "@dohc/service-http";
 import { createWorkspaceAuth } from "@dohc/workspace-auth/betterAuth";
 import {
   createPhoneCapableAccountSessionResolver,
@@ -476,7 +476,7 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
     });
     authHttp.listen(0, "127.0.0.1");
     await once(authHttp, "listening");
-    closes.push(() => new Promise<void>((done) => authHttp.close(() => done())));
+    closes.push(() => closeServer(authHttp, 0));
     const authUrl = `http://127.0.0.1:${(authHttp.address() as { port: number }).port}`;
     const configPath = join(root, "deployment.json");
     initializeRelayDeployment({
@@ -535,7 +535,7 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
     });
     relayHttp.listen(0, "127.0.0.1");
     await once(relayHttp, "listening");
-    closes.push(() => new Promise<void>((done) => relayHttp.close(() => done())));
+    closes.push(() => closeServer(relayHttp, 0));
     const relayUrl = `http://127.0.0.1:${(relayHttp.address() as { port: number }).port}`;
     harness.relayUrl = relayUrl;
     const ownerConfigPath = join(root, "owner-ingress.json");
@@ -841,7 +841,7 @@ it("enrolls a self-hosted document, resumes native activation, and publishes own
     });
     publicHttp.listen(0, "127.0.0.1");
     await once(publicHttp, "listening");
-    closes.push(() => new Promise<void>((done) => publicHttp.close(() => done())));
+    closes.push(() => closeServer(publicHttp, 0));
     closes.push(async () => gateway.close());
     const port = (publicHttp.address() as { port: number }).port;
     const signedIn = await browserRequest(port, "/api/account/sign-in", {
@@ -1941,7 +1941,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
     });
     relayHttp.listen(0, "127.0.0.1");
     await once(relayHttp, "listening");
-    closes.push(() => new Promise<void>((done) => relayHttp.close(() => done())));
+    closes.push(() => closeServer(relayHttp, 0));
     const relayUrl = `http://127.0.0.1:${(relayHttp.address() as { port: number }).port}`;
     harness.relayUrl = relayUrl;
     owner = await createEngineClient({
@@ -2219,7 +2219,7 @@ async function openSelfHostProof(name: string, useBrowser = false) {
       });
       authHttp.listen(0, "127.0.0.1");
       await once(authHttp, "listening");
-      closes.push(() => new Promise<void>((done) => authHttp.close(() => done())));
+      closes.push(() => closeServer(authHttp, 0));
       const authUrl = `http://127.0.0.1:${(authHttp.address() as { port: number }).port}`,
         publicHosts = new Set([new URL(browserOrigin).host]),
         captureNative: ReturnType<typeof live>["captureNative"] = (...args) =>

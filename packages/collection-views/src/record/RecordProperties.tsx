@@ -246,6 +246,8 @@ function PropertyRow(props: RowProps) {
         indexed={indexed}
         personLabel={props.personLabel}
         onChange={edits ? (value) => onCellChange({ ...cell, value }) : undefined}
+        recordId={record.id}
+        status={status}
         editable={editable}
         onOpenLink={props.onOpenLink}
         onOpenRelation={

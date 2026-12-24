@@ -19,6 +19,7 @@ import {
   moment,
   putBlob,
   RELAY_EXCHANGE_KEY,
+  replayNamedShare,
   SHARE_WEB_ORIGIN,
   reopenTestStorage,
   closeTestStorage,
@@ -399,22 +400,21 @@ describe("access", () => {
     const share = (access: string) =>
       createShare(f.h, OWNER, HOME, { recipientUserId: access, paths: ["docs"], access });
     const shares = { view: await share("view"), edit: await share("edit") };
-    const log = async (reader: "view" | "edit", shown = smallFiles(f.storage)) => {
+    const log = async (reader: "view" | "edit") => {
       const response = await f.h(request(reader, `/sync/shares/${shares[reader]}/log?since=0`));
       const text = await response.text();
       expect(response.status, text).toBe(200);
       for (const sha256 of [file.sha256, ...file.partSha256s]) expect(text).not.toContain(sha256);
-      const { ops } = JSON.parse(text) as { ops: RelayOp[] };
-      // An open Edit page makes of these exactly the small files that are there now.
-      if (reader === "edit")
-        expect(filesFromLog(ops).map(({ path, blobSha256 }) => [path, blobSha256])).toEqual(shown);
-      // Neither reader is told of a file and then refused it.
-      for (const [path, sha256] of smallFiles(f.storage)) {
-        if (!shown.some((file) => file[0] === path)) continue;
+      const { ops } = JSON.parse(text) as { ops: Parameters<typeof replayNamedShare>[1] };
+      // Each reader makes of these exactly the small files that are there now.
+      const shown = [...replayNamedShare(new Map(), ops)];
+      expect(shown.sort()).toEqual(smallFiles(f.storage));
+      // Neither is told of a file and then refused it.
+      for (const [path, sha256] of shown) {
         const blob = `/sync/shares/${shares[reader]}/blobs/${String(sha256)}`;
         expect((await f.h(request(reader, blob))).status, String(path)).toBe(200);
       }
-      return (ops as { payload: Record<string, unknown> }[]).map(({ payload }) => [
+      return ops.map(({ payload }) => [
         payload.operation,
         payload.payloadAfterPath ?? payload.payloadBeforePath,
         payload.payloadBeforeBlobSha256,
@@ -481,11 +481,19 @@ describe("access", () => {
     await write(clip, sha256Hex("first"), file.sha256);
     await write("private/clip.mov", file.sha256, file.sha256, "clip", clip);
     const gone = ["delete", clip, null, undefined];
-    expect(await log("view")).toEqual([gone]);
-    expect(await log("edit")).toEqual([
+    // The move out takes it away once more, from anyone who missed the first.
+    const all = [
       ["write", clip, null, sha256Hex("first")],
       ["delete", clip, sha256Hex("first"), undefined],
-    ]);
+      gone,
+    ];
+    expect(await log("view")).toEqual([gone, gone]);
+    expect(await log("edit")).toEqual(all);
+
+    // Moved back in, it is still too large to name.
+    await write(clip, file.sha256, file.sha256, "clip", "private/clip.mov");
+    expect(await log("view")).toEqual([gone, gone]);
+    expect(await log("edit")).toEqual(all);
   });
 
   it("follows a small file that becomes large and then moves within the folder", async () => {
@@ -620,17 +628,14 @@ describe("access", () => {
     for (const kept of ["one", "two"] as const)
       for (const startsFrom of ["one", "two"] as const) {
         if (!one && startsFrom === "one") continue;
-        const { write, remove, log, storage } = await shared();
+        const { write, remove, log, linked, storage } = await shared();
         await write(clip, first, file.sha256);
         await write(clip, file.sha256, first);
         if (one) await write(one, first, last, "clip", clip);
         else await remove(clip, first, "clip");
         await write(two, first, note, "clip", clip, { beforeLatestMomentId: "moment-2" });
-        // As with any file, a folder keeps what it had of one that is moved out
-        // of it, and doesn't show a move back in.
-        const moved = one?.startsWith("private/") ? [[clip, first]] : undefined;
-        await log("edit", moved);
-        await log("view", moved);
+        await log("edit");
+        await log("view");
         const [from, content] = startsFrom === "one" ? [one!, last] : [two, note];
         const answer =
           startsFrom === "one"
@@ -647,9 +652,12 @@ describe("access", () => {
             .all()
             .map((row) => [row.path, row.blob_sha256]),
         ).toEqual(chosen ? [chosen] : []);
-        const leaves = kept === "two" && two.startsWith("private/");
-        await log("edit", leaves ? [[one!, last]] : moved);
-        await log("view", leaves ? [] : moved);
+        await log("edit");
+        await log("view");
+        // An open Edit page replays the log with its own code.
+        const { ops } = await json(await (await linked("edit"))("/log?since=0&limit=100"));
+        const files = filesFromLog(ops as RelayOp[]);
+        expect(files.map((file) => [file.path, file.blobSha256])).toEqual(smallFiles(storage));
         await closeTestStorages();
       }
   });

@@ -1,3 +1,4 @@
+import { NOT_UTF8_IMPORT, utf8Text } from "@dohc/workspace-contracts/file-text";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ArrowRight } from "lucide-react";
 import { Overlay } from "./Overlay";
@@ -383,9 +384,11 @@ function ScopedTransfer(props: DatasetCsvTransferDialogProps) {
                         void task(async (signal) => {
                           if (file.size > 16 * 1024 * 1024)
                             throw Error("Choose a file smaller than 16 MB.");
-                          const text = await file.text();
+                          const decoded = utf8Text(new Uint8Array(await file.arrayBuffer()));
                           signal.throwIfAborted();
                           if (!alive.current) return;
+                          if (decoded === null) throw Error(NOT_UTF8_IMPORT);
+                          const text = decoded.replace(/^\uFEFF/, "");
                           if (file.name.toLowerCase().endsWith(".json")) {
                             if (!create || !table) return;
                             setPlan(

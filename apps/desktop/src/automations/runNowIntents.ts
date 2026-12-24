@@ -1,5 +1,5 @@
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { atomicReplaceFile } from "../atomicReplaceFile";
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { atomicReplaceFile, retryWhileWindowsBusy } from "../atomicReplaceFile";
 import { dirname } from "node:path";
 import type { NoticeRef } from "../ipc/bridgeContract";
 
@@ -41,14 +41,25 @@ export function createRunNowIntents(file: string) {
     queue = result.catch(() => undefined);
     return result;
   };
+  // A missing file holds none. One that could not be read throws, so a save
+  // never replaces it. A damaged one is set aside.
   const read = async (): Promise<RunNowIntent[]> => {
-    let parsed: unknown;
+    let raw: string;
     try {
-      parsed = JSON.parse(await readFile(file, "utf8"));
-    } catch {
-      return [];
+      raw = await retryWhileWindowsBusy(() => readFile(file, "utf8"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
     }
-    return Array.isArray(parsed) ? parsed.filter(isIntent) : [];
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.filter(isIntent);
+    } catch {
+      // Set aside below.
+    }
+    await rename(file, `${file}.damaged`);
+    console.warn(`[desktop] Run now: ${file} was damaged and was moved aside.`);
+    return [];
   };
   const write = async (intents: RunNowIntent[]) => {
     await mkdir(dirname(file), { recursive: true });

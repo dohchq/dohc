@@ -2,7 +2,7 @@ import type { TokenBucketLimiter } from "@dohc/service-http";
 import type { PublicEditRelease } from "@dohc/security-contract";
 import type { ResolveActor } from "@dohc/workspace-auth/session";
 import { AGENT_URI_CHAR_LIMIT } from "@dohc/security-contract/wire-patterns";
-import { invalidLinkCapability, relayError } from "./errors";
+import { invalidLinkCapability, isServerBusy, relayError } from "./errors";
 import { hashAgentCredential, servableFiles, type ValidatedLinkCapability } from "./linkSecurity";
 import type { PersonalAgents } from "./personalAgents";
 import { authorizeLinkShareAction } from "./shareAuthorization";
@@ -281,7 +281,8 @@ export function createLinkAuthorityResolver(input: {
         new Request(request.url, { headers: { cookie }, signal: request.signal }),
         ownedWorkspaceId,
       );
-    } catch {
+    } catch (error) {
+      if (isServerBusy(error)) throw error;
       throw invalidLinkCapability();
     }
     if (actor.workspaceId !== ownedWorkspaceId) throw invalidLinkCapability();

@@ -824,11 +824,26 @@ export async function readChat(
       threadId,
     });
     const currentPath = thread.linkedFile ? await host.filePath(thread.linkedFile.objectId) : null;
-    const projection = await host.store.getThreadProjection({
-      workspaceId: host.workspaceId,
-      threadId: thread.id,
-      linkedFileAccess: currentPath ? { kind: "allowed", path: currentPath } : { kind: "unknown" },
-    });
+    const projection = await host.store
+      .getThreadProjection({
+        workspaceId: host.workspaceId,
+        threadId: thread.id,
+        linkedFileAccess: currentPath
+          ? { kind: "allowed", path: currentPath }
+          : { kind: "unknown" },
+      })
+      .catch((error: unknown) => {
+        // The engine's refusal of a document over its answer limit. The messages were read whole.
+        if (!(error instanceof Error && error.message === "projection-exceeds-inband-limit")) {
+          throw error;
+        }
+        return {
+          // Older callers require a path. No file is at this one, as at the engine's own.
+          path: `.dohc/chats/${thread.id}.md`,
+          readOnly: true as const,
+          text: "This conversation is too long to show as one document. Read `messages` instead.",
+        };
+      });
     const decisions = await host.store.listThreadDecisions(host.workspaceId, thread.id);
     const decisionByMessage = new Map(decisions.map((decision) => [decision.messageId, decision]));
     // One read for the whole thread, never one per message.

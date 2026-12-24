@@ -64,7 +64,8 @@ function setup(clipboard?: string) {
       .fn<CsvInvoke>()
       .mockResolvedValue({ revision: 0, result: { rows: [], nextCursor: null } }),
     invokeMany = vi.fn<CsvInvokeMany>(async ({ rows }) => saved(rows.length)),
-    onDiscard = vi.fn(async () => undefined);
+    onDiscard = vi.fn(async () => undefined),
+    onError = vi.fn();
   render(
     <DatasetCsvTransferDialog
       workspaceId="workspace-a"
@@ -85,10 +86,10 @@ function setup(clipboard?: string) {
       onSave={onSave}
       onDiscard={onDiscard}
       onClose={vi.fn()}
-      onError={vi.fn()}
+      onError={onError}
     />,
   );
-  return { onSave, invokeMany };
+  return { onSave, invokeMany, onError };
 }
 describe("DatasetCsvTransferDialog", () => {
   afterEach(cleanup);
@@ -104,6 +105,20 @@ describe("DatasetCsvTransferDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save retry report and import" }));
     await waitFor(() => expect(invokeMany).toHaveBeenCalledOnce());
     expect(onSave).toHaveBeenCalledOnce();
+  });
+  it("refuses a file that isn't UTF-8, and reads one that starts with a byte order mark", async () => {
+    const { onError } = setup();
+    const choose = (bytes: Uint8Array<ArrayBuffer>) =>
+      fireEvent.change(screen.getByLabelText("CSV file or saved import report"), {
+        target: { files: [new File([bytes], "names.csv", { type: "text/csv" })] },
+      });
+    const text = "Name,Amount\nJosé,3";
+    choose(Uint8Array.from(text, (char) => char.charCodeAt(0)));
+    await waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    expect(String(onError.mock.calls[0]?.[1])).toContain("UTF-8");
+    expect(screen.queryByText("1 row")).toBeNull();
+    choose(new TextEncoder().encode(`\uFEFF${text}`));
+    expect(await screen.findByText("1 row")).toBeTruthy();
   });
   it("stops an import after the rows in flight, keeps their real results, and can resume", async () => {
     const second = deferred<DatasetRowOutcome[]>();

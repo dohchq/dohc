@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
@@ -245,6 +245,8 @@ export class ShareViewLoopbackTransport implements EngineDaemonClient {
     const versionId = main === null ? "main" : (stringField(main, "id") ?? "main");
     const changed = new Map<string, ChangedPath>();
     let applied = 0;
+    // The engine names every version a pull brings this way.
+    const receivedMomentId = () => `moment-share-${randomUUID()}`;
 
     const snapshot = async (path: string) =>
       asRecord(
@@ -281,6 +283,7 @@ export class ShareViewLoopbackTransport implements EngineDaemonClient {
           path,
           bytesBase64: Buffer.from(bytes).toString("base64"),
           origin,
+          momentId: receivedMomentId(),
         });
       } else {
         await this.loopbackRequest(workspaceId, VERSIONED_METHOD.textWrite, {
@@ -289,6 +292,7 @@ export class ShareViewLoopbackTransport implements EngineDaemonClient {
           path,
           text: Buffer.from(bytes).toString("utf8"),
           origin,
+          momentId: receivedMomentId(),
         });
       }
       applied += 1;

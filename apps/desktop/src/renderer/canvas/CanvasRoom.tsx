@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { X } from "lucide-react";
+import { History as HistoryIcon, X } from "lucide-react";
 import { z } from "zod";
 import { joinComposerDraft, splitComposerDraft } from "@dohc/workspace-contracts/chat-draft";
 import {
@@ -13,6 +13,7 @@ import {
 } from "@dohc/workspace-contracts/chat-mentions";
 import {
   agentMentionCandidates,
+  forwardingAgents,
   listAgents,
   runnableAgents,
   type Agent,
@@ -366,12 +367,22 @@ const Room = memo(function Room({
   );
   const agents = useMemo(() => (settings ? listAgents(settings.settings) : []), [settings]);
   const local = useMemo(() => (settings ? runnableAgents(settings.settings) : []), [settings]);
+  // A thread hears only the workspaces dohc forwards to it. An agent that connects by itself reads its own.
+  const reachable = useMemo(() => {
+    const forwarded = new Set(
+      settings ? forwardingAgents(settings.settings, workspaceId).map(({ id }) => id) : [],
+    );
+    return agents.filter((agent) => !agent.thread || forwarded.has(agent.id));
+  }, [agents, settings, workspaceId]);
   const shared = agentOff(channel);
   const selected = shared ? undefined : local.find((agent) => agentChoice(agent) === choice);
   useLayoutEffect(() => {
     if (!selected) setChoice("");
   }, [selected]);
-  const mentions = useMemo(() => (shared ? [] : agentMentionCandidates(local)), [local, shared]);
+  const mentions = useMemo(
+    () => (shared ? [] : agentMentionCandidates(reachable)),
+    [reachable, shared],
+  );
   const files = useMemo(
     () =>
       ctx.files
@@ -504,6 +515,37 @@ type EarlierProps = {
   initialMessage?: string;
 };
 
+function useEarlier(workspaceId: string) {
+  return useWorkspaceQuery(useWorkspaceSession(), {
+    key: "earlier:" + workspaceId,
+    load: () => bridge().listChatChannels({ workspaceId, localOnly: true }),
+  });
+}
+
+// A home from before canvases can hold chats that no Room shows.
+export function EarlierChatsButton({
+  workspaceId,
+  revision,
+  open,
+}: {
+  workspaceId: string;
+  revision: number;
+  open: () => void;
+}) {
+  const { value, retry } = useEarlier(workspaceId);
+  useEffect(() => {
+    if (revision) void retry();
+  }, [revision, retry]);
+  if (!value?.fileThreads.length && !value?.channels.some((entry) => entry.threadCount > 0))
+    return null;
+  return (
+    <button className="cv-btn" onClick={open}>
+      <HistoryIcon size={15} />
+      Earlier chats
+    </button>
+  );
+}
+
 export function EarlierChats(props: EarlierProps) {
   return (
     <History
@@ -525,10 +567,7 @@ function History({
   const [source, setSource] = useState(initialSource);
   const [thread, setThread] = useState(initialThread);
   const transcriptRef = useRef<HTMLDivElement>(null);
-  const listed = useWorkspaceQuery(session, {
-    key: "earlier:" + workspaceId,
-    load: () => bridge().listChatChannels({ workspaceId, localOnly: true }),
-  });
+  const listed = useEarlier(workspaceId);
   const channelId = source.startsWith("chat:") ? source.slice(5) : "";
   const threads = useWorkspaceQuery(session, {
     key: JSON.stringify([workspaceId, channelId]),

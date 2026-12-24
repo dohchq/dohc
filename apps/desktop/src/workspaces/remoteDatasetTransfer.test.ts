@@ -1,3 +1,4 @@
+import { RelaySessionError } from "../mainChatIpcHandlers";
 import { expect, it, vi } from "vitest";
 import { createRemoteDatasetTransferTarget } from "./remoteDataset";
 import type { DatasetRecoveryManifest } from "@dohc/app-backend-runtime/recovery";
@@ -136,4 +137,19 @@ it("does not resume an installed receipt for different archive bytes", async () 
   f.relay.mockResolvedValueOnce({ ...installed, manifestSha256: "e".repeat(64) });
   await expect(f.target.importRecovery(f.transfer)).rejects.toThrow(/another transfer/);
   expect(f.relay.mock.calls.map((call) => call[2].method)).toEqual(["GET"]);
+});
+
+it("says access or the session ended when the check after a lost answer finds that", async () => {
+  const lost = new TypeError("terminated");
+  for (const [refusal, surfaces] of [
+    [Object.assign(new Error("No access."), { status: 403 }), true],
+    [new RelaySessionError("Sign in again."), true],
+    [Object.assign(new Error("Not found."), { status: 404 }), false],
+    [Object.assign(new Error("Server fault."), { status: 500 }), false],
+    [new TypeError("fetch failed"), false],
+  ] as const) {
+    const f = fixture();
+    f.relay.mockResolvedValueOnce(null).mockRejectedValueOnce(lost).mockRejectedValueOnce(refusal);
+    await expect(f.target.importRecovery(f.transfer)).rejects.toBe(surfaces ? refusal : lost);
+  }
 });

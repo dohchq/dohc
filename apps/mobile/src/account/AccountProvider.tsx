@@ -26,8 +26,10 @@ import {
 } from "../collections/collectionStore";
 import { createChatWakes, type ChatWakes } from "../conversation/chatWakeState";
 import { createDraftStore, type DraftStore } from "../conversation/drafts";
+import { createUnsentCaptures, type UnsentCaptures } from "../home/unsentCapture";
 import { DamagedKept } from "../conversation/DamagedKept";
 import { useOutboxState } from "../conversation/useOutbox";
+import { createPageDrafts, type PageDrafts } from "../pages/pageDrafts";
 import { createScopedEnds, type ScopedEnds } from "../pages/pageLive";
 import { createAccount, type Account, type AccountState, type SignIn } from "../server/account";
 import { clearBinaryCacheOnSignInChange, clearBinaryFileCache } from "../server/binaryFiles";
@@ -57,6 +59,7 @@ import { createSketchDrafts, type SketchDrafts } from "../sketches/sketchDrafts"
 import { afterLaunch, launchTimings } from "../startup";
 import { useTheme } from "../theme";
 import { keepFields } from "./accountValues";
+import { Button } from "./Button";
 import { Connect } from "./Connect";
 import { ProblemLine } from "./ProblemLine";
 import { secureSignInStore } from "./secureSignInStore";
@@ -92,8 +95,12 @@ export interface AccountStores {
   readonly cacheRows: CacheRows;
   /** The composers' unsent text, in kept.db; Sign out deletes it. */
   readonly drafts: DraftStore;
+  /** Capture forms a session's end took down, in memory; Sign out clears them. */
+  readonly unsentCaptures: UnsentCaptures;
   /** Each sketch's unsaved changes, in kept.db; Sign out deletes them. */
   readonly sketchDrafts: SketchDrafts;
+  /** Each page's edits the server hasn't confirmed, in kept.db; Sign out deletes them. */
+  readonly pageDrafts: PageDrafts;
   readonly chooseWorkspace: (workspaceId: string) => void;
   readonly preloadWorkspace: (workspaceId: string) => void;
   readonly reloadWorkspaces: () => void;
@@ -159,7 +166,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [cache] = useState(() => createReadCache(cacheRows, pictureFiles));
   const [outbox] = useState(() => createOutbox({ store: kept }));
   const [drafts] = useState(() => createDraftStore({ store: kept, held: outbox.holding }));
+  const [unsentCaptures] = useState(createUnsentCaptures);
   const [sketchDrafts] = useState(() => createSketchDrafts({ store: kept, held: outbox.holding }));
+  const [pageDrafts] = useState(() => createPageDrafts({ store: kept, held: outbox.holding }));
   const openRef = useRef<ReturnType<typeof createOpenWorkspace> | null>(null);
   const [captureQueue] = useState(() =>
     createCaptureQueue({
@@ -184,6 +193,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
         try {
           await outbox.signOut(async () => {
             drafts.clear();
+            unsentCaptures.clear();
             await leave();
           }, ending);
         } finally {
@@ -218,11 +228,12 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     // Only a return to the front tries again: going to the background asks for nothing iOS would end anyway.
     const subscription = AppState.addEventListener("change", (next) => {
       if (next !== "active") return void drafts.save();
+      void account.restoreInFront();
       outbox.wake();
       captureQueue.wake();
     });
     return () => subscription.remove();
-  }, [outbox, captureQueue, drafts]);
+  }, [account, outbox, captureQueue, drafts]);
 
   // The saved list shows until the server's answers, so a relaunch opens the last workspace from the cache.
   const list = useMemo<WorkspaceListStore | null>(
@@ -422,7 +433,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     workspaceList: list,
     cacheRows,
     drafts,
+    unsentCaptures,
     sketchDrafts,
+    pageDrafts,
     chooseWorkspace,
     preloadWorkspace,
     reloadWorkspaces,
@@ -508,7 +521,14 @@ export function AccountGate({ children }: { children: ReactNode }) {
         <StatusBar style="auto" />
         <ProblemLine text={accountWords.savedUnreadable} onRetry={() => void account.restore()} />
         {damaged ? (
-          <DamagedKept outbox={outbox} live={() => true} onDeleted={() => void account.restore()} />
+          <DamagedKept
+            outbox={outbox}
+            live={() => true}
+            onDeleted={() => void account.restoreInFront()}
+          />
+        ) : null}
+        {state.what === "sign-in" ? (
+          <Button quiet label={accountWords.signInAgain} onPress={() => void account.startOver()} />
         ) : null}
       </View>
     );

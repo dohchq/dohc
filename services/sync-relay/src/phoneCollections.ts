@@ -945,7 +945,7 @@ export function createPhoneCollections(options: {
           {
             dataset: JSON.stringify([workspaceId, datasetId]),
             participant: userId,
-            organizer: !input.grant,
+            owner: input.grant ? null : userId,
           },
           "upload",
           Date.now(),
@@ -1007,7 +1007,7 @@ export function createPhoneCollections(options: {
         {
           dataset: JSON.stringify([workspaceId, datasetId]),
           participant: userId,
-          organizer: !input.grant,
+          owner: input.grant ? null : userId,
         },
         "app-file",
         Date.now(),

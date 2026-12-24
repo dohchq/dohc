@@ -3,7 +3,7 @@ import {
   tokenizeReceivedPayload,
   type ReceivedRecipient,
 } from "./receivedIdentity";
-import { visibleSharePath } from "@dohc/security-contract/share-selector";
+import { sharedCollectionOf, visibleSharePath } from "@dohc/security-contract/share-selector";
 import { createAccountlessPathProjection } from "./accountlessPathProjection";
 import { createHash, createHmac } from "node:crypto";
 import { asRecord } from "@dohc/workspace-core";
@@ -36,6 +36,7 @@ import {
   type AnyShareSelector,
   type ChatShareChannelKind,
   type ChatShareThreadResolver,
+  type ShareOpDecision,
   type ShareSelector,
   type ThreadFileBinding,
 } from "./shareFilter";
@@ -91,6 +92,7 @@ export function createShareReadQueries(
     | "laterObjectMomentPaths"
     | "listLinkRevisionLogRows"
     | "currentObjectFile"
+    | "currentFileRelaySeq"
     | "isCurrentFileState"
     | "listCurrentFileLogRowsByBlob"
     | "indexReceivedWorkTargets"
@@ -151,31 +153,78 @@ export function createShareReadQueries(
     };
   };
 
-  const matchRefusedBoundaryMove = (
+  // A rename with one end outside the share, as the half its reader sees: a
+  // delete of the old path or a write at the new one. Null leaves the filter's
+  // refusal standing.
+  const visibleHalfOfMove = (
     selector: AnyShareSelector,
-    projection: ReturnType<typeof createAccountlessPathProjection>,
-    row: Pick<SyncRelayLogRow, "opKind" | "payloadJson">,
+    row: Pick<SyncRelayLogRow, "workspaceId" | "relaySeq" | "opKind" | "payloadJson">,
     chatResolver: ChatShareThreadResolver,
-  ): unknown | null => {
-    if (row.opKind !== "moment.append") return null;
+    audience: "authenticated" | "accountless",
+    half?: "chat" | "files",
+  ): ShareOpDecision | null => {
+    if (row.opKind !== "moment.append" || half === "chat") return null;
     if (isGroupSelector(selector) && !groupChannelIsOrdinary(selector, chatResolver)) return null;
     const files = fileSideOf(selector);
-    const parsed = files && parseShareOpPayloadWithReferencedPaths(row.payloadJson);
+    // The filter itself settles a move across a member's reach.
+    if (!files || ("reach" in files && files.reach)) return null;
+    // Most refused rows are plain edits outside the share. Don't parse those again.
+    if (!row.payloadJson.includes('"rename"')) return null;
+    const parsed = parseShareOpPayloadWithReferencedPaths(row.payloadJson);
     const record = parsed && asRecord(parsed.payload);
-    if (!files || !record || record.operation !== "rename") return null;
+    if (!parsed || !record || record.operation !== "rename") return null;
     const ends = [record.payloadBeforePath, record.payloadAfterPath];
     if (ends.every((path) => typeof path !== "string" || outsideSharePaths(files, path)))
       return null;
+    // It also settles a move that names an included list, by where the file is now.
+    const lists = "collections" in files ? files.collections?.paths : undefined;
+    if (lists && parsed.referencedPaths.some((path) => sharedCollectionOf(lists, path) !== null))
+      return null;
     if (!hasValidShareMomentShape(record)) return null;
-    // The accountless replica never held what lies outside it, so it gets
-    // only the half it sees. A path the share leaves out lies outside it.
+    // The reader never held what lies outside the share. A path the share
+    // leaves out lies outside it.
     const moved = boundaryMove(
       files,
       record,
-      (path) => projection.projectPath(path) !== null && visibleSharePath(files, path) !== null,
+      (path) => visibleSharePath(files, path) !== null,
       chatResolver,
     );
-    return moved?.decision.allowed ? moved.decision.payload : null;
+    if (!moved?.decision.allowed) return null;
+    if (audience === "accountless") return moved.decision;
+    // The log keeps a move the server refused because a file changed or was in
+    // the way. An arrival is served only while it is the current file, so a
+    // refused one never is. Whatever replaces it is served on its own.
+    const file = {
+      workspaceId: row.workspaceId,
+      versionId: targetVersionId(files),
+      path: String(moved.departs ? record.payloadBeforePath : record.payloadAfterPath),
+    };
+    if (!moved.departs)
+      return storage.isCurrentFileState({ ...file, relaySeq: row.relaySeq })
+        ? moved.decision
+        : null;
+    // A departure that took effect left nothing older where it started.
+    const at = storage.currentFileRelaySeq(file);
+    if (at !== null && at < row.relaySeq) return null;
+    // Only the name goes: the reader may never have been served what the file
+    // held. A link's page needs that digest to take the file away.
+    (moved.decision.payload as Record<string, unknown>).payloadBeforeBlobSha256 = null;
+    return moved.decision;
+  };
+
+  // What a share's reader gets of a log row. The log and the blob door both ask
+  // this, so a reader is never told of a file they can't download.
+  const readDecision = (
+    selector: AnyShareSelector,
+    row: Pick<SyncRelayLogRow, "workspaceId" | "relaySeq" | "opKind" | "payloadJson">,
+    chatResolver: ChatShareThreadResolver,
+    audience: "authenticated" | "accountless",
+    half?: "chat" | "files",
+  ): ShareOpDecision => {
+    const decision = filterOpForShare(selector, row.opKind, row.payloadJson, chatResolver, half);
+    return decision.allowed
+      ? decision
+      : (visibleHalfOfMove(selector, row, chatResolver, audience, half) ?? decision);
   };
 
   // Below Edit a recipient reads current files only. A moment or fork
@@ -354,19 +403,9 @@ export function createShareReadQueries(
           if (audience === "accountless" && !ACCOUNTLESS_FILE_REPLAY_OP_KINDS.has(row.opKind)) {
             return null;
           }
-          const decision = filterOpForShare(
-            selector,
-            row.opKind,
-            row.payloadJson,
-            chatResolver,
-            half,
-          );
-          let payload = decision.allowed
-            ? decision.payload
-            : accountlessProjection
-              ? matchRefusedBoundaryMove(selector, accountlessProjection, row, chatResolver)
-              : null;
-          if (payload === null) return null;
+          const decision = readDecision(selector, row, chatResolver, audience, half);
+          if (!decision.allowed) return null;
+          let payload: unknown = decision.payload;
           // Before a replaced write is dropped: a recipient may still hold the
           // smaller file that this one replaced.
           if (!currentOnly && !owner && storage.largeFiles.present) {
@@ -504,7 +543,7 @@ export function createShareReadQueries(
             opKind: row.opKind,
             payload,
             recordedAtMs: row.recordedAtMs,
-            ...(decision.allowed && decision.reachMove ? { reachMove: decision.reachMove } : {}),
+            ...(decision.reachMove ? { reachMove: decision.reachMove } : {}),
           };
         },
       );
@@ -531,7 +570,6 @@ export function createShareReadQueries(
     const scan = (): LinkFreshness => {
       let beforeRelaySeq: number | null = null;
       const chatResolver = chatResolverFor(workspaceId);
-      const accountlessProjection = createAccountlessPathProjection(selector);
       for (let pagesRead = 0; pagesRead < LINK_FRESHNESS_PAGE_BUDGET; pagesRead += 1) {
         const rows = storage.fetchLogPageDescending({
           workspaceId,
@@ -548,10 +586,7 @@ export function createShareReadQueries(
             continue;
           if (!FILE_FRESHNESS_OP_KINDS.has(logged.opKind)) continue;
           const row = storage.largeFiles.asApplied(logged);
-          if (
-            filterOpForShare(selector, row.opKind, row.payloadJson, chatResolver).allowed ||
-            matchRefusedBoundaryMove(selector, accountlessProjection, row, chatResolver) !== null
-          ) {
+          if (readDecision(selector, row, chatResolver, "accountless").allowed) {
             return { lastSettledAtMs: row.recordedAtMs, lastSettledKnown: true };
           }
         }
@@ -624,7 +659,7 @@ export function createShareReadQueries(
         if (!matchesSource(storage, workspaceId, versionId, sha256, path, source, logged.relaySeq))
           return false;
         const row = storage.largeFiles.asApplied(logged);
-        const decision = filterOpForShare(selector, row.opKind, row.payloadJson, chatResolver);
+        const decision = readDecision(selector, row, chatResolver, "authenticated");
         if (!decision.allowed || !decision.blobSha256s.includes(sha256)) return false;
         const served = decision.payload as Record<string, unknown>;
         if (row.opKind === "version.create")
@@ -650,7 +685,7 @@ export function createShareReadQueries(
     }
     const reaches = (logged: SyncRelayLogRow) => {
       const row = storage.largeFiles.asApplied(logged);
-      const decision = filterOpForShare(selector, row.opKind, row.payloadJson, chatResolver);
+      const decision = readDecision(selector, row, chatResolver, "authenticated");
       if (!decision.allowed || !decision.blobSha256s.includes(sha256)) return false;
       const served = decision.payload as Record<string, unknown>;
       return row.opKind === "version.create"
@@ -685,18 +720,16 @@ export function createShareReadQueries(
       sha256,
       semantics: "historical-log" as const,
       ...(selector.paths.length > 0 ? { selectorPaths: selector.paths } : {}),
+      // A shared list's own folder is one of these, so it needs the search to look there.
+      ...(!("collections" in selector && selector.collections) && leavesOutCanvasLists(selector)
+        ? { outsideCanvasLists: true as const }
+        : {}),
       source,
     };
     const momentReachable = () => {
-      if (!("collections" in selector && selector.collections))
-        return storage
-          .listObjectMomentLogRowsByBlob({
-            ...moments,
-            ...(leavesOutCanvasLists(selector) ? { outsideCanvasLists: true as const } : {}),
-          })
-          .some(reaches);
-      // Records that left a shared list keep their old rows in it. Page past
-      // them, so they can't hide an earlier version of one still there.
+      // The log refuses some rows by where a file is now: a record that left a
+      // shared list, or a move into the share that was replaced. Page past
+      // them, so they can't hide an earlier version the log still serves.
       for (let everyMomentBefore = Number.MAX_SAFE_INTEGER; ;) {
         const page = storage.listObjectMomentLogRowsByBlob({ ...moments, everyMomentBefore });
         if (page.some(reaches)) return true;

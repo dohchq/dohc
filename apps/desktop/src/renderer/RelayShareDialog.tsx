@@ -730,6 +730,7 @@ function ShareSetup(props: {
               untitled
               handOffSession
               initialServerUrl={server ?? undefined}
+              onlyThere={!!server}
               onConnected={props.onConnected}
             />
           </div>

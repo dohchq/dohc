@@ -19,4 +19,12 @@ describe("stdin text", () => {
       body,
     );
   });
+
+  it("refuses text that isn't UTF-8 instead of replacing its characters", async () => {
+    const windows1252 = Buffer.from([0x4a, 0x6f, 0x73, 0xe9, 0x0a]);
+    await expect(readStdinText(chunks([windows1252]))).rejects.toThrow("UTF-8");
+    const utf16 = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from("José", "utf16le")]);
+    await expect(readStdinText(chunks([utf16]))).rejects.toThrow("UTF-8");
+    expect(await readStdinText(chunks([Buffer.from("\uFEFFJosé")]))).toBe("\uFEFFJosé");
+  });
 });

@@ -4598,8 +4598,16 @@ impl<'a> LinkedChatStore<'a> {
         self.reconstruct_message(workspace_id, message_id)
     }
 
-    /// List threads in the workspace, ordered by `(created_at_ms, thread_id)`.
-    pub fn list_threads(&self, workspace_id: &str) -> Result<Vec<ChatThread>, DomainError> {
+    /// Threads in the workspace, ordered by `(created_at_ms, thread_id)` with
+    /// an exclusive keyset coordinate.
+    pub fn list_threads(
+        &self,
+        workspace_id: &str,
+        after: Option<(i64, String)>,
+        limit: i64,
+    ) -> Result<Vec<ChatThread>, DomainError> {
+        validate_chat_page_limit(limit)?;
+        let (has_after, after_created_at_ms, after_thread_id) = chat_after(after);
         self.store.read_with(|conn| {
             let mut stmt = conn
                 .prepare_cached(
@@ -4611,11 +4619,21 @@ impl<'a> LinkedChatStore<'a> {
                      EXISTS(SELECT 1 FROM chat_channels c \
                        WHERE c.workspace_id = t.workspace_id AND c.channel_id = t.channel_id) \
                      FROM chat_threads t WHERE t.workspace_id = ?1 \
-                     ORDER BY created_at_ms, thread_id LIMIT ?2",
+                       AND (?2 = 0 OR (t.created_at_ms, t.thread_id) > (?3, ?4)) \
+                     ORDER BY t.created_at_ms, t.thread_id LIMIT ?5",
                 )
                 .map_err(DomainError::sql_corrupt)?;
             let rows = stmt
-                .query_map(params![workspace_id, MAX_LIST_ROWS], map_thread_row)
+                .query_map(
+                    params![
+                        workspace_id,
+                        has_after,
+                        after_created_at_ms,
+                        after_thread_id,
+                        limit
+                    ],
+                    map_thread_row,
+                )
                 .map_err(DomainError::sql_corrupt)?;
             collect(rows)
         })

@@ -110,7 +110,7 @@ describe("one-step sign-in", () => {
     expect(body).not.toContain("data-provider");
     expect(body).not.toContain("magic-form");
     expect(body).not.toContain("Use a password instead");
-    expect(body).toContain('<form id="form">');
+    expect(body).toContain('<form id="form" method="post">');
   });
 
   it("offers only the configured providers and the emailed link above the password form", async () => {
@@ -137,13 +137,13 @@ describe("one-step sign-in", () => {
     const open = await (await router({ signIn })(get("/account/sign-up?next=%2Fjoin"))).text();
     expect(open).toContain("Continue with GitHub");
     expect(open).not.toContain("Use a password instead");
-    expect(open).toContain('<form id="form">');
+    expect(open).toContain('<form id="form" method="post">');
     const closed = await (
       await router({ signIn, closedSignUp: true })(get("/account/sign-up?next=%2Fjoin"))
     ).text();
     expect(closed).not.toContain("data-provider");
     expect(closed).not.toContain("magic-form");
-    expect(closed).toContain('<form id="form">');
+    expect(closed).toContain('<form id="form" method="post">');
     const elsewhere = await (await router({ signIn })(get("/account/sign-up"))).text();
     expect(elsewhere).toContain("Use a password instead");
   });
@@ -407,6 +407,52 @@ describe("account pages", () => {
     expect(withToken).toContain('data-token="abc"');
     const without = await (await router()(get("/account/reset-password"))).text();
     expect(without).toContain("This reset link is incomplete");
+  });
+});
+
+describe("a form submitted before the page script loads", () => {
+  const signIn = { providers: {}, magicLink: true };
+  const pages = [
+    "/account/sign-in?next=%2Fdevice%3Fuser_code%3DABCD-EFGH",
+    "/account/sign-up?next=%2Fjoin",
+    "/account/verify-email?next=%2Fjoin",
+    "/account/forgot-password",
+    "/account/reset-password?token=reset-token&next=%2Fjoin",
+  ];
+
+  it.each(pages)("posts from %s, never putting its fields in the address", async (path) => {
+    for (const closedSignUp of [false, true]) {
+      const body = await (await router({ signIn, closedSignUp })(get(path))).text();
+      const forms = body.match(/<form[^>]*>/g) ?? [];
+      expect(forms.length).toBeGreaterThan(0);
+      for (const form of forms) expect(form).toContain('method="post"');
+    }
+  });
+
+  it.each(pages)("returns to %s without using what was typed", async (path) => {
+    const handler = vi.fn<AuthGateway["handler"]>();
+    const response = await router({ auth: gateway({}, handler) })(
+      get(path, {
+        method: "POST",
+        body: new URLSearchParams({ email: "ada@example.com", password: "typed-early" }),
+      }),
+    );
+    expect(response.status).toBe(303);
+    expect(response.headers.get("location")).toBe(path);
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(handler).not.toHaveBeenCalled();
+  });
+
+  it("leaves no body behind to stall the next request on the connection", async () => {
+    const post = (length: number) =>
+      get("/account/sign-in", { method: "POST", body: "a".repeat(length) });
+    const typed = post(200);
+    const response = await router()(typed);
+    expect(typed.bodyUsed).toBe(true);
+    expect(response.headers.get("connection")).toBeNull();
+    const oversized = await router()(post(AUTH_BODY_MAX_BYTES + 1));
+    expect(oversized.status).toBe(303);
+    expect(oversized.headers.get("connection")).toBe("close");
   });
 });
 

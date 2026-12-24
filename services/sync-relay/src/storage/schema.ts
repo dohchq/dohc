@@ -43,6 +43,7 @@ import {
   initializeLiveClaimIndex,
 } from "./automationWorkspaces";
 import { initializeAccountWorkspaceSchema } from "./accountWorkspaces";
+import { initializeOpenQuestionIndex } from "./openQuestions";
 import { initializeOperationRecordSchema } from "./operationRecords";
 import { initializeChatAgentListSchema, initializeChatWakeSchema } from "./chatWakes";
 import { initializeCanvasListFolderSchema } from "./canvasListFolders";
@@ -1763,6 +1764,7 @@ export function initializeSyncRelaySchema(db: SqliteDb): void {
   initializePushDeviceSchema(db);
   initializePushRevokedSessionSchema(db);
   initializeNativePushDeliveries(db);
+  initializeOpenQuestionIndex(db);
   initializePushPreferencesSchema(db);
   initializeLiveClaimIndex(db);
   initializeServiceHostFeedIndex(db);

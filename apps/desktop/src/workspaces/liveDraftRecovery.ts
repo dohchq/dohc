@@ -332,13 +332,18 @@ export function workspaceDraftStore(
     onTypingCheckpointRecovered: (path: string): void => typing?.resolved(path),
     // Only the checkpoint exactly as written: a newer write for the Page stays.
     retireTypingCheckpoint: async (checkpoint: OutageTypingCheckpoint): Promise<void> => {
-      for (const row of await readTypingCheckpoints(directory, workspaceId)) {
-        if (
-          row.checkpoint.objectId === checkpoint.objectId &&
-          row.content === JSON.stringify(checkpoint)
-        )
-          await retireTypingCheckpoint(row);
-      }
+      const unread: unknown[] = [];
+      const rows = await readTypingCheckpoints(directory, workspaceId, {
+        unread: (error) => unread.push(error),
+      });
+      const row = rows.find(
+        (each) =>
+          each.checkpoint.objectId === checkpoint.objectId &&
+          each.content === JSON.stringify(checkpoint),
+      );
+      if (row) await retireTypingCheckpoint(row);
+      // It may be the file that could not be read, so the next flush tries again.
+      else if (unread.length > 0) throw unread[0];
     },
   };
 }

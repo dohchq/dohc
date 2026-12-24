@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CanvasThreadView } from "../../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -111,6 +111,56 @@ it("reads the thread again when someone comes back to dohc", async () => {
   fireEvent.focus(window);
   expect(await screen.findByText("Answered in T3 Code")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+});
+
+it("settles the last reply once when a run seen here finishes, and at no other time", async () => {
+  const settle = vi.fn(() => ({}) as Animation);
+  Element.prototype.animate = settle;
+  const reads = async (view: CanvasThreadView) => {
+    views.main = view;
+    const before = bridgeMock.readCanvasThread.mock.calls.length;
+    fireEvent.focus(window);
+    await waitFor(() =>
+      expect(bridgeMock.readCanvasThread.mock.calls.length).toBeGreaterThan(before),
+    );
+    await act(async () => undefined);
+  };
+  try {
+    thread();
+    await screen.findByText("The shop is ready.");
+    await reads({ ...main, title: "Renamed" });
+    expect(settle).not.toHaveBeenCalled();
+
+    await reads({ ...main, status: "running" });
+    await reads({ ...main, status: "failed" });
+    await reads(main);
+    expect(settle).not.toHaveBeenCalled();
+
+    await reads({ ...main, status: "running" });
+    await reads(main);
+    expect(settle).toHaveBeenCalledOnce();
+    expect(settle.mock.contexts[0]).toBe(screen.getByRole("group", { name: "Agent" }));
+    await reads({ ...main });
+    expect(settle).toHaveBeenCalledOnce();
+
+    // It finished while the window was away, so nobody saw it finish.
+    await reads({ ...main, status: "running" });
+    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+    fireEvent(document, new Event("visibilitychange"));
+    // A read already on its way says the same, and doesn't bring the run back.
+    await reads({ ...main, status: "running" });
+    hidden.mockRestore();
+    await reads(main);
+    expect(settle).toHaveBeenCalledOnce();
+
+    await reads({ ...main, status: "running" });
+    document.documentElement.dataset.systemReducedMotion = "true";
+    await reads(main);
+    expect(settle).toHaveBeenCalledOnce();
+  } finally {
+    delete document.documentElement.dataset.systemReducedMotion;
+    Reflect.deleteProperty(Element.prototype, "animate");
+  }
 });
 
 it("shows a child that needs an answer, and says whose thread a message goes to", async () => {
