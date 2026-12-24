@@ -1595,32 +1595,23 @@ impl EngineService {
         fetched: PendingPull,
     ) -> Result<Value, WireError> {
         let PendingPull { handle, page, .. } = fetched;
+        // Capture must not read a file under one name and record it after this
+        // page moved it to another: a large file, or one in a folder that only
+        // changes its case, which the disk still finds under the old name.
+        //
         // A Collections update already admitted under the gate runs before
         // this pull places a page, and none is admitted until the pull is
         // between pages or done. Fetching does not enter this gate.
-        let collections = self.reconciles_collections_itself(open);
-        // Capture must not read a large file under one name and record it
-        // after this page moved it to another.
-        let large_files = open
-            .actor
-            .can_track_large_files()
-            .await
-            .map_err(map_runtime)?;
-        let capture = if collections || large_files {
-            let cancellation = OperationCancellation::new(ctx);
-            Some(tokio::select! {
-                biased;
-                () = cancellation.token.cancelled() => return Err(cancellation.interruption("sync.applyPull")),
-                guard = open.capture_apply_gate.lock() => guard,
-            })
-        } else {
-            None
+        let cancellation = OperationCancellation::new(ctx);
+        let capture = tokio::select! {
+            biased;
+            () = cancellation.token.cancelled() => return Err(cancellation.interruption("sync.applyPull")),
+            guard = open.capture_apply_gate.lock() => guard,
         };
-        let pulling = collections.then(|| {
+        let pulling = self.reconciles_collections_itself(open).then(|| {
             open.pulls_in_flight.fetch_add(1, Ordering::SeqCst);
             PullInFlight(&open.pulls_in_flight)
         });
-        let capture = capture.filter(|_| large_files);
         let operation = RelayOperation::ApplyPull {
             workspace_id: open.workspace_id.clone(),
             page: Arc::clone(&page),

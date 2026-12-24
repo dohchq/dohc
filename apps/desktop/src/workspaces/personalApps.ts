@@ -37,6 +37,7 @@ import {
 } from "./localDatasetApps";
 import type { OwnerDatasetData } from "./remoteDataset";
 import { createServerDatasetApps, localDatasetAppId } from "./serverDatasetApps";
+import { JOINED_BY_ANOTHER_ACCOUNT } from "../ipc/joinedAccountWords";
 import { personalAppsAllowed } from "./shareViewMarker";
 import { recordedShareSelector } from "./shareViewRecords";
 import type { OfferedFile, sendShareProposal } from "./shareProposalRelay";
@@ -538,6 +539,8 @@ export function createPersonalAppPublication<
   },
 >(deps: {
   stateDir(): string;
+  /** Whether another account than the one that received this share is signed in. */
+  receivedByAnotherAccount(workspace: Workspace): Promise<boolean>;
   hostFor(
     workspace: Workspace,
     signal: AbortSignal,
@@ -760,6 +763,11 @@ export function createPersonalAppPublication<
     operation: Operation,
     agent: ApprovalAgent | null,
   ) => {
+    // Personal apps belong to the account that received the share.
+    if (await deps.receivedByAnotherAccount(operation.workspace))
+      throw new Error(JOINED_BY_ANOTHER_ACCOUNT);
+    operation.assertCurrent();
+    operation.signal.throwIfAborted();
     if (input.action === "offer") return offer(operation, input);
     if (!personalAppsAllowed(operation.workspace.shareView)) return null;
     if (input.action !== "personalFolder") return handler(input, callerKey, operation, agent);

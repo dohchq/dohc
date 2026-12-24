@@ -65,7 +65,6 @@ import { CHATS_METHOD, type Request } from "@dohc/workspace-engine-client";
 import { ChatsLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { GENERAL_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
 import type { DatasetDefinition } from "@dohc/security-contract/dataset";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import {
@@ -558,7 +557,7 @@ describe("CLI socket server", () => {
         return objectId === "object_tracked" ? "tracked.md" : null;
       },
       async listMoments() {
-        return [moments.summary];
+        return { changes: [moments.summary], more: false };
       },
       async readMoment(momentId) {
         return momentId === moments.detail.id ? moments.detail : null;
@@ -3232,6 +3231,15 @@ describe("CLI socket server", () => {
       await invokeAny("canvasRemove", { ...owner(), widgetId: list.id, revision });
       expect(writes).toBe(2);
       expect((await saved()).cards).toEqual([movedNote]);
+    });
+
+    it("refuses to change a canvas whose layout file isn't UTF-8", async () => {
+      const bytes = Buffer.from(JSON.stringify({ ...layout, title: "José" }), "latin1");
+      await writeFile(target, bytes);
+      const widget = { ...owner(), widgetId: list.id, revision: await revisionOf(list.id) };
+      await expect(invokeAny("canvasRemove", widget)).rejects.toThrow("UTF-8");
+      expect(writes).toBe(0);
+      expect(await readFile(target)).toEqual(bytes);
     });
 
     it("refuses a widget of another canvas, the Room, web pages and cards it does not know", async () => {
@@ -6774,7 +6782,7 @@ describe("CLI socket server", () => {
         return objectId === "object_scoped" ? "scoped.md" : null;
       },
       async listMoments() {
-        return [scopedMoments.summary];
+        return { changes: [scopedMoments.summary], more: false };
       },
       async readMoment(momentId) {
         return momentId === scopedMoments.detail.id ? scopedMoments.detail : null;
@@ -6794,15 +6802,14 @@ describe("CLI socket server", () => {
       "scoped.md",
     ]);
 
-    const listMomentsSpy = vi
-      .spyOn(scopedContext, "listMoments")
-      .mockImplementation(async (args) =>
-        [
-          scopedMoments.summary,
-          { ...scopedMoments.summary, id: "scoped-2", recordedAtMs: SERVER_NOW_MS },
-          { ...scopedMoments.summary, id: "scoped-3", recordedAtMs: SERVER_NOW_MS - 1 },
-        ].slice(0, args.limit),
-      );
+    const listMomentsSpy = vi.spyOn(scopedContext, "listMoments").mockResolvedValue({
+      changes: [
+        scopedMoments.summary,
+        { ...scopedMoments.summary, id: "scoped-3" },
+        { ...scopedMoments.summary, id: "scoped-2" },
+      ],
+      more: false,
+    });
     const limitedMoments = await invoke("moments", {
       cwd: scopedRoot,
       actor: "agent",
@@ -6818,6 +6825,35 @@ describe("CLI socket server", () => {
       totalAvailable: 3,
       hasMore: true,
     });
+    // Changes at one time keep History's order, so the last one is where the next answer starts.
+    listMomentsSpy.mockResolvedValue({
+      changes: [
+        { ...scopedMoments.summary, id: "scoped-3" },
+        { ...scopedMoments.summary, id: "scoped-2" },
+      ],
+      more: true,
+    });
+    const older = await invoke("moments", {
+      cwd: scopedRoot,
+      actor: "agent",
+      sinceMs: 5,
+      before: scopedMoments.summary.id,
+    });
+    expect(listMomentsSpy).toHaveBeenLastCalledWith({
+      limit: 500,
+      sinceMs: 5,
+      before: scopedMoments.summary.id,
+    });
+    expect(older).toMatchObject({
+      changes: [{ id: "scoped-3" }, { id: "scoped-2" }],
+      count: 2,
+      totalAvailable: 3,
+      hasMore: true,
+    });
+    listMomentsSpy.mockResolvedValue({ status: "before-unavailable" });
+    await expect(
+      invoke("moments", { cwd: scopedRoot, actor: "agent", before: "gone" }),
+    ).rejects.toThrow("can't continue from the change in before");
     await expect(
       invoke("moments", {
         cwd: scopedRoot,
@@ -7662,69 +7698,29 @@ describe("CLI socket server", () => {
     }
     const args = () => ({ cwd: workspaceRoot, actor: "agent" as const });
 
-    it("posts and replies in a Group at Comment, and refuses General and View", async () => {
-      const group = await store!.createChannel({
+    it("takes no post, and still reads", async () => {
+      await store!.createChannel({
         workspaceId: WORKSPACE_ID,
         name: "Launch team",
         kind: "channel",
         type: "both",
       });
-      const general = await store!.ensureGeneralChannel({ workspaceId: WORKSPACE_ID });
-      // The engine names General by its fixed wire id; this store numbers it.
-      const wireId = store!.getChannelWireId.bind(store);
-      vi.spyOn(store!, "getChannelWireId").mockImplementation(async (input) =>
-        input.channelId === general.id ? GENERAL_CHANNEL_WIRE_ID : await wireId(input),
-      );
-      joinAs("comment");
-      const posted = await invoke("post", {
+      const post = {
         ...args(),
         group: "Launch team",
         attachments: [],
         needsDecision: false,
         body: "Agent here",
-      });
-      expect(posted.group).toMatchObject({ name: "Launch team" });
-      const replied = await invoke("reply", {
-        ...args(),
-        thread: posted.threadId,
-        attachments: [],
-        needsDecision: false,
-        body: "And a reply",
-      });
-      expect(replied.threadId).toBe(posted.threadId);
-      expect(
-        (await store!.listChannelThreads({ workspaceId: WORKSPACE_ID, channelId: group.id }))
-          .length,
-      ).toBe(1);
-      await expect(
-        invoke("post", {
-          ...args(),
-          group: "general",
-          attachments: [],
-          needsDecision: false,
-          body: "Hi all",
-        }),
-      ).rejects.toThrow("In a joined workspace you can post in Groups and comment on files only.");
-      expect(
-        await store!.listChannelThreads({ workspaceId: WORKSPACE_ID, channelId: general.id }),
-      ).toEqual([]);
-      joinAs("view");
-      await expect(
-        invoke("post", {
-          ...args(),
-          group: "Launch team",
-          attachments: [],
-          needsDecision: false,
-          body: "At View",
-        }),
-      ).rejects.toThrow("Only people who can comment post here.");
-      // Reading stays open at every level, and marks the thread read.
+      };
+      const posted = await invoke("post", post);
+      for (const access of ["edit", "comment", "view"] as const) {
+        joinAs(access);
+        await expect(invoke("post", post), access).rejects.toThrow("Your membership ended.");
+      }
       await expect(
         invoke("show", { ...args(), target: posted.threadId, peek: false }),
       ).resolves.toMatchObject({ thread: { id: posted.threadId } });
     });
-
-    // Its links would name this computer's view, which no one else can open.
 
     it("refuses the writes a member cannot make with one reason each", async () => {
       joinAs("edit");
@@ -8066,6 +8062,27 @@ describe("CLI socket server", () => {
       workspaceId: WORKSPACE_ID,
       objectId: "object_commented",
     });
+  });
+
+  it("reads every message of a conversation too long to show as one document", async () => {
+    const thread = await context.store.createThread({
+      workspaceId: WORKSPACE_ID,
+      linkedFile: { objectId: "object_commented", pathHint: "notes/commented.md" },
+    });
+    const bodies = ["a", "b", "c"].map((letter) => letter.repeat(20 * 1024));
+    for (const body of bodies) {
+      await context.store.sendMessage({
+        authorActorKey: null,
+        workspaceId: WORKSPACE_ID,
+        threadId: thread.id,
+        author: { kind: "human", displayName: "Sam" },
+        body,
+      });
+    }
+    const read = await invoke("chat", { cwd: workspaceRoot, actor: "agent", threadId: thread.id });
+    if (!read.ok || !("thread" in read)) throw new Error("expected a thread");
+    expect(read.messages.map((message) => message.body)).toEqual(bodies);
+    expect(read.projection.text).toContain("too long to show as one document");
   });
 
   it("joins the sync a read of the same target started, and starts its own for another target", async () => {

@@ -7,8 +7,8 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { createAppRunner, createWorkspaceApps } from "../../apps/appStore";
 import { createScopedEnds } from "../../pages/pageLive";
-import { A, answerLaunch, appServer, signedIn, version } from "../../server/testApps";
-import { deferred, type Answer } from "../../server/testServer";
+import { A, answerLaunch, signedIn, version } from "../../server/testApps";
+import { deferred, testServer, type Answer } from "../../server/testServer";
 import { createReadCache, type View, type ViewState } from "../../server/workspaceData";
 import { canvasSources, type Canvas } from "./sources";
 
@@ -24,7 +24,7 @@ const scope = { workspace: "ws-1", instance: "4" };
 const tapped = { t0: expect.stringMatching(/^\d+$/) };
 
 function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], android = false) {
-  const server = appServer();
+  const server = testServer();
   const session = new AbortController();
   const signIn = signedIn(server, () => !session.signal.aborted);
   const runner = createAppRunner();
@@ -42,7 +42,6 @@ function setup(cards: Canvas["cards"] = [{ id: "one", reference: ref(1) }], andr
     workspaceId,
     instance: 4,
     isOpen: () => true,
-    joined: false,
     state: <T>(view: View<T>): ViewState<T> => ({
       value: (held.get(view.id) as T | undefined) ?? null,
       loading: false,
@@ -458,6 +457,18 @@ it("opens each saved page by placement without any work lookups", async () => {
   await s.open("two");
   expect(openBrowserAsync.mock.calls).toEqual([[one.browser.url], [two.browser.url]]);
   expect(s.server.calls).toEqual([]);
+  close();
+});
+
+it("treats a work card from a newer dohc as work even when it carries a browser field", async () => {
+  const card = { id: "one", reference: ref(1), browser: { url: "not an address" } };
+  const s = setup([card]);
+  s.server.on("POST", path, reply({ [ref(1)]: list }));
+  const close = s.start();
+  await vi.waitFor(() => expect(s.source("one")).toEqual({ kind: "list", name: "Stock" }));
+  await s.open("one");
+  expect(s.openList).toHaveBeenCalled();
+  expect(s.loadBrowser).not.toHaveBeenCalled();
   close();
 });
 

@@ -6,13 +6,15 @@ import {
   onNewestPage,
   placeCards,
   placement,
+  moveCards,
+  movedBack,
   removeCard,
   restoreCard,
   savedView,
   startView,
   tableView,
 } from "./canvasPlacement";
-import { beforeTidy, freeSpace, viewport, tidyCards } from "./stageGeometry";
+import { freeSpace, viewport, tidyCards } from "./stageGeometry";
 
 const center = { x: 700, y: 400 };
 const size = { width: 1400, height: 780 };
@@ -409,6 +411,29 @@ it("doesn't restore a widget that is already back with the same settings", () =>
   expect(restoreCard(readded, card)).toBe(readded);
 });
 
+it("raises moved widgets above the rest, stacked among themselves as they were", () => {
+  const card = (z: number) => ({
+    id: crypto.randomUUID(),
+    reference: "browser" as const,
+    browser: { url: "https://example.com/" },
+    bounds: { x: 0, y: 0, width: 400, height: 300 },
+    z,
+  });
+  const [top, low, still] = [card(7), card(2), card(9)];
+  const layout = { ...newCanvas("Fair"), cards: [top, low, still] };
+  const to = (x: number) => ({ x, y: 50, width: 400, height: 300 });
+  const places = new Map([
+    [top.id, to(10)],
+    [low.id, to(20)],
+  ]);
+  expect(moveCards(layout, places).cards).toEqual([
+    { ...top, bounds: to(10), z: 11 },
+    { ...low, bounds: to(20), z: 10 },
+    still,
+  ]);
+  expect(moveCards(layout, new Map([["thread:1", to(30)]]))).toBe(layout);
+});
+
 it("leaves a layout alone when the card to remove isn't there", () => {
   const { layout } = shopWithTwoTables();
   expect(removeCard(layout, crypto.randomUUID())).toBe(layout);
@@ -525,10 +550,15 @@ it("shares one running limit, closing another canvas's least recent view before 
   expect(startView([b1, b2], view("b", "3"), 2, null)).toEqual([b2, view("b", "3")]);
 });
 
-it("puts a tidied widget back only while it lies where Tidy left it", () => {
-  const move = { from: { x: 300, y: 40 }, to: { x: 0, y: 0 } };
-  const resized = { x: 0, y: 0, width: 500, height: 400 };
-  expect(beforeTidy(resized, move)).toEqual({ ...resized, x: 300, y: 40 });
-  expect(beforeTidy({ ...resized, y: 8 }, move)).toBeNull();
-  expect(beforeTidy(resized, undefined)).toBeNull();
+it("puts a moved widget back only while it lies where the move left it", () => {
+  const from = { x: 0, y: 0, width: 300, height: 200 };
+  const to = { ...from, x: 300, y: 40 };
+  const resized = { ...from, width: 500 };
+  expect(movedBack(from, from, to)).toEqual(to);
+  // A size chosen since stays with a move, and stops a resize from being undone.
+  expect(movedBack(resized, from, to)).toEqual({ ...to, width: 500 });
+  expect(movedBack({ ...from, y: 8 }, from, to)).toBeNull();
+  const smaller = { ...from, height: 160 };
+  expect(movedBack(from, from, smaller)).toEqual(smaller);
+  expect(movedBack(resized, from, smaller)).toBeNull();
 });

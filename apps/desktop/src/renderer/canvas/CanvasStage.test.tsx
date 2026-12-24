@@ -14,7 +14,7 @@ import type { AppViewEvent } from "../../ipc/bridgeContract";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
 import { widgetSize } from "./canvasPlacement";
 import { fitCamera, viewport, world } from "./stageGeometry";
-import type { Placement } from "./types";
+import type { Bounds, MoveInput, Placement } from "./types";
 
 // A slow run would turn a quick pan into a flick. Tests that flick set their own event times.
 // React reads the clock itself when an event's time is 0.
@@ -31,6 +31,8 @@ afterEach(() => {
 
 const initial = { x: 80, y: -60, zoom: 0.5 };
 const stock = { x: -80, y: 180, width: 500, height: 300 };
+const stockMoved = (to: Partial<Bounds>, input: MoveInput = "drag", from: Bounds = stock) =>
+  [[{ id: "stock", from, to: { ...from, ...to } }], input] as const;
 const placements: Placement[] = [
   { id: "stock", source: { kind: "app", path: "inventory" }, z: 1, bounds: stock },
   { id: "room", source: { kind: "room" }, z: 2, bounds: { ...stock, x: 300 } },
@@ -248,7 +250,7 @@ it("raises without reparenting the guest, previews in world units, and saves onl
   expect(stage.querySelector("article")).toBe(app);
   fireEvent.pointerUp(stage, next);
   expect(move).toHaveBeenCalledTimes(1);
-  expect(move).toHaveBeenCalledWith("stock", { ...stock, x: 20, y: 108 });
+  expect(move).toHaveBeenCalledWith(...stockMoved({ x: 20, y: 108 }));
   expect(app.style.transform).toBe(saved);
   doubleClick(grip, stage);
   expect(input.closest("[inert]")).toBeTruthy();
@@ -264,7 +266,9 @@ it("holds the opposite corner when clamped and discards interrupted moves", () =
   const corner = app.querySelector("[data-cv-edge=nw]")!;
   fireEvent.pointerDown(corner, press);
   fireEvent.pointerUp(stage, { ...press, clientX: 600, clientY: 600 });
-  expect(move).toHaveBeenCalledWith("stock", { x: 180, y: 320, width: 240, height: 160 });
+  expect(move).toHaveBeenCalledWith(
+    ...stockMoved({ x: 180, y: 320, width: 240, height: 160 }, "resize"),
+  );
   for (const interrupt of [
     () => fireEvent.pointerCancel(stage, next),
     () => fireEvent.keyDown(grip, { key: "Escape" }),
@@ -295,9 +299,9 @@ it("pans the paper while preserving body scroll and text input, with keyboard co
   fireEvent.pointerUp(stage, { ...next, button: 1 });
   expect(onCamera).toHaveBeenLastCalledWith({ ...initial, x: 125, y: -76 });
   fireEvent.keyDown(grip, { key: "ArrowLeft", shiftKey: true });
-  expect(move).toHaveBeenCalledWith("stock", { ...stock, x: -81 });
+  expect(move).toHaveBeenCalledWith(...stockMoved({ x: -81 }, "key"));
   fireEvent.keyDown(grip, { key: "ArrowDown", altKey: true });
-  expect(move).toHaveBeenCalledWith("stock", { ...stock, height: 308 });
+  expect(move).toHaveBeenCalledWith(...stockMoved({ height: 308 }, "key"));
 });
 
 it("zooms with a plain wheel at the pointer and leaves scrolling inside widgets alone", () => {
@@ -439,11 +443,9 @@ it("previews pan and drag imperatively without re-rendering CanvasStage or rewri
     clientX: press.clientX + 40,
     clientY: press.clientY + 20,
   });
-  expect(move).toHaveBeenCalledWith("stock", {
-    ...stock,
-    x: stock.x + 40 / initial.zoom,
-    y: stock.y + 20 / initial.zoom,
-  });
+  expect(move).toHaveBeenCalledWith(
+    ...stockMoved({ x: stock.x + 40 / initial.zoom, y: stock.y + 20 / initial.zoom }),
+  );
   expect(app.style.transform).toBe(saved);
 });
 
@@ -463,7 +465,7 @@ it("lines a dragged widget up with its neighbor, saves what it shows and clears 
   expect(stageCommits).not.toHaveBeenCalled();
   fireEvent.pointerUp(stage, nearRoom);
   expect(guide("x").hidden).toBe(true);
-  expect(move).toHaveBeenCalledExactlyOnceWith("stock", { ...stock, x: 300, y: 260 });
+  expect(move).toHaveBeenCalledExactlyOnceWith(...stockMoved({ x: 300, y: 260 }));
 });
 
 it("turns snapping off and on with the modifier while the pointer stays still", () => {
@@ -477,7 +479,7 @@ it("turns snapping off and on with the modifier while the pointer stays still", 
   expect(app.style.transform).toBe("translate(300px, 260px)");
   fireEvent.keyDown(grip, { key: "Control", ctrlKey: true });
   fireEvent.pointerUp(stage, { ...nearRoom, ctrlKey: true });
-  expect(move).toHaveBeenCalledExactlyOnceWith("stock", { ...stock, x: 290, y: 260 });
+  expect(move).toHaveBeenCalledExactlyOnceWith(...stockMoved({ x: 290, y: 260 }));
 });
 
 it("uses Command for exact placement on macOS", () => {
@@ -501,7 +503,7 @@ it("never moves a widget to a neighbor on a click or an arrow key", () => {
   fireEvent.pointerUp(stage, press);
   expect(move).not.toHaveBeenCalled();
   fireEvent.keyDown(grip, { key: "ArrowDown" });
-  expect(move).toHaveBeenCalledExactlyOnceWith("stock", { ...stock, y: 188 });
+  expect(move).toHaveBeenCalledExactlyOnceWith(...stockMoved({ y: 188 }, "key"));
 });
 
 it("snaps a resized edge without moving the opposite one", () => {
@@ -512,7 +514,7 @@ it("snaps a resized edge without moving the opposite one", () => {
   // One gap before the Room is 280, so the widget is 360 wide.
   expect(app.style.width).toBe("360px");
   fireEvent.pointerUp(stage, to);
-  expect(move).toHaveBeenCalledExactlyOnceWith("stock", { ...stock, width: 360 });
+  expect(move).toHaveBeenCalledExactlyOnceWith(...stockMoved({ width: 360 }, "resize"));
 });
 
 it("lifts a widget only for a real move and settles it from the scale on screen", () => {
@@ -567,9 +569,9 @@ it("keeps a dragged card at its committed drop position even when the parent re-
           activeId="stock"
           expandedId={null}
           onFocus={vi.fn()}
-          onMove={(id, bounds) =>
+          onMove={([move]) =>
             setItems((current) =>
-              current.map((item) => (item.id === id ? { ...item, bounds } : item)),
+              current.map((item) => (item.id === move!.id ? { ...item, bounds: move!.to } : item)),
             )
           }
           onCamera={vi.fn()}
@@ -628,7 +630,7 @@ it("follows a neighbor that moves mid-drag, so the release lands where the widge
   expect(app.style.transform).toBe("translate(290px, 260px)");
   expect(stage.querySelector("[data-cv-guide]:not([hidden])")).toBeNull();
   fireEvent.pointerUp(stage, nearRoom);
-  expect(onMove).toHaveBeenCalledExactlyOnceWith("stock", { ...stock, x: 290, y: 260 });
+  expect(onMove).toHaveBeenCalledExactlyOnceWith(...stockMoved({ x: 290, y: 260 }));
 });
 
 it("saves nothing when a widget snaps back to where it started at a fractional zoom", () => {
@@ -818,7 +820,7 @@ it("sizes edges from the plane's handle step without setting it on the plane", a
   const css = (await import("./stage.css?raw")).default;
   for (const step of ["1.25", "1.5", "1.75", "2", "2.25", "2.5"])
     expect(css).toContain(
-      `.cv-plane[data-cv-handle="${step}"] .cv-edge {\n  --cv-handle: ${step};`,
+      `.cv-plane[data-cv-handle="${step}"] :is(.cv-edge, [data-cv-selected]) {\n  --cv-handle: ${step};`,
     );
   expect(css).not.toMatch(/\.cv-plane\s*\{[^}]*--cv-handle/);
 });
@@ -894,7 +896,14 @@ it("offers Reset size only on a resized widget and keeps the grip's full instruc
   rerender(stage({ x: 10, y: 20, width: width + 80, height }));
   fireEvent.click(settings);
   fireEvent.click(screen.getByRole("menuitem", { name: "Reset size", hidden: true }));
-  expect(onMove).toHaveBeenCalledWith("stock", { x: 10, y: 20, width, height });
+  expect(onMove).toHaveBeenCalledWith(
+    ...stockMoved({ x: 10, y: 20, width, height }, "resize", {
+      x: 10,
+      y: 20,
+      width: width + 80,
+      height,
+    }),
+  );
   const grip = screen.getByRole("group", { name: "stock" });
   expect(grip.title).toBe("Double-click to expand");
   expect(grip.getAttribute("aria-description")).toContain("Alt plus arrow keys to resize");
@@ -1335,5 +1344,5 @@ it("offers a move only on the widgets that can move", () => {
   fireEvent.pointerUp(grip("room"), { button: 0, clientX: 90, clientY: 0, pointerId: 1 });
   expect(move).not.toHaveBeenCalled();
   fireEvent.keyDown(grip("stock"), { key: "ArrowRight" });
-  expect(move).toHaveBeenCalledExactlyOnceWith("stock", { ...stock, x: stock.x + 8 });
+  expect(move).toHaveBeenCalledExactlyOnceWith(...stockMoved({ x: stock.x + 8 }, "key"));
 });

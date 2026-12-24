@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Bounds } from "./types";
+import { sameBounds } from "./canvasPlacement";
+import type { Bounds, Move } from "./types";
 import { markUnsentSharedMoves } from "./unsentSharedMoves";
 
 // How long nudges must pause before they are sent as one move. The first goes at once.
 const QUIET_MS = 500;
 
-const same = (a: Bounds, b: Bounds) =>
-  a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
-const unmoved = (a: Bounds | undefined, b: Bounds | undefined) => (a && b ? same(a, b) : a === b);
+const unmoved = (a: Bounds | undefined, b: Bounds | undefined) =>
+  a && b ? sameBounds(a, b) : a === b;
 
 interface Input {
   // Off, nothing is sent and every widget shows where the owner's canvas has it.
@@ -16,8 +16,8 @@ interface Input {
   shownBounds(id: string): Bounds | undefined;
   // Where the last read of the owner's canvas has a widget.
   savedBounds(id: string): Bounds | undefined;
-  // False when the widget changed since `from`.
-  send(id: string, from: Bounds, to: Bounds): Promise<boolean>;
+  // Makes every move or none. False when a widget changed since its `from`.
+  send(moves: Move[]): Promise<boolean>;
   // Brings the owner's canvas in and reads it again. Fails when either does.
   refresh(): Promise<unknown>;
   onChanged(): void;
@@ -28,8 +28,9 @@ interface Input {
  * Moves on a canvas someone shared. A widget shows where this person put it at once, while the
  * server is asked, and stays there until a copy of the canvas read after the server's answer
  * takes over. Each move is asked for from the place this person moved the widget from, so one the
- * owner moved meanwhile is refused. One request goes at a time. Moves made just before leaving
- * the canvas are still sent, and closing the window or opening another workspace waits for them.
+ * owner moved meanwhile is refused. Widgets moved together go in one request, and one request
+ * goes at a time. Moves made just before leaving the canvas are still sent, and closing the
+ * window or opening another workspace waits for them.
  */
 export function useSharedMoves(input: Input) {
   const latest = useRef(input);
@@ -39,7 +40,8 @@ export function useSharedMoves(input: Input) {
     // Where each widget shows until a read of the canvas takes over.
     shown: new Map<string, Bounds>(),
     // Where this person wants each widget and where they moved it from, not yet sent.
-    wanted: new Map<string, { from: Bounds; to: Bounds }>(),
+    // Widgets last moved together share a batch.
+    wanted: new Map<string, Move & { batch: symbol }>(),
     // Widgets the server moved, until the canvas is read again.
     accepted: new Set<string>(),
     // The same after that read failed, with where the last copy has each one.
@@ -81,46 +83,67 @@ export function useSharedMoves(input: Input) {
             await new Promise((done) => setTimeout(done, wait));
             if (!current()) return;
           }
-          const { from, to } = s.wanted.get(id)!;
-          s.wanted.delete(id);
-          if (same(from, to)) {
-            if (!s.accepted.has(id) && !s.late.has(id)) release([id]);
-            continue;
+          const { batch } = s.wanted.get(id)!;
+          const moves = [];
+          for (const { id, from, to, batch: other } of s.wanted.values()) {
+            if (other !== batch) continue;
+            s.wanted.delete(id);
+            if (!sameBounds(from, to)) moves.push({ id, from, to });
+            else if (!s.accepted.has(id) && !s.late.has(id)) release([id]);
           }
-          const copy = latest.current.savedBounds(id);
-          // The server has it at `from`, which the copy here has yet to show.
-          const ahead = s.accepted.has(id) || (s.late.has(id) && unmoved(s.late.get(id), copy));
-          s.late.delete(id);
+          if (!moves.length) continue;
+          const copies = new Map(moves.map(({ id }) => [id, latest.current.savedBounds(id)]));
+          // The server has these at `from`, which the copy here has yet to show.
+          const ahead = new Set(
+            moves.flatMap(({ id }) =>
+              s.accepted.has(id) || (s.late.has(id) && unmoved(s.late.get(id), copies.get(id)))
+                ? [id]
+                : [],
+            ),
+          );
+          for (const { id } of moves) s.late.delete(id);
           let moved = false;
           let failure: { error: unknown } | undefined;
           try {
-            moved = await latest.current.send(id, from, to);
+            moved = await latest.current.send(moves);
           } catch (error) {
             failure = { error };
           }
           if (!current()) return;
           if (moved) {
-            s.accepted.add(id);
+            for (const { id } of moves) s.accepted.add(id);
             continue;
           }
-          // An answer can be lost after the server made the move, so look before saying it failed.
-          s.accepted.delete(id);
+          // An answer can be lost after the server made the moves, so look before saying it failed.
+          for (const { id } of moves) s.accepted.delete(id);
           const read = await latest.current.refresh().then(
             () => true,
             () => false,
           );
           if (!current()) return;
-          const now = latest.current.savedBounds(id);
-          if (failure && read && now && same(now, to)) {
-            if (!s.wanted.has(id)) release([id]);
+          const made = moves.every(({ id, to }) => unmoved(latest.current.savedBounds(id), to));
+          if (failure && read && made) {
+            release(moves.flatMap(({ id }) => (s.wanted.has(id) ? [] : [id])));
             continue;
           }
-          s.wanted.delete(id);
-          if (failure && !read && ahead && unmoved(now, copy)) {
-            s.shown.set(id, from);
-            s.late.set(id, now);
-            setHeld(new Map(s.shown));
-          } else release([id]);
+          // A newer move of one of these started from a place it never got to, so all of that move goes back.
+          const newer = new Set(moves.map(({ id }) => s.wanted.get(id)?.batch));
+          const along = [...s.wanted.values()].filter(({ batch }) => newer.has(batch));
+          for (const { id, from } of new Map([...along, ...moves].map((m) => [m.id, m])).values()) {
+            s.wanted.delete(id);
+            const now = latest.current.savedBounds(id);
+            if (s.accepted.has(id) || (s.late.has(id) && unmoved(s.late.get(id), now))) {
+              // The server has this one at `from`, until a read takes over.
+              s.shown.set(id, from);
+              setHeld(new Map(s.shown));
+              continue;
+            }
+            if (failure && !read && ahead.has(id) && unmoved(now, copies.get(id))) {
+              s.shown.set(id, from);
+              s.late.set(id, now);
+              setHeld(new Map(s.shown));
+            } else release([id]);
+          }
           if (failure) latest.current.onFailed(failure.error);
           else latest.current.onChanged();
         }
@@ -144,16 +167,22 @@ export function useSharedMoves(input: Input) {
   }, [release]);
 
   const move = useCallback(
-    (id: string, to: Bounds) => {
+    (moves: readonly Pick<Move, "id" | "to">[]) => {
       if (!latest.current.enabled) return;
       const s = state.current;
-      const from = s.wanted.get(id)?.from ?? s.shown.get(id) ?? latest.current.shownBounds(id);
-      if (!from) return;
+      const batch = Symbol();
+      const wanted = moves.flatMap(({ id, to }) => {
+        const from = s.wanted.get(id)?.from ?? s.shown.get(id) ?? latest.current.shownBounds(id);
+        return from ? [{ id, from, to, batch }] : [];
+      });
+      if (!wanted.length) return;
       const now = performance.now();
       if (now - s.movedAt < QUIET_MS) s.sendAt = now + QUIET_MS;
       s.movedAt = now;
-      s.wanted.set(id, { from, to });
-      s.shown.set(id, to);
+      for (const move of wanted) {
+        s.wanted.set(move.id, move);
+        s.shown.set(move.id, move.to);
+      }
       markUnsentSharedMoves(s, true);
       setHeld(new Map(s.shown));
       void run();

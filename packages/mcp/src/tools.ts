@@ -1,3 +1,4 @@
+import { NOT_UTF8_IMPORT, utf8Text } from "@dohc/workspace-contracts/file-text";
 import { HistoryOperationId } from "@dohc/workspace-contracts/history-operation";
 import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from "@modelcontextprotocol/sdk/shared/stdio.js";
 import {
@@ -74,7 +75,12 @@ import {
 import { sendCliRequest } from "@dohc/cli/client";
 import { DohcCliError } from "@dohc/cli/errors";
 import { OwnerAppPublicationRequest, PERSONAL_APP_ACTIONS } from "@dohc/cli/app-publication";
-import { DATASET_CAPABILITIES, ReceivedListRequest, DatasetRequest } from "@dohc/cli/dataset";
+import {
+  DATASET_CAPABILITIES,
+  DatasetCallRequest,
+  DatasetRequest,
+  ReceivedListRequest,
+} from "@dohc/cli/dataset";
 import { BROWSER_CAPABILITIES, BrowserRequest } from "@dohc/cli/browser";
 import {
   CLI_PROTOCOL_VERSION,
@@ -162,7 +168,8 @@ export const MCP_TOOL_CAPABILITIES = distinct(
     dohc_end_share: ["share.grant.revoke"],
     dohc_list_automations: ["automation.list"],
     dohc_switch_automation: ["automation.switch"],
-    dohc_dataset: Object.values(DATASET_CAPABILITIES),
+    dohc_dataset: [...new Set(Object.values(DATASET_CAPABILITIES))],
+    dohc_call: [DATASET_CAPABILITIES.call],
     dohc_collection_access: [DATASET_CAPABILITIES.describe, DATASET_CAPABILITIES.invoke],
     dohc_publish_app: Object.values(APP_PUBLICATION_CAPABILITIES),
     dohc_list_workspaces: ["workspace.list"],
@@ -1758,6 +1765,7 @@ export async function listChanges(
     includeFiles?: boolean;
     path?: string;
     pathPrefix?: string;
+    before?: string;
   } = {},
 ) {
   return requestCli(ctx, "moments", {
@@ -2463,7 +2471,8 @@ export async function importData(
     };
   }
 
-  const body = await readFile(sourceRel.absolute, "utf8");
+  const body = utf8Text(await readFile(sourceRel.absolute));
+  if (body === null) return { ok: false as const, reason: NOT_UTF8_IMPORT };
   const { createSqliteEngine } = await import("@dohc/sqlite-worker");
   const engine = await createSqliteEngine();
   const result = await engine.materializeImport({
@@ -2857,10 +2866,13 @@ export async function publishApp(ctx: ToolContext, input: unknown) {
 }
 
 /** Dataset authority comes from the owning desktop attachment. A received canvas uses the lists it includes by ID, which the desktop and the relay check. */
-export async function dataset(ctx: ToolContext, input: unknown, signal?: AbortSignal) {
-  const parsed = (ctx.shareAccess === undefined ? DatasetRequest : ReceivedListRequest).safeParse(
-    input,
-  );
+export async function dataset(
+  ctx: ToolContext,
+  input: unknown,
+  signal?: AbortSignal,
+  request: typeof DatasetRequest | typeof DatasetCallRequest = DatasetRequest,
+) {
+  const parsed = (ctx.shareAccess === undefined ? request : ReceivedListRequest).safeParse(input);
   if (!parsed.success) {
     const datasetPathIssue = parsed.error.issues.find(
       (issue) => issue.path[0] === "datasetPath" && issue.code === "custom",

@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { appOperations } from "./phoneApps";
 import {
   A,
-  appServer,
   ACTION,
   answerLaunch,
   B,
@@ -13,10 +12,11 @@ import {
   TOKEN,
   version,
 } from "./testApps";
+import { testServer } from "./testServer";
 
 const signal = new AbortController().signal;
 function setup() {
-  const server = appServer();
+  const server = testServer();
   return { server, ops: appOperations(signedIn(server).client, "ws-1", signal) };
 }
 
@@ -43,10 +43,6 @@ describe("the phone's app operations", () => {
     const { server, ops } = setup();
     const review = {
       ...version(B, false, "events/signup", "owner"),
-      member: undefined,
-      author: null,
-      consent: null,
-      scopeDigest: null,
       revocable: false,
       createdAtMs: 1_700_000_000_000,
       publishedByAgent: null,

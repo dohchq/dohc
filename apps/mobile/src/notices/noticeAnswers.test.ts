@@ -215,6 +215,7 @@ describe("answering a Notice's question in its row", () => {
     signedOut.signOut();
     expect(await signedOut.editor.submit(visitOf(signedOut.editor), "Yes")).toEqual({
       kind: "stale",
+      unsent: true,
     });
     expect(signedOut.editor.open("relay:n1")).toBe(false);
 

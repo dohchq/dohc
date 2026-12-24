@@ -14,6 +14,7 @@ import {
 import { isChatShareAccessValue } from "@dohc/security-contract/share-grant";
 import { parseListedReach, type ListedReach } from "@dohc/security-contract/listed-reach";
 import { relayRequest } from "./relayRequest";
+import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
 import { isSharedCollectionFolders } from "./shareViewRecords";
 import { isRecord } from "@dohc/workspace-core/records";
 
@@ -78,6 +79,14 @@ export class ShareSelectorInvalidError extends Error {
   constructor(readonly shareId: string) {
     super(`The relay did not describe share ${shareId} in a readable way.`);
     this.name = "ShareSelectorInvalidError";
+  }
+}
+
+/** The relay says this account holds no such share, without saying its access was removed. */
+export class ShareNotHeldError extends Error {
+  constructor() {
+    super("Share access request failed (404)");
+    this.name = "ShareNotHeldError";
   }
 }
 
@@ -237,9 +246,10 @@ export async function fetchShareViewAccess(input: {
       // Only a removed grant ends the share. Any other 404 is a failed request.
       404: async (refused) => {
         const body: unknown = await refused.json();
-        return isRecord(body) && body.code === "share_access_removed"
-          ? new ShareUnavailableError()
-          : new Error("Share access request failed (404)");
+        const code = isRecord(body) ? body.code : undefined;
+        if (code === "share_access_removed") return new ShareUnavailableError();
+        if (code === "not_found") return new ShareNotHeldError();
+        return new Error("Share access request failed (404)");
       },
     },
     label: "Share access request",
@@ -262,6 +272,26 @@ export async function fetchShareViewAccess(input: {
       ? { fromLink: body.fromLink }
       : {}),
   };
+}
+
+/**
+ * Whether a share still stands after the relay refused one of its reads. Every
+ * refused read is the same 404, and so can be a file the owner saved
+ * again, so only the grant's own route tells the two apart. Throws when it
+ * can't say, such as in an outage: that never ends a share.
+ */
+export async function shareStillStands(input: {
+  relay: SyncRelayConnection;
+  shareId: string;
+}): Promise<boolean> {
+  try {
+    // The copy's other work waits behind this answer.
+    await fetchShareViewAccess({ ...input, signal: AbortSignal.timeout(RELAY_FETCH_TIMEOUT_MS) });
+    return true;
+  } catch (error) {
+    if (error instanceof ShareUnavailableError || error instanceof ShareNotHeldError) return false;
+    throw error;
+  }
 }
 
 /**

@@ -45,6 +45,7 @@ import {
 import { RetrievalKind, WorkspaceSearchInput } from "@dohc/workspace-contracts/retrieval";
 import type { CapabilityId } from "@dohc/workspace-contracts/capabilities";
 import { z } from "zod";
+import { en } from "zod/locales";
 import {
   CHAT_WATCH_TIMEOUT_MS,
   CHAT_WATCH_MAX_TIMEOUT_MS,
@@ -82,12 +83,17 @@ import { BROWSER_CAPABILITIES, BrowserRequest } from "./browser";
 import {
   DATASET_CAPABILITIES,
   type CliDatasetRequest,
+  DatasetCallRequest,
   DatasetRequest,
   ReceivedListRequest,
   DatasetSchemaChange,
 } from "./dataset";
 import { HistoryOperationId } from "@dohc/workspace-contracts/history-operation";
 import { AccessObjectRef } from "@dohc/workspace-contracts/access";
+
+// Zod sets its English messages as it loads, but the packaged command loses that line, because
+// zod's package says loading it changes nothing. Without them, a refusal is only "Invalid input".
+z.config(en());
 
 interface ParsedCliBase {
   actor: CliActor;
@@ -235,7 +241,7 @@ type CliCommandBody =
       regex: boolean;
     }
   | { verb: "export"; scope: ExportScope; outDir: string }
-  | { verb: "moments"; path?: string; pathPrefix?: string; limit: number }
+  | { verb: "moments"; path?: string; pathPrefix?: string; before?: string; limit: number }
   | { verb: "historyOperation"; operationId: string; cursor?: string }
   | { verb: "versionList"; includeArchived?: boolean }
   | { verb: "versionCompare"; version: string; afterPath?: string }
@@ -822,7 +828,7 @@ const DOCUMENT_VERBS = {
     ],
     notes: [
       "The change lands in the record's frontmatter, and record history attributes it to the agent.",
-      "A Data Collection changes only through its operations, with dohc dataset invoke.",
+      "A Data Collection changes only through its operations, with dohc dataset call.",
     ],
     parse: (input) => {
       const recordPath = parsePath(input, "document set-fields");
@@ -1575,6 +1581,11 @@ const HISTORY_VERBS = {
         value: "count",
         text: "List at most this many changes. The default is 50, the most 500.",
       },
+      {
+        name: "--before",
+        value: "change",
+        text: "List the changes older than this one, by its ID.",
+      },
     ],
     notes: [
       "With a path, list that file's own changes, across its renames. With --path-prefix, list changes inside that folder or App. Each line starts with the change's ID.",
@@ -1589,11 +1600,14 @@ const HISTORY_VERBS = {
       if (pathPrefix !== undefined && !pathPrefix.trim()) {
         fail("--path-prefix must not be empty");
       }
+      const before = lastValue(input, "--before");
+      if (before !== undefined && !before.trim()) fail("--before must not be empty");
       const limit = lastValue(input, "--limit");
       const count = limit === undefined ? 50 : integerFlag(limit, "--limit", { allowZero: false });
       if (count > 500) fail("--limit accepts at most 500");
       return {
         verb: "moments",
+        ...(before !== undefined ? { before } : {}),
         ...(path ? { path } : {}),
         ...(pathPrefix !== undefined ? { pathPrefix } : {}),
         limit: count,
@@ -2160,7 +2174,7 @@ const migrationApproval = "Review the result, then approve it with approveMigrat
 const agentLabelNote =
   "agentLabel is an optional label supplied by the agent. With --as-agent, and always through MCP, agentLabel is recorded as agent-declared. Without it, no agent identity is recorded. Automation runs cannot approve or publish.";
 
-const DATASET_HELP: Record<DatasetRequest["action"], JsonVerbHelp> = {
+const DATASET_HELP: Record<CliDatasetRequest["action"], JsonVerbHelp> = {
   list: { summary: "List Data Collections." },
   describe: {
     summary: "Show a Collection's tables, fields, and operations.",
@@ -2355,8 +2369,18 @@ const DATASET_HELP: Record<DatasetRequest["action"], JsonVerbHelp> = {
     summary: "Approve the rules a Collection runs again as its Owner, without changing them.",
     take: [{ field: "revisionSha256", from: "approval", path: "revisionSha256" }],
   },
+  call: {
+    summary: "Run an approved operation by its name, with fields by their names.",
+    notes: [
+      'For example: {"workspaceId":"...","datasetPath":"tasks/dataset.json","operation":"createTask","input":{"values":{"Title":"Ship it"}},"idempotencyKey":"<new key>"}.',
+      "It runs under the rules approved when it runs, so it needs no describe first. A wrong operation name changes nothing and answers with the ones there are. So does a wrong field or value, where dohc made every operation.",
+      "Where someone wrote the code for any operation, input and answer stay as they are, so fields go by ID and a guess may save. Read that code first.",
+      "Each change needs a new idempotencyKey. When no answer comes, send the same call with the same key and expectedDatasetId, and it saves once. replayed: true means an earlier call with this key saved it, and this one changed nothing.",
+      "expectedDatasetId refuses the call when another Collection now has this path.",
+    ],
+  },
   invoke: {
-    summary: "Run an approved operation.",
+    summary: "Run an approved operation by its ID, under the revision you name.",
     notes: [
       'Use describe to find approved operation IDs and whether each operation is readOnly. Generated create operations take input: { values: { "<fieldId>": value } }; generated edit operations take input: { id, expectedVersion, values: { "<fieldId>": value } } (keyed by field UUIDs).',
       "When place.kind is server, writes (readOnly: false) commit directly on place.host at the returned revision and fail offline rather than queuing. When copy is present, the read ran on a local replica or saved copy; direct relay reads omit copy. Use history with limit 1 for the server's live headRevision.",
@@ -2601,11 +2625,16 @@ const DATASET_VERBS: Record<string, CliVerbSpec> = Object.fromEntries(
       action,
       action,
       "dataset",
-      () => DatasetRequest,
+      () => (action === "call" ? { options: [DatasetCallRequest] } : DatasetRequest),
       DATASET_HELP[action],
       (value) => ({
         verb: "dataset",
-        request: ("datasetId" in value ? ReceivedListRequest : DatasetRequest).parse(value),
+        request: (action === "call"
+          ? DatasetCallRequest
+          : "datasetId" in value
+            ? ReceivedListRequest
+            : DatasetRequest
+        ).parse(value),
       }),
     ),
   ]),

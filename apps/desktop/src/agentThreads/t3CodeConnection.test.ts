@@ -342,9 +342,22 @@ it("keeps canvas links local, rechecks membership and answers only the selected 
     waiting: true,
     questionId: null,
   });
+  // Undo moves a thread only while it is still where that move left it.
+  const moved = { ...bounds, x: 90 };
+  expect(await handlers.moveCanvasThread({ ...target, bounds: moved }, ctx)).toBe(true);
+  const back = { ...target, bounds, from: moved };
+  expect(await handlers.moveCanvasThread(back, ctx)).toBe(true);
+  expect(await handlers.moveCanvasThread(back, ctx)).toBe(false);
+  expect(await handlers.moveCanvasThread({ ...back, linkId: crypto.randomUUID() }, ctx)).toBe(
+    false,
+  );
+  expect(await handlers.listCanvasThreads(scope, ctx)).toEqual([link]);
   canvasExists.mockResolvedValueOnce(false);
   expect(await hasLinks()).toBe(false);
-  await handlers.unlinkCanvasThread(target, ctx);
+  // Redo removes a thread only while it lies where Undo put it back.
+  expect(await handlers.unlinkCanvasThread({ ...target, from: moved }, ctx)).toBeNull();
+  expect(await hasLinks()).toBe(true);
+  expect(await handlers.unlinkCanvasThread({ ...target, from: bounds }, ctx)).not.toBeNull();
   expect(await hasLinks()).toBe(true);
   expect(await start().hasLinks()).toBe(false);
   await expect(
@@ -355,4 +368,17 @@ it("keeps canvas links local, rechecks membership and answers only the selected 
     ctx,
   );
   expect(await start().hasLinks()).toBe(true);
+  // Undo leaves alone a thread someone linked again themselves, and says so by its new id.
+  await handlers.unlinkCanvasThread(target, ctx);
+  const again = await handlers.linkCanvasThread(
+    { ...scope, source: { kind: "existing", threadId: "parent" }, bounds: moved },
+    ctx,
+  );
+  expect(again.id).not.toBe(link.id);
+  expect(
+    await handlers.linkCanvasThread(
+      { ...scope, source: { kind: "undo", linkId: link.id }, bounds },
+      ctx,
+    ),
+  ).toEqual(again);
 });

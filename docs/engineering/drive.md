@@ -9,7 +9,7 @@ Follow the sections in order. Each step names who acts:
 - **Provider**: an action in the DigitalOcean, Neon, Cloudflare, Postmark, or Healthchecks.io console.
 - **Approval**: a step that needs the release owner's approval before it runs. Approve each one separately.
 
-The approval steps are the snapshot bucket lock, DNS publication, the first start, the first mail delivery test, a rebuild after total loss, each update, and each change to the sign-up list.
+The approval steps are the snapshot bucket lock, DNS publication, the first start, the first mail delivery test, a rebuild after total loss, each update, each change to the sign-up list, and switching on the sync check.
 
 ## What Drive uses
 
@@ -21,6 +21,7 @@ The approval steps are the snapshot bucket lock, DNS publication, the first star
 | Edge | Cloudflare, proxying `drive.dohc.computer` and `*.dohc.app` |
 | Mail | Postmark SMTP on port 2525 with STARTTLS |
 | Snapshots | Cloudflare R2, with a Healthchecks.io heartbeat |
+| Sync check | Off. [Switch on the sync check](#switch-on-the-sync-check) lists the steps |
 | Disk watch | A second Healthchecks.io check, pinged every hour while the volume is less than 70% full |
 
 The server's origin is `https://drive.dohc.computer`.
@@ -143,6 +144,10 @@ Do these steps before the configuration and the first start. The configuration n
 
 1. **Provider:** Create a Neon project in AWS us-east-1 with Postgres 17, a database for Drive only, and a role that owns it.
 2. **Provider:** Use the project's direct endpoint as `DOHC_POSTGRES_HOST`, not the pooled endpoint, whose host name contains `-pooler`.
+   The pooled endpoint can drop the setting that makes a confirmed account change wait for storage.
+   Leave `synchronous_commit` at `on`. Neon reports `fsync` as `off` and `synchronous_standby_names` as `walproposer`, and the release accepts only that pair with `fsync` off.
+   On another provider, `on` waits for a standby only if the provider set up a synchronous one. Without it, losing the database server or failing over to a standby that is behind can bring back an ended session.
+   See [Keep accounts in an external Postgres](../how-to/self-host.md#keep-accounts-in-an-external-postgres) for what the release does with each value.
 3. **Operator:** Install Neon's CA file on the server. `drive.mjs` requires root as its owner and mode 0644:
 
    ```sh
@@ -202,6 +207,7 @@ No setting limits how much one account stores, so the disk check warns the opera
 Every hour, `drive.mjs disk-watch` pings the disk check while the volume is less than 70% full.
 When the volume is 70% full or more, or is not mounted, it reports a failure, and Healthchecks.io alerts the operator at once.
 Missing pings show a watch that stopped.
+If the volume does fill, syncing stops until there is room, and `sync-relay` then restarts by itself. See [When the relay stops syncing after a failed write](../how-to/self-host.md#when-the-relay-stops-syncing-after-a-failed-write).
 
 ### App certificate
 
@@ -417,7 +423,7 @@ Record the command's output. Its `sed` step hides the cookie.
 ### App entries
 
 A published app saves its visitors' entries in the owner's Collection, through the actions the owner approves.
-A form's link accepts entries from 1,000 different visitors, each able to submit more than once. The workspace's 2 GiB limit applies to the entries too.
+A form's link accepts entries from 1,000 different visitors, each able to submit more than once. The workspace's [storage limit](../how-to/self-host.md#workspace-storage-limit) applies to the entries too.
 This check uses the form that the desktop creates for a Collection.
 
 1. **Operator:** On the desktop you connected in [Account email](#account-email), open a synced workspace.
@@ -522,6 +528,23 @@ Record the volume's use that each run printed, and the times of the alert, the r
 
 The server is accepted when every check passes.
 
+## Switch on the sync check
+
+The sync check saves a small edit every 5 minutes and alerts the operator when a second device stops receiving it.
+It is off until these steps run. [Get an alert when edits stop arriving](../how-to/self-host.md#get-an-alert-when-edits-stop-arriving) says what it tests, when it alerts and how to turn it off.
+
+1. **Approval:** Get approval to switch it on. The approval names the test account's address, the computer that runs the check, and who gets its alerts.
+   Use an always-on computer other than the Droplet. The Droplet works too, because its request goes out through Cloudflare and back.
+2. **Operator:** Add the test account's address to the sign-up list, as in [Choose who can sign up](#choose-who-can-sign-up). Create the account and keep its password in the password manager.
+3. **Provider:** Create a third Healthchecks.io check with a period of 5 minutes and a grace time of 20 minutes. Send its alerts to the operator.
+4. **Operator:** Copy `tools/self-host/sync-check.mjs` from the release bundle to that computer. Run its `sign-in` with `--server https://drive.dohc.computer`, then `run` once. Healthchecks.io shows the ping.
+5. **Operator:** If `/etc/dohc/drive.env` sets no account limits, set `DOHC_RELAY_ACCOUNT_PLAN_KEY` in it, apply it with `drive.mjs start` as in [Choose who can sign up](#choose-who-can-sign-up), and replace the password manager copy.
+   Then limit the test account with the command in step 4 of [Get an alert when edits stop arriving](../how-to/self-host.md#get-an-alert-when-edits-stop-arriving), using `sudo docker` for both `docker` commands.
+6. **Operator:** Schedule `run` every 5 minutes.
+7. **Operator:** Stop the schedule until Healthchecks.io alerts the operator, which takes about 25 minutes. Start it again and confirm that the check recovers.
+
+To turn it off, stop the schedule, wait 5 minutes for a running check to finish, pause the Healthchecks.io check, then run `sign-out`. Turning it off needs no approval.
+
 ## Replace a dead server
 
 Use this procedure when the Droplet fails and its volume survives.
@@ -595,6 +618,7 @@ It provides no evidence of provider durability or protection against loss of thi
 **Approval:** Each update needs approval.
 
 1. **Operator:** Run `drive.mjs check` with the current bundle. Update only a server that passes it.
+   If the sync check is on and the update may stop the server for more than 10 minutes, stop its schedule, wait 5 minutes, then pause its Healthchecks.io check. Start both again after the update.
 2. **Operator:** Save an online relay snapshot before changing the bundle. Neon keeps point-in-time backups for accounts:
 
    ```sh

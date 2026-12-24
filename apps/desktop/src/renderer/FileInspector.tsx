@@ -1,3 +1,4 @@
+import { documentWords } from "@dohc/interface-words/documents";
 import type { ReportButtonError } from "./collections/useAutomationButtons";
 import type { RecordHistoryTarget } from "./collections/RecordButtonsRow";
 import {
@@ -168,6 +169,7 @@ function useTextContent(
     loadedWorkspaceId: string;
     loadedPath: string;
     truncated: boolean;
+    notUtf8: boolean;
     contentHash: string | null;
     requestId: number;
     readTicket: number;
@@ -227,6 +229,7 @@ function useTextContent(
           loadedWorkspaceId: workspaceId,
           loadedPath: path,
           truncated: r.truncated,
+          notUtf8: !r.truncated && r.notUtf8 === true,
           contentHash: r.contentHash,
           requestId,
           readTicket,
@@ -271,6 +274,7 @@ function useTextContent(
     text: currentContent?.text ?? null,
     loadedPath: currentContent?.loadedPath ?? null,
     truncated: currentContent?.truncated ?? false,
+    notUtf8: currentContent?.notUtf8 ?? false,
     contentHash: currentContent?.contentHash ?? null,
     contentRequestId: currentContent?.requestId ?? 0,
     contentReadTicket: currentContent?.readTicket ?? 0,
@@ -407,6 +411,12 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
     localBuffer.getSnapshot,
     localBuffer.getSnapshot,
   );
+  const draftPending =
+    useSyncExternalStore(
+      localBuffer.subscribe,
+      localBuffer.getPendingDraftSource,
+      localBuffer.getPendingDraftSource,
+    ) !== null;
   // Whether an unsaved draft is pending. Only MarkdownView knows (it owns the
   // draft), so it reports every render and this holds the answer before the
   // refusal arrives — which is the only way to have it, since the refusal
@@ -447,6 +457,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
     text,
     loadedPath,
     truncated,
+    notUtf8: readNotUtf8,
     contentHash,
     contentRequestId,
     contentReadTicket,
@@ -462,6 +473,9 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
     contentRevision({ ...causes, history: heldHistory.current }) + readOnlyRefreshCount,
     localBuffer,
   );
+  // A bound session shows its Y.Doc. An unsaved draft keeps its editor until
+  // its save conflicts with the changed file and sets the draft aside.
+  const notUtf8 = readNotUtf8 && !bound && !localBufferSnapshot.dirty && !draftPending;
   const awaitingReadOnlyRead =
     readOnlyRefreshPending && !error && contentRequestId < latestContentRequestId;
   if (readOnlyRefreshPending && !awaitingReadOnlyRead) {
@@ -560,7 +574,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
   const checked = useLossyNote({
     open: lossyOpen,
     note: `${props.workspaceId}\u0000${props.path}`,
-    applies: checksLossyNote && !truncated,
+    applies: checksLossyNote && !truncated && !notUtf8,
     waiting: large && !bound,
     markdown: loadedPath === props.path ? text : null,
     contentHash,
@@ -606,6 +620,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
       liveDocumentKind !== null &&
       (kind === "markdown" || kind === "drawing") &&
       readAnswered &&
+      !notUtf8 &&
       (!truncated || liveDocumentKind === "scene") &&
       (allowed === "clear" || (large && allowed === "checking")) &&
       !readOnly,
@@ -823,6 +838,15 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
           onError={props.onButtonError}
         />
       ) : null}
+      {notUtf8 ? (
+        <div
+          data-testid="not-utf8-notice"
+          role="status"
+          className="border-b border-line bg-panel-2 px-4 py-1 text-[12px] text-warning"
+        >
+          {documentWords.notUtf8}
+        </div>
+      ) : null}
     </>
   );
   const onShareCurrentPath = onSharePath ? () => onSharePath(props.path) : undefined;
@@ -905,7 +929,8 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
                   dohc discarded your unsaved edit.{" "}
                 </span>
               ) : null}
-              Switch to the version that has it.
+              To open it, ask your agent to switch to the version that has it, or run dohc version
+              switch with its name.
             </>
           }
         />
@@ -1002,6 +1027,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             path={props.path}
             documentKey={key}
             truncated={truncated}
+            notUtf8={notUtf8}
             truncatedNotice={truncatedNotice}
             historyEnabled={host?.historyEnabled ?? false}
             receivedShare={receivedShare}
@@ -1097,6 +1123,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
           receivedShare={receivedShare}
           autoFocus={props.autoFocus}
           truncated={truncated}
+          notUtf8={notUtf8}
           reopenKey={engineVersionKey}
           switchReadPending={switchReadPending.current}
           switchUnresyncedRef={switchUnresyncedRef}
@@ -1128,6 +1155,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             path={props.path}
             onOpenPath={props.onOpenPath}
             truncated={truncated}
+            notUtf8={notUtf8}
             readOnly={readOnly}
             reopenKey={engineVersionKey}
             switchReadPending={switchReadPending.current}
@@ -1162,6 +1190,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
             workspaceId={props.workspaceId}
             path={props.path}
             truncated={truncated}
+            notUtf8={notUtf8}
             readOnly={readOnly}
             reopenKey={engineVersionKey}
             switchReadPending={switchReadPending.current}

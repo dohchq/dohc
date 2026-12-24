@@ -10,6 +10,7 @@ import {
   type T3CodeThreadChoice,
 } from "../settings/T3CodeThread";
 import type { MenuEntry } from "../ui/Menu";
+import { animate } from "../reducedMotion";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
@@ -199,6 +200,24 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
   useLayoutEffect(() => {
     if (log.current && follow.current) log.current.scrollTop = log.current.scrollHeight;
   }, [view?.messages]);
+  // Only a run seen at work here settles, so opening a thread or coming back to it never replays one.
+  // Another thread always draws once without a view, which forgets the last one.
+  const seenRunning = useRef(false);
+  useLayoutEffect(() => {
+    const ran = seenRunning.current;
+    seenRunning.current = view?.status === "running" && !document.hidden;
+    if (!view || !ran || view.waiting || (view.status !== "idle" && view.status !== "completed"))
+      return;
+    const last = log.current?.querySelector(":scope > [data-author=agent]:last-child");
+    if (last) animate(last, [{ transform: "translateY(6px)" }, { transform: "none" }], "move");
+  }, [view]);
+  useEffect(() => {
+    const hide = () => {
+      if (document.hidden) seenRunning.current = false;
+    };
+    document.addEventListener("visibilitychange", hide);
+    return () => document.removeEventListener("visibilitychange", hide);
+  }, []);
   useEffect(() => {
     if (pending || failed) return;
     const timer = window.setInterval(

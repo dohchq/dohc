@@ -6,7 +6,9 @@ import { pathToFileURL } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import {
   AccountStoreMismatch,
+  AccountStoreUnsafe,
   checkAccountStore,
+  requireStoredCommits,
 } from "../../packages/workspace-auth/src/accountStore.ts";
 
 // A rolling update can have an active writer. Check identity only, without taking
@@ -137,10 +139,11 @@ async function checkAccounts() {
   try {
     const namespace = process.env.DOHC_RECOVERY_NAMESPACE;
     await checkAccountStore(client, namespace);
+    await requireStoredCommits(client);
     console.log(namespace === undefined ? await accountsSchemaState(client) : "paired");
   } catch (error) {
-    if (!(error instanceof AccountStoreMismatch)) throw error;
-    console.log("mismatch");
+    if (error instanceof AccountStoreMismatch) console.log("mismatch");
+    if (error instanceof AccountStoreUnsafe) console.log("unsafe");
     throw error;
   } finally {
     await client.end();
@@ -208,6 +211,7 @@ async function main(action) {
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   main(process.argv[2]).catch((error) => {
     console.error(error.message);
-    process.exitCode = 1;
+    // What the failed start opened can keep the process alive, and then nothing restarts the service.
+    process.exit(1);
   });
 }

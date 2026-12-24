@@ -30,6 +30,7 @@ pub mod capture;
 pub mod diff;
 pub mod error;
 pub mod floor;
+pub mod folder_names;
 pub mod hash;
 pub mod identity;
 pub mod materialize;
@@ -56,6 +57,7 @@ pub use capture::{
 };
 pub use diff::{ManifestEntry, ScanDiff, ScanManifest, diff_scans};
 pub use error::{FilesError, PRIVACY_DENIED, privacy_denied};
+pub use folder_names::{FolderRename, HistoryFolders, RespelledFolder, take_history_name};
 pub use hash::{HashOutcome, HashPool, PoolGauge};
 pub use identity::FileIdentity;
 pub use materialize::{

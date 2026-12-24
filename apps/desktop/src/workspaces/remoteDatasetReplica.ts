@@ -105,8 +105,8 @@ export function createRemoteDatasetReplicaSource(input: {
             ...(body === undefined ? {} : { body: JSON.stringify(body) }),
           });
         response = await send();
-        if (response.status === 429) {
-          // The relay replenishes 20 owner requests per second. Retry this read
+        if (response.status === 429 || response.status === 503) {
+          // The relay replenishes 20 owner requests per second, or is busy. Retry this read
           // once after a full wave can fit, without restarting a long download.
           await response.body?.cancel().catch(() => undefined);
           await delay(500, undefined, { signal });

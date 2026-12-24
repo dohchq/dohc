@@ -2088,7 +2088,7 @@ export function createDefaultDiskWriter(
         }
         await handle.close();
       },
-      { temporary: temporaryFor(target), syncDirectory: true },
+      { temporary: temporaryFor(target), syncDirectory: true, flush: false },
     );
   }
   return {
@@ -5011,7 +5011,22 @@ export function createWorkspaceEngineCapture(
           .close({ ...opts, settle: false, settleOnRefusal: false, releaseIf: recorded })
           .then(
             () => true,
-            () => false,
+            async (error: unknown) => {
+              // The engine proves a close by a save or by the file. A document
+              // not edited since it opened has neither once its file is gone,
+              // and holds only what History took from that file.
+              if (
+                !isYdocUnsettledCloseRefusal(error) ||
+                !recorded() ||
+                (await absentHeadDiskState(rootPath, input.path)) !== "missing" ||
+                !recorded()
+              )
+                return false;
+              return session.evict().then(
+                () => true,
+                () => false,
+              );
+            },
           );
       };
       const attemptCloseEntry = async (opts?: WorkspaceEngineYDocCloseOptions): Promise<void> => {
@@ -5656,7 +5671,7 @@ export function createWorkspaceEngineCapture(
       if (restoreOptions.expectedHeadMomentId !== undefined) return { kind: "changed" };
       if (secretMoment.versionId !== activeVersionId) {
         throw new Error(
-          "This moment belongs to a different version. Switch to that version to restore it.",
+          "This moment belongs to a different version. To restore it, ask your agent to switch to that version, or run dohc version switch with its name.",
         );
       }
       const secretPath = secretMoment.path;
@@ -5740,7 +5755,7 @@ export function createWorkspaceEngineCapture(
     }
     if (moment.versionId !== activeVersionId) {
       throw new Error(
-        "This moment belongs to a different version. Switch to that version to restore it.",
+        "This moment belongs to a different version. To restore it, ask your agent to switch to that version, or run dohc version switch with its name.",
       );
     }
     if (moment.operation === "rename") {
@@ -7163,7 +7178,7 @@ export function createWorkspaceEngineCapture(
           versionId !== writeOptions.expectedVersionId
         ) {
           throw new Error(
-            "The workspace version changed. Switch back to the original version and try again.",
+            "The workspace version changed. Ask your agent to switch back, or run dohc version switch with its name. Then try again.",
           );
         }
         const metadata: ActorNeutralWriteMetadata = {
@@ -7461,7 +7476,7 @@ export function createWorkspaceEngineCapture(
                   ).moments[0];
                   if (
                     latest?.objectId !== current.objectId ||
-                    latest.path !== path ||
+                    latest.path !== current.path ||
                     latest.operation !== "write" ||
                     latest.metadata.correlationId !== operationId
                   )
@@ -7986,7 +8001,7 @@ export function createWorkspaceEngineCapture(
         const activeVersionId = await activeVersionIdOf(engine);
         if (copy.versionId !== activeVersionId) {
           throw new Error(
-            "Your change was kept in a different version. Switch to that version to restore it.",
+            "Your change was kept in a different version. To restore it, ask your agent to switch to that version, or run dohc version switch with its name.",
           );
         }
         if (Buffer.byteLength(copy.text) > MAX_PROTECTED_HISTORY_BYTES) {

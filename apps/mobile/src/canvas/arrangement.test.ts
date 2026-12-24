@@ -1,7 +1,7 @@
 import { inkScene } from "@dohc/excalidraw-scene/canvas";
 import { ArrangeCanvas, arrangeCanvas, canvasFolder } from "@dohc/workspace-contracts/canvas";
 import { expect, it } from "vitest";
-import { A, B, memberVersion, version } from "../server/testApps";
+import { A, B, version } from "../server/testApps";
 import {
   additions,
   aligned,
@@ -149,7 +149,6 @@ it("offers each of the person's own Apps approved for their phones, and no other
       version(B, false, "events/rsvp", "owner"),
       version("c".repeat(64), true, "events/link", "link"),
       version("d".repeat(64), true, "shared-with-me/tracker", "owner"),
-      memberVersion("e".repeat(64), "current", true),
     ]),
   ).toEqual([[A, "signup"]]);
   expect(offered([{ ...own, approved: false }])).toEqual([]);

@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { RelayUnauthorizedError, ShareUnavailableError } from "@dohc/workspace-contracts/relay";
-import { fetchShareViewAccess } from "./shareViewInfo";
+import { fetchShareViewAccess, ShareNotHeldError } from "./shareViewInfo";
 
 it("recognizes only the relay's access-removed reason", async () => {
   const check = (status: number, body: unknown) =>
@@ -15,7 +15,9 @@ it("recognizes only the relay's access-removed reason", async () => {
   await expect(check(404, { code: "share_access_removed" })).rejects.toBeInstanceOf(
     ShareUnavailableError,
   );
-  await expect(check(404, { code: "not_found" })).rejects.not.toBeInstanceOf(ShareUnavailableError);
+  await expect(check(404, { code: "not_found" })).rejects.toBeInstanceOf(ShareNotHeldError);
+  await expect(check(404, {})).rejects.toThrow("Share access request failed (404)");
+  await expect(check(404, {})).rejects.not.toBeInstanceOf(ShareNotHeldError);
   await expect(check(401, {})).rejects.toBeInstanceOf(RelayUnauthorizedError);
   await expect(check(200, { status: "current", access: "edit" })).resolves.toEqual({
     access: "edit",

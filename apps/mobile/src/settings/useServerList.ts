@@ -49,10 +49,12 @@ export function useServerList<T>(
     },
     [signIn],
   );
+  // A refusal means the list is out of date, so it is read again, unless the caller has just read it.
   const fail = useCallback(
-    (error: unknown) => {
+    (error: unknown, justRead = false) => {
       if (!signIn.isCurrent()) return;
       if (
+        !justRead &&
         error instanceof ServerError &&
         (error.problem === "not-found" || error.problem === "refused")
       ) {

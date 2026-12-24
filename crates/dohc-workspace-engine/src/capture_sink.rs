@@ -3,6 +3,7 @@
 use dohc_engine_collab::LeaseRegistry;
 use dohc_engine_crypto::{SecretDataKey, create_key_file, load_key_file};
 use dohc_engine_domain::{AutomationClaim, CaptureManifestSeedEntry, DomainError};
+use dohc_engine_files::folder_names::only_respells;
 use dohc_engine_files::media::{is_text_media_type, media_type_for_path};
 use dohc_engine_files::policy::{PathClassification, classify_engine_file_path_normalized};
 use dohc_engine_files::{
@@ -1323,8 +1324,8 @@ impl StoreCaptureSink {
             now_ms: self.now_ms,
             request_id: None,
             only_if_text_head,
-            // The relay writes a folder's marker, so capture never owns it. A
-            // marker the disk shows gone was moved or deleted by the owner,
+            // The relay writes a folder's marker, so capture seldom owns it.
+            // A marker the disk shows gone was moved or deleted by the owner,
             // and the rule must leave its old path too.
             only_if_capture_origin: !(confirm_absent && dohc_engine_files::is_access_marker(path)),
             allow_ydoc_origin,
@@ -2551,18 +2552,35 @@ fn expected_absolute(real_root: &Path, rel_path: &str) -> PathBuf {
 /// under the root. Strict equality rejects a symlinked ancestor regardless of
 /// where it points (off-root exfiltration and in-root aliasing).
 /// Unresolvable-for-any-other-reason fails closed as a refusal.
+///
+/// One difference passes. The scan names a folder as History does, and a disk
+/// that ignores case or Unicode normalization can store the same folder under
+/// another spelling. No segment that differs may be a link.
 fn contained_parent(canonical_root: &Path, rel_path: &str, canonical_parent: &Path) -> Containment {
     let parent_rel = rel_path.rsplit_once('/').map(|(dir, _)| dir).unwrap_or("");
-    if canonical_parent == expected_absolute(canonical_root, parent_rel) {
+    if canonical_parent == expected_absolute(canonical_root, parent_rel)
+        || canonical_parent
+            .strip_prefix(canonical_root)
+            .ok()
+            .and_then(Path::to_str)
+            .is_some_and(|stored| {
+                let stored = if cfg!(windows) {
+                    stored.replace('\\', "/")
+                } else {
+                    stored.to_owned()
+                };
+                only_respells(canonical_root, parent_rel, &stored)
+            })
+    {
         Containment::Contained
     } else {
         Containment::Escaped
     }
 }
 
-/// Post-open containment recheck: re-resolve the opened path and require it
-/// equal to its lexical location under the canonical root (same strict rule
-/// as [`contained_parent`]). Catches an ancestor swapped to a symlink between
+/// Post-open containment recheck: re-resolve the opened path and require its
+/// exact name in its lexical location under the canonical root (same strict
+/// rule as [`contained_parent`]). Catches an ancestor swapped to a symlink between
 /// the pre-open check and the open. On Unix the opened descriptor's
 /// (dev, ino) must also match the re-resolved path, so a swap-back cannot
 /// hide a foreign descriptor.
@@ -2574,7 +2592,13 @@ fn verify_opened_containment(
 ) -> Result<(), CaptureError> {
     let absolute = root.join(rel_path);
     let real = absolute.canonicalize().map_err(|_| ESCAPES_ROOT)?;
-    if real != expected_absolute(canonical_root, rel_path) {
+    let contained = real.parent().is_some_and(|parent| {
+        matches!(
+            contained_parent(canonical_root, rel_path, parent),
+            Containment::Contained
+        )
+    });
+    if !contained || real.file_name() != absolute.file_name() {
         return Err(ESCAPES_ROOT);
     }
     #[cfg(unix)]

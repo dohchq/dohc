@@ -26,7 +26,7 @@
     "test:unit": "vitest run",
     "test:scripts": "pnpm run test:scripts:isolated && pnpm run test:scripts:runtime",
     "test:scripts:isolated": "node --experimental-transform-types --test ../../examples/fundraiser/recovery.test.ts && node --test --test-concurrency=1 scripts/dev.test.mjs scripts/build-cli-bin.test.mjs scripts/validate-ui-audit.test.mjs scripts/compiler-process.test.mjs scripts/agent-probe-owner.test.mjs scripts/agent-probe-process.test.mjs scripts/stage-trip-poll.test.mjs scripts/stage-app-compiler.test.mjs scripts/stage-engine-reader.test.mjs scripts/sign-engine-reader-macos.test.mjs scripts/appimage-apprun.test.mjs scripts/linux-package-scripts.test.mjs scripts/stage-agent-probe.test.mjs scripts/fuse-smoke.test.mjs scripts/smoke-test.test.mjs scripts/check-error-symbolication.test.mjs scripts/inside-folder.test.mjs",
-    "test:scripts:runtime": "node --test scripts/stage-app-backend-runtime.test.mjs"
+    "test:scripts:runtime": "node --test --test-concurrency=1 scripts/stage-app-backend-runtime.test.mjs scripts/build-dev-package.test.mjs"
   },
   "devDependencies": {
     "@babel/parser": "7.29.8",

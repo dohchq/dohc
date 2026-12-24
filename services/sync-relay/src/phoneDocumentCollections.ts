@@ -30,8 +30,10 @@ import {
   formatInboxRecordMarkdown,
   INBOX_COLLECTION_PATH,
   INBOX_COLLECTION_YAML,
+  INBOX_FILES_DIR,
   INBOX_SCHEMA_PATH,
   MAX_INBOX_BODY_BYTES,
+  MAX_INBOX_IMAGE_BYTES,
   MAX_INBOX_TITLE_CHARS,
   safeInboxSlug,
   sanitizeInboxSingleLine,
@@ -63,6 +65,8 @@ import { frontmatterMapValues } from "@dohc/ydoc-projection/frontmatter-map";
 import { lossyNoteRefusal } from "@dohc/ydoc-projection/lossy-markdown";
 import {
   assertOutsideCollection,
+  createIdempotentBinaryFile,
+  parseBase64Bytes,
   parseFields,
   parseObjectId,
   parseRequestId,
@@ -92,7 +96,8 @@ export type PhoneDocumentCollectionWriteOperation =
   | "createDocumentCollection"
   | "createDocumentRecord"
   | "editDocumentRecordFields"
-  | "captureInboxItem";
+  | "captureInboxItem"
+  | "captureInboxPhoto";
 export const isPhoneDocumentCollectionReadOperation = (
   name: string,
 ): name is PhoneDocumentCollectionReadOperation =>
@@ -105,7 +110,8 @@ export const isPhoneDocumentCollectionWriteOperation = (
   name === "createDocumentCollection" ||
   name === "createDocumentRecord" ||
   name === "editDocumentRecordFields" ||
-  name === "captureInboxItem";
+  name === "captureInboxItem" ||
+  name === "captureInboxPhoto";
 
 /** How many records an answer holds unless the phone asks for another number. */
 const PHONE_DOC_COLLECTION_PAGE = 50;
@@ -735,6 +741,19 @@ async function createIdempotentFile(
   }
 }
 
+interface InboxPhoto {
+  readonly bytes: Uint8Array;
+  readonly sha256: string;
+}
+
+function parseInboxPhoto(value: unknown): InboxPhoto {
+  const { bytesBase64 } = parseFields(value, ["bytesBase64"]);
+  const bytes = parseBase64Bytes(bytesBase64, MAX_INBOX_IMAGE_BYTES, "Photos");
+  if (bytes[0] !== 0xff || bytes[1] !== 0xd8 || bytes[2] !== 0xff)
+    throw badRequest("A photo must be a JPEG.");
+  return { bytes, sha256: createHash("sha256").update(bytes).digest("hex") };
+}
+
 export async function runPhoneDocumentCollectionWrite(
   deps: { readonly storage: SyncRelayStorage; readonly copies: ServerCopies },
   input: {
@@ -905,9 +924,17 @@ export async function runPhoneDocumentCollectionWrite(
     return { result, cursor: currentAccountFeedCursor(deps.storage, workspaceId) };
   }
 
-  if (operation === "captureInboxItem") {
-    const body = parseFields(input.args, ["title", "body", "url", "kind", "requestId"]);
+  if (operation === "captureInboxItem" || operation === "captureInboxPhoto") {
+    const body = parseFields(input.args, [
+      "title",
+      "body",
+      "url",
+      "kind",
+      "requestId",
+      ...(operation === "captureInboxPhoto" ? ["photo"] : []),
+    ]);
     const requestId = parseRequestId(body.requestId);
+    const photo = operation === "captureInboxPhoto" ? parseInboxPhoto(body.photo) : null;
     if (
       (body.title !== undefined &&
         (typeof body.title !== "string" || body.title.length > MAX_INBOX_TITLE_CHARS * 2)) ||
@@ -928,11 +955,19 @@ export async function runPhoneDocumentCollectionWrite(
         throw badRequest(error instanceof Error ? error.message : "Invalid Incoming link.");
       }
     }
-    const kind = body.kind ?? (url ? "link" : "note");
-    if (!rawTitle && !url && !noteBody.trim()) throw badRequest("Enter a title, note, or link.");
-    const title = defaultInboxCaptureTitle({ title: rawTitle, url, body: noteBody });
+    const kind = photo ? "image" : (body.kind ?? (url ? "link" : "note"));
+    if (!photo && !rawTitle && !url && !noteBody.trim())
+      throw badRequest("Enter a title, note, or link.");
+    const title = defaultInboxCaptureTitle({
+      title: rawTitle,
+      url,
+      body: noteBody,
+      ...(photo && { fallback: "Photo" }),
+    });
     const recordId = derivedRecordId(`phone-inbox-capture:${workspaceId}:${requestId}`);
     const correlationId = `phone-inbox-capture:${requestId}`;
+    const photoCorrelationId = `phone-inbox-photo:${requestId}`;
+    const photoPath = `${INBOX_FILES_DIR}/photo-${recordId}.jpg`;
     const receivedIso = new Date(input.nowMs?.() ?? Date.now()).toISOString();
     let markdown: string;
     try {
@@ -944,6 +979,7 @@ export async function runPhoneDocumentCollectionWrite(
         receivedIso,
         url,
         body: noteBody,
+        ...(photo && { attachment: photoPath }),
       });
     } catch (error) {
       throw badRequest(error instanceof Error ? error.message : "Invalid Incoming item.");
@@ -963,10 +999,11 @@ export async function runPhoneDocumentCollectionWrite(
         return { ok: true, path, objectId, recordId };
       };
       const ctx = deps.storage as StorageContext;
-      const prior = ctx.readTx(() => {
+      const written = (correlationId: string) => {
         const hit = ctx.db
           .prepare(
-            `SELECT json_extract(payload_json, '$.path') AS path, json_extract(payload_json, '$.objectId') AS object_id
+            `SELECT json_extract(payload_json, '$.path') AS path, json_extract(payload_json, '$.objectId') AS object_id,
+                    json_extract(payload_json, '$.payloadAfterBlobSha256') AS sha256, relay_seq
              FROM sync_relay_log
              WHERE workspace_id = ? AND op_kind = 'moment.append' AND json_valid(payload_json)
                AND json_extract(payload_json, '$.versionId') = 'main'
@@ -976,10 +1013,58 @@ export async function runPhoneDocumentCollectionWrite(
           )
           .get(workspaceId, correlationId);
         return typeof hit?.path === "string" && typeof hit?.object_id === "string"
-          ? { path: hit.path, objectId: hit.object_id }
+          ? {
+              path: hit.path,
+              objectId: hit.object_id,
+              sha256: hit.sha256,
+              seq: Number(hit.relay_seq),
+            }
           : null;
-      });
+      };
+      /** Someone changed, moved or deleted the photo before its note was saved. A later change is an ordinary edit. */
+      const photoChangedFirst = () =>
+        ctx.readTx(() => {
+          const [image, note] = [written(photoCorrelationId), written(correlationId)];
+          return (
+            image !== null &&
+            note !== null &&
+            ctx.db
+              .prepare(
+                `SELECT 1 FROM sync_relay_object_moments
+                 WHERE workspace_id = ? AND version_id = 'main' AND object_id = ?
+                   AND relay_seq > ? AND relay_seq < ? LIMIT 1`,
+              )
+              .get(workspaceId, image.objectId, image.seq, note.seq) !== undefined
+          );
+        });
+      const priorPhoto = ctx.readTx(() => written(photoCorrelationId));
+      const prior = ctx.readTx(() => written(correlationId));
+      // An ID answers only for what it was first sent with, so none is told its photo is saved when it isn't.
+      if (photo ? prior && !priorPhoto : priorPhoto)
+        return { ok: false, refusal: "id-reused", reason: "Another capture used this ID first." };
+      const changedPhoto = {
+        ok: false,
+        refusal: "photo-changed",
+        reason:
+          "This capture's photo was changed, moved or deleted before its note was saved. Capture it again.",
+      };
+      if (photo && priorPhoto && priorPhoto.sha256 !== photo.sha256) return changedPhoto;
+      const photoStands = (objectId: string) => {
+        const [current] = deps.storage.readCurrentFileState({
+          workspaceId,
+          versionId: "main",
+          selectorPaths: [photoPath],
+          limit: 1,
+        }).files;
+        return (
+          current?.path === photoPath &&
+          current.blobSha256 === photo?.sha256 &&
+          objectAt(photoPath) === objectId
+        );
+      };
+      if (priorPhoto && !prior && !photoStands(priorPhoto.objectId)) return changedPhoto;
       if (prior) {
+        if (photo && photoChangedFirst()) return changedPhoto;
         const currentPath = ctx.readTx(() => {
           const row = ctx.db
             .prepare(
@@ -999,11 +1084,36 @@ export async function runPhoneDocumentCollectionWrite(
         if (currentPath) return await confirmCapture(currentPath, prior.objectId);
         return { ok: true, path: prior.path, objectId: prior.objectId, recordId };
       }
-      const rootHit = (
-        await files.resolveFiles({ workspaceId, targets: [{ path: INBOX_COLLECTION_PATH }] })
-      ).results[0];
+      if (photo) await assertOutsideCollection(files, workspaceId, photoPath, true);
+      const suffix = recordId.slice(-6).toLowerCase();
+      const base = `${INBOX_COLLECTION_PATH}/${receivedIso.slice(0, 10)}-${safeInboxSlug(title, kind, 52)}-${suffix}`;
+      const candidates = [`${base}.md`, `${base}-2.md`];
+      const namesTaken = {
+        ok: false,
+        refusal: "path-exists",
+        reason: `Other files in ${INBOX_COLLECTION_PATH} already have this capture's names.`,
+      };
+      // Every path is looked at before anything is written, so a capture that can't finish leaves nothing behind.
+      const [rootHit, filesHit, ...noteHits] = (
+        await files.resolveFiles({
+          workspaceId,
+          targets: [INBOX_COLLECTION_PATH, INBOX_FILES_DIR, ...candidates].map((path) => ({
+            path,
+          })),
+        })
+      ).results;
       if (rootHit?.status === "found")
         return occupied(`A file named ${INBOX_COLLECTION_PATH} already exists.`);
+      if (photo && filesHit?.status === "found")
+        return occupied(`A file named ${INBOX_FILES_DIR} already exists.`);
+      const folderNamed = async (path: string) =>
+        (await files.listTextFilePage({ workspaceId, versionId: "main", under: path, limit: 1 }))
+          .files.length > 0;
+      const open: string[] = [];
+      for (const [at, path] of candidates.entries())
+        if (noteHits[at]?.status !== "found" && !(photo && (await folderNamed(path))))
+          open.push(path);
+      if (open.length === 0) return namesTaken;
       const schemaFile = await files.readTextFile({
         workspaceId,
         versionId: "main",
@@ -1027,6 +1137,7 @@ export async function runPhoneDocumentCollectionWrite(
           return occupied(
             `A folder named ${INBOX_COLLECTION_PATH} already exists and is not a Collection. Rename it, then try again.`,
           );
+        await authorize();
         const createdSchema = await createIdempotentFile(files, {
           workspaceId,
           path: INBOX_SCHEMA_PATH,
@@ -1042,9 +1153,25 @@ export async function runPhoneDocumentCollectionWrite(
         )
           return occupied(`${INBOX_COLLECTION_PATH} cannot be used as a Collection.`);
       }
-      const suffix = recordId.slice(-6).toLowerCase();
-      const base = `${INBOX_COLLECTION_PATH}/${receivedIso.slice(0, 10)}-${safeInboxSlug(title, kind, 52)}-${suffix}`;
-      for (const candidate of [`${base}.md`, `${base}-2.md`]) {
+      if (photo) {
+        // The photo goes first, so a record never names one that isn't there. A retry finds it by its correlation ID.
+        if (!priorPhoto) {
+          await authorize();
+          const created = await createIdempotentBinaryFile(files, {
+            workspaceId,
+            path: photoPath,
+            bytes: photo.bytes,
+            requestId: `${requestId}:photo`,
+            correlationId: photoCorrelationId,
+            author,
+          });
+          if (!created) return changedPhoto;
+          await replica.sync(signal);
+          if (!photoStands(created.objectId)) throw unconfirmed("the photo");
+        } else if (!photoStands(priorPhoto.objectId)) return changedPhoto;
+      }
+      for (const candidate of open) {
+        await authorize();
         const created = await createIdempotentFile(files, {
           workspaceId,
           path: candidate,
@@ -1053,9 +1180,12 @@ export async function runPhoneDocumentCollectionWrite(
           correlationId,
           author,
         });
-        if (created.ok) return await confirmCapture(candidate, created.objectId);
+        if (!created.ok) continue;
+        const saved = await confirmCapture(candidate, created.objectId);
+        // The phone then keeps the photo it has. A retry answers the same.
+        return photo && photoChangedFirst() ? changedPhoto : saved;
       }
-      throw unconfirmed("the captured note");
+      return namesTaken;
     });
     return { result, cursor: currentAccountFeedCursor(deps.storage, workspaceId) };
   }

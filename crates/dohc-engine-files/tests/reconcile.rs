@@ -103,6 +103,28 @@ fn a_symlink_is_never_another_spelling() {
     ));
 }
 
+/// A file's own new capitals show in a folder the disk names otherwise, and the
+/// folder's name alone shows nothing.
+#[test]
+fn a_file_has_another_spelling_whatever_the_disk_calls_its_folder() {
+    let ws = Scratch::new();
+    ws.write("Docs/Inner/A.md", b"a");
+    if !ws.path().join("docs").exists() {
+        return;
+    }
+    let stored = |path: &str| dohc_engine_files::stored_spelling(ws.path(), path);
+    assert_eq!(
+        stored("docs/Inner/a.md").as_deref(),
+        Some("docs/Inner/A.md")
+    );
+    assert_eq!(
+        stored("Docs/inner/a.md").as_deref(),
+        Some("Docs/inner/A.md")
+    );
+    assert_eq!(stored("docs/inner/A.md"), None);
+    assert_eq!(stored("docs/inner/b.md"), None);
+}
+
 #[cfg(windows)]
 #[test]
 fn the_windows_name_lookup_rejects_a_symlink_leaf() {

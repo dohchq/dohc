@@ -7,6 +7,7 @@ import {
   type CaptureRecoveryStatusResult,
   type ChatDispatchNoticesEvent,
   type CollectionCopiesLeft,
+  type SignInNotEndedEvent,
   type EngineYDocSaveStateEvent,
   type KeptTyping,
   type NoticeRow,
@@ -22,6 +23,7 @@ import { DEFAULT_USER_SETTINGS } from "../../settings/userSettings";
 import { deferred } from "../../testing/deferred";
 import { resetOrphanedDrafts } from "../orphanedDrafts";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
+import { StandaloneNotices } from "./connectionNotices";
 import { reportInstallationFailure } from "./installationNotices";
 import { CAPTURE_RECOVERY_TITLE } from "./useCaptureRecoveryNotices";
 import type { SentNotices } from "./useSentNotices";
@@ -117,6 +119,7 @@ type Answers = {
 let answers: Answers;
 let draftsChanged: ((event: LiveDraftRecoveryChangedEvent) => void) | null;
 let usageRecordStopped: (() => void) | null;
+let signInNotEnded: ((session: SignInNotEndedEvent) => void) | null;
 let chatDispatchListener: ((event: ChatDispatchNoticesEvent) => void) | null;
 let bridgeSpies: {
   retryFileObservation: ReturnType<typeof vi.fn>;
@@ -160,6 +163,12 @@ function stubBridge(): void {
         if (draftsChanged === listener) draftsChanged = null;
       };
     },
+    onSignInNotEnded: (listener: (session: SignInNotEndedEvent) => void) => {
+      signInNotEnded = listener;
+      return () => {
+        if (signInNotEnded === listener) signInNotEnded = null;
+      };
+    },
     onUsageRecordStopped: (listener: () => void) => {
       usageRecordStopped = listener;
       return () => {
@@ -189,6 +198,7 @@ function stubBridge(): void {
 beforeEach(() => {
   draftsChanged = null;
   usageRecordStopped = null;
+  signInNotEnded = null;
   chatDispatchListener = null;
   answers = {
     listLiveDraftRecovery: async () => [],
@@ -470,6 +480,34 @@ describe("WorkspaceNotices", () => {
 
     act(() => usageRecordStopped?.());
     expect(await within(center).findByText(/usage record changed outside dohc/)).toBeTruthy();
+  });
+
+  it("says a sign-in may still be active when Disconnect could not end it on the server", async () => {
+    const user = userEvent.setup();
+    render(<Owner syncStatus={SYNCED} />);
+    act(() =>
+      signInNotEnded?.({ serverUrl: "https://files.example.test", email: "sam@example.test" }),
+    );
+    const row = await within(await openNotices(user)).findByText(/may still be active there/);
+    expect(row.textContent).toContain("files.example.test");
+    expect(row.textContent).toContain("sam@example.test");
+    expect(row.textContent).toContain("on your phone or another computer");
+    expect(row.textContent).toContain("Signed-in devices");
+  });
+
+  it("says so on a screen with no workspace shell, such as an unfinished download", async () => {
+    const user = userEvent.setup();
+    render(
+      <StandaloneNotices>
+        <p>Download</p>
+      </StandaloneNotices>,
+    );
+    act(() =>
+      signInNotEnded?.({ serverUrl: "https://files.example.test", email: "sam@example.test" }),
+    );
+    expect(
+      await within(await openNotices(user)).findByText(/may still be active there/),
+    ).toBeTruthy();
   });
 
   it("leads to sync settings only when the server doesn't have the workspace", async () => {

@@ -54,7 +54,6 @@ import {
   readDocumentRecordLinks,
 } from "../server/phoneDocumentCollections";
 import { offerFileShareLink } from "../server/phoneShareLinks";
-import { writesIn } from "../server/phoneWrites";
 import { views } from "../server/workspaceData";
 import { useTheme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
@@ -66,6 +65,8 @@ import { documentActions, exportMarkdownFile } from "./documentActions";
 import { cachedEditorHtmlUri, editorHtmlUri, isOutOfSpace } from "./editorFile";
 import { editorHost, editorPool, type TakenEditor } from "./editorPool";
 import { FileCommentsSheet } from "./FileCommentsSheet";
+import { createKeptPage, type KeptPageEdits } from "./keptPage";
+import type { KeptPage } from "./pageDrafts";
 import { createPageHost, pageMountKey, type HeldPageMount } from "./pageHost";
 import { createPageImages } from "./pageImages";
 import {
@@ -303,7 +304,7 @@ function PageScreen(props: {
   const problemText = useProblemText();
   const kept = useKeptContentProblem(state.problem, retry);
   const focused = useIsFocused();
-  const { data, livePages } = useAccountStores();
+  const { data, livePages, pageDrafts } = useAccountStores();
   const signIn = useSignIn();
   // The web view this mount took, and no other.
   const web = useRef<TakenEditor | null>(null);
@@ -325,7 +326,7 @@ function PageScreen(props: {
 
   // The web view's page, prepared synchronously when already on disk; Try again after a lost page prepares it again.
   const [uri, setUri] = useState<string | null>(() => cachedEditorHtmlUri());
-  const [lostPage, setLostPage] = useState<false | "failed" | "noSpace">(false);
+  const [lostPage, setLostPage] = useState<false | "failed" | "noSpace" | "unsaved">(false);
   const [needsNewer, setNeedsNewer] = useState(false);
   const [unwritten, setUnwritten] = useState<{ mount: number; text: string } | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -432,9 +433,8 @@ function PageScreen(props: {
       `window.__dohcSetPropertyContext?.(${JSON.stringify({ fields: propertyFields, relationLabels, linked: Object.keys(relationPaths) })}); true;`,
     );
   }, [painted, propertyFields, relationLabels, relationPaths]);
-  // A joined workspace's records aren't looked up: its owner's server answers only the owner.
   useEffect(() => {
-    if (!data || data.joined || relationIds.length === 0) {
+    if (!data || relationIds.length === 0) {
       setRelationPaths({});
       return;
     }
@@ -727,6 +727,7 @@ function PageScreen(props: {
     }
     if (typeof data !== "object" || data === null || !("kind" in data)) return;
     if (data.kind === "live") hostState.live?.receive(data);
+    if (data.kind === "keep") keptEdits.current?.receive(data);
     if (data.kind === "started") setStarted(from);
     if (data.kind === "painted") {
       host.painted(from);
@@ -851,8 +852,7 @@ function PageScreen(props: {
         }
       });
     });
-  // Leaving with edits the server hasn't applied asks first: only this web view's memory holds them. The way out runs
-  // once the next render has let the page go.
+  // Leaving with edits the server hasn't applied asks first. The way out runs once the next render has let the page go.
   const [leaving, setLeaving] = useState<(() => void) | null>(null);
   usePreventRemove(holdsUnsent(liveState) && !leaving, ({ repeat }) => {
     const leave = () => setLeaving(() => repeat);
@@ -862,12 +862,124 @@ function PageScreen(props: {
       [
         { text: confirmWords.cancel, style: "cancel" },
         { text: documentWords.copyAsMarkdown, onPress: () => copyMarkdown(leave) },
-        { text: documentWords.discardEdits, style: "destructive", onPress: leave },
+        {
+          text: documentWords.discardEdits,
+          style: "destructive",
+          onPress() {
+            keptEdits.current?.discard();
+            leave();
+          },
+        },
       ],
       { cancelable: true },
     );
   });
   useEffect(() => leaving?.(), [leaving]);
+
+  // Edits an earlier editor left unconfirmed (keptPage.ts) go back into the page. Ones that can't are asked about, one
+  // at a time: only Discard deletes them.
+  const asked = useRef<Promise<unknown>>(Promise.resolve());
+  const askedOf = useRef(new Set<string>());
+  const askDiscard = useCallback((page: KeptPage) => {
+    if (askedOf.current.has(page.id)) return Promise.resolve(false);
+    askedOf.current.add(page.id);
+    const answer = asked.current.then(
+      () =>
+        new Promise<boolean>((resolve) => {
+          if (!mountedRef.current) return resolve(false);
+          Alert.alert(
+            documentWords.unsentTitle,
+            documentWords.unsentBody,
+            [
+              { text: confirmWords.cancel, style: "cancel", onPress: () => resolve(false) },
+              ...(page.draft.markdown
+                ? [
+                    {
+                      text: documentWords.copyAsMarkdown,
+                      onPress() {
+                        copyText(page.draft.markdown);
+                        resolve(false);
+                      },
+                    },
+                  ]
+                : []),
+              {
+                text: documentWords.discardEdits,
+                style: "destructive",
+                onPress: () => resolve(true),
+              },
+            ],
+            { cancelable: true, onDismiss: () => resolve(false) },
+          );
+        }),
+    );
+    asked.current = answer;
+    return answer;
+  }, []);
+  const keptEdits = useRef<KeptPageEdits | null>(null);
+  useEffect(() => {
+    if (!live || workspaceId === undefined) return;
+    let own: KeptPageEdits | null = null;
+    // Its file is known once the page is live, before it takes an edit.
+    const start = () => {
+      const { objectId } = live.state();
+      if (own || !objectId) return;
+      keptEdits.current = own = createKeptPage({
+        drafts: pageDrafts,
+        signIn,
+        workspaceId,
+        objectId,
+        path,
+        offer: (edits) =>
+          web.current?.injectJavaScript(`window.__dohcRestore?.(${JSON.stringify(edits)}); true;`),
+        ask: askDiscard,
+      });
+    };
+    start();
+    const unsubscribe = live.subscribe(start);
+    return () => {
+      unsubscribe();
+      own?.end();
+      if (keptEdits.current === own) keptEdits.current = null;
+    };
+  }, [live, pageDrafts, signIn, workspaceId, path, askDiscard]);
+  // A page that won't open again can't take them back.
+  const stuck =
+    needsNewer ||
+    state.value?.kind === "missing" ||
+    state.value?.kind === "too-large" ||
+    (liveState.phase === "refused" &&
+      liveState.reason !== "capacity-refused" &&
+      liveState.reason !== "live_host_full");
+  const stuckObjectId = expectedObjectId ?? readObjectId;
+  useEffect(() => {
+    if (!stuck || liveState.shown || !focused || workspaceId === undefined) return;
+    let current = true;
+    pageDrafts.stranded(signIn, workspaceId, { objectId: stuckObjectId, path }).then(
+      async (pages) => {
+        for (const page of pages) {
+          if (!current) return;
+          if (await askDiscard(page)) pageDrafts.drop(signIn, workspaceId, page.id);
+        }
+      },
+      // Ones that can't be read stay kept for the next opening.
+      () => undefined,
+    );
+    return () => {
+      current = false;
+    };
+  }, [
+    stuck,
+    live,
+    liveState.shown,
+    focused,
+    workspaceId,
+    pageDrafts,
+    signIn,
+    stuckObjectId,
+    path,
+    askDiscard,
+  ]);
 
   // "Done" is the system's word for closing the keyboard (a platform difference): it shows only while typing. The page
   // hears how much the keyboard covers and keeps the caret above it. Child modal sheets keep their own keyboard state.
@@ -906,7 +1018,13 @@ function PageScreen(props: {
   ) : lostPage ? (
     <ScreenFailure
       text={documentWords.couldntOpen}
-      cause={lostPage === "noSpace" ? documentWords.notEnoughStorage : undefined}
+      cause={
+        lostPage === "noSpace"
+          ? documentWords.notEnoughStorage
+          : lostPage === "unsaved"
+            ? documentWords.editsMayBeLost
+            : undefined
+      }
       onRetry={reopen}
     />
   ) : null;
@@ -919,7 +1037,7 @@ function PageScreen(props: {
       // The spare can die while the app is in the background, and say so only once a page has it: the page takes a new
       // one instead, once.
       if (web.current?.spare && !host.state().painted) void host.gone();
-      else setLostPage("failed");
+      else setLostPage(holdsUnsent(host.state().live?.state() ?? NO_STATE) ? "unsaved" : "failed");
     },
   });
   // Each mount takes its own web view and gives it up when it ends: a loaded spare can have the page at once.
@@ -976,7 +1094,7 @@ function PageScreen(props: {
     }
   }, [feedState.reach, liveState.phase, liveState.reason, live]);
 
-  const canShareLink = writesIn(data) && !deleted;
+  const canShareLink = data !== null && !deleted;
   const shareLink = () => {
     if (!data || !canShareLink) return;
     void offerFileShareLink({
@@ -993,8 +1111,7 @@ function PageScreen(props: {
 
   const lostReason = liveState.phase === "lost" ? liveState.reason : null;
   const liveStrip =
-    liveState.phase === "refused" &&
-    (liveState.reason !== "read-only" || liveState.shown || liveState.unsent) ? (
+    liveState.phase === "refused" ? (
       <Strip
         theme={theme}
         icon="lock"

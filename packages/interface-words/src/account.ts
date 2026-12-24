@@ -62,16 +62,17 @@ export const accountWords = {
   signOut: "Sign out",
   signOutTitle: (server: string) => `Sign out of ${server}?`,
   /**
-   * Sign out's body: what it deletes from the phone, messages not sent and ones that may still send, notes for Incoming
-   * and unsaved sketches, or, when the phone can't read one of them, that it can't count them.
+   * Sign out's body: what it deletes from the phone, messages not sent and ones that may still send, notes for Incoming,
+   * unsaved sketches and unsaved page edits, or, when the phone can't read one of them, that it can't count them.
    */
   signOutBody: (
     counts: { readonly unsent: number; readonly maySend: number } | null,
     captures: number | null,
     sketches: number | null,
+    pages: number | null,
   ): string => {
-    if (counts === null || captures === null || sketches === null)
-      return "dohc could not check this phone for unsent messages, notes for Incoming or unsaved sketches. Signing out deletes any it has.";
+    if (counts === null || captures === null || sketches === null || pages === null)
+      return "dohc could not check this phone for unsent messages, notes for Incoming, unsaved sketches or unsaved page edits. Signing out deletes any it has.";
     const { unsent, maySend } = counts;
     const lines = [
       unsent === 1
@@ -94,6 +95,11 @@ export const accountWords = {
         : sketches > 1
           ? `${sketches} sketches have unsaved changes. Signing out deletes them.`
           : null,
+      pages === 1
+        ? "1 page has unsaved edits. Signing out deletes them."
+        : pages > 1
+          ? `${pages} pages have unsaved edits. Signing out deletes them.`
+          : null,
     ].filter((line) => line !== null);
     return lines.length > 0
       ? lines.join(" ")
@@ -112,6 +118,8 @@ export const accountWords = {
   signOutUnfinished: (server: string) => `dohc could not finish signing out of ${server}.`,
   signOutNotStarted: "dohc could not start signing out, so this phone is still signed in.",
   savedUnreadable: "dohc could not read what it saved on this phone.",
+  /** Under it, when the saved sign-in stays unreadable. */
+  signInAgain: "Sign in again",
 
   alerts: "Alerts",
   alertsDetail: "Mentions, direct messages, replies, and agent answers.",
@@ -169,20 +177,36 @@ export const accountWords = {
   notSyncedYet: "Not synced yet",
   noneSynced: "No workspace on this phone is synced yet. Turn on sync for one on your computer.",
   workspaces: "Workspaces",
-  /** Headings that split the workspace list once the account has joined someone else's workspace. */
   yourWorkspaces: "Your workspaces",
-  sharedWithYou: "Shared with you",
-  roles: { admin: "Admin", member: "Member" },
 
-  sessions: "Sessions",
+  // The devices themselves are named in devices.ts.
+  signedInDevices: "Signed-in devices",
   thisPhone: "This phone",
+  thisComputer: "This computer",
   otherDevices: "Other devices",
   noOtherDevices: "No other devices are signed in.",
-  unknownDevice: "Unknown device",
-  signedInOn: (date: string) => `Signed in ${date}`,
-  endSession: "End session",
-  endSessionTitle: (device: string) => `End the session on ${device}?`,
-  endSessionBody: (server: string) => `It signs out of ${server}.`,
+  signedInOn: (when: string) => `Signed in ${when}`,
+  removeDevice: "Remove",
+  removeDeviceTitle: (device: string) => `Remove ${device}?`,
+  /** What removing ends and what it leaves, for the kind of sign-in the server recorded. */
+  removeDeviceBody: (input: {
+    kind: "phone" | "desktop" | "browser" | null;
+    when: string;
+    server: string;
+  }): string => {
+    const signedIn = `It signed in ${input.when}.`;
+    const until = "until someone signs in on it again";
+    switch (input.kind) {
+      case "phone":
+        return `${signedIn} It stops getting alerts and can't open your work on ${input.server} ${until}. What it already saved can stay on it. Its browser may still be signed in, and can sign dohc back in. If you lost this phone, remove its browser too, or reset your password.`;
+      case "desktop":
+        return `${signedIn} It stops syncing and can't open your work on ${input.server} ${until}. Files already on it stay there. Agents you connected keep their own access.`;
+      case "browser":
+        return `${signedIn} It can't open your work on ${input.server} ${until}. A shared page already open in it can stay open for a few minutes, and apps you signed in to there from a shared link keep their own sign-in.`;
+      case null:
+        return `${signedIn} It can't open your work on ${input.server} ${until}. What it already saved can stay on it. If this is a phone, its browser may still be signed in, and can sign dohc back in. If you lost it, remove its browser too, or reset your password.`;
+    }
+  },
 
   agents: "Agents",
   noAgents: "No agents have signed in to this account.",
@@ -210,8 +234,8 @@ export const accountWords = {
   agentReachLimit: (limit: number) => `Choose up to ${limit} workspaces.`,
   agentNoReachable: (server: string, agent: string) =>
     `Sync a workspace to ${server} to let ${agent} reach it.`,
-  agentEndedReach: "Reaches nothing here. If you rejoin, choose its reach again.",
-  agentMembershipEnded: "Membership ended",
+  agentGoneReach: "Reaches nothing here anymore.",
+  agentGoneWorkspaces: "No longer in your account",
   agentColorLabel: (agent: string) => `Color of ${agent}`,
   agentLevelIn: (agent: string, workspace: string) => `What ${agent} can do in ${workspace}`,
   removeFromReach: (workspace: string, agent: string) =>
@@ -219,5 +243,4 @@ export const accountWords = {
   // The phone's
   agentName: "Name",
   agentColor: "Color",
-  agentJoinedReach: "Workspaces you joined",
 } as const;

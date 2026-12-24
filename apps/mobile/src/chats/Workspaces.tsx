@@ -101,7 +101,6 @@ function phoneWorkspace(workspace: AccountWorkspace): PhoneWorkspace {
     initial: [...name][0]?.toUpperCase() ?? "",
     color: markColor(workspace.workspaceId),
     canOpen: workspace.canOpen,
-    role: workspace.role,
     fileWritesAvailable: workspace.fileWritesAvailable,
     sections: [],
   };

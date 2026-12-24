@@ -25,7 +25,7 @@ import { parseDatasetDefinition } from "@dohc/security-contract/dataset";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
 import { requireCredentials } from "../workspaces/credentialScopedOperation";
 import { workspaceRemoteMatchesCredentials } from "../workspaces/chatRelayIdentity";
-import { relayUrlsMatch } from "../workspaces/syncCode";
+import { ReceivedByAnotherAccountError, receivedShareSignIn } from "../workspaces/shareWriteGate";
 import { assertShareChangesJournalable } from "../workspaces/shareViewRecords";
 import { relayFetchWithTimeout, RELAY_FETCH_TIMEOUT_MS } from "../workspaces/sharedChannels";
 import { relayRequest } from "../workspaces/relayRequest";
@@ -49,7 +49,6 @@ import type {
 import type { ShareViewFiles } from "../workspaces/shareViewFiles";
 import { createShareDirectWriteQueue } from "../workspaces/shareDirectWriteQueue";
 import { readError } from "./errorWords";
-import { JOINED_BY_ANOTHER_ACCOUNT } from "./joinedAccountWords";
 import type { createReceivedShareEngineAccess } from "../workspaces/receivedShareEngineAccess";
 import type {
   listMyShareProposals,
@@ -125,11 +124,6 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
   shareViewFiles: Pick<ShareViewFiles, "reconcile">;
   receivedShareEngine: Pick<ReturnType<typeof createReceivedShareEngineAccess>, "relayFor">;
   automationDefinitionsChanged?(workspaceId: string): void;
-  /**
-   * A joined workspace while another account than the one that joined is
-   * signed in: the write gate's "other" writer. Asked after the credentials warm.
-   */
-  joinedByAnotherAccount(workspaceId: string): boolean;
 }) {
   type Handlers = OperationHandlers<typeof shareProposalOperations, unknown, Operation>;
   const {
@@ -300,19 +294,11 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
         operation.assertCurrent();
         const workspace = operation.workspace;
         const proposalScope = resolveScope(workspace.shareView);
-        const credentials = currentCredentials();
-        if (!credentials?.relayUrl) {
-          throw new Error("Sign in to your server first.");
-        }
-        const shareRelayUrl = isRecordValue(workspace.shareView)
-          ? workspace.shareView.relayUrl
-          : undefined;
-        if (
-          typeof shareRelayUrl === "string" &&
-          !relayUrlsMatch(credentials.relayUrl, shareRelayUrl)
-        ) {
-          throw new Error("Sign in to the server this share came from.");
-        }
+        // The relay refuses an account its grant doesn't name; this gives the band's words first.
+        const credentials = receivedShareSignIn(
+          isRecordValue(workspace.shareView) ? workspace.shareView : {},
+          currentCredentials(),
+        );
         return {
           workspaceId: workspace.workspaceId,
           attachmentId: workspace.attachmentId,
@@ -587,11 +573,6 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
     });
   };
 
-  // The relay refuses an account its grant doesn't name; this gives the band's words first.
-  const refuseAnotherAccount = (workspaceId: string) => {
-    if (dependencies.joinedByAnotherAccount(workspaceId))
-      throw new Error(JOINED_BY_ANOTHER_ACCOUNT);
-  };
   const submitShareChangesHandler: Handlers["submitShareChanges"] = async (
     _input,
     { operation },
@@ -602,7 +583,6 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
       requireShareViewProposalScope,
       async (operation) => {
         const beforeReconcile = operation.resolve();
-        refuseAnotherAccount(beforeReconcile.workspaceId);
         const reconciled = await withStaleSensitiveWorkspaceOperation(
           beforeReconcile.rootPath,
           (lease) =>
@@ -656,23 +636,21 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
   // journal, so nothing is captured first. After the owner ends the share or
   // stops the person, the relay answers that the share is unavailable.
   //
-  // While another account is signed in to a joined workspace, nothing goes:
-  // that session cannot send the joined account's changes, and the band
-  // already says why nothing syncs. The changes wait in the journal, and the
-  // window pushes them once the joined account is back.
+  // While another account is signed in, nothing goes: that session cannot send
+  // the receiving account's changes, and the band already says why. They wait
+  // in the journal, and the window pushes them once that account is back.
   function pushDirectWrites(workspaceId: string): Promise<PushShareDirectWritesResult> {
     return withRecipientScope(
-      (inner) =>
-        dependencies.withWorkspaceAuthority(workspaceId, async (operation) => {
-          await warmCredentialCache();
-          operation.assertCurrent();
-          return dependencies.joinedByAnotherAccount(workspaceId)
-            ? PushShareDirectWritesResult.parse({ status: "pushed", writes: [] })
-            : inner(operation);
-        }),
+      (inner) => dependencies.withWorkspaceAuthority(workspaceId, inner),
       requireShareViewProposalScope,
       async (operation) => {
-        const scope = operation.resolve();
+        let scope: ShareProposalRecipientScope;
+        try {
+          scope = operation.resolve();
+        } catch (error) {
+          if (!(error instanceof ReceivedByAnotherAccountError)) throw error;
+          return PushShareDirectWritesResult.parse({ status: "pushed", writes: [] });
+        }
         const relay = receivedShareEngine.relayFor({
           engineWorkspaceId: scope.workspaceId,
           rootPath: scope.rootPath,
@@ -767,7 +745,6 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
       requireShareViewMembership,
       async (operation) => {
         const scope = operation.resolve();
-        refuseAnotherAccount(scope.workspaceId);
         const proposals = await listMyShareProposals({
           relay: scope.relay,
           shareId: scope.shareId,
@@ -796,7 +773,6 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
       requireShareViewMembership,
       async (operation) => {
         const scope = operation.resolve();
-        refuseAnotherAccount(scope.workspaceId);
         const settled = await withdrawShareProposal({
           relay: scope.relay,
           shareId: scope.shareId,
@@ -825,7 +801,6 @@ export function createShareProposalsIpc<Operation extends WorkspaceOperation>(de
       requireShareViewProposalScope,
       async (operation) => {
         const scope = operation.resolve();
-        refuseAnotherAccount(scope.workspaceId);
         const sent = await dependencies.sendShareProposal({
           relay: scope.relay,
           shareId: scope.shareId,

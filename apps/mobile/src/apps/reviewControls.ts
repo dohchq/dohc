@@ -6,20 +6,18 @@ import type { AppReview, PhoneApp } from "../server/phoneApps";
  * wherever a phone approval stands, and applies only on this account's phones.
  */
 export function reviewControls(
-  review: Pick<AppReview, "approved" | "revocable" | "member" | "capabilityChange"> & {
+  review: Pick<AppReview, "approved" | "revocable" | "capabilityChange"> & {
     readonly restorable?: boolean;
   },
 ) {
   const change = review.capabilityChange;
-  const [andOpen, running] = review.member
-    ? [appWords.approveAndOpen, appWords.approving]
-    : review.restorable
-      ? [appWords.restoreAndOpen, appWords.restoring]
-      : !change
-        ? [appWords.approveAndOpen, appWords.approving]
-        : change.unchanged
-          ? [appWords.updateAndOpen, appWords.updating]
-          : [appWords.approveChangesAndOpen, appWords.approving];
+  const [andOpen, running] = review.restorable
+    ? [appWords.restoreAndOpen, appWords.restoring]
+    : !change
+      ? [appWords.approveAndOpen, appWords.approving]
+      : change.unchanged
+        ? [appWords.updateAndOpen, appWords.updating]
+        : [appWords.approveChangesAndOpen, appWords.approving];
   const offered = !review.approved;
   return {
     open: review.approved,
@@ -31,17 +29,14 @@ export function reviewControls(
 }
 
 export function reviewStatus(
-  review: Pick<AppReview, "approved" | "member"> & { readonly restorable?: boolean },
+  review: Pick<AppReview, "approved"> & { readonly restorable?: boolean },
 ): string {
   if (review.approved) return appWords.approvedOnPhones;
   if (review.restorable) return appWords.earlierVersion;
   return appWords.approveToOpen;
 }
 
-export function appState(
-  app: Pick<PhoneApp, "approved" | "member">,
-  approvedBefore: boolean,
-): string | null {
+export function appState(app: Pick<PhoneApp, "approved">, approvedBefore: boolean): string | null {
   if (app.approved) return null;
-  return !app.member && approvedBefore ? appWords.update : appWords.toReview;
+  return approvedBefore ? appWords.update : appWords.toReview;
 }

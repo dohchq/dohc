@@ -125,13 +125,6 @@ export function datasetReferenceReadContainsRecord(
   });
 }
 
-const DEFAULT_LEVELS = ["view", "comment", "edit"] as const;
-/** A Collection's workspace defaults: the operations each folder level holds, chosen under one revision of its rules. */
-export type CollectionWorkspaceDefaults = Record<(typeof DEFAULT_LEVELS)[number], string[]> & {
-  revision: number;
-  revisionSha256: string;
-};
-
 /** An owner or named upload's metadata, sent ahead of its bytes. */
 type DatasetUploadMeta = Omit<AppBackendBinaryUploadMeta, "authorityRevision" | "dataset">;
 /** What an app's row on the server holds besides the app itself, counted as a binding's is. */
@@ -242,16 +235,38 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
       .prepare("INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)")
       .run(marker, Date.now());
   });
+  // Earlier releases counted each Collection's size ceiling as stored (128 MiB by default), so
+  // fifteen Collections filled a workspace. The ceiling is given back once. An import that hasn't
+  // finished has no journal yet and was never charged one.
+  storage.tx(() => {
+    const marker = "dataset-size-ceilings-v1";
+    if (storage.db.prepare("SELECT 1 FROM sync_relay_migrations WHERE migration_id=?").get(marker))
+      return;
+    const collection = storage.db.prepare(
+      "UPDATE sync_relay_dataset_usage SET storage_bytes=storage_bytes-? WHERE workspace_id=? AND dataset_id=?",
+    );
+    const workspace = storage.db.prepare(
+      "UPDATE sync_relay_workspace_usage SET usage_bytes=max(0,usage_bytes-?) WHERE workspace_id=?",
+    );
+    for (const row of storage.db
+      .prepare(
+        `SELECT u.workspace_id,u.dataset_id,min(u.storage_bytes,j.capacity_bytes) AS bytes
+         FROM sync_relay_dataset_usage u JOIN dohc_dataset_journals j
+         ON j.workspace_id=u.workspace_id AND j.dataset_id=u.dataset_id`,
+      )
+      .all()) {
+      collection.run(row.bytes, row.workspace_id, row.dataset_id);
+      workspace.run(row.bytes, row.workspace_id);
+    }
+    storage.db
+      .prepare("INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, ?)")
+      .run(marker, Date.now());
+  });
   storage.tx(() =>
     storage.db.exec(`CREATE TABLE IF NOT EXISTS sync_relay_local_dataset_app_datasets(
       workspace_id TEXT NOT NULL,app_id TEXT NOT NULL,dataset_id TEXT NOT NULL,
       PRIMARY KEY(workspace_id,app_id,dataset_id),
-      FOREIGN KEY(workspace_id,app_id) REFERENCES sync_relay_local_dataset_apps(workspace_id,app_id) ON DELETE CASCADE) STRICT;
-    CREATE TABLE IF NOT EXISTS dohc_dataset_workspace_defaults(
-      workspace_id TEXT NOT NULL,dataset_id TEXT NOT NULL,defaults_json TEXT NOT NULL,
-      generation INTEGER NOT NULL CHECK(generation>=1),
-      PRIMARY KEY(workspace_id,dataset_id),
-      FOREIGN KEY(workspace_id,dataset_id) REFERENCES sync_relay_dataset_usage(workspace_id,dataset_id) ON DELETE CASCADE) STRICT;`),
+      FOREIGN KEY(workspace_id,app_id) REFERENCES sync_relay_local_dataset_apps(workspace_id,app_id) ON DELETE CASCADE) STRICT;`),
   );
   // The relay's own private folder, which it keeps at the path it was given.
   await mkdir(options.directory, { recursive: true });
@@ -261,6 +276,9 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     directory: async () => workers,
     runtime: options.runtime,
     maxWorkers: options.maxWorkers,
+    // Everyone who opens a workspace's Collections uses its owner's turns.
+    accountOf: ({ workspaceId }) =>
+      storage.workspaces.owner(workspaceId) ?? `workspace:${workspaceId}`,
     nowMs,
     onMaintenanceError(scope) {
       console.warn("dataset_materialization_deferred", scope);
@@ -1112,7 +1130,11 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             storage.db
               .prepare("INSERT OR IGNORE INTO sync_relay_dataset_usage VALUES(?,?,0)")
               .run(allocation.workspaceId, allocation.datasetId);
-            account(allocation.workspaceId, allocation.datasetId, allocation.bytes);
+            account(
+              allocation.workspaceId,
+              allocation.datasetId,
+              allocation.bytes - allocation.capacityDeltaBytes,
+            );
           },
           installAttachment(auth, input) {
             owner(auth, input.workspaceId);
@@ -1128,11 +1150,22 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           },
         },
       },
+      // The runtime counts each Collection's size ceiling as used. The server counts the bytes it
+      // keeps, so a new Collection costs only its records and rules.
       accountCreation(_auth, allocation) {
-        account(allocation.workspaceId, allocation.datasetId, allocation.bytes, true);
+        account(
+          allocation.workspaceId,
+          allocation.datasetId,
+          allocation.bytes - allocation.capacityBytes,
+          true,
+        );
       },
       accountMigration(_auth, allocation) {
-        account(allocation.workspaceId, allocation.datasetId, allocation.bytes);
+        account(
+          allocation.workspaceId,
+          allocation.datasetId,
+          allocation.bytes - allocation.capacityDeltaBytes,
+        );
       },
       accountCheckpointStage(_auth, allocation) {
         account(allocation.scope.workspaceId, allocation.scope.datasetId, allocation.bytes);
@@ -1246,7 +1279,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         }
       },
     });
-    storage.tx(() =>
+    storage.tx(() => {
       storage.db.exec(`DROP TRIGGER IF EXISTS sync_relay_dataset_delete;
       CREATE TRIGGER sync_relay_dataset_delete
       AFTER DELETE ON sync_relay_dataset_usage BEGIN
@@ -1281,7 +1314,6 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
         DELETE FROM dohc_dataset_approvers WHERE workspace_id=OLD.workspace_id AND dataset_id=OLD.dataset_id;
         DELETE FROM dohc_dataset_automation_presses WHERE workspace_id=OLD.workspace_id AND dataset_id=OLD.dataset_id;
         DELETE FROM dohc_dataset_automation_failure_generations WHERE workspace_id=OLD.workspace_id AND dataset_id=OLD.dataset_id;
-        DELETE FROM dohc_dataset_workspace_defaults WHERE workspace_id=OLD.workspace_id AND dataset_id=OLD.dataset_id;
         UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes-OLD.storage_bytes WHERE workspace_id=OLD.workspace_id;
       END;
       DROP TRIGGER IF EXISTS sync_relay_app_publication_unbind;
@@ -1296,8 +1328,24 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
           SELECT coalesce(sum(length(CAST(binding_json AS BLOB))+length(CAST(app_id AS BLOB))+256),0) FROM dohc_dataset_bindings
           WHERE workspace_id=NEW.workspace_id AND app_id=NEW.publication_id) WHERE workspace_id=NEW.workspace_id;
         DELETE FROM dohc_dataset_bindings WHERE workspace_id=NEW.workspace_id AND app_id=NEW.publication_id;
-      END;`),
-    );
+      END;`);
+      // Membership's operations per level, each charged its JSON and 128 bytes. The table goes after the trigger above
+      // stops naming it.
+      if (
+        storage.db
+          .prepare("SELECT 1 FROM sqlite_schema WHERE name='dohc_dataset_workspace_defaults'")
+          .get()
+      )
+        storage.db.exec(`UPDATE sync_relay_dataset_usage SET storage_bytes=storage_bytes-(
+            SELECT length(CAST(d.defaults_json AS BLOB))+128 FROM dohc_dataset_workspace_defaults d
+            WHERE d.workspace_id=sync_relay_dataset_usage.workspace_id AND d.dataset_id=sync_relay_dataset_usage.dataset_id)
+          WHERE (workspace_id,dataset_id) IN (SELECT workspace_id,dataset_id FROM dohc_dataset_workspace_defaults);
+          UPDATE sync_relay_workspace_usage SET usage_bytes=usage_bytes-(
+            SELECT sum(length(CAST(d.defaults_json AS BLOB))+128) FROM dohc_dataset_workspace_defaults d
+            WHERE d.workspace_id=sync_relay_workspace_usage.workspace_id)
+          WHERE workspace_id IN (SELECT workspace_id FROM dohc_dataset_workspace_defaults);
+          DROP TABLE dohc_dataset_workspace_defaults;`);
+    });
     storage.workReferenceDatasetAccess = async (input) => {
       try {
         current();

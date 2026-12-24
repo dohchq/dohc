@@ -57,6 +57,7 @@ import {
   type StandaloneShareViewRefreshOutcome,
   withShareViewRefreshLifecycleLock,
 } from "./sharedView";
+import type { KeptShareEdit } from "./shareViewKeptEdits";
 import {
   assertHeldSpellingsUnchanged,
   assertShareChangesJournalable,
@@ -71,7 +72,7 @@ import {
   shareViewWriterOf,
   type ShareViewWriter,
 } from "./shareWriteGate";
-import { JOINED_BY_ANOTHER_ACCOUNT } from "../ipc/joinedAccountWords";
+import { JOINED_BY_ANOTHER_ACCOUNT, MEMBERSHIP_ENDED } from "../ipc/joinedAccountWords";
 import type { CredentialSessionCache } from "./credentialSessionCache";
 import { isEngineTransportFailure } from "./shareViewEngineFailure";
 import { resolveEngineFileTargets } from "./resolveEngineFiles";
@@ -268,6 +269,8 @@ export interface ShareViewFiles {
     request: ShareViewReconcileRequest,
     // Internal pull scheduling state; never part of the refresh result.
     onPullCommitted?: (pulled: ShareViewPullCommitted) => void,
+    // Told which unsent edits the pull replaced. A mount has none.
+    onKeptEdits?: (edits: readonly KeptShareEdit[]) => void,
   ): Promise<ShareViewReconcileOutcome>;
   unmount(
     lease: WorkspaceOperationLease,
@@ -300,7 +303,7 @@ export function signedInAccountFrom(
 
 export interface ShareViewFilesDependencies {
   /**
-   * The account signed in now, or null. A joined workspace's change asks the
+   * The account signed in now, or null. A received share's change asks the
    * write gate with it when it starts and again when it commits. `settle`
    * waits for the credential cache, so a load's passing null admits nothing.
    */
@@ -321,6 +324,7 @@ export interface ShareViewFilesDependencies {
       recordRefusals: (refusals: ShareViewRefusal[]) => Promise<void>;
       recordCollisions?: (paths: readonly string[]) => Promise<void>;
       recordChangedPaths?: (paths: readonly string[]) => Promise<void>;
+      shareStands?: () => Promise<boolean>;
     },
   ): Promise<PullShareViewResult>;
   recordRefusals(
@@ -444,16 +448,9 @@ function writableSelector(target: ActiveShareViewFilesTarget, writer: ShareViewW
     throw new SharedFileReadOnlyError(SHARE_VIEW_REOPEN_MESSAGE);
   }
   if (writer === "other") throw new SharedFileReadOnlyError(JOINED_BY_ANOTHER_ACCOUNT);
+  if (selector.wholeWorkspace === true) throw new SharedFileReadOnlyError(MEMBERSHIP_ENDED);
   if (target.kind === "mount") throw new SharedFileReadOnlyError(readOnlyWords(target));
   return selector;
-}
-
-function joinedWorkspace(target: ActiveShareViewFilesTarget): boolean {
-  return (
-    target.kind === "standalone" &&
-    !target.ended &&
-    recordedShareSelector(target.grantedSelector)?.wholeWorkspace === true
-  );
 }
 
 // The levels alone: `writableSelector` checks the signed-in account.
@@ -975,6 +972,8 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
     request: ShareViewReconcileRequest,
     owner: ShareViewFilesOwnerCapability,
     onPullCommitted?: (pulled: ShareViewPullCommitted) => void,
+    // Told which unsent edits the pull replaced. A mount has none.
+    onKeptEdits?: (edits: readonly KeptShareEdit[]) => void,
   ): Promise<ShareViewReconcileOutcome> {
     const lifecycle = createShareViewLifecycle(owner);
     if (target.kind === "mount") {
@@ -1071,6 +1070,7 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
               recordRefusals: input.recordRefusals,
               recordCollisions: input.recordCollisions,
               recordChangedPaths: input.recordChangedPaths,
+              shareStands: input.shareStands,
             });
           const recordRefusals = async (refusals: ShareViewRefusal[]) =>
             dependencies.recordRefusals(target, refusals);
@@ -1089,6 +1089,7 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
                   captured: recovered,
                   preservedPaths: target.unsavedPaths,
                   onPullCommitted,
+                  onKeptEdits,
                 })
               : await lifecycle.refreshCaptured({
                   rootDir: target.rootPath,
@@ -1316,15 +1317,15 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
       return withCurrentTarget(requested, async (target) => {
         assertLease(lease, target);
         assertActiveTarget(target);
-        // A joined workspace's level belongs to the account that joined, so
-        // the gate hears who is signed in. Signed out, a change stays here
-        // until that account is back.
-        const joined = joinedWorkspace(target);
-        if (joined) await dependencies.signedInAccount.settle();
+        // A share's level belongs to the account that received it, so the
+        // gate hears who is signed in. Signed out, a change stays here until
+        // that account is back.
+        const live = target.kind === "standalone" && !target.ended;
+        if (live) await dependencies.signedInAccount.settle();
         const admitted = () =>
           writableSelector(
             target,
-            joined ? shareViewWriterOf(target, dependencies.signedInAccount.current()) : undefined,
+            live ? shareViewWriterOf(target, dependencies.signedInAccount.current()) : undefined,
           );
         assertCurrent?.();
         const selector = admitted();
@@ -1570,13 +1571,13 @@ export function createShareViewFiles(dependencies: ShareViewFilesDependencies): 
       });
     },
 
-    async reconcile(lease, requested, request, onPullCommitted) {
+    async reconcile(lease, requested, request, onPullCommitted, onKeptEdits) {
       assertLease(lease);
       return withCurrentTarget(requested, async (target) => {
         assertLease(lease, target);
         assertActiveTarget(target);
         const outcome = await withOwnerCapability(lease, target, (owner) =>
-          reconcileWithOwner(lease, target, request, owner, onPullCommitted),
+          reconcileWithOwner(lease, target, request, owner, onPullCommitted, onKeptEdits),
         );
         const settled = outcome.kind === "refresh" ? outcome.outcome : outcome;
         if ("unjournalablePaths" in settled) {

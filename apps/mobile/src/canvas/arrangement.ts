@@ -154,7 +154,7 @@ export function appChoices(apps: readonly PhoneApp[] | null): Choice[] {
   const choices: Choice[] = [];
   for (const { app } of appGroups(apps ?? [])) {
     const { appRoot, publicationId, authorityRevision } = app;
-    if (!app.member && app.approved && app.audience === "owner" && !isSharedWithMePath(appRoot))
+    if (app.approved && app.audience === "owner" && !isSharedWithMePath(appRoot))
       choices.push({
         source: { kind: "app", appRoot, publicationId, authorityRevision },
         display: { kind: "app", name: appName(app) },

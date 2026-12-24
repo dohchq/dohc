@@ -379,6 +379,7 @@ test("a first start refuses a database that already holds accounts, or one it ca
   for (const [accounts, message] of [
     ["mismatch", /account store is paired/],
     ["paired", /account store is paired/],
+    ["unsafe", /can lose account changes it has confirmed.*fsync/],
     [
       "present",
       /already holds dohc accounts.*run start without --first-start.*Recover from total loss/,

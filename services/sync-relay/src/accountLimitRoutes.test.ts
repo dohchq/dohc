@@ -243,6 +243,7 @@ describe("account limit settings", () => {
   it("reads unset and empty settings as no limit, and 0 publications as publishing off", () => {
     expect(readAccountLimitConfig({})).toEqual({
       limits: unlimited,
+      workspaceQuotaBytes: 2 * 1024 ** 3,
       planKey: null,
       billingUrl: null,
     });
@@ -256,8 +257,20 @@ describe("account limit settings", () => {
       }),
     ).toEqual({
       limits: { storageQuotaBytes: null, maxWorkspaces: 3, maxPublications: 0 },
+      workspaceQuotaBytes: 2 * 1024 ** 3,
       planKey: KEY,
       billingUrl: "https://billing.dohc.test/",
     });
+  });
+
+  it("reads one workspace's storage limit, which stays 2 GiB when empty, and refuses anything else", () => {
+    const read = (value: string) =>
+      readAccountLimitConfig({ SYNC_RELAY_WORKSPACE_QUOTA_BYTES: value }).workspaceQuotaBytes;
+    expect(read("")).toBe(2 * 1024 ** 3);
+    expect(read("10737418240")).toBe(10 * 1024 ** 3);
+    for (const value of ["0", "-1", "1.5", "2e9", "10GB", "9007199254740992"])
+      expect(() => read(value)).toThrow(
+        `SYNC_RELAY_WORKSPACE_QUOTA_BYTES must be an integer of at least 1, or unset for 2 GiB, got "${value}".`,
+      );
   });
 });

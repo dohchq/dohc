@@ -33,11 +33,12 @@ import {
 } from "@dohc/workspace-auth/appAuth";
 import { DEV_POSTGRES_URL } from "@dohc/workspace-auth/devPostgres";
 import { accountStoreGuard } from "@dohc/workspace-auth/accountStore";
+import { createSignInTurns } from "@dohc/workspace-auth/signInTurns";
 import { createSmtpSender, smtpSettingsFromEnv } from "@dohc/workspace-auth/smtp";
 import { SHARE_INVITATION_EMAIL_TIMEOUT_MS } from "./shareInvitationEmail";
 import { tmpdir } from "node:os";
 import { mkdtemp, rm } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import {
   canonicalIpAddress,
   fatal,
@@ -64,7 +65,7 @@ import {
   parseNamedLiveBrowserHttpLimits,
   type NamedLiveBrowserHttpLimits,
 } from "./namedLiveBrowserHttp";
-import { DEFAULT_WORKSPACE_QUOTA_BYTES, openSyncRelayStorage } from "./storage";
+import { openSyncRelayStorage } from "./storage";
 import type { SyncRelayOpenPart } from "./storage/types";
 import { createDeviceControl } from "./deviceControl";
 import { readOwnerAdmissionConfig, startOwnerAdmission } from "./ownerAdmissionConfig";
@@ -75,6 +76,7 @@ import { parseDeviceControlLimits } from "@dohc/live-session-contract/device-con
 import { startPublicationOperator } from "./appPublicationOperator";
 import { operatorSecretPath, operatorSocketPath } from "./appPublicationOperatorProtocol";
 import { openRelayDeployment } from "./relayDeployment";
+import { restartAfterFailedWrite } from "./restartAfterFailedWrite";
 import { checkReaderConfig } from "./readerConfig";
 import { startServiceLiveHost, deleteConfiguredServiceWorkspaceRoots } from "./serviceLiveHost";
 import { startEngineProjection } from "./engineProjection";
@@ -108,6 +110,7 @@ import {
   type RelayServerWork,
   type RelayServerWorkHost,
 } from "./relay";
+import { relayError } from "./errors";
 import { serverLogLine } from "./serverLogWords";
 import { createStartTimeline } from "./startTimeline";
 import { resealWorkspaceSecrets, workspaceSecretKeyring } from "./workspaceSecretCrypto";
@@ -125,10 +128,6 @@ const SHUTDOWN_GRACE_PERIOD_MS = parseGracePeriodMs(
 );
 const requestedPort =
   process.env.SYNC_RELAY_PORT === undefined ? 1788 : Number(process.env.SYNC_RELAY_PORT);
-const workspaceQuotaBytes =
-  process.env.SYNC_RELAY_WORKSPACE_QUOTA_BYTES === undefined
-    ? DEFAULT_WORKSPACE_QUOTA_BYTES
-    : Number(process.env.SYNC_RELAY_WORKSPACE_QUOTA_BYTES);
 const secret = process.env.BETTER_AUTH_SECRET ?? "";
 const nodeEnv = process.env.NODE_ENV;
 const isDevOrTest = nodeEnv === "development" || nodeEnv === "test";
@@ -276,15 +275,6 @@ const accountLimitConfig = (() => {
     return fatal(`FATAL: ${(error as Error).message}`);
   }
 })();
-
-if (
-  process.env.SYNC_RELAY_WORKSPACE_QUOTA_BYTES !== undefined &&
-  (!Number.isInteger(workspaceQuotaBytes) || workspaceQuotaBytes <= 0)
-) {
-  fatal(
-    `FATAL: SYNC_RELAY_WORKSPACE_QUOTA_BYTES must be a positive integer, got "${process.env.SYNC_RELAY_WORKSPACE_QUOTA_BYTES}".`,
-  );
-}
 
 // In production the relay reuses workspace-api's Postgres for session and
 // share-account lookups. Falling back to a localhost default there would
@@ -490,19 +480,22 @@ const accountResolvers: {
   ? { actor: createTestActorResolver(), phoneCapableSession: createTestAccountSessionResolver() }
   : await (async () => {
       const { createWorkspaceAuth } = await import("@dohc/workspace-auth/betterAuth");
+      const checkAccountStore = accountStoreGuard(expectedNamespace, fatal);
       pool = new Pool({
-        onConnect: accountStoreGuard(expectedNamespace, fatal),
+        // Each connection logs its own failure, idle or in use. The pool listens only
+        // while a connection is idle, so without this a connection lost during a query
+        // ends the process instead of failing that query in its caller.
+        onConnect(client) {
+          client.on("error", (error) =>
+            console.error("[sync-relay] A database connection failed.", serverLogLine(error)),
+          );
+          return checkAccountStore(client);
+        },
         connectionString: process.env.POSTGRES_URL ?? DEV_POSTGRES_URL,
         // A request waiting for a connection Postgres can't give fails instead of hanging.
         connectionTimeoutMillis: 5_000,
       });
-      // pg pools emit 'error' for idle-client failures (Postgres restart,
-      // network partition). Without a listener that is an uncaught 'error'
-      // event and takes the whole relay process down; with one, only the
-      // in-flight requests fail (as a 5xx via the handler's error path).
-      pool.on("error", (error) => {
-        console.error("[sync-relay] postgres pool error", serverLogLine(error));
-      });
+      pool.on("error", () => undefined);
       if (expectedNamespace !== undefined || process.env.DOHC_POSTGRES_HOST)
         (await pool.connect()).release();
       const auth = createWorkspaceAuth({
@@ -512,11 +505,20 @@ const accountResolvers: {
         secret,
       });
       const credentialFence = createPostgresCredentialFence(pool);
+      const turns = createSignInTurns({
+        pool,
+        sessionCookie: (await auth.$context).authCookies.sessionToken.name,
+        busy(cause) {
+          if (cause !== undefined)
+            console.error("[sync-relay] A sign-in check could not finish.", serverLogLine(cause));
+          return relayError("server_busy");
+        },
+      });
       return {
-        actor: createSessionActorResolver(auth),
-        session: createAccountSessionResolver(auth),
-        phoneCapableSession: createPhoneCapableAccountSessionResolver(auth),
-        sessions: createPostgresAccountSessions(pool),
+        actor: createSessionActorResolver(auth, turns),
+        session: createAccountSessionResolver(auth, turns),
+        phoneCapableSession: createPhoneCapableAccountSessionResolver(auth, turns),
+        sessions: createPostgresAccountSessions(pool, turns),
         credentialFence,
       };
     })();
@@ -557,7 +559,7 @@ const documentProjection = projectionExecutable
   : undefined;
 startTimeline.done("engine check");
 const storageOptions = {
-  workspaceQuotaBytes,
+  workspaceQuotaBytes: accountLimitConfig.workspaceQuotaBytes,
   accountLimits: accountLimitConfig.limits,
   pushConfigured: Boolean(pool && pushConfig),
   apnsConfigured: Boolean(pool && apnsConfig),
@@ -569,6 +571,21 @@ const deployment = deploymentConfig
   ? openRelayDeployment(deploymentConfig, storageOptions, expectedNamespace)
   : undefined;
 const storage = deployment?.storage ?? openSyncRelayStorage(dbPath, storageOptions);
+let shuttingDown = false;
+const copiesRoot = process.env.DOHC_RELAY_SERVICE_HOST_ROOT;
+restartAfterFailedWrite({
+  storage,
+  folders: [
+    ...(deployment?.directories ?? [dirname(resolve(dbPath))]),
+    // A start also writes here.
+    ...(copiesRoot ? [copiesRoot] : []),
+  ],
+  shuttingDown: () => shuttingDown,
+  checkEveryMs:
+    nodeEnv === "test" && process.env.SYNC_RELAY_TEST_RESTART_CHECK_MS
+      ? Number(process.env.SYNC_RELAY_TEST_RESTART_CHECK_MS)
+      : undefined,
+});
 if (secretKeyring && secretKeys?.trim()) {
   const counts = resealWorkspaceSecrets(storage, secretKeyring);
   console.log(
@@ -1180,7 +1197,6 @@ console.log(`SYNC_RELAY_LISTENING host=${host} port=${actualPort}`);
 if (testAuthSeam) console.log("[sync-relay] SYNC_RELAY_TEST_AUTH seam ENABLED (dev/test only)");
 
 // The first SIGINT or SIGTERM stops new work, closes the relay, then what it ran on, then exits.
-let shuttingDown = false;
 const shutdown = (): void => {
   if (shuttingDown) return;
   shuttingDown = true;

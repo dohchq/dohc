@@ -1572,12 +1572,13 @@ fn capture_manifest_seed_in(
         }
         entries.push(CaptureManifestSeedEntry { path, size, sha256 });
     }
-    // The relay writes folder markers, so their heads are never capture
-    // heads. A placed one still belongs here: a folder renamed while dohc
-    // was closed must retire its old marker. A pulled marker has no job,
-    // so one the desktop had yet to place counts as placed and is retired
-    // too; the relay keeps its folder ruled while it has files. SQL LIKE
-    // folds ASCII only, so is_access_marker picks the markers.
+    // The relay writes folder markers, so their heads are capture's only
+    // after going along with a respelled folder. A placed one still belongs
+    // here: a folder renamed while dohc was closed must retire its old marker.
+    // A pulled marker has no job, so one the desktop had yet to place counts
+    // as placed and is retired too; the relay keeps its folder ruled while it
+    // has files. SQL LIKE folds ASCII only, so is_access_marker picks the
+    // markers.
     let mut markers = conn
         .prepare(
             "SELECT a.path, s.blob_sha256, tb.byte_length FROM path_aliases a \
@@ -1943,12 +1944,13 @@ const NEWEST_JOB_AT_ALIAS_SQL: &str = "(SELECT n.rowid FROM materialization_jobs
 
 /// Record that dohc saw the head at `path` on disk holding `observed_sha256`,
 /// so [`head_on_disk_sql`] counts it until a job at the path is pending or
-/// newer. The caller read those bytes at exactly that spelling. Records
-/// nothing, and returns false, unless the head is in the active version (the
-/// one on disk), still holds those bytes, and only this rule could count it:
-/// capture and Y.Doc heads have their own, a pending job or capture hold means
-/// the bytes may move, and a newer conflict stays the newest job there for the
-/// readers that show it.
+/// newer. The caller read those bytes where the disk stores that path's file
+/// (`dohc_engine_files::folder_names::stored_at`). Records nothing, and returns
+/// false, unless the head is in the active version (the one on disk), still
+/// holds those bytes, and only this rule could count it: capture and Y.Doc
+/// heads have their own, a pending job or capture hold means the bytes may
+/// move, and a newer conflict stays the newest job there for the readers that
+/// show it.
 pub fn record_head_observed_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,

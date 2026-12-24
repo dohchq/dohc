@@ -1,6 +1,5 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { documentWords } from "@dohc/interface-words/documents";
-import { PERSONAL_AGENT_JOINED_NOTE } from "@dohc/security-contract/workspace-members";
 import { AGENT_HUES, type AgentHue } from "@dohc/workspace-contracts/agent-hues";
 import { useEffect, useRef, useState } from "react";
 import { ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
@@ -14,14 +13,7 @@ import { ServerError, shownProblem } from "../server/client";
 import { useTheme, type Theme } from "../theme";
 import { pressOpacity, ripple, TOUCH } from "../touch";
 import { useProblemText } from "../workspace/useView";
-import {
-  agentForm,
-  JOINED_LEVELS,
-  OWNED_LEVELS,
-  startDraft,
-  withLevel,
-  type Reach,
-} from "./agentChanges";
+import { agentForm, LEVELS, startDraft, withLevel, type Reach } from "./agentChanges";
 import { SettingsGroup, SettingsLinkRow, SettingsRow } from "./SettingsChrome";
 import { SpringPressable } from "../SpringPressable";
 
@@ -67,12 +59,11 @@ export function AgentEditor(props: {
   };
 
   const pickLevel = (workspace: RosterWorkspace) => {
-    const options = workspace.role === "owner" ? OWNED_LEVELS : JOINED_LEVELS;
     void choose({
       title: accountWords.agentLevelIn(agent.name, shownName(workspace)),
-      options: options.map((level) => ({ label: accountWords.agentReachLevels[level] })),
+      options: LEVELS.map((level) => ({ label: accountWords.agentReachLevels[level] })),
     }).then((index) => {
-      if (index !== null && mounted.current) setLevel(workspace, options[index]!);
+      if (index !== null && mounted.current) setLevel(workspace, LEVELS[index]!);
     });
   };
 
@@ -207,7 +198,7 @@ export function AgentEditor(props: {
         </SettingsGroup>
         {reaches ? (
           <>
-            {form.listedCount === 0 ? (
+            {form.owned.length === 0 ? (
               <Text style={[styles.note, { color: theme.muted }]}>
                 {accountWords.agentNoReachable(props.server, agent.name)}
               </Text>
@@ -220,25 +211,13 @@ export function AgentEditor(props: {
                 {form.owned.map(reachRow)}
               </SettingsGroup>
             ) : null}
-            {form.joined.length > 0 ? (
-              <SettingsGroup
-                title={accountWords.agentJoinedReach}
-                footer={
-                  form.owned.length > 0
-                    ? PERSONAL_AGENT_JOINED_NOTE
-                    : `${accountWords.agentReachMeanings} ${PERSONAL_AGENT_JOINED_NOTE}`
-                }
-              >
-                {form.joined.map(reachRow)}
-              </SettingsGroup>
-            ) : null}
             {form.ended.length > 0 ? (
-              <SettingsGroup title={accountWords.agentMembershipEnded}>
+              <SettingsGroup title={accountWords.agentGoneWorkspaces}>
                 {form.ended.map((workspace) => (
                   <SettingsRow
                     key={workspace.workspaceId}
                     title={shownName(workspace)}
-                    detail={accountWords.agentEndedReach}
+                    detail={accountWords.agentGoneReach}
                     trailing={
                       <ActionPill
                         label={accountWords.removeAgent}

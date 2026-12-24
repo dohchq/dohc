@@ -143,14 +143,12 @@ const trip: AccountWorkspace = {
   name: "Trip",
   canOpen: true,
   showOnPhone: true,
-  role: "owner",
 };
 const work: AccountWorkspace = {
   workspaceId: "w2",
   name: "Work",
   canOpen: true,
   showOnPhone: true,
-  role: "owner",
 };
 const OK = { ok: true, dismissed: [] };
 /** The tests' clock: after the fixtures were made and before they expire (`relayRow`). */
@@ -515,6 +513,10 @@ describe("the account's Notices across sign-out and failure", () => {
     const first: AccountState = { status: "signed-in", signIn: signIn("u1") };
     expect(await run({ status: "loading" }, first)).toBe(false);
     expect(await run({ status: "loading" }, signedOut)).toBe(true);
+    const unread: AccountState = { status: "unreadable", what: "sign-in" };
+    expect(await run({ status: "loading" }, unread)).toBe(false);
+    expect(await run(unread, first)).toBe(false);
+    expect(await run(unread, signedOut)).toBe(true);
     expect(await run(first, signedOut)).toBe(true);
     expect(await run(first, { status: "signed-in", signIn: signIn("u2") })).toBe(true);
   });

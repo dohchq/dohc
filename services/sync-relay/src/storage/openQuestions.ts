@@ -1,0 +1,259 @@
+import {
+  OpenQuestion,
+  PHONE_OPEN_QUESTIONS_MAX,
+  type OpenQuestions,
+} from "@dohc/workspace-contracts/phone-reads";
+import { asRecord } from "@dohc/workspace-core";
+import { isOwnAgentMessage } from "../chatMessageInterest";
+import { decisionApplies } from "../shareFilter";
+import { shownThreadPaths, threadPathsInTransaction } from "./accountFeed";
+import type { StorageContext } from "./context";
+import { earliestAppend } from "./objectIndex";
+import type { SqliteDb } from "./types";
+import { ownsWorkspace } from "./workspaceOwner";
+
+export { decisionApplies };
+
+/**
+ * The most decisions one read takes, across the account's workspaces: a question is one, and its answer another. One
+ * counts again for each further DECISION_BYTES it holds, which only a poll with long choices does.
+ */
+export const OPEN_QUESTION_DECISIONS = 10_000;
+const DECISION_BYTES = 2_048;
+/** The most open decisions one read looks up the message of, whoever asked, counted the same way. */
+export const OPEN_QUESTION_LOOKUPS = 1_000;
+const MESSAGE_BYTES = 16_384;
+/** The most decisions one question's alert reads, counted the same way. */
+export const QUESTION_DECISIONS = 1_000;
+
+const cost = (json: unknown, bytes: number) => 1 + Math.floor(String(json).length / bytes);
+
+/** A workspace's decisions, newest first. Without it, each read would walk the workspace's whole log. */
+export function initializeOpenQuestionIndex(db: SqliteDb): void {
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_sync_relay_log_decisions
+    ON sync_relay_log(workspace_id, relay_seq) WHERE op_kind = 'chat.decision.set'`);
+  // One question's decisions, for its phone alert.
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_sync_relay_log_decision_messages
+    ON sync_relay_log(workspace_id, json_extract(payload_json, '$.messageId'),
+      json_extract(payload_json, '$.threadId'), relay_seq)
+    WHERE op_kind = 'chat.decision.set' AND json_valid(payload_json)`);
+}
+
+export interface Decision {
+  threadId: string;
+  messageId: string;
+  open: boolean;
+  atMs: number;
+  originId: Buffer;
+  originSeq: number;
+}
+
+function parsed(json: unknown): Record<string, unknown> | null {
+  try {
+    return asRecord(JSON.parse(String(json)));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a copy takes a message with this payload, by its time and its body alone. The engine checks more
+ * (`apply_message` in dohc-engine-sync's apply.rs): one it refuses for another reason can still be listed, and the
+ * phone's read of its thread then doesn't show it.
+ */
+const copyTakes = (
+  message: Record<string, unknown> | null,
+): message is Record<string, unknown> & { createdAtMs: number } =>
+  message !== null &&
+  Number.isSafeInteger(message.createdAtMs) &&
+  typeof message.body === "string" &&
+  message.body.trim() !== "";
+
+/** The decision a log row holds, or null for one every copy refuses. */
+function readDecision(row: Record<string, unknown>): Decision | null {
+  const payload = parsed(row.payload_json);
+  if (!payload || !decisionApplies(payload)) return null;
+  return {
+    threadId: payload.threadId,
+    messageId: payload.messageId,
+    open: payload.state === "open",
+    atMs: payload.atMs,
+    originId: Buffer.from(String(row.origin_id)),
+    originSeq: Number(row.origin_seq),
+  };
+}
+
+/** Whether `a` stands over `b`, by the order `apply_decision` compares (dohc-engine-sync's apply.rs). */
+export const standsOver = (a: Decision, b: Decision) =>
+  (a.atMs - b.atMs ||
+    Number(b.open) - Number(a.open) ||
+    a.originId.compare(b.originId) ||
+    a.originSeq - b.originSeq) > 0;
+
+/**
+ * SQL for whether `alert`, a phone's queued alert, is of a question its owner's own agent asked, answered or not. The
+ * `+` drops a column's TEXT affinity, which would keep the index from finding the question.
+ */
+export const alertsOwnQuestion = (alert: string) =>
+  `(${alert}.sender_key = 'user:' || ${alert}.account_user_id AND EXISTS (
+    SELECT 1 FROM sync_relay_log q INDEXED BY idx_sync_relay_log_decision_messages
+    WHERE q.workspace_id = ${alert}.workspace_id AND q.op_kind = 'chat.decision.set' AND json_valid(q.payload_json)
+      AND json_extract(q.payload_json, '$.messageId') = +${alert}.message_id
+      AND json_extract(q.payload_json, '$.threadId') = +${alert}.thread_id AND q.relay_seq > ${alert}.relay_seq))`;
+
+/**
+ * Whether the question this message asks is open in every copy, or null when it asks none in its thread. A decision
+ * reaches the log after its message. Null too for one with more decisions than anyone's use makes, which then alerts as
+ * any other message does.
+ */
+export function questionIsOpen(
+  storage: StorageContext,
+  message: { workspaceId: string; threadId: string; messageId: string; relaySeq: number },
+): boolean | null {
+  let standing: Decision | null = null;
+  let used = 0;
+  for (const row of storage.db
+    .prepare(
+      `SELECT payload_json, origin_id, origin_seq FROM sync_relay_log INDEXED BY idx_sync_relay_log_decision_messages
+       WHERE workspace_id = ? AND op_kind = 'chat.decision.set' AND json_valid(payload_json)
+         AND json_extract(payload_json, '$.messageId') = ? AND relay_seq > ?`,
+    )
+    .iterate(message.workspaceId, message.messageId, message.relaySeq)) {
+    used += cost(row.payload_json, DECISION_BYTES);
+    if (used > QUESTION_DECISIONS) return null;
+    const decision = readDecision(row);
+    if (decision && (!standing || standsOver(decision, standing))) standing = decision;
+  }
+  return standing?.threadId === message.threadId ? standing.open : null;
+}
+
+/**
+ * The open questions this account's own agents asked, in the workspaces it owns that show on its phone and can open:
+ * the last asked first, at most PHONE_OPEN_QUESTIONS_MAX, and `truncated` when there are more or it couldn't look
+ * at every decision.
+ *
+ * It reads the relay's log alone, after the last restore as every copy does, so it opens no copy. A decision every
+ * copy refuses counts for nothing. A deleted question's message is a tombstone, so it isn't found. A question someone
+ * else or their agent asked, and one in a thread the phone's reads hide, are left out and don't count.
+ */
+export function listOpenQuestions(storage: StorageContext, userId: string): OpenQuestions {
+  return storage.readTx(() => {
+    const newest = `FROM sync_relay_log INDEXED BY idx_sync_relay_log_decisions
+      WHERE workspace_id = ? AND relay_seq > ? AND op_kind = 'chat.decision.set'
+      ORDER BY relay_seq DESC LIMIT ?`;
+    const count = storage.db.prepare(`SELECT COUNT(*) AS n FROM (SELECT 1 ${newest})`);
+    const decisions = storage.db.prepare(`SELECT payload_json, origin_id, origin_seq ${newest}`);
+    const workspaces = storage.db
+      .prepare(
+        `SELECT w.workspace_id, COALESCE(w.epoch_log_floor, 0) AS floor FROM sync_relay_workspaces w
+         WHERE w.owner_user_id = ? AND w.replication_epoch IS NOT NULL
+           AND NOT EXISTS (SELECT 1 FROM sync_relay_intake_scopes i WHERE i.workspace_id = w.workspace_id)
+           AND NOT EXISTS (SELECT 1 FROM sync_relay_phone_hidden_workspaces h
+             WHERE h.workspace_id = w.workspace_id AND h.owner_user_id = w.owner_user_id)`,
+      )
+      .all(userId)
+      .map((row) => ({ workspaceId: String(row.workspace_id), floor: Number(row.floor) }))
+      .filter(({ workspaceId }) => ownsWorkspace(storage, workspaceId, userId));
+    const even = Math.ceil(OPEN_QUESTION_DECISIONS / Math.max(1, workspaces.length));
+    let truncated = false;
+
+    const standing = shared(
+      OPEN_QUESTION_DECISIONS,
+      // Counted no further than an even share, so the counting is bounded too.
+      workspaces.map((workspace) => ({
+        ...workspace,
+        size: Number(count.get(workspace.workspaceId, workspace.floor, even)?.n ?? 0),
+      })),
+      ({ workspaceId, floor, size }, share) => {
+        const latest = new Map<string, Decision>();
+        let used = 0;
+        if (share === 0 && size > 0) truncated = true;
+        for (const row of share === 0 ? [] : decisions.iterate(workspaceId, floor, share + 1)) {
+          used += cost(row.payload_json, DECISION_BYTES);
+          if (used > share) {
+            truncated = true;
+            break;
+          }
+          const decision = readDecision(row);
+          if (!decision) continue;
+          const last = latest.get(decision.messageId);
+          if (!last || standsOver(decision, last)) latest.set(decision.messageId, decision);
+        }
+        const open = [...latest.values()].filter((decision) => decision.open);
+        return { used, value: { workspaceId, floor, open, size: open.length } };
+      },
+    );
+
+    const found = shared(OPEN_QUESTION_LOOKUPS, standing, ({ workspaceId, floor, open }, share) => {
+      const questions: Array<{ question: OpenQuestion; relaySeq: number }> = [];
+      const threads = new Map<string, boolean>();
+      let used = 0;
+      for (const { threadId, messageId } of open) {
+        if (used >= share) {
+          truncated = true;
+          break;
+        }
+        // The first append a copy takes is the message. One it refuses can come before it.
+        let row = earliestAppend(storage, workspaceId, threadId, messageId, floor);
+        used += cost(row?.payload_json, MESSAGE_BYTES);
+        let message = parsed(row?.payload_json);
+        while (row && used < share && !copyTakes(message)) {
+          row = earliestAppend(storage, workspaceId, threadId, messageId, Number(row.relay_seq));
+          used += cost(row?.payload_json, MESSAGE_BYTES);
+          message = parsed(row?.payload_json);
+        }
+        if (!row) continue;
+        // It ran out before it found the message, whoever wrote the ones it read.
+        if (!copyTakes(message)) {
+          truncated = true;
+          break;
+        }
+        const { authorKind, authorUserId, createdAtMs: askedAtMs } = message;
+        if (
+          typeof authorKind !== "string" ||
+          typeof authorUserId !== "string" ||
+          !isOwnAgentMessage({ authorKind, authorUserId }, userId)
+        )
+          continue;
+        let shown = threads.get(threadId);
+        if (shown === undefined) {
+          shown = shownThreadPaths(threadPathsInTransaction(storage, workspaceId, threadId, floor));
+          threads.set(threadId, shown);
+        }
+        if (!shown) continue;
+        // One the phone couldn't parse would lose it the whole list, and is one more than the list holds.
+        const question = OpenQuestion.safeParse({ workspaceId, threadId, messageId, askedAtMs });
+        if (question.success)
+          questions.push({ question: question.data, relaySeq: Number(row.relay_seq) });
+        else truncated = true;
+      }
+      return { used, value: questions };
+    }).flat();
+
+    found.sort((a, b) => b.relaySeq - a.relaySeq);
+    return {
+      questions: found.slice(0, PHONE_OPEN_QUESTIONS_MAX).map(({ question }) => question),
+      truncated: truncated || found.length > PHONE_OPEN_QUESTIONS_MAX,
+    };
+  });
+}
+
+/**
+ * Runs `take` for each workspace with its share of `budget`, the smallest first. What one leaves goes to the rest, so
+ * a full workspace never takes from another.
+ */
+function shared<Workspace extends { size: number }, Value>(
+  budget: number,
+  workspaces: readonly Workspace[],
+  take: (workspace: Workspace, share: number) => { used: number; value: Value },
+): Value[] {
+  let left = budget;
+  return workspaces
+    .toSorted((a, b) => a.size - b.size)
+    .map((workspace, index) => {
+      const share = Math.floor(left / (workspaces.length - index));
+      const { used, value } = take(workspace, share);
+      left = Math.max(0, left - used);
+      return value;
+    });
+}

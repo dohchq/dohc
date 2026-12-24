@@ -13,10 +13,10 @@ import type { ServerClient } from "./client";
 
 describe("canWriteFiles", () => {
   it("requires owned workspace data and server fileWritesAvailable: true", () => {
-    expect(canWriteFiles({ joined: false }, { fileWritesAvailable: true })).toBe(true);
-    expect(canWriteFiles({ joined: false }, { fileWritesAvailable: false })).toBe(false);
-    expect(canWriteFiles({ joined: false }, {})).toBe(false);
-    expect(canWriteFiles({ joined: true }, { fileWritesAvailable: true })).toBe(false);
+    const data = { workspaceId: "ws-a" };
+    expect(canWriteFiles(data, { fileWritesAvailable: true })).toBe(true);
+    expect(canWriteFiles(data, { fileWritesAvailable: false })).toBe(false);
+    expect(canWriteFiles(data, {})).toBe(false);
     expect(canWriteFiles(null, { fileWritesAvailable: true })).toBe(false);
   });
 });

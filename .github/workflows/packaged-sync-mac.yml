@@ -1,0 +1,80 @@
+name: Packaged Sync on macOS
+# Builds an unsigned macOS package from the release's commit and runs the packaged sync check on it.
+# `pnpm release:macos` signs and uploads the published macOS files later, from the same commit, on the
+# release owner's Mac. Nothing this workflow builds is published.
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+      channel:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Unsigned package
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+
+      - name: Setup pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.20.0 --activate
+
+      - name: Rust toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Stamp desktop package version
+        env:
+          DESKTOP_VERSION: ${{ inputs.version }}
+        run: node scripts/update-desktop-package-version.mjs
+
+      - name: Build desktop
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+        run: |
+          pnpm build:desktop
+          pnpm --filter @dohc/desktop run build:engine --target aarch64-apple-darwin
+
+      - name: Package desktop
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: >-
+          pnpm --filter @dohc/desktop exec electron-builder --mac zip --arm64 --publish never
+          "-c.publish.channel=$CHANNEL" -c.mac.identity=null
+
+      # Publish reads only artifacts named desktop-*, so it never sees this one.
+      - name: Upload the unsigned package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-macos-package
+          path: apps/desktop/release/dohc-*-mac-arm64.zip
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  sync:
+    needs: package
+    uses: ./.github/workflows/packaged-sync.yml
+    with:
+      runner: macos-15
+      artifact: unsigned-macos-package

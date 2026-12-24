@@ -27,7 +27,6 @@ const trip: AccountWorkspace = {
   name: "Trip",
   canOpen: true,
   showOnPhone: true,
-  role: "owner",
 };
 const listed = (
   workspaces: readonly AccountWorkspace[],
@@ -62,15 +61,8 @@ describe("where a Notice about a file opens on the phone", () => {
     target: { path, ...more },
   });
 
-  it("opens a sketch in both owned and joined workspaces, and stays pending while workspace list loads", () => {
+  it("opens a sketch, and stays pending while the workspace list loads", () => {
     expect(phoneTarget(about("plans/route.excalidraw"), listed([trip]))).toEqual({
-      kind: "sketch",
-      workspaceId: "w1",
-      path: "plans/route.excalidraw",
-    });
-    expect(
-      phoneTarget(about("plans/route.excalidraw"), listed([{ ...trip, role: "member" }])),
-    ).toEqual({
       kind: "sketch",
       workspaceId: "w1",
       path: "plans/route.excalidraw",

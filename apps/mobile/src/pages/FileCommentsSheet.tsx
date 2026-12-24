@@ -97,11 +97,9 @@ export function FileCommentsSheet(props: {
 
   const sendState = fileCommentSendState({
     enabled: data !== null,
-    joined: data?.joined === true,
     objectId,
     readObjectId: state.value ? state.value.fileObjectId : undefined,
     draftObjectId,
-    access: state.value?.access,
   });
   const openThread = (threadId: string) => {
     if (!workspaceId) return;

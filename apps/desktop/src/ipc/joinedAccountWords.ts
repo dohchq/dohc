@@ -1,4 +1,4 @@
-// dohc keeps the joined account's id, not its email, so it can name only the
+// dohc keeps the receiving account's id, not its email, so it can name only the
 // account signed in now.
 export function joinedByAnother(email: string | null | undefined): string {
   return email
@@ -6,5 +6,8 @@ export function joinedByAnother(email: string | null | undefined): string {
     : "This computer is signed in to a different account than the one the owner invited.";
 }
 
-/** Why main refuses a joined workspace's write or read under another account. */
+/** Why main refuses a received share's write under another account. */
 export const JOINED_BY_ANOTHER_ACCOUNT = joinedByAnother(null);
+
+/** Why a copy left from a membership takes no write. */
+export const MEMBERSHIP_ENDED = "Your membership ended.";

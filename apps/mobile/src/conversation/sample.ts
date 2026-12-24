@@ -1,4 +1,5 @@
 import type { PhoneChatWake, PhoneMentionCandidate } from "@dohc/workspace-contracts/chat-wakes";
+import { INBOX_COLLECTION_PATH } from "@dohc/workspace-contracts/inbox";
 import { phoneWire } from "@dohc/workspace-contracts/phone-reads";
 import {
   arrangeSampleCanvas,
@@ -551,13 +552,9 @@ export function createSampleWorkspace(demo: string | null): WorkspaceData & { op
   reads.set(views.files.id, files);
   const listeners = new Set<() => void>();
   const states = new Map<string, ViewState<unknown>>();
-  // `read-only` opens the sample as a Member's joined workspace, which takes no owner writes.
-  const joined = demo === "read-only";
   return {
     workspaceId: sampleScope.workspaceId,
-    role: joined ? "member" : "owner",
     isOpen: () => true,
-    joined,
     instance: 1,
     state<T>(view: View<T>) {
       let state = states.get(view.id);
@@ -574,7 +571,7 @@ export function createSampleWorkspace(demo: string | null): WorkspaceData & { op
       return state as ViewState<T>;
     },
     ops(name, args) {
-      if ((name === "arrangeCanvas" || name === "drawCanvas") && !joined) {
+      if (name === "arrangeCanvas" || name === "drawCanvas") {
         const { key, ...saved } =
           name === "drawCanvas" ? drawSampleCanvas(args, reads) : arrangeSampleCanvas(args, reads);
         const { path, objectId } = saved;
@@ -587,7 +584,17 @@ export function createSampleWorkspace(demo: string | null): WorkspaceData & { op
         for (const notify of listeners) notify();
         return { ok: true, ...saved };
       }
-      if (name !== "createCanvas" || joined) return chatOps(name, args);
+      if (name === "captureInboxItem") {
+        const id = String(args.requestId);
+        const path = `${INBOX_COLLECTION_PATH}/${id}.md`;
+        const markdown = [args.title && `# ${args.title}`, args.url, args.body]
+          .filter(Boolean)
+          .join("\n\n");
+        reads.set(views.page(path).id, { kind: "page", markdown, objectId: id });
+        states.delete(views.page(path).id);
+        return { ok: true, path, objectId: id, recordId: id };
+      }
+      if (name !== "createCanvas") return chatOps(name, args);
       const canvas = newSampleCanvas(args);
       const { markerFile } = canvas;
       if (!files.some((file) => file.path === markerFile.path)) {

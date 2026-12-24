@@ -12,8 +12,6 @@ const id = text(256);
 const title = z.string().max(4096);
 const GroupKind = z.enum(["group", "dm", "agent"]);
 const Lane = z.enum(["posts", "chat"]);
-/** A Member's access, which the owner's answers leave out. An unknown one reads as absent. */
-const access = z.optional(z.enum(["read-write", "read-only"])).catch(undefined);
 /** A read the server's copy couldn't do. The phone tells apart only the refusals named here. */
 const failed = z.object({ ok: z.literal(false) });
 const refused = <const R extends readonly [string, ...string[]]>(...refusals: R) =>
@@ -73,21 +71,13 @@ const AppVersion = z.object({
   sourceRevision: text(128),
   approved: z.boolean(),
   /** Absent reads as "link". */
-  audience: z.optional(z.enum(["owner", "workspace", "link"])),
+  audience: z.optional(z.enum(["owner", "link"])),
   createdAtMs: z.optional(revision),
-});
-
-/** A Member app, with its name as its author shared it. */
-export const MemberAppListItem = AppVersion.extend({
-  name: text(64),
-  author: z.object({ name: z.nullable(text(320)) }),
-  consent: z.enum(["none", "current", "changed"]),
 });
 
 /** The chats on a file. */
 export const FileChats = z.object({
   fileObjectId: z.nullable(id),
-  access,
   threads: z.array(z.object({ id, title, updatedAtMs: count })),
 });
 
@@ -171,6 +161,31 @@ const WorkDestination = z
   .catch(null);
 export type WorkDestination = z.output<typeof WorkDestination>;
 
+/** The most open questions one read lists. */
+export const PHONE_OPEN_QUESTIONS_MAX = 200;
+
+/**
+ * An open question one of the account's own agents asked. It names the question and holds none of its words: the
+ * phone shows it only once a read of its thread shows that exact message still open.
+ */
+export const OpenQuestion = z.object({
+  workspaceId: id,
+  /** A chat holds it when the chat list's entry has this thread. */
+  threadId: id,
+  messageId: id,
+  /** By the asking computer's clock, so for show only: the list's order is the server's. */
+  askedAtMs: z.int(),
+});
+export type OpenQuestion = z.output<typeof OpenQuestion>;
+
+/** `GET /sync/account/open-questions`, less its `ok`: across the workspaces that show on the phone, the last asked first. */
+export const OpenQuestions = z.object({
+  questions: z.array(OpenQuestion).max(PHONE_OPEN_QUESTIONS_MAX),
+  /** There are, or may be, more than it lists. A phone never says nothing needs the person from a list cut short. */
+  truncated: z.boolean(),
+});
+export type OpenQuestions = z.output<typeof OpenQuestions>;
+
 export const PHONE_READS = {
   listFiles: z.discriminatedUnion("ok", [
     z.object({
@@ -190,10 +205,6 @@ export const PHONE_READS = {
     nextCursor: z.nullable(PublicationId),
     /** The owner's apps one of their computers couldn't send to their phones. A malformed list reads as none. */
     unsent: z.optional(z.array(z.object({ appRoot: text() }))).catch(undefined),
-  }),
-  memberApps: z.object({
-    memberApps: z.array(MemberAppListItem),
-    nextCursor: z.nullable(PublicationId),
   }),
   collections: z.object({
     collections: z.array(CollectionListItem),
@@ -220,7 +231,6 @@ export const PHONE_READS = {
           // Each of these reads as absent when it is null or malformed, and `archived` when it isn't `true`.
           channelWireId: z.optional(z.nullable(id)).catch(undefined),
           type: z.optional(z.enum(["posts", "chat", "both"])).catch(undefined),
-          access,
           fileFolder: z.optional(z.nullable(z.string())).catch(undefined),
           archived: z.optional(z.literal(true)).catch(undefined),
           threads: z.array(
@@ -268,7 +278,7 @@ export const PHONE_READS = {
   chatThread: z.discriminatedUnion("ok", [
     z.object({
       ok: z.literal(true),
-      thread: z.object({ id, title, access }),
+      thread: z.object({ id, title }),
       messages: z.array(ChatMessage),
     }),
     refused("missing"),

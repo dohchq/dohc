@@ -20,7 +20,6 @@ function workspace(
   return {
     workspaceId,
     name,
-    role: "owner",
     showOnPhone: true,
     canOpen: true,
     ...overrides,
@@ -74,8 +73,8 @@ describe("mobile cross-workspace chats strictly from cache.db", () => {
     const wsC = workspace("ws-c", "Gamma");
     const wsHidden = workspace("ws-hidden", "Hidden", { showOnPhone: false });
     const wsClosed = workspace("ws-closed", "NotSynced", { canOpen: false });
-    const wsJoined = workspace("ws-joined", "SharedTeam", { role: "member" });
-    const list = [wsA, wsB, wsC, wsHidden, wsClosed, wsJoined];
+    const wsD = workspace("ws-d", "Delta");
+    const list = [wsA, wsB, wsC, wsHidden, wsClosed, wsD];
 
     files.write(cacheScope(signIn, "ws-b"), () => ({
       views: [
@@ -93,7 +92,7 @@ describe("mobile cross-workspace chats strictly from cache.db", () => {
     files.write(cacheScope(signIn, "ws-closed"), () => ({
       views: [savedChats([group("g-cl", "secret-closed")])],
     }));
-    files.write(cacheScope(signIn, "ws-joined", "member"), () => ({
+    files.write(cacheScope(signIn, "ws-d"), () => ({
       views: [savedChats([group("g-team", "announcements", "group", { unreadCount: 3 })])],
     }));
     files.write(
@@ -114,11 +113,11 @@ describe("mobile cross-workspace chats strictly from cache.db", () => {
       expect(fetchSpy).not.toHaveBeenCalled();
       expect(read).not.toBeNull();
       expect([...read!.keys()].sort()).toEqual(
-        [cacheScope(signIn, "ws-b"), cacheScope(signIn, "ws-joined", "member")].sort(),
+        [cacheScope(signIn, "ws-b"), cacheScope(signIn, "ws-d")].sort(),
       );
 
       const sections = buildOtherWorkspaceSections(signIn, list, "ws-a", read!, toRow);
-      expect(sections.map((s) => s.title)).toEqual(["Beta", "Gamma", "SharedTeam"]);
+      expect(sections.map((s) => s.title)).toEqual(["Beta", "Gamma", "Delta"]);
       expect(sections.every((s) => s.defaultCollapsed && s.workspaceId)).toBe(true);
 
       // Beta: Groups then Agents, archived & legacy dm excluded, unread & count stripped.
@@ -130,14 +129,14 @@ describe("mobile cross-workspace chats strictly from cache.db", () => {
       // Gamma: uncached for this account -> rows: null ("Open to load chats").
       expect(sections[1]?.rows).toBeNull();
 
-      // SharedTeam: member scope matched, unread stripped.
+      // Delta: cached for this account, unread stripped.
       expect(sections[2]?.rows).toEqual([
         {
           id: "g-team",
           kind: "group",
           name: "announcements",
           unread: false,
-          workspaceId: "ws-joined",
+          workspaceId: "ws-d",
         },
       ]);
     } finally {

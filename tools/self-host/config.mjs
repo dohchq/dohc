@@ -836,6 +836,8 @@ export function accountsDatabaseError(envFile, settings, config, docker) {
       return "";
     if (stdout?.trim() === "mismatch" || result === "present" || result === "paired")
       return "The account store or release does not match the recovery settings. Keep the services stopped and verify the deployment.";
+    if (stdout?.trim() === "unsafe")
+      return `Database ${database} can lose account changes it has confirmed. Turn its fsync setting on, run sync on its host, then try again.`;
     if (result === "missing")
       return `Database ${database} holds no dohc accounts. Check DOHC_POSTGRES_HOST and POSTGRES_DB, or restore the database from your provider's backup. ${lostAccounts}`;
     return `Could not check database ${database}. Check that Docker is running and that its host, port, user, password and DOHC_POSTGRES_CA_FILE are correct, then try again.`;

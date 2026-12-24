@@ -1844,6 +1844,16 @@ describe("sharing a canvas", () => {
     expect(undone.status, await undone.clone().text()).toBe(409);
   });
 
+  it("leaves a share of the canvas's folder alone, since each has its own rule", async () => {
+    const f = await setup();
+    const files = { recipientEmail: `${BEN}@dohc.test`, paths: [CANVAS], access: "view" };
+    const shareFiles = () => post(f.h, OWNER, `/sync/${WS}/shares`, files);
+    await shared(f.h, {});
+    const first = await shareFiles();
+    expect(first.status, await first.clone().text()).toBe(200);
+    expect((await shareFiles()).status).toBe(409);
+  });
+
   it("won't Undo into a second live share of the canvas", async () => {
     const f = await setup();
     const first = await shared(f.h, {});

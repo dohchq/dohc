@@ -10,7 +10,7 @@ import {
   type CliFlag,
   type CliVerbSpec,
 } from "@dohc/cli/args";
-import { DatasetResult, type DatasetRequest } from "@dohc/cli/dataset";
+import { DatasetResult, type CliDatasetRequest } from "@dohc/cli/dataset";
 import { ValidateResult, WorkspaceInfoResult } from "@dohc/cli/local";
 import {
   OwnerAppPublicationResult,
@@ -54,7 +54,7 @@ interface JsonSchema {
   pattern?: string;
 }
 
-type DatasetAction = DatasetRequest["action"];
+type DatasetAction = CliDatasetRequest["action"];
 type DatasetKind = DatasetResult["kind"];
 type AppAction = OwnerAppPublicationRequest["action"];
 type AppKind = OwnerAppPublicationResult["kind"];
@@ -103,6 +103,7 @@ export const DATASET_RESULTS: Record<DatasetAction, DatasetKind[]> = {
   approval: ["approval"],
   confirmApproval: ["approval"],
   invoke: ["invoked", "refused"],
+  call: ["invoked", "refused"],
   invokeMany: ["invoked-many"],
 };
 
@@ -342,6 +343,7 @@ export const MCP_RETURNS: Record<string, { cli: CliSocketVerb } | string> = dist
     dohc_set_share_level: { cli: "shareLevel" },
     dohc_end_share: { cli: "shareEnd" },
     dohc_dataset: "what that verb returns, listed under [`dohc dataset`](#dohc-dataset).",
+    dohc_call: "what [`dohc dataset call`](#dohc-dataset) returns.",
     dohc_collection_access: "what that verb returns, listed under [`dohc dataset`](#dohc-dataset).",
     dohc_publish_app:
       "the requested action's result, listed under [`dohc app`](#dohc-app). `createLink` and a first-publish `deploy` each return a bearer link `url` once: `createLink` in `linkCreated`, and `deploy` in `deployed` as `appUrl` with `bearerWarning`. Later `deploy` updates and `rollback` never return the bearer URL. `urlUnavailable` includes `grantId` so the owner can end it in dohc. Link approval returns `published` with `appQuery` (`?app=<publicationId>`), never the link URL. An app for a named canvas recipient returns no `appQuery`. Append `appQuery` before the fragment of any link URL, including one returned by `createLink` or first-publish `deploy`. Keep the link secret yourself.",
@@ -688,6 +690,7 @@ const HAND_TOOL_GROUPS = {
       "dohc_read_record",
       "dohc_create_record",
       "dohc_set_record_fields",
+      "dohc_call",
       "dohc_dataset",
       "dohc_detect_apps",
       "dohc_create_app",

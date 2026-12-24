@@ -17,7 +17,7 @@ import { deriveColumns } from "../columns";
 import { OptionColorPicker } from "../colorPicker";
 import { recordLabel } from "../recordLabel";
 import { asText, FieldValue, fieldDisplayText } from "../table/cells";
-import type { CollectionCellChange, TableCellStatuses } from "../table/TableView";
+import type { CollectionCellChange, TableCellStatus, TableCellStatuses } from "../table/TableView";
 import { NO_STATUSES, shownValue, StatusMark, useStatusesChange } from "../table/TableView";
 import {
   FieldTypeIcon,
@@ -27,6 +27,7 @@ import {
   optionTone,
   shortDate,
 } from "../values";
+import { noteTick, useTickLanding } from "../useTickLanding";
 
 export interface BoardViewProps {
   schema: CollectionSchema;
@@ -170,17 +171,54 @@ function isFlagged(record: CollectionRecord): boolean {
   return record.values.some((entry) => entry.validation.status === "flagged");
 }
 
+function CardCheckbox({
+  recordId,
+  status,
+  checked,
+  onToggle,
+  children,
+}: {
+  recordId: string;
+  status: TableCellStatus | undefined;
+  checked: boolean;
+  onToggle: (next: boolean) => void;
+  children: ReactNode;
+}) {
+  const box = useTickLanding<HTMLButtonElement>(recordId, status);
+  return (
+    <button
+      ref={box}
+      type="button"
+      role="checkbox"
+      aria-checked={checked}
+      className={`-mx-1 inline-flex items-center gap-1 rounded px-1 py-0.5 text-[12px] transition-colors duration-75 hover:bg-hover ${checked ? "text-ink" : "text-subtle"}`}
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={(event) => {
+        event.stopPropagation();
+        noteTick(box.current, !checked);
+        onToggle(!checked);
+      }}
+    >
+      {children}
+    </button>
+  );
+}
+
 /** One field on a card: its value, with its name on hover. A checkbox names itself. */
 function CardProperty({
+  recordId,
   field,
   label,
   indexed,
+  status,
   personLabel,
   onToggle,
 }: {
+  recordId: string;
   field: FieldDefinition;
   label: string;
   indexed: CollectionIndexedValue | undefined;
+  status: TableCellStatus | undefined;
   personLabel?: PersonLabel;
   onToggle?: (next: boolean) => void;
 }) {
@@ -190,20 +228,10 @@ function CardProperty({
     const Icon = checked ? CheckSquare : Square;
     if (onToggle) {
       return (
-        <button
-          type="button"
-          role="checkbox"
-          aria-checked={checked}
-          className={`-mx-1 inline-flex items-center gap-1 rounded px-1 py-0.5 text-[12px] transition-colors duration-75 hover:bg-hover ${checked ? "text-ink" : "text-subtle"}`}
-          onPointerDown={(event) => event.stopPropagation()}
-          onClick={(event) => {
-            event.stopPropagation();
-            onToggle(!checked);
-          }}
-        >
+        <CardCheckbox recordId={recordId} status={status} checked={checked} onToggle={onToggle}>
           <Icon size={13} strokeWidth={1.9} aria-hidden />
           {label}
-        </button>
+        </CardCheckbox>
       );
     }
     return (
@@ -382,9 +410,11 @@ function BoardCardBody({
           {chips.map(({ field, indexed }) => (
             <CardProperty
               key={field.name}
+              recordId={record.id}
               field={field}
               label={fieldLabel?.(field.name) ?? field.name}
               indexed={indexed}
+              status={statuses.get(record.id, field.name)}
               personLabel={personLabel}
               onToggle={
                 interactive && onCellChange && field.type === "checkbox"

@@ -10,11 +10,7 @@ import {
   OTHER_KEY_PROTECTS,
   validateSecretPassphrase,
 } from "@dohc/security-contract/secret-passphrase";
-import {
-  RelayConflictError,
-  RelayKeyEnvelopeMissingError,
-  RelayWorkspaceUnavailableError,
-} from "@dohc/workspace-contracts/relay";
+import { RelayConflictError, RelayKeyEnvelopeMissingError } from "@dohc/workspace-contracts/relay";
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { EngineRelayWorkspaceClient } from "./engineRelayClient";
@@ -44,10 +40,7 @@ async function uploadReplacingCurrentEnvelope(
     try {
       current = await transport.downloadKeyEnvelope();
     } catch (error) {
-      if (
-        error instanceof RelayKeyEnvelopeMissingError ||
-        error instanceof RelayWorkspaceUnavailableError
-      ) {
+      if (error instanceof RelayKeyEnvelopeMissingError) {
         ifMatch = undefined;
         continue;
       }

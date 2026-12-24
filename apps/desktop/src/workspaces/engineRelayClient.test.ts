@@ -12,11 +12,16 @@ import {
   EngineWorkspaceSessions,
   type EngineDaemonClient,
 } from "@dohc/workspace-engine-client/daemon";
-import { RelayUnauthorizedError, SharedChannelPushError } from "@dohc/workspace-contracts/relay";
+import {
+  RelayUnauthorizedError,
+  RelayUnreachableError,
+  SharedChannelPushError,
+} from "@dohc/workspace-contracts/relay";
 import {
   allowInsecureLoopbackRelayForTests,
   EngineRelayClient,
   type EngineRelayClientOptions,
+  RelayBusyError,
   RelayConfiguredDaemonClientSource,
   RelayLimitReachedError,
   RelayTransportRouteGuard,
@@ -880,6 +885,31 @@ describe("EngineRelayClient", () => {
     await expect(client.push()).rejects.toBeInstanceOf(RelayLimitReachedError);
     await sessions.closeAll();
   });
+
+  it.each(["sync.claim", "keys.upload", "keys.download"])(
+    "tells a server that is busy or out of reach from one that refused (%s)",
+    async (method) => {
+      const answers = [
+        { code: "OVERLOADED", message: "relay-server-busy", retry: "afterBackoff" },
+        { code: "WORKSPACE_UNAVAILABLE", message: "relay-unreachable", retry: "afterBackoff" },
+      ] as const;
+      let next = 0;
+      const daemon = new MockDaemon((request) => {
+        if (request.method !== method) return undefined;
+        throw new DaemonRefusalError(answers[next++]!, undefined);
+      });
+      const { sessions, client } = await harness(daemon);
+      const ask = () =>
+        method === "sync.claim"
+          ? client.claim()
+          : method === "keys.upload"
+            ? client.uploadKeyEnvelope({ envelopeJson: "{}" })
+            : client.downloadKeyEnvelope();
+      await expect(ask()).rejects.toBeInstanceOf(RelayBusyError);
+      await expect(ask()).rejects.toBeInstanceOf(RelayUnreachableError);
+      await sessions.closeAll();
+    },
+  );
 
   it("drains every daemon pull page before reporting synchronization complete", async () => {
     let workspacePulls = 0;

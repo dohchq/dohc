@@ -1331,6 +1331,8 @@ export function CollectionPage({
       const draft = await bridge().readWorkspaceText({ workspaceId, relativePath: record.path });
       if (!draftActions.isCurrent(request)) return;
       if (draft.truncated) throw new Error("This record draft is too large to discard with Undo.");
+      if (draft.notUtf8)
+        throw new Error("This record draft isn't UTF-8 text, so Undo could not restore it.");
       await bridge().deleteWorkspacePath({ workspaceId, relativePath: record.path });
       if (!draftActions.isCurrent(request)) return;
       await refreshStore();

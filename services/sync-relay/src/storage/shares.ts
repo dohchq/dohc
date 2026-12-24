@@ -76,6 +76,8 @@ export function createShare(
   input: {
     share: SyncRelayShareRow;
     grant: SyncRelayShareGrantRow;
+    /** The address the owner named, also when it found an account. */
+    email?: string | null;
   },
 ): boolean {
   if (input.grant.shareId !== input.share.shareId) {
@@ -84,7 +86,49 @@ export function createShare(
   if (input.grant.principalKind === "link") {
     throw new Error("a link grant requires an existing share and a credential");
   }
-  return storage.tx(() => createShareInTransaction(storage, input));
+  return storage.tx(() => {
+    if (!createShareInTransaction(storage, input)) return false;
+    refuseSecondFileShare(storage, input.share.shareId, {
+      userId: input.grant.principalUserId,
+      email: input.email ?? input.grant.principalEmail,
+    });
+    return true;
+  });
+}
+
+/**
+ * One standing share of the same files for one person, whether they hold it
+ * by account or by an invitation nobody has claimed. The words are the same
+ * for both, so they never say whether an address has an account. Access that
+ * follows a link doesn't count, and a canvas share has its own rule. Only
+ * shares made at or after `sinceMs` count.
+ */
+export function refuseSecondFileShare(
+  storage: StorageContext,
+  shareId: string,
+  recipient: { userId: string | null; email: string | null },
+  sinceMs = 0,
+): void {
+  const second = storage.db
+    .prepare(
+      `SELECT 1 FROM sync_relay_shares this
+         JOIN sync_relay_shares other ON other.workspace_id = this.workspace_id
+           AND other.selector_json = this.selector_json AND other.share_id <> this.share_id
+         JOIN sync_relay_share_grants g ON g.share_id = other.share_id
+         WHERE this.share_id = ? AND json_extract(this.selector_json, '$.kind') IS NULL
+           AND g.parent_grant_id IS NULL AND g.created_at_ms >= ?
+           AND (g.principal_user_id = ? OR (g.principal_kind = 'email' AND g.principal_email = ?))
+           AND ${currentShareGrantSql("g", "other")}
+           AND NOT EXISTS (SELECT 1 FROM sync_relay_canvas_shares c
+             WHERE c.share_id IN (this.share_id, other.share_id))
+         LIMIT 1`,
+    )
+    .get(shareId, sinceMs, recipient.userId, recipient.email);
+  if (second)
+    throw relayError(
+      "conflict",
+      "This is already shared with this person. Change its level instead.",
+    );
 }
 
 // The caller owns the synchronous relay transaction.
@@ -1452,25 +1496,6 @@ export function revokeShare(
   revokedAtMs: number,
 ): boolean {
   return storage.tx(() => revokeShareInTransaction(storage, shareId, revokedAtMs));
-}
-
-/**
- * Ends every share of a whole workspace. Only membership made them, and it was
- * removed (ADR 0023). They open nothing, but while active they still counted as
- * sharing the owner's Rooms and as a pending invitation. Runs at every start,
- * and writes only when one is active.
- */
-export function endWorkspaceShares(storage: StorageContext, nowMs: number): void {
-  const active = storage.db.prepare(
-    `SELECT s.share_id FROM sync_relay_shares AS s
-         WHERE s.selector_json = '{"kind":"workspace"}' AND EXISTS (
-           SELECT 1 FROM sync_relay_share_grants AS g
-            WHERE g.share_id = s.share_id AND g.status = 'active')`,
-  );
-  if (active.get() === undefined) return;
-  storage.tx(() => {
-    for (const row of active.all()) revokeShareInTransaction(storage, String(row.share_id), nowMs);
-  });
 }
 
 export function revokeShareInTransaction(

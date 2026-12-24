@@ -1,10 +1,9 @@
 import { isRecord } from "@dohc/workspace-core/records";
 
 // What is left of workspace membership, which ADR 0023 retired: the browser's
-// list of its account's own workspaces, and the agent page's note the phone
-// still shows until it stops naming joined workspaces.
+// list of its account's own workspaces, and a note on the desktop's agent page.
 
-/** The phone's agent page still shows it, though no workspace is joined any more. */
+/** The desktop's agent page still shows it, though no workspace is joined any more. */
 export const PERSONAL_AGENT_JOINED_NOTE =
   "In a workspace you joined, it reads and posts with at most your access, and changes no Collections.";
 

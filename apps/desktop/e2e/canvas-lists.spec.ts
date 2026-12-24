@@ -464,12 +464,22 @@ test("canvas Undo brings back a removed table beside another table of the same l
     const names = await fieldCells(searched, "Name");
     await expect(names).toHaveText(["Blue shirt", "Red shirt"]);
     await settings(searched, "Search and filter");
-    await searched.getByRole("searchbox", { name: "Search records" }).fill("Blue");
+    // Each pause sends the search, so later letters are typed while it reads.
+    const search = searched.getByRole("searchbox", { name: "Search records" });
+    await search.pressSequentially("Blue", { delay: 210 });
+    await expect(search).toHaveValue("Blue");
     await expect(names).toHaveText(["Blue shirt"]);
 
     // The same list added as a board, then switched to a table, has no saved search.
     await place(page, "Board", "Stock");
     const stock = widget(page, "Stock");
+    await expect(stock).toHaveCount(2);
+    // A board saves the field it groups by when it opens. That isn't a change that keeps Undo from it.
+    await expect(page.locator(".cv-saving")).toBeEmpty();
+    await stock.nth(1).locator(".cv-grip").focus();
+    await page.keyboard.press("ControlOrMeta+z");
+    await expect(stock).toHaveCount(1);
+    await page.keyboard.press(process.platform === "darwin" ? "Meta+Shift+z" : "Control+y");
     await expect(stock).toHaveCount(2);
     await settings(stock.nth(1), "Table", "menuitemradio");
     await expect(await fieldCells(stock.nth(1), "Name")).toHaveText(["Blue shirt", "Red shirt"]);

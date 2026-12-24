@@ -59,7 +59,12 @@ references that layout holds, and names only files the owner's file reads show. 
 gives no app an address. It checks the session
 again, then checks ownership and builds the whole answer in one read. It refuses
 an intake workspace. The answer names its account, so a page opened by one account
-shows nothing answered for another. The other account
+shows nothing answered for another. `/sync/<id>/ops/searchWorkspace` searches the home's Markdown pages
+on the server's copy, as the owner's phone does. It needs Show on phone, because turning that off
+promises that the server opens no copy for the account. Only the verified owner learns that the setting is
+why search is off. After its last check of the session, ownership, account fence, intake and setting, it drops a
+result whose path no longer holds the page that was indexed, and says the answer is incomplete. A share
+recipient or link holder gets the 404 a missing home gets. The other account
 routes, settings, and sharing still refuse a cookie. A
 browser can't read General, direct messages, or agent chats. Each new read checks the session
 again, so signing the browser out ends its access. A history read already
@@ -489,6 +494,18 @@ environment. [App compiler containment](app-compiler.md) states what each
 platform bounds. Arbitrary build scripts need a separate, credential-free sandbox before
 they can run.
 
+### dohc-dev runs a developer's own app
+
+`dohc-dev` stages, approves and launches one app through the desktop's own code, without the desktop.
+Whoever runs the command approves the app by running it, so nothing asks again.
+That approval lives in a private temporary folder with empty Collections. It never reaches a workspace, its records or its approvals.
+
+- The launch server listens on `127.0.0.1` and checks the exact `Host` and `Origin`, as for any local app.
+- The link's secret lasts until the command stops, so an open page can load each new build. Anyone who gets the link on that computer can use the app until then.
+- The page can't reach the network unless the command has `--allow-network`. With it, an app whose source seems to hold a secret key is refused.
+- An app that calls outside services is refused. Sign-in, agent messages and the work summary are off.
+- The compiler runs [without its process bounds](app-compiler.md#dohc-dev-compiles-without-an-owner).
+
 ## A named canvas recipient runs an approved build
 
 The relay accepts an explicit canvas publication from the owner's desktop for
@@ -679,7 +696,8 @@ workspace. The channel must be the ordinary chat in this canvas folder. View
 allows reading. Posting also requires Comment or Edit and a writable Room.
 The relay stamps the human author, checks both grants again at commit and
 binds retries to the original message. The phone keeps a draft in memory
-and retries only when the person asks. It clears history on backgrounding.
+and retries only when the person asks. It clears history on backgrounding,
+which doesn't cancel a message or list change it has already sent.
 
 The phone posts list requests to `/sync/account/received-canvases/:shareId/lists`.
 The relay supplies the workspace and grant from the invitation. Only this
@@ -715,6 +733,36 @@ workspace that does not exist, even when the account holds a share in it.
 
 See the [phone workspace list tests](../../services/sync-relay/src/accountWorkspaceRoutes.test.ts)
 and the [phone app tests](../../services/sync-relay/src/phoneApps.test.ts).
+
+## A phone lists the questions its account's own agents asked
+
+`GET /sync/account/open-questions` requires a phone Bearer session. A cookie, a
+desktop session and a fenced account answer 404. It covers only the workspaces
+the account owns now that show on its phone, read in one transaction with
+nothing awaited between the sign-in's check and the answer.
+
+A question counts only when an agent wrote it as this account. The relay admits
+a message's author account from the signed-in sender, never from the message's
+words, so a question asked by a recipient of a share, or by that person's agent,
+is left out of the list and its count. So are a thread the log puts on a hidden
+file, a deleted question, and anything from before the last restore, and the
+answer doesn't say so.
+
+The answer holds IDs and the time asked, and none of the question's words. It
+authorizes nothing. Before a phone shows a question it reads the thread as any
+phone read does, and an answer is written as any reply is: when another answer
+already won, the reply still posts and the question keeps the first.
+
+A decision counts only when every copy would take it, so a malformed one neither
+hides a question nor breaks the list. A share recipient who can write to a Room
+can still send a valid decision that marks a question open or resolved. The relay
+checks the thread it names and not the question's own, so that reaches any
+question whose ID they know, here and in every copy alike.
+
+Each read takes a fixed number of decisions and messages, shared across the
+account's workspaces, and says its list is cut short when there are more.
+
+See the [open question tests](../../services/sync-relay/src/openQuestions.test.ts).
 
 ## A phone shares a single file by link
 
@@ -1079,6 +1127,20 @@ A canvas share can include lists whose records are Markdown files. Their folders
 
 The tests are in [canvasShareCollections.test.ts](../../services/sync-relay/src/canvasShareCollections.test.ts) and [canvasShareRecordEditing.test.ts](../../services/sync-relay/src/canvasShareRecordEditing.test.ts).
 
+## Share canvas moves a file in only when nobody's access changes
+
+A canvas share reaches one folder. A file placed from elsewhere in the home stays outside it, and Share canvas names each one and says the other person won't see it. **Move here** moves that one file into the canvas's folder, and **Move back** returns it. A move grants nothing: the invitation the owner sends next does.
+
+The window asks and shows the answer. Main decides, with one rule for the buttons and for the click ([canvasFileMoves.ts](../../apps/desktop/src/workspaces/canvasFileMoves.ts)). For the click it asks the server, then takes the workspace's lock and checks this computer again, right before the file moves. It moves only when all of this is true:
+
+- Main is the open version, the canvas still has the widget, and the widget's reference still names a file at the path the dialog showed.
+- The file isn't another person's, kept out of sharing, part of a list or app, another canvas's sketch or too large to sync. Neither is the place it lands on, and nothing is there. An app at the top of the home keeps only the files publishing would build it from.
+- No window holds text for it that isn't in the file. Each window first saves its drafts and sends its live page's edits. Text that only reached Recovery counts as unsaved.
+- The canvas's folder never held a list, as the server remembers it. A share leaves such a folder's files out, so the other person wouldn't get the file.
+- A listing of the home's shares that started after the click shows nobody else can open the canvas, the file or the path it lands on. A share is kept by path and outlives its file, so the check reads the shares themselves and an empty path counts. No listing within the relay's timeout means no move.
+
+A share this computer sends in that home meanwhile waits until the file has moved, and a move waits up to five seconds for one already sent ([shareChangeGate.ts](../../apps/desktop/src/workspaces/shareChangeGate.ts)). Ending someone's access never waits. A share made on another computer after the listing can't be seen, so the listing counts for five seconds from when it was asked. One this computer sent that timed out may still reach the server, and can't be seen either. The relay still decides what each share reaches.
+
 ## Canvas layouts in a share
 
 When a share reaches a canvas layout, the relay sends a recipient copy at the same path. It keeps the canvas name, Room binding, arrangement and work references. List widgets keep their type, grouping or date field and sort order. The relay leaves out searches, filters, web widgets and unrecognized widgets, including on lists the owner shared. This applies to named and link reads and to earlier layouts that Edit can read. It changes no list or Room grant.
@@ -1102,6 +1164,10 @@ A View or Comment grant reads current files only, by link or by name.
 The relay serves such a grant a file's content only while it is that file's
 current state. No log op, content hash, blob, or live document
 session gives it a version replaced earlier. It keeps following later changes.
+A file moved into the share arrives as a new file, and one moved out is removed,
+at every level. Neither names the path outside the share. A person
+shared with by name gets an arrived version only while it is the current file,
+even at Edit.
 The relay reads the level from the current grant on every request, so a
 narrowed grant loses history on its next read. Bytes a device already holds stay there.
 
@@ -1482,6 +1548,14 @@ runs one action of a Collection the server hosts, with the JSON body as its inpu
   works for asks. That is guidance, not a check. The run refusal reads dohc's own run state, so it
   doesn't stop another process running as the same OS user from calling the CLI (including a runner
   still exiting after its slot clears, a process a run left behind, or a workspace being forgotten).
+- **A received copy's account.** A received share's copy records the account that opened it. While a
+  different account is signed in, the copy is read-only and its banner says so. The main process
+  decides from its own saved sign-in and that record, and asks again when a change commits. The rule
+  covers files, live pages, list records and operations, Room posts, widget moves, sent changes,
+  offered apps, agents, the CLI and MCP. Unsent changes stay on the computer and go out only as the
+  recorded account. Signed out or offline, that person's changes to files stay on the computer until
+  they are back. At startup dohc reads the saved sign-in from disk before it takes a file change,
+  which needs no network. A copy left from an ended membership only reads, whoever is signed in.
 - **Ended copies.** A person, or an agent they run, can move a received copy to the trash or keep its
   files once its share or membership ended. The registry's `ended` flag is not proof. dohc asks the
   server with the account that opened the copy, and only its answer now that the grant was removed

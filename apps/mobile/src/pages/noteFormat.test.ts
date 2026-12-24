@@ -154,6 +154,7 @@ function provider(doc: Y.Doc) {
   return {
     doc,
     state: () => ({ status: "live" }),
+    unconfirmed: () => [],
     subscribe: () => () => undefined,
   } as unknown as LiveProvider;
 }

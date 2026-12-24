@@ -80,11 +80,7 @@ export function createNamedDatasetData(input: {
   )
     throw new Error("Sign in to the server this shared workspace uses.");
   // The relay refuses another account too; this gives the words the window shows.
-  if (
-    recordedShareSelector(marker.grantedSelector)?.wholeWorkspace === true &&
-    !joinedByAccount(marker, input.credentials)
-  )
-    throw new Error(JOINED_BY_ANOTHER_ACCOUNT);
+  if (!joinedByAccount(marker, input.credentials)) throw new Error(JOINED_BY_ANOTHER_ACCOUNT);
   const shareId = marker.shareId;
   const data = createRemoteDatasetData({ ...input, shareId });
   // Only the owner manages a Collection's access and rules.

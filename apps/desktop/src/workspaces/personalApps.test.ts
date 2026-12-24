@@ -299,8 +299,10 @@ async function memberWorkspace() {
     proposalId: "proposal-1",
     state: "open",
   }));
+  const account = { other: false };
   const personal = createPersonalAppPublication<typeof workspace, typeof operation>({
     stateDir: () => directory,
+    receivedByAnotherAccount: async () => account.other,
     hostFor: async () => ({ apps, launcher }),
     data: async () => data(),
     withAdapter: async (_workspace, work) => work(adapter),
@@ -394,6 +396,7 @@ async function memberWorkspace() {
     approve,
     localPublication,
     openFolder,
+    account,
     personal,
     operation,
     sharedVerifyFrontend,
@@ -496,24 +499,23 @@ it("refuses a Personal app actions the member's grant does not show, owner actio
   await expect(request("read")).rejects.toThrow("The owner removed your access.");
 }, 60_000);
 
-it("runs only read-only actions in a Personal app while the member can only view the Collection's folder", async () => {
+it("runs only read-only actions in a Personal app while the share is at View", async () => {
   const m = await memberWorkspace();
-  const viewOnly = {
-    signature: "s1",
-    visibilitySignature: "v1",
-    rootLevel: "edit",
-    folders: [{ path: "trips", level: "view" }],
-    groupDefault: "edit",
-    groups: [],
-  };
-  m.shareView.reach = viewOnly;
+  const share = (access: string) => ({
+    paths: ["trips"],
+    versionId: null,
+    access,
+    wholeWorkspace: undefined,
+  });
+  m.shareView.fromLink = false;
+  m.shareView.grantedSelector = share("view");
   await m.writeApp("trip", { operations: ["read", "edit"] });
   await expect(m.invoke({ action: "prepareLocal", appRoot: "trip" })).rejects.toThrow(
     /edit changes records, and you can only view Trips/,
   );
-  m.shareView.reach = undefined;
+  m.shareView.grantedSelector = share("edit");
   const { publicationId } = await m.approve("trip");
-  m.shareView.reach = viewOnly;
+  m.shareView.grantedSelector = share("view");
   const request = async (operation: string) =>
     m.apps.backend.request(publicationId, "invoke", {
       authorityRevision: 1,
@@ -636,6 +638,38 @@ it("builds a Personal app in a canvas share on a list the share includes, named 
   expect(m.runBrowser).not.toHaveBeenCalled();
 }, 60_000);
 
+it("keeps the receiving account's Personal apps from another account signed in here", async () => {
+  const m = await memberWorkspace();
+  m.shareView.grantedSelector = {
+    paths: ["canvas-1"],
+    versionId: null,
+    access: "edit",
+    wholeWorkspace: undefined,
+  };
+  m.shareView.fromLink = false;
+  await m.writeApp("trip", { datasetId: id(1), operations: ["read"] });
+  const { publicationId } = await m.approve("trip");
+  const refusal =
+    "This computer is signed in to a different account than the one the owner invited.";
+  m.account.other = true;
+  reads.length = 0;
+  for (const request of [
+    { action: "personalFolder" },
+    { action: "prepareLocal", appRoot: "trip" },
+    { action: "withdraw", publicationId, expectedAuthorityRevision: 1 },
+    { action: "launchLocal", publicationId },
+    { action: "offer", appRoot: "trip", operationId: crypto.randomUUID() },
+  ])
+    await expect(m.invoke(request), request.action).rejects.toThrow(refusal);
+  expect(reads.filter((path) => path.includes("trip"))).toEqual([]);
+  expect(m.propose).not.toHaveBeenCalled();
+  m.account.other = false;
+  expect(m.apps.has(publicationId)).toBe(true);
+  await expect(m.invoke({ action: "personalFolder" })).resolves.toMatchObject({
+    kind: "personalFolder",
+  });
+}, 60_000);
+
 it("looks up a Collection's folder for its edit level only in a joined workspace", async () => {
   const m = await memberWorkspace();
   m.shareView.reach = {
@@ -687,16 +721,8 @@ it("refuses to verify a Personal app's view-only writes, owner actions, or anyth
   expect(m.runBrowser).not.toHaveBeenCalled();
 }, 60_000);
 
-it("runs a Comment member's Personal app actions at Comment access", async () => {
+it("checks a Personal app at View access in a copy left from a membership", async () => {
   const m = await memberWorkspace();
-  m.shareView.reach = {
-    signature: "s1",
-    visibilitySignature: "v1",
-    rootLevel: "edit",
-    folders: [{ path: "trips", level: "comment" }],
-    groupDefault: "edit",
-    groups: [],
-  };
   await m.writeApp("trip", { operations: ["whoami"] });
   let caller: unknown;
   m.runBrowser.mockImplementationOnce(async (input) => {
@@ -737,7 +763,7 @@ it("runs a Comment member's Personal app actions at Comment access", async () =>
   expect(
     await m.invoke({ action: "verifyFrontend", appRoot: "trip", personal: true }),
   ).toMatchObject({ ok: true });
-  expect(caller).toMatchObject({ result: { caller: "named", access: "comment" } });
+  expect(caller).toMatchObject({ result: { caller: "named", access: "view" } });
 }, 60_000);
 
 const CANVAS = `canvas-${id(70)}`;

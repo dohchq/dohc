@@ -34,6 +34,7 @@ import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { CanvasFileIcon } from "./CanvasArtwork";
 import { CanvasFile, type FileContext } from "./CanvasFile";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
+import { CanvasZoom } from "./CanvasZoom";
 import { useCanvasListChanges, type CanvasListChangeReports } from "./canvasListChanges";
 import { sourceName } from "./canvasReport";
 import { readLayout, resolveCards } from "./canvasStore";
@@ -144,9 +145,8 @@ export function SharedCanvas(props: Props) {
     enabled: canArrange,
     shownBounds: (id) => onScreen.current.find((card) => card.id === id)?.bounds,
     savedBounds: (id) => saved.current?.cards.filter(isKnownCard).find((c) => c.id === id)?.bounds,
-    send: async (id, from, to) =>
-      (await bridge().moveSharedWidgets({ workspaceId, canvasId, moves: [{ id, from, to }] }))
-        .moved,
+    send: async (moves) =>
+      (await bridge().moveSharedWidgets({ workspaceId, canvasId, moves })).moved,
     refresh: async () => {
       await pull();
       const before = saved.current;
@@ -243,6 +243,7 @@ export function SharedCanvas(props: Props) {
   ) : null;
   const [titles, setTitles] = useState<Record<string, string>>({});
   const stage = useRef<CanvasStageHandle>(null);
+  const zoomLabel = useRef<HTMLButtonElement>(null);
   const camera = useRef<Camera>({ x: 0, y: 0, zoom: 1 });
   const fitted = useRef(false);
   useLayoutEffect(() => {
@@ -461,6 +462,7 @@ export function SharedCanvas(props: Props) {
           ref={stage}
           placements={placements}
           camera={camera.current}
+          zoomLabel={zoomLabel}
           activeId={active}
           expandedId={expanded}
           onCamera={(next) => void (camera.current = next)}
@@ -475,6 +477,17 @@ export function SharedCanvas(props: Props) {
         <p role="status" className="cv-empty">
           {canvas.error ? "This canvas can't be shown. Its files are in Files." : "Opening…"}
         </p>
+      )}
+      {value && !expanded && (
+        <footer className="cv-footer">
+          <div className="cv-actions">
+            <nav className="cv-dock" aria-label="Canvas tools">
+              <div className="cv-zoom">
+                <CanvasZoom stage={stage} label={zoomLabel} zoom={camera.current.zoom} />
+              </div>
+            </nav>
+          </div>
+        </footer>
       )}
     </div>
   );

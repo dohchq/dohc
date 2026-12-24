@@ -1,5 +1,5 @@
 import { chatWords } from "@dohc/interface-words/notices";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { sampleCanvasOps } from "../canvas/sample";
@@ -10,11 +10,15 @@ import {
   sampleScope,
 } from "../conversation/sample";
 import { createDraftStore } from "../conversation/drafts";
+import { createUnsentCaptures } from "../home/unsentCapture";
 import { demoMode } from "../demo";
 import { createSampleNoticeStore } from "../notices/sample";
+import type { PageDrafts } from "../pages/pageDrafts";
 import { createScopedEnds } from "../pages/pageLive";
 import { createSampleRelay, samplePageOps } from "../pages/sample";
 import type { SignIn } from "../server/account";
+import { createCaptureQueue } from "../server/captureQueue";
+import { createKeptDatabase } from "../server/keptDatabase";
 import type { Outbox } from "../server/outbox";
 import { createSampleClient } from "../server/sample";
 import type { SketchDrafts } from "../sketches/sketchDrafts";
@@ -40,14 +44,15 @@ const inert = <T extends object>(name: string, fields: Partial<T> = {}): T =>
 const nothing = () => undefined;
 
 const data = createSampleWorkspace(demoMode);
-const pages = samplePageOps(demoMode);
+
 const signIn: SignIn = {
   origin: sampleScope.origin,
   userId: sampleScope.accountId,
   email: "you@sample.dohc.invalid",
   client: createSampleClient(
     sampleScope.origin,
-    (name, args) => data.ops(name, args) ?? pages(name, args) ?? sampleCanvasOps(name, args),
+    (name, args) =>
+      data.ops(name, args) ?? samplePageOps(name, args) ?? sampleCanvasOps(name, args),
     createSampleRelay(sampleScope.workspaceId),
   ),
   accountName: () => Promise.resolve(chatWords.you),
@@ -65,7 +70,6 @@ const status: AccountStatus = {
         name: "Lisbon trip",
         canOpen: true,
         showOnPhone: true,
-        role: demoMode === "read-only" ? "member" : "owner",
       },
     ],
     problem: null,
@@ -80,7 +84,8 @@ const sampleStores = (): AccountStores => ({
   signIn,
   // A read never shows the sample outbox's messages, so there's nothing to hand off.
   outbox: inert<Outbox>("outbox", { ...createSampleOutbox(demoMode), handoff: nothing }),
-  captureQueue: inert("capture queue"),
+  // The phone's own queue and kept.db, so the sample's UI tests keep and send a capture as a person's phone does.
+  captureQueue: createCaptureQueue({ store: createKeptDatabase() }),
   data,
   notices: createSampleNoticeStore(demoMode),
   wakes: createSampleWakes(demoMode),
@@ -92,9 +97,21 @@ const sampleStores = (): AccountStores => ({
   workspaceList: null,
   cacheRows: inert("cache"),
   drafts: createDraftStore(),
+  unsentCaptures: createUnsentCaptures(),
   sketchDrafts: inert<SketchDrafts>("unsaved sketches", {
     read: () => Promise.resolve(null),
     write: nothing,
+  }),
+  pageDrafts: inert<PageDrafts>("unsaved page edits", {
+    open: () => ({
+      take: () => Promise.resolve([]),
+      keep: nothing,
+      setAside: nothing,
+      drop: nothing,
+      discard: nothing,
+      end: nothing,
+    }),
+    stranded: () => Promise.resolve([]),
   }),
   chooseWorkspace: nothing,
   preloadWorkspace: nothing,
@@ -104,6 +121,11 @@ const sampleStores = (): AccountStores => ({
 
 export function SampleAccount({ children }: { children: ReactNode }) {
   const [stores] = useState(sampleStores);
+  const { captureQueue } = stores;
+  useEffect(
+    () => captureQueue.follow({ state: () => status.state, subscribe: () => nothing }),
+    [captureQueue],
+  );
   const { bottom } = useSafeAreaInsets();
   return (
     <AccountContexts stores={stores} status={status}>

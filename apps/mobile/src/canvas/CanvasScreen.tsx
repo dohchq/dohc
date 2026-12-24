@@ -4,6 +4,7 @@ import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import { canvasWords as words, workspaceWords } from "@dohc/interface-words/workspace";
 import { canvasFolder, inkPath } from "@dohc/workspace-contracts/canvas";
+import { INBOX_SCHEMA_PATH } from "@dohc/workspace-contracts/inbox";
 import { useIsFocused, useRouter } from "expo-router";
 import { SymbolView } from "expo-symbols";
 import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
@@ -26,6 +27,7 @@ import { useShowing, useVisible } from "../conversation/useVisible";
 import { DohcMark } from "../DohcMark";
 import { haptics } from "../haptics";
 import { SheetModal } from "../home/FileNameSheet";
+import { LandsOnCapture, useCaptureLanding } from "../home/captureLanding";
 import { useQuickCaptureSheet } from "../home/QuickCaptureSheet";
 import { Check, ChevronDown, Inbox, Layers, Menu as MenuIcon, Move, Plus } from "../icons";
 import { ActionPill } from "../notices/ActionPill";
@@ -36,7 +38,6 @@ import { Strip } from "../pages/pageParts";
 import { sampleBuild } from "../sampleBuild";
 import { canWriteFiles } from "../server/fileWrites";
 import { serverName } from "../server/origin";
-import { writesIn } from "../server/phoneWrites";
 import { views } from "../server/workspaceData";
 import { markLaunch } from "../startup";
 import { useTheme } from "../theme";
@@ -183,11 +184,11 @@ function Overview() {
     [register, focused, dock],
   );
   const { workspaceId, instance, refresh, recheck, confirmFirst } = home;
+  const landing = useCaptureLanding(workspaceId, visible);
   const current =
     active &&
     data?.isOpen() &&
     signIn.isCurrent() &&
-    !data.joined &&
     data.instance === instance &&
     data.workspaceId === workspaceId &&
     active.workspaceId === workspaceId;
@@ -263,7 +264,7 @@ function Overview() {
     [cards, width, insets.left, insets.right, fontScale],
   );
   const colors = { backgroundColor: theme.raised, borderColor: theme.line };
-  const writable = Boolean(current && (sampleBuild ? writesIn(data) : canWriteFiles(data, active)));
+  const writable = Boolean(current && (sampleBuild || canWriteFiles(data, active)));
   // Incoming belongs to the home. A layout refresh or a trip to another app to copy a link
   // can close the picker, but must leave the draft and its native sheet mounted.
   const [captureFrom, setCaptureFrom] = useState<"picker" | "library" | null>(null);
@@ -349,9 +350,8 @@ function Overview() {
   const unreachable = useServerUnreachable() !== null;
   const problem = home.problem ?? (selected?.status === "error" ? selected.problem : null);
   const kept = useKeptContentProblem(problem, retry);
-  const empty = data?.joined
-    ? words.joined
-    : home.problem === "offline"
+  const empty =
+    home.problem === "offline"
       ? words.offline
       : failure
         ? words.failed
@@ -408,7 +408,7 @@ function Overview() {
     );
   }
   const captureRow =
-    !sampleBuild && writable && active?.role === "owner" && !choosingWorkspace ? (
+    !sampleBuild && writable && !choosingWorkspace ? (
       <Pressable
         accessibilityRole="button"
         onPress={() => {
@@ -427,6 +427,10 @@ function Overview() {
         </Text>
       </Pressable>
     ) : null;
+  const incoming = (card: { readonly reference: string }) => {
+    const to = sources.target(card.reference);
+    return to?.kind === "file" && to.path === INBOX_SCHEMA_PATH;
+  };
   const room = { kind: taps.waiting === "room" ? "loading" : "room" } as const;
   const library = (
     <ScrollView contentContainerStyle={styles.list}>
@@ -507,13 +511,13 @@ function Overview() {
             ) : canCreate && !drawn ? (
               <ActionPill label={words.newCanvas} onPress={create.start} />
             ) : null}
-            {currentWorkspaceId && !data?.joined && !covered && (drawn || !canCreate) ? (
+            {currentWorkspaceId && !covered && (drawn || !canCreate) ? (
               <ActionPill label={noticesWords.tryAgain} onPress={retry} />
             ) : null}
             {!sampleBuild && data ? (
               <ActionPill label={workspaceWords.allWork} onPress={allWork} />
             ) : null}
-            {!sampleBuild && (!data || data.joined) ? (
+            {!sampleBuild && !data ? (
               <ActionPill
                 label={sharingWords.receivedCanvases}
                 onPress={() => router.push("/received")}
@@ -541,6 +545,13 @@ function Overview() {
               {row.map((card) => {
                 const isRoom = card.reference === "room";
                 const delta = card.bounds.y - Math.min(...row.map((c) => c.bounds.y));
+                const widget = (
+                  <Widget
+                    source={isRoom ? room : sources.source(card.id)}
+                    sticky={card.sticky}
+                    onPress={() => (isRoom ? taps.tap("room") : open(card.id))}
+                  />
+                );
                 return (
                   <View
                     key={card.id}
@@ -550,11 +561,11 @@ function Overview() {
                       marginTop: Math.min(32, delta / 3),
                     }}
                   >
-                    <Widget
-                      source={isRoom ? room : sources.source(card.id)}
-                      sticky={card.sticky}
-                      onPress={() => (isRoom ? taps.tap("room") : open(card.id))}
-                    />
+                    {incoming(card) ? (
+                      <LandsOnCapture landing={landing}>{widget}</LandsOnCapture>
+                    ) : (
+                      widget
+                    )}
                   </View>
                 );
               })}

@@ -135,7 +135,7 @@ export function createOpenPathOpener<Workspace extends { rootPath: string }, Win
   };
 }
 
-const OPEN_AS_WORKSPACE = 0;
+const OPEN = 0;
 
 /** Main's question before a folder from outside dohc becomes a workspace. */
 export async function confirmOpenPathWorkspace(
@@ -153,6 +153,13 @@ export async function confirmOpenPathWorkspace(
   folder: OpenPathFolder,
   cloudSync?: { service: string | null } | null,
 ): Promise<boolean> {
+  // Name what the person opened. They may not know a file brings its folder.
+  const message = folder.file
+    ? `Open "${basename(folder.file)}" in dohc?`
+    : `Open the folder "${basename(folder.rootPath)}" in dohc?`;
+  const place = folder.file
+    ? `dohc will open this whole folder, not just the file:\n${folder.rootPath}`
+    : folder.rootPath;
   if (cloudSync) {
     const provider = cloudSync.service;
     const syncDetail = provider
@@ -160,32 +167,27 @@ export async function confirmOpenPathWorkspace(
       : "Cloud sync can corrupt your workspace data across computers. Move this folder outside cloud sync first, or open it here.";
     const { response } = await deps.showMessageBox({
       type: "warning",
-      message: `Open "${basename(folder.rootPath)}" as a workspace?`,
-      detail: [
-        syncDetail,
-        ...(folder.file ? [`Then dohc opens ${basename(folder.file)}.`] : []),
-      ].join(" "),
+      message,
+      detail: `${place}\n\n${syncDetail}`,
       buttons: ["Open anyway", "Cancel"],
       defaultId: 1,
       cancelId: 1,
       noLink: true,
     });
-    return response === OPEN_AS_WORKSPACE;
+    return response === OPEN;
   }
   const { response } = await deps.showMessageBox({
     type: "question",
-    message: `Open "${basename(folder.rootPath)}" as a workspace?`,
-    detail: [
+    message,
+    detail: `${place}\n\n${
       folder.hasManifest
-        ? `${folder.rootPath} already has a .dohc folder. dohc keeps the workspace's history there.`
-        : `dohc adds a .dohc folder to ${folder.rootPath} to keep the workspace's history.`,
-      "Your files stay where they are.",
-      ...(folder.file ? [`Then dohc opens ${basename(folder.file)}.`] : []),
-    ].join(" "),
-    buttons: ["Open as workspace", "Cancel"],
-    defaultId: OPEN_AS_WORKSPACE,
+        ? "dohc already keeps history in its .dohc folder."
+        : "dohc adds a .dohc folder there to keep history."
+    } Your files stay where they are.`,
+    buttons: ["Open", "Cancel"],
+    defaultId: OPEN,
     cancelId: 1,
     noLink: true,
   });
-  return response === OPEN_AS_WORKSPACE;
+  return response === OPEN;
 }

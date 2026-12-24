@@ -1,4 +1,5 @@
 import { accountWords } from "@dohc/interface-words/account";
+import { signInUserAgent } from "@dohc/interface-words/devices";
 import { fetch } from "expo/fetch";
 import { StatusBar } from "expo-status-bar";
 import {
@@ -26,8 +27,10 @@ import {
 } from "../collections/collectionStore";
 import { createChatWakes, type ChatWakes } from "../conversation/chatWakeState";
 import { createDraftStore, type DraftStore } from "../conversation/drafts";
+import { createUnsentCaptures, type UnsentCaptures } from "../home/unsentCapture";
 import { DamagedKept } from "../conversation/DamagedKept";
 import { useOutboxState } from "../conversation/useOutbox";
+import { createPageDrafts, type PageDrafts } from "../pages/pageDrafts";
 import { createScopedEnds, type ScopedEnds } from "../pages/pageLive";
 import { createAccount, type Account, type AccountState, type SignIn } from "../server/account";
 import { clearBinaryCacheOnSignInChange, clearBinaryFileCache } from "../server/binaryFiles";
@@ -57,6 +60,7 @@ import { createSketchDrafts, type SketchDrafts } from "../sketches/sketchDrafts"
 import { afterLaunch, launchTimings } from "../startup";
 import { useTheme } from "../theme";
 import { keepFields } from "./accountValues";
+import { Button } from "./Button";
 import { Connect } from "./Connect";
 import { ProblemLine } from "./ProblemLine";
 import { secureSignInStore } from "./secureSignInStore";
@@ -90,10 +94,14 @@ export interface AccountStores {
   readonly alerts: Alerts | null;
   readonly workspaceList: WorkspaceListStore | null;
   readonly cacheRows: CacheRows;
-  /** The composers' drafts, in memory; Sign out clears them. */
+  /** The composers' unsent text, in kept.db; Sign out deletes it. */
   readonly drafts: DraftStore;
+  /** Capture forms a session's end took down, in memory; Sign out clears them. */
+  readonly unsentCaptures: UnsentCaptures;
   /** Each sketch's unsaved changes, in kept.db; Sign out deletes them. */
   readonly sketchDrafts: SketchDrafts;
+  /** Each page's edits the server hasn't confirmed, in kept.db; Sign out deletes them. */
+  readonly pageDrafts: PageDrafts;
   readonly chooseWorkspace: (workspaceId: string) => void;
   readonly preloadWorkspace: (workspaceId: string) => void;
   readonly reloadWorkspaces: () => void;
@@ -158,8 +166,10 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [cacheRows] = useState(() => createCacheRows(cacheFile));
   const [cache] = useState(() => createReadCache(cacheRows, pictureFiles));
   const [outbox] = useState(() => createOutbox({ store: kept }));
-  const [drafts] = useState(createDraftStore);
+  const [drafts] = useState(() => createDraftStore({ store: kept, held: outbox.holding }));
+  const [unsentCaptures] = useState(createUnsentCaptures);
   const [sketchDrafts] = useState(() => createSketchDrafts({ store: kept, held: outbox.holding }));
+  const [pageDrafts] = useState(() => createPageDrafts({ store: kept, held: outbox.holding }));
   const openRef = useRef<ReturnType<typeof createOpenWorkspace> | null>(null);
   const [captureQueue] = useState(() =>
     createCaptureQueue({
@@ -178,12 +188,21 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     createAccount({
       store: secureSignInStore,
       fetch,
+      userAgent: signInUserAgent(
+        "dohc-phone",
+        Platform.OS === "android"
+          ? "Android"
+          : Platform.OS === "ios" && Platform.isPad
+            ? "iPad"
+            : "iPhone",
+      ),
       onSignOut: teardown.signOut(async (leave, ending) => {
         clearBinaryFileCache();
         await captureQueue.holdForSignOut();
         try {
           await outbox.signOut(async () => {
             drafts.clear();
+            unsentCaptures.clear();
             await leave();
           }, ending);
         } finally {
@@ -193,10 +212,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       }),
       pendingSignOuts: pendingSignOuts(kept),
       onSaved: (saved) => cache.preload(saved),
-      currentOwnerHome: () => {
-        const data = openRef.current?.state().data;
-        return data?.role === "owner" ? data.workspaceId : null;
-      },
+      currentOwnerHome: () => openRef.current?.state().data?.workspaceId ?? null,
     }),
   );
   const state = useSyncExternalStore(account.subscribe, account.state);
@@ -210,6 +226,8 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => cache.follow(account), [account, cache]);
   useEffect(() => clearBinaryCacheOnSignInChange(account), [account]);
+  // One that can't be read yet is tried again by the store.
+  useEffect(() => void (signIn && drafts.load(signIn).catch(() => undefined)), [signIn, drafts]);
   useEffect(() => pageTimings?.follow(account), [account]);
 
   useEffect(() => outbox.follow(account), [account, outbox]);
@@ -218,12 +236,13 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     // Only a return to the front tries again: going to the background asks for nothing iOS would end anyway.
     const subscription = AppState.addEventListener("change", (next) => {
-      if (next !== "active") return;
+      if (next !== "active") return void drafts.save();
+      void account.restoreInFront();
       outbox.wake();
       captureQueue.wake();
     });
     return () => subscription.remove();
-  }, [outbox, captureQueue]);
+  }, [account, outbox, captureQueue, drafts]);
 
   // The saved list shows until the server's answers, so a relaunch opens the last workspace from the cache.
   const list = useMemo<WorkspaceListStore | null>(
@@ -234,9 +253,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (workspaces.status !== "ready") return;
     captureQueue.workspaces(
-      workspaces.workspaces
-        .filter((w) => w.showOnPhone && w.canOpen && w.role === "owner")
-        .map((w) => w.workspaceId),
+      workspaces.workspaces.filter((w) => w.showOnPhone && w.canOpen).map((w) => w.workspaceId),
     );
   }, [captureQueue, workspaces]);
   useEffect(() => list?.reload(), [list]);
@@ -275,7 +292,6 @@ export function AccountProvider({ children }: { children: ReactNode }) {
             fetch,
             cache,
             ends: stores,
-            role: data.role,
             open: data.isOpen,
           })
         : null,
@@ -396,7 +412,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       if (!current || shown.status !== "ready") return;
       const entry = shown.workspaces.find((each) => each.workspaceId === workspaceId);
       if (entry && entry.showOnPhone && entry.canOpen)
-        void cache.restore(cacheScope(current, entry.workspaceId, entry.role));
+        void cache.restore(cacheScope(current, entry.workspaceId));
     },
     [cache],
   );
@@ -426,7 +442,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     workspaceList: list,
     cacheRows,
     drafts,
+    unsentCaptures,
     sketchDrafts,
+    pageDrafts,
     chooseWorkspace,
     preloadWorkspace,
     reloadWorkspaces,
@@ -512,7 +530,14 @@ export function AccountGate({ children }: { children: ReactNode }) {
         <StatusBar style="auto" />
         <ProblemLine text={accountWords.savedUnreadable} onRetry={() => void account.restore()} />
         {damaged ? (
-          <DamagedKept outbox={outbox} live={() => true} onDeleted={() => void account.restore()} />
+          <DamagedKept
+            outbox={outbox}
+            live={() => true}
+            onDeleted={() => void account.restoreInFront()}
+          />
+        ) : null}
+        {state.what === "sign-in" ? (
+          <Button quiet label={accountWords.signInAgain} onPress={() => void account.startOver()} />
         ) : null}
       </View>
     );

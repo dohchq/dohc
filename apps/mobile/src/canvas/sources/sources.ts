@@ -29,6 +29,7 @@ import { sketchTitle } from "../../sketches/sketchList";
 
 type Web = Pick<Model<typeof BrowserCard>, "id" | "reference" | "browser">;
 type Card = Pick<Model<typeof WorkCard>, "id" | "reference" | "view"> | Web;
+const isWeb = (card: Card): card is Web => card.reference === "browser";
 export type Canvas = { workspaceId: string; instance: number; cards: readonly Card[] };
 export type Source =
   | { kind: "browser"; name: string; host: string; desktop: boolean }
@@ -40,7 +41,7 @@ type Host = {
   signIn: Pick<SignIn, "client" | "isCurrent">;
   data: Pick<
     WorkspaceData,
-    "isOpen" | "instance" | "workspaceId" | "joined" | "state" | "save" | "invalidate"
+    "isOpen" | "instance" | "workspaceId" | "state" | "save" | "invalidate"
   >;
   apps: Pick<WorkspaceApps, "isLive" | "open" | "workspaceId"> | null;
   lists: boolean;
@@ -90,7 +91,7 @@ function sourceOf(to: WorkDestination, host: Host): Source {
   }
   if (to?.kind === "collection" && to.name && host.lists) return { kind: "list", name: to.name };
   if (to?.kind === "app" && host.apps?.workspaceId === host.data.workspaceId && host.apps.isLive())
-    return { kind: "app", name: appName({ ...to, member: null }) };
+    return { kind: "app", name: appName(to) };
   return { kind: "unavailable" };
 }
 
@@ -102,7 +103,6 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   const { data, signIn, apps } = host;
   const { workspaceId, instance } = canvas;
   const current = () =>
-    !data.joined &&
     data.workspaceId === workspaceId &&
     data.instance === instance &&
     data.isOpen() &&
@@ -111,17 +111,17 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
   const work = new Set(workReferences(canvas.cards));
   const references = [...work];
   const cards = new Map(
-    canvas.cards.filter((c) => "browser" in c || work.has(c.reference)).map((c) => [c.id, c]),
+    canvas.cards.filter((c) => isWeb(c) || work.has(c.reference)).map((c) => [c.id, c]),
   );
   const pages = new Map(
     canvas.cards.flatMap((c) =>
-      "browser" in c ? [[c.id, startPage(c, signIn.client.origin)] as const] : [],
+      isWeb(c) ? [[c.id, startPage(c, signIn.client.origin)] as const] : [],
     ),
   );
   const labels = new Map<string, { presentation?: string; caption: string }>();
   const counts = new Map<string, number>();
   for (const card of cards.values()) {
-    if ("browser" in card) continue;
+    if (isWeb(card)) continue;
     const { kind, search, filters } = card.view ?? { kind: "table" };
     const key = card.reference + kind;
     const count = (counts.get(key) ?? 0) + 1;
@@ -200,7 +200,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     const card = cards.get(cardId);
     if (!card || !live()) return;
     const address = pages.get(cardId)?.address;
-    if ("browser" in card && !address) return;
+    if (isWeb(card) && !address) return;
     const { reference } = card;
     const { id, signal } = taps.nextAbortable();
     const here = () => live() && taps.isLatest(id);
@@ -233,7 +233,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
       }
       return;
     }
-    const view = "view" in card ? card.view : undefined;
+    const view = isWeb(card) ? undefined : card.view;
     const lookup = ++lookups;
     const found = await read([reference], signal);
     if (!here()) return;
@@ -248,9 +248,7 @@ export function canvasSources(canvas: Canvas, host: Host, changed: () => void) {
     const to = (found && targets.get(reference)) ?? null;
     const source = sourceOf(to, host);
     if (to?.kind === "app" && source.kind === "app" && apps) {
-      const opened = await apps
-        .open({ ...to, member: null, name: source.name }, signal)
-        .catch(() => false);
+      const opened = await apps.open({ ...to, name: source.name }, signal).catch(() => false);
       if (!here()) return;
       if (opened) return host.push("/app-run");
     }

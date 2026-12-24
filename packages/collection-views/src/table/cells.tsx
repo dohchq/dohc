@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { CircleAlert, Link2, Pencil } from "lucide-react";
 import type {
   CollectionIndexedValue,
@@ -15,6 +15,7 @@ import {
 } from "@dohc/workspace-contracts/typed-number";
 import type { CollectionQueryExecutor } from "../store";
 import type { CarriedSelection } from "../useAcknowledgedSelection";
+import { noteTick, useTickLanding } from "../useTickLanding";
 import { RelationPicker } from "../relation/RelationPicker";
 import { groupedNumber, OptionPill, optionColor, PersonChip, shortDate } from "../values";
 import {
@@ -27,6 +28,7 @@ import {
   type CellMove,
   type TablePerson,
 } from "./pickers";
+import type { TableCellStatus } from "./TableView";
 
 export interface RelationChipTarget {
   field: RelationFieldDefinition;
@@ -55,6 +57,9 @@ export interface FieldCellProps {
    * never writes. Absent means the checkbox is disabled.
    */
   onChange?: (value: CollectionValue) => void;
+  /** With `status`, a checkbox ticked here lands once its save is confirmed. */
+  recordId?: string;
+  status?: TableCellStatus;
   /**
    * Draws the value as a button, so assistive technology hears that the
    * cell opens. Clicking an already selected cell opens its editor.
@@ -508,12 +513,40 @@ const RELATION_CHIP_CLASS =
 const relationTone = (missing: boolean) =>
   missing ? "border-dashed border-subtle/50 text-muted" : "border-line text-ink";
 
+function Checkbox({
+  recordId,
+  status,
+  onToggle,
+  ...input
+}: Pick<ComponentProps<"input">, "aria-label" | "tabIndex" | "checked"> & {
+  recordId: string | undefined;
+  status: TableCellStatus | undefined;
+  onToggle: ((checked: boolean) => void) | undefined;
+}) {
+  const box = useTickLanding<HTMLInputElement>(recordId, status);
+  return (
+    <input
+      {...input}
+      ref={box}
+      type="checkbox"
+      disabled={onToggle === undefined}
+      onChange={() => {
+        noteTick(box.current, !input.checked);
+        onToggle?.(!input.checked);
+      }}
+      className="size-3.5 cursor-pointer accent-accent disabled:cursor-default"
+    />
+  );
+}
+
 export function FieldCell({
   field,
   label = field.name,
   indexed,
   personLabel,
   onChange,
+  recordId,
+  status,
   editable = false,
   onOpenLink,
   onOpenRelation,
@@ -542,14 +575,13 @@ export function FieldCell({
     const checked = value === true;
     return wrapFlagged(
       reason,
-      <input
-        type="checkbox"
+      <Checkbox
         aria-label={label}
         tabIndex={stop}
         checked={checked}
-        disabled={onChange === undefined}
-        onChange={() => onChange?.(!checked)}
-        className="size-3.5 cursor-pointer accent-accent disabled:cursor-default"
+        recordId={recordId}
+        status={status}
+        onToggle={onChange}
       />,
     );
   }

@@ -40,7 +40,6 @@ import {
   WORKSPACE_METHOD,
   decodeWorkspaceResult,
   decodeChatsResult,
-  type HistoryCursor,
   type VersionedLiveAdapter,
 } from "@dohc/workspace-engine-client";
 import type { EngineDaemonLifecycle, EngineWorkspace } from "@dohc/workspace-engine-client/daemon";
@@ -57,6 +56,7 @@ import {
   type DeclaredReaders,
   type startCliServer as startCliServerImplementation,
 } from "./cliServer";
+import { listChanges } from "./listChanges";
 import { mapNamed } from "@dohc/workspace-contracts/operation-declaration";
 import type { DeclaredReadHandlers } from "../ipc/declaredReads";
 import type { RegistryEntry } from "../workspaces/registryStore";
@@ -129,22 +129,24 @@ import { workspaceVersionForIpc } from "../ipc/workspaceVersionsIpc";
 import type { DocumentProjection } from "../workspaces/documentProjection";
 import { FRONTMATTER_REFUSAL, startsWithFrontmatter } from "@dohc/ydoc-projection";
 import { lossyNoteRefusal, unreadNoteRefusal } from "@dohc/ydoc-projection/lossy-markdown";
+import { MEMBERSHIP_ENDED } from "../ipc/joinedAccountWords";
 import {
   UNNAMED_AGENT_ID,
   VersionedTextStoreError,
   type MomentWriteAuthor,
-  type VersionedTextMomentSummary,
 } from "@dohc/workspace-contracts/engine";
 
 // The engine reads at most this many accounts for one agent you run.
 const MAX_AGENT_REQUESTERS = 64;
 
-// A copy left from a membership takes no writes. The refusal says why: another
-// account is signed in, or the membership ended.
-const joinedCopyRefusal = (action: string, view: ShareViewWriteScope) =>
-  view.writer === "other"
+// A copy left from a membership takes no writes, nor does a received share while
+// another account is signed in. The refusal says why, or is null.
+const receivedCopyRefusal = (action: string, view: ShareViewWriteScope | null) =>
+  view?.writer === "other"
     ? `${action} isn't possible here. This computer is signed in to a different account than the one the owner invited.`
-    : `${action} isn't possible here. Your membership ended.`;
+    : view?.membership === true
+      ? `${action} isn't possible here. ${MEMBERSHIP_ENDED}`
+      : null;
 
 // The accounts this computer's person posts as in a workspace, as its
 // registry entry records them: the owner account sync started with, or the
@@ -635,6 +637,10 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           throw new Error("Reopen this shared canvas.");
         return dependencies.receivedFiles(operation);
       });
+    const refuseReceivedCopy = (action: string) => {
+      const refusal = receivedCopyRefusal(action, sharedViewOf(workspace.workspaceId));
+      if (refusal !== null) throw new Error(refusal);
+    };
     const versions = dependencies.workspaceVersions;
     // A version change as an agent asks for it, on this workspace while it stays attached.
     const asAgent = <Input, Result>(
@@ -960,15 +966,11 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
       collections: {
         writes: {
           setFields: async (input) => {
-            const view = sharedViewOf(workspace.workspaceId);
-            if (view?.membership === true)
-              throw new Error(joinedCopyRefusal("Changing a Collection record", view));
+            refuseReceivedCopy("Changing a Collection record");
             return await cliCollectionEdit((context) => setCollectionRecordFields(context, input));
           },
           createRecord: async (input) => {
-            const view = sharedViewOf(workspace.workspaceId);
-            if (view?.membership === true)
-              throw new Error(joinedCopyRefusal("Adding a Collection record", view));
+            refuseReceivedCopy("Adding a Collection record");
             return await runCollectionRecordCreation(cliCollectionEdit, input);
           },
         },
@@ -1101,10 +1103,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           return { path: live.path, markdown };
         },
         edit: async ({ path, edit, origin, allowLossySourceSha256 }) => {
-          // A joined workspace's page changes through its live session on the
-          // server, as its editor does, and the server decides again.
-          const view = sharedViewOf(workspace.workspaceId);
-          if (view?.membership === true) throw new Error(joinedCopyRefusal("Editing a page", view));
+          refuseReceivedCopy("Editing a page");
           return await liveDocuments.editDocument({
             ...(allowLossySourceSha256 ? { allowLossySourceSha256 } : {}),
             workspaceId: workspace.workspaceId,
@@ -1142,8 +1141,7 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
           // Frontmatter would land as body blocks, so it is refused before
           // anything exists.
           if (startsWithFrontmatter(markdown)) throw new Error(FRONTMATTER_REFUSAL);
-          const view = sharedViewOf(workspace.workspaceId);
-          if (view?.membership === true) throw new Error(joinedCopyRefusal("Adding a page", view));
+          refuseReceivedCopy("Adding a page");
           await writeNewFile(path, "", origin, "documents");
           try {
             await liveDocuments.editDocument({
@@ -1452,62 +1450,36 @@ export function createDesktopCliServer<State>(dependencies: DesktopCliServerDepe
         capture
           ? await capture.filePathForObjectId(objectId)
           : ((await resolveViewFile({ objectId }))?.path ?? null),
-      listMoments: async ({ limit, objectId, pathPrefix }) => {
+      listMoments: async (input) => {
         // Unreadable rules hide every change, as the desktop's History does.
         // A share view's store holds only what its share imported, so it reads no rules.
         const policy = capture ? await readWorkspaceEnginePolicy(workspace.rootPath) : null;
         if (policy?.errors.length)
           return { status: "policy-unreadable", unreadable: policy.unreadable };
-        if (policy && pathPrefix !== undefined && historyExcludesSubtree(policy, pathPrefix)) {
-          return [];
+        if (
+          policy &&
+          input.pathPrefix !== undefined &&
+          historyExcludesSubtree(policy, input.pathPrefix)
+        ) {
+          return { changes: [], more: false };
         }
-        const admitted = policy ? historyPathAdmission(policy) : () => true;
-        const pageLimit = Math.min(50, Math.max(1, limit));
-        const maxPages = Math.min(40, Math.ceil(2_000 / pageLimit));
-        const collected: VersionedTextMomentSummary[] = [];
-        let cursor: HistoryCursor | undefined;
-        for (let pageIndex = 0; pageIndex < maxPages && collected.length < limit; pageIndex += 1) {
-          const input = {
-            limit: pageLimit,
-            ...(objectId ? { objectId } : {}),
-            ...(pathPrefix ? { pathPrefix } : {}),
-            ...(cursor ? { cursor } : {}),
-          };
-          const page = capture
-            ? await capture.listMoments(input)
-            : await withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) =>
-                dependencies.sharedViewHistory(operation.workspace).listMoments(input),
-              );
-          for (const moment of page.moments) {
-            if (
-              moment.protected ||
-              !moment.objectId ||
-              !admitted(moment.path) ||
-              (moment.beforePath !== undefined && !admitted(moment.beforePath))
-            ) {
-              continue;
-            }
-            collected.push({
-              id: moment.id,
-              workspaceId: workspace.workspaceId,
-              versionId: moment.versionId,
-              objectId: moment.objectId,
-              path: moment.path,
-              ...(moment.beforePath !== undefined ? { beforePath: moment.beforePath } : {}),
-              recordedAtMs: moment.recordedAtMs,
-              operation: moment.operation,
-              ...(moment.contentKind ? { contentKind: moment.contentKind } : {}),
-              ...(moment.byteLength !== undefined ? { byteLength: moment.byteLength } : {}),
-              metadata: moment.metadata,
-              ...(moment.authors ? { authors: moment.authors } : {}),
-              momentOrder: moment.momentOrder,
-            });
-            if (collected.length >= limit) break;
-          }
-          if (page.nextCursor === null) break;
-          cursor = page.nextCursor;
-        }
-        return collected;
+        const sharedHistory = <T>(
+          read: (history: ReturnType<typeof dependencies.sharedViewHistory>) => Promise<T>,
+        ) =>
+          withPhysicalWorkspaceOperation(workspace.workspaceId, (operation) =>
+            read(dependencies.sharedViewHistory(operation.workspace)),
+          );
+        return await listChanges(
+          capture ?? {
+            listMoments: (page) => sharedHistory((history) => history.listMoments(page)),
+            readMoment: (momentId) => sharedHistory((history) => history.readMoment(momentId)),
+          },
+          {
+            ...input,
+            workspaceId: workspace.workspaceId,
+            admitted: policy ? historyPathAdmission(policy) : () => true,
+          },
+        );
       },
       readMoment: async (momentId) => {
         if (!capture) {

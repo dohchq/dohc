@@ -5,6 +5,7 @@ import { datasetColumnFields } from "@dohc/security-contract/dataset";
 import { WidgetBounds, WorkCard } from "@dohc/workspace-contracts/canvas";
 import { formatChatWorkReferenceToken } from "@dohc/workspace-contracts/chat-mentions";
 import type { CliResultByVerb } from "@dohc/cli/protocol";
+import { documentWords } from "@dohc/interface-words/documents";
 import {
   type Bounds,
   type CanvasView,
@@ -31,6 +32,7 @@ import {
 } from "../workspaces/workspaceTextLimits";
 import {
   awaitingTitle,
+  type CanvasLayoutRecord,
   listCanvasLayouts,
   readCanvasLayout,
   readRoomLayout,
@@ -178,7 +180,9 @@ export async function withRoomLayout<T>(
     };
     check();
     const record = await readRoomLayout(rootPath, room.folder, room.wireId).catch(() => {
-      throw new CliCommandError("Could not read this canvas. Check its layout file and reopen it.");
+      throw new CliCommandError(
+        "Could not read this canvas. It may need a newer dohc. If dohc is up to date, check its layout file and reopen it.",
+      );
     });
     if (!record)
       throw new CliCommandError("The canvas and Room no longer match. Reopen the intended canvas.");
@@ -202,7 +206,7 @@ export async function withRoomLayout<T>(
         {
           path,
           expectedSha256: hash,
-          contentBase64: layoutBase64(next.layout),
+          contentBase64: layoutBase64(record, next.layout),
         },
       ],
       editOrigin(context.writer),
@@ -266,7 +270,8 @@ export async function nameRoomCanvas(
 }
 
 // The window opens a layout only up to this size, so an agent never saves a larger one.
-function layoutBase64(layout: Layout): string {
+function layoutBase64(record: CanvasLayoutRecord, layout: Layout): string {
+  if (record.notUtf8) throw new CliCommandError(documentWords.notUtf8);
   const bytes = Buffer.from(print(layout));
   if (bytes.length > WORKSPACE_TEXT_EDITOR_MAX_BYTES)
     throw new CliCommandError(workspaceTextLimitReason(bytes.length));
@@ -316,7 +321,9 @@ async function withOwnedCanvasLayout<T>(
   for (let attempt = 0; attempt < 3; attempt++) {
     check();
     const record = await readCanvasLayout(rootPath, folder).catch(() => {
-      throw new CliCommandError("Could not read this canvas. Check its layout file and reopen it.");
+      throw new CliCommandError(
+        "Could not read this canvas. It may need a newer dohc. If dohc is up to date, check its layout file and reopen it.",
+      );
     });
     if (!record)
       throw new CliCommandError("The canvas layout id does not match its folder. Check the file.");
@@ -335,7 +342,7 @@ async function withOwnedCanvasLayout<T>(
         {
           path,
           expectedSha256: hash,
-          contentBase64: layoutBase64(next.layout),
+          contentBase64: layoutBase64(record, next.layout),
         },
       ],
       editOrigin(context.writer),

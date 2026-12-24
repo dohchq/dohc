@@ -3,7 +3,7 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { withStaleSensitiveWorkspaceOperation } from "./workspaceAssets";
-import { JOINED_BY_ANOTHER_ACCOUNT } from "../ipc/joinedAccountWords";
+import { JOINED_BY_ANOTHER_ACCOUNT, MEMBERSHIP_ENDED } from "../ipc/joinedAccountWords";
 import { readSharedViewProjectionDebt } from "./sharedView";
 import { type ShareViewAccount, type ShareViewFileChange } from "./shareViewFiles";
 import {
@@ -21,12 +21,12 @@ import {
 
 describe("share-view file operations through the real store", () => {
   it.skipIf(engine.missing)(
-    "refuses a joined workspace's changes while another account is signed in",
+    "refuses a received share's changes while another account is signed in",
     async () => {
       const view = await harness("dohc-share-other-account-", "edit");
       const text = "granter\n";
       await seedSharedFiles(view, [{ path: "docs/note.md", text }]);
-      const joinedAccount: ShareViewAccount = { userId: "recipient-a", relayUrl: JOINED_RELAY_URL };
+      const recipient: ShareViewAccount = { userId: "recipient-a", relayUrl: JOINED_RELAY_URL };
       const otherAccount: ShareViewAccount = { userId: "someone-else", relayUrl: JOINED_RELAY_URL };
       let signedIn: ShareViewAccount | null = otherAccount;
       const hash = createHash("sha256").update(text).digest("hex");
@@ -76,7 +76,7 @@ describe("share-view file operations through the real store", () => {
         await unchanged(`a ${change.kind} under another account`);
       }
 
-      // The joined account starts the change, and another signs in while it
+      // The receiving account starts the change, and another signs in while it
       // reads the store: the change still commits nothing.
       let reads = 0;
       const switching = new Proxy(view.store, {
@@ -84,11 +84,7 @@ describe("share-view file operations through the real store", () => {
           const value = Reflect.get(target, property, receiver) as unknown;
           if (typeof value !== "function") return value;
           return (...args: unknown[]) => {
-            if (
-              property === "ensureMainVersion" &&
-              signedIn === joinedAccount &&
-              (reads += 1) === 1
-            )
+            if (property === "ensureMainVersion" && signedIn === recipient && (reads += 1) === 1)
               signedIn = otherAccount;
             return (value as (...inner: unknown[]) => unknown).apply(target, args);
           };
@@ -96,7 +92,7 @@ describe("share-view file operations through the real store", () => {
       });
       const switched = shareViewFilesOwner(view, switching, { account: () => signedIn });
       for (const change of changes) {
-        signedIn = joinedAccount;
+        signedIn = recipient;
         reads = 0;
         await expect(
           withStaleSensitiveWorkspaceOperation(view.rootPath, (lease) =>
@@ -108,8 +104,8 @@ describe("share-view file operations through the real store", () => {
         await unchanged(`a ${change.kind} after another account signed in`);
       }
 
-      // Back as the account that joined, the same save commits and journals.
-      signedIn = joinedAccount;
+      // Back as the account that received it, the same save commits and journals.
+      signedIn = recipient;
       await expect(
         withStaleSensitiveWorkspaceOperation(view.rootPath, (lease) =>
           owner.files.change(lease, owner.requested, changes[0]!),
@@ -119,6 +115,45 @@ describe("share-view file operations through the real store", () => {
       await expect(readFile(join(view.rootPath, "docs", "note.md"), "utf8")).resolves.toBe(
         "other account\n",
       );
+
+      // Signed out, a change stays on this computer until that account is back.
+      signedIn = null;
+      const journalled = replicationLogRows(view.rootPath);
+      await expect(
+        withStaleSensitiveWorkspaceOperation(view.rootPath, (lease) =>
+          owner.files.change(lease, owner.requested, changes[1]!),
+        ),
+      ).resolves.toMatchObject({ status: "committed" });
+      const waiting = replicationLogRows(view.rootPath);
+      expect(waiting).toBeGreaterThan(journalled);
+
+      // Another account changes nothing here, and drops nothing that waits.
+      signedIn = otherAccount;
+      await expect(
+        withStaleSensitiveWorkspaceOperation(view.rootPath, (lease) =>
+          owner.files.change(lease, owner.requested, { kind: "delete", path: "docs/new.md" }),
+        ),
+      ).rejects.toThrow(JOINED_BY_ANOTHER_ACCOUNT);
+      expect(replicationLogRows(view.rootPath)).toBe(waiting);
+      await expect(readFile(join(view.rootPath, "docs", "new.md"), "utf8")).resolves.toBe("new\n");
+
+      const left = shareViewFilesOwner(
+        view,
+        view.store,
+        { account: () => signedIn },
+        {
+          grantedSelector: { paths: [], versionId: null, access: "edit", wholeWorkspace: true },
+        },
+      );
+      for (const account of [recipient, null]) {
+        signedIn = account;
+        await expect(
+          withStaleSensitiveWorkspaceOperation(view.rootPath, (lease) =>
+            left.files.change(lease, left.requested, { kind: "delete", path: "docs/new.md" }),
+          ),
+        ).rejects.toThrow(MEMBERSHIP_ENDED);
+      }
+      expect(replicationLogRows(view.rootPath)).toBe(waiting);
     },
     60_000,
   );

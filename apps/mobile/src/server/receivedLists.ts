@@ -25,7 +25,7 @@ function listOperation<T>(
   operation: string,
   args: object,
   read: (result: unknown) => T | null,
-  signal: AbortSignal,
+  signal?: AbortSignal,
   writeRevision?: string,
 ) {
   return client.send(
@@ -54,12 +54,8 @@ export function listWriteProblem(write: ListWrite) {
     : null;
 }
 
-export function writeList(
-  client: ServerClient,
-  shareId: string,
-  write: ListWrite,
-  signal: AbortSignal,
-) {
+/** Takes no signal: only its sign-in's end cancels a change on its way. */
+export function writeList(client: ServerClient, shareId: string, write: ListWrite) {
   const { operation, args, writeRevision } = write;
   return listOperation<ChangeAnswer | CreateAnswer | DeleteAnswer>(
     client,
@@ -71,7 +67,7 @@ export function writeList(
       if (operation === "collectionCreate") return readCreateAnswer(value);
       return readDeleteAnswer(value);
     },
-    signal,
+    undefined,
     writeRevision,
   );
 }

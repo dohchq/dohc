@@ -21,6 +21,7 @@ export {
   ListRelayShareLinkAgentsResult,
   RelayShareLinkAgent,
 } from "@dohc/workspace-contracts/share-link-agents";
+import { EditorDraftsAskedEvent } from "./canvasFileMoveOperations";
 import { SaveStateSchema } from "@dohc/workspace-contracts/save-state-schema";
 import { EMOJI_GRAPHEME_PATTERN, nameByteLength } from "@dohc/workspace-contracts/names";
 import { LIVE_UPDATE_IDENTIFIER_MAX_BYTES } from "@dohc/live-session-contract/live-update-admission";
@@ -1502,6 +1503,8 @@ export const ReadWorkspaceTextResult = z.discriminatedUnion("truncated", [
     text: z.string(),
     truncated: z.literal(false),
     contentHash: WORKSPACE_TEXT_CONTENT_HASH,
+    // The bytes aren't UTF-8, so the text has lost characters and can't be saved.
+    notUtf8: z.literal(true).optional(),
   }),
   // Capped: text views are for human-scale files; very large files fall back
   // to a download affordance rather than streaming megabytes through IPC.
@@ -4696,7 +4699,7 @@ export const CloudStatusResult = z.object({
   syncPause: WorkspaceSyncPauseStatus.optional(),
   // Whether that remote is pinned to the current signed-in account.
   workspaceSyncConnected: z.boolean().optional(),
-  // A joined workspace: whether the signed-in account is the one that joined it.
+  // A received share: false while an account other than the one that received it is signed in.
   joinedBySignedInAccount: z.boolean().optional(),
   workspaceSecretState: z
     .enum(["none", "protected-key-present", "protected-key-missing"])
@@ -4732,6 +4735,39 @@ export const CloudAccountUsageResult = z.discriminatedUnion("status", [
   z.object({ status: z.literal("available"), usage: CloudAccountUsage }),
 ]);
 export type CloudAccountUsageResult = z.infer<typeof CloudAccountUsageResult>;
+
+// One of the account's sign-ins, as its server lists it. It never carries a token.
+export const AccountDevice = z.object({
+  sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u),
+  createdAtMs: z.number().int().nonnegative(),
+  client: z.string().max(1024).nullable(),
+  // Null from a server older than this field.
+  kind: z.enum(["phone", "desktop", "browser"]).nullable().catch(null),
+  current: z.boolean(),
+});
+export type AccountDevice = z.infer<typeof AccountDevice>;
+
+// Both requests name the account the window shows, so an answer or a removal never crosses to another one.
+export const AccountDevicesRequest = z.object({ sessionKey: z.string().min(1) }).strict();
+export type AccountDevicesRequest = z.infer<typeof AccountDevicesRequest>;
+export const AccountDevicesResult = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("signed-out") }),
+  z.object({ status: z.literal("unavailable") }),
+  z.object({ status: z.literal("available"), devices: z.array(AccountDevice) }),
+]);
+export type AccountDevicesResult = z.infer<typeof AccountDevicesResult>;
+
+export const AccountDeviceRemoveRequest = AccountDevicesRequest.extend({
+  sessionId: AccountDevice.shape.sessionId,
+}).strict();
+export type AccountDeviceRemoveRequest = z.infer<typeof AccountDeviceRemoveRequest>;
+export const AccountDeviceRemoveResult = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("removed") }),
+  z.object({ status: z.literal("signed-out") }),
+  // The list as read after the failure, or null when that read failed too.
+  z.object({ status: z.literal("not-removed"), devices: z.array(AccountDevice).nullable() }),
+]);
+export type AccountDeviceRemoveResult = z.infer<typeof AccountDeviceRemoveResult>;
 
 // Set while the handoff is a canvas invitation rather than a share link.
 const CanvasInvitationHandoff = z
@@ -6529,7 +6565,12 @@ export const SetAsideDraftFile = z.object({ key: SET_ASIDE_DRAFT_KEY, raw: z.str
 export type SetAsideDraftFile = z.infer<typeof SetAsideDraftFile>;
 export const SetAsideDraftFiles = z.array(SetAsideDraftFile);
 export const SetAsideDraftChange = z
-  .object({ key: SET_ASIDE_DRAFT_KEY, raw: z.string().nullable() })
+  .object({
+    key: SET_ASIDE_DRAFT_KEY,
+    raw: z.string().nullable(),
+    // The person removed its workspace from dohc and agreed to lose the draft.
+    workspaceRemoved: z.boolean().optional(),
+  })
   .strict();
 export type SetAsideDraftChange = z.infer<typeof SetAsideDraftChange>;
 export const setAsideDraftOperations = {
@@ -7096,8 +7137,22 @@ const UnjournalableSharePaths = z.array(
   }),
 );
 
+// The person's own newest version of a file, which the share's replaced. It
+// is kept in History under this change. A file moved, deleted or no longer
+// shared is `removed`. History can't show a `binary` file.
+const KeptShareEdits = z.array(
+  z.object({
+    path: z.string(),
+    momentId: z.string(),
+    removed: z.literal(true).optional(),
+    binary: z.literal(true).optional(),
+  }),
+);
+export type KeptShareEdit = z.infer<typeof KeptShareEdits>[number];
+
 const RefreshSharedViewSuccessResult = z.object({
   ok: z.literal(true),
+  keptEdits: KeptShareEdits.optional(),
   probed: z.literal(true).optional(),
   // "ended" means the granter revoked the share: the local view stays
   // readable but stops refreshing, and the UI says so honestly.
@@ -7127,6 +7182,9 @@ export const SHARE_EDITING_NOT_READY_MESSAGE =
 
 const RefreshSharedViewFailureResult = z.object({
   ok: z.literal(false),
+  // Each page of a pull is saved as it arrives, so one that fails can still
+  // have replaced some.
+  keptEdits: KeptShareEdits.optional(),
   probed: z.literal(true).optional(),
   errorKind: z.enum(["unauthorized", "transient", "collision-record"]).optional(),
   // Capture runs before the pull. A failed pull can still leave repaired
@@ -7378,7 +7436,10 @@ const AgentRunRecordSchema = z.object({
   status: z.enum(["running", "complete", "failed", "interrupted"]),
 });
 
-export const StartAgentRunResult = AgentRunRecordSchema;
+export const StartAgentRunResult = AgentRunRecordSchema.extend({
+  // Where a damaged run history was set aside so this run could start.
+  damagedHistory: z.string().optional(),
+});
 export type StartAgentRunResult = z.infer<typeof StartAgentRunResult>;
 
 export const AgentRunStatusResult = z.object({
@@ -8243,6 +8304,14 @@ export type UsageRecordResult = z.infer<typeof UsageRecordResult>;
 
 export const UsageRecordStoppedEvent = z.undefined();
 
+// Disconnect removed this sign-in from this computer, but its server did not
+// confirm that it ended there.
+export const SignInNotEndedEvent = z.object({
+  serverUrl: z.string().min(1).max(2048),
+  email: z.string().min(1).max(320),
+});
+export type SignInNotEndedEvent = z.infer<typeof SignInNotEndedEvent>;
+
 export const usageRecordOperations = {
   readUsageRecord: {
     capabilityId: "usage.read",
@@ -8737,7 +8806,15 @@ export const canvasThreadOperations = {
     capabilityId: "agent.thread.canvas.manage",
     scope: "workspace",
     channel: "desktop:move-canvas-thread",
-    payload: z.strictObject({ ...CanvasThreadScope, linkId: z.uuid(), bounds: CanvasThreadBounds }),
+    payload: z.strictObject({
+      ...CanvasThreadScope,
+      linkId: z.uuid(),
+      bounds: CanvasThreadBounds,
+      // With this, the thread moves only while it is still here where that move left it.
+      from: CanvasThreadBounds.optional(),
+    }),
+    // False when `from` no longer holds.
+    result: z.boolean(),
 
     guard: "active-workspace",
     inactiveMessage: "Open this home to use its agent threads.",
@@ -8746,8 +8823,14 @@ export const canvasThreadOperations = {
     capabilityId: "agent.thread.canvas.manage",
     scope: "workspace",
     channel: "desktop:unlink-canvas-thread",
-    result: z.strictObject({ undoUntil: z.number() }),
-    payload: z.strictObject({ ...CanvasThreadScope, linkId: z.uuid() }),
+    // Null when `from` no longer holds.
+    result: z.strictObject({ undoUntil: z.number() }).nullable(),
+    payload: z.strictObject({
+      ...CanvasThreadScope,
+      linkId: z.uuid(),
+      // With this, the thread goes only while it still lies here.
+      from: CanvasThreadBounds.optional(),
+    }),
 
     guard: "active-workspace",
     inactiveMessage: "Open this home to use its agent threads.",
@@ -9853,6 +9936,23 @@ export const serverAccountOperations = {
     result: CloudAccountUsageResult,
     guard: "trusted-sender",
   },
+  // Where the account is signed in, and ending one of those sign-ins.
+  listAccountDevices: {
+    capabilityId: "account.devices.list",
+    scope: "device",
+    channel: "desktop:list-account-devices",
+    payload: AccountDevicesRequest,
+    result: AccountDevicesResult,
+    guard: "trusted-sender",
+  },
+  removeAccountDevice: {
+    capabilityId: "account.devices.remove",
+    scope: "device",
+    channel: "desktop:remove-account-device",
+    payload: AccountDeviceRemoveRequest,
+    result: AccountDeviceRemoveResult,
+    guard: "trusted-sender",
+  },
   // Homes this account owns on its server that this computer hasn't opened.
   listCloudSyncedHomes: {
     capabilityId: "account.homes.list",
@@ -9975,6 +10075,11 @@ export const windowEvents = {
     payload: UsageRecordStoppedEvent,
     audience: "every-window",
   },
+  signInNotEnded: {
+    channel: "desktop:sign-in-not-ended",
+    payload: SignInNotEndedEvent,
+    audience: "every-window",
+  },
   crashReportChanged: {
     channel: "desktop:crash-report-changed",
     payload: CrashReportChangedEvent,
@@ -10072,6 +10177,12 @@ export const windowEvents = {
   captureHolds: {
     channel: "desktop:capture-holds",
     payload: CaptureHoldsEvent,
+    audience: "workspace",
+  },
+  // Main is about to move a file. Each window on the workspace answers with answerEditorDrafts.
+  editorDraftsAsked: {
+    channel: "desktop:editor-drafts-asked",
+    payload: EditorDraftsAskedEvent,
     audience: "workspace",
   },
 } as const satisfies WindowEventTable;

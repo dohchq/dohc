@@ -1,12 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useId,
-  useLayoutEffect,
-  useRef,
-  useState,
-  type MouseEvent,
-} from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
 import type { DatasetDescription } from "@dohc/security-contract/dataset";
 import {
@@ -33,6 +25,7 @@ import {
   readRoomWire,
   resolveCardsReporting,
 } from "./canvasStore";
+import { onlyFirstClick, type PlacedFile } from "./CanvasShareFiles";
 import type { Source } from "./types";
 
 /** A list the owner included, under the rules they saw when they picked. */
@@ -59,8 +52,10 @@ export type DocumentList = {
  * Another owner's list, received under shared-with-me, can't come with it.
  * The Room's wire id follows the canvas's chats and layout while the sheet is open.
  */
+const LIST_DEFINITION = /(?:^|\/)(?:collection\.yaml|dataset\.json)$/i;
 const NO_LISTS: readonly DatasetDescription[] = [];
 const NO_COLLECTIONS: readonly DocumentList[] = [];
+const NO_FILES: readonly PlacedFile[] = [];
 
 // The folder whose list a file widget shows, when this home can share it.
 function collectionFolderOf(source: Source): string | null {
@@ -95,16 +90,16 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
         }),
       );
       signal.throwIfAborted();
-      // File references can point inside a list folder, which the relay leaves out.
+      // A file widget can show a file inside a list folder, which the relay leaves out.
       const folder = canvasFolder(canvasId!);
       const placed = new Set<string>();
       for (const source of sources.values()) {
         const list = collectionFolderOf(source);
         if (list) placed.add(list);
       }
-      const checkFiles =
-        placed.size > 0 ||
-        [...sources.values()].some((s) => s.kind === "file" && s.path.startsWith(folder + "/"));
+      const checkFiles = [...sources.values()].some(
+        (s) => s.kind === "file" && !isSharedWithMePath(s.path),
+      );
       const listing = checkFiles
         ? await bridge()
             .listWorkspaceFiles({ workspaceId, allowCached: true })
@@ -130,6 +125,12 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
               .filter((path) => policy(path).visibility !== "hidden"),
           )
         : [];
+      // A list's own widget has its own section.
+      const files = [...sources].flatMap(([reference, source]) =>
+        source.kind === "file" && !LIST_DEFINITION.test(source.path)
+          ? [{ reference, path: source.path }]
+          : [],
+      );
       const lists = read.flatMap((answer) => (answer.status === "fulfilled" ? [answer.value] : []));
       // Sync can report activity during the share check without changing any widget.
       // Pin the layout, its resolved sources and the rules behind the offered actions.
@@ -148,6 +149,7 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
         hash,
         lists,
         collections,
+        files,
         missed:
           missed || (checkFiles && !policy) || read.some((answer) => answer.status === "rejected"),
       };
@@ -170,6 +172,7 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
   const retry = useCallback(() => {
     refreshing.current ??= Promise.withResolvers<void>();
     void refresh();
+    return refreshing.current.promise;
   }, [refresh]);
   useLayoutEffect(() => {
     if (query.pending) return;
@@ -198,14 +201,17 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
         event.paths?.some((p) => isDatasetDescriptor(p) || p.endsWith("/collection.yaml")) ||
         activityMovesSources(event, sources ?? new Map(), bridge().platform)
       )
-        retry();
+        void retry();
     });
   }, [canvasId, reread, retry, sources, workspaceId]);
   return {
     inventory: unavailable ? undefined : query.value?.inventory,
     lists: query.value?.lists ?? NO_LISTS,
     collections: query.value?.collections ?? NO_COLLECTIONS,
+    /** The files with a widget here, in the canvas's own folder or outside it. */
+    files: (unavailable ? undefined : query.value?.files) ?? NO_FILES,
     missed: !!query.value?.missed || unavailable,
+    /** Reads the lists and files again, and resolves once they are shown. */
     retry,
     /** The lists are being read, as again after a refusal. */
     pending: query.pending,
@@ -306,15 +312,6 @@ export function includedLists(
         ]
       : [],
   );
-}
-
-// Opening or closing a picker can move a button or checkbox label under a
-// second click. Cancel the label's native activation too.
-function onlyFirstClick(event: MouseEvent) {
-  if (event.detail > 1) {
-    event.preventDefault();
-    event.stopPropagation();
-  }
 }
 
 /** Why a list offers nothing at this level, said in one line. */

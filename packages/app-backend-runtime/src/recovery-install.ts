@@ -429,7 +429,8 @@ export function createRecoveryInstaller<Context>(options: RecoveryInstallOptions
                   },
                   blob?.byteLength ?? 0,
                 )
-              : Buffer.byteLength(body) * 2 + 2048;
+              : // Staged here, then copied into the checkpoint history. Installing gives the staged half back.
+                (Buffer.byteLength(body) + 1024) * 2;
           tx(() => {
             authorize();
             retain(storageBytes + attributionBytes);
@@ -685,6 +686,12 @@ export function createRecoveryInstaller<Context>(options: RecoveryInstallOptions
           db.prepare("UPDATE dohc_dataset_imports SET phase='installed' WHERE import_id=?").run(
             importId,
           );
+          const staged = db
+            .prepare(
+              "SELECT coalesce(sum(storage_bytes),0)/2 AS bytes FROM dohc_dataset_import_records WHERE import_id=? AND kind='checkpoint'",
+            )
+            .get(importId)!;
+          if (Number(staged.bytes)) account(context, scope, -Number(staged.bytes));
           db.prepare("DELETE FROM dohc_dataset_import_records WHERE import_id=?").run(importId);
           db.prepare("DELETE FROM dohc_dataset_import_metadata WHERE import_id=?").run(importId);
           db.prepare(

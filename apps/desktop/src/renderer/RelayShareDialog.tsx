@@ -315,7 +315,10 @@ export function RelayShareDialog(props: {
         independent.keep(person);
         reloadInvited();
       },
-      removed: independent.retire,
+      removed: (grantId) => {
+        independent.retire(grantId);
+        reloadInvited();
+      },
     },
     ...(props.shareRemovals ? { shareRemovals: props.shareRemovals } : {}),
     ...(props.disconnectedAgents ? { disconnectedAgents: props.disconnectedAgents } : {}),
@@ -405,7 +408,11 @@ export function RelayShareDialog(props: {
               target={props.target}
               retiredGrantIds={local.retired}
               canvasLists={canvasLists}
-              onSent={() => props.shareRemovals?.changed?.(props.workspaceId)}
+              sharesRevision={`${invitedRevision} ${linkPane.linkHolders}`}
+              onSent={() => {
+                props.shareRemovals?.changed?.(props.workspaceId);
+                reloadInvited();
+              }}
               onCreated={({ browserInvitation, ...person }) => {
                 local.keep({ ...person, email: person.name, generation: 1 });
                 if (!browserInvitation && invitationCanBeBrowserLink(person.access, props.target))
@@ -413,7 +420,6 @@ export function RelayShareDialog(props: {
                     scope,
                     grantIds: [...grantsIn(current, scope), person.grantId],
                   }));
-                reloadInvited();
               }}
             />
 
@@ -458,7 +464,7 @@ export function RelayShareDialog(props: {
                       }
                       onEnded={() => {
                         local.retire(person.grantId);
-                        void loadInvited();
+                        reloadInvited();
                       }}
                       onCodeOnly={() => {
                         if (scopeNow.current !== scope) return;
@@ -728,6 +734,7 @@ function ShareSetup(props: {
               untitled
               handOffSession
               initialServerUrl={server ?? undefined}
+              onlyThere={!!server}
               onConnected={props.onConnected}
             />
           </div>

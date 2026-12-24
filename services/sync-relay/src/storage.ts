@@ -136,6 +136,7 @@ import { randomUUID } from "node:crypto";
 import { ticketRecord } from "./liveTicketInputs";
 import { initializeSyncRelaySchema } from "./storage/schema";
 import { removeDirectMessages } from "./storage/directMessageRemoval";
+import { endWorkspaceAccess } from "./storage/membershipRemoval";
 import { LIVE_TICKET_REFUSED } from "./storage/liveDocumentAuthority";
 import type {
   HostControlSnapshot,
@@ -164,6 +165,7 @@ import {
 import * as automationHostStorage from "./storage/automationHosts";
 import * as automationWorkspaceStorage from "./storage/automationWorkspaces";
 import * as accountWorkspaceStorage from "./storage/accountWorkspaces";
+import { listOpenQuestions } from "./storage/openQuestions";
 import * as operationRecordStorage from "./storage/operationRecords";
 import * as chatWakeStorage from "./storage/chatWakes";
 import * as accountFeedStorage from "./storage/accountFeed";
@@ -183,7 +185,7 @@ import * as agentConnectionStorage from "./storage/agentConnections";
 import * as personalAgentStorage from "./storage/personalAgents";
 import * as personalAgentChatStorage from "./storage/personalAgentChat";
 import * as shareRemovalStorage from "./storage/shareRemoval";
-import { canvasShareOf, canvasShareRecipient } from "./storage/canvasShares";
+import { canvasShareOf, canvasShareRecipient, namedShareRecipient } from "./storage/canvasShares";
 import { sharedCollections } from "./storage/sharedCollections";
 import * as sharesStorage from "./storage/shares";
 import * as discussionStorage from "./storage/discussion";
@@ -439,7 +441,7 @@ export function openSyncRelayStorage(
       owner,
     );
     storage.purgeExpiredShareRemovals(Date.now());
-    sharesStorage.endWorkspaceShares(storage, Date.now());
+    endWorkspaceAccess(storage, Date.now());
     options.opened?.("purge");
     return storage;
   } catch (error) {
@@ -521,8 +523,9 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     if (!layouts.size) return;
     this.tx(() => {
       const insert = this.db
-        .prepare(`INSERT OR IGNORE INTO sync_relay_shared_layouts_v1 (workspace_id,original,projected,byte_length)
-        SELECT workspace_id,sha256,?,? FROM sync_relay_blobs WHERE workspace_id=? AND sha256=?`);
+        .prepare(`INSERT INTO sync_relay_shared_layouts_v1 (workspace_id,original,projected,byte_length)
+        SELECT workspace_id,sha256,?,? FROM sync_relay_blobs WHERE workspace_id=? AND sha256=?
+        ON CONFLICT (workspace_id,original) DO UPDATE SET projected=excluded.projected, byte_length=excluded.byte_length`);
       for (const [original, layout] of layouts)
         insert.run(layout.sha256, layout.byteLength, workspaceId, original);
     });
@@ -601,6 +604,9 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   get unavailable(): AbortSignal {
     return this.owner.unavailable;
+  }
+  get failure(): unknown {
+    return this.owner.failure;
   }
   captureStanding(): () => void {
     return this.owner.captureStanding();
@@ -1421,6 +1427,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return accountWorkspaceStorage.listAccountWorkspaces(this, userId);
   }
 
+  listOpenQuestions(userId: string) {
+    return listOpenQuestions(this, userId);
+  }
+
   showsOnPhone(userId: string, workspaceId: string) {
     return accountWorkspaceStorage.showsOnPhone(this, userId, workspaceId);
   }
@@ -1858,7 +1868,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return logStorage.appendLogBatch(this, input);
   }
 
-  createShare(input: { share: SyncRelayShareRow; grant: SyncRelayShareGrantRow }): boolean {
+  createShare(input: Parameters<typeof sharesStorage.createShare>[1]): boolean {
     return sharesStorage.createShare(this, input);
   }
 
@@ -2206,6 +2216,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   sharedCollections(shareId: string) {
     return sharedCollections(this, shareId);
+  }
+
+  namedShareRecipient(shareId: string) {
+    return namedShareRecipient(this, shareId);
   }
 
   canvasShareRecipient(shareId: string) {
@@ -2615,6 +2629,14 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
   /** Folders inside a canvas folder that hold or held a list on main. A canvas share leaves them out. */
   canvasListFolders(workspaceId: string): string[] {
     return readCanvasListFolders(this.db, workspaceId);
+  }
+
+  currentFileRelaySeq(input: {
+    workspaceId: string;
+    versionId: string;
+    path: string;
+  }): number | null {
+    return currentFilesStorage.currentFileRelaySeq(this, input);
   }
 
   isCurrentFileState(input: {

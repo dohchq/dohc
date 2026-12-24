@@ -236,8 +236,8 @@ export interface LocalDatasetHostOptions {
    * reports failures at open.
    */
   onAutomationClaims?(failed: boolean): void;
-  /** A dataset's approved rules or lifecycle changed, so the executor re-indexes. */
-  onDatasetsChanged?(): void;
+  /** A dataset's approved rules or lifecycle changed, or it `moved` to a server, so the executor re-indexes. */
+  onDatasetsChanged?(change?: { moved: true }): void;
   onAppsChanged?(): void;
   /** A write to a Collection's records committed here, from any app, page, CLI, or agent. */
   onRecordsCommitted?(datasetId: string): void;
@@ -1257,7 +1257,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           signal: abort,
           includeAttribution: false,
         }),
-      fenced: () => changed(undefined),
+      fenced: () => moved(undefined),
     });
     async function prepare(input: {
       descriptorPath: string;
@@ -1497,11 +1497,17 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         );
     };
     // After a change to which rules a dataset runs, or whether it runs.
+    const announce = (change?: { moved: true }) => {
+      if (closed) return;
+      options.onDatasetsChanged?.(change);
+      notifyChange(null);
+    };
     const changed = <T>(value: T): T => {
-      if (!closed) {
-        options.onDatasetsChanged?.();
-        notifyChange(null);
-      }
+      announce();
+      return value;
+    };
+    const moved = <T>(value: T): T => {
+      announce({ moved: true });
       return value;
     };
     const local = {
@@ -1675,6 +1681,10 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
         assertCurrent();
         return host.approvedArtifacts(owner, { workspaceId, datasetId });
       },
+      async approvedRevision(datasetId: string) {
+        assertCurrent();
+        return host.approvedRevision(owner, { workspaceId, datasetId });
+      },
       prepareRecovery(input: Parameters<typeof recovery.prepare>[0]) {
         return tracked(async () => {
           assertRestoresHere();
@@ -1749,7 +1759,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
           trackDatasetOperation(input.datasetId, () =>
             transfers.transfer({ ...input, signal: signal(input.signal) }),
           ),
-        ).then(changed);
+        ).then(moved);
       },
       /** Even a stale grant or a restorable app can depend on the old field list. */
       privateList(datasetId: string) {

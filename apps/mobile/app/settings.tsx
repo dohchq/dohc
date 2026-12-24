@@ -20,7 +20,7 @@ import { signedInOnly } from "../src/sampleOnly";
 import type { AccountWorkspace } from "../src/server/api";
 import { serverName } from "../src/server/origin";
 import { OutboxError } from "../src/server/outbox";
-import { workspaceGroups, type WorkspaceList } from "../src/server/workspaceList";
+import type { WorkspaceList } from "../src/server/workspaceList";
 import {
   SettingsGroup,
   SettingsIconWell,
@@ -64,6 +64,8 @@ function SettingsScreen() {
     outbox,
     captureQueue,
     sketchDrafts,
+    drafts,
+    pageDrafts,
     workspaces,
     reloadWorkspaces,
     setShowOnPhone,
@@ -86,9 +88,7 @@ function SettingsScreen() {
   const ownedShownIds = useMemo(
     () =>
       workspaces.status === "ready"
-        ? workspaces.workspaces
-            .filter((w) => w.role === "owner" && w.showOnPhone)
-            .map((w) => w.workspaceId)
+        ? workspaces.workspaces.filter((w) => w.showOnPhone).map((w) => w.workspaceId)
         : [],
     [workspaces],
   );
@@ -106,11 +106,17 @@ function SettingsScreen() {
     });
   }, [account, signIn]);
   const signOut = useCallback(async () => {
-    const sketches = await sketchDrafts.count(signIn).catch(() => null);
+    const [sketches, unsent, pages] = await Promise.all([
+      sketchDrafts.count(signIn).catch(() => null),
+      drafts.count(signIn).catch(() => null),
+      pageDrafts.count(signIn).catch(() => null),
+    ]);
+    const counts = outbox.signOutCounts();
     const message = accountWords.signOutBody(
-      outbox.signOutCounts(),
+      counts && unsent !== null ? { ...counts, unsent: counts.unsent + unsent } : null,
       captureQueue.signOutCount(),
       sketches,
+      pages,
     );
     if (
       await confirm({
@@ -121,7 +127,7 @@ function SettingsScreen() {
       })
     )
       leave();
-  }, [captureQueue, leave, outbox, server, signIn, sketchDrafts]);
+  }, [captureQueue, drafts, leave, outbox, pageDrafts, server, signIn, sketchDrafts]);
 
   return (
     <ScrollView
@@ -176,7 +182,7 @@ function SettingsScreen() {
       <SettingsGroup title={accountWords.access} inset={58}>
         <SettingsLinkRow
           icon={Smartphone}
-          title={accountWords.sessions}
+          title={accountWords.signedInDevices}
           onPress={() => router.push("/settings-sessions")}
         />
         <SettingsLinkRow
@@ -241,7 +247,6 @@ type WorkspacesProps = {
 };
 
 function WorkspacesSection({ workspaces, server, onRetry, onChange }: WorkspacesProps) {
-  const theme = useTheme();
   if (workspaces.status !== "ready")
     return (
       <SettingsGroup title={accountWords.showOnPhone}>
@@ -271,34 +276,19 @@ function WorkspacesSection({ workspaces, server, onRetry, onChange }: Workspaces
         </SettingsGroup>
       </>
     );
-  const { own, shared } = workspaceGroups(workspaces.workspaces);
-  const sections: readonly (readonly [string, readonly AccountWorkspace[]])[] =
-    shared.length === 0
-      ? [[accountWords.showOnPhone, own]]
-      : [
-          [accountWords.yourWorkspaces, own],
-          [accountWords.sharedWithYou, shared],
-        ];
   return (
-    <View style={styles.splitSection}>
+    <View style={styles.section}>
       {problem}
-      {shared.length > 0 ? (
-        <Text style={[settingsStyles.heading, { color: theme.muted }]} accessibilityRole="header">
-          {accountWords.showOnPhone}
-        </Text>
-      ) : null}
-      {sections.map(([title, list]) => (
-        <SettingsGroup key={title} title={title} inset={60}>
-          {list.map((workspace) => (
-            <ShowOnPhoneRow
-              key={workspace.workspaceId}
-              workspace={workspace}
-              pending={workspaces.pending.has(workspace.workspaceId)}
-              onChange={onChange}
-            />
-          ))}
-        </SettingsGroup>
-      ))}
+      <SettingsGroup title={accountWords.showOnPhone} inset={60}>
+        {workspaces.workspaces.map((workspace) => (
+          <ShowOnPhoneRow
+            key={workspace.workspaceId}
+            workspace={workspace}
+            pending={workspaces.pending.has(workspace.workspaceId)}
+            onChange={onChange}
+          />
+        ))}
+      </SettingsGroup>
     </View>
   );
 }
@@ -350,8 +340,6 @@ type WorkspaceRowProps = {
 
 function ShowOnPhoneRow({ workspace, pending, onChange }: WorkspaceRowProps) {
   const name = workspaceName(workspace);
-  const roleLabel = workspace.role === "owner" ? undefined : accountWords.roles[workspace.role];
-  const notSynced = !workspace.canOpen ? accountWords.notSyncedYet : undefined;
   return (
     <SettingsRow
       lead={
@@ -362,8 +350,7 @@ function ShowOnPhoneRow({ workspace, pending, onChange }: WorkspaceRowProps) {
         />
       }
       title={name}
-      detail={roleLabel ?? notSynced}
-      secondDetail={roleLabel ? notSynced : undefined}
+      detail={workspace.canOpen ? undefined : accountWords.notSyncedYet}
       trailing={
         <SettingsSwitch
           value={workspace.showOnPhone}
@@ -381,7 +368,7 @@ const styles = StyleSheet.create({
   profileText: { flex: 1, gap: 2 },
   profileName: { fontSize: 20, lineHeight: 25, fontWeight: "600" },
   profileEmail: { fontSize: 15, lineHeight: 20 },
-  splitSection: { gap: 12 },
+  section: { gap: 12 },
   signOut: {
     minHeight: Math.max(52, TOUCH),
     alignItems: "center",

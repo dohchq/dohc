@@ -351,6 +351,17 @@ export function issuePhoneAppGrant(
   });
 }
 
+/** The sign-in an unredeemed grant was issued to. */
+export function phoneAppGrant(
+  storage: SyncRelayStorage,
+  grantHash: string,
+): Pick<PhoneAppBinding, "userId" | "sessionId"> | null {
+  const row = db(storage)
+    .prepare(`SELECT * FROM ${PHONE_APP_LAUNCHES} WHERE token_hash = ? AND launch_host IS NULL`)
+    .get(grantHash);
+  return row ? binding(row) : null;
+}
+
 /**
  * Consumes a grant: one statement turns it into a launch for `launchHost`, so
  * of two redemptions one wins. A grant that has expired, that names another
@@ -401,10 +412,8 @@ export function redeemPhoneAppGrant(
 
 /**
  * An unexpired launch whose approval still stands at the launch's revision,
- * for the account's publication, one of the workspace's official apps or a
- * Member app in its workspace, while it is
- * active at that revision. One statement and no transaction of its own, so it
- * runs inside a commit.
+ * for the account's own publication, while it is active at that revision. One
+ * statement and no transaction of its own, so it runs inside a commit.
  */
 export function phoneAppLaunch(
   storage: SyncRelayStorage,

@@ -1,3 +1,4 @@
+import type { SignInKind } from "@dohc/interface-words/devices";
 import { isAgentHue, type AgentHue } from "@dohc/workspace-contracts/agent-hues";
 import type { z } from "zod";
 import { ServerError, type ServerClient } from "./client";
@@ -114,15 +115,9 @@ export interface AccountWorkspace {
   /** It has a sync identity, so the server can make a copy for the phone to read. */
   readonly canOpen: boolean;
   readonly showOnPhone: boolean;
-  /** The account's role: it owns the workspace, or joined it as an Admin or a Member, which the phone only reads. */
-  readonly role: WorkspaceRole;
   /** Whether the server supports owner file lifecycle writes for this workspace. */
   readonly fileWritesAvailable?: boolean;
 }
-
-export type WorkspaceRole = "owner" | "admin" | "member";
-const isRole = (value: unknown): value is WorkspaceRole =>
-  value === "owner" || value === "admin" || value === "member";
 
 export function selectOpenWorkspace(
   workspaces: readonly AccountWorkspace[],
@@ -132,21 +127,20 @@ export function selectOpenWorkspace(
   return openable.find((entry) => entry.workspaceId === chosen) ?? openable[0] ?? null;
 }
 
-/** One entry of the account's workspace list, as the server sends it and the phone saves it, or null. */
+/** One workspace the account owns, as the server lists it and the phone saves it, or null. */
 export const accountWorkspace = (item: unknown): AccountWorkspace | null =>
   isFields(item) &&
   text(item.workspaceId, 256) &&
   textOrNull(item.name) &&
   typeof item.canOpen === "boolean" &&
   typeof item.showOnPhone === "boolean" &&
-  isRole(item.role) &&
+  (item.role === undefined || item.role === "owner") &&
   (item.fileWritesAvailable === undefined || typeof item.fileWritesAvailable === "boolean")
     ? {
         workspaceId: item.workspaceId,
         name: item.name,
         canOpen: item.canOpen,
         showOnPhone: item.showOnPhone,
-        role: item.role,
         ...(item.fileWritesAvailable !== undefined
           ? { fileWritesAvailable: item.fileWritesAvailable }
           : {}),
@@ -183,6 +177,8 @@ export interface AccountSession {
   readonly createdAtMs: number;
   /** What the device reported when it signed in, or null when it reported nothing. */
   readonly client: string | null;
+  /** What signed in, or null from a server that doesn't say. */
+  readonly kind: SignInKind | null;
   /** The session this request was made with. */
   readonly current: boolean;
 }
@@ -200,6 +196,10 @@ export function listSessions(client: ServerClient): Promise<AccountSession[]> {
             sessionId: item.sessionId,
             createdAtMs: item.createdAtMs,
             client: item.client,
+            kind:
+              item.kind === "phone" || item.kind === "desktop" || item.kind === "browser"
+                ? item.kind
+                : null,
             current: item.current,
           }
         : null,
@@ -209,8 +209,27 @@ export function listSessions(client: ServerClient): Promise<AccountSession[]> {
 
 export async function endSession(client: ServerClient, sessionId: string): Promise<true> {
   return client.send("POST", `/sync/account/sessions/${segment(sessionId)}/revoke`, (body) =>
-    okAnswer(body) ? true : null,
+    okAnswer(body)?.sessionId === sessionId ? true : null,
   );
+}
+
+/**
+ * Ends one of the account's sign-ins. The server may have ended it before its answer was lost, and only a fresh list
+ * can say so: after a failure, `list` is that list, or null when it couldn't be read, and `error` is set while the
+ * sign-in may still be there.
+ */
+export async function removeDevice(
+  client: ServerClient,
+  sessionId: string,
+): Promise<{ removed: true } | { list: AccountSession[] | null; error: unknown }> {
+  try {
+    await endSession(client, sessionId);
+    return { removed: true };
+  } catch (error) {
+    const list = await listSessions(client).catch(() => null);
+    const gone = list !== null && !list.some((session) => session.sessionId === sessionId);
+    return { list, error: gone ? null : error };
+  }
 }
 
 export type PersonalAgentStatus = "active" | "signed_out" | "removed";
@@ -232,13 +251,13 @@ export interface PersonalAgent {
 }
 
 /**
- * A workspace a reach can name: one the account owns, one it joined as admin or member, or, last, one an agent still
- * reaches whose membership ended, which a reach can only drop.
+ * A workspace a reach can name: one the account owns, or, last, one an agent still names that the account doesn't own,
+ * which a reach can only drop.
  */
 export interface RosterWorkspace {
   readonly workspaceId: string;
   readonly name: string | null;
-  readonly role: WorkspaceRole | "ended";
+  readonly role: "owner" | "ended";
 }
 
 export interface PersonalRoster {
@@ -281,7 +300,7 @@ export function listAgents(client: ServerClient): Promise<PersonalRoster> {
       isFields(item) &&
       text(item.workspaceId, 256) &&
       textOrNull(item.name) &&
-      (isRole(item.role) || item.role === "ended")
+      (item.role === "owner" || item.role === "ended")
         ? { workspaceId: item.workspaceId, name: item.name, role: item.role }
         : null,
     );

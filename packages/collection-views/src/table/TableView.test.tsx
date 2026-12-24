@@ -300,6 +300,30 @@ describe("selection and keys", () => {
   });
 });
 
+it("opens no editor for a record that left the table and came back", () => {
+  const schema = makeSchema([{ name: "estimate", type: "number" }]);
+  const records = [makeRecord("rec-a", [indexedValue("estimate", 42)])];
+  const onDraftAbandoned = vi.fn();
+  const table = (shown = records) => (
+    <TableView
+      schema={schema}
+      records={shown}
+      onCellChange={vi.fn(() => 1)}
+      onDraftAbandoned={onDraftAbandoned}
+    />
+  );
+  const { rerender } = render(table());
+  const grid = screen.getByRole("grid");
+  fireEvent.click(screen.getByText("42"));
+  fireEvent.keyDown(grid, { key: "1" });
+  fireEvent.change(grid.querySelector("[data-cell-editor] input")!, { target: { value: "1x" } });
+  rerender(table([]));
+  expect(onDraftAbandoned).toHaveBeenCalledWith(expect.objectContaining({ text: "1x" }));
+  rerender(table());
+  expect(screen.getByText("42")).toBeTruthy();
+  expect(grid.querySelector("[data-cell-editor]")).toBeNull();
+});
+
 describe("pickers", () => {
   // Column order and left edges: title 0 at 0, status 1 at 260, tags 2 at 440, due 3 at 620, owner 4 at 800, link 5 at 980.
   const schema = makeSchema([

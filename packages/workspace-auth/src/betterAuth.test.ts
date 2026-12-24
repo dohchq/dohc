@@ -593,12 +593,13 @@ describeWithPostgres("an account's sessions", () => {
     const phone = await signIn(email, "dohc-mobile/1");
     const listed = await createPostgresAccountSessions(pool).list(user.id);
     expect(listed.map((session) => Object.keys(session).sort())).toEqual([
-      ["createdAtMs", "sessionId", "userAgent"],
-      ["createdAtMs", "sessionId", "userAgent"],
+      ["clientKind", "createdAtMs", "sessionId", "userAgent"],
+      ["clientKind", "createdAtMs", "sessionId", "userAgent"],
     ]);
     expect(new Set(listed.map((session) => session.userAgent))).toEqual(
       new Set(["dohc-desktop/1", "dohc-mobile/1"]),
     );
+    expect(listed.map((session) => session.clientKind)).toEqual(["browser", "browser"]);
     expect(JSON.stringify(listed)).not.toContain(desktop.token);
     expect(JSON.stringify(listed)).not.toContain(phone.token);
   });
@@ -783,6 +784,59 @@ describeWithPostgres("session kinds", () => {
     ).toBe("phone");
   });
 
+  it("lists each session's kind", async () => {
+    const email = `${unique()}@dohc.test`;
+    const { user } = await signUp(email);
+    await deviceSignIn("dohc-phone", email);
+    await deviceSignIn("dohc-desktop", email);
+    const listed = await createPostgresAccountSessions(pool).list(user.id);
+    expect(new Set(listed.map((session) => session.clientKind))).toEqual(
+      new Set(["phone", "desktop", "browser"]),
+    );
+  });
+
+  it("deletes the account's approved codes when it removes another device, and no one else's", async () => {
+    const approve = async (email: string) => {
+      const cookie = await sessionCookieFor(email);
+      const { user_code: userCode, device_code } = await auth.api.deviceCode({
+        body: { client_id: "dohc-phone" },
+      });
+      await auth.api.deviceVerify({ query: { user_code: userCode }, headers: { cookie } });
+      await auth.api.deviceApprove({ body: { userCode }, headers: { cookie } });
+      return () =>
+        auth.api.deviceToken({
+          body: { grant_type: DEVICE_GRANT, device_code, client_id: "dohc-phone" },
+        });
+    };
+    const idOf = async (token: string) =>
+      (await auth.api.getSession({ headers: { authorization: `Bearer ${token}` } }))!.session.id;
+    const email = `${unique()}@dohc.test`;
+    const { user } = await signUp(email);
+    const otherEmail = `${unique()}@dohc.test`;
+    await signUp(otherEmail);
+    const callerSessionId = await idOf(await deviceSignIn("dohc-desktop", email));
+    const lost = await idOf(await deviceSignIn("dohc-phone", email));
+    const collect = await approve(email);
+    const collectOther = await approve(otherEmail);
+    const sessions = createPostgresAccountSessions(pool);
+    const revoke = (sessionId: string) =>
+      sessions.revoke({ userId: user.id, callerSessionId, sessionId });
+
+    // Removing nothing deletes no code.
+    expect(await revoke("no-such-session")).toBeNull();
+    expect((await collect()).access_token).toBeTruthy();
+
+    const collectAfter = await approve(email);
+    expect(await revoke(lost)).toEqual(expect.any(Number));
+    await expect(collectAfter()).rejects.toMatchObject({ body: { error: "invalid_grant" } });
+    expect((await collectOther()).access_token).toBeTruthy();
+
+    // Signing itself out leaves a sign-in someone just approved elsewhere.
+    const collectElsewhere = await approve(email);
+    expect(await revoke(callerSessionId)).toEqual(expect.any(Number));
+    expect((await collectElsewhere()).access_token).toBeTruthy();
+  });
+
   it("lets a phone sign in, read its session and sign out, and nothing more", async () => {
     const email = `${unique()}@dohc.test`;
     const { user } = await signUp(email);
@@ -933,7 +987,7 @@ describeWithPostgres("session kinds", () => {
         .rows[0]!.id;
     const sessions = createPostgresAccountSessions(pool);
     const current = (userId: string, sessionId: string) =>
-      sessions.phoneSessionIsCurrent({ userId, sessionId });
+      sessions.phoneSessionIsCurrent({ userId, sessionId }, new Request("https://relay.test/"));
     const phone = await sessionIdOf(await deviceSignIn("dohc-phone", email));
     const desktop = await sessionIdOf(await deviceSignIn("dohc-desktop", email));
     expect(await current(user.id, phone)).toBe(true);

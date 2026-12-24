@@ -122,25 +122,21 @@ const LIMITS: NamedLiveBrowserLimits = {
 const LINEAGE = "sample";
 
 /**
- * The server's answer to opening a page: the packing list opens live. It refuses every page in the read-only sample,
- * as in a Member's workspace without writes, and every other page, as one no computer has opened live.
+ * The server's answer to opening a page: the packing list opens live. It refuses every other page, as one no computer
+ * has opened live.
  */
-export const samplePageOps =
-  (demo: string | null): SampleOps =>
-  (name, args) =>
-    name !== "openPage"
-      ? undefined
-      : demo === "read-only"
-        ? { status: "refused", reason: "read-only" }
-        : args.path === LIVE_PAGE
-          ? {
-              status: "ready",
-              objectId: OBJECT_ID,
-              lineageClaimId: LINEAGE,
-              ticket: "sample",
-              editorLimits: LIMITS,
-            }
-          : { status: "refused", reason: "live-document-without-lineage" };
+export const samplePageOps: SampleOps = (name, args) =>
+  name !== "openPage"
+    ? undefined
+    : args.path === LIVE_PAGE
+      ? {
+          status: "ready",
+          objectId: OBJECT_ID,
+          lineageClaimId: LINEAGE,
+          ticket: "sample",
+          editorLimits: LIMITS,
+        }
+      : { status: "refused", reason: "live-document-without-lineage" };
 
 const hex = (bytes: ArrayBuffer) =>
   [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");

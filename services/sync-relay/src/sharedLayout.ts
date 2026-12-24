@@ -23,25 +23,36 @@ export const matchesSource = (
       storage.movedLayout(workspaceId, versionId, path, sha256, relaySeq, side)) ===
       (source === "layout"));
 
-// Only the owner's copy carries browser cards, future widget data, and private
-// list queries. Keep the same representation across grants and list changes.
+const UNREADABLE = Buffer.from("{}\n");
+
+// Only the owner's copy carries browser cards, future widget data, private list
+// queries and settings from a newer dohc. A field reaches invited people only
+// when it is named here. Keep the same representation across grants and list changes.
 // An invalid layout stays unreadable, even on an older recipient.
 export function sharedLayout(bytes: Uint8Array) {
   try {
     const layout = Layout.parse(
       JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)),
     );
-    layout.cards = layout.cards.filter(isWorkCard).map((card) => {
-      if (!card.view) return card;
-      const { kind, field, sort } = card.view;
-      return { ...card, view: { kind, field, sort } };
-    });
-    const safe = Buffer.from(print(layout));
+    const { version, deleted, id, title, autoTitle, channelName, roomId } = layout;
+    const cards = layout.cards
+      .filter(isWorkCard)
+      .map(({ id, reference, z, bounds, sticky, view }) => ({
+        id,
+        reference,
+        z,
+        bounds,
+        sticky,
+        view: view && { kind: view.kind, field: view.field, sort: view.sort },
+      }));
+    const safe = Buffer.from(
+      print({ version, deleted, id, title, autoTitle, channelName, roomId, cards }),
+    );
     if (safe.length <= MAX_BLOB_BYTES) return safe;
   } catch {
     // Never deliver the original bytes on a parse failure.
   }
-  return Buffer.from("{}\n");
+  return UNREADABLE;
 }
 
 const layoutField =
@@ -62,6 +73,7 @@ export function readsAsLayout(bytes: Uint8Array) {
 }
 
 const hash = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+const unreadableHash = hash(UNREADABLE);
 type Store = Pick<
   SyncRelayStorage,
   "movedLayout" | "getBlob" | "sharedLayoutHash" | "indexSharedLayouts"
@@ -84,13 +96,16 @@ export function projectLayouts(storage: Store, workspaceId: string, owner = fals
       matchesSource(storage, workspaceId, versionId, original, path, "ordinary", relaySeq, side)
     )
       return original;
-    const cached = pending.get(original)?.sha256 ?? storage.sharedLayoutHash(workspaceId, original);
-    if (cached) return cached;
+    const known = pending.get(original)?.sha256;
+    if (known) return known;
+    const cached = storage.sharedLayoutHash(workspaceId, original);
+    // An older server may have saved that it couldn't read this layout. Read it again.
+    if (cached && cached !== unreadableHash) return cached;
     const source = storage.getBlob(workspaceId, original);
     if (!source) return null;
     const bytes = sharedLayout(source);
     const sha256 = hash(bytes);
-    pending.set(original, { sha256, byteLength: bytes.byteLength });
+    if (sha256 !== cached) pending.set(original, { sha256, byteLength: bytes.byteLength });
     return sha256;
   }
   function moment(payload: Record<string, unknown>, relaySeq: number) {

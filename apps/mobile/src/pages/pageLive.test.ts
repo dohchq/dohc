@@ -1,17 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Answer } from "../server/testServer";
 import { incoming, outgoing, toBase64, type ToPage } from "./liveBridge";
-import {
-  answer,
-  facts,
-  liveLimits,
-  liveServer,
-  OPEN,
-  pageSide,
-  ready,
-  TICKET,
-  TOKEN,
-} from "./liveFixtures";
+import { answer, facts, liveServer, OPEN, pageSide, ready, TICKET, TOKEN } from "./liveFixtures";
 import { createPageLive, holdsUnsent, liveMark } from "./pageLive";
 
 function setup(...answers: Answer[]) {
@@ -133,37 +123,6 @@ describe("opening", () => {
     expect(everything).not.toContain(TOKEN);
     expect(everything).not.toContain(TICKET);
     expect(everything).not.toContain("ticket");
-  });
-
-  it("opens a joined member's named live socket and passes named:<grantId> to the web view without leaking ticket or session", async () => {
-    const SESSION = "AbCdEf123456";
-    const namedReady = answer({
-      status: "ready",
-      mode: "named",
-      session: SESSION,
-      liveWorkspaceId: "named:grant-42",
-      objectId: "obj-1",
-      lineageClaimId: "claim-1",
-      ticket: TICKET,
-      expiresAtMs: 1,
-      editorLimits: liveLimits(),
-    });
-    const t = await connected(namedReady);
-    const [opened] = t.sockets;
-    expect(opened!.url).toBe(`wss://dohc.example.com/sync/live/phone?session=${SESSION}`);
-    expect(opened!.protocols).toEqual(["dohc-live-v1", `dohc-live-ticket.${TICKET}`]);
-    expect(opened!.headers).toEqual({ authorization: `Bearer ${TOKEN}` });
-    expect(t.posted[0]).toMatchObject({
-      type: "connect",
-      gen: 1,
-      seq: 1,
-      workspaceId: "named:grant-42",
-      objectId: "obj-1",
-    });
-    const everything = JSON.stringify(t.posted);
-    expect(everything).not.toContain(TOKEN);
-    expect(everything).not.toContain(TICKET);
-    expect(everything).not.toContain(SESSION);
   });
 });
 

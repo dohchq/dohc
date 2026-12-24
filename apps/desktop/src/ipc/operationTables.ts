@@ -1,3 +1,4 @@
+import { canvasFileMoveOperations } from "./canvasFileMoveOperations";
 import { captureOperations } from "./captureOperations";
 import { linksOperations } from "./linksOperations";
 import { drawingOperations } from "./drawingOperations";
@@ -93,6 +94,7 @@ import { explorerMenuOperations } from "./explorerMenuOperations";
 // that has no handler or a handled table that is not on it.
 export const OPERATION_TABLES = [
   workspaceFileOperations,
+  canvasFileMoveOperations,
   explorerMenuOperations,
   settingsOperations,
   chatOperations,

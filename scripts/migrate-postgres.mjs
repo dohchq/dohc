@@ -5,7 +5,10 @@
 // server and the sync-relay query BEFORE either service serves an auth request.
 // Migrations can remove data. Back up Postgres before an upgrade.
 import pg from "pg";
-import { checkAccountStore } from "../packages/workspace-auth/src/accountStore.ts";
+import {
+  checkAccountStore,
+  requireStoredCommits,
+} from "../packages/workspace-auth/src/accountStore.ts";
 import { applyMigrations, DEV_POSTGRES_URL } from "./lib/apply-migrations.mjs";
 
 if (process.env.DOHC_RECOVERY_NAMESPACE !== undefined && !process.env.POSTGRES_URL)
@@ -16,6 +19,7 @@ const client = new pg.Client({ connectionString: url });
 await client.connect();
 try {
   await checkAccountStore(client, process.env.DOHC_RECOVERY_NAMESPACE);
+  await requireStoredCommits(client);
   console.warn("[migrate] Back up Postgres before upgrading. Pending migrations can remove data.");
   const ran = await applyMigrations(client);
   if (ran.length === 0) {

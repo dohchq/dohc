@@ -86,7 +86,7 @@ A Document Collection's records are the `.md` files directly in its folder. The 
 - [ADR 0017](0017-folder-access-rules-live-on-the-server.md), [ADR 0018](0018-member-apps-cap-every-viewer-to-both-reaches.md), [ADR 0020](0020-collection-workspace-defaults-live-on-the-server.md), [ADR 0021](0021-admin-collection-approvals-and-demotion-policy.md) and [ADR 0022](0022-member-apps-open-without-viewer-consent.md) are superseded. Existing `.dohc-access` markers stay in owners' folders as inert files. Approver records and the owner's confirm step for Collection rules stay.
 - [ADR 0019](0019-member-app-source-stays-off-the-synced-tree.md) still holds for personal apps on a shared list.
 - These wait for the first version and are accepted for now. [#5688](https://github.com/dohchq/dohc/issues/5688) tracks them.
-  - Opening a received share on the phone, which today reads received work only through membership.
+  - Opening a received share other than a canvas on the phone.
   - Lists on a canvas shared by link.
   - Images in an included Document Collection's records, and changing which lists a share includes.
   - The recipient's agent reaching shared work beyond file, page and Collection commands, including the Room.

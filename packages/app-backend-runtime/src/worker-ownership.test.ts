@@ -129,6 +129,26 @@ it("removes a worker folder whose creation stopped before its lock, and only tha
   owned(await acquireSupervisorOwnership(root));
   expect((await readdir(root)).filter((name) => name.startsWith("worker-"))).toEqual([]);
 });
+it("starts after a full disk left owner files with nothing in them, and removes only those", async () => {
+  const root = await fixture(),
+    id = "4e6ff8bb-8410-46d8-84f1-fc1736bccd4b",
+    session = join(root, `.dohc-worker-session.json.${id}.tmp`),
+    worker = join(root, `worker-${id}`),
+    record = join(worker, `.dohc-worker.json.${id}.tmp`);
+  await mkdir(worker);
+  await mkdir(join(root, "worker-0b1c5a52-6f0e-4c39-9d55-2a4f7d1e8c60"));
+  await writeFile(record, "", { mode: 0o600 });
+  await writeFile(join(worker, "app.sqlite"), "keep");
+  await expect(acquireSupervisorOwnership(root)).rejects.toThrow("missing or damaged");
+  expect(await readFile(join(worker, "app.sqlite"), "utf8")).toBe("keep");
+  await rm(join(worker, "app.sqlite"));
+  await writeFile(session, "", { mode: 0o600 });
+  owned(await acquireSupervisorOwnership(root));
+  expect((await readdir(root)).sort()).toEqual([
+    ".dohc-worker-lock.sqlite",
+    ".dohc-worker-session.json",
+  ]);
+});
 it.skipIf(process.platform === "win32").each(["session record", "lock", "worker's owner record"])(
   "refuses a %s another user could change, and removes nothing",
   async (kind) => {

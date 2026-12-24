@@ -3,11 +3,14 @@ import { liveStopHostCopy, liveStopRelayError } from "../ipc/liveEditingStop";
 import { publicationListUnavailable } from "../ipc/ownerAppPublicationIpc";
 import { datasetResponseAction, readDatasetResponse } from "../ipc/readDatasetResponse";
 import { RelaySessionError } from "../mainChatIpcHandlers";
+import { abortable } from "../window/browserSessionControl";
 import {
   createRelayShareResponses,
   SERVER_SESSION_ENDED,
   type RelayShareCredentials,
 } from "./relayShareResponses";
+import { keepRetryAfter } from "./retryAfter";
+import { createBoundedTaskQueue } from "./workspaceFiles";
 
 export function relayShareErrorCopy(
   _status: number,
@@ -73,8 +76,9 @@ export function canvasShareErrorCopy(
   const said = data?.error?.trim() ?? "";
   const bare = said === "" || said === RELAY_DEFAULT_WORDS[data?.code ?? ""];
   if (bare && data?.code === "invalid_chat") return "This canvas's Room can't be shared.";
+  // A server from before canvas shares answers the same as one still waiting for this canvas.
   if (bare && data?.code === "not_found")
-    return "Your server doesn't have this canvas or its lists yet. Wait for them to sync.";
+    return "Your server couldn't share this canvas. It may still be syncing, or the server may need an update.";
   if (status >= 500) return relayShareErrorCopy(status, data);
   if (bare) return "dohc could not share this canvas. Try again.";
   return said.replace(/\bgroup\b/gu, "Room").replace(/\bGroup\b/gu, "Room");
@@ -100,6 +104,22 @@ export type RelayShareJsonOptions =
   | { retainNotFound: true }
   | { retainUnavailable: true };
 
+// The server works on 8 of an owner's Collection requests at once and refuses
+// the rest (maxOrganizerPending in services/sync-relay/src/appBackendAdmission.ts).
+// Every open Collection reads again when a workspace starts to sync, so those
+// reads take turns here. What a person does is never held back: it is sent at once.
+const COLLECTION_READS_AT_ONCE = 4;
+// A read the server hasn't answered by then goes on, but lets the next one start. A server that
+// slow can hold more than 4 at once: better than one stalled read keeping every Collection waiting.
+const COLLECTION_READ_TURN_MS = 5_000;
+
+/** A short read of the owner's Collections, not an export, a move or a saved copy's download. */
+function takesTurns(path: string, method = "GET"): boolean {
+  if (method !== "GET" || !/^\/sync\/[^/]+\/datasets/.test(path)) return false;
+  const action = datasetResponseAction(path);
+  return action !== null && action !== "export" && action !== "import";
+}
+
 // A relay-share call that answers JSON: the signed-in session's bearer goes
 // only to the relay it signed in with, and a refusal becomes the error words
 // the person reads, unless `options` asks to keep that refusal as a result.
@@ -113,7 +133,33 @@ export function createRelayShareJson(dependencies: {
   sessionEnded(): boolean;
 }) {
   const responses = createRelayShareResponses(dependencies);
+  const inTurn = createBoundedTaskQueue(COLLECTION_READS_AT_ONCE);
   return async function relayShareJson(
+    credentials: RelayShareCredentials,
+    path: string,
+    init?: RequestInit,
+    options?: RelayShareJsonOptions,
+  ): Promise<unknown> {
+    if (!takesTurns(path, init?.method)) return request(credentials, path, init, options);
+    const signal = init?.signal;
+    signal?.throwIfAborted();
+    const turn = inTurn(async () => {
+      signal?.throwIfAborted();
+      const answer = request(credentials, path, init, options);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        answer.catch(() => undefined),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, COLLECTION_READ_TURN_MS);
+        }),
+      ]);
+      clearTimeout(timer);
+      return { answer };
+    });
+    const { answer } = await (signal ? abortable(turn, signal) : turn);
+    return answer;
+  };
+  async function request(
     credentials: RelayShareCredentials,
     path: string,
     init?: RequestInit,
@@ -143,7 +189,15 @@ export function createRelayShareJson(dependencies: {
             init?.signal ?? new AbortController().signal,
           ).catch((error: unknown) => {
             init?.signal?.throwIfAborted();
-            if (!response.ok && (response.status === 429 || response.status >= 500)) return null;
+            // A proxy's own page isn't the server's answer, so only its status counts.
+            if (
+              !response.ok &&
+              (datasetRoute === "import" ||
+                response.status === 408 ||
+                response.status === 429 ||
+                response.status >= 500)
+            )
+              return null;
             throw error;
           })
         : await response.json().catch(() => null)
@@ -187,7 +241,9 @@ export function createRelayShareJson(dependencies: {
         Object.assign(new Error(words), {
           status: response.status,
         });
-      throw datasetRoute
+      keepRetryAfter(failure, response);
+      // A move's 404 is about the move, not a Collection the server lost.
+      throw datasetRoute && datasetRoute !== "import"
         ? markDatasetServerNotFound(
             failure,
             response.status,
@@ -198,5 +254,5 @@ export function createRelayShareJson(dependencies: {
     }
     if (options) return { kind: "success", body: data };
     return data;
-  };
+  }
 }

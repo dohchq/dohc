@@ -151,7 +151,6 @@ function bind(
     !group ||
     group.kind !== "group" ||
     group.type !== "chat" ||
-    group.access !== undefined ||
     group.archived ||
     groups.some((other) => other !== group && other.id === group.id)
   )
@@ -167,7 +166,7 @@ export function connectedCanvases(
   data: WorkspaceData | null,
   signIn: (Pick<SignIn, "isCurrent"> & Partial<Pick<SignIn, "client">>) | null,
 ) {
-  const current = () => data?.role === "owner" && data.isOpen() && signIn?.isCurrent();
+  const current = () => data?.isOpen() && signIn?.isCurrent();
   let previous: Inventory = unavailable;
   let listing: readonly WorkspaceFile[] | null = null;
   let entries: ReturnType<typeof markers> = [];

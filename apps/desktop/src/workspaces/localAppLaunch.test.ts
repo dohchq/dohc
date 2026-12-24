@@ -824,3 +824,96 @@ it("pauses the bootstrap's change feed while the page is hidden and catches up o
   expect(since(1)).toEqual({ expenses: 2 });
   pageLifetime.abort();
 });
+
+it("gives dohc-dev one link that outlasts each build", async () => {
+  const f = await fixture();
+  const secret = "s".repeat(43),
+    onCrash = vi.fn(),
+    launch = (port: number) =>
+      f.host.launchSession(publicationId, f.session.signal, { dev: { port, secret, onCrash } });
+  const first = await launch(0),
+    { origin, port } = new URL(first.url);
+  expect(first.url).toBe(`${origin}/bootstrap#${secret}`);
+  const post = (path: string, proof = secret, body?: unknown) =>
+    fetch(origin + path, {
+      method: "POST",
+      headers: {
+        origin,
+        // A kept connection would end with the build it belongs to.
+        connection: "close",
+        "content-type": "application/json",
+        "x-dohc-app-proof": proof,
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  const build = async () => (await post("/status")).headers.get("x-dohc-app-build");
+
+  // The page and every refresh or second tab open the app with the same secret, and nothing else does.
+  for (let i = 0; i < 2; i++) expect((await post("/resume")).status).toBe(200);
+  expect((await post("/resume", "t".repeat(43))).status).toBe(404);
+  expect((await post("/status", "t".repeat(43))).status).toBe(404);
+  const before = await build();
+  expect(before).toBeTruthy();
+  expect(await build()).toBe(before);
+
+  await post("/host", secret, hostBody("crashed", { message: "it broke" }));
+  expect(onCrash).toHaveBeenCalledWith("it broke");
+
+  await first.stop();
+  const second = await launch(Number(port));
+  expect(second.url).toBe(first.url);
+  expect((await post("/resume")).status).toBe(200);
+  expect(await build()).not.toBe(before);
+
+  // An approved app's page ends by itself and never carries a build.
+  const { proof } = await f.open();
+  const status = await f.post("/status", undefined, { "x-dohc-app-proof": proof });
+  expect(status.headers.has("x-dohc-app-build")).toBe(false);
+});
+
+it("reloads a dohc-dev page for the next build, and says when dohc-dev stopped", async () => {
+  vi.useFakeTimers();
+  const f = await fixture();
+  const session = await f.host.launchSession(publicationId, f.session.signal, {
+    dev: { port: 0, secret: "s".repeat(43), onCrash() {} },
+  });
+  const html = await (await fetch(new URL(session.url).origin + "/bootstrap")).text();
+  const watch = /let misses=0,leaving=false;.*?setTimeout\(look,500\);(?=\s)/.exec(html)?.[0];
+  expect(watch).toBeDefined();
+  const [, build] = /!=="([^"]+)"/.exec(watch!)!;
+  const page = (answer: () => string | null) => {
+    const reload = vi.fn(),
+      stop = vi.fn();
+    new Function("fetch", "proof", "addEventListener", "location", "stop", watch!)(
+      async () => ({
+        ok: answer() !== null,
+        headers: new Headers({ "x-dohc-app-build": answer()! }),
+      }),
+      "proof",
+      () => {},
+      { reload },
+      stop,
+    );
+    return { reload, stop };
+  };
+  let running: string | null = build!;
+  const open = page(() => running);
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(open.reload).not.toHaveBeenCalled();
+  // The next build takes the port over within a few looks.
+  running = null;
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(open.stop).not.toHaveBeenCalled();
+  running = "next";
+  await vi.advanceTimersByTimeAsync(500);
+  expect(open.reload).toHaveBeenCalledTimes(1);
+
+  running = null;
+  const left = page(() => running);
+  await vi.advanceTimersByTimeAsync(20_000);
+  expect(left.stop).toHaveBeenCalledTimes(1);
+  expect(left.stop.mock.calls[0]![0]).toContain("dohc-dev is not answering.");
+  running = build!;
+  await vi.advanceTimersByTimeAsync(500);
+  expect(left.reload).toHaveBeenCalledTimes(1);
+});

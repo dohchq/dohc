@@ -75,7 +75,7 @@ describe("polling for the token", () => {
   function poll(...answers: Answer[]) {
     const server = testServer();
     server.on("POST", "/api/auth/device/token", ...answers);
-    const run = runtime(server);
+    const run = { ...runtime(server), userAgent: "dohc-phone (iPhone)" };
     return { server, run, outcome: waitForDeviceToken(server.origin, start, run) };
   }
 
@@ -91,6 +91,7 @@ describe("polling for the token", () => {
       device_code: "dev-1",
       client_id: DEVICE_CLIENT_ID,
     });
+    expect(server.calls[0]!.headers).toMatchObject({ "user-agent": "dohc-phone (iPhone)" });
   });
 
   it("adds 5 seconds to the interval on each slow_down", async () => {

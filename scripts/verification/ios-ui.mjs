@@ -12,12 +12,12 @@ export const IOS_UI_TARGET = "dohcUITests";
 
 // PageAccessibilityTests stays on the Mac: its only test needs VoiceOver.
 export const IOS_UI_CLASSES = [
+  "CaptureTests",
   "ConversationComposerTests",
   "ConversationOutboxTests",
   "ConversationActionsTests",
   "ConversationDecisionTests",
   "ConversationWakeTests",
-  "ConversationReadOnlyTests",
   "NoticesAnswerTests",
   "NoticesActionsTests",
   "NoticesAccessibilityTests",

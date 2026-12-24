@@ -1,6 +1,7 @@
 import type { Actor } from "@dohc/workspace-contracts";
 import type { Pool } from "pg";
 import type { WorkspaceAuth } from "./betterAuth";
+import type { SignInTurns } from "./signInTurns";
 
 /** An actor, and the sign-in its request was validated under when the resolver knows it. */
 export type SignedInActor = Actor & {
@@ -41,16 +42,23 @@ export function sessionKindOf(session: { session: { clientKind?: unknown } }): S
   throw new UnauthorizedError();
 }
 
+/** The request's validated session. With `turns`, the check waits for its account's turn. */
+async function checkedSession(auth: WorkspaceAuth, request: Request, turns?: SignInTurns) {
+  const check = () => auth.api.getSession({ headers: request.headers });
+  const session = await (turns ? turns.forRequest(request, check) : check());
+  if (!session) throw new UnauthorizedError();
+  return session;
+}
+
 // The production ResolveActor: identity comes only from a validated Better
 // Auth session (Bearer token from the desktop's device-flow login, or a
 // browser cookie) — never from client-supplied ids. Workspace MEMBERSHIP is
 // enforced downstream by the backend's authz (assertWorkspaceMember), which
 // consumes the Actor this returns. A phone session reaches no workspace route:
 // the phone works only through the account routes.
-export function createSessionActorResolver(auth: WorkspaceAuth): ResolveActor {
+export function createSessionActorResolver(auth: WorkspaceAuth, turns?: SignInTurns): ResolveActor {
   return async (request, workspaceId) => {
-    const session = await auth.api.getSession({ headers: request.headers });
-    if (!session) throw new UnauthorizedError();
+    const session = await checkedSession(auth, request, turns);
     const clientKind = sessionKindOf(session);
     if (clientKind === "phone") throw new UnauthorizedError();
     return {
@@ -95,8 +103,11 @@ export function accountSessionFrom(session: {
 }
 
 /** Refuses a phone session, like every resolver a route gets by default. */
-export function createAccountSessionResolver(auth: WorkspaceAuth): ResolveAccountSession {
-  const resolve = createPhoneCapableAccountSessionResolver(auth);
+export function createAccountSessionResolver(
+  auth: WorkspaceAuth,
+  turns?: SignInTurns,
+): ResolveAccountSession {
+  const resolve = createPhoneCapableAccountSessionResolver(auth, turns);
   return async (request) => {
     const session = await resolve(request);
     if (session.clientKind === "phone") throw new UnauthorizedError();
@@ -110,12 +121,9 @@ export function createAccountSessionResolver(auth: WorkspaceAuth): ResolveAccoun
  */
 export function createPhoneCapableAccountSessionResolver(
   auth: WorkspaceAuth,
+  turns?: SignInTurns,
 ): ResolveAccountSession {
-  return async (request) => {
-    const session = await auth.api.getSession({ headers: request.headers });
-    if (!session) throw new UnauthorizedError();
-    return accountSessionFrom(session);
-  };
+  return async (request) => accountSessionFrom(await checkedSession(auth, request, turns));
 }
 
 /** One of an account's sign-ins as its owner may see it. It never carries the session token. */
@@ -124,6 +132,8 @@ export interface AccountSessionSummary {
   createdAtMs: number;
   /** The client's user agent when it signed in; null when it sent none. */
   userAgent: string | null;
+  /** What signed in, as the server recorded it. Null when the row's kind is not one the server issues. */
+  clientKind: SessionKind | null;
 }
 
 export interface AccountSessions {
@@ -132,15 +142,20 @@ export interface AccountSessions {
   /**
    * Deletes one of the account's unexpired sessions while the caller's own is
    * still current, and returns when the deleted session would have expired.
-   * Null when either is missing, expired, or another account's.
+   * Null when either is missing, expired, or another account's. Ending a
+   * sign-in other than the caller's also deletes the account's unused device
+   * codes, so one approved on a lost device can't sign it back in.
    */
   revoke(input: {
     userId: string;
     callerSessionId: string;
     sessionId: string;
   }): Promise<number | null>;
-  /** Whether the account's phone sign-in `sessionId` exists and is unexpired, read afresh on every call. */
-  phoneSessionIsCurrent(input: { userId: string; sessionId: string }): Promise<boolean>;
+  /** Whether the account's phone sign-in `sessionId` exists and is unexpired, read afresh for `request` on every call. */
+  phoneSessionIsCurrent(
+    input: { userId: string; sessionId: string },
+    request: Request,
+  ): Promise<boolean>;
   /**
    * The sessions among these IDs that still exist, read from the table with no
    * cache, expired ones included. A session missing from the map was deleted.
@@ -156,34 +171,51 @@ export interface StoredAccountSession {
   clientKind: SessionKind | null;
 }
 
+const storedKind = (kind: string): SessionKind | null =>
+  kind === "phone" || kind === "desktop" || kind === "browser" ? kind : null;
+
 // Reads Better Auth's session table directly, because its own list returns every session's token.
-export function createPostgresAccountSessions(pool: Pool): AccountSessions {
+export function createPostgresAccountSessions(pool: Pool, turns?: SignInTurns): AccountSessions {
   return {
     async list(userId) {
-      const result = await pool.query<{ id: string; createdAt: Date; userAgent: string | null }>(
-        'select "id", "createdAt", "userAgent" from "session" where "userId" = $1 and "expiresAt" > now() order by "createdAt" desc, "id"',
-        [userId],
-      );
+      const read = () =>
+        pool.query<{
+          id: string;
+          createdAt: Date;
+          userAgent: string | null;
+          clientKind: string;
+        }>(
+          'select "id", "createdAt", "userAgent", "clientKind" from "session" where "userId" = $1 and "expiresAt" > now() order by "createdAt" desc, "id"',
+          [userId],
+        );
+      const result = await (turns ? turns.read(read) : read());
       return result.rows.map((row) => ({
         sessionId: row.id,
         createdAtMs: row.createdAt.getTime(),
         userAgent: row.userAgent || null,
+        clientKind: storedKind(row.clientKind),
       }));
     },
     async revoke({ userId, callerSessionId, sessionId }) {
       const result = await pool.query<{ expiresAt: Date }>(
-        `delete from "session" where "id" = $1 and "userId" = $2 and "expiresAt" > now()
-          and exists (select 1 from "session" where "id" = $3 and "userId" = $2 and "expiresAt" > now())
-          returning "expiresAt"`,
+        `with ended as (
+            delete from "session" where "id" = $1 and "userId" = $2 and "expiresAt" > now()
+            and exists (select 1 from "session" where "id" = $3 and "userId" = $2 and "expiresAt" > now())
+            returning "id", "expiresAt"),
+          codes as (
+            delete from "deviceCode" where "userId" = $2 and exists (select 1 from ended where "id" <> $3))
+          select "expiresAt" from ended`,
         [sessionId, userId, callerSessionId],
       );
       return result.rows[0]?.expiresAt.getTime() ?? null;
     },
-    async phoneSessionIsCurrent({ userId, sessionId }) {
-      const result = await pool.query(
-        `select 1 from "session" where "id" = $1 and "userId" = $2 and "clientKind" = 'phone' and "expiresAt" > now()`,
-        [sessionId, userId],
-      );
+    async phoneSessionIsCurrent({ userId, sessionId }, request) {
+      const read = () =>
+        pool.query(
+          `select 1 from "session" where "id" = $1 and "userId" = $2 and "clientKind" = 'phone' and "expiresAt" > now()`,
+          [sessionId, userId],
+        );
+      const result = await (turns ? turns.forAccount(userId, request, read) : read());
       return result.rowCount === 1;
     },
     async read(sessionIds) {
@@ -203,12 +235,7 @@ export function createPostgresAccountSessions(pool: Pool): AccountSessions {
           {
             userId: row.userId,
             expiresAtMs: row.expiresAt.getTime(),
-            clientKind:
-              row.clientKind === "phone" ||
-              row.clientKind === "desktop" ||
-              row.clientKind === "browser"
-                ? row.clientKind
-                : null,
+            clientKind: storedKind(row.clientKind),
           },
         ]),
       );

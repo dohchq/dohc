@@ -1497,7 +1497,7 @@ const AGENT_ORIGIN = {
   attribution: { actorKind: "agent" as const, onBehalfOf: "person-local", depth: 0 },
 };
 
-describe("a copy left from a membership through the CLI", () => {
+describe("a received copy that takes no writes, through the CLI", () => {
   const AGENT_AUTHOR = {
     kind: "agent" as const,
     agentId: "claude-code",
@@ -1508,23 +1508,6 @@ describe("a copy left from a membership through the CLI", () => {
   // Workspace membership ended, so a joined copy takes no write, whatever
   // level its marker still names.
   it("refuses every page and record write", async () => {
-    // Another account signed in says so.
-    const other = joinedFixture("edit");
-    other.dependencies.sharedViewOf = vi.fn(() => ({
-      access: "edit" as const,
-      ended: false,
-      membership: true,
-      writer: "other" as const,
-    }));
-    await expect(
-      (await other.create().openCliWorkspace(other.joined)).documents!.create({
-        path: "top.md",
-        markdown: "Top",
-        origin: AGENT_ORIGIN,
-      }),
-    ).rejects.toThrow(
-      "Adding a page isn't possible here. This computer is signed in to a different account than the one the owner invited.",
-    );
     const f = joinedFixture("edit");
     const context = await f.create().openCliWorkspace(f.joined);
     await expect(
@@ -1551,6 +1534,43 @@ describe("a copy left from a membership through the CLI", () => {
         origin: AGENT_ORIGIN,
       }),
     ).rejects.toThrow("Editing a page isn't possible here. Your membership ended.");
+  });
+
+  it("refuses every page and record write in a received share while another account is signed in", async () => {
+    const f = joinedFixture("edit");
+    f.dependencies.sharedViewOf = vi.fn(() => ({
+      access: "edit" as const,
+      ended: false,
+      membership: false,
+      writer: "other" as const,
+    }));
+    const context = await f.create().openCliWorkspace(f.joined);
+    const why =
+      "isn't possible here. This computer is signed in to a different account than the one the owner invited.";
+    await expect(
+      context.collections!.writes.createRecord({
+        collectionPath: "tasks",
+        name: "b",
+        author: AGENT_AUTHOR,
+      }),
+    ).rejects.toThrow(`Adding a Collection record ${why}`);
+    await expect(
+      context.collections!.writes.setFields({
+        recordPath: "tasks/a.md",
+        fields: { title: "A" },
+        author: AGENT_AUTHOR,
+      }),
+    ).rejects.toThrow(`Changing a Collection record ${why}`);
+    await expect(
+      context.documents!.create({ path: "top.md", markdown: "Top", origin: AGENT_ORIGIN }),
+    ).rejects.toThrow(`Adding a page ${why}`);
+    await expect(
+      context.documents!.edit({
+        path: "notes/plan.md",
+        edit: { replacement: "More" },
+        origin: AGENT_ORIGIN,
+      }),
+    ).rejects.toThrow(`Editing a page ${why}`);
   });
 });
 

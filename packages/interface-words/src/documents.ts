@@ -16,6 +16,8 @@ export const documentWords = {
   couldntOpen: "dohc could not open this file.",
   /** Phone: under "dohc could not open this file." when the editor files could not be written for lack of space. */
   notEnoughStorage: "Not enough storage on this phone. Free up space, then choose Try again.",
+  /** Phone: under "dohc could not open this file." when the page's editor ended with edits the server hadn't confirmed. */
+  editsMayBeLost: "Your latest edits may not have been saved. Choose Try again to check.",
   noLongerAvailable: "This file is no longer available at this path.",
   couldNotOpenForEditing,
   documentActions: "Document actions",
@@ -49,14 +51,6 @@ export const documentWords = {
       label: "Could not save",
       explanation:
         "Your edits are still here, but dohc cannot confirm the file on disk matches them. Keep this document open and try another edit.",
-    },
-    readOnlyShared: {
-      label: "Read-only",
-      explanation: "This document is shared with you to read.",
-    },
-    readOnlyPausedByOwner: {
-      label: "Read-only",
-      explanation: "The owner paused live editing for this document.",
     },
     readOnlyEnded: { label: "Read-only", explanation: "Your access to this document ended." },
     tooLarge: { label: "Read-only", explanation: "This file is too large to edit in dohc." },
@@ -104,6 +98,9 @@ export const documentWords = {
       explanation: "This file was deleted while you had it open. You can still copy what's here.",
     },
   },
+  /** A file whose bytes aren't UTF-8, such as an older Windows format: it opens read-only, and no save writes it. */
+  notUtf8:
+    "This file uses a text format dohc can't save without changing some characters. To edit it here, save it as UTF-8 in another app first.",
   lossy: "dohc can't edit this note yet without changing parts it can't show.",
   lossyHeld: "dohc held a change to this note. Saving it would also change parts dohc can't show.",
   editAnyway: "Edit anyway",

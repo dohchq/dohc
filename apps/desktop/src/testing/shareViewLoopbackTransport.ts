@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { classifyEngineFilePath } from "@dohc/security-contract/engine-path-floor";
@@ -245,6 +245,8 @@ export class ShareViewLoopbackTransport implements EngineDaemonClient {
     const versionId = main === null ? "main" : (stringField(main, "id") ?? "main");
     const changed = new Map<string, ChangedPath>();
     let applied = 0;
+    // The engine names every version a pull brings this way.
+    const receivedMomentId = () => `moment-share-${randomUUID()}`;
 
     const snapshot = async (path: string) =>
       asRecord(
@@ -281,6 +283,7 @@ export class ShareViewLoopbackTransport implements EngineDaemonClient {
           path,
           bytesBase64: Buffer.from(bytes).toString("base64"),
           origin,
+          momentId: receivedMomentId(),
         });
       } else {
         await this.loopbackRequest(workspaceId, VERSIONED_METHOD.textWrite, {
@@ -289,6 +292,7 @@ export class ShareViewLoopbackTransport implements EngineDaemonClient {
           path,
           text: Buffer.from(bytes).toString("utf8"),
           origin,
+          momentId: receivedMomentId(),
         });
       }
       applied += 1;
@@ -486,9 +490,10 @@ export interface ShareViewDaemonHarness {
   readonly routes: RelayTransportRouteGuard;
   /**
    * The relay connection a production caller passes down to
-   * refreshSharedViewOnce / ShareViewFiles mount reconciliation. It carries NO
-   * `fetch`: the only route to the relay double is through the daemon
-   * transport, so nothing in the exercised path can quietly bypass it.
+   * refreshSharedViewOnce / ShareViewFiles mount reconciliation. Its `fetch`
+   * answers only the grant check the desktop makes itself: every other route
+   * to the relay double is through the daemon transport, so nothing in the
+   * exercised path can quietly bypass it.
    */
   readonly relay: SyncRelayConnection;
   /** A daemon-backed store for one workspace, through production wiring. */
@@ -503,6 +508,7 @@ export interface ShareViewDaemonHarness {
     };
     recordRefusals?: (refusals: ShareViewRefusal[]) => Promise<void>;
     recordCollisions?: (paths: readonly string[]) => Promise<void>;
+    shareStands?: () => Promise<boolean>;
   }) => Promise<PullShareViewResult>;
   closeAll(): Promise<void>;
 }
@@ -532,6 +538,12 @@ export function createShareViewDaemonHarness(relay: SyncRelayConnection): ShareV
   const bound: SyncRelayConnection = {
     baseUrl: relay.baseUrl,
     token: relay.token,
+    fetch: async (input, init) => {
+      const { pathname } = new URL(input instanceof Request ? input.url : input);
+      if (!/^\/sync\/shares\/[^/]+\/access$/u.test(pathname))
+        throw new Error(`${pathname} must go through the daemon.`);
+      return relay.fetch!(input, init);
+    },
   };
   const receivedShareEngine = createReceivedShareEngineAccess({
     sessions: () => sessions,
@@ -561,12 +573,13 @@ export function createShareViewDaemonHarness(relay: SyncRelayConnection): ShareV
         rootPath: target.rootPath,
         relay: bound,
       });
-      return async ({ shareId, grantedSelector, recordRefusals, recordCollisions }) =>
+      return async ({ shareId, grantedSelector, recordRefusals, recordCollisions, shareStands }) =>
         await client.pullShareView({
           shareId,
           grantedSelector,
           recordRefusals,
           recordCollisions,
+          shareStands,
         });
     },
     async closeAll() {

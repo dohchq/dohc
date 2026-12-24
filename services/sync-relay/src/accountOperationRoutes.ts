@@ -1,4 +1,5 @@
 import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
+import { visibleSharePath } from "@dohc/security-contract/share-selector";
 import {
   jsonResponse,
   matchesIfNoneMatch,
@@ -6,6 +7,7 @@ import {
   TokenBucketLimiter,
 } from "@dohc/service-http";
 import type { ResolveAccountSession } from "@dohc/workspace-auth/session";
+import type { BrowserSearch } from "@dohc/workspace-contracts/browser-search";
 import { meetsEnginePathBounds, validateUserWritePath } from "@dohc/workspace-core";
 import {
   isAccountFileWriteOperation,
@@ -48,14 +50,15 @@ import {
 } from "./phoneDocumentCollections";
 import { bearerAccountSession } from "./accountWorkspaceRoutes";
 import type { ChatWakeWaits } from "./chatWakeRoutes";
-import { badRequest, notFound, RelayError, relayError } from "./errors";
+import { badRequest, isServerBusy, notFound, RelayError, relayError } from "./errors";
 import type { PhonePages } from "./phonePages";
-import { runPhoneSearch } from "./phoneSearch";
+import { runPhoneSearch, SearchNeedsTextError } from "./phoneSearch";
 import {
   isPhoneSketchOperation,
   runPhoneSketchOperation,
   SAVE_SKETCH_MAX_BODY_BYTES,
 } from "./phoneSketches";
+import { MAX_INBOX_IMAGE_BYTES } from "@dohc/workspace-contracts/inbox";
 import {
   PHONE_SHARE_FILE_LINK,
   runPhoneShareFileLink,
@@ -66,8 +69,25 @@ import { listRosterGrants, type RosterListing } from "@dohc/automation-executor/
 import { accountIsFenced } from "./storage/accountDeletion";
 import { parseWorkspaceId } from "./requestInputs";
 import type { ServerCopies } from "./serverCopies";
+import { fileSideOf } from "./shareFilter";
 import { type SyncRelayStorage } from "./storage";
 import { parseLogHold } from "./workspaceReplicationRoutes";
+
+/** The owner's browser asked to search a home whose copy Show on phone keeps closed. */
+class SearchOffError extends Error {
+  constructor(readonly answer: Response) {
+    super("search is off for this home");
+  }
+}
+
+const browserSearchAnswer = (
+  userId: string,
+  workspaceId: string,
+  result: BrowserSearch["result"],
+): Response =>
+  jsonResponse({ ok: true, userId, workspaceId, result } satisfies BrowserSearch, 200, {
+    "cache-control": "private, no-store",
+  });
 
 export type AccountOperationRoute = {
   route: "account-operation";
@@ -76,13 +96,24 @@ export type AccountOperationRoute = {
 };
 
 const ACCOUNT_OPERATION_MAX_BODY_BYTES = 256 * 1024;
+/** Incoming's image limit as base64, the text that a capture without one can hold, and the JSON around them. */
+const CAPTURE_PHOTO_MAX_BODY_BYTES =
+  4 * Math.ceil(MAX_INBOX_IMAGE_BYTES / 3) + ACCOUNT_OPERATION_MAX_BODY_BYTES + 1024;
+/**
+ * How many photo captures this server takes in at once, in all and for one account. Each counts as its whole body limit,
+ * about 7 MiB, from before its body is read until its answer. A phone sends one at a time.
+ */
+const MAX_PHOTOS_IN_FLIGHT = 8;
+const MAX_ACCOUNT_PHOTOS_IN_FLIGHT = 2;
 
 export function accountOperationMaxBodyBytes(operation: string): number {
   return operation === "uploadFile"
     ? UPLOAD_FILE_MAX_BODY_BYTES
-    : operation === "saveSketch" || operation === "drawCanvas"
-      ? SAVE_SKETCH_MAX_BODY_BYTES
-      : ACCOUNT_OPERATION_MAX_BODY_BYTES;
+    : operation === "captureInboxPhoto"
+      ? CAPTURE_PHOTO_MAX_BODY_BYTES
+      : operation === "saveSketch" || operation === "drawCanvas"
+        ? SAVE_SKETCH_MAX_BODY_BYTES
+        : ACCOUNT_OPERATION_MAX_BODY_BYTES;
 }
 // How long the arguments take to arrive.
 const BODY_RECEIPT_MS = 10_000;
@@ -189,7 +220,8 @@ export function parseAccountOperationRoute(parts: readonly string[]): AccountOpe
  * phone; its published apps (phoneApps.ts); its transactional Collections
  * (phoneCollections.ts); its change feed, at `GET .../ops/changes?since=&hold=`;
  * and its wake changes there, at `GET .../ops/wakeChanges?since=&hold=`. Only
- * a Bearer session reaches them, except a page open share-web forwards for the owner's browser.
+ * a Bearer session reaches them, except a page open or a search share-web forwards for the
+ * owner's browser.
  * The route checks the operation and the owner before it
  * reads the arguments or the cursor. The sign-in, its fence, the owner and
  * "Show on phone" are checked again once the arguments arrive, after the
@@ -228,7 +260,7 @@ export function createAccountOperationRoute(options: {
   liveHost?: () => AccountFileWriteLiveHost | undefined;
   /** Live rooms, so rename/delete saves buffered live edits before retiring idle enrollments. */
   liveRooms?: () => Pick<LiveRooms, "saveFirst"> | undefined;
-  /** share-web's origin and its exchange key check, with which it forwards the owner's browser to open a page. */
+  /** share-web's origin and its exchange key check, with which it forwards the owner's browser to open a page or search. */
   browser?: { origin: string; hasExchangeKey(request: Request): boolean };
   /** Admits bytes for an in-flight binary file stream, bounded per caller. */
   admitBlobBytes?(callerKey: string, byteLength: number): (() => void) | null;
@@ -242,7 +274,10 @@ export function createAccountOperationRoute(options: {
     const answer = await listRosterGrants(workspaceId, (path) => read(owner, path));
     return answer.kind === "answered" ? answer.listing : null;
   };
-  const session = async (request: Request, browser = false) => {
+  const session = async (from: Request, browser: boolean, signal = from.signal) => {
+    // A check that is given up on leaves its account's line.
+    const request =
+      signal === from.signal ? from : new Request(from.url, { headers: from.headers, signal });
     if (!browser) return bearerAccountSession(storage, options.resolveAccountSession, request);
     const cookie = request.headers.get("cookie");
     if (
@@ -255,18 +290,39 @@ export function createAccountOperationRoute(options: {
       .resolveAccountSession(
         new Request(request.url, { headers: { cookie }, signal: request.signal }),
       )
-      .catch(() => {
-        throw notFound();
+      .catch((error: unknown) => {
+        throw isServerBusy(error) ? error : notFound();
       });
     if (caller.clientKind !== "browser" || accountIsFenced(storage, caller.userId))
       throw notFound();
     return caller;
   };
 
+  const photosInFlight = new Map<string, number>();
+  const admitPhoto = (accountId: string) => {
+    const mine = photosInFlight.get(accountId) ?? 0;
+    const all = [...photosInFlight.values()].reduce((sum, count) => sum + count, 0);
+    if (mine >= MAX_ACCOUNT_PHOTOS_IN_FLIGHT || all >= MAX_PHOTOS_IN_FLIGHT)
+      throw new RelayError(
+        "server_busy",
+        mine >= MAX_ACCOUNT_PHOTOS_IN_FLIGHT
+          ? `This account is sending ${mine} photos, and your server takes ${MAX_ACCOUNT_PHOTOS_IN_FLIGHT} at once from one. Try again shortly.`
+          : `Your server is taking in ${all} photos, the most it takes at once. Try again shortly.`,
+      );
+    photosInFlight.set(accountId, mine + 1);
+    return () => {
+      const left = photosInFlight.get(accountId)! - 1;
+      if (left > 0) photosInFlight.set(accountId, left);
+      else photosInFlight.delete(accountId);
+    };
+  };
+
   const respond = async (
     request: Request,
     route: AccountOperationRoute,
     readSignal: AbortSignal | undefined,
+    /** What to run once the answer is ready. */
+    done: (() => void)[],
   ): Promise<Response> => {
     const feed = route.operation === "changes" && request.method === "GET";
     const wakeFeed = route.operation === "wakeChanges" && request.method === "GET";
@@ -274,9 +330,20 @@ export function createAccountOperationRoute(options: {
     if (!feed && !wakeFeed && !fileBytes && request.method !== "POST")
       throw relayError("method_not_allowed");
     const page = route.operation === "openPage";
-    const browser = page && !request.headers.has("authorization");
+    const search = route.operation === "searchWorkspace";
+    const browser = (page || search) && !request.headers.has("authorization");
+    if (
+      browser &&
+      search &&
+      (new URL(request.url).search ||
+        request.headers.get("content-type")?.split(";", 1)[0]?.trim().toLowerCase() !==
+          "application/json")
+    )
+      throw notFound();
     const checkSignIn = () =>
-      readSignal ? untilAborted(session(request, browser), readSignal) : session(request, browser);
+      readSignal
+        ? untilAborted(session(request, browser, readSignal), readSignal)
+        : session(request, browser);
     const caller = await checkSignIn();
     if (page && !browser && caller.clientKind !== "phone") throw notFound();
     if (
@@ -297,7 +364,6 @@ export function createAccountOperationRoute(options: {
     const docCollectionRead = isPhoneDocumentCollectionReadOperation(route.operation);
     const docCollectionWrite = isPhoneDocumentCollectionWriteOperation(route.operation);
     const write = isPhoneWriteOperation(route.operation);
-    const search = route.operation === "searchWorkspace";
     const workReferences = route.operation === PHONE_WORK_REFERENCES;
     const shareFileLink =
       options.phoneShareLinks !== undefined && route.operation === PHONE_SHARE_FILE_LINK;
@@ -315,13 +381,17 @@ export function createAccountOperationRoute(options: {
       !docCollectionWrite &&
       !workReferences &&
       !shareFileLink &&
+      // The owner's browser learns that search is off for this home before it learns the server has no copies.
+      !(browser && search) &&
       options.copies() === undefined
     )
       throw copiesUnavailable();
     const owner = storage.workspaces.owner(route.workspaceId);
     const reaches = (userId: string) =>
       browser
-        ? storage.workspaces.isOwnedBy(route.workspaceId, userId)
+        ? storage.workspaces.isOwnedBy(route.workspaceId, userId) &&
+          // An intake's owner reads its records through its Collection, never as files.
+          !(search && storage.workspaces.intake(route.workspaceId))
         : storage.phoneRole(userId, route.workspaceId) === "owner";
     const mark = route.operation === "markRead";
     const retry = route.operation === "retryWake";
@@ -362,6 +432,11 @@ export function createAccountOperationRoute(options: {
         storage.workspaces.owner(route.workspaceId) !== owner
       )
         throw notFound();
+      // Only the verified owner gets here, so nobody else learns the setting.
+      if (browser && search && !storage.showsOnPhone(caller.userId, route.workspaceId))
+        throw new SearchOffError(
+          browserSearchAnswer(caller.userId, route.workspaceId, { status: "off" }),
+        );
     };
     if (feed) {
       const url = new URL(request.url);
@@ -497,21 +572,22 @@ export function createAccountOperationRoute(options: {
         signal: request.signal,
       });
     }
+    if (route.operation === "captureInboxPhoto") done.push(admitPhoto(caller.userId));
     const maxBodyBytes = accountOperationMaxBodyBytes(route.operation);
     const bodyReceiptMs =
-      route.operation === "uploadFile"
+      route.operation === "uploadFile" || route.operation === "captureInboxPhoto"
         ? UPLOAD_BODY_RECEIPT_MS
         : route.operation === "saveSketch" || route.operation === "drawCanvas"
           ? SAVE_SKETCH_BODY_RECEIPT_MS
           : BODY_RECEIPT_MS;
+    const late = AbortSignal.timeout(bodyReceiptMs);
     let args: unknown;
     try {
-      args = await readBoundedJson(
-        request,
-        maxBodyBytes,
-        AbortSignal.any([request.signal, AbortSignal.timeout(bodyReceiptMs)]),
-      );
+      args = await readBoundedJson(request, maxBodyBytes, AbortSignal.any([request.signal, late]));
     } catch (error) {
+      // A slow connection can try again, where a phone takes a 400 as final.
+      if (late.aborted)
+        throw new RelayError("server_busy", "Your request took too long to arrive. Try again.");
       throw error instanceof RangeError
         ? relayError("payload_too_large")
         : badRequest("request body must be valid JSON");
@@ -705,6 +781,50 @@ export function createAccountOperationRoute(options: {
       );
       return jsonResponse({ ok: true, result, cursor });
     }
+    if (browser) {
+      const found = await runPhoneSearch(
+        { storage, copies },
+        {
+          owner,
+          workspaceId: route.workspaceId,
+          args,
+          visitor,
+          authorize,
+          opens: () => {
+            const shown = fileSideOf({
+              kind: "workspace",
+              reach: storage.ownerReach(route.workspaceId),
+            });
+            return (path, objectId) => {
+              const now = storage.currentFileObjectId({
+                workspaceId: route.workspaceId,
+                versionId: "main",
+                path,
+              });
+              return (
+                now !== undefined &&
+                objectId === now &&
+                shown !== null &&
+                visibleSharePath(shown, path) === path
+              );
+            };
+          },
+        },
+      ).catch((error: unknown) => {
+        if (error instanceof SearchNeedsTextError) return null;
+        throw error;
+      });
+      if (!found)
+        return browserSearchAnswer(caller.userId, route.workspaceId, { status: "needs-text" });
+      const { results, indexBuilding, truncated, complete } = found.result;
+      return browserSearchAnswer(caller.userId, route.workspaceId, {
+        status: "ready",
+        results: [...results],
+        indexBuilding,
+        truncated,
+        complete,
+      });
+    }
     if (search) {
       const { result, cursor } = await runPhoneSearch(
         { storage, copies },
@@ -737,15 +857,23 @@ export function createAccountOperationRoute(options: {
     request: Request,
     route: AccountOperationRoute,
   ): Promise<Response> {
-    if (
-      request.method === "POST" &&
-      (isAccountOperation(route.operation) ||
-        route.operation === "searchWorkspace" ||
-        route.operation === PHONE_WORK_REFERENCES)
-    )
-      return await withAccountReadDeadline(request.signal, (signal) =>
-        respond(request, route, signal),
-      );
-    return await respond(request, route, undefined);
+    const done: (() => void)[] = [];
+    try {
+      if (
+        request.method === "POST" &&
+        (isAccountOperation(route.operation) ||
+          route.operation === "searchWorkspace" ||
+          route.operation === PHONE_WORK_REFERENCES)
+      )
+        return await withAccountReadDeadline(request.signal, (signal) =>
+          respond(request, route, signal, done).catch((error: unknown) => {
+            if (error instanceof SearchOffError) return error.answer;
+            throw error;
+          }),
+        );
+      return await respond(request, route, undefined, done);
+    } finally {
+      for (const end of done) end();
+    }
   };
 }

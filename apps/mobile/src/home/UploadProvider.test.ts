@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it, vi } from "vitest";
 import { UploadProvider, useStartUpload } from "./UploadProvider";
 
-const data = { workspaceId: "A", instance: 1, joined: false, isOpen: () => true };
+const data = { workspaceId: "A", instance: 1, isOpen: () => true };
 const signIn = { isCurrent: () => true };
 const original = { data, signIn, canEditFiles: true };
 const live = { current: original };

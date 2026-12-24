@@ -10,6 +10,7 @@ import type {
 } from "@dohc/workspace-engine-client";
 import { classifyEngineFilePathForRead } from "@dohc/security-contract/engine-path-floor";
 import { liveDocumentKindForPath } from "@dohc/workspace-contracts/live-documents";
+import { retryWhileWindowsBusy } from "../atomicReplaceFile";
 
 const attribution = z
   .object({
@@ -133,9 +134,63 @@ export async function writeTypingCheckpoint(
     }
   });
 }
+/** A record dohc cannot use, of this workspace or of none it still names. Its file stays where it is. */
+export type DamagedTypingCheckpoint = {
+  file: string;
+  content: string;
+  /** The file's name, because the id inside cannot be trusted. */
+  checkpointId: string;
+  path: string;
+  text: string | null;
+};
+// What a record cut off or altered on disk still says. Quotes inside kept text
+// are escaped, so a name only matches the record's own field.
+function brokenRecord(content: string): Record<string, unknown> {
+  const field = (name: string): unknown => {
+    const opening = new RegExp(`"${name}"\\s*:\\s*"`).exec(content);
+    if (!opening) return undefined;
+    const start = opening.index + opening[0].length;
+    // Scanned by hand: a pattern overflows on the megabytes a text can hold.
+    let end = start;
+    while (end < content.length && content[end] !== '"') end += content[end] === "\\" ? 2 : 1;
+    // Cut off inside the value. A part of it must not pass for all of it.
+    if (end >= content.length) return undefined;
+    try {
+      return JSON.parse(`"${content.slice(start, end)}"`);
+    } catch {
+      return undefined;
+    }
+  };
+  const version = /"version"\s*:\s*(\d+)\b/.exec(content)?.[1];
+  return {
+    version: version === undefined ? undefined : Number(version),
+    workspaceId: field("workspaceId"),
+    path: field("path"),
+    text: field("text"),
+  };
+}
+function parseRecord(content: string): Record<string, unknown> {
+  try {
+    const value: unknown = JSON.parse(content);
+    return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+  } catch {
+    return brokenRecord(content);
+  }
+}
+/**
+ * The workspace's records, each file on its own: one dohc cannot use goes to
+ * `damaged`, and one it could not read to `unread`, without stopping the rest.
+ */
 export async function readTypingCheckpoints(
   directory: string,
   workspaceId: string,
+  {
+    damaged,
+    unread,
+  }: {
+    damaged?: (row: DamagedTypingCheckpoint) => void;
+    unread?: (error: unknown) => void;
+  } = {},
 ): Promise<{ file: string; content: string; checkpoint: OutageTypingCheckpoint }[]> {
   const names = await readdir(directory).catch((e: NodeJS.ErrnoException) => {
     if (e.code === "ENOENT") return [];
@@ -145,28 +200,34 @@ export async function readTypingCheckpoints(
   for (const name of names) {
     if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
     const file = join(directory, name);
-    const content = await readFile(file, "utf8").catch((e: NodeJS.ErrnoException) => {
-      if (e.code === "ENOENT") return null;
-      throw e;
-    });
-    if (content === null) continue;
-    const raw: unknown = JSON.parse(content);
-    if (
-      typeof raw !== "object" ||
-      raw === null ||
-      !("version" in raw) ||
-      raw.version !== 2 ||
-      !("workspaceId" in raw) ||
-      raw.workspaceId !== workspaceId
-    )
+    let content: string;
+    try {
+      content = await retryWhileWindowsBusy(() => readFile(file, "utf8"));
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") unread?.(error);
       continue;
-    const checkpoint = checkpointSchema.parse(raw);
+    }
+    const raw = parseRecord(content);
+    // Set-aside drafts share this folder, as version 1. A record that no longer
+    // says its version or workspace may be this one's, so it is not passed over.
+    if (raw.version !== undefined && raw.version !== 2) continue;
+    if (raw.workspaceId !== undefined && raw.workspaceId !== workspaceId) continue;
+    const parsed = checkpointSchema.safeParse(raw);
     if (
-      checkpointName(checkpoint) !== name ||
-      classifyEngineFilePathForRead(checkpoint.path, process.platform).kind !== "tracked"
-    )
-      throw new Error("Invalid typing recovery record.");
-    rows.push({ file, content, checkpoint });
+      parsed.success &&
+      checkpointName(parsed.data) === name &&
+      classifyEngineFilePathForRead(parsed.data.path, process.platform).kind === "tracked"
+    ) {
+      rows.push({ file, content, checkpoint: parsed.data });
+      continue;
+    }
+    damaged?.({
+      file,
+      content,
+      checkpointId: name.slice(0, 64),
+      path: typeof raw.path === "string" ? raw.path : name,
+      text: typeof raw.text === "string" ? raw.text : null,
+    });
   }
   return rows;
 }
@@ -192,7 +253,17 @@ export async function importTypingCheckpoints(
   failure: (failure: TypingRecoveryFailure) => void,
   refresh: (path: string, checkpointId: string, result: CaptureRecoveryImportResult) => void,
 ): Promise<void> {
-  for (const row of await readTypingCheckpoints(directory, workspaceId)) {
+  const rows = await readTypingCheckpoints(directory, workspaceId, {
+    damaged: ({ path, checkpointId }) =>
+      failure({
+        kind: "import",
+        path,
+        detail: "Invalid typing recovery record.",
+        checkpointId,
+      }),
+    unread: (error) => failure({ kind: "import", path: "", detail: String(error) }),
+  });
+  for (const row of rows) {
     if (
       [...checkpoints.values()].some(
         (owner) =>
