@@ -996,7 +996,7 @@ describe("a signed-out copy that closed", () => {
       if (changed) {
         page.sync({ ...host, revision: 2, fields: [] });
         copy.rulesChanged();
-        expect(seen(copy)).toEqual([["record", "Porto", true]]);
+        expect(seen(copy)).toEqual([["unconfirmed", "Porto"]]);
       }
       expect(copy.attention()).toHaveLength(1);
       close();
@@ -1012,38 +1012,6 @@ describe("a signed-out copy that closed", () => {
       expect((await restart(pc)).queue.size).toBe(1);
     },
   );
-
-  it("removes no change of which only a part was let go of", async () => {
-    const other = { ...name, fieldId: "other", name: "Other" };
-    const { pc, copy, page, host, close } = await letGo(
-      (a) => {
-        const values = {
-          name: { value: "Porto", under: name },
-          other: { value: "Faro", under: other },
-        };
-        a.queue.enqueue({ ...edit("Porto"), values });
-        a.queue.enqueue(create("Lisbon"));
-      },
-      {
-        leaves: false,
-        rules: {
-          fields: [name, other],
-          operations: operations.map((op) => ({ ...op, fieldIds: ["name", "other"] })),
-        },
-      },
-    );
-    page.sync({ ...host, revision: 2, fields: [] });
-    copy.rulesChanged();
-    expect(copy.attention()).toHaveLength(2);
-    copy.dismiss("1", "other");
-    expect(copy.attention()).toHaveLength(1);
-    close();
-    pc.hold();
-    await become("A");
-    await vi.waitFor(() => expect(pc.disk.size).toBe(1));
-    await tick();
-    expect(pc.entries().map(valuesOf)).toEqual(["Porto"]);
-  });
 
   it("names no record under another account when the list's rules changed while it was open", async () => {
     const { copy, page, host, close } = await letGo(

@@ -144,7 +144,7 @@ const open = new Set<() => void>();
 let changes = 0,
   answers = 0;
 const settled = () => new Promise((resolve) => setTimeout(resolve, 0));
-const hear = (account: string | null, more: { expired?: boolean; relay?: string } = {}) =>
+const hear = (account: string | null, more: { expired?: boolean; relay?: string | null } = {}) =>
   hearListAccount(
     // Main names no address while nobody is signed in.
     {

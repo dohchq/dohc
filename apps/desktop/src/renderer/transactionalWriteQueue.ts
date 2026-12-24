@@ -1316,7 +1316,7 @@ export class WriteQueue {
     }
     return wanted;
   }
-  /** One handed back is settled once the person cleared all of it, in a signed-out copy too. */
+  /** One handed back is settled once the person cleared all of it. */
   private settleCleared(): void {
     if (this.kept.size === 0) return;
     const cells = [...this.held.values()].flatMap((fields) => [...fields.values()]),
@@ -1442,6 +1442,8 @@ export class WriteQueue {
       this.unsend(waiting, waiting.write);
     const stale = this.writes.filter(
       (write) =>
+        // A signed-out copy only shows what the file has, so its account's own list hands it back.
+        !this.copy &&
         write.request &&
         (write.request.revision !== rules.revision ||
           write.request.revisionSha256 !== rules.revisionSha256),

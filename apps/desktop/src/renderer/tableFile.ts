@@ -166,7 +166,6 @@ export class TableFile {
       for (const [key, entry] of asker.desks.flatMap((queue) => [...queue.toSave()])) {
         const json = JSON.stringify(entry),
           note = this.notes.get(key);
-        if (note && !note.out && note.saved === json) delete note.trouble;
         if (json !== (note?.out ? note.out.json : note?.saved) && json !== note?.unfit)
           put.push(entry);
       }
@@ -251,6 +250,8 @@ export class TableFile {
         else {
           note.saved = json;
           delete note.unfit;
+          // Whatever else was asked to save the same has nothing left to do.
+          if (note.out?.json === json) delete note.out;
           // The person was asked about this one too, so it leaves memory, whatever address the file is for now.
           const now = this.discarded && files.get(idNow(this.scope, this.owner))?.get(key);
           if (now) now.saved = json;
@@ -306,6 +307,11 @@ export class TableFile {
   }
   /** Keeps one row in Notices to what is wrong now. `cause`: something just went wrong. */
   private report(cause?: unknown): void {
+    // What went wrong with a change is over once the file has it, so its next save starts afresh.
+    for (const [key, entry] of this.desks().flatMap((queue) => [...queue.wanted()])) {
+      const note = this.notes.get(key);
+      if (note && !note.out && note.saved === JSON.stringify(entry)) delete note.trouble;
+    }
     const words = this.words();
     if (words === null) return this.quiet();
     if (words === this.said) return;
@@ -330,10 +336,11 @@ export class TableFile {
   /** Asks for everything again as if nothing had gone wrong. One that hangs may never answer, so what it carries goes too. */
   private tryAgain(): void {
     this.quiet();
-    const asker = this.asker();
+    const asker = this.asker(),
+      saves = new Map(asker?.desks.flatMap((queue) => [...queue.toSave()]));
     for (const [key, note] of asker ? this.notes : [])
-      // A signed-out copy only asks for removals, so what it says of a save still holds.
-      if (asker!.desks.length > 0 || settledKeys.has(key)) {
+      // What is said of a save that can't be asked for now still holds.
+      if (saves.has(key) || settledKeys.has(key)) {
         delete note.trouble;
         delete note.unfit;
         if (note.out?.slow) delete note.out;
@@ -397,7 +404,8 @@ export class TableFile {
   }
   /** Its account's session came back or ran out, or a sign-in ended with nobody. */
   accountChanged(): void {
-    if (listAccount().account !== null) this.copied = false;
+    const { account, expired } = listAccount();
+    if (account !== null && !(expired && account === this.owner)) this.copied = false;
     this.sync();
   }
   prune(): void {
@@ -429,7 +437,9 @@ export function renewTableFiles(reopened: boolean): void {
     const now = tableFile(file.scope, file.owner ?? account);
     if (now === file) continue;
     now.take(file);
-    if (was === null || file.owner === null) files.delete(file.id);
+    if (was !== null && file.owner !== null) continue;
+    file.quiet();
+    files.delete(file.id);
   }
   for (const file of [...files.values()]) {
     if (account !== null) file.discarded = file.owner !== account;
