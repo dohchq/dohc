@@ -317,8 +317,8 @@ impl Scanner {
         // order, so `outcomes` (indexed by input) can be consumed sequentially
         // against the non-reused candidates below. A volume that can give a
         // file another identity would have it read again on every scan, so
-        // identities only count where they last.
-        let identities_last = FileIdentity::move_volume(&root).is_some();
+        // identities only count on the root's volume, where they last.
+        let volume = FileIdentity::move_volume(&root);
         let mut reused: Vec<Option<(String, Option<FileIdentity>)>> =
             Vec::with_capacity(candidates.files.len());
         let mut inputs: Vec<HashInput> = Vec::new();
@@ -329,7 +329,7 @@ impl Scanner {
                     .still_describes(
                         candidate.size,
                         candidate.mtime_ms,
-                        candidate.file_identity.filter(|_| identities_last),
+                        candidate.file_identity.filter(|found| found.is_on(volume)),
                     )
                     .then(|| {
                         let file_identity = if cfg!(windows) {
@@ -887,8 +887,10 @@ impl Lister {
         #[cfg(not(windows))]
         let _ = root;
         Self {
+            // A virtual drive can call itself NTFS and list none.
             #[cfg(windows)]
-            volume: FileIdentity::move_volume(root),
+            volume: FileIdentity::move_volume(root)
+                .filter(|_| dohc_windows_files::in_place::list_with_ids(root).is_ok()),
         }
     }
 
@@ -1082,6 +1084,7 @@ mod scoped {
         ) else {
             return Ok(ScopedScanOutcome::EscalateToFull);
         };
+        let volume = FileIdentity::move_volume(root);
 
         for rel in ignored_or_noise_paths {
             if token.is_cancelled() {
@@ -1117,6 +1120,7 @@ mod scoped {
                 bounds,
                 rel,
                 prior_entry,
+                volume,
                 &mut buffer,
                 token,
             ) {
@@ -1140,6 +1144,7 @@ mod scoped {
                 bounds,
                 rel,
                 prior_entry,
+                volume,
                 &mut buffer,
                 token,
             ) {
@@ -1285,6 +1290,7 @@ mod scoped {
         bounds: &ScanBounds,
         rel: &str,
         prior_entry: &ManifestEntry,
+        volume: Option<u64>,
         buffer: &mut [u8],
         token: &CancellationToken,
     ) -> ProbeOne {
@@ -1322,7 +1328,11 @@ mod scoped {
                 return ProbeOne::Escalate;
             }
             let file_identity = FileIdentity::of_metadata(&md);
-            if prior_entry.still_describes(stat_size, stat_mtime_ms, file_identity) {
+            if prior_entry.still_describes(
+                stat_size,
+                stat_mtime_ms,
+                file_identity.filter(|found| found.is_on(volume)),
+            ) {
                 return ProbeOne::Entry(FileEntry {
                     media_type: media_type_for_path(rel),
                     path: rel.to_owned(),
@@ -1422,6 +1432,7 @@ mod scoped {
         let Some(resolved_root) = FileIdentity::resolve_root(root) else {
             return Ok(ScopedScanOutcome::EscalateToFull);
         };
+        let volume = FileIdentity::move_volume(root);
 
         for rel in ignored_or_noise_paths {
             if token.is_cancelled() {
@@ -1457,6 +1468,7 @@ mod scoped {
                 bounds,
                 rel,
                 prior_entry,
+                volume,
                 &mut buffer,
                 token,
             ) {
@@ -1478,6 +1490,7 @@ mod scoped {
                 bounds,
                 rel,
                 prior_entry,
+                volume,
                 &mut buffer,
                 token,
             ) {
@@ -1523,6 +1536,7 @@ mod scoped {
         bounds: &ScanBounds,
         rel: &str,
         prior_entry: &ManifestEntry,
+        volume: Option<u64>,
         buffer: &mut [u8],
         token: &CancellationToken,
     ) -> ProbeOne {
@@ -1558,7 +1572,11 @@ mod scoped {
 
         // Hash-reuse fast path: attributes-only probe, zero content open.
         let file_identity = FileIdentity::of_file(&entry_file);
-        if prior_entry.still_describes(stat_size, stat_mtime_ms, file_identity) {
+        if prior_entry.still_describes(
+            stat_size,
+            stat_mtime_ms,
+            file_identity.filter(|found| found.is_on(volume)),
+        ) {
             return ProbeOne::Entry(FileEntry {
                 media_type: media_type_for_path(rel),
                 path: rel.to_owned(),

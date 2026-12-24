@@ -2390,8 +2390,7 @@ mod file_identity_tests {
         );
     }
 
-    /// The watcher names both paths of a move, and the emptied one asks for
-    /// a full scan.
+    /// The emptied path asks for a full scan.
     #[test]
     fn a_file_moved_over_one_of_the_same_size_and_mtime_is_read() {
         let scratch = ScratchDir::new_named("moved-over-twin").unwrap();
@@ -2408,8 +2407,7 @@ mod file_identity_tests {
         assert_captures_the_moved_file(&plan);
     }
 
-    /// A scan of only the changed paths, as when the file came from outside
-    /// the workspace.
+    /// A scan of only the changed paths.
     #[test]
     fn a_scoped_scan_reads_a_file_moved_over_one_of_the_same_size_and_mtime() {
         let scratch = ScratchDir::new_named("scoped-moved-over-twin").unwrap();

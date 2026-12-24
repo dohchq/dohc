@@ -79,12 +79,11 @@ impl FileIdentity {
         }
     }
 
-    /// Whether a path that named `self` now names another file on the same
-    /// volume, given the identity read there now. The device doesn't count:
-    /// a volume can get another number each time it mounts.
-    pub(crate) fn replaced_by(self, now: Self) -> bool {
+    /// Whether a path that named `self` names something else, given the
+    /// identity read there now. A Unix device doesn't count: a volume can get
+    /// another number each time it mounts.
+    pub fn replaced_by(self, now: Self) -> bool {
         match (self, now) {
-            (Self::Windows { file: old, .. }, Self::Windows { file: new, .. }) => old != new,
             (
                 Self::Unix {
                     inode: old,
@@ -97,8 +96,13 @@ impl FileIdentity {
                     ..
                 },
             ) => (old, old_born) != (new, new_born),
-            _ => false,
+            _ => self != now,
         }
+    }
+
+    /// Whether this file is on `volume`, as [`Self::move_volume`] gives it.
+    pub(crate) fn is_on(self, volume: Option<u64>) -> bool {
+        Some(self.volume()) == volume
     }
 
     /// The folder `root` names, in the form [`Self::of_regular_file`] takes

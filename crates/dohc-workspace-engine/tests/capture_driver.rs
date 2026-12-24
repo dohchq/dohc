@@ -988,9 +988,10 @@ async fn file_ids_name_each_settled_file_across_reopens() {
     close_workspace(&transport, handle, 300).await;
     assert_eq!(read_file_ids(), first);
 
+    // Nothing says these are still the files the hashes came from.
     std::fs::remove_file(scratch.path().join(FILE_IDS)).expect("lose the file ids");
     let (handle, hashed) = open_and_count_hashed(&transport, &probe, &scratch, 400).await;
-    assert_eq!(hashed, 2, "reopen without file ids");
+    assert_eq!(hashed, 4, "reopen without file ids");
     flush_until_settled(&transport, &handle, 500).await;
     close_workspace(&transport, handle, 600).await;
     assert_eq!(read_file_ids(), first);

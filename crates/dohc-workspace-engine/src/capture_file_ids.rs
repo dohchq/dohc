@@ -10,8 +10,9 @@
 //!   mtime, so no identity applies either.
 //! * The file names the workspace and the identity of the workspace's root
 //!   folder. A home restored or copied to another folder or disk has another
-//!   root, and the whole file is ignored. When the root's identity cannot be
-//!   read, the file is written with no root and no entries.
+//!   root, and the whole file is ignored, so the next scan reads every file
+//!   again. When the root's identity cannot be read, the file is written with
+//!   no root and no entries.
 //! * It keeps the entries the stat hints keep that have an identity: settled,
 //!   ordinary content, never a secret or narrowed path. Reads and writes are
 //!   best effort under the same size bound, a link is refused, and a write
@@ -229,7 +230,7 @@ pub(crate) fn decode(bytes: &[u8], workspace_id: &str, root: FileIdentity) -> Op
     if id_len > MAX_WORKSPACE_ID_BYTES || reader.take(id_len)? != workspace_id.as_bytes() {
         return None;
     }
-    if take_identity(&mut reader)? != Some(root) {
+    if take_identity(&mut reader)?.is_none_or(|saved| saved.replaced_by(root)) {
         return None;
     }
     let count = reader.u32()? as usize;

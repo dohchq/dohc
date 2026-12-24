@@ -35,8 +35,8 @@ pub struct ManifestEntry {
 impl ManifestEntry {
     /// Whether a file found at this entry's path with this size and mtime
     /// still has the recorded hash, so its content need not be read. A file
-    /// moved over another can bring the same size and mtime, so a known
-    /// identity has to match as well.
+    /// moved over another can bring the same size and mtime, so an identity
+    /// read there now has to be the recorded one.
     pub(crate) fn still_describes(
         &self,
         size: u64,
@@ -46,10 +46,10 @@ impl ManifestEntry {
         mtime_ms != 0
             && self.mtime_ms == mtime_ms
             && self.size == size
-            && !self
-                .file_identity
-                .zip(identity)
-                .is_some_and(|(recorded, found)| recorded.replaced_by(found))
+            && identity.is_none_or(|found| {
+                self.file_identity
+                    .is_some_and(|recorded| !recorded.replaced_by(found))
+            })
     }
 }
 

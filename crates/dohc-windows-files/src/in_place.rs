@@ -167,7 +167,9 @@ pub fn list(path: &Path) -> io::Result<Listing> {
 /// lists them, each with its file ID as [`crate::volume_and_file_id`] reads it
 /// from an open file. NTFS and ReFS list them; other volumes may refuse.
 pub fn list_with_ids(path: &Path) -> io::Result<Listing> {
-    Listing::of(folder(path)?, &WITH_IDS)
+    // With a separator after it, Windows keeps a last name that ends in a
+    // space, or that it would take for a device, such as `nul`.
+    Listing::of(folder(&path.join(""))?, &WITH_IDS)
 }
 
 impl Listing {
@@ -425,6 +427,26 @@ mod tests {
             std::fs::write(root.join(format!("a-long-enough-name-{i:04}.md")), "").unwrap();
         }
         assert_eq!(list(&root).unwrap().count(), 2000);
+        assert_eq!(list_with_ids(&root).unwrap().count(), 2000);
+    }
+
+    /// Windows drops a space at the end of a plain path, and takes some names
+    /// for a device.
+    #[test]
+    fn a_listing_with_ids_takes_any_folder_name() {
+        let scratch = ScratchDir::new_named("in-place-names").unwrap();
+        let root = root(scratch.path()).unwrap();
+        for name in ["notes", "notes ", "nul"] {
+            std::fs::create_dir(root.join(name)).unwrap();
+            std::fs::write(root.join(name).join(format!("in {name}.md")), "").unwrap();
+        }
+        for name in ["notes", "notes ", "nul"] {
+            let names: Vec<_> = list_with_ids(&scratch.path().join(name))
+                .unwrap()
+                .map(|entry| entry.unwrap().name)
+                .collect();
+            assert_eq!(names, [format!("in {name}.md").as_str()]);
+        }
     }
 
     #[test]
