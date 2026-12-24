@@ -4,6 +4,7 @@ import {
   SERVER_RUN_FAILED_NOTICE_PREFIX,
   SERVER_UPDATE_REFUSED_NOTICE_PREFIX,
   AUTOMATION_WAKE_PREFIX,
+  agentRunResult,
   isNoticeBody,
   isNoticeLine,
   isNoticeTarget,
@@ -380,6 +381,7 @@ export function parsePostNotice(body: Record<string, unknown>): PostedNotice {
   ) {
     throw badRequest("toWorkspaceOwner takes a shareId and no recipientUserId");
   }
+  const runResult = body.kind === "agent-run" ? agentRunResult(body.runResult) : null;
   return {
     ...(body.toWorkspaceOwner === true
       ? { toWorkspaceOwner: true as const }
@@ -393,6 +395,7 @@ export function parsePostNotice(body: Record<string, unknown>): PostedNotice {
     title: body.title,
     body: body.body,
     target: body.target,
+    ...(runResult ? { runResult } : {}),
     originInstallId: parseString(body.originInstallId, "originInstallId", MAX_INSTALL_ID_CHARS),
   };
 }

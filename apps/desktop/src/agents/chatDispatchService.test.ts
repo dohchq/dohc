@@ -151,6 +151,8 @@ interface FixtureOptions {
   owedAddFailures?: Error[];
 }
 
+type ReportedRun = Parameters<NonNullable<ChatDispatchServiceOptions["reportRun"]>>[0];
+
 interface Fixture {
   root: string;
   stateRoot: string;
@@ -171,6 +173,7 @@ interface Fixture {
   syncRequests: string[];
   syncWorkspaces: ChatDispatchWorkspace[];
   presence: ChatDispatchPresenceInput[];
+  runReports: ReportedRun[];
   attributions: Array<{
     workspaceId: string;
     run: { agentId: string; agentRunId: string; depth: number } | null;
@@ -515,6 +518,7 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
   const syncRequests: string[] = [];
   const syncWorkspaces: ChatDispatchWorkspace[] = [];
   const presence: ChatDispatchPresenceInput[] = [];
+  const runReports: ReportedRun[] = [];
   const attributions: Fixture["attributions"] = [];
   const errors: unknown[] = [];
   const dispatchNotices: Fixture["dispatchNotices"] = [];
@@ -615,6 +619,10 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     publishPresence: async (input) => {
       presence.push(input);
     },
+    reportRun: (run) => {
+      runReports.push(run);
+      throw new Error("a report never holds a run back");
+    },
     ...(options.hasPendingRunMessageLink
       ? {
           hasPendingRunMessageLink: (dispatchWorkspace, runId) =>
@@ -688,6 +696,7 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     syncRequests,
     syncWorkspaces,
     presence,
+    runReports,
     attributions,
     errors,
     dispatchNotices,
@@ -2472,6 +2481,38 @@ describe("chatDispatchService", () => {
       { interval: 0 },
     );
     expect(fixture.spawnCalls).toHaveLength(1);
+  });
+
+  it("reports a run on each heartbeat until it ends, and says how it ended and who asked", async () => {
+    const fixture = await createFixture();
+    const asked = await createAgentThread(fixture, {
+      body: "Plan the trip.",
+      authorUserId: "user_local",
+    });
+    vi.useFakeTimers();
+    await activate(fixture);
+    const { run } = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
+    const report = {
+      workspaceId: WORKSPACE_ID,
+      agentId: "default",
+      runId: run.runId,
+      threadId: asked.threadId,
+      messageId: asked.messageId,
+      startedAtMs: run.startedAtMs,
+    };
+    expect(fixture.runReports).toEqual([report]);
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(fixture.runReports).toEqual([report, report, report]);
+
+    // Its process outlives the stop, and heartbeats go on until it exits.
+    await fixture.service.stopAgentRun(WORKSPACE_ID, run.runId);
+    const beats = fixture.presence.length;
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(fixture.presence.length).toBeGreaterThan(beats);
+    expect(fixture.runReports).toHaveLength(3);
+    expect(fixture.notices.map((notice) => notice.runResult)).toEqual([
+      { outcome: "stopped", askedBy: "owner" },
+    ]);
   });
 
   it("fails an interrupted startup run without running its request again", async () => {

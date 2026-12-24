@@ -1262,6 +1262,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
     return noticeStorage.readNoticeChanges(this, input);
   }
 
+  agentRunEnded(input: Parameters<typeof noticeStorage.agentRunEnded>[1]): boolean {
+    return noticeStorage.agentRunEnded(this, input);
+  }
+
   noticeHead(recipientUserId: string): number {
     return noticeStorage.noticeHead(this, recipientUserId);
   }
@@ -1534,6 +1538,10 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   declaredAgentNames(input: { accountId: string; workspaceId: string }) {
     return chatWakeStorage.declaredAgentNames(this, input);
+  }
+
+  declaredRunnerName(input: Parameters<typeof chatWakeStorage.declaredRunnerName>[1]) {
+    return chatWakeStorage.declaredRunnerName(this, input);
   }
 
   chatWakeHead(accountId: string) {

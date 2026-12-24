@@ -18,6 +18,8 @@ import {
   NOTICE_BODY_MAX_CHARS,
   NOTICE_TITLE_MAX_CHARS,
   SKIPPED_AGENT_WAKE,
+  type AgentRunOutcome,
+  type AgentRunResult,
 } from "@dohc/workspace-contracts/relay";
 import { OWNER_WAKE_PREFIX } from "@dohc/automation-executor/automation-chat";
 import type { ReachRoster } from "@dohc/automation-executor/automation-reach";
@@ -70,15 +72,7 @@ import { buildRunnerThreadContext } from "./runnerThreadContext";
 import { signalChatWrite } from "../workspaces/chatWriteSignals";
 import { handleForName } from "@dohc/workspace-contracts/chat-mentions";
 
-type RunOutcome =
-  | "finished"
-  | "no-reply"
-  | "timed-out"
-  | "failed"
-  | "not-started"
-  | "restarted"
-  | "quit"
-  | "stopped";
+type RunOutcome = AgentRunOutcome;
 
 const RUNNER_START_FAILURE = "runner failed to start";
 const UNVERIFIED_WAKE = "cannot-verify-automation-wake";
@@ -334,6 +328,16 @@ interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
   ): void | Promise<void>;
   runSlotOccupied?(workspace: ChatDispatchWorkspace): boolean;
   publishPresence?(input: ChatDispatchPresenceInput): Promise<void>;
+  // Tells the owner's server the run is going now. Called at its start and
+  // on each presence heartbeat until it ends; nothing waits for it.
+  reportRun?(run: {
+    workspaceId: string;
+    agentId: string;
+    runId: string;
+    threadId: string;
+    messageId: string;
+    startedAtMs: number;
+  }): void;
   requeueFailedTrigger?(input: {
     workspaceId: string;
     attachmentId?: symbol;
@@ -1119,10 +1123,30 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         run: run.runId,
         ...(reply !== undefined ? { message: reply } : {}),
       },
+      runResult: { outcome, ...(await askerOf(workspace, run)) },
       // While sync is paused, a run's notice and its reply's words stay on
       // this computer.
       ...(options.runNotices.syncing(workspaceId) ? {} : { onlyHere: true as const }),
     });
+  }
+
+  // Who asked for a run, by the message that started it. Of people's messages,
+  // only one the owner sent themselves wakes an agent. Nothing for a message
+  // an app sent, or one that can't be read.
+  async function askerOf(
+    workspace: ChatDispatchWorkspace,
+    run: AgentRunRecord,
+  ): Promise<Pick<AgentRunResult, "askedBy">> {
+    try {
+      const { author, origin, automation } = await options
+        .chatStoreFor(workspace)
+        .getMessage({ workspaceId: workspace.workspaceId, messageId: run.triggerMessageId });
+      if (automation !== undefined) return { askedBy: "automation" };
+      return author.kind === "human" && origin === undefined ? { askedBy: "owner" } : {};
+    } catch (error) {
+      reportError(error);
+      return {};
+    }
   }
 
   // How a run without its reply reads: "Nova didn't reply", or "Nova
@@ -1528,8 +1552,24 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         });
       });
       notifyRunUpdated(workspace);
-      const publishWorking = () =>
-        presence(workingPresenceInput(workspace, claim.run.threadId, agent.name));
+      const publishWorking = () => {
+        // From here its Notice says how it went. Its end can still take a while to save.
+        if (!live.finalized) {
+          try {
+            options.reportRun?.({
+              workspaceId,
+              agentId: agent.id,
+              runId: claim.run.runId,
+              threadId: claim.run.threadId,
+              messageId: claim.run.triggerMessageId,
+              startedAtMs: claim.run.startedAtMs,
+            });
+          } catch (error) {
+            reportError(error);
+          }
+        }
+        return presence(workingPresenceInput(workspace, claim.run.threadId, agent.name));
+      };
       void publishWorking();
       live.presenceHeartbeat = setInterval(() => {
         void publishWorking();

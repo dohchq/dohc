@@ -350,6 +350,25 @@ describe("notices that stay on this computer", () => {
   });
 });
 
+it("sends how an agent's run ended with its notice, after a restart too, and keeps it out of this computer's list", async () => {
+  const server = await relay();
+  const runResult = { outcome: "finished", askedBy: "owner" } as const;
+  const laptop = await computer(account(server, "owner"));
+  server.online = false;
+  await laptop.store.postNotice(notice({ runResult }));
+  const restarted = await computer(laptop.signedIn, { directory: laptop.directory });
+  server.online = true;
+  await restarted.store.sync();
+  const { notices } = server.storage.readNoticeChanges({
+    recipientUserId: "owner",
+    cursor: null,
+    limit: 10,
+    nowMs: clock,
+  });
+  expect(notices.map((row) => row.runResult)).toEqual([runResult]);
+  expect((await restarted.store.list()).notices[0]).not.toHaveProperty("runResult");
+});
+
 describe("notices while the signed-in account changes", () => {
   it("stops sending once the account changes during a pass", async () => {
     const server = await relay();
