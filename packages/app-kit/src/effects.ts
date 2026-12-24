@@ -24,14 +24,21 @@ const EFFECTS = {
 } satisfies Record<Effect, { frames: Keyframe[]; still: Keyframe; ms: number }>;
 
 const playing = new WeakMap<Element, Partial<Record<Effect, Animation>>>();
-const waiting = new Set<Element>();
 
-function showWaiting() {
-  if (document.hidden) return;
-  document.removeEventListener("visibilitychange", showWaiting);
-  const elements = [...waiting];
-  waiting.clear();
-  for (const element of elements) if (element.isConnected) playEffect(element, "changed");
+let arrivals: IntersectionObserver | undefined;
+
+/** Marks a change once its element can be seen: at once, or when its tab opens, it scrolls into view, or the page shows. */
+function markWhenSeen(element: Element) {
+  arrivals ??= new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) {
+      if (!isIntersecting) continue;
+      arrivals!.unobserve(target);
+      if (document.hidden)
+        document.addEventListener("visibilitychange", () => markWhenSeen(target), { once: true });
+      else play(target, "changed");
+    }
+  });
+  arrivals.observe(element);
 }
 
 /**
@@ -40,11 +47,6 @@ function showWaiting() {
  */
 export function playEffect(target: Element | null, effect: Effect): void {
   if (!target || typeof target.animate !== "function") return;
-  if (effect === "changed" && document.hidden) {
-    waiting.add(target);
-    document.addEventListener("visibilitychange", showWaiting);
-    return;
-  }
   const changed = effect === "changed";
   let element = target;
   while (
@@ -53,10 +55,16 @@ export function playEffect(target: Element | null, effect: Effect): void {
       ["inline", "contents"].includes(getComputedStyle(element).display))
   )
     element = element.parentElement;
+  if (!changed) return play(element, effect);
+  // Safari can't place a tint on a table row, so its cells get one each.
+  for (const part of element instanceof HTMLTableRowElement ? element.cells : [element])
+    markWhenSeen(part);
+}
 
+function play(element: Element, effect: Effect) {
+  const changed = effect === "changed";
   const running = playing.get(element) ?? {};
   playing.set(element, running);
-  if (changed && running.changed) return;
   running[effect]?.cancel();
 
   const { frames, still, ms } = EFFECTS[effect];
@@ -66,9 +74,12 @@ export function playEffect(target: Element | null, effect: Effect): void {
     duration: reduced ? STILL_MS : ms,
     easing: changed ? "ease-out" : SETTLE,
     ...(changed ? { pseudoElement: "::after" } : {}),
+    // Moves from where the app's own `translate` puts it.
+    ...(effect === "refused" && !reduced ? { composite: "add" } : {}),
   });
   running[effect] = animation;
-  animation.onfinish = () => {
+  // The browser cancels a tint whose element is hidden.
+  animation.onfinish = animation.oncancel = () => {
     if (running[effect] !== animation) return;
     delete running[effect];
     if (changed) element.removeAttribute("data-kit-changed");

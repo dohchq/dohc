@@ -449,8 +449,8 @@ const latestRevisionLookup = new WeakMap<AppClient, () => number | null>();
 interface OwnWrites {
   /** Every revision after `from` up to `to` is a write this client made. */
   explain(from: number, to: number): boolean;
-  /** Resolves once no write is out, or null when none is. */
-  settled(): Promise<void> | null;
+  /** Resolves once the writes now out have ended, or null when none is. */
+  settled(): Promise<unknown> | null;
 }
 const ownWritesLookup = new WeakMap<AppClient, OwnWrites>();
 
@@ -670,10 +670,20 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
       (value) => value === true,
       () => false,
     );
+  // This client's own writes, by the name each was sent under.
+  const writes = new Map<
+    string | undefined,
+    { readonly revisions: Set<number>; readonly out: Set<Promise<void>> }
+  >();
   const viewFor = (datasetAlias?: string): AppClient => {
     const scope = datasetAlias === undefined ? {} : { dataset: datasetAlias };
-    const ownRevisions = new Set<number>();
-    const writesOut = new Set<Promise<void>>();
+    const mine = { revisions: new Set<number>(), out: new Set<Promise<void>>() };
+    writes.set(datasetAlias, mine);
+    // A call may leave out the name only while the app has one Collection, so unnamed writes are that one's.
+    const related = () =>
+      [...writes].flatMap(([alias, sent]) =>
+        alias === datasetAlias || alias === undefined || datasetAlias === undefined ? [sent] : [],
+      );
     let answeredRevision = -1;
     const view: AppClient = {
       invoke<T = unknown>(
@@ -683,6 +693,8 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
         invokeOptions?: { readonly readOnly?: boolean; readonly signal?: AbortSignal },
       ): Promise<InvokeReply<T>> {
         const readOnly = invokeOptions?.readOnly === true ? { readOnly: true } : {};
+        // A call that gives no key is a read. A write needs its own, to be retried safely.
+        const isRead = invokeOptions?.readOnly === true || idempotencyKey.startsWith("read:");
         const known = Math.max(answeredRevision, latestRevisionLookup.get(view)?.() ?? -1);
         const reply = send(
           { op: "backend.invoke", ...scope, operation, idempotencyKey, input, ...readOnly },
@@ -697,15 +709,14 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
         const write: Promise<void> = reply
           .then(
             ({ revision, replayed }) => {
-              // A read sent as a plain invoke answers with a revision that may be someone else's.
-              if (invokeOptions?.readOnly !== true && (replayed || revision > known))
-                ownRevisions.add(revision);
+              // A read that gave its own key answers with a revision that may be someone else's.
+              if (!isRead && (replayed || revision > known)) mine.revisions.add(revision);
               answeredRevision = Math.max(answeredRevision, revision);
             },
             () => {},
           )
-          .finally(() => writesOut.delete(write));
-        if (invokeOptions?.readOnly !== true) writesOut.add(write);
+          .finally(() => mine.out.delete(write));
+        if (!isRead) mine.out.add(write);
         return reply;
       },
       async read<T = unknown>(
@@ -923,12 +934,15 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
     };
     ownWritesLookup.set(view, {
       explain(from, to) {
-        let own = 0;
-        for (const revision of ownRevisions) if (revision > from && revision <= to) own += 1;
-        return to > from && own === to - from;
+        const own = related();
+        for (let revision = from + 1; revision <= to; revision += 1)
+          if (!own.some(({ revisions }) => revisions.has(revision))) return false;
+        return true;
       },
-      settled: () =>
-        writesOut.size > 0 ? Promise.all([...writesOut]).then(() => undefined) : null,
+      settled() {
+        const out = related().flatMap((sent) => [...sent.out]);
+        return out.length > 0 ? Promise.all(out) : null;
+      },
     });
     latestRevisionLookup.set(view, () =>
       datasetAlias !== undefined
@@ -1050,16 +1064,20 @@ export interface DatasetMutationOptions {
   readonly dataset?: string;
 }
 
+export interface OutsideChanges {
+  /** Goes up when a newer answer holds a change this app did not make itself. The first answer never counts. */
+  readonly count: number;
+  /** The answer shown may hold such a change, and the app is waiting for its own write to know. */
+  readonly waiting: boolean;
+}
+
 export interface DatasetQueryState<T> {
   readonly data: T | undefined;
   readonly revision: number | null;
   readonly loading: boolean;
   readonly error: AppBackendError | null;
-  /**
-   * Goes up when a newer answer holds a change this app did not make itself. The first answer never counts.
-   * Pass it to a `DataTable`, or call `playEffect` on what differs.
-   */
-  readonly outsideChanges: number;
+  /** Pass it to a `DataTable`, or call `playEffect` on what differs when its `count` goes up. */
+  readonly outsideChanges: OutsideChanges;
   reload(): void;
 }
 
@@ -1096,7 +1114,12 @@ type DatasetRead = (
   operation: string,
   input: unknown,
   signal: AbortSignal,
-) => Promise<{ readonly result: unknown; readonly revision: number }>;
+) => Promise<{
+  readonly result: unknown;
+  readonly revision: number;
+  /** The newest revision any of its pages holds, when they never agreed on one. */
+  readonly newest?: number;
+}>;
 
 const readOnce: DatasetRead = (target, operation, input, signal) =>
   target.invoke(operation, input, undefined, { readOnly: true, signal });
@@ -1138,6 +1161,7 @@ const readAllPages: DatasetRead = async (target, operation, input, signal) => {
     const pages: unknown[] = [];
     const seen = new Set<string>();
     let revision: number | undefined;
+    let newest = 0;
     let cursor: unknown = null;
     do {
       const reply = await readPage(
@@ -1147,6 +1171,7 @@ const readAllPages: DatasetRead = async (target, operation, input, signal) => {
         signal,
       );
       revision ??= reply.revision;
+      newest = Math.max(newest, reply.revision);
       if (reply.revision !== revision && restarts < MAX_TORN_PAGE_RESTARTS) continue restart;
       const page = reply.result;
       if (!isRecord(page) || page.nextCursor === undefined) throw badPage(operation, "without");
@@ -1156,7 +1181,7 @@ const readAllPages: DatasetRead = async (target, operation, input, signal) => {
       if (seen.has(key)) throw badPage(operation, "repeating");
       seen.add(key);
     } while (cursor !== null);
-    return { result: pages, revision: revision! };
+    return { result: pages, revision: revision!, newest };
   }
 };
 
@@ -1212,7 +1237,12 @@ function useDatasetRead<T>(
     error: invalidRequest ? new AppBackendError(400) : null,
   }));
   const [version, setVersion] = useState(0);
-  const [outsideChanges, setOutsideChanges] = useState(0);
+  const [outsideChanges, setOutsideChanges] = useState<OutsideChanges>({
+    count: 0,
+    waiting: false,
+  });
+  // The revisions still to judge: after `from`, up to `newest`. `to` is the one shown.
+  const unjudged = useRef<{ from: number; to: number; newest: number } | null>(null);
   const generation = useRef(0);
   const liveRef = useRef(live);
   liveRef.current = live;
@@ -1230,6 +1260,10 @@ function useDatasetRead<T>(
   }, [live]);
 
   useEffect(() => {
+    if (shownRef.current.scope !== scope) {
+      unjudged.current = null;
+      setOutsideChanges((current) => (current.waiting ? { ...current, waiting: false } : current));
+    }
     if (!enabled) {
       setState({ scope, data: undefined, revision: null, loading: false, error: null });
       return;
@@ -1264,6 +1298,27 @@ function useDatasetRead<T>(
     const latestWanted = () =>
       Math.max(wantedRev ?? -1, latestRevisionLookup.get(target)?.() ?? -1);
     const parsedInput: unknown = JSON.parse(serializedInput);
+    const judge = () => {
+      const seen = unjudged.current;
+      if (!seen) return;
+      const own = ownWritesLookup.get(target);
+      const outside = seen.newest > seen.from && !own?.explain(seen.from, seen.newest);
+      const settled = outside ? own?.settled() : null;
+      if (settled)
+        void settled.then(() => {
+          // A newer answer judges for itself.
+          if (alive && unjudged.current === seen) judge();
+        });
+      else unjudged.current = { from: seen.to, to: seen.to, newest: seen.to };
+      const waiting = Boolean(settled);
+      const count = outside && !waiting ? 1 : 0;
+      setOutsideChanges((current) =>
+        count === 0 && current.waiting === waiting
+          ? current
+          : { count: current.count + count, waiting },
+      );
+    };
+    judge();
     const runFetch = (background: boolean) => {
       if (!alive) return;
       clearRetry();
@@ -1285,18 +1340,17 @@ function useDatasetRead<T>(
           if (!alive || token !== generation.current || controller.signal.aborted) return;
           inFlight = false;
           retryDelay = 250;
-          const from = currentRev;
           currentRev = reply.revision;
-          if (from !== null && from !== reply.revision) {
-            const own = ownWritesLookup.get(target);
-            const count = () => {
-              if (shownRef.current.scope === scope && !own?.explain(from, reply.revision))
-                setOutsideChanges((current) => current + 1);
-            };
-            const settled = own?.explain(from, reply.revision) ? null : own?.settled();
-            if (settled) void settled.then(count);
-            else count();
-          }
+          const newest = reply.newest ?? reply.revision;
+          unjudged.current = unjudged.current
+            ? {
+                from: unjudged.current.from,
+                to: reply.revision,
+                newest: Math.max(unjudged.current.newest, newest),
+              }
+            : { from: newest, to: reply.revision, newest };
+          // In the same render as the rows, so a table compares the right ones.
+          judge();
           setState({
             scope,
             data: reply.result as T,

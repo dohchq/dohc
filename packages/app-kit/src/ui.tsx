@@ -16,6 +16,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import type { OutsideChanges } from "./app";
 import { playEffect } from "./effects";
 
 export { playEffect, type Effect } from "./effects";
@@ -477,7 +478,9 @@ export function Field({
   useEffect(() => {
     if (refusal > refusals.current)
       playEffect(
-        field.current?.querySelector("input, select, textarea, button") ?? field.current,
+        field.current?.querySelector("label")?.control ??
+          field.current?.querySelector("input, select, textarea, button") ??
+          field.current,
         "refused",
       );
     refusals.current = refusal;
@@ -850,8 +853,8 @@ export interface DataTableProps<T> {
   readonly emptyTitle?: string;
   readonly emptyDescription?: string;
   readonly onRowClick?: (row: T) => void;
-  /** `outsideChanges` of the query these rows come from. When it goes up, the cells that differ are marked. */
-  readonly outsideChanges?: number;
+  /** `outsideChanges` of the query these rows come from. When its count goes up, the cells that differ are marked. */
+  readonly outsideChanges?: OutsideChanges;
 }
 
 const MAX_MARKS = 6;
@@ -865,13 +868,62 @@ function sameData(a: unknown, b: unknown): boolean {
   if (Object.is(a, b) || (typeof a === "function" && typeof b === "function")) return true;
   if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
   if (isValidElement(a) && isValidElement(b)) return true;
-  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+  if (a instanceof Date || b instanceof Date)
+    return a instanceof Date && b instanceof Date && a.getTime() === b.getTime();
+  if (Array.isArray(a) !== Array.isArray(b)) return false;
   const [left, right] = [a as Record<string, unknown>, b as Record<string, unknown>];
   const keys = Object.keys(left);
   return (
     keys.length === Object.keys(right).length &&
-    keys.every((key) => sameData(left[key], right[key]))
+    keys.every((key) => Object.hasOwn(right, key) && sameData(left[key], right[key]))
   );
+}
+
+type TableSort = { readonly key: string; readonly direction: "asc" | "desc" };
+
+/** What a search looks through in each row. */
+function searchTexts<T>(
+  rows: readonly T[],
+  columns: readonly DataTableColumn<T>[],
+  searchText: ((row: T) => string) | undefined,
+): string[] {
+  return rows.map((row) =>
+    (searchText
+      ? searchText(row)
+      : columns
+          .map((column) => {
+            const value = cellValue(row, column);
+            return value === null || value === undefined ? "" : String(value);
+          })
+          .join(" ")
+    ).toLowerCase(),
+  );
+}
+
+/** The rows a table shows, in order. */
+function arrange<T>(
+  rows: readonly T[],
+  texts: readonly string[] | null,
+  search: string,
+  sort: TableSort | null,
+  columns: readonly DataTableColumn<T>[],
+): T[] {
+  const filtered = texts ? rows.filter((_row, index) => texts[index]!.includes(search)) : [...rows];
+  const column = sort && columns.find((item) => item.key === sort.key);
+  if (!column) return filtered;
+  const read = (row: T) => cellValue(row, column) as string | number | null | undefined;
+  return filtered.sort((a, b) => {
+    const av = read(a);
+    const bv = read(b);
+    if (av === bv) return 0;
+    if (av === null || av === undefined) return 1;
+    if (bv === null || bv === undefined) return -1;
+    const cmp =
+      typeof av === "number" && typeof bv === "number"
+        ? av - bv
+        : String(av).localeCompare(String(bv), undefined, { numeric: true });
+    return sort.direction === "asc" ? cmp : -cmp;
+  });
 }
 
 const INTERACTIVE_CELL_SELECTOR =
@@ -891,79 +943,57 @@ export function DataTable<T>({
   outsideChanges,
 }: DataTableProps<T>) {
   const list = useRef<HTMLDivElement>(null);
-  const table = useRef<HTMLTableElement>(null);
-  const shown = useRef({ rows, before: rows, outsideChanges });
+  const table = useRef<HTMLDivElement>(null);
+  const body = useRef<HTMLTableSectionElement>(null);
+  // The rows last shown with nothing left to judge in them.
+  const judged = useRef({ rows, count: outsideChanges?.count });
   const [query, setQuery] = useState("");
-  const [sort, setSort] = useState<{ key: string; direction: "asc" | "desc" } | null>(null);
+  const [sort, setSort] = useState<TableSort | null>(null);
 
   const trimmed = query.trim().toLowerCase();
   const searching = trimmed !== "";
   // Each row's search text is built and lowercased once per set of rows, not on every key press.
   const haystacks = useMemo(
-    () =>
-      searching
-        ? rows.map((row) =>
-            (searchText
-              ? searchText(row)
-              : columns
-                  .map((column) => {
-                    const value = cellValue(row, column);
-                    return value === null || value === undefined ? "" : String(value);
-                  })
-                  .join(" ")
-            ).toLowerCase(),
-          )
-        : null,
+    () => (searching ? searchTexts(rows, columns, searchText) : null),
     [columns, rows, searchText, searching],
   );
-  const visible = useMemo(() => {
-    const filtered = haystacks
-      ? rows.filter((_row, index) => haystacks[index]!.includes(trimmed))
-      : [...rows];
-    if (!sort) return filtered;
-    const column = columns.find((item) => item.key === sort.key);
-    if (!column) return filtered;
-    const read = (row: T) => cellValue(row, column) as string | number | null | undefined;
-    return filtered.sort((a, b) => {
-      const av = read(a);
-      const bv = read(b);
-      if (av === bv) return 0;
-      if (av === null || av === undefined) return 1;
-      if (bv === null || bv === undefined) return -1;
-      const cmp =
-        typeof av === "number" && typeof bv === "number"
-          ? av - bv
-          : String(av).localeCompare(String(bv), undefined, { numeric: true });
-      return sort.direction === "asc" ? cmp : -cmp;
-    });
-  }, [columns, haystacks, rows, sort, trimmed]);
+  const visible = useMemo(
+    () => arrange(rows, haystacks, trimmed, sort, columns),
+    [columns, haystacks, rows, sort, trimmed],
+  );
 
   useLayoutEffect(() => {
-    const last = shown.current;
-    // The count can go up after the rows did, or with the same rows read again.
-    const before =
-      last.rows === rows || (outsideChanges !== undefined && sameData(last.rows, rows))
-        ? last.before
-        : last.rows;
-    shown.current = { rows, before, outsideChanges };
-    if (last.outsideChanges === undefined || (outsideChanges ?? 0) <= last.outsideChanges) return;
-    const old = new Map(before.map((row, index) => [rowKey(row, index), row]));
+    const last = judged.current;
+    const count = outsideChanges?.count;
+    if (count !== undefined && last.count !== undefined && (loading || outsideChanges?.waiting))
+      return;
+    judged.current = { rows, count };
+    if (count === undefined || last.count === undefined || count <= last.count) return;
+    // The rows from before, as the search and sort now in use would show them.
+    const texts = searching ? searchTexts(last.rows, columns, searchText) : null;
+    const old = new Map(
+      arrange(last.rows, texts, trimmed, sort, columns).map((row, at) => [rowKey(row, at), row]),
+    );
     const marks: Element[] = [];
-    visible.forEach((row, index) => {
-      const element = table.current?.tBodies[0]?.rows[index];
-      if (!element) return;
-      const key = rowKey(row, index);
+    for (const [at, row] of visible.entries()) {
+      if (marks.length > MAX_MARKS) break;
+      const element = body.current!.rows[at]!;
+      const key = rowKey(row, at);
       const was = old.get(key);
-      if (was === undefined) return void marks.push(element);
-      const cells = columns.flatMap((column, at) =>
-        sameData(cellValue(was, column), cellValue(row, column)) ? [] : [element.cells[at]!],
-      );
+      old.delete(key);
+      const cells =
+        was === undefined
+          ? []
+          : columns.flatMap((column, cell) =>
+              sameData(cellValue(was, column), cellValue(row, column))
+                ? []
+                : [element.cells[cell]!],
+            );
       if (cells.length > 0) marks.push(...cells);
-      else if (!sameData(was, row)) marks.push(element);
-    });
-    const kept = new Set(rows.map((row, index) => rowKey(row, index)));
-    const removed = [...old.keys()].some((key) => !kept.has(key));
-    if (marks.length > MAX_MARKS || (marks.length === 0 && removed))
+      else if (was === undefined || !sameData(was, row)) marks.push(element);
+    }
+    // What is left in `old` is no longer shown.
+    if (marks.length > MAX_MARKS || (marks.length === 0 && old.size > 0))
       playEffect(table.current ?? list.current, "changed");
     else for (const element of marks) playEffect(element, "changed");
   });
@@ -1005,8 +1035,8 @@ export function DataTable<T>({
           description={trimmed && rows.length > 0 ? "Try a different filter." : emptyDescription}
         />
       ) : (
-        <div className="kit-table-wrap">
-          <table ref={table} className="kit-table">
+        <div ref={table} className="kit-table-wrap">
+          <table className="kit-table">
             <thead>
               <tr>
                 {columns.map((column) => {
@@ -1037,7 +1067,7 @@ export function DataTable<T>({
                 })}
               </tr>
             </thead>
-            <tbody>
+            <tbody ref={body}>
               {visible.map((row, index) => (
                 <tr
                   key={rowKey(row, index)}

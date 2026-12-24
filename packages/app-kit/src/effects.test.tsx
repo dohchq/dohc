@@ -1,25 +1,60 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { StrictMode } from "react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AppProvider, createAppClient, useDatasetQuery, type AppClient } from "./app";
+import {
+  AppProvider,
+  createAppClient,
+  useDatasetPages,
+  useDatasetQuery,
+  type AppClient,
+  type OutsideChanges,
+} from "./app";
 import { DataTable, Field, Input, playEffect } from "./ui";
 
 type Played = {
   element: Element;
   frames: Keyframe[];
   options: KeyframeAnimationOptions;
-  animation: { cancel: ReturnType<typeof vi.fn>; onfinish: (() => void) | null };
+  animation: {
+    cancel: ReturnType<typeof vi.fn>;
+    onfinish: (() => void) | null;
+    oncancel: (() => void) | null;
+  };
 };
 let played: Played[] = [];
 let reduced = false;
 let hidden = false;
+// Elements that can't be seen, as in a closed tab or scrolled away.
+let unseen: (element: Element) => boolean = () => false;
+let watched = new Map<Element, (entries: unknown[]) => void>();
+/** The browser reports what came into view. */
+const look = () => {
+  for (const [target, tell] of [...watched])
+    if (!hidden && !unseen(target)) tell([{ target, isIntersecting: true }]);
+};
 
 beforeEach(() => {
   played = [];
   reduced = false;
   hidden = false;
+  unseen = () => false;
+  watched = new Map();
+  vi.stubGlobal(
+    "IntersectionObserver",
+    class {
+      constructor(private readonly tell: (entries: unknown[]) => void) {}
+      observe(target: Element) {
+        watched.set(target, this.tell);
+        look();
+      }
+      unobserve(target: Element) {
+        watched.delete(target);
+      }
+    },
+  );
   Element.prototype.animate = function (frames, options) {
-    const animation = { cancel: vi.fn(), onfinish: null };
+    const animation = { cancel: vi.fn(), onfinish: null, oncancel: null };
     played.push({
       element: this,
       frames: frames as Keyframe[],
@@ -36,6 +71,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   delete (Element.prototype as { animate?: unknown }).animate;
+  vi.unstubAllGlobals();
 });
 
 const names = () => played.map(({ element }) => element.textContent);
@@ -46,15 +82,25 @@ describe("playEffect", () => {
     return screen.getByTestId("box");
   };
 
-  it("marks a change with one fading tint, and more changes meanwhile add nothing", () => {
+  it("marks a change with one fading tint, and starts it again for the next change", () => {
     const element = box();
     playEffect(element, "changed");
-    playEffect(element, "changed");
-    expect(played).toHaveLength(1);
     expect(played[0]!.options.pseudoElement).toBe("::after");
     expect(Object.keys(played[0]!.frames[0]!)).toEqual(["opacity"]);
+    playEffect(element, "changed");
+    expect(played).toHaveLength(2);
+    expect(played[0]!.animation.cancel).toHaveBeenCalledOnce();
+    // The first tint's own end must not take away the second.
+    played[0]!.animation.oncancel!();
     expect(element.hasAttribute("data-kit-changed")).toBe(true);
-    act(() => played[0]!.animation.onfinish!());
+    played[1]!.animation.onfinish!();
+    expect(element.hasAttribute("data-kit-changed")).toBe(false);
+  });
+
+  it("can mark an element again after the browser cancelled its tint", () => {
+    const element = box();
+    playEffect(element, "changed");
+    played[0]!.animation.oncancel!();
     expect(element.hasAttribute("data-kit-changed")).toBe(false);
     playEffect(element, "changed");
     expect(played).toHaveLength(2);
@@ -66,8 +112,13 @@ describe("playEffect", () => {
     playEffect(element, "refused");
     expect(played).toHaveLength(2);
     expect(played[0]!.animation.cancel).toHaveBeenCalledOnce();
-    expect(played[1]!.frames.every((frame) => "translate" in frame)).toBe(true);
-    expect(played[1]!.options.duration).toBeLessThan(300);
+    const { frames, options } = played[1]!;
+    const steps = frames.map((frame) => parseFloat(frame.translate as string));
+    expect(steps.at(-1)).toBe(0);
+    expect(Math.max(...steps.map(Math.abs))).toBeLessThanOrEqual(4);
+    expect(options.duration).toBeLessThan(300);
+    // An element placed with its own `translate` shakes where it is.
+    expect(options.composite).toBe("add");
   });
 
   it.each(["changed", "done", "refused"] as const)(
@@ -83,15 +134,36 @@ describe("playEffect", () => {
     },
   );
 
+  it("settles a finished action into place, once", () => {
+    playEffect(box(), "done");
+    const { frames, options } = played[0]!;
+    expect(frames.at(-1)).toEqual({ scale: "1", opacity: 1 });
+    expect(options.duration).toBeLessThan(300);
+  });
+
+  it("shows a change once when its element can be seen, not before", () => {
+    const element = box();
+    unseen = () => true;
+    playEffect(element, "changed");
+    playEffect(element, "changed");
+    expect(played).toHaveLength(0);
+    unseen = () => false;
+    look();
+    look();
+    expect(played).toHaveLength(1);
+  });
+
   it("shows a change that landed while the page was hidden once, when it is visible again", () => {
     const element = box();
     hidden = true;
     playEffect(element, "changed");
-    playEffect(element, "changed");
+    // Some hosts report elements in a page that is still hidden.
+    watched.get(element)!([{ target: element, isIntersecting: true }]);
     expect(played).toHaveLength(0);
     hidden = false;
     document.dispatchEvent(new Event("visibilitychange"));
     document.dispatchEvent(new Event("visibilitychange"));
+    look();
     expect(played).toHaveLength(1);
   });
 
@@ -124,6 +196,20 @@ describe("Field refusal", () => {
     rerender(field(2, "Enter an amount."));
     expect(played.map(({ element }) => element)).toEqual([screen.getByLabelText("Amount")]);
   });
+
+  it("shakes the control its label names, not a button before it", () => {
+    const field = (refusal: number) => (
+      <Field label="Amount" htmlFor="amount" refusal={refusal}>
+        <div>
+          <button>Clear</button>
+          <Input id="amount" />
+        </div>
+      </Field>
+    );
+    const { rerender } = render(field(0));
+    rerender(field(1));
+    expect(played.map(({ element }) => element.id)).toEqual(["amount"]);
+  });
 });
 
 describe("DataTable outsideChanges", () => {
@@ -133,11 +219,17 @@ describe("DataTable outsideChanges", () => {
     name: `n${i}`,
     cost: i,
   }));
-  const table = (rows: Row[], outsideChanges?: number) => (
+  const table = (
+    rows: Row[],
+    count?: number,
+    { waiting = false, ...props }: { waiting?: boolean; loading?: boolean; byIndex?: boolean } = {},
+  ) => (
     <DataTable
       rows={rows}
-      rowKey={(row) => row.id}
-      outsideChanges={outsideChanges}
+      rowKey={(row, index) => (props.byIndex ? `${index}` : row.id)}
+      outsideChanges={count === undefined ? undefined : { count, waiting }}
+      loading={props.loading}
+      searchable
       columns={[
         { key: "name", header: "Name", sortValue: (row) => row.name },
         { key: "cost", header: "Cost", render: (row) => `$${row.cost}` },
@@ -161,25 +253,25 @@ describe("DataTable outsideChanges", () => {
         2,
       ),
     );
-    expect(names()).toEqual(["$50", "n2$50"]);
+    expect(names()).toEqual(["$50", "n2", "$50"]);
   });
 
   it("marks a new row, and the table for a removed row or a bulk change", () => {
     const { rerender } = render(table(start, 0));
     const added = [...start, { id: "new", name: "new", cost: 1 }];
     rerender(table(added, 1));
-    expect(names()).toEqual(["new$1"]);
+    // Safari can't tint a row, so its cells are.
+    expect(names()).toEqual(["new", "$1"]);
     rerender(table(start, 2));
-    expect(played[1]!.element.tagName).toBe("TABLE");
-    played[1]!.animation.onfinish!();
+    expect(played[2]!.element.className).toBe("kit-table-wrap");
     rerender(
       table(
         edit((row) => ({ ...row, cost: 99 })),
         3,
       ),
     );
-    expect(played).toHaveLength(3);
-    expect(played[2]!.element.tagName).toBe("TABLE");
+    expect(played).toHaveLength(4);
+    expect(played[3]!.element.className).toBe("kit-table-wrap");
   });
 
   it("stays still for the app's own change, a first load, and without the prop", () => {
@@ -201,25 +293,88 @@ describe("DataTable outsideChanges", () => {
     expect(played.map(({ element }) => element)).toEqual([container.firstElementChild]);
   });
 
-  it("finds the cell when the same rows were read again before the count went up", () => {
-    const changed = () => edit((row, i) => (i === 4 ? { ...row, name: "late" } : { ...row }));
-    const { rerender } = render(table(start, 0));
-    rerender(table(changed(), 0));
-    rerender(table(changed(), 1));
-    expect(names()).toEqual(["late"]);
+  const costs = (...changed: number[]) =>
+    edit((row, i) => (changed.includes(i) ? { ...row, cost: 50 + i } : { ...row }));
+
+  it("marks nothing when an outside change left these rows as they were", () => {
+    const { rerender } = render(table([], 0));
+    rerender(table(start, 0));
+    rerender(table(costs(), 1));
+    // The app's own edit, then someone else's change to another table.
+    rerender(table(costs(2), 1));
+    rerender(table(costs(2), 2));
+    expect(played).toHaveLength(0);
+    // A real change is marked, and not again by the next unrelated one.
+    rerender(table(costs(2, 3), 3));
+    rerender(table(costs(2, 3), 4));
+    expect(names()).toEqual(["$53"]);
   });
 
-  it("still finds the cell when the count goes up after the rows", () => {
-    const changed = edit((row, i) => (i === 4 ? { ...row, name: "late" } : row));
+  it("compares with the rows from before the app started waiting for its own write", () => {
     const { rerender } = render(table(start, 0));
-    rerender(table(changed, 0));
-    rerender(table(changed, 1));
-    expect(names()).toEqual(["late"]);
+    rerender(table(costs(1), 0, { waiting: true }));
+    rerender(table(costs(1), 0, { waiting: true }));
+    expect(played).toHaveLength(0);
+    rerender(table(costs(1), 1));
+    expect(names()).toEqual(["$51"]);
+    // The wait ends with the app's own write: nothing to mark, now or later.
+    rerender(table(costs(1, 4), 1, { waiting: true }));
+    rerender(table(costs(1, 4), 1));
+    rerender(table(costs(1, 4), 2));
+    expect(names()).toEqual(["$51"]);
+  });
+
+  it("marks a change that landed while the table was loading, once it shows", () => {
+    const { rerender } = render(table(start, 0));
+    rerender(table(costs(1), 1, { loading: true }));
+    expect(played).toHaveLength(0);
+    rerender(table(costs(1), 1));
+    expect(names()).toEqual(["$51"]);
+  });
+
+  it("follows what a filtered and sorted table shows", () => {
+    const search = (text: string) =>
+      fireEvent.change(screen.getByRole("searchbox"), { target: { value: text } });
+    const { container, rerender } = render(table(start, 0));
+    search("n3");
+    // A row the filter hides went away.
+    rerender(table(start.slice(0, 8), 1));
+    expect(played).toHaveLength(0);
+    // The only row shown no longer matches.
+    rerender(table(edit((row, i) => (i === 3 ? { ...row, name: "x" } : row)).slice(0, 8), 2));
+    expect(played.map(({ element }) => element)).toEqual([container.firstElementChild]);
+  });
+
+  it("matches rows keyed by position in the order shown", () => {
+    const { rerender } = render(table(start, 0, { byIndex: true }));
+    fireEvent.click(screen.getByRole("button", { name: "Name" }));
+    fireEvent.click(screen.getByRole("button", { name: "Name" }));
+    rerender(table(costs(1), 1, { byIndex: true }));
+    expect(names()).toEqual(["$51"]);
+  });
+
+  it("tells values of different kinds apart", () => {
+    type Loose = { id: string; v: unknown };
+    const loose = (v: unknown, count: number) => (
+      <DataTable<Loose>
+        rows={[{ id: "a", v }]}
+        rowKey={(row) => row.id}
+        columns={[{ key: "v", header: "V", render: () => "v" }]}
+        outsideChanges={{ count, waiting: false }}
+      />
+    );
+    const values = [new Date(5), {}, [1], { 0: 1 }, { a: undefined }, { b: undefined }];
+    const { rerender } = render(loose(values[0], 0));
+    values.slice(1).forEach((value, index) => rerender(loose(value, index + 1)));
+    expect(played).toHaveLength(values.length - 1);
   });
 });
 
 describe("useDatasetQuery outsideChanges", () => {
-  const setup = (dataset?: string) => {
+  const setup = (
+    dataset?: string,
+    { writeTo = dataset, pages = false }: { writeTo?: string | null; pages?: boolean } = {},
+  ) => {
     const sent: Array<Record<string, unknown>> = [];
     let onMessage: ((event: MessageEvent) => void) | null = null;
     const port = {
@@ -231,90 +386,185 @@ describe("useDatasetQuery outsideChanges", () => {
       },
     } as unknown as MessagePort;
     const client: AppClient = createAppClient({ port });
-    const counts: number[] = [];
-    function Page() {
-      const query = useDatasetQuery("list", undefined, { dataset });
-      counts.push(query.outsideChanges);
-      return <button onClick={query.reload}>{`${query.revision}/${query.outsideChanges}`}</button>;
+    let latest: OutsideChanges | undefined;
+    const useRead = pages ? useDatasetPages : useDatasetQuery;
+    function Page({ item }: { item: string }) {
+      const query = useRead("list", { item }, { dataset });
+      latest = query.outsideChanges;
+      return (
+        <button onClick={query.reload}>{`${query.revision}/${query.outsideChanges.count}`}</button>
+      );
     }
-    render(
-      <AppProvider client={client}>
-        <Page />
-      </AppProvider>,
+    const page = (item: string) => (
+      <StrictMode>
+        <AppProvider client={client}>
+          <Page item={item} />
+        </AppProvider>
+      </StrictMode>
     );
+    const { rerender } = render(page("a"));
+    const show = (item: string) => rerender(page(item));
     const post = (data: Record<string, unknown>) =>
       act(async () => onMessage!({ data } as MessageEvent));
-    const answer = (index: number, revision: number, replayed = false) =>
-      post({ id: sent[index]!.id, ok: true, value: { result: [], revision, replayed } });
+    /** Answers the newest read still out, or the write with this key. */
+    const answered = new Set<unknown>();
+    const reply = (message: Record<string, unknown>, revision: number, result: unknown = []) => {
+      answered.add(message.id);
+      return post({ id: message.id, ok: true, value: { result, revision, replayed: false } });
+    };
+    const out = (key?: string) =>
+      sent.findLast(
+        (message) =>
+          !answered.has(message.id) &&
+          message.op === "backend.invoke" &&
+          (key ? message.idempotencyKey === key : message.readOnly === true),
+      )!;
+    const answer = (revision: number, result?: unknown) => reply(out(), revision, result);
+    const confirm = (key: string, revision: number) => reply(out(key), revision);
+    const fail = (key: string, status: number) => {
+      const { id } = out(key);
+      answered.add(id);
+      return post({ id, ok: false, status });
+    };
     const changed = (revision: number) =>
       post({ kind: "dataset.changed", dataset: "costs", revision });
-    const write = (input: unknown = {}) => {
-      void (dataset ? client.dataset(dataset) : client)
-        .invoke("add", input, `k${sent.length}`)
-        .catch(() => {});
+    const write = (key?: string) => {
+      const view = writeTo == null ? client : client.dataset(writeTo);
+      void view.invoke("add", {}, key).catch(() => {});
+      return sent.at(-1)!;
     };
     const shown = () => screen.getByRole("button").textContent;
-    return { sent, answer, changed, write, shown, post };
+    const waiting = () => latest!.waiting;
+    return { sent, answer, confirm, fail, reply, changed, write, show, shown, waiting };
   };
 
   it("counts a change from elsewhere, not the first answer", async () => {
     const app = setup("costs");
-    await app.answer(0, 4);
+    await app.answer(4);
     expect(app.shown()).toBe("4/0");
     await app.changed(5);
-    await app.answer(1, 5);
+    await app.answer(5);
     expect(app.shown()).toBe("5/1");
   });
 
-  it("does not count the app's own write", async () => {
-    const app = setup("costs");
-    await app.answer(0, 4);
-    app.write();
-    await app.answer(1, 5);
-    await app.changed(5);
-    await app.answer(2, 5);
-    expect(app.shown()).toBe("5/0");
+  // One Collection can be named or not, by the read and the write alike.
+  it.each([
+    ["costs", "costs"],
+    ["costs", null],
+    [undefined, "costs"],
+    [undefined, null],
+  ])("does not count the app's own write (read %s, write %s)", async (dataset, writeTo) => {
+    const app = setup(dataset, { writeTo });
+    await app.answer(4);
+    app.write("k1");
+    app.write("k2");
+    // Confirmed out of order.
+    await app.confirm("k2", 6);
+    await app.confirm("k1", 5);
+    await app.changed(6);
+    await app.answer(6);
+    expect(app.shown()).toBe("6/0");
   });
 
   it("counts an outside change that landed beside the app's own write", async () => {
     const app = setup("costs");
-    await app.answer(0, 4);
-    app.write();
-    await app.answer(1, 6);
+    await app.answer(4);
+    app.write("k1");
+    await app.confirm("k1", 6);
     await app.changed(6);
-    await app.answer(2, 6);
+    await app.answer(6);
     expect(app.shown()).toBe("6/1");
   });
 
-  it("waits for a write that is still out before it decides", async () => {
+  it("waits for writes that are still out before it decides, across several answers", async () => {
     const app = setup("costs");
-    await app.answer(0, 4);
-    app.write();
+    await app.answer(4);
+    app.write("k1");
     await app.changed(5);
-    await app.answer(2, 5);
-    expect(app.shown()).toBe("5/0");
-    await app.answer(1, 5);
-    expect(app.shown()).toBe("5/0");
+    await app.answer(5);
+    expect([app.shown(), app.waiting()]).toEqual(["5/0", true]);
+    await app.confirm("k1", 5);
+    expect([app.shown(), app.waiting()]).toEqual(["5/0", false]);
 
-    app.write();
+    // 6 is someone else's and 7 is the app's own, both read before the write's reply.
+    app.write("k2");
     await app.changed(6);
-    await app.answer(4, 6);
-    expect(app.shown()).toBe("6/0");
-    await app.post({ id: app.sent[3]!.id, ok: false, status: 409 });
-    expect(app.shown()).toBe("6/1");
+    await app.answer(6);
+    await app.changed(7);
+    await app.answer(7);
+    expect([app.shown(), app.waiting()]).toEqual(["7/0", true]);
+    await app.confirm("k2", 7);
+    expect([app.shown(), app.waiting()]).toEqual(["7/1", false]);
+
+    app.write("k3");
+    await app.changed(8);
+    await app.answer(8);
+    await app.fail("k3", 409);
+    expect([app.shown(), app.waiting()]).toEqual(["8/2", false]);
+  });
+
+  it("keeps waiting through a reload that fails", async () => {
+    const app = setup("costs");
+    await app.answer(4);
+    app.write("k1");
+    await app.changed(5);
+    await app.answer(5);
+    fireEvent.click(screen.getByRole("button"));
+    await app.fail(app.sent.at(-1)!.idempotencyKey as string, 409);
+    await app.fail("k1", 409);
+    expect([app.shown(), app.waiting()]).toEqual(["5/1", false]);
+  });
+
+  it("starts over when the page leaves an input and comes back", async () => {
+    const app = setup("costs");
+    await app.answer(4);
+    app.write("k1");
+    await app.changed(5);
+    await app.answer(5);
+    app.show("b");
+    expect(app.waiting()).toBe(false);
+    await app.answer(5);
+    app.show("a");
+    await app.answer(5);
+    await app.fail("k1", 409);
+    expect([app.shown(), app.waiting()]).toEqual(["5/0", false]);
+  });
+
+  it("does not count an older answer, or the same one again", async () => {
+    const app = setup("costs");
+    await app.answer(5);
+    fireEvent.click(screen.getByRole("button"));
+    await app.answer(4);
+    expect(app.shown()).toBe("4/0");
   });
 
   it.each(["costs", undefined])(
     "does not take a read's revision for the app's own write (%s)",
     async (dataset) => {
       const app = setup(dataset);
-      await app.answer(0, 4);
+      await app.answer(4);
+      // A read run as an ordinary invoke answers with someone else's change, before its notice.
+      await app.reply(app.write(), 5);
       await app.changed(5);
-      // A read run as an ordinary invoke answers with the newest revision, here someone else's.
-      app.write();
-      await app.answer(2, 5);
-      await app.answer(1, 5);
+      await app.answer(5);
       expect(app.shown()).toBe("5/1");
     },
   );
+
+  it("counts a change on a later page when the pages never agree", async () => {
+    const app = setup("costs", { pages: true });
+    const first = { nextCursor: "p2" };
+    const last = { nextCursor: null };
+    await app.answer(6, first);
+    await app.answer(6, last);
+    expect(app.shown()).toBe("6/0");
+    app.write("k1");
+    await app.confirm("k1", 7);
+    fireEvent.click(screen.getByRole("button"));
+    for (let tries = 0; tries < 3; tries += 1) {
+      await app.answer(7, first);
+      await app.answer(8, last);
+    }
+    expect(app.shown()).toBe("7/1");
+  });
 });

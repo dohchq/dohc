@@ -56,7 +56,7 @@ New apps from `dohc_create_app` start with plain React and `src/styles.css`, wit
 
 `dohc/ui` has the three short effects dohc uses itself, with reduced motion handled. Use them instead of designing your own motion:
 
-- Someone else changed the data: pass `outsideChanges` from `useDatasetQuery` to `<DataTable outsideChanges>`, or call `playEffect(element, "changed")` on the value that differs.
+- Someone else changed the data: `<DataTable rows={query.data ?? []} outsideChanges={query.outsideChanges}>`, or call `playEffect(element, "changed")` on the value that differs when `query.outsideChanges.count` goes up. Send writes with `useDatasetMutation` and reads with a query hook or `client.read`, so the app's own changes stay unmarked.
 - The person's action finished: `playEffect(element, "done")`.
 - The person's action was refused: raise `<Field refusal={count}>`, or call `playEffect(element, "refused")`. Keep the error text.
 

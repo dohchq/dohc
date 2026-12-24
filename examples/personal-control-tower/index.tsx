@@ -425,7 +425,7 @@ export function PersonalControlTower() {
                 {addExpense.error.message}
               </Callout>
             ) : null}
-            <Field label="Date" htmlFor="exp-date">
+            <Field label="Date" htmlFor="exp-date" refusal={refusals.invalid_date}>
               <Input
                 id="exp-date"
                 type="date"
@@ -510,7 +510,7 @@ export function PersonalControlTower() {
                 {logWorkout.error.message}
               </Callout>
             ) : null}
-            <Field label="Date" htmlFor="wrk-date">
+            <Field label="Date" htmlFor="wrk-date" refusal={refusals.invalid_date}>
               <Input
                 id="wrk-date"
                 type="date"
@@ -519,7 +519,7 @@ export function PersonalControlTower() {
                 required
               />
             </Field>
-            <Field label="Activity" htmlFor="wrk-activity">
+            <Field label="Activity" htmlFor="wrk-activity" refusal={refusals.invalid_activity}>
               <Input
                 id="wrk-activity"
                 value={activity}
@@ -528,7 +528,7 @@ export function PersonalControlTower() {
                 required
               />
             </Field>
-            <Field label="Minutes" htmlFor="wrk-minutes">
+            <Field label="Minutes" htmlFor="wrk-minutes" refusal={refusals.invalid_minutes}>
               <Input
                 id="wrk-minutes"
                 type="number"
