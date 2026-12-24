@@ -1047,6 +1047,58 @@ fn a_page_ignores_a_second_message_under_a_used_id() {
     assert_eq!(unread(&mut engine).0, 1);
 }
 
+/// Two records share an id, and this copy stores the one made first, as the
+/// copy that made the mark did. The mark names that one, and hides no message
+/// that came after it.
+#[test]
+fn a_page_counts_a_mark_on_either_message_under_a_used_id() {
+    let (_scratch, mut engine) = unread_thread();
+    pull(
+        &mut engine,
+        vec![
+            (3_000, post("ana-phone", 0, "newer", 3_000)),
+            (2_000, post("bob-laptop", 0, "newer", 2_000)),
+            (4_000, read("my-laptop", 0, (2_000, "newer"), &[])),
+            (1_000, post("cy-laptop", 0, "late", 1_000)),
+        ],
+    );
+    assert_eq!(
+        account_thread_mark(&engine, THREAD),
+        Some((2_000, "newer".to_owned()))
+    );
+    assert_eq!(unread(&mut engine).0, 1);
+}
+
+/// dohc stops after a repeated message applied and before the first one did.
+/// The message still came before the mark that read it.
+#[test]
+fn a_page_that_stopped_after_a_repeated_message_comes_out_the_same() {
+    let page = || {
+        vec![
+            (200, post("ana-laptop", 0, "seen", 1_000)),
+            (300, post("ana-phone", 0, "newer", 2_000)),
+            (400, read("my-laptop", 0, (2_000, "newer"), &[])),
+            (100, post("ana-laptop-again", 0, "seen", 1_000)),
+        ]
+    };
+    for applied in 0..=3 {
+        let (_scratch, path, mut engine) = open_store();
+        seed_identity(&mut engine);
+        seed_owner_account(&mut engine, "owner");
+        imported_chat_fixture(&mut engine, "peer");
+        let stop = CrashAt {
+            point: FaultPoint::SyncBeforeApplyCommit,
+            nth: applied,
+            seen: AtomicUsize::new(0),
+        };
+        assert!(pull_with(&mut engine, page(), &stop).is_err());
+        drop(engine);
+        let mut engine = EngineStore::open(&path, 3_000).unwrap();
+        pull(&mut engine, page());
+        assert_eq!(unread(&mut engine).0, 0, "stopped after {applied}");
+    }
+}
+
 /// The second record under an id says it was made first, so it applies first,
 /// and is refused. It hides no late message and brings back no read one.
 #[test]

@@ -15,6 +15,7 @@ use crate::error::DomainError;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Deserializer};
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 /// The most late messages one read record names. A read that covers more
 /// writes further records.
@@ -75,7 +76,7 @@ pub struct PageReads {
     pub marks: Vec<PageMark>,
     /// The messages the relay took after a mark that is past them, by the
     /// mark's account and thread. A later mark may have read some of them.
-    pub late: HashMap<(String, String), BTreeSet<String>>,
+    pub late: HashMap<(String, String), BTreeSet<Arc<str>>>,
 }
 
 /// One account's mark in one thread, and the page's messages it read.
@@ -85,7 +86,7 @@ pub struct PageMark {
     pub thread_id: String,
     /// The page's record that sets the mark. None for the mark before the page.
     pub record: Option<PageRecord>,
-    pub read: BTreeSet<String>,
+    pub read: BTreeSet<Arc<str>>,
 }
 
 /// A read record's origin and sequence, and the message it names.
@@ -191,10 +192,13 @@ fn has_applied(
         return Ok(true);
     };
     let taken: bool = tx
-        .query_row(
+        .prepare_cached(
             "SELECT EXISTS(SELECT 1 FROM replication_log \
              WHERE workspace_id = ?1 AND origin_id = ?2 AND origin_seq = ?3 \
                AND apply_disposition = 'applied')",
+        )
+        .map_err(DomainError::sql_corrupt)?
+        .query_row(
             params![workspace_id, record.origin_id, record.origin_seq],
             |row| row.get(0),
         )
@@ -231,12 +235,18 @@ fn read_late_message(
     thread_id: &str,
     message_id: &str,
 ) -> Result<usize, DomainError> {
-    tx.execute(
+    tx.prepare_cached(
         "DELETE FROM chat_late_messages \
          WHERE workspace_id = ?1 AND reader_kind = 'account' AND reader_id = ?2 \
            AND thread_id = ?3 AND message_id = ?4",
-        params![workspace_id, account_user_id, thread_id, message_id],
     )
+    .map_err(DomainError::sql_persist)?
+    .execute(params![
+        workspace_id,
+        account_user_id,
+        thread_id,
+        message_id
+    ])
     .map_err(DomainError::sql_persist)
 }
 
@@ -422,9 +432,9 @@ pub fn apply_account_thread_read(
 fn unread_of_page<'a>(
     tx: &Transaction<'_>,
     cell: &AccountThreadReadCell<'_>,
-    late: Option<&'a BTreeSet<String>>,
+    late: Option<&'a BTreeSet<Arc<str>>>,
     page: &PageReads,
-) -> Result<Vec<&'a String>, DomainError> {
+) -> Result<Vec<&'a Arc<str>>, DomainError> {
     let Some(late) = late else {
         return Ok(Vec::new());
     };
@@ -455,21 +465,8 @@ fn read_messages_of_page(
     }) else {
         return Ok(());
     };
-    let late: Vec<String> = tx
-        .prepare_cached(
-            "SELECT message_id FROM chat_late_messages \
-             WHERE workspace_id = ?1 AND reader_kind = 'account' AND reader_id = ?2 \
-               AND thread_id = ?3",
-        )
-        .map_err(DomainError::sql_corrupt)?
-        .query_map(
-            params![cell.workspace_id, cell.account_user_id, cell.thread_id],
-            |row| row.get(0),
-        )
-        .map_err(DomainError::sql_corrupt)?
-        .collect::<Result<_, _>>()
-        .map_err(DomainError::sql_corrupt)?;
-    for message_id in late.iter().filter(|id| mark.read.contains(*id)) {
+    // By key: the account's other late messages can be many more than a page.
+    for message_id in &mark.read {
         read_late_message(
             tx,
             cell.workspace_id,

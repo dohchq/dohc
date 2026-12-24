@@ -12,10 +12,12 @@ use dohc_engine_domain::{
 use dohc_engine_storage::EngineStore;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 const READ_SET: &str = "chat.thread.read.set";
 
-type Place = (i64, String);
+/// Many marks can read one message, so they share its id.
+type Place = (i64, Arc<str>);
 /// A page's records by origin and sequence.
 type Coordinates<'a> = HashSet<(&'a str, i64)>;
 
@@ -27,6 +29,14 @@ enum Event<'a> {
 /// A thread's events in relay order, each with its place there.
 type Events<'a> = Vec<(i64, Event<'a>)>;
 
+/// A record of a message, live or deleted, that this copy can take.
+struct MessageRecord<'a> {
+    op: &'a ReplicationEnvelope,
+    relay_seq: i64,
+    thread_id: &'a str,
+    created_at_ms: i64,
+}
+
 /// One account's place in a thread as the relay order moves it.
 struct Reader {
     place: Option<Place>,
@@ -37,7 +47,7 @@ struct Reader {
     /// behind it. A mark that reads one leaves it here, since that mark may
     /// turn out not to apply.
     unread: Vec<Place>,
-    late: BTreeSet<String>,
+    late: BTreeSet<Arc<str>>,
 }
 
 /// Reads one page. `local_origin` is this copy's own, whose marks were set
@@ -84,35 +94,36 @@ fn threads<'a>(
     ops: &'a [ReplicationEnvelope],
 ) -> Result<BTreeMap<&'a str, Events<'a>>, SyncError> {
     let mut threads: BTreeMap<&str, Events<'_>> = BTreeMap::new();
-    let mut messages: HashMap<&str, (&str, i64)> = HashMap::new();
-    // Of records that share a message id, it belongs to the first valid one the
-    // relay took. Whoever uses it again chooses that record's time, not its place.
-    let mut in_relay_order: Vec<&ReplicationEnvelope> = ops.iter().collect();
-    in_relay_order.sort_by_key(|op| op.relay_seq);
-    for op in in_relay_order {
-        // A deleted message was read by nobody, but a mark can name it.
-        let deleted = match op.op_kind.as_str() {
-            "chat.message.append" => false,
-            "chat.message.tombstone" => true,
-            _ => continue,
-        };
+    let mut messages: HashMap<&str, Vec<MessageRecord<'_>>> = HashMap::new();
+    for op in ops {
         let text = |field: &str| op.payload[field].as_str();
         if let Some(relay_seq) = op.relay_seq
             && let Some(thread_id) = text("threadId")
             && let Some(id) = text("messageId")
             && let Some(created_at_ms) = op.payload["createdAtMs"].as_i64()
-            && !messages.contains_key(id)
             && origin_refusal(&op.origin_id, &op.op_kind).is_none()
             && carries_a_message(op)
-            && !repeats_a_stored_message(conn, workspace_id, op, id)?
         {
-            messages.insert(id, (thread_id, created_at_ms));
-            if !deleted {
-                threads
-                    .entry(thread_id)
-                    .or_default()
-                    .push((relay_seq, Event::Message((created_at_ms, id.to_owned()))));
-            }
+            messages.entry(id).or_default().push(MessageRecord {
+                op,
+                relay_seq,
+                thread_id,
+                created_at_ms,
+            });
+        }
+    }
+    for (id, records) in &messages {
+        // Of records that share a message id, it belongs to the first one the
+        // relay took. Whoever uses it again chooses that record's time, not its
+        // place. A deleted message was read by nobody, but a mark can name it.
+        if let Some(first) = records.iter().min_by_key(|record| record.relay_seq)
+            && first.op.op_kind == "chat.message.append"
+            && !stored_before(conn, workspace_id, id, records)?
+        {
+            threads.entry(first.thread_id).or_default().push((
+                first.relay_seq,
+                Event::Message((first.created_at_ms, Arc::from(*id))),
+            ));
         }
     }
     for op in ops {
@@ -128,8 +139,16 @@ fn threads<'a>(
         let Some(mark) = thread_read(&op.payload) else {
             continue;
         };
-        let arrives = messages.get(mark.last_read_message_id.as_str())
-            == Some(&(thread_id, mark.last_read_created_at_ms));
+        // Which record under an id this copy stores isn't known yet, so a mark
+        // counts when it names any of them.
+        let arrives = messages
+            .get(mark.last_read_message_id.as_str())
+            .is_some_and(|records| {
+                records.iter().any(|record| {
+                    record.thread_id == thread_id
+                        && record.created_at_ms == mark.last_read_created_at_ms
+                })
+            });
         if arrives || names_a_message(conn, workspace_id, &mark)? {
             threads
                 .entry(thread_id)
@@ -143,24 +162,42 @@ fn threads<'a>(
     Ok(threads)
 }
 
-/// Whether this copy took the message under `id` from another record.
-fn repeats_a_stored_message(
+/// Whether this copy held the message under `id` before the page, whose
+/// `records` for it are then repeats. A page that stopped partway may have
+/// stored it by any one of them.
+fn stored_before(
     conn: &Connection,
     workspace_id: &str,
-    op: &ReplicationEnvelope,
     id: &str,
+    records: &[MessageRecord<'_>],
 ) -> Result<bool, SyncError> {
-    conn.prepare_cached(
-        "SELECT EXISTS(SELECT 1 FROM chat_messages WHERE workspace_id = ?1 AND message_id = ?2) \
-           AND NOT EXISTS(SELECT 1 FROM replication_log \
-             WHERE workspace_id = ?1 AND origin_id = ?3 AND origin_seq = ?4)",
-    )
-    .map_err(SyncError::corrupt)?
-    .query_row(
-        params![workspace_id, id, op.origin_id, op.origin_seq],
-        |row| row.get(0),
-    )
-    .map_err(SyncError::corrupt)
+    let stored: bool = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM chat_messages WHERE workspace_id = ?1 AND message_id = ?2)",
+        )
+        .map_err(SyncError::corrupt)?
+        .query_row(params![workspace_id, id], |row| row.get(0))
+        .map_err(SyncError::corrupt)?;
+    if !stored {
+        return Ok(false);
+    }
+    let mut taken = conn
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM replication_log \
+             WHERE workspace_id = ?1 AND origin_id = ?2 AND origin_seq = ?3)",
+        )
+        .map_err(SyncError::corrupt)?;
+    for MessageRecord { op, .. } in records {
+        if taken
+            .query_row(params![workspace_id, op.origin_id, op.origin_seq], |row| {
+                row.get(0)
+            })
+            .map_err(SyncError::corrupt)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Whether this copy holds the message a mark names, where the mark says.
@@ -199,7 +236,10 @@ fn place_before(
             params![workspace_id, account, thread_id],
             |row| {
                 Ok((
-                    ((row.get(0)?, row.get(1)?), row.get(2)?),
+                    (
+                        (row.get(0)?, Arc::from(row.get::<_, String>(1)?)),
+                        row.get(2)?,
+                    ),
                     row.get(3)?,
                     row.get(4)?,
                 ))
@@ -249,7 +289,10 @@ fn place_before(
             continue;
         }
         let keeps_late = mark.late_message_ids.is_some();
-        let place = (mark.last_read_created_at_ms, mark.last_read_message_id);
+        let place = (
+            mark.last_read_created_at_ms,
+            Arc::from(mark.last_read_message_id),
+        );
         if before.as_ref().is_none_or(|(known, _)| *known < place) {
             before = Some((place, keeps_late));
         } else if let Some((known, keeps)) = &mut before
@@ -298,24 +341,25 @@ fn follow(
             }
             Event::Mark(_, mark) if mark.account_user_id != account => {}
             Event::Mark(op, mark) => {
-                let place = (
+                let place: Place = (
                     mark.last_read_created_at_ms,
-                    mark.last_read_message_id.clone(),
+                    Arc::from(mark.last_read_message_id.as_str()),
                 );
                 let mut set = new_mark(Some(PageRecord {
                     origin_id: op.origin_id.clone(),
                     origin_seq: op.origin_seq,
                     created_at_ms: place.0,
-                    message_id: place.1.clone(),
+                    message_id: mark.last_read_message_id.clone(),
                 }));
                 let named = mark.late_message_ids.as_deref();
                 let read = reader.unread.iter().filter(|at| **at <= place);
                 set.read.extend(read.map(|(_, id)| id.clone()));
                 // A mark reads its own message, even behind an earlier mark
                 // that turns out not to apply.
-                let named_late = named.into_iter().flatten().chain([&place.1]);
+                let named_late = named.into_iter().flatten();
+                let named_late = named_late.chain([&mark.last_read_message_id]);
                 set.read
-                    .extend(named_late.filter(|id| reader.late.contains(*id)).cloned());
+                    .extend(named_late.filter_map(|id| reader.late.get(id.as_str()).cloned()));
                 if reader.place.as_ref().is_none_or(|current| place > *current) {
                     // A dohc that names no late messages shows them read.
                     if named.is_none() {
