@@ -9,6 +9,7 @@ import {
   fetchRelayKeyEnvelope,
   probeRelayWorkspace,
 } from "./relayWorkspaceProbe";
+import { retryAfterMs } from "./retryAfter";
 
 describe("assertServerKeepsWorkspace", () => {
   const ask = (fetch: typeof globalThis.fetch) =>
@@ -33,6 +34,10 @@ describe("assertServerKeepsWorkspace", () => {
     await expect(ask(async () => new Response(null, { status: 503 }))).rejects.toBeInstanceOf(
       RelayUnreachableError,
     );
+    const waits = ask(
+      async () => new Response(null, { status: 503, headers: { "retry-after": "120" } }),
+    );
+    expect(retryAfterMs(await waits.catch((error: unknown) => error))).toBe(120_000);
     await expect(
       ask(async () => Response.json({ ok: false, code: "server_busy" }, { status: 503 })),
     ).rejects.toThrow("(503)");

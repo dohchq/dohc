@@ -1264,6 +1264,36 @@ describe("relaySyncEngine", () => {
       await sync.stop();
     });
 
+    it("doesn't keep a busy server's long wait once a retry can't reach it", async () => {
+      const sync = await start();
+      pullMock.mockRejectedValue(new RelayBusyError());
+      await sync.retryNow({ countsAsAttempt: true });
+      await vi.advanceTimersByTimeAsync(OUTAGE);
+      pullMock.mockRejectedValue(new RelayUnreachableError());
+      await sync.retryNow({ countsAsAttempt: true });
+      const tried = pullMock.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(pullMock.mock.calls.length - tried).toBe(1);
+      await sync.stop();
+    });
+
+    it("doesn't keep a refused read's long wait once reconnecting can't reach the server", async () => {
+      let error: Error = Object.assign(new Error("busy"), { status: 503, away: false });
+      const waiting = vi.fn(async (): Promise<RelayLogChange> => {
+        throw error;
+      });
+      const sync = await start(waiting);
+      await vi.advanceTimersByTimeAsync(OUTAGE);
+      error = new TypeError("fetch failed");
+      waiting.mockClear();
+      await sync.reconnect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(waiting).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(waiting).toHaveBeenCalledTimes(2);
+      await sync.stop();
+    });
+
     it("knows a gateway's answer while it claims the workspace again", async () => {
       const sync = await start();
       pushMock.mockRejectedValue(new RelayIdentityMissingError());

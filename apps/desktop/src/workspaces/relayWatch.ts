@@ -107,9 +107,10 @@ export function startRelayWatch(input: {
           backoff = false;
           const nowMs = performance.now();
           if (dueAtMs === undefined || dueAtMs <= nowMs) {
-            dueAtMs = nowMs + Math.min(delayMs, failing ? input.longestAfter(failure) : Infinity);
+            dueAtMs = nowMs + delayMs;
             delayMs = Math.min(input.maxDelayMs, delayMs * 2);
           }
+          if (failing) dueAtMs = Math.min(dueAtMs, nowMs + input.longestAfter(failure));
           yield* untilNext(dueAtMs - nowMs);
           if (next !== undefined) continue;
           dueAtMs = undefined;

@@ -10,6 +10,7 @@ import {
   type SyncRelayConnection,
 } from "@dohc/workspace-contracts/relay";
 import { relayRequest } from "./relayRequest";
+import { carryRetryAfter } from "./retryAfter";
 import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
 
 const MAX_KEY_ENVELOPE_BYTES = 16 * 1024;
@@ -85,7 +86,8 @@ export async function assertServerKeepsWorkspace(
     await probe(options.signal ? AbortSignal.any([options.signal, deadline]) : deadline);
   } catch (error) {
     if (options.signal?.aborted) throw error;
-    if (deadline.aborted || relayIsAway(error)) throw new RelayUnreachableError();
+    if (deadline.aborted || relayIsAway(error))
+      throw carryRetryAfter(error, new RelayUnreachableError());
     throw error;
   }
 }

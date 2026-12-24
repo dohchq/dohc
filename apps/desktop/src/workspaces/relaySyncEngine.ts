@@ -547,14 +547,13 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   // After a pass someone asked for fails, `keepDueAtMs` is the automatic
   // pass it displaced: their retry says nothing new about the outage, so the
   // next automatic pass stays where it was, and the interval does not grow.
+  // Only a server that is away brings that pass forward.
   function scheduleBackoff(options?: { manual: true; keepDueAtMs: number | null }): void {
     if (stopped || authExpired || backoffTimer !== undefined) return;
     const keepDueAtMs = options?.keepDueAtMs ?? null;
     const longestMs = longestWait(syncFailure?.cause === "server-unreachable");
-    const delay =
-      keepDueAtMs === null
-        ? Math.min(longestMs, nextBackoffMs)
-        : Math.max(0, keepDueAtMs - Date.now());
+    const wait = keepDueAtMs === null ? nextBackoffMs : Math.max(0, keepDueAtMs - Date.now());
+    const delay = Math.min(longestMs, wait);
     if (!options?.manual) nextBackoffMs = Math.min(maxBackoffMs, nextBackoffMs * 2);
     backoffDueAtMs = Date.now() + delay;
     retryQueued = true;
