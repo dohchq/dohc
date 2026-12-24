@@ -19,6 +19,7 @@ export {
 import { type ChatChannelRecord, isWorkspaceVisibilityPolicyPath } from "../../ipc/bridgeContract";
 import { isCanvasFolder } from "../../canvasFolder";
 import { bridge } from "../bridge";
+import { isDatasetDescriptor } from "../path";
 import type { Source } from "./types";
 
 export type CanvasRecord = { layout: Layout; hash: string; channel: ChatChannelRecord };
@@ -363,6 +364,7 @@ export function activityMovesSources(
 
 // Whether a source found before this activity may be somewhere else or hidden now. A folder's move can
 // name only the folder. A file's own save counts too: the engine reports a file it finds gone that way.
+// A list also needs its dataset.json to be the only one naming it, so any of them counts.
 export function activityMayMove(
   event: { paths?: readonly string[]; pathSetChanged?: boolean },
   source: Source,
@@ -374,6 +376,7 @@ export function activityMayMove(
     (path) =>
       source.path === path ||
       source.path.startsWith(path + "/") ||
+      (source.kind === "table" && isDatasetDescriptor(path)) ||
       isWorkspaceVisibilityPolicyPath(path, platform),
   );
 }

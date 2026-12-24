@@ -181,7 +181,7 @@ import {
   type CanvasRecord,
 } from "./canvasStore";
 import { starterTitle } from "@dohc/workspace-contracts/canvas";
-import { browserCardSource, type Card } from "../../canvasLayout";
+import { browserCardSource, widgetSource, type Card } from "../../canvasLayout";
 import type {
   Bounds,
   CanvasContext,
@@ -1207,40 +1207,54 @@ function Desk({
   // The last answer for widgets on any canvas, so a canvas opens with its widgets while its own
   // lookup runs. null has nothing to show yet: a missing item, or an app, which that lookup starts.
   const known = useRef(new Map<string, Source | null>());
+  // Widgets shown from `known` whose own lookup has not answered yet.
+  const seeded = useRef(new Set<string>());
   // Counts file activity, so an answer from before a move is not remembered after it.
   const fileActivity = useRef(0);
-  async function lookUp(asked: string[]) {
-    const asOf = fileActivity.current;
-    return { asked, asOf, ...(await resolveCardsReporting(workspaceId, asked, sources.current)) };
-  }
-  function remember({ asked, asOf, ...found }: Awaited<ReturnType<typeof lookUp>>) {
+  function remember(asOf: number, asked: string[], found: ReadonlyMap<string, Source>) {
     if (asOf !== fileActivity.current) return;
     for (const reference of asked) {
-      if (found.unread.has(reference)) continue;
-      const source = found.sources.get(reference);
+      const source = found.get(reference);
       known.current.set(reference, source && source.kind !== "app" ? source : null);
     }
   }
   const lookup = useWorkspaceQuery(session, {
     key: references.join(","),
-    load: () => {
+    load: async () => {
       statusChanged.current = false;
-      return lookUp(references);
+      const asOf = fileActivity.current;
+      return { asOf, ...(await resolveCardsReporting(workspaceId, references, sources.current)) };
     },
   });
   const opening = useSourcesOpening(references.join(","), lookup);
   const resolved = lookup.value?.sources;
-  if (!resolved)
+  if (!resolved) {
+    // A canvas that closed before its lookup answered opens later with what is known then.
+    for (const reference of seeded.current)
+      if (!references.includes(reference)) {
+        seeded.current.delete(reference);
+        sources.current.delete(reference);
+      }
     for (const reference of references) {
       const source = known.current.get(reference);
-      if (source && !sources.current.has(reference)) sources.current.set(reference, source);
+      if (!source || sources.current.has(reference)) continue;
+      seeded.current.add(reference);
+      sources.current.set(reference, source);
     }
+  }
   useLayoutEffect(() => {
     // Keep mounted guests across transient lookup failures. A successful
     // answer replaces the entire cache, including unavailable references.
     if (!lookup.value) return;
-    sources.current = new Map(lookup.value.sources);
-    remember(lookup.value);
+    const { asOf, sources: found, unread } = lookup.value;
+    sources.current = new Map(found);
+    for (const reference of seeded.current)
+      if (!unread.has(reference)) seeded.current.delete(reference);
+    remember(
+      asOf,
+      references.filter((reference) => !unread.has(reference)),
+      found,
+    );
   }, [lookup.value]);
   // A file becomes large when it is placed, so a new list of placed files asks again.
   const placedFiles = [...(resolved?.values() ?? [])]
@@ -2081,8 +2095,8 @@ function Desk({
         (positions.get(a.id) ?? -1) - (positions.get(b.id) ?? -1),
     );
   const tabs = ordered.filter((tab) => !tab.archive);
-  // Once the canvas on screen has its widgets, look up those on the first tabs. This is one request,
-  // for at most 64, and it only reads where each item is.
+  // Once the canvas on screen has its widgets, look up those on the first tabs, and again after files
+  // change. This is one request, for at most 64, and it only reads where each item is.
   const nextReferences = () =>
     [...new Set(workReferences(tabs.flatMap((tab) => tab.record.layout.cards)))]
       .filter((reference) => !known.current.has(reference) && !references.includes(reference))
@@ -2091,16 +2105,27 @@ function Desk({
   const ahead = useWorkspaceQuery(session, {
     key: "next-canvases",
     manual: true,
-    load: () => lookUp(nextReferences()),
+    load: async () => {
+      const asked = nextReferences();
+      if (!asked.length) return null;
+      const asOf = fileActivity.current;
+      const { links } = await bridge().describeWorkReferences({ workspaceId, references: asked });
+      const found = new Map<string, Source>();
+      for (const { reference, open } of links) {
+        const source = widgetSource(open);
+        if (source) found.set(reference, source);
+      }
+      return { asOf, asked, found };
+    },
   });
   useLayoutEffect(() => {
-    if (ahead.value) remember(ahead.value);
+    if (ahead.value) remember(ahead.value.asOf, ahead.value.asked, ahead.value.found);
   }, [ahead.value]);
   useEffect(() => {
     if (!resolved || !nextReferences().length) return;
     const timer = setTimeout(() => void ahead.retry(), 1000);
     return () => clearTimeout(timer);
-  }, [resolved, records, ahead.retry]);
+  }, [resolved, records, listed, ahead.retry]);
   function headingFor(source: Source, key: string) {
     if (source.kind === "file") return fileDisplayName(source.path);
     const paused =

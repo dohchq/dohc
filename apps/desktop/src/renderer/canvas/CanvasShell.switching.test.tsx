@@ -37,7 +37,7 @@ afterEach(() => {
 });
 
 /** Three canvases, the last one settled. Each has a file, and Shop has a list and an app too. */
-async function openHome() {
+async function openHome({ missing = false } = {}) {
   const link = (name: string) => name.padEnd(43, "A");
   const opens = new Map<string, WorkReferenceOpen>(
     ["Fair", "Shop", "Old"].map((name) => [link(name), { to: "file", path: `Notes/${name}.txt` }]),
@@ -49,6 +49,7 @@ async function openHome() {
     datasetPath: "Notes/Prices/dataset.json",
   });
   opens.set(link("till"), { to: "app", path: "Library/Apps/till" });
+  if (missing) for (const name of ["Shop", "prices", "till"]) opens.delete(link(name));
   const layouts = ["Fair", "Shop", "Old"].map((title, index) => ({
     ...newCanvas(title),
     roomId: `room-${index}`,
@@ -69,6 +70,7 @@ async function openHome() {
   const calls: string[] = [];
   const lookups: string[][] = [];
   const lookup: { answer?: Promise<void> } = {};
+  let listings = 0;
   const listeners = new Set<(event: WorkspaceActivityEvent) => void>();
   const named: Record<string, unknown> = {
     platform: "win32",
@@ -89,6 +91,7 @@ async function openHome() {
       })),
     }),
     listWorkspaceFiles: async () => ({
+      number: ++listings,
       files: [...texts.keys()].map((path) => ({ path, kind: "file" })),
       folders: [],
       visibility: { status: "ready", rules: [] },
@@ -180,6 +183,14 @@ async function openHome() {
           name: title,
         }),
       ),
+    settle: (title: string) => {
+      fireEvent.contextMenu(
+        within(screen.getByRole("navigation", { name: "Open canvases" })).getByRole("button", {
+          name: title,
+        }),
+      );
+      fireEvent.click(screen.getByRole("menuitem", { name: "Settle canvas", hidden: true }));
+    },
     headings: () =>
       [...document.querySelectorAll("[data-current-canvas] .cv-heading")].map((h) => h.textContent),
   };
@@ -225,17 +236,58 @@ it.each([
   ["its folder moved", "Stalls", { paths: ["Notes", "Stalls"], pathSetChanged: true }],
   ["files moved without saying which", "Stalls", { pathSetChanged: true }],
   ["files changed and may have moved", "Stalls", { paths: ["Other/a.txt"] }],
+  [
+    "another file named the same list",
+    null,
+    { paths: ["Copy/dataset.json"], pathSetChanged: false },
+    ["Shop.txt", "Opening…", "Opening…"],
+  ],
   ["a rule hid it", null, { paths: [".dohc/visibility.toml"], pathSetChanged: false }],
-])("never opens a canvas with what it found before %s", async (_, folder, event) => {
+])(
+  "never opens a canvas with what it found before %s",
+  async (_, folder, event, shown = ["Opening…", "Opening…", "Opening…"]) => {
+    const home = await openHome();
+    await home.ready();
+    home.change(folder, event);
+    const release = home.hold();
+    home.open("Shop");
+    expect(home.headings()).toEqual(shown);
+    release();
+    await home.pass(100);
+    if (folder) expect(home.headings()[0]).toBe("Stall.txt");
+  },
+);
+
+it("asks for the next canvases once, even when some of their widgets are gone", async () => {
+  const home = await openHome({ missing: true });
+  await home.ready();
+  await home.pass(100);
+  expect(home.lookups).toEqual([["Fair"], ["Shop", "prices", "till"]]);
+});
+
+it("looks up the next canvases again after a file on them changes", async () => {
   const home = await openHome();
   await home.ready();
-  home.change(folder, event);
-  const release = home.hold();
+  home.change("Notes/Shop", { paths: ["Notes/Shop.txt"], pathSetChanged: false });
+  // The file list refreshes first, and the lookup follows it.
+  await home.pass(500);
+  await home.pass(1_500);
+  home.hold();
   home.open("Shop");
-  expect(home.headings()).toEqual(["Opening…", "Opening…", "Opening…"]);
-  release();
-  await home.pass(100);
-  if (folder) expect(home.headings()[0]).toBe("Stall.txt");
+  expect(home.headings()).toEqual(["Stall.txt", "", "Opening…"]);
+});
+
+it("forgets what it showed on a canvas that settled before its own lookup answered", async () => {
+  const home = await openHome();
+  await home.ready();
+  home.hold();
+  home.open("Shop");
+  expect(home.headings()[0]).toBe("Shop.txt");
+  home.settle("Shop");
+  home.change("Stalls", { paths: ["Notes/Shop.txt", "Stalls/Stall.txt"], pathSetChanged: true });
+  await home.pass(0);
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(home.headings()[0]).toBe("Opening…");
 });
 
 it("never opens a canvas with an answer from before a file moved", async () => {
