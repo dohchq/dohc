@@ -524,6 +524,7 @@ const HomeContent = memo(function HomeContent(
           undefined,
           options?.identity,
           options?.onDismiss,
+          options?.quiet,
         );
     },
     [notices.showWarning, notices.showSuccess],
@@ -1938,8 +1939,8 @@ function Desk({
     setExpanded(null);
     close();
   }
-  // Canvases settled here whose Room may still have to say what waits in it.
-  const settling = useRef(new Set<string>());
+  // The latest settle of each canvas whose Room hasn't said yet what waits in it.
+  const settling = useRef(new Map<string, symbol>());
   function reopen(canvas: string) {
     settling.current.delete(canvas);
     setPrefs((p) => ({ ...p, settled: p.settled.filter((i) => i !== canvas) }));
@@ -2021,25 +2022,31 @@ function Desk({
       setExpanded(null);
     }
     close();
-    const say = (waits: boolean) =>
+    const say = (waits: boolean, quiet = false) =>
       notice(
         settledWords({ working, waiting: waits }),
         () => {
           reopen(canvas);
           if (id === canvas) select(canvas);
         },
-        { identity: "settled:" + canvas },
+        {
+          identity: "settled:" + canvas,
+          quiet,
+          onDismiss: () => void settling.current.delete(canvas),
+        },
       );
     say(waiting);
     if (waiting) return;
     // A shared Room can answer late, so Undo doesn't wait for it.
-    settling.current.add(canvas);
-    void agentAsksInRoom(workspaceId, record.channel.id).then(
+    const settled = Symbol();
+    settling.current.set(canvas, settled);
+    const wanted = () => live.current && settling.current.get(canvas) === settled;
+    void agentAsksInRoom(workspaceId, record.channel.id, wanted).then(
       (asks) => {
-        if (settling.current.delete(canvas) && asks && live.current) say(true);
+        if (asks && wanted()) say(true, true);
       },
       // The settle still holds. Only what waits in the Room stays unsaid.
-      () => settling.current.delete(canvas),
+      () => undefined,
     );
   }
   async function changeDeletion(record: CanvasRecord, deleting: boolean) {
