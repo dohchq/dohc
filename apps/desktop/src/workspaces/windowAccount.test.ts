@@ -167,6 +167,58 @@ describe("the window's account", () => {
     expect(m.account.is(B.key)).toBe(false);
   });
 
+  describe("a removal with no session", () => {
+    const own = { account: A.key, removes: true, owner: A.key };
+    const expired = () => {
+      const m = main();
+      m.account.held(A);
+      m.account.held(null);
+      return m;
+    };
+
+    it("is taken from the open list of the account whose session ran out, and nothing else is", () => {
+      const { account } = expired();
+      expect(account.takesSave(own, null)).toBe(true);
+      // A list that moved before its home had a server names no owner.
+      expect(account.takesSave({ ...own, owner: null }, null)).toBe(true);
+      expect(account.takesSave({ ...own, removes: false }, null)).toBe(false);
+      expect(account.takesSave({ ...own, account: B.key }, null)).toBe(false);
+      expect(account.takesSave({ ...own, account: B.key, owner: B.key }, null)).toBe(false);
+      expect(account.takesSave({ ...own, account: null }, null)).toBe(false);
+      expect(account.takesSave({ ...own, owner: B.key }, null)).toBe(false);
+      expect(account.takesSave({ ...own, copyToken: "old" }, null)).toBe(false);
+    });
+
+    it("is taken while main reads A's saved sign-in again, which gives it no session for a moment", () => {
+      const m = main();
+      m.account.held(A);
+      expect(m.account.takesSave(own, null)).toBe(true);
+      expect(m.account.takesSave({ ...own, removes: false }, null)).toBe(false);
+      expect(m.account.takesSave({ ...own, account: B.key, owner: B.key }, null)).toBe(false);
+    });
+
+    it("ends once A signs out or its account is deleted", () => {
+      const m = expired();
+      m.signOut();
+      expect(m.account.takesSave(own, null)).toBe(false);
+    });
+
+    it("ends once B signs in, also while that sign-in goes on, and A's own session takes it as before", () => {
+      const m = expired();
+      m.account.signInStarted();
+      expect(m.account.takesSave(own, null)).toBe(true);
+      // B's credentials came, and the windows haven't heard yet.
+      expect(m.account.takesSave(own, B.key)).toBe(false);
+      m.account.held(B);
+      expect(m.account.takesSave(own, B.key)).toBe(false);
+      m.account.held(null);
+      expect(m.account.takesSave(own, null)).toBe(false);
+      m.account.held(A);
+      expect(m.account.takesSave(own, A.key)).toBe(true);
+      expect(m.account.takesSave({ ...own, removes: false }, A.key)).toBe(true);
+    });
+  });
+
   it("gives a signed-out copy a token that ends with the state it was given in", () => {
     const m = main();
     m.account.held(A);

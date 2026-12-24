@@ -145,13 +145,11 @@ export class TableFile {
     save: NonNullable<WriteQueueRules["saveChanges"]>;
     desks: WriteQueue[];
   } | null {
-    const { expired, changing } = listAccount();
     if (!this.shows || !this.current) return null;
     const keeping = this.desks().filter((queue) => queue.rules?.saveChanges),
       desks = keeping.filter((queue) => !queue.waitsForAccount),
-      // A copy only lets go of what the file holds, which needs no session.
-      closed = keeping.length === 0 && !expired && !changing,
-      save = (desks[0]?.rules ?? (this.copied || closed ? this.rules : null))?.saveChanges;
+      // Letting go needs no session, and main says whose it is. Another window may send the change until main hears of it.
+      save = (desks[0]?.rules ?? this.rules)?.saveChanges;
     return save ? { save, desks } : null;
   }
 

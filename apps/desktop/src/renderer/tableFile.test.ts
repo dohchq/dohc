@@ -295,7 +295,7 @@ describe("the warning about this computer's file", () => {
     expect([words(), tableDelivery("w"), tableChangesAtRisk()]).toEqual([[], "waiting", []]);
   });
 
-  it("goes with that change while the session is out too, when nothing can be asked", async () => {
+  it("goes with that change while the session is out too, when nothing can be saved", async () => {
     const { a, slowly, words, tryAgain } = await opened([], { offline: true });
     const file = slowly();
     a.queue.enqueue(create("Lisbon"));
@@ -308,9 +308,11 @@ describe("the warning about this computer's file", () => {
     expect([words(), file.calls.length]).toEqual([[notKept], 1]);
     discard(a.queue, "Lisbon");
     await pass();
-    expect([words(), tableDelivery("w")]).toEqual([[], null]);
-    // Main was asked to keep it, so quitting still says so.
+    // Main was asked to keep it, so it is asked to let go of it, and until it has, quitting still says so.
+    expect([words(), tableDelivery("w")]).toEqual([[], "pending"]);
     expect(tableChangesAtRisk()).toEqual([settledRow]);
+    await file.recovers();
+    expect([words(), tableDelivery("w"), tableChangesAtRisk()]).toEqual([[], null, []]);
   });
 
   it("goes though another change still waits to be asked about", async () => {
@@ -692,15 +694,16 @@ describe("the file is read", () => {
   );
 });
 
-it("doesn't wait at quitting for a removal nothing asks for yet, though another is out", async () => {
-  const { a, slowly } = await opened(["Lisbon", "Porto"]);
-  slowly();
+it("doesn't wait at quitting for a removal that failed, though another is out", async () => {
+  const { a, slowly, keys } = await opened(["Lisbon", "Porto"]);
+  const file = slowly();
   discard(a.queue, "Lisbon");
   await pass();
   expect(tableChangesAtRisk()).toEqual([expect.objectContaining({ settling: true })]);
   await turn(stay("A", { expired: true }));
   discard(a.queue, "Porto");
   await pass();
+  await file.removals(keys.Porto!)[0]!.fails();
   expect(tableChangesAtRisk()).toEqual([expect.objectContaining({ settling: false })]);
 });
 
@@ -770,10 +773,10 @@ describe("a removal nobody's list is open for", () => {
   );
 
   it.each([
-    ["a sign-in is under way", () => signingIn()],
-    ["the session is out", () => stay("A", { expired: true })],
-    ["the server has another address", () => stay("A", { relay: "new.test" })],
-  ])("waits while %s", async (_, meanwhile) => {
+    ["is asked for again while a sign-in is under way", () => signingIn(), 1],
+    ["is asked for again while the session is out", () => stay("A", { expired: true }), 1],
+    ["waits while the server has another address", () => stay("A", { relay: "new.test" }), 0],
+  ])("%s", async (_, meanwhile, again) => {
     const { a, pc, slowly, keys } = await opened(["Lisbon"]);
     const file = slowly();
     discard(a.queue, "Lisbon");
@@ -782,14 +785,14 @@ describe("a removal nobody's list is open for", () => {
     await file.removals(keys.Lisbon!)[0]!.fails();
     for (const call of file.removals(keys.Lisbon!)) await call.fails();
     await turn(meanwhile());
-    expect(file.removals(keys.Lisbon!)).toEqual([]);
+    expect(file.removals(keys.Lisbon!)).toHaveLength(again);
     await turn(stay("A"));
     await file.recovers();
     expect([pc.disk.size, tableChangesAtRisk()]).toEqual([0, []]);
   });
 });
 
-it("asks for no removal while main says the open list has no session", async () => {
+it("asks for a removal, and no save, while main says the open list has no session", async () => {
   const { a, pc, slowly, keys } = await opened(["Lisbon"]);
   a.queue.enqueue(create("Porto"));
   await pass();
@@ -798,7 +801,7 @@ it("asks for no removal while main says the open list has no session", async () 
   const file = slowly();
   discard(a.queue, "Lisbon");
   await pass();
-  expect(file.calls).toEqual([]);
+  expect(file.calls.map(({ change }) => change)).toEqual([{ put: [], remove: [keys.Lisbon] }]);
   await turn(stay("A", { expired: true }));
   await turn(stay("A"));
   expect(file.removals(keys.Lisbon!)).toHaveLength(1);
@@ -818,6 +821,17 @@ it("asks through the signed-out copy while the session is out, though A's own pa
   discard("Lisbon");
   await pass();
   expect([own.calls.length, copys.removals(keys.Lisbon!).length]).toEqual([0, 1]);
+});
+
+it("asks through A's own open list while the session is out, before another window can send it", async () => {
+  const { a, pc, slowly, keys } = await opened(["Lisbon", "Porto"]);
+  await turn(stay("A", { expired: true }));
+  const file = slowly();
+  discard(a.queue, "Lisbon");
+  await pass();
+  expect(file.calls.map(({ change }) => change)).toEqual([{ put: [], remove: [keys.Lisbon] }]);
+  await file.recovers();
+  expect(pc.entries().map(valuesOf)).toEqual(["Porto"]);
 });
 
 it("says nothing of A's once signed out again, though a copy was open before A came back", async () => {
@@ -1122,6 +1136,25 @@ it("says a list needs the person though its file has everything", async () => {
   expect([tableDelivery("w"), tableChangesAtRisk()]).toEqual(["attention", []]);
 });
 
+it("offers Discard at quitting only while main can be told of it, as another window may still send the change", async () => {
+  const pc = computer(),
+    { queue, sent, close } = windowOn(pc),
+    discards = () =>
+      tableChangesAtRisk().flatMap(({ label, discard }) =>
+        label.startsWith("New record") ? [typeof discard] : [],
+      );
+  pc.hold(() => Promise.reject(new Error("EIO")));
+  queue.enqueue(create("Lisbon"));
+  await vi.waitFor(() => expect(sent).toHaveLength(1));
+  sent[0]!.answer.reject(new Error("Lost reply"));
+  await vi.waitFor(() => expect(discards()).toEqual(["function"]));
+  close();
+  closeCollectionChangeShellsForTests();
+  expect(discards()).toEqual(["undefined"]);
+  openWindow();
+  expect(discards()).toEqual(["function"]);
+});
+
 it("is still saving while a confirmed change is being removed, and tries nothing again for another workspace", async () => {
   const { a, slowly, words } = await opened();
   a.queue.enqueue(create("Lisbon"));
@@ -1349,7 +1382,7 @@ describe("the warning says what is so, whoever can act on it", () => {
     expect([pc.disk.size, words(), tableChangesAtRisk()]).toEqual([0, [], []]);
   });
 
-  it("still after Try again, when the session ran out and nobody's list can ask", async () => {
+  it("again when Try again fails, with the session out and no list open", async () => {
     const { a, slowly, words, tryAgain } = await opened(["Lisbon"]);
     const file = slowly();
     discard(a.queue, "Lisbon");
@@ -1358,10 +1391,13 @@ describe("the warning says what is so, whoever can act on it", () => {
     await file.calls[0]!.fails();
     for (const call of file.calls.filter(({ ended }) => !ended)) await call.fails();
     await turn(stay("A", { expired: true }));
+    for (const call of file.calls.filter(({ ended }) => !ended)) await call.fails();
     const asked = file.calls.length;
     tryAgain();
     await pass();
-    expect([words(), file.calls.length]).toEqual([[notRemoved], asked]);
+    expect([words(), file.calls.length]).toEqual([[], asked + 1]);
+    await file.calls.at(-1)!.fails();
+    expect(words()).toEqual([notRemoved]);
   });
 
   it("still after a sign-in that began with the session out ended with nobody", async () => {

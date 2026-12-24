@@ -7,7 +7,9 @@ import {
   createDatasetAuthorityRouter,
   onServer,
   resolveRemoteDatasetRevision,
+  routeEachDataset,
 } from "./remoteDataset";
+import { listChangeArrived } from "./offlineCollectionWrites";
 import type { OwnerDatasetData } from "./remoteDataset";
 
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
@@ -152,6 +154,19 @@ describe("remote Collection authority", () => {
     });
     await f.data.invoke({ ...invocation, datasetId: id(1) });
     expect(JSON.parse(String(f.relay.mock.calls.at(-1)![2].body))).not.toHaveProperty("agent");
+  });
+
+  it("sends no change that a window let go of while its Collection's copy opened", async () => {
+    const f = fixture(),
+      discarded = { ...invocation, idempotencyKey: crypto.randomUUID() };
+    const home = routeEachDataset(async () => {
+      listChangeArrived({ put: [], remove: [discarded.idempotencyKey] });
+      return f.data;
+    }, f.data.list);
+    await expect(home.invoke(discarded)).rejects.toMatchObject({ refusal: { code: "let_go" } });
+    expect(f.relay).not.toHaveBeenCalled();
+    await home.invoke(invocation);
+    expect(f.relay).toHaveBeenCalledOnce();
   });
   const batch = {
     datasetId: id(1),

@@ -394,7 +394,9 @@ describe("what quitting would lose", () => {
       reason: NOT_CONFIRMED,
       settling: false,
     });
-    risk!.discard!();
+    // No other window can have the change of a list that keeps no file, so any workspace can be the open one.
+    shell.close();
+    queue.atRisk()[0]!.discard!();
     expect(queue.atRisk()).toEqual([]);
     expect(state(page, 1, name)).toBeUndefined();
     expect(rules.calls).toHaveLength(1);

@@ -12903,16 +12903,20 @@ function registerIpcHandlers(): AgentDoors {
       { event, operation },
     ) => {
       const { workspace, signal } = operation;
+      const owner = offlineWritesOwner(workspace);
+      const save = {
+        account,
+        copyToken,
+        removes: change.put.length === 0,
+        owner: owner && datasetCopyOwnerKey(owner),
+      };
       // Before this counts a change or marks a removal, and again once the copy is open.
       const assertTheirs = () => {
-        const discards =
-          copyToken !== undefined && change.put.length === 0 && windowAccount.takes(copyToken);
-        if (discards ? signedInAccount() !== null : !account || signedInAccount() !== account)
+        if (!windowAccount.takesSave(save, signedInAccount()))
           throw new Error("These changes were made in another account.");
       };
       assertTheirs();
       const arrival = listChangeArrived(change);
-      const owner = offlineWritesOwner(workspace);
       const senderId = event.sender.id;
       // Counted before anything can wait, so an account switch never misses a change dohc has heard of.
       if (owner) {

@@ -42,6 +42,8 @@ import type { CloudCredentials } from "./cloudCredentialStore";
 import { credentialScopedOperation } from "./credentialScopedOperation";
 import { RELAY_FETCH_TIMEOUT_MS } from "./sharedChannels";
 import { RelaySessionError } from "../mainChatIpcHandlers";
+import { LET_GO } from "../ipc/changeAccount";
+import { wasLetGo } from "./offlineCollectionWrites";
 import { retryAfterMs } from "./retryAfter";
 import type { DatasetTransferReceipt, DatasetTransferTarget } from "./localDatasetTransfer";
 import type {
@@ -370,6 +372,8 @@ export function createRemoteDatasetData(input: {
     const signal = invocation.signal
       ? AbortSignal.any([input.signal, invocation.signal])
       : input.signal;
+    // Nothing waits between this and the request, so what a window let go of by now never leaves this computer.
+    if (wasLetGo(idempotencyKey)) throw new AppBackendRuntimeError(LET_GO);
     const { catchUp, ...result } = z.record(z.string(), z.unknown()).parse(
       await request(
         `${path(datasetId)}/invoke`,

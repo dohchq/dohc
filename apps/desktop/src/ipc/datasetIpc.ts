@@ -58,7 +58,6 @@ import {
   type OwnerDatasetData,
   type RemoteDatasetData,
 } from "../workspaces/remoteDataset";
-import { wasLetGo } from "../workspaces/offlineCollectionWrites";
 import type { NamedDatasetData } from "../workspaces/namedDataset";
 import {
   approveLocalDatasetMigration,
@@ -92,7 +91,7 @@ import type { LocalAppRow } from "../workspaces/localAppStore";
 import { intakeAppId, intakeLocalCompatibilityRefusal } from "../workspaces/localIntakes";
 import { APP_PUBLICATION_LIMITS } from "../workspaces/ownerAppPublication";
 import { MAIN_ONLY_SCHEMA_CHANGES } from "../workspaces/localPreviewStore";
-import { LET_GO, MOVED, notTheirs, OTHER_ACCOUNT } from "./changeAccount";
+import { MOVED, notTheirs, OTHER_ACCOUNT } from "./changeAccount";
 import { collectionHistoryAuthors, type CollectionHistoryNames } from "./collectionHistoryAuthors";
 import {
   assertSourcePathsNotHeld,
@@ -1906,8 +1905,6 @@ export function createDatasetHandler<
             try {
               invokeSignal.throwIfAborted();
               assertTheirs();
-              // A window sends a change without its save's answer when the save fails or takes long.
-              if (wasLetGo(input.idempotencyKey)) throw new AppBackendRuntimeError(LET_GO);
               const { place, ...invoked } = await data.invoke({
                 ...input,
                 signal: invokeSignal,

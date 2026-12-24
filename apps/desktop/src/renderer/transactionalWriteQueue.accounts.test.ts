@@ -1222,17 +1222,17 @@ describe("a signed-out copy that closed", () => {
   });
 
   it.each([
-    ["B signs in", () => become("B")],
-    ["A signs out", () => become(null)],
-    ["A's session runs out", () => stay("A", { expired: true })],
-  ])("asks nothing more once %s, with A's list closed all along", async (_, change) => {
+    ["nothing more once B signs in", () => become("B"), []],
+    ["nothing more once A signs out", () => become(null), []],
+    ["again once A's session runs out", () => stay("A", { expired: true }), [null]],
+  ])("asks %s, with A's list closed all along", async (_, change, more) => {
     const { pc, asked } = await letGo((a) => a.queue.enqueue(create("Lisbon")));
     await become("A");
     await vi.waitFor(() => expect(asked.at(-1)).toBe("A"));
     asked.length = 0;
     await change();
     await tick();
-    expect(asked).toEqual([]);
+    expect(asked).toEqual(more);
     pc.hold();
     await (listAccount().expired ? stay("A") : become("A"));
     await vi.waitFor(() => expect(pc.disk.size).toBe(0));

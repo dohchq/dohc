@@ -1221,7 +1221,10 @@ export class WriteQueue {
       reason,
       settling,
       ...(safe ? { safe: true as const } : {}),
-      ...(discardable ? { discard: () => this.letGo(id) } : {}),
+      // Another window could still send one that main can't be told of, as it takes requests only for the open workspace.
+      ...(discardable && (!rules?.saveChanges || collectionChangesAdmitted(rules.workspaceId))
+        ? { discard: () => this.letGo(id) }
+        : {}),
     });
     return [
       ...this.writes.flatMap((write) => {
