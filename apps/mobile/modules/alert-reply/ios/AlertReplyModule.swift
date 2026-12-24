@@ -131,12 +131,19 @@ final class AlertReplies: NSObject, NotificationDelegate {
     }
   }
 
-  /// dohc is open, so the alerts that ask for that have done their work. Its chats show the replies it keeps.
+  /// dohc is open, so the alerts that ask for that have done their work, and those an earlier run left still to show have
+  /// none to do. A reply held now ends its own. "Not sent" stays: the person may not open the chat that shows why.
   func opened() {
     let center = UNUserNotificationCenter.current()
+    let waiting = { (requests: [UNNotificationRequest]) in
+      requests.filter { $0.content.userInfo["replyWaiting"] as? Bool == true }.map(\.identifier)
+    }
     center.getDeliveredNotifications { shown in
-      let done = shown.map(\.request).filter { $0.content.userInfo["replyKept"] as? Bool == true }
-      center.removeDeliveredNotifications(withIdentifiers: done.map(\.identifier))
+      center.removeDeliveredNotifications(withIdentifiers: waiting(shown.map(\.request)))
+    }
+    center.getPendingNotificationRequests { requests in
+      let held = self.lock.withLock { Set(self.held.keys.map { alertPrefix + $0 }) }
+      center.removePendingNotificationRequests(withIdentifiers: waiting(requests).filter { !held.contains($0) })
     }
   }
 
@@ -148,7 +155,7 @@ final class AlertReplies: NSObject, NotificationDelegate {
     // Never the reply's own words: iOS may show them on a locked phone whose owner hides what dohc's alerts say.
     content.body = alert.body ?? (alert.kept ? "" : "Tap to see your reply.")
     // A tap gives back the words of a reply the outbox may not have. One it keeps is in its chat.
-    var own: [String: Any] = alert.kept ? ["replyKept": true] : ["reply": entry.text, "replyId": id]
+    var own: [String: Any] = alert.kept ? ["replyWaiting": alert.waiting] : ["reply": entry.text, "replyId": id]
     own["owner"] = alert.owner
     content.userInfo = entry.data.merging(own) { _, own in own }
     let trigger = after.map { UNTimeIntervalNotificationTrigger(timeInterval: $0, repeats: false) }
@@ -206,6 +213,7 @@ struct ReplyAlertRecord: Record {
   @Field var title: String = ""
   @Field var body: String?
   @Field var kept: Bool = false
+  @Field var waiting: Bool = false
   @Field var owner: String?
 
   init() {}

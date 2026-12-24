@@ -64,7 +64,7 @@ export async function sendAlertReply(options: Sending): Promise<void> {
     )
       return await notSent();
     await outbox.enqueue({ ...answer, operationId: id });
-    const waiting = { title: chatWords.replyWaiting, kept: true, owner } as const;
+    const waiting = { title: chatWords.replyWaiting, kept: true, waiting: true, owner } as const;
     await native.reword(id, waiting);
     const stage = await settled(outbox, id, stop.signal);
     // A reply that lost to another answer is still posted, as in the app.
@@ -151,7 +151,10 @@ export async function recoverReply(options: {
   return reply.text;
 }
 
-/** How the write settles, or `waiting` when it hasn't by the time `signal` ends. A saved one a read showed is gone. */
+/**
+ * How the write settles, or `waiting` when it hasn't by the time `signal` ends. A saved one a read showed is gone. So is
+ * every write while a Sign out runs, which can fail and give them back, so only a ready outbox says one is sent.
+ */
 function settled(
   outbox: Outbox,
   operationId: string,
@@ -163,7 +166,9 @@ function settled(
       resolve(stage);
     };
     const check = () => {
-      const record = outbox.state().records.find((each) => each.operationId === operationId);
+      const { status, records } = outbox.state();
+      const record = records.find((each) => each.operationId === operationId);
+      if (!record && status !== "ready") return;
       if (!record || record.stage === "saved") return end("sent");
       if (record.stage !== "refused") return;
       const { result } = record;

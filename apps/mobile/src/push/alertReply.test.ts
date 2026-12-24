@@ -241,11 +241,14 @@ describe("a reply typed in a question's alert", () => {
     slow.server.on("POST", WRITE, "offline");
     await slow.send();
     expect(slow.alert.says).toBe(replyWaiting);
+    expect(slow.shown.at(-1)).toMatchObject({ kept: true, waiting: true });
 
     const refused = await phone();
     refused.server.on("POST", WRITE, { status: 400 });
     await refused.send();
     expect(refused.alert.says).toBe(replyNotSent);
+    // Opening dohc takes down only an alert that waits for it.
+    expect(refused.shown.at(-1)).not.toHaveProperty("waiting");
   });
 
   it("goes once when two replies to one question arrive together", async () => {
@@ -307,6 +310,19 @@ describe("a reply typed in a question's alert", () => {
     await f.send();
     expect(f.alert.says).toBe(replyNotSent);
     void left;
+  });
+
+  it("isn't taken for sent when a Sign out that then fails had emptied the outbox", async () => {
+    const f = await phone(serve(), keptDisk(), 3_500);
+    f.server.on("POST", WRITE, () => new Promise<Answer>(() => {}));
+    const sending = f.send();
+    await vi.waitFor(() => expect(f.alert.says).toBe(replyWaiting));
+    f.disk.failCommits = { match: /DELETE/, lands: false };
+    await expect(f.outbox.signOut(async () => undefined)).rejects.toThrow();
+    f.disk.failCommits = null;
+    await sending;
+    expect(f.alert.says).toBe(replyWaiting);
+    expect(f.outbox.state().records).toHaveLength(1);
   });
 
   it("comes back only from an alert this phone made, not from one a server sent", () => {

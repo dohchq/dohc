@@ -15,6 +15,8 @@ export interface ReplyAlert {
   readonly body?: string;
   /** The outbox keeps the reply, so a tap opens its chat without giving the words back. */
   readonly kept?: true;
+  /** A kept reply still to send, which opening the app does, so that takes the alert down. */
+  readonly waiting?: true;
   /** The account that sent it, so a tap gives the words back to no other. */
   readonly owner?: string;
 }
