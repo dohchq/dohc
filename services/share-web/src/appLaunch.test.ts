@@ -802,23 +802,19 @@ it("gives a link that was refused the same answer as one that never existed", as
     headers: [...response.headers],
     body: await response.text(),
   });
+  const code = { step: "code", email: ada.email };
   for (const failing of [false, true]) {
-    const f = signInFixture();
-    f.onRenewal(async () => ({ ok: false, status: 404 }));
-    if (failing) f.breakRelay();
-    const refused = await answerOf(await f.signIn({ step: "code", email: ada.email }));
-    const madeUp = await answerOf(
-      await f.signIn({ step: "code", email: ada.email }, { cookie: null }),
-    );
-    expect(refused.status).toBe(404);
-    expect(refused).toEqual(madeUp);
+    const link = signInFixture(),
+      app = signInFixture(),
+      madeUp = signInFixture();
+    link.onRenewal(async () => ({ ok: false, status: 404 }));
+    app.onSignIn(async () => Response.json({ ok: false }, { status: 404 }));
+    if (failing) for (const f of [link, madeUp]) f.breakRelay();
+    const never = await answerOf(await madeUp.signIn(code, { cookie: null }));
+    expect(never.status).toBe(404);
+    expect(await answerOf(await link.signIn(code))).toEqual(never);
+    expect(await answerOf(await app.signIn(code))).toEqual(never);
   }
-  const f = signInFixture();
-  f.onSignIn(async () => Response.json({ ok: false }, { status: 404 }));
-  const unknownApp = await answerOf(await f.signIn({ step: "code", email: ada.email }));
-  expect(unknownApp).toEqual(
-    await answerOf(await f.signIn({ step: "code", email: ada.email }, { cookie: null })),
-  );
 });
 
 it("refuses a sign-in that lacks something even when the link can't be renewed", async () => {
