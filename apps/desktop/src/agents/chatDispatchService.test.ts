@@ -2552,8 +2552,11 @@ describe("chatDispatchService", () => {
 
     it("keeps a group's own name, also beside a canvas it isn't the Room of", async () => {
       const chat = await createFixture();
-      const { threadId } = await groupThread(chat, { name: "Trip" });
-      expect(await noticesFor(chat, threadId)).toEqual(said("#Trip"));
+      const { threadId } = await groupThread(chat, {
+        name: "Canvas 2",
+        folderPath: "canvas-2",
+      });
+      expect(await noticesFor(chat, threadId)).toEqual(said("#Canvas 2"));
 
       const beside = await createFixture();
       const group = await groupThread(beside, { name: "Suppliers", folderPath });

@@ -43,6 +43,7 @@ import {
   type RoomWorkspace,
 } from "../workspaces/room";
 import { readRoomLayout } from "../workspaces/roomLayout";
+import { isCanvasFolder } from "../canvasFolder";
 import { agentMemoryId, type AgentMemory, type MemoryTurn } from "./agentMemory";
 import { randomBytes, randomUUID } from "node:crypto";
 import { open } from "node:fs/promises";
@@ -1308,11 +1309,10 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     } catch {
       // Its name serves.
     }
-    const id = channel.folderPath?.startsWith("canvas-")
-      ? channel.folderPath.slice("canvas-".length)
-      : "";
-    const ending = [` ${id}`, ` ${id.slice(0, 12)}`].find((each) => channel.name.endsWith(each));
-    return { group: oneLine(ending ? channel.name.slice(0, -ending.length) : channel.name) };
+    const { name, folderPath } = channel;
+    const id = isCanvasFolder(folderPath) ? folderPath!.slice("canvas-".length) : null;
+    const ending = id && [` ${id}`, ` ${id.slice(0, 12)}`].find((each) => name.endsWith(each));
+    return { group: oneLine(ending ? name.slice(0, -ending.length) : name) };
   }
 
   // Where the run answered: a post by its title, a group's conversation by
