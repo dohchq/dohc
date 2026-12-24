@@ -5396,6 +5396,164 @@
     }
   },
   {
+    "name": "two lines of one code block changed around one a peer types in",
+    "before": "AQYBACgBBG1ldGENc2NoZW1hVmVyc2lvbgF9AgcBCHNlcXVlbmNlAwVibG9jaygAAQEIbGFuZ3VhZ2UBfigAAQEEdHlwZQF3CWNvZGVCbG9jaygAAQEEcGF0aAF1AIQBAQtvbmUKdHdvCnNpeAA=",
+    "target": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "codeBlock",
+          "attrs": {
+            "language": null
+          },
+          "content": [
+            {
+              "type": "text",
+              "text": "one!\ntwo\nsix!"
+            }
+          ]
+        }
+      ]
+    },
+    "file": "```\none!\ntwo\nsix!\n```\n",
+    "after": {
+      "document": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "codeBlock",
+            "attrs": {
+              "language": null
+            },
+            "content": [
+              {
+                "type": "text",
+                "text": "one!\ntwo\nsix!"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "```\none!\ntwo\nsix!\n```\n"
+    },
+    "peer": {
+      "update": "AQECAMQBCwEMAVgA",
+      "merged": "```\none!\ntwoX\nsix!\n```\n"
+    }
+  },
+  {
+    "name": "lines changed around repeated ones a peer types in",
+    "before": "AREBACgBBG1ldGENc2NoZW1hVmVyc2lvbgF9AgcBCHNlcXVlbmNlAwVibG9jaygAAQEEdHlwZQF3CXBhcmFncmFwaCgAAQEEcGF0aAF1AIQBAQNPbmWHAQYDBWJsb2NrKAABBwR0eXBlAXcJcGFyYWdyYXBoKAABBwRwYXRoAXUAhAEHAnh4hwELAwVibG9jaygAAQwEdHlwZQF3CXBhcmFncmFwaCgAAQwEcGF0aAF1AIQBDAJ4eIcBEAMFYmxvY2soAAERBHR5cGUBdwlwYXJhZ3JhcGgoAAERBHBhdGgBdQCEAREDU2l4AA==",
+    "target": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "One!"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "New"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xx"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "xx"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Six!"
+            }
+          ]
+        }
+      ]
+    },
+    "file": "One!\n\nNew\n\nxx\n\nxx\n\nSix!\n",
+    "after": {
+      "document": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "One!"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "New"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "xx"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "xx"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Six!"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "One!\n\nNew\n\nxx\n\nxx\n\nSix!\n"
+    },
+    "peer": {
+      "update": "AQECAMQBEAERAVgA",
+      "merged": "One!\n\nNew\n\nxx\n\nxxX\n\nSix!\n"
+    }
+  },
+  {
     "name": "a whole file replaced",
     "before": "AQoBACgBBG1ldGENc2NoZW1hVmVyc2lvbgF9AgcBCHNlcXVlbmNlAwVibG9jaygAAQEFbGV2ZWwBfQEoAAEBBHR5cGUBdwdoZWFkaW5nKAABAQRwYXRoAXUAhAEBAUGHAQUDBWJsb2NrKAABBgR0eXBlAXcJcGFyYWdyYXBoKAABBgRwYXRoAXUAhAEGAUIA",
     "target": {

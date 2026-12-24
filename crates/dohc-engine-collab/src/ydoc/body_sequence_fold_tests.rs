@@ -84,7 +84,7 @@ fn each_shared_fold_reads_as_its_document_after() {
             }
         }
     }
-    assert_eq!(folds.len(), 39);
+    assert_eq!(folds.len(), 41);
     assert!(differing.is_empty(), "{}", differing.join("\n"));
 }
 
@@ -634,6 +634,10 @@ fn saves_of_other_lines_come_out_whole_beside_each_other() {
             ],
             "Aa\n\nAdded\n\nBb\n\nNew\n\nDd one\n",
         ),
+        ("lines of one code block", "```js\none\ntwo\nthree\nfour\nfive\n```\n", ["```js\none!\ntwo\nthree\nfour\nfive!\n```\n", "```js\none\ntwo\nTHREE\nfour\nfive\n```\n"], "```js\none!\ntwo\nTHREE\nfour\nfive!\n```\n"),
+        ("lines of one wrapped paragraph", "one\ntwo\nthree\nfour\nfive\n", ["one!\ntwo\nthree\nfour\nfive!\n", "one\ntwo\nTHREE\nfour\nfive\n"], "one!\ntwo\nTHREE\nfour\nfive!\n"),
+        ("around repeated lines", "Aa\n\nxx\n\nxx\n\nxx\n\nZz\n", ["Aa one\n\nNew\n\nxx\n\nxx\n\nxx\n\nZz one\n", "Aa\n\nxx\n\nxx changed\n\nxx\n\nZz\n"], "Aa one\n\nNew\n\nxx\n\nxx changed\n\nxx\n\nZz one\n"),
+        ("around images", "Aa\n\n![one](one.png)\n\n![two](two.png)\n\n![six](six.png)\n\nZz\n", ["Aa one\n\nNew\n\n![one](one.png)\n\n![two](two.png)\n\n![six](six.png)\n\nZz one\n", "Aa\n\n![one](one.png)\n\n![two](two.png) seen\n\n![six](six.png)\n\nZz\n"], "Aa one\n\nNew\n\n![one](one.png)\n\n![two](two.png) seen\n\n![six](six.png)\n\nZz one\n"),
     ];
     let mut wrong = Vec::new();
     let written = |file: &str| markdown_of(&seeded(2, file));
@@ -677,12 +681,13 @@ fn random_saves_read_as_their_file_and_merge_alike() {
         "a[b](https://a.example)",
         "é😀",
     ];
-    for round in 0..400 {
+    let mut checked = 0;
+    for round in 0..600 {
         let block = |random: &mut dyn FnMut(usize) -> usize| {
             let word = |random: &mut dyn FnMut(usize) -> usize| {
                 format!("{}{}", words[random(8)], random(9))
             };
-            match random(9) {
+            match random(17) {
                 0 => format!("# {}", word(random)),
                 1 => format!(
                     "- {}\n- {}\n  - {}",
@@ -699,6 +704,13 @@ fn random_saves_read_as_their_file_and_merge_alike() {
                     word(random)
                 ),
                 6 => "---".to_owned(),
+                9 => format!("> [!note] {}\n> {}", word(random), word(random)),
+                10 => format!("3. {}\n4. {}", word(random), word(random)),
+                11 => format!("$$\nx^{}\ny\n$$", random(9)),
+                12 => format!("a{}  \nb", random(9)),
+                13 => format!("![a{}](p{}.png)", random(3), random(3)),
+                14 => format!("a{}\nb{}\nc{}", random(9), random(3), random(9)),
+                15 => format!("See [[Note {}]] and $x_{}$", random(3), random(3)),
                 _ => word(random),
             }
         };
@@ -717,7 +729,8 @@ fn random_saves_read_as_their_file_and_merge_alike() {
                     _ => blocks[at] = block(random),
                 }
             }
-            blocks.join("\n\n") + "\n"
+            let front = ["", "---\ntitle: Plan\n---\n\n", "---\ntitle: Trip\n---\n\n"];
+            front[random(3)].to_owned() + &blocks.join("\n\n") + "\n"
         };
         let saves = [save(&mut random), save(&mut random)];
         let note = seeded(2, &(base.join("\n\n") + "\n"));
@@ -758,9 +771,11 @@ fn random_saves_read_as_their_file_and_merge_alike() {
                 "{round}: {base:?} to {file:?}"
             );
         }
+        checked += 1;
         let [here, there] = merged(&ours, &theirs);
         assert_eq!(here, there, "{round}: {base:?} to {saves:?}");
     }
+    assert!(checked > 300, "{checked} rounds");
 }
 
 #[test]
@@ -777,27 +792,52 @@ fn a_save_writes_only_the_lines_it_changes() {
     assert!(update.len() < 100, "{} bytes", update.len());
 }
 
-/// Past the most changes a fold writes apart, it writes one range.
+/// A line without a boundary of its own takes no place in the sequence, so the
+/// changes on either side of it share one offset.
 #[test]
-fn a_save_of_very_many_lines_reads_as_its_file() {
-    for lines in [1_000, 1_001] {
-        let file = |end: &str| {
-            (0..lines)
-                .map(|n| format!("i{n}{end}\n\n"))
-                .collect::<String>()
-        };
-        let doc = seeded(2, file("").trim_end());
-        let length = sequence_length(&doc);
-        let update = doc
-            .rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, file("!").trim_end())
-            .expect("the fold");
-        assert_eq!(sequence_length(&doc), length + lines);
-        assert_eq!(markdown_of(&doc).trim_end(), file("!").trim_end());
-        assert_eq!(
-            update.len() > 40 * lines,
-            lines > 1_000,
-            "{} bytes",
-            update.len()
-        );
-    }
+fn two_changes_beside_a_bare_line_leak_no_formatting() {
+    use yrs::types::{text::TextItem, Attrs};
+    let bold = || Attrs::from([(Arc::from("bold"), Any::from(HashMap::<String, Any>::new()))]);
+    let items = |tag: &str, marks: Attrs, file: &str| {
+        let doc = seeded(2, "x\n");
+        edited(&doc, |txn, sequence, _| {
+            boundary_becomes(txn, sequence, tag);
+            sequence.remove_range(txn, 1, 1);
+            sequence.insert_with_attributes(txn, 1, "ab", marks);
+            let image = sequence.insert_embed(txn, 3, yrs::XmlElementPrelim::empty("image"));
+            image.insert_attribute(txn, "src", "x.png");
+        });
+        assert_eq!(boundaries(&doc).len(), 1);
+        fold(&doc, file);
+        assert_eq!(markdown_of(&doc), markdown_of(&seeded(2, file)));
+        let mut items = Vec::new();
+        let sequence = doc.doc.get_or_insert_text(ROOT_SEQUENCE);
+        let _ = sequence.try_visit_items(&doc.doc.transact(), |item| {
+            items.push(match item {
+                TextItem::Letters(text) => text.to_string(),
+                TextItem::Format(_, Any::Null) => "off".to_owned(),
+                TextItem::Format(..) => "bold".to_owned(),
+                _ => "*".to_owned(),
+            });
+            Ok::<_, ()>(())
+        });
+        items.join(" ")
+    };
+    let hidden = items("codeBlock", bold(), "ab!\n\n![a](y.png)\n");
+    let shown = items("paragraph", Attrs::new(), "**ab**!\n\n![a](y.png)\n");
+    assert_eq!(
+        [hidden.as_str(), shown.as_str()],
+        ["* ab ! * *", "* bold ab off ! * *"]
+    );
+}
+
+fn boundary_becomes(txn: &mut yrs::TransactionMut, sequence: &yrs::TextRef, tag: &str) {
+    let mut line = None;
+    let _ = sequence.try_visit_items(txn, |item| {
+        if let yrs::types::text::TextItem::Embed(Out::YXmlElement(element)) = item {
+            line = Some(element);
+        }
+        Ok::<_, ()>(())
+    });
+    line.expect("the line").insert_attribute(txn, "type", tag);
 }

@@ -313,6 +313,24 @@ function folds() {
       (doc) => doc.getText(BODY_SEQUENCE_FIELD).insert(8, "X"),
       "- New\n- One\n- TwoX\n- Six!\n",
     ),
+    beside(
+      fold(
+        "two lines of one code block changed around one a peer types in",
+        formatTwo("```\none\ntwo\nsix\n```\n"),
+        "```\none!\ntwo\nsix!\n```\n",
+      ),
+      (doc) => doc.getText(BODY_SEQUENCE_FIELD).insert(8, "X"),
+      "```\none!\ntwoX\nsix!\n```\n",
+    ),
+    beside(
+      fold(
+        "lines changed around repeated ones a peer types in",
+        formatTwo("One\n\nxx\n\nxx\n\nSix\n"),
+        "One!\n\nNew\n\nxx\n\nxx\n\nSix!\n",
+      ),
+      (doc) => doc.getText(BODY_SEQUENCE_FIELD).insert(10, "X"),
+      "One!\n\nNew\n\nxx\n\nxxX\n\nSix!\n",
+    ),
     fold("a whole file replaced", formatTwo("# A\n\nB\n"), "- x\n- y\n\n> z\n"),
     fold(
       "code inside a link, which format 2 holds as code alone",
