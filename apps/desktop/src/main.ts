@@ -340,7 +340,7 @@ import { createIntakePublication, drainLocalIntakesBeforeSync } from "./ipc/inta
 import { createSharedChannelsIpc } from "./ipc/sharedChannelsIpc";
 import { createShareHandoffIpcHandlers, sendShareHandoffStatus } from "./ipc/shareHandoffIpc";
 import { createDesktopSharedChannelSync } from "./workspaces/desktopSharedChannelSync";
-import { createWorkspaceFilesIpc } from "./ipc/workspaceFilesIpc";
+import { atOneVersion, createWorkspaceFilesIpc } from "./ipc/workspaceFilesIpc";
 import {
   removeEarlierMarkedCopies,
   removeMarkedCopies,
@@ -11431,15 +11431,16 @@ function registerIpcHandlers(): AgentDoors {
     workspace: CreatedWorkspace,
     work: (activeVersionId: string | null) => Promise<T>,
   ): Promise<T> =>
-    withWorkspaceVersionLock(workspace, async () => {
-      const activeVersionId =
-        (
-          await withEngineAdapter(workspace, (adapter) =>
+    atOneVersion(
+      () =>
+        withWorkspaceVersionLock(workspace, async () => {
+          const active = await withEngineAdapter(workspace, (adapter) =>
             adapter.getActiveVersion({ workspaceId: workspace.workspaceId }),
-          )
-        )?.id ?? null;
-      return await work(activeVersionId);
-    });
+          );
+          return active?.id ?? null;
+        }),
+      work,
+    );
 
   const captureNow = (workspace: RegistryEntry) =>
     withEngineAdapter(workspace, async (adapter) => {

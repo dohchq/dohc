@@ -945,6 +945,10 @@ export interface WorkspaceEngineCapture {
   // remains available to the next pass instead of being skipped forever.
   runRelaySync<T>(task: (materializePage: MaterializeRelayPullPage) => Promise<T>): Promise<T>;
   withVersionLock<T>(work: () => Promise<T>): Promise<T>;
+  // Runs work that needs no engine while no other version can open, also once
+  // capture has stopped. It gets the version the engine last confirmed as open,
+  // null if it never did, or "" after a change of version it never answered.
+  withOpenVersion<T>(work: (versionId: string | null) => Promise<T>): Promise<T>;
   restoreLockedProtectedFiles(): Promise<void>;
   // Journaled edits only. Owner-outbox acknowledgements use their live lane.
   onDurableLocalChange(handler: (path: string) => void): () => void;
@@ -2770,8 +2774,29 @@ export function createWorkspaceEngineCapture(
   async function activeVersionIdOf(
     engine: Pick<VersionedTextStore, "getActiveVersion">,
   ): Promise<string> {
+    const at = versionChanges;
     const active = await engine.getActiveVersion({ workspaceId });
-    return active?.id ?? ENGINE_MAIN_VERSION_ID;
+    const versionId = active?.id ?? ENGINE_MAIN_VERSION_ID;
+    if (at === versionChanges) confirmedVersionId = versionId;
+    return versionId;
+  }
+
+  // What withOpenVersion answers. Only this capture changes the open version, so it
+  // stays true while the engine is down. A read that overlaps a change confirms nothing.
+  let confirmedVersionId: string | null = null;
+  let versionChanges = 0;
+  async function openVersion(
+    engine: Pick<VersionedTextStore, "setActiveVersion">,
+    versionId: string,
+  ): Promise<void> {
+    versionChanges += 1;
+    confirmedVersionId = "";
+    try {
+      await engine.setActiveVersion({ workspaceId, versionId });
+      confirmedVersionId = versionId;
+    } finally {
+      versionChanges += 1;
+    }
   }
 
   // The engine writes what the last switch to the active version could not,
@@ -2780,7 +2805,7 @@ export function createWorkspaceEngineCapture(
     engine: Pick<VersionedTextStore, "setActiveVersion">,
     versionId: string,
   ): Promise<WorkspaceVersionSwitchResult> {
-    await engine.setActiveVersion({ workspaceId, versionId });
+    await openVersion(engine, versionId);
     return { activeVersionId: versionId, changedFileCount: 0 };
   }
 
@@ -7164,7 +7189,9 @@ export function createWorkspaceEngineCapture(
           try {
             return await step();
           } catch (error) {
-            throw writeOptions.typedNotReady ? new CaptureNotReadyError(error) : error;
+            if (error instanceof AuthoredVersionChangedError || !writeOptions.typedNotReady)
+              throw error;
+            throw new CaptureNotReadyError(error);
           }
         };
         await beforeSend(async () => assertEngineWritablePath(path, await readPolicyForTask()));
@@ -7175,6 +7202,12 @@ export function createWorkspaceEngineCapture(
         const versionId = await beforeSend(async () => {
           await engine.flushCapture?.({ signal: admittedCaptureWaitAbort.signal });
           const versionId = writeOptions.versionId ?? (await activeVersionIdOf(engine));
+          // A version switch ahead of this write can leave the content hash unchanged.
+          if (
+            writeOptions.expectedVersionId !== undefined &&
+            versionId !== writeOptions.expectedVersionId
+          )
+            throw new AuthoredVersionChangedError();
           // The engine puts a write on disk only over the text History holds.
           // A file changed outside dohc that capture has not taken in, such as
           // one edited while dohc was closed, would refuse the write as a
@@ -7187,13 +7220,6 @@ export function createWorkspaceEngineCapture(
           }
           return versionId;
         });
-        // A version switch ahead of this write can leave the content hash unchanged.
-        if (
-          writeOptions.expectedVersionId !== undefined &&
-          versionId !== writeOptions.expectedVersionId
-        ) {
-          throw new AuthoredVersionChangedError();
-        }
         const metadata: ActorNeutralWriteMetadata = {
           origin: localFileOrApi(author),
           summary: `${writeOptions.createOnly ? "Created" : "Updated"} ${pathBasename(path)}`,
@@ -7739,7 +7765,7 @@ export function createWorkspaceEngineCapture(
           // Create-and-switch: the fork is content-identical to the disk, so no
           // materialization is needed.
           try {
-            await engine.setActiveVersion({ workspaceId, versionId: version.id });
+            await openVersion(engine, version.id);
           } catch (error) {
             if (error instanceof VersionFilesError) error.versionMade = true;
             throw error;
@@ -7811,7 +7837,7 @@ export function createWorkspaceEngineCapture(
             scheduleCollectionAdoptions(engine);
           };
           try {
-            await engine.setActiveVersion({ workspaceId, versionId });
+            await openVersion(engine, versionId);
           } catch (error) {
             // This one changed the version, and only some files stayed behind.
             if (error instanceof VersionFilesError && error.outcome.kind === "unwritten")
@@ -7833,6 +7859,11 @@ export function createWorkspaceEngineCapture(
           lock.held = false;
         }
       });
+    },
+
+    withOpenVersion(work) {
+      const run = () => work(confirmedVersionId);
+      return stopped ? chain.then(run) : enqueueResult("hold open version", run);
     },
 
     compareVersions(sourceVersionId, compareOptions) {

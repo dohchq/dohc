@@ -47,6 +47,7 @@ import {
   withStaleSensitiveWorkspaceOperation,
   writeWorkspaceAssetInLease,
   writeWorkspaceTextInLease,
+  writeWorkspaceTextInTurn,
 } from "./workspaceAssets";
 import {
   AuthoredTextChangedError,
@@ -131,7 +132,7 @@ export interface WorkspaceFileMutationAuthority<Workspace extends WorkspaceFileM
 
 type MutationCapture = Pick<
   WorkspaceEngineCapture,
-  "changePathsAs" | "beginFileRename" | "writeAuthoredFile" | "withVersionLock" | "listVersions"
+  "changePathsAs" | "beginFileRename" | "writeAuthoredFile" | "withOpenVersion"
 >;
 
 function assertWritableWorkspace(workspace: WorkspaceFileMutationWorkspace): void {
@@ -681,23 +682,13 @@ export function createWorkspaceFileMutationOwner<
                   input.expectedVersionId,
                 );
                 if (saved) return saved;
-                const { expectedVersionId } = input;
-                if (input.localMainOnly || (expectedVersionId !== undefined && !capture))
-                  throw new Error("History is unavailable. Try again when it’s ready.");
-                const write = () =>
-                  writeWorkspaceTextInLease(
-                    workspace.rootPath,
-                    lease,
-                    path,
-                    input.text,
-                    input.expectedContentHash,
-                  );
-                if (expectedVersionId === undefined || !capture) return write();
-                // The disk holds the open version's files, so no other one may open until this lands.
-                return capture.withVersionLock(async () =>
-                  (await capture.listVersions()).activeVersionId === expectedVersionId
-                    ? write()
-                    : { status: "version-changed" as const },
+                if (input.localMainOnly) throw historyUnavailable();
+                return writeWorkspaceTextInLease(
+                  workspace.rootPath,
+                  lease,
+                  path,
+                  input.text,
+                  input.expectedContentHash,
                 );
               });
             },
@@ -752,8 +743,10 @@ export function createWorkspaceFileMutationOwner<
   };
 }
 
-// Saves the person's text through the engine. Answers null when the caller
-// writes the disk itself instead.
+const historyUnavailable = () => new Error("History is unavailable. Try again when it’s ready.");
+
+// Saves the person's text through the engine, or on the disk for text that
+// names its version. Answers null when the caller writes the disk itself.
 async function saveTextAs(
   lease: Parameters<typeof withOrderedWorkspaceTargetPathInLease>[1],
   rootPath: string,
@@ -768,30 +761,39 @@ async function saveTextAs(
 ): Promise<WriteWorkspaceTextResult | null> {
   const contentHash = createHash("sha256").update(text).digest("hex");
   try {
-    const written = await withOrderedWorkspaceTargetPathInLease(
-      rootPath,
-      lease,
-      realTarget,
-      async () => {
-        await refuseSaveOverNonUtf8(realTarget, expectedContentHash);
-        // Text the file already holds needs no write, and History no new row. The
-        // caller still checks the version it names.
-        if (
-          !localMainOnly &&
-          contentHash === expectedContentHash &&
-          (await readCurrentContentHash(realTarget)) === contentHash
-        )
-          return expectedVersionId === undefined;
-        return writeAsPerson(capture, rootPath, realTarget, text, person, {
+    // Whoever holds a file's turn may wait for capture's, never the other way round.
+    return await withOrderedWorkspaceTargetPathInLease(rootPath, lease, realTarget, async () => {
+      await refuseSaveOverNonUtf8(realTarget, expectedContentHash);
+      // Text the file already holds needs no write, and History no new row.
+      const unchanged =
+        !localMainOnly &&
+        contentHash === expectedContentHash &&
+        (await readCurrentContentHash(realTarget)) === contentHash;
+      const written = { status: "written" as const, contentHash };
+      if (unchanged && expectedVersionId === undefined) return written;
+      if (
+        !unchanged &&
+        (await writeAsPerson(capture, rootPath, realTarget, text, person, {
           expectedContentHash,
           signal,
           ...(expectedVersionId !== undefined && { expectedVersionId }),
           ...(localMainOnly && { expectedVersionId: "main", typedNotReady: false }),
-        });
-      },
-    );
-    if (!written) return null;
-    return { status: "written", contentHash };
+        }))
+      )
+        return written;
+      if (localMainOnly || expectedVersionId === undefined) return null;
+      const save = async (open: string | null) => {
+        // No version can open without the engine. If it never said which one is, text
+        // from Main may still land, as it does where there are no versions: its hash
+        // must match the file. Text from another version needs that version confirmed.
+        if (open === null && expectedVersionId !== "main") throw historyUnavailable();
+        if ((open ?? "main") !== expectedVersionId) return { status: "version-changed" as const };
+        if (unchanged) return written;
+        await stillChecked(rootPath, realTarget);
+        return writeWorkspaceTextInTurn(realTarget, text, expectedContentHash);
+      };
+      return capture ? capture.withOpenVersion(save) : save(null);
+    });
   } catch (error) {
     if (!localMainOnly && error instanceof AuthoredVersionChangedError)
       return { status: "version-changed" };

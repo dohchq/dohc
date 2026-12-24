@@ -22,7 +22,8 @@ import type {
   ShareViewFileChangeValue,
   ShareViewFiles,
 } from "./shareViewFiles";
-import { withExclusiveWorkspaceOperation } from "./workspaceAssets";
+import { atOneVersion } from "../ipc/workspaceFilesIpc";
+import { readWorkspaceText, withExclusiveWorkspaceOperation } from "./workspaceAssets";
 import {
   AuthoredTextChangedError,
   CaptureNotReadyError,
@@ -34,6 +35,7 @@ import {
   type WorkspaceFileMutationYDocPort,
 } from "./workspaceFileMutationOwner";
 import { readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
+import { writeWorkspaceFilesAs } from "./workspaceFileWrites";
 import { waitForRecoveryPrune } from "./workspaceDeleteRecovery";
 import { mockDaemonSessions } from "../testing/liveEngineSessions";
 import { openedLocalState } from "../testing/preparedLocalState";
@@ -53,7 +55,7 @@ interface TestWorkspace {
 
 type MutationCapture = Pick<
   WorkspaceEngineCapture,
-  "changePathsAs" | "beginFileRename" | "writeAuthoredFile" | "withVersionLock" | "listVersions"
+  "changePathsAs" | "beginFileRename" | "writeAuthoredFile" | "withOpenVersion"
 >;
 // What the fake path change does before its work, and the finisher it ends with.
 type TestCapture = {
@@ -333,12 +335,7 @@ async function harness(
           (async () => {
             throw new Error("unexpected authored write");
           }),
-        withVersionLock: next.withVersionLock ?? (async (work) => work()),
-        listVersions:
-          next.listVersions ??
-          (async () => {
-            throw new Error("unexpected versions read");
-          }),
+        withOpenVersion: next.withOpenVersion ?? (async (work) => work("main")),
       };
     },
   };
@@ -1018,8 +1015,7 @@ describe("a person's own file writes", () => {
     test.setCapture({
       vacate: async () => () => undefined,
       writeAuthoredFile: engine.writeAuthoredFile,
-      withVersionLock: engine.withVersionLock,
-      listVersions: engine.listVersions,
+      withOpenVersion: engine.withOpenVersion,
     });
     const path = join(rootPath, "index.html");
     const input = {
@@ -1055,61 +1051,155 @@ describe("a person's own file writes", () => {
   describe.each(["notes.txt", "canvas-0f8c/canvas.dohc.json"])(
     "a save of %s that names its version",
     (relativePath) => {
-      async function setup(open: string) {
+      // A real capture whose engine can stop answering.
+      async function setup() {
         const test = await harness();
-        const path = join(test.rootPath, relativePath);
+        const { rootPath } = test;
+        const { workspaceId } = test.workspace;
+        const path = join(rootPath, relativePath);
         await mkdir(dirname(path), { recursive: true });
         await writeFile(path, "first");
-        let locked = false;
-        const writeAuthoredFile = vi.fn(async () => {
-          throw new CaptureNotReadyError(new Error("Updating"));
+        const daemon = { down: false, refuses: "" };
+        const engine = createWorkspaceEngineCapture({
+          workspaceId,
+          rootPath,
+          attachmentId: Symbol(workspaceId),
+          rustEngineSessions: mockDaemonSessions({
+            rootPath,
+            workspaceId,
+            loopback: new VersionedLoopbackEngine(),
+            beforeRequest: ({ method }) => {
+              if (daemon.down || method === daemon.refuses)
+                throw new EngineDaemonUnavailableError("The engine stopped.");
+            },
+          }),
         });
-        const useHistory = () =>
-          test.setCapture({
-            vacate: async () => () => undefined,
-            writeAuthoredFile,
-            withVersionLock: async (work) => {
-              locked = true;
-              return work().finally(() => (locked = false));
-            },
-            listVersions: async () => {
-              expect(locked).toBe(true);
-              return { versions: [], activeVersionId: open };
-            },
-          });
-        const save = (text: string) =>
+        test.setCapture({ vacate: async () => () => undefined, ...engine });
+        const save = (expectedVersionId: string, text = "second") =>
           test.owner.writeText(trustedEvent, {
-            workspaceId: test.workspace.workspaceId,
+            workspaceId,
             relativePath,
             text,
             expectedContentHash: hash("first"),
-            expectedVersionId: "draft",
+            expectedVersionId,
           });
-        return { save, useHistory, onDisk: () => readFile(path, "utf8") };
+        const onDisk = () => readFile(path, "utf8");
+        const stop = async () => {
+          daemon.down = false;
+          await engine.stop();
+        };
+        return { test, engine, daemon, save, onDisk, stop };
       }
+      const changed = { status: "version-changed" };
 
-      it("is refused when nothing can say which version is open", async () => {
-        const { save, onDisk } = await setup("draft");
-        await expect(save("second")).rejects.toThrow("History is unavailable");
-        await expect(save("first")).rejects.toThrow("History is unavailable");
-        expect(await onDisk()).toBe("first");
+      it("lands on Main while the engine is down, and never as another version's", async () => {
+        const { engine, daemon, save, onDisk, stop } = await setup();
+        try {
+          expect((await engine.listVersions()).activeVersionId).toBe("main");
+          daemon.down = true;
+          await expect(save("draft")).resolves.toEqual(changed);
+          await expect(save("draft", "first")).resolves.toEqual(changed);
+          expect(await onDisk()).toBe("first");
+          await expect(save("main", "first")).resolves.toMatchObject({ status: "written" });
+          await expect(save("main")).resolves.toMatchObject({ status: "written" });
+          expect(await onDisk()).toBe("second");
+        } finally {
+          await stop();
+        }
       });
 
-      it("never reaches another version's file, not even with the text it already holds", async () => {
-        const { save, useHistory, onDisk } = await setup("main");
-        useHistory();
-        await expect(save("second")).resolves.toEqual({ status: "version-changed" });
-        await expect(save("first")).resolves.toEqual({ status: "version-changed" });
-        expect(await onDisk()).toBe("first");
+      it("lands in the version opened last while the engine is down", async () => {
+        const { engine, daemon, save, onDisk, stop } = await setup();
+        try {
+          const { activeVersionId } = await engine.createVersion("Draft");
+          daemon.down = true;
+          await expect(save("main")).resolves.toEqual(changed);
+          expect(await onDisk()).toBe("first");
+          await expect(save(activeVersionId)).resolves.toMatchObject({ status: "written" });
+          expect(await onDisk()).toBe("second");
+        } finally {
+          await stop();
+        }
       });
 
-      it("writes the disk once its version is known to be open", async () => {
-        const { save, useHistory, onDisk } = await setup("draft");
-        useHistory();
-        await expect(save("first")).resolves.toMatchObject({ status: "written" });
-        await expect(save("second")).resolves.toMatchObject({ status: "written" });
-        expect(await onDisk()).toBe("second");
+      it("lands nowhere after a change of version the engine never answered", async () => {
+        const { engine, daemon, save, onDisk, stop } = await setup();
+        try {
+          await engine.listVersions();
+          daemon.refuses = "versions.setActive";
+          await expect(engine.createVersion("Draft")).rejects.toThrow();
+          daemon.down = true;
+          await expect(save("main")).resolves.toEqual(changed);
+          expect(await onDisk()).toBe("first");
+        } finally {
+          await stop();
+        }
       });
+
+      it.each(["an engine that never answered", "no History", "History that has stopped"])(
+        "reaches the disk as Main's, and as no other version's, with %s",
+        async (state) => {
+          const { test, engine, daemon, save, onDisk, stop } = await setup();
+          try {
+            daemon.down = true;
+            if (state === "no History") test.setCapture(null);
+            if (state === "History that has stopped") {
+              daemon.down = false;
+              await engine.stop();
+            }
+            await expect(save("draft")).rejects.toThrow("History is unavailable");
+            expect(await onDisk()).toBe("first");
+            await expect(save("main")).resolves.toMatchObject({ status: "written" });
+            expect(await onDisk()).toBe("second");
+          } finally {
+            await stop();
+          }
+        },
+      );
+
+      it.each(["the save", "the agent", "a read of one version"])(
+        "finishes when an agent writes the same file and %s comes first",
+        async (first) => {
+          const { test, engine, save, onDisk, stop } = await setup();
+          try {
+            await engine.listVersions();
+            let open = () => {};
+            const held = engine.withVersionLock(() => new Promise<void>((done) => (open = done)));
+            const unchanged = () => save("main", "first");
+            const agent = () =>
+              writeWorkspaceFilesAs(
+                {
+                  workspace: { rootPath: test.rootPath, attachmentId: Symbol() },
+                  state: {},
+                  signal: new AbortController().signal,
+                  assertCurrent: () => undefined,
+                },
+                [{ path: relativePath, contentBase64: Buffer.from("agent").toString("base64") }],
+                { kind: "agent", agentId: "Test agent", onBehalfOf: "local" },
+                { capture: engine },
+              );
+            const read = () =>
+              atOneVersion(
+                () =>
+                  engine.withVersionLock(async () => (await engine.listVersions()).activeVersionId),
+                () => readWorkspaceText(test.rootPath, relativePath),
+              );
+            const other = first === "a read of one version" ? read : unchanged;
+            const [one, two] = first === "the agent" ? [agent, other] : [other, agent];
+            const started = [one()];
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            started.push(two() as never);
+            await new Promise((resolve) => setTimeout(resolve, 100));
+            open();
+            await held;
+            const late = new Promise((resolve) => setTimeout(() => resolve("stuck"), 3_000));
+            expect(await Promise.race([Promise.all(started), late])).not.toBe("stuck");
+            expect(await onDisk()).toBe("agent");
+          } finally {
+            void stop();
+          }
+        },
+      );
     },
   );
 

@@ -87,16 +87,31 @@ it("resolves Markdown pages only for placement without disclosing file paths to 
   expect(await placement(...refs)).toEqual(refs.map(hidden));
 });
 
+const draft = { ...version, id: "draft", kind: "named" as const, name: "Draft" };
+
 // The engine as the lookup sees it: each version's files by id, and History.
 type Moment = { objectId: string; in?: string; path: string; beforePath?: string };
 function versions(
   adapter: ReturnType<typeof workspace>["adapter"],
   files: Record<string, Record<string, string>>,
   history: Moment[] = [],
+  // How much of Main's history came before the draft was made.
+  forkedAfter = history.length,
 ) {
-  // History pages through one file's changes in every version, newest first.
+  const fork = history.slice(0, forkedAfter).findLastIndex((moment) => !moment.in);
+  vi.spyOn(adapter, "listVersions").mockResolvedValue([
+    version,
+    {
+      ...draft,
+      forkPoint: { versionId: "main", ...(fork < 0 ? {} : { momentId: `moment-${fork}` }) },
+    },
+  ]);
+  vi.spyOn(adapter, "getMoment").mockImplementation(
+    async ({ momentId }) => ({ momentOrder: Number(momentId.split("-")[1]) }) as never,
+  );
+  // History pages through one file's changes, in one version or in all of them, newest first.
   vi.spyOn(adapter, "listMoments").mockImplementation(
-    async ({ objectId, limit = 100, beforeMomentOrder = Infinity }) => {
+    async ({ versionId: only, objectId, limit = 100, beforeMomentOrder = Infinity }) => {
       const moments = history
         .map(({ in: versionId = "main", ...moment }, momentOrder) => ({
           ...moment,
@@ -104,7 +119,12 @@ function versions(
           momentOrder,
           operation: moment.beforePath ? "rename" : "write",
         }))
-        .filter((moment) => moment.objectId === objectId && moment.momentOrder < beforeMomentOrder)
+        .filter(
+          (moment) =>
+            moment.objectId === objectId &&
+            moment.momentOrder < beforeMomentOrder &&
+            (only === undefined || moment.versionId === only),
+        )
         .reverse();
       const page = moments.slice(0, limit);
       const nextBeforeMomentOrder = moments.length > limit ? page.at(-1)!.momentOrder : null;
@@ -122,7 +142,6 @@ function versions(
     }),
   }));
 }
-const draft = { ...version, id: "draft", kind: "named" as const, name: "Draft" };
 
 it("shows the window the open version's copy of work made in another version, and agents nothing new", async () => {
   const { adapter, link, resolve, placement, shown, shared, active } = workspace();
@@ -227,6 +246,19 @@ it.each<[string, { at: string; manifest?: boolean; history?: Moment[]; opens: st
     },
   ],
   [
+    "stays the same app when another version moved its page before it gained an app.publish.json",
+    {
+      at: shop,
+      manifest: true,
+      history: [
+        { objectId: "a", path: shop },
+        { objectId: "a", in: "sibling", path: at("Other"), beforePath: shop },
+        { objectId: "manifest", path: manifest("Shop") },
+      ],
+      opens: "Apps/Shop",
+    },
+  ],
+  [
     "stays the same app when another version moved its page away and back",
     {
       at: shop,
@@ -300,6 +332,43 @@ it.each<[string, { at: string; manifest?: boolean; history?: Moment[]; opens: st
   lookups.mockClear();
   expect(await resolve(ref)).toMatchObject([{ open: { to: "app", path: folder } }]);
   expect(lookups).not.toHaveBeenCalled();
+});
+
+it("reads an app's history in a version only up to where that version was made", async () => {
+  const { adapter, link, shown, active } = workspace();
+  const files = { a: shop, manifest: manifest("Shop") };
+  const history = [
+    { objectId: "a", path: shop },
+    { objectId: "manifest", path: manifest("Shop") },
+    // Main went on without the draft: the page left, and the other file left and came back.
+    { objectId: "a", path: at("Elsewhere"), beforePath: shop },
+    { objectId: "manifest", path: manifest("Other"), beforePath: manifest("Shop") },
+    { objectId: "manifest", path: manifest("Shop"), beforePath: manifest("Other") },
+  ];
+  versions(adapter, { draft: files }, history, 2);
+  const ref = link({ ...app, versionId: "draft" }, { path: shop });
+  active.mockResolvedValue(draft);
+  expect(await shown(ref)).toMatchObject([{ open: { to: "app", path: "Apps/Shop" } }]);
+});
+
+it.each([
+  ["stays the same app when a merge brings its two files at once", "Shop", "Apps/Shop"],
+  ["never opens the app its page had moved into before a merge brought both", "Other", null],
+])("%s", async (_, folder, opens) => {
+  const { adapter, link, shown } = workspace();
+  const files = { a: at(folder), manifest: manifest(folder) };
+  const moved = { objectId: "a", in: "draft", path: at("Other"), beforePath: shop };
+  const history = [
+    { objectId: "a", in: "draft", path: shop },
+    { objectId: "manifest", in: "draft", path: manifest(folder) },
+    ...(folder === "Other" ? [moved] : []),
+    { objectId: "manifest", path: manifest(folder) },
+    { objectId: "a", path: at(folder) },
+  ];
+  versions(adapter, { main: files, draft: files }, history, 0);
+  const ref = link({ ...app, versionId: "draft" }, { path: at(folder) });
+  const expected = opens ? expect.objectContaining({ open: { to: "app", path: opens } }) : null;
+  expect(await shown(ref)).toEqual([expected ?? hidden(ref)]);
 });
 
 it("gives an owner helper the active app and typed address without revealing other work", async () => {

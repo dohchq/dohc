@@ -12,7 +12,9 @@ import {
 export type DescribeWorkRefAdapter = Pick<
   VersionedLiveAdapter,
   | "getActiveVersion"
+  | "getMoment"
   | "listMoments"
+  | "listVersions"
   | "resolveFiles"
   | "resolveWorkReference"
   | "captureSourceMetadata"
@@ -57,63 +59,79 @@ const folderOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/
  * Whether the file an app is known by is still what makes its folder that app.
  * A folder with an app.publish.json is known by that file, so an index.html
  * there is the same app only if it was already there when that file came, or
- * the two came from one folder.
+ * the two came from one folder. When a merge brought both at once, the version
+ * the reference was made in knows.
  */
 async function isStillThatApp(
   adapter: DescribeWorkRefAdapter,
   workspaceId: string,
-  versionId: string,
-  { objectId, path }: { objectId: string; path: string },
+  { objectId, ...here }: { objectId: string; versionId: string; path: string },
+  made: Resolution,
   signal: AbortSignal,
 ): Promise<boolean> {
-  const folder = folderOf(path);
-  const name = path.split("/").at(-1)!;
+  const name = here.path.split("/").at(-1)!;
   if (name !== "index.html") return name === "app.publish.json";
   const { results } = await adapter.resolveFiles({
     workspaceId,
-    versionId,
-    targets: [{ path: path.slice(0, -name.length) + "app.publish.json" }],
+    versionId: here.versionId,
+    targets: [{ path: here.path.slice(0, -name.length) + "app.publish.json" }],
     signal,
   });
   const manifest = results[0];
   if (manifest?.status !== "found") return true;
-  // History orders every version's changes together, so the file came from elsewhere
-  // only where one version shows it there first and here later.
-  const here = new Set<string>();
-  let came: number | undefined;
-  let from: string | undefined;
-  let beforeMomentOrder: number | undefined;
-  do {
-    const page = await adapter.listMoments({
-      workspaceId,
-      objectId: manifest.objectId,
-      limit: 500,
-      metadataOnly: true,
-      ...(beforeMomentOrder !== undefined ? { beforeMomentOrder } : {}),
-    });
-    signal.throwIfAborted();
-    for (const { versionId, path, beforePath, momentOrder } of page.moments) {
-      const at = folderOf(path);
-      if (at === folder) {
-        here.add(versionId);
-        came = momentOrder;
-      }
-      const was = at === folder && beforePath ? folderOf(beforePath) : at;
-      if (was === folder || !here.has(versionId)) continue;
+  const versions = await adapter.listVersions({ workspaceId, includeArchived: true });
+  // A file's changes in a version, newest first: its own, then its parent's up to the fork, and so on.
+  async function* history(versionId: string, objectId: string, before?: number) {
+    let version = versions.find(({ id }) => id === versionId);
+    while (version) {
+      let beforeMomentOrder = before;
+      do {
+        const page = await adapter.listMoments({
+          workspaceId,
+          versionId: version.id,
+          objectId,
+          limit: 500,
+          metadataOnly: true,
+          ...(beforeMomentOrder !== undefined ? { beforeMomentOrder } : {}),
+        });
+        signal.throwIfAborted();
+        yield* page.moments.filter((moment) => !moment.syncRecordOnly);
+        beforeMomentOrder = page.nextBeforeMomentOrder ?? undefined;
+      } while (beforeMomentOrder !== undefined);
+      const { versionId: parent, momentId } = version.forkPoint ?? {};
+      const fork = momentId && (await adapter.getMoment({ workspaceId, momentId }));
+      if (!fork) return;
+      before = Math.min(before ?? Infinity, fork.momentOrder + 1);
+      version = versions.find(({ id }) => id === parent);
+    }
+  }
+  // Null when this version first saw the index.html after the other file.
+  const sameIn = async (versionId: string, path: string) => {
+    const folder = folderOf(path);
+    let came: number | undefined;
+    let from: string | undefined;
+    for await (const moment of history(versionId, manifest.objectId)) {
+      const at = folderOf(moment.path);
+      if (at === folder) came = moment.momentOrder;
+      const was = at === folder && moment.beforePath ? folderOf(moment.beforePath) : at;
+      if (was === folder) continue;
       from = was;
       break;
     }
-    beforeMomentOrder = page.nextBeforeMomentOrder ?? undefined;
-  } while (from === undefined && beforeMomentOrder !== undefined);
-  if (came === undefined) return false;
-  const { moments } = await adapter.listMoments({
-    workspaceId,
-    objectId,
-    limit: 1,
-    metadataOnly: true,
-    beforeMomentOrder: came,
-  });
-  return moments.some((moment) => [folder, from].includes(folderOf(moment.path)));
+    if (came === undefined) return false;
+    for await (const moment of history(versionId, objectId, came))
+      return [folder, from].includes(folderOf(moment.path));
+    return null;
+  };
+  const same = await sameIn(here.versionId, here.path);
+  if (same !== null) return same;
+  return (
+    made.status === "found" &&
+    made.target.kind === "app" &&
+    made.target.versionId !== here.versionId &&
+    made.path !== undefined &&
+    (await sameIn(made.target.versionId, made.path)) === true
+  );
 }
 
 export function createDescribeWorkReferencesHandler<
@@ -169,8 +187,8 @@ export function createDescribeWorkReferencesHandler<
           !(await isStillThatApp(
             adapter,
             workspaceId,
-            activeVersionId,
-            { objectId: here.target.objectId, path: here.path },
+            { ...here.target, path: here.path },
+            made,
             operation.signal,
           ));
         const resolution: Resolution = moved ? { ...here, state: "deleted" } : here;
