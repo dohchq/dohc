@@ -12591,13 +12591,13 @@ function registerIpcHandlers(): AgentDoors {
           datasetId,
           signal,
         );
-        return opened && { ...opened, signedOut: false };
+        return opened && { ...opened, signedOut: false, ownerKey: null };
       }
       const session = await remoteForWorkspace(workspace, { allowPaused: true }).catch(() => null);
       if (!session?.credentials.relayUrl) return null;
       const origin = new URL(session.credentials.relayUrl).origin;
       const opened = await openOwnerCopy(workspace, session, origin, datasetId, signal);
-      return opened && { ...opened, signedOut: false };
+      return opened && { ...opened, signedOut: false, ownerKey: null };
     }
     if (!remote) return null;
     const ownerKey = datasetCopyOwnerKey({
@@ -12620,7 +12620,7 @@ function registerIpcHandlers(): AgentDoors {
         runtime: datasetCopyRuntime(),
       }),
     )
-      .then((copy) => ({ copy, source: null, signedOut: true }))
+      .then((copy) => ({ copy, source: null, signedOut: true, ownerKey }))
       .catch(() => null);
   };
   registerOperations(operationBoundary, datasetOperations, {
@@ -12681,7 +12681,7 @@ function registerIpcHandlers(): AgentDoors {
       return {
         ...none,
         writes: await opened.copy.readOfflineWrites(tableId, signal),
-        ...(copyToken ? { copyToken } : {}),
+        ...(copyToken && opened.ownerKey ? { copyToken, copyOf: opened.ownerKey } : {}),
       };
     },
     saveOfflineCollectionWrites: async (

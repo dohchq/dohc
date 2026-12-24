@@ -752,7 +752,7 @@ function OwnerAutomationsPanel(props: {
         ...waiting.filter((draft) => draft.session !== editing.session),
       );
     else if (waiting.length > 0 && runsOf === null && switchOf === null) setEditing(waiting[0]!);
-  }, [editing, runsOf, switchOf, waiting]);
+  }, [draftKey, editing, runsOf, switchOf, waiting]);
   // Back, Close, Cancel, and a notice leave the builder through here, so a
   // draft with changes asks first.
   const [leaving, setLeaving] = useState<(() => void) | null>(null);

@@ -652,13 +652,14 @@ function ScopedCollection(props: ConnectedTransactionalCollectionProps) {
     retryOfflineWrites,
   ]);
   // A signed-out copy is nobody's, so discarding one of its changes goes by the copy it was read with.
-  const copyToken = offlineWrites.value?.copyToken;
+  // Once someone signs in, main takes it only as a change of the account whose file that was.
+  const { copyToken, copyOf = account } = offlineWrites.value ?? {};
   const saveChanges = useMemo((): TransactionalCollectionPageProps["onSaveChanges"] => {
     const save = bridge().saveOfflineCollectionWrites;
     return keepsChanges && datasetId && save
-      ? (change) => save({ workspaceId, datasetId, tableId, account, copyToken, change })
+      ? (change) => save({ workspaceId, datasetId, tableId, account: copyOf, copyToken, change })
       : undefined;
-  }, [keepsChanges, datasetId, workspaceId, tableId, account, copyToken]);
+  }, [keepsChanges, datasetId, workspaceId, tableId, copyOf, copyToken]);
   // Without a kept copy, main can't ask the server, so a change that may have run waits for the person.
   const checkChanges = useMemo(
     (): TransactionalCollectionPageProps["onCheckChanges"] =>

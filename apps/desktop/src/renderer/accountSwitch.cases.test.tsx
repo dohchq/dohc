@@ -24,6 +24,7 @@ import {
   sizeListPages,
   type,
 } from "../testing/listPage";
+import { AccountGate } from "./AccountGate";
 import { hasKeptRecordDraft } from "./keptRecords";
 import { parkedWork } from "./listAccount";
 import { tableChangesAtRisk, tableDelivery } from "./transactionalWriteQueue";
@@ -38,6 +39,21 @@ afterEach(async () => {
 });
 
 const hand = listHand();
+/** A new row the file kept, which may have run. */
+const waitingRow = (value: string) =>
+  ({
+    key: "k1",
+    order: 1,
+    kind: "create",
+    record: null,
+    operationId: "create",
+    values: { Name: { value, under: listRules().tables[0]!.fields[0]! as never } },
+    baseVersion: 0,
+    label: "Created a record",
+    undo: false,
+    hostEpoch: "epoch",
+    uncertain: true,
+  }) as never;
 const quiet = async () => {
   for (let turn = 0; turn < 3; turn++) await new Promise((resolve) => setTimeout(resolve, 5));
 };
@@ -470,19 +486,7 @@ describe("while A's session has run out", () => {
   it("a change let go of in the signed-out copy never goes", async () => {
     for (const account of ["A", null]) {
       const { main } = await open("server", account, { expired: account !== null, ready: false });
-      main.disk.set("k1", {
-        key: "k1",
-        order: 1,
-        kind: "create",
-        record: null,
-        operationId: "create",
-        values: { Name: { value: "Lisbon", under: listRules().tables[0]!.fields[0]! as never } },
-        baseVersion: 0,
-        label: "Created a record",
-        undo: false,
-        hostEpoch: "epoch",
-        uncertain: true,
-      } as never);
+      main.disk.set("k1", waitingRow("Lisbon"));
       await main.say("onCollectionRulesChanged");
       await waitFor(() => expect(onScreen()).toContain("Lisbon"));
       expect(wantsOut()).toBe(true);
@@ -708,6 +712,28 @@ describe("a value picked and not saved comes back as it was picked", () => {
 });
 
 describe("a change let go of in the signed-out copy", () => {
+  it("goes from A's file once A signs in, with A's list neither open now nor before", async () => {
+    const { main, view } = await open("server", null, { ready: false });
+    main.set("A");
+    main.set(null);
+    main.disk.set("k1", waitingRow("Lisbon"));
+    await main.say("onCollectionRulesChanged");
+    await waitFor(() => expect(onScreen()).toContain("Lisbon"));
+    const remove = main.disk.delete;
+    main.disk.delete = () => {
+      throw new Error("disk");
+    };
+    hand.press("Discard");
+    await quiet();
+    view.rerender(<AccountGate pending={null}>another place</AccountGate>);
+    await quiet();
+    expect(main.disk.size).toBe(1);
+    main.disk.delete = remove;
+    await main.become("A");
+    await waitFor(() => expect(main.disk.size).toBe(0));
+    await waitFor(() => expect(tableChangesAtRisk()).toEqual([]));
+    expect(main.asked).toEqual([]);
+  });
   it("leaves nothing of A's for B, its record's name included", async () => {
     const { main } = await open("server");
     main.gate = async ({ operationId }) => {
@@ -728,4 +754,36 @@ describe("a change let go of in the signed-out copy", () => {
     expect(tableChangesAtRisk()).toEqual([]);
     expect(tableDelivery("home")).toBeNull();
   });
+  it.each([
+    ["B", false],
+    ["A", false],
+    ["B", true],
+  ])(
+    "leaves no warning when %s signs in before it is off this computer, main's removal failing: %s",
+    async (next, fails) => {
+      const { main } = await open("server");
+      main.gate = async ({ operationId }) => {
+        if (operationId === "edit") throw new Error("lost");
+      };
+      const input = await hand.editCell("Code");
+      type(input, "secret");
+      key(input, "Enter");
+      await waitFor(() => expect(hand.mark("Code")).toBe("unconfirmed"));
+      await waitFor(() => expect(main.disk.size).toBe(1));
+      await main.become(null);
+      await waitFor(() => expect(hand.mark("Code")).toBe("unconfirmed"));
+      const remove = main.disk.delete;
+      if (fails)
+        main.disk.delete = () => {
+          throw new Error("disk");
+        };
+      hand.press("Discard");
+      if (fails) await quiet();
+      await main.become(next);
+      main.disk.delete = remove;
+      await listReady();
+      await quiet();
+      expect([next, tableChangesAtRisk(), tableDelivery("home")]).toEqual([next, [], null]);
+    },
+  );
 });

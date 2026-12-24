@@ -1072,6 +1072,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       offline,
       allowOfflineQueue,
       signedOut: props.copy?.signedOut ?? false,
+      copyOf: props.offlineWrites?.copyOf,
       updateFailed: props.copy?.updateFailed ?? false,
       offlineHost: props.copy?.host,
       onServer: props.onServer,

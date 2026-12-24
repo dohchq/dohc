@@ -478,6 +478,20 @@ describe("a list's ⚡ panel, when another account signs in", () => {
     await waitFor(() => expect(name()).toBe(first === "Secret one" ? "Secret two" : "Secret one"));
   });
 
+  it("opens a kept draft when the table takes back the name it was kept under", async () => {
+    makeBridge(read([summary(stamp), summary(nudge)]));
+    const user = userEvent.setup();
+    const table = (name: string): AutomationTable => ({ name, tables: new Map(), actions: [] });
+    const { unmount } = render(<Panel table={table("Tasks")} />);
+    await rename(user, "Secret one");
+    unmount();
+    const { rerender } = render(<Panel table={table("Jobs")} />);
+    await screen.findByRole("button", { name: "Stamp the finish date" });
+    expect(name()).toBeUndefined();
+    rerender(<Panel table={table("Tasks")} />);
+    await waitFor(() => expect(name()).toBe("Secret one"));
+  });
+
   it("gives a kept draft to one of two builders that open together", async () => {
     makeBridge(read([summary(stamp), summary(nudge)]));
     const user = userEvent.setup();

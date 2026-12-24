@@ -269,7 +269,7 @@ export function listMain(place: "here" | "server", rules = listRules()) {
       serverOnline: main.signed(),
       otherEpoch: [],
       gone: [],
-      ...(main.signed() ? {} : { copyToken: main.copyToken }),
+      ...(main.signed() ? {} : { copyToken: main.copyToken, ...(owner && { copyOf: owner }) }),
     }),
     saveOfflineCollectionWrites: async (asked: {
       account: string | null;

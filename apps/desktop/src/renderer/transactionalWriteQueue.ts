@@ -88,8 +88,9 @@ export interface WriteQueueRules {
   offline: boolean;
   /** True when the owner's synced Collection may hold unsent writes while offline and replay them on reconnect. */
   allowOfflineQueue?: boolean;
-  /** True when the owner's copy is currently signed out (keeps already-queued writes waiting instead of dropping them). */
+  /** True when the owner's copy is currently signed out (keeps already-queued writes waiting instead of dropping them). `copyOf`: whose it is. */
   signedOut?: boolean;
+  copyOf?: string;
   /** True when the owner's copy failed to catch up (keeps already-queued writes waiting instead of dropping them). */
   updateFailed?: boolean;
   /** Host name shown in offline waiting copy. */
@@ -905,7 +906,7 @@ export class WriteQueue {
   }
   /** Its account's lists may open again, so what is still here shows, is saved afresh, and goes on. */
   resumeAccount(): void {
-    if (this.copy) return;
+    if (this.copy) return this.changed();
     // A list on this computer finishes what was entered in it, whoever is here.
     if (this.parked) return this.pump();
     this.sessions++;
@@ -918,6 +919,7 @@ export class WriteQueue {
   }
   /** Something about the account changed while its lists stayed open. */
   accountChanged(relayMoved: boolean): void {
+    if (this.copy) return this.changed();
     if (!listAccount().expired) {
       this.sessions++;
       this.turnedAway = this.offlineHeld = false;
@@ -1263,14 +1265,14 @@ export class WriteQueue {
     for (const [key, entry] of this.kept) {
       const shown = fields.get(key);
       if (whole.has(key)) wanted.set(key, entry);
-      else if (!shown) this.kept.delete(key);
-      else
+      else if (shown)
         wanted.set(key, {
           ...entry,
           values: Object.fromEntries(
             Object.entries(entry.values).filter(([fieldId]) => shown.has(fieldId)),
           ),
         });
+      else if (this.kept.delete(key)) settledKeys.add(key);
     }
     return wanted;
   }
@@ -1463,7 +1465,7 @@ export class WriteQueue {
     let read = false;
     for (const key of keys) {
       this.saved.delete(key);
-      this.kept.delete(key);
+      if (this.kept.delete(key)) settledKeys.add(key);
       const write = this.writes.find((candidate) => candidate.key === key);
       if (!write) {
         // It may still be in the file, where the removal failed. Only an answer to its removal says it is not.
@@ -2237,7 +2239,7 @@ export class WriteQueue {
       doubted = !ranNothing && write.doubted === true;
     const at = this.writes.indexOf(write);
     if (at >= 0) this.writes.splice(at, 1);
-    settledKeys.add(write.key);
+    if (!entry) settledKeys.add(write.key);
     this.retire(write.id);
     // Its Try again in Notices has nothing left to send.
     this.reports()?.onSettled?.(this.identity(write));
@@ -2249,7 +2251,7 @@ export class WriteQueue {
         ? maker.host?.dropped(write, reason, refused, listed)
         : [...this.pages].some((page) => page.host?.dropped(write, reason, refused, listed))
     )
-      return;
+      return void settledKeys.add(write.key);
     if (entry) this.kept.set(write.key, entry);
     if (write.kind === "delete") {
       // A deletion leaves no value behind, so one that did not happen stays for the person: one never sent, or one the host did not run.
@@ -2419,13 +2421,23 @@ export class WriteQueue {
   }
 
   private pruneIfEmpty(): void {
-    if (
-      this.pages.size === 0 &&
-      this.savesOut.size === 0 &&
-      this.asked.size === 0 &&
-      this.holdsNothing()
-    )
+    if (this.pages.size > 0) return;
+    if (this.copy && listAccount().account !== null && !listAccount().expired) this.endCopy();
+    else if (this.savesOut.size === 0 && this.asked.size === 0 && this.holdsNothing())
       queues.delete(this);
+  }
+  /** Someone signed in, so the signed-out copy goes. Only its file's account may still get a change out of the file. */
+  private endCopy(): void {
+    queues.delete(this);
+    const wanted = this.wanted(),
+      owed = [...this.asked].filter((key) => !wanted.has(key));
+    this.asked.clear();
+    if (owed.length === 0 || listAccount().account !== this.rules?.copyOf) return;
+    const own = writeQueueFor(this.scope);
+    own.rules ??= this.rules;
+    own.reports()?.onSettled?.(own.saveIdentity());
+    for (const key of owed) own.asked.add(key);
+    own.forgetGone(owed);
   }
 
   /** Stays in the list while a page is open or it holds anything. */
@@ -2506,8 +2518,7 @@ holdAccountWork({
     for (const queue of [...queues]) queue.resumeAccount();
   },
   changed(now, before) {
-    for (const queue of openQueues())
-      if (!queue.copy) queue.accountChanged(now.relay !== before.relay);
+    for (const queue of openQueues()) queue.accountChanged(now.relay !== before.relay);
   },
   parked: () => [...queues].filter((queue) => queue.parked).flatMap((queue) => queue.parkedWork()),
 });

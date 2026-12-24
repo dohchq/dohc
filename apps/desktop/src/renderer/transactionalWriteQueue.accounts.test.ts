@@ -4,8 +4,11 @@ import {
   become,
   computer,
   create,
+  edit,
+  kill,
   openWindow,
   name,
+  operations,
   refused,
   scope,
   seen,
@@ -17,7 +20,7 @@ import {
 } from "../testing/listWindow";
 import { resetAccountNoticesForTests } from "./accountNotices";
 import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
-import { parkedWork, resetListAccountForTests } from "./listAccount";
+import { hearListAccount, listAccount, parkedWork, resetListAccountForTests } from "./listAccount";
 import {
   resetWriteQueuesForTests,
   tableChangesAtRisk,
@@ -542,6 +545,34 @@ describe("a change checked before its session ran out, and let go of meanwhile",
     expect(seen(a.queue)).toEqual([["record", "second", false]]);
   });
 
+  it.each(["edit", "create"] as const)(
+    "is asked about after the session is back when its save was still out: %s",
+    async (kind) => {
+      const pc = computer(),
+        a = windowOn(pc),
+        slow = deferred<void>();
+      pc.hold(() => slow.promise);
+      a.queue.enqueue(kind === "edit" ? edit("Lisbon") : create("Lisbon"));
+      await tick();
+      expect(a.sent).toHaveLength(0);
+      await stay("A", { expired: true });
+      slow.resolve();
+      await vi.waitFor(() => expect(pc.disk.size).toBe(1));
+      // Another window lets go of it.
+      const [key] = pc.disk.keys();
+      pc.disk.clear();
+      pc.removed.add(key!);
+      a.checkChanges.mockImplementation((async () => ({
+        serverOnline: true,
+        otherEpoch: [],
+        gone: [key],
+      })) as never);
+      await stay("A");
+      await tick();
+      expect(a.sent).toHaveLength(0);
+      expect(a.queue.size).toBe(0);
+    },
+  );
   it("is asked about again when its own save was still out", async () => {
     const pc = computer(),
       a = windowOn(pc, { offline: true });
@@ -643,6 +674,75 @@ it("saves again for a new relay address, with no page of the list open", async (
   await vi.waitFor(() => expect(pc.entries().map(valuesOf)).toEqual(["Lisbon"]));
 });
 
+describe("a change handed back because the list's rules changed", () => {
+  const failing = async () => {
+    throw new Error("EIO");
+  };
+  const handedBack = async (inForm = false) => {
+    const pc = computer(),
+      a = windowOn(pc, { dropped: vi.fn(() => inForm) as never });
+    a.queue.enqueue(create("Lisbon"));
+    await vi.waitFor(() => expect(a.sent).toHaveLength(1));
+    a.sent[0]!.answer.reject(lost());
+    await tick();
+    a.page.sync({ ...a, revision: 2, revisionSha256: "b".repeat(64) });
+    if (inForm) pc.hold(failing);
+    a.queue.rulesChanged();
+    await tick();
+    expect(seen(a.queue)).toEqual(inForm ? [] : [["record", "Lisbon", true]]);
+    expect(pc.disk.size).toBe(1);
+    return { pc, a };
+  };
+  const rules = { revision: 2, revisionSha256: "b".repeat(64) };
+
+  it("is still there when its account signs out and in again", async () => {
+    const { pc } = await handedBack();
+    await become(null);
+    await become("A");
+    const again = windowOn(pc, rules);
+    await tick();
+    expect(seen(again.queue)).toEqual([["record", "Lisbon", true]]);
+    expect(pc.disk.size).toBe(1);
+  });
+
+  it("stays away once the person let go of it, though the file could not", async () => {
+    const { pc, a } = await handedBack();
+    pc.hold(failing);
+    const [item] = a.queue.attention();
+    if (item?.kind === "record") a.queue.dismissRecord(item.id);
+    await tick();
+    await become(null);
+    await become("A");
+    const again = windowOn(pc, rules);
+    await tick();
+    expect(seen(again.queue)).toEqual([]);
+    pc.hold();
+    await stay("A", { expired: true });
+    await stay("A");
+    await vi.waitFor(() => expect(pc.disk.size).toBe(0));
+  });
+
+  it("isn't listed as well when a form of the page took it, though the file could not let go of it", async () => {
+    const { pc } = await handedBack(true);
+    await become(null);
+    await become("A");
+    expect(seen(windowOn(pc, rules).queue)).toEqual([]);
+  });
+
+  it("isn't listed twice when another window let go of it, and the file could not", async () => {
+    const { pc } = await handedBack();
+    pc.removed.add([...pc.disk.keys()][0]!);
+    // Every change is saved afresh, and main says this one is gone. Then the disk fails.
+    let saves = 0;
+    pc.hold(async () => (saves++ > 0 ? failing() : undefined));
+    await stay("A", { relay: "new.test" });
+    await tick();
+    await become(null);
+    await become("A");
+    expect(seen(windowOn(pc, rules).queue)).toEqual([["record", "Lisbon", true]]);
+  });
+});
+
 describe("a removal the file never confirmed", () => {
   const owed = async () => {
     const pc = computer(),
@@ -692,6 +792,252 @@ describe("a removal the file never confirmed", () => {
     expect(seen(again.queue)).toEqual([["held", "A's text", false]]);
     expect(again.sent).toHaveLength(0);
     expect(pc.disk.size).toBe(0);
+  });
+});
+
+describe("a signed-out copy that closed", () => {
+  const failing = async () => {
+    throw new Error("EIO");
+  };
+  /** A's changes, then the signed-out copy of them, where `Lisbon` is let go of while the disk fails. */
+  const letGo = async (
+    changes: (a: Opened) => unknown,
+    {
+      expired = false,
+      leaves = true,
+      rules = {},
+    }: { expired?: boolean; leaves?: boolean; rules?: Partial<WriteQueueHost> } = {},
+  ) => {
+    const pc = computer(),
+      a = windowOn(pc, rules);
+    changes(a);
+    await vi.waitFor(() => expect(a.sent).toHaveLength(1));
+    for (let at = 0; at < a.sent.length; at++) {
+      a.sent[at]!.answer.reject(lost());
+      await tick();
+    }
+    if (expired) await stay("A", { expired: true });
+    else await become(null);
+    a.close();
+    const asked: (string | null)[] = [],
+      copy = new WriteQueue(scope, null, true),
+      page = copy.page(),
+      host = {
+        ...a,
+        offline: true,
+        signedOut: true,
+        copyOf: "A",
+        // Main takes a removal for the account that is signed in, or with nobody signed in.
+        saveChanges: async (change: Parameters<Computer["save"]>[0]) => {
+          const { account, expired: out } = listAccount();
+          asked.push(out ? null : account);
+          if (account !== null && account !== "A") throw new Error("other_account");
+          return pc.save(change);
+        },
+      };
+    page.sync(host);
+    const close = page.open();
+    copy.hydrateOfflineWrites(pc.entries());
+    pc.hold(failing);
+    const item = copy
+      .attention()
+      .find((entry) => "write" in entry && valuesOf(entry.write) === "Lisbon");
+    if (item?.kind === "unconfirmed") copy.discard(item.write.id);
+    await tick();
+    if (leaves) close();
+    await tick();
+    return { pc, a, copy, page, host, close, asked };
+  };
+  const restart = async (pc: Computer) => {
+    kill(pc);
+    if (listAccount().account !== "A") await become("A");
+    const again = windowOn(pc);
+    await tick();
+    return again;
+  };
+
+  it.each([false, true])(
+    "gives what it still has to remove to its own account, whose list need not open: session run out %s",
+    async (expired) => {
+      const { pc, asked } = await letGo((a) => a.queue.enqueue(create("Lisbon")), { expired });
+      expect(tableChangesAtRisk()).toEqual([
+        expect.objectContaining({ label: "Settled changes in People" }),
+      ]);
+      const { onSettled } = shell();
+      await tick();
+      asked.length = 0;
+      pc.hold();
+      await (expired ? stay("A") : become("A"));
+      await vi.waitFor(() => expect(pc.disk.size).toBe(0));
+      await tick();
+      // Once, by the account's own queue. Without one, by a new queue under the copy's rules.
+      expect(asked.filter((account) => account === "A")).toHaveLength(expired ? 0 : 1);
+      // The notice the copy's page left goes too.
+      expect(onSettled).toHaveBeenCalledWith(`collection-offline-save:${scope}`);
+      expect(tableChangesAtRisk()).toEqual([]);
+      expect(tableDelivery("w")).toBeNull();
+      const again = await restart(pc);
+      expect(seen(again.queue)).toEqual([]);
+      expect(again.sent).toEqual([]);
+    },
+  );
+
+  it("tells its own account while the disk still fails, until Try again works", async () => {
+    const { pc } = await letGo((a) => a.queue.enqueue(create("Lisbon")), { expired: true });
+    const { onError } = shell();
+    await stay("A");
+    const told = () =>
+      onError.mock.calls.find(([words]) => words.includes("could not remove settled changes"));
+    await vi.waitFor(() => expect(told()).toBeDefined());
+    const [, , retry] = told()!;
+    // The list shows nothing of it and sends nothing.
+    const again = windowOn(pc);
+    await tick();
+    expect(seen(again.queue)).toEqual([]);
+    expect(again.sent).toEqual([]);
+    again.close();
+    pc.hold();
+    retry();
+    await vi.waitFor(() => expect(pc.disk.size).toBe(0));
+    expect(tableChangesAtRisk()).toEqual([]);
+    expect(seen((await restart(pc)).queue)).toEqual([]);
+  });
+
+  it("takes it from the account's own queue too, which still held it", async () => {
+    // The request was out as A signed out, so A's queue kept the change.
+    const pc = computer(),
+      a = windowOn(pc);
+    a.queue.enqueue(create("Lisbon"));
+    await vi.waitFor(() => expect(a.sent).toHaveLength(1));
+    await become(null);
+    const copy = new WriteQueue(scope, null, true),
+      page = copy.page();
+    page.sync({ ...a, offline: true, signedOut: true, copyOf: "A" });
+    const close = page.open();
+    copy.hydrateOfflineWrites(pc.entries());
+    pc.hold(failing);
+    const [item] = copy.attention();
+    if (item?.kind === "unconfirmed") copy.discard(item.write.id);
+    await tick();
+    close();
+    a.sent[0]!.answer.reject(lost());
+    await tick();
+    expect(parkedWork()).not.toEqual([]);
+    await become("A");
+    await tick();
+    expect(seen(windowOn(pc).queue)).toEqual([]);
+  });
+
+  it("asks nothing as another account, and tells it nothing", async () => {
+    const { asked, pc } = await letGo((a) => a.queue.enqueue(create("Lisbon")));
+    const { onError } = shell();
+    asked.length = 0;
+    await become("B");
+    await tick();
+    expect(asked).not.toContain("B");
+    expect(onError).not.toHaveBeenCalled();
+    expect([tableChangesAtRisk(), tableDelivery("w"), parkedWork()]).toEqual([[], null, []]);
+    // B's own list opens on B's own file.
+    pc.disk.clear();
+    pc.hold();
+    expect(seen(windowOn(pc).queue)).toEqual([]);
+  });
+
+  it.each([false, true])(
+    "leaves the changes nobody let go of to its own account, the list's rules changed: %s",
+    async (changed) => {
+      const { pc, copy, page, host, close } = await letGo(
+        (a) => {
+          a.queue.enqueue(create("Lisbon"));
+          a.queue.enqueue(create("Porto"));
+        },
+        { leaves: false },
+      );
+      if (changed) {
+        page.sync({ ...host, revision: 2, fields: [] });
+        copy.rulesChanged();
+        expect(seen(copy)).toEqual([["record", "Porto", true]]);
+      }
+      expect(copy.attention()).toHaveLength(1);
+      close();
+      pc.hold();
+      await become("A");
+      await vi.waitFor(() => expect(pc.entries().map(valuesOf)).toEqual(["Porto"]));
+      await tick();
+      // It shows in the same window, and after a restart.
+      const now = windowOn(pc);
+      await tick();
+      expect(seen(now.queue)).toEqual([["unconfirmed", "Porto"]]);
+      expect(pc.disk.size).toBe(1);
+      expect((await restart(pc)).queue.size).toBe(1);
+    },
+  );
+
+  it("removes no change of which only a part was let go of", async () => {
+    const other = { ...name, fieldId: "other", name: "Other" };
+    const { pc, copy, page, host, close } = await letGo(
+      (a) => {
+        const values = {
+          name: { value: "Porto", under: name },
+          other: { value: "Faro", under: other },
+        };
+        a.queue.enqueue({ ...edit("Porto"), values });
+        a.queue.enqueue(create("Lisbon"));
+      },
+      {
+        leaves: false,
+        rules: {
+          fields: [name, other],
+          operations: operations.map((op) => ({ ...op, fieldIds: ["name", "other"] })),
+        },
+      },
+    );
+    page.sync({ ...host, revision: 2, fields: [] });
+    copy.rulesChanged();
+    expect(copy.attention()).toHaveLength(2);
+    copy.dismiss("1", "other");
+    expect(copy.attention()).toHaveLength(1);
+    close();
+    pc.hold();
+    await become("A");
+    await vi.waitFor(() => expect(pc.disk.size).toBe(1));
+    await tick();
+    expect(pc.entries().map(valuesOf)).toEqual(["Porto"]);
+  });
+
+  it("names no record under another account when the list's rules changed while it was open", async () => {
+    const { copy, page, host, close } = await letGo(
+      (a) => {
+        a.queue.enqueue(edit("Porto"));
+        a.queue.enqueue(create("Lisbon"));
+      },
+      { leaves: false },
+    );
+    page.sync({ ...host, revision: 2, fields: [] });
+    copy.rulesChanged();
+    expect(copy.attention()).not.toEqual([]);
+    close();
+    await become("B");
+    await tick();
+    expect([tableChangesAtRisk(), tableDelivery("w")]).toEqual([[], null]);
+  });
+
+  it("keeps its warning, and tries again, when a sign-in ends with nobody", async () => {
+    const { pc } = await letGo((a) => a.queue.enqueue(create("Lisbon")));
+    expect(tableChangesAtRisk()).toHaveLength(1);
+    pc.hold();
+    const said = { account: null, expired: false, relay: null, changes: 1e6 };
+    hearListAccount({ ...said, answer: 1e6 }, false);
+    await vi.waitFor(() => expect(pc.disk.size).toBe(0));
+    expect(tableChangesAtRisk()).toEqual([]);
+  });
+
+  it("can't keep a change away once dohc closed with the disk still failing: the person is asked", async () => {
+    const { pc } = await letGo((a) => a.queue.enqueue(create("Lisbon")));
+    pc.hold();
+    const again = await restart(pc);
+    expect(seen(again.queue)).toEqual([["unconfirmed", "Lisbon"]]);
+    expect(again.sent).toEqual([]);
   });
 });
 

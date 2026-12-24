@@ -150,6 +150,8 @@ export const OfflineCollectionWritesReadResult = z
     gone: z.array(z.string().uuid()),
     /** Read with nobody signed in: what the page sends to discard one of these changes. */
     copyToken: z.string().optional(),
+    /** The account whose file that was, which alone may let go of a change in it once someone signs in. */
+    copyOf: z.string().optional(),
   })
   .strict();
 
