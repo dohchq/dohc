@@ -457,7 +457,7 @@ export function applyCurrentFileOp(
   opKind: string,
   payloadJson: string,
   relaySeq: number,
-  largeFiles: Pick<LargeFiles, "wasLarge" | "beginsWith" | "holds" | "takenSnapshots">,
+  largeFiles: Pick<LargeFiles, "wasLarge" | "beginsWith" | "holds" | "isAt" | "takenSnapshots">,
   replacesStoredFile: () => boolean = () => false,
 ): LargeFileChange | undefined {
   let parsed: unknown;
@@ -492,8 +492,15 @@ export function applyCurrentFileOp(
         }
       }
       if (!isFree) {
-        // A large file has the name, so a share must not show this one there.
-        if (held && largeFiles.holds(workspaceId, String(held.blob_sha256))) leftOut.push(ordinal);
+        // The name belongs to a file that is large or once was, so a share must not
+        // show this one there. A large one can have come without its object.
+        if (
+          held &&
+          path !== null &&
+          (largeFiles.holds(workspaceId, String(held.blob_sha256)) ||
+            largeFiles.isAt(workspaceId, versionId, path))
+        )
+          leftOut.push(ordinal);
         continue;
       }
       putCurrentFile(statements, {

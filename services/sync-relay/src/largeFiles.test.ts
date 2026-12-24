@@ -768,15 +768,17 @@ describe("access", () => {
   );
 
   it.each([
-    ["same", "with"],
-    ["later", "with"],
-    ["same", "without"],
-    ["later", "without"],
+    ["same", "with", "is"],
+    ["later", "with", "is"],
+    ["same", "without", "is"],
+    ["later", "without", "is"],
+    ["same", "with", "was"],
+    ["later", "with", "was"],
   ])(
-    "shares no small file that a version names where it has a large one (%s operation, %s its id)",
-    async (sent, id) => {
+    "shares no other file that a version names where one is or was large (%s operation, %s its id, %s)",
+    async (sent, id, large) => {
       const { h, now } = await synced();
-      await putBlob(h, OWNER, HOME, "note");
+      for (const small of ["note", "cut"]) await putBlob(h, OWNER, HOME, small);
       const row = (objectId: string | undefined, blobSha256: string) => ({
         path: "docs/clip.mov",
         objectId,
@@ -786,7 +788,8 @@ describe("access", () => {
         latestMomentId: `${objectId}-0`,
         metadata: {},
       });
-      const film = row(id === "with" ? "video" : undefined, file.sha256);
+      const content = large === "is" ? file.sha256 : sha256Hex("cut");
+      const film = row(id === "with" ? "video" : undefined, content);
       const note = row("note", sha256Hex("note"));
       const rows = [{ ...film, path: undefined }, film];
       const version = { versionId: "copy", name: "Copy", kind: "named", createdAtMs: 1 };
@@ -804,8 +807,12 @@ describe("access", () => {
           versionId: "copy",
         });
         const get = (path: string) => h(request(`copy-${access}`, `/sync/shares/${share}${path}`));
-        expect(filesFromLog((await json(await get("/log?since=0"))).ops as RelayOp[])).toEqual([]);
+        const { ops } = await json(await get("/log?since=0"));
+        const shown = filesFromLog(ops as RelayOp[]).map(({ path }) => path);
+        expect(shown).toEqual(large === "is" ? [] : ["docs/clip.mov"]);
+        expect(JSON.stringify(ops)).not.toContain(sha256Hex("note"));
         expect((await get(`/blobs/${sha256Hex("note")}`)).status).toBe(404);
+        expect((await get(`/blobs/${sha256Hex("cut")}`)).status).toBe(large === "is" ? 404 : 200);
       }
     },
   );
