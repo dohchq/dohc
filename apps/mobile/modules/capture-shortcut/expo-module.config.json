@@ -4,6 +4,6 @@
     "appDelegateSubscribers": ["CaptureShortcutSubscriber"]
   },
   "android": {
-    "modules": []
+    "modules": ["app.dohc.captureshortcut.SharedTextModule"]
   }
 }
