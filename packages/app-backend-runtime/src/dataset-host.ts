@@ -2470,6 +2470,10 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
         ...(archived ? { operations: [] } : {}),
       };
     },
+    /** Which run of saved changes the Collection is on. Restoring it starts another. For a caller already let in. */
+    hostEpoch(raw: DatasetScope): string {
+      return journal.head(scope(raw), () => undefined).cursor.hostEpoch;
+    },
     /** Every Collection the store keeps in the workspace, archived and still importing included. */
     keptDatasetIds(context: Context, raw: { workspaceId: string }): string[] {
       const workspaceId = text(raw.workspaceId);

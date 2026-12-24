@@ -68,6 +68,7 @@ function SettingsScreen() {
     drafts,
     tappedReplies,
     pageDrafts,
+    keptChanges,
     unsentCaptures,
     workspaces,
     reloadWorkspaces,
@@ -111,10 +112,11 @@ function SettingsScreen() {
   const signOut = useCallback(async () => {
     // Asked again after, as one can reach its draft, or be tapped, while the drafts are counted.
     const unplaced = tappedReplies.unplaced();
-    const [sketches, unsent, pages] = await Promise.all([
+    const [sketches, unsent, pages, listChanges] = await Promise.all([
       sketchDrafts.count(signIn).catch(() => null),
       drafts.count(signIn).catch(() => null),
       pageDrafts.count(signIn).catch(() => null),
+      keptChanges.count(signIn).catch(() => null),
     ]);
     const counts = unplaced || tappedReplies.unplaced() ? null : outbox.signOutCounts();
     const captures = captureQueue.signOutCount();
@@ -127,6 +129,7 @@ function SettingsScreen() {
           captures === null ? null : captures + countUnsent(unsentCaptures, signIn),
           sketches,
           pages,
+          listChanges,
         );
     if (
       await confirm({
@@ -142,6 +145,7 @@ function SettingsScreen() {
   }, [
     captureQueue,
     drafts,
+    keptChanges,
     leave,
     outbox,
     pageDrafts,

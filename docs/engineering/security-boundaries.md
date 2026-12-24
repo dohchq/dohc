@@ -782,6 +782,39 @@ the request and its original key in memory until the person retries, discards
 it or leaves the session. It never queues a retry on disk. After the app
 quits, check the list before creating the same record again.
 
+## A phone keeps unconfirmed changes to the owner's lists
+
+In a home the account owns, the phone stores an edit or a new record in its own
+database, with the account, server and workspace it belongs to, and then sends
+it. If the first save fails or takes longer than two seconds, the phone sends
+the change anyway and says to keep dohc open. A stored change stays until the
+server confirms it or the person discards it, and shows only in that account's
+workspace. Sign out says how many there are and deletes them. The phone never
+sends one again by itself: Try again repeats the identical request and key. A
+change with a file isn't stored, and the phone says so. Neither are deletions,
+Undo, or text that hasn't been submitted.
+
+A server names each list's history, and restoring the list starts another. A
+change names the history it was made in, and the server refuses it under any
+other. When the phone holds a change from another history, or an earlier server
+stops naming one, it sends nothing. The person checks the list, then enters the
+change again or discards it. An editor or new-record form also remembers the
+history it opened under, and asks before sending to a list restored since. When
+a change names no history, Try again asks first. Entering an unsent change again
+asks when the change or its server names none. Once an unsent change is gone, an
+editor or form that opened on it or sent it sends nothing more, and Discard
+inside a new-record form closes the form.
+
+An unsent change shows on its own list and record. Home keeps a row for a list
+the server no longer names while the phone holds an unsent change to it.
+
+One case is an accepted limit. If a form opens against a server that doesn't
+name histories, and the server is upgraded and the list restored while the form
+is open, its first send goes without asking.
+
+See the [kept change tests](../../apps/mobile/src/collections/keptChanges.test.ts)
+and the [phone Collection tests](../../services/sync-relay/src/phoneCollections.test.ts).
+
 ## A phone lists only the workspaces its account owns
 
 The phone lists the workspaces its account owns (`GET /sync/account/workspaces`).

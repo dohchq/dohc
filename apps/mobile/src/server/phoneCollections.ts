@@ -64,7 +64,15 @@ export interface RulesStamp {
   readonly revisionSha256: string;
 }
 
-export interface CollectionDescription extends PhoneCollection, RulesStamp {
+/**
+ * Which history of a list's records an answer is of, or a change was made in. Restoring the list starts another. Absent
+ * from a server that doesn't name one.
+ */
+export interface HistoryStamp {
+  readonly history?: string;
+}
+
+export interface CollectionDescription extends PhoneCollection, RulesStamp, HistoryStamp {
   readonly tables: readonly CollectionTable[];
 }
 
@@ -85,7 +93,7 @@ export interface CollectionRecord {
   readonly values: Readonly<Record<string, RecordValue>>;
 }
 
-export interface FieldChange extends RulesStamp {
+export interface FieldChange extends RulesStamp, HistoryStamp {
   readonly datasetId: string;
   readonly tableId: string;
   readonly recordId: RecordId;
@@ -96,14 +104,14 @@ export interface FieldChange extends RulesStamp {
   readonly idempotencyKey: string;
 }
 
-export interface RecordCreate extends RulesStamp {
+export interface RecordCreate extends RulesStamp, HistoryStamp {
   readonly datasetId: string;
   readonly tableId: string;
   readonly idempotencyKey: string;
   readonly values?: Readonly<Record<string, RecordValue>>;
 }
 
-export interface RecordDelete extends Omit<RecordCreate, "values"> {
+export interface RecordDelete extends Omit<RecordCreate, "values" | "history"> {
   readonly recordId: RecordId;
   readonly expectedVersion: number;
 }
@@ -157,6 +165,9 @@ export type WriteRefusal =
   /** It named rules the Collection has replaced, so it never ran. */
   | { readonly kind: "rulesChanged" };
 
+/** The change named a history the list no longer has, so the server didn't run it, or can't say whether it stands. */
+export type HistoryChanged = { readonly kind: "historyChanged" };
+
 export type ChangeAnswer =
   /** `priorValue` is absent when the edit gave none, so nothing can undo it. */
   | {
@@ -179,6 +190,7 @@ export interface RecordCursor {
 export type RecordPage =
   | {
       readonly status: "ready";
+      readonly history?: string;
       readonly rows: readonly CollectionRecord[];
       readonly next: RecordCursor | null;
       readonly files: Readonly<Record<string, string>>;
@@ -289,16 +301,26 @@ function readTable(item: unknown): CollectionTable | null {
   };
 }
 
+/** The history an answer names: `{}` when it names none, or null when what it names isn't one. */
+const readHistory = ({ history }: Readonly<Record<string, unknown>>): HistoryStamp | null =>
+  history === undefined
+    ? {}
+    : text(history, 64) && /^[0-9a-f]{64}$/.test(history)
+      ? { history }
+      : null;
+
 export function readDescription(result: unknown, datasetId: string): CollectionDescription | null {
   const collection = parse(PhoneCollection, result);
   if (!collection || !isFields(result) || collection.datasetId !== datasetId) return null;
   const tables = each(result.tables, readTable);
   const { revision, revisionSha256 } = result;
+  const history = readHistory(result);
   return tables &&
+    history &&
     isCount(revision) &&
     text(revisionSha256, 64) &&
     /^[0-9a-f]{64}$/.test(revisionSha256)
-    ? { ...collection, revision, revisionSha256, tables }
+    ? { ...collection, ...history, revision, revisionSha256, tables }
     : null;
 }
 
@@ -316,6 +338,9 @@ function readWrite<T>(
       : null;
   return isFields(saved) ? readSaved(saved) : null;
 }
+
+const readHistoryChanged = (result: unknown): HistoryChanged | null =>
+  isFields(result) && result.historyChanged === true ? { kind: "historyChanged" } : null;
 
 export const readChangeAnswer = (result: unknown): ChangeAnswer | null =>
   readWrite(result, (saved) =>
@@ -421,8 +446,9 @@ export function readPage(result: unknown, table: CollectionTable): RecordPage | 
   for (const [fileId, name] of Object.entries(result.files))
     if (text(name, 1024)) files[fileId] = name;
   const relations = readRelationLabels(result.relations);
-  return rows && next !== undefined && relations
-    ? { status: "ready", rows, next, files, relations }
+  const history = readHistory(result);
+  return rows && next !== undefined && relations && history
+    ? { status: "ready", ...history, rows, next, files, relations }
     : null;
 }
 
@@ -496,6 +522,7 @@ export function collectionOperations(
           record: CollectionRecord | null;
           files: Readonly<Record<string, string>>;
           relations: RelationLabels;
+          history?: string;
         } | null => {
           const page = readPage(result, table);
           if (page?.status !== "ready" || page.rows.length > 1) return null;
@@ -504,6 +531,7 @@ export function collectionOperations(
             record: record && record.id === id ? record : null,
             files: page.files,
             relations: page.relations,
+            ...(page.history ? { history: page.history } : {}),
           };
         },
       ),
@@ -523,9 +551,21 @@ export function collectionOperations(
         requestSignal ? AbortSignal.any([signal, requestSignal]) : signal,
       ),
 
-    change: (change: FieldChange) => run("collectionEdit", change, readChangeAnswer),
+    change: (change: FieldChange) =>
+      run(
+        "collectionEdit",
+        change,
+        (result): ChangeAnswer | HistoryChanged | null =>
+          readHistoryChanged(result) ?? readChangeAnswer(result),
+      ),
 
-    create: (create: RecordCreate) => run("collectionCreate", create, readCreateAnswer),
+    create: (create: RecordCreate) =>
+      run(
+        "collectionCreate",
+        create,
+        (result): CreateAnswer | HistoryChanged | null =>
+          readHistoryChanged(result) ?? readCreateAnswer(result),
+      ),
 
     remove: (remove: RecordDelete) => run("collectionDelete", remove, readDeleteAnswer),
 

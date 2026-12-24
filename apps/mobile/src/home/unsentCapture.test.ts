@@ -100,7 +100,13 @@ it("counts the form Sign out deletes, once, and leaves another account's", () =>
   keepUnsent(forms, queue, ana, photo, forms.epoch);
   keepUnsent(forms, queue, ben, photo, forms.epoch);
   expect(countUnsent(forms, ana)).toBe(1);
-  const words = accountWords.signOutBody({ unsent: 0, maySend: 0 }, countUnsent(forms, ana), 0, 0);
+  const words = accountWords.signOutBody(
+    { unsent: 0, maySend: 0 },
+    countUnsent(forms, ana),
+    0,
+    0,
+    0,
+  );
   expect(words).toBe("1 note or photo for Incoming hasn't been sent. Signing out deletes it.");
   forms.clear([ana]);
   expect([countUnsent(forms, ana), countUnsent(forms, ben)]).toEqual([0, 1]);
