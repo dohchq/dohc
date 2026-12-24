@@ -1138,50 +1138,13 @@ function Desk({
   const filesUnsettled =
     filesPending || firstRead.current.again || listed === firstRead.current.overtaken;
   const { retry: readFiles } = existing;
-  // The list can be older or newer than the last change to a drawing, so the
-  // canvases kept open look theirs up by name. Text, so that the same answers
-  // again repaint nothing.
-  const inkPaths = useRef<readonly string[]>([]);
-  const inkFiles = useWorkspaceQuery(session, {
-    key: "ink",
-    manual: true,
-    load: async () =>
-      JSON.stringify(
-        await Promise.all(
-          inkPaths.current.map(async (filePath) => [
-            filePath,
-            (await bridge().listWorkspaceFiles({ workspaceId, filePath })).files.length > 0,
-          ]),
-        ),
-      ),
-  });
-  const { retry: readInk } = inkFiles;
-  // Looks again after a change to any of these paths, or to any at all.
-  const lookForInk = useMemo(() => {
-    let looking = false;
-    let again = false;
-    return async (changed?: readonly string[]) => {
-      if (changed && !changed.some((path) => inkPaths.current.includes(path))) return;
-      again = true;
-      // One look at a time, so changes that keep coming can't keep it from ending.
-      if (looking) return;
-      looking = true;
-      while (again) {
-        again = false;
-        await readInk();
-      }
-      looking = false;
-    };
-  }, [readInk]);
   const refresh = useCallback(async () => {
-    void lookForInk();
     const first = firstRead.current;
     first.again = first.running;
     if (!first.running) return readFiles();
-  }, [readFiles, lookForInk]);
+  }, [readFiles]);
   useLayoutEffect(() => {
     if (!listed) return;
-    void lookForInk();
     const first = firstRead.current;
     if (first.settled) return;
     // The read that follows can name a canvas added during this one.
@@ -1596,7 +1559,6 @@ function Desk({
       if (!activityAffectsFiles(e)) return;
       refreshLayouts(e.paths);
       const paths = e.paths?.filter((p) => !markerId(p));
-      void lookForInk(paths);
       const shown = new Set<string>();
       for (const s of sources.current.values()) if (s.kind === "file") shown.add(s.path);
       // Activity without paths, such as an oversized burst or a resync, may have
@@ -1627,7 +1589,7 @@ function Desk({
       stop();
       refs.cancel();
     };
-  }, [workspaceId, listing, refreshLayouts, lookup.retry, present.retry, lookForInk]);
+  }, [workspaceId, listing, refreshLayouts, lookup.retry, present.retry]);
   useEffect(() => {
     try {
       localStorage.setItem(localKey, JSON.stringify(prefs));
@@ -2387,17 +2349,7 @@ function Desk({
     () => new Set(files.flatMap((f) => (f.kind === "file" ? [f.path] : []))),
     [files],
   );
-  inkPaths.current = visited.map((r) => inkPath(canvasFolder(r.layout.id)));
-  useLayoutEffect(() => void lookForInk(), [lookForInk, id, inkPaths.current.join()]);
-  // An open canvas keeps its last answer until the next, and forgets it on closing.
-  const inkFound = useRef(new Map<string, boolean>());
-  const looked: [string, boolean][] = JSON.parse(inkFiles.value ?? "[]");
-  inkFound.current = new Map(
-    [...inkFound.current, ...looked].filter(([ink]) => inkPaths.current.includes(ink)),
-  );
-  // Undefined until it is known whether the canvas has a drawing.
-  const hasInk = (ink: string) =>
-    inkFound.current.get(ink) ?? (filePaths.has(ink) || (filesUnsettled ? undefined : false));
+  const hasInk = !!path && filePaths.has(path);
   // Points an unavailable widget at the source chosen in its place, such as
   // a file renamed or moved outside dohc. The widget keeps its spot and view.
   async function pointWidgetAt(target: { canvas: string; card: string }, chosen: Source) {
@@ -2703,6 +2655,7 @@ function Desk({
     context,
     edit,
     show,
+    active,
     setActive,
     setExpanded,
     setRunning,
@@ -2863,7 +2816,7 @@ function Desk({
         const canvas = record.layout.id;
         const visible = canvas === id;
         const warmHere = visible || warmCanvases.includes(canvas) || unsavedInk.includes(canvas);
-        const inkHere = hasInk(inkPath(canvasFolder(canvas)));
+        const inkHere = visible ? hasInk : filePaths.has(inkPath(canvasFolder(canvas)));
         const openingAppHere =
           openingApp && openingApp.key.startsWith(canvas + "/") ? openingApp : undefined;
         return (
@@ -3101,7 +3054,7 @@ function Desk({
               aria-label="Draw on canvas"
               title="Draw on canvas"
               aria-pressed={drawing === id}
-              disabled={!path || hasInk(path) === undefined}
+              disabled={filesPending}
               onClick={() => setDrawing(drawing === id ? undefined : id)}
             >
               <PenLine size={16} />
@@ -3662,6 +3615,7 @@ interface LayerDeskBridge {
   context: (record: CanvasRecord) => CanvasContext;
   edit: (canvas: string, update: (layout: Layout) => Layout) => boolean;
   show: (next: Sheet) => void;
+  active: string | null;
   setActive: Dispatch<SetStateAction<string | null>>;
   setExpanded: Dispatch<SetStateAction<string | null>>;
   setRunning: Dispatch<SetStateAction<View[]>>;
@@ -3721,7 +3675,7 @@ type CanvasLayerProps = {
   expandedId: string | null;
   drawingHere: boolean;
   drawHere: boolean;
-  inkHere: boolean | undefined;
+  inkHere: boolean;
   canAsk: boolean;
   canExitFocus: boolean;
   localThreads: readonly CanvasThreadLink[] | undefined;
@@ -3918,7 +3872,8 @@ const CanvasLayer = memo(function CanvasLayer({
   if (drawingHere && !drew) setDrew(true);
   const ink = useMemo(
     () =>
-      warmHere && drawHere && inkHere !== undefined && (inkHere || drew)
+      // Until the files are read, a drawing may be there that isn't known of.
+      warmHere && drawHere && !filesPending && (inkHere || drew)
         ? {
             ctx: contextForCard,
             active: drawingHere && !expandedId,
@@ -3927,7 +3882,10 @@ const CanvasLayer = memo(function CanvasLayer({
             dark: style === "Dusk",
             onReady: () => {
               const d = deskRef.current;
-              if (visible && !d.position.current && !expandedId) d.stage.current?.restore(null);
+              // A drawing can come long after the canvas. It must not move the
+              // view under someone already using a widget.
+              if (visible && !d.position.current && !d.active && !expandedId)
+                d.stage.current?.restore(null);
             },
             close: () => deskRef.current.setDrawing(undefined),
             onUnsaved: (unsaved: boolean) => onUnsavedInk(record.layout.id, unsaved),
@@ -3937,6 +3895,7 @@ const CanvasLayer = memo(function CanvasLayer({
     [
       warmHere,
       drawHere,
+      filesPending,
       inkHere,
       drew,
       drawingHere,

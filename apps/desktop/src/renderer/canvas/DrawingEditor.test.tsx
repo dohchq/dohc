@@ -174,6 +174,28 @@ it("says when the first marks are gone again before they were saved", async () =
   expect(onFirst).toHaveBeenLastCalledWith([], false);
 });
 
+it("adds the first marks to a drawing that arrives before they have a file", async () => {
+  const synced = mark("ellipse", { x: 900, y: 0 });
+  const arriving = liveInk(doc, folder);
+  arriving.write([synced]);
+  const { rerender } = render(stage(null));
+  const box = mark("rectangle");
+  await draw(box);
+  await act(async () => rerender(stage(arriving)));
+  const both = [box.id, synced.id].sort();
+  expect(
+    arriving
+      .current()
+      .map((e) => e.id)
+      .sort(),
+  ).toEqual(both);
+  expect(
+    inEditor()
+      .map((e) => e.id)
+      .sort(),
+  ).toEqual(both);
+});
+
 it("saves marks moved with the arrow keys", async () => {
   const session = liveInk(doc, folder);
   const box = mark("rectangle", { y: 300 });
