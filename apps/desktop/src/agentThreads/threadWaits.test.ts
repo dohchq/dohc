@@ -1045,7 +1045,7 @@ it("says something may be missing once a child's own link is gone, until its par
 });
 
 it("goes through every thread after an answer here, since an older list may not name what is left", async () => {
-  const { t3, put, ask, canvas, start, state } = await setup();
+  const { put, ask, canvas, start, state } = await setup();
   ask("a", "q1", "q2");
   put("a", { updatedAtMs: 1_700_000_000_000 });
   for (let i = 0; i < 4; i++) put(`other-${i}`, { updatedAtMs: 1_700_000_100_000 + i });
