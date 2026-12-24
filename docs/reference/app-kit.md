@@ -11,7 +11,7 @@ Start with the [smallest working example](#minimal-example) or find an import be
 | `react`, `react/jsx-runtime` | React 19 hooks and JSX runtime |
 | `react-dom`, `react-dom/client` | ReactDOM (`createRoot`, `createPortal`) |
 | `dohc/app` | MessageChannel backend client, hooks, and host helpers (`AppProvider`, `useApp`, `useDatasetQuery`, `useDatasetPages`, `useDatasetMutation`, `createAppClient`, `mutationKey`, `appBudget`, `copyText`, `print`, `notice`, `useAppUser`, `AppBackendError`) |
-| `dohc/ui` | Optional light and dark themed layout, data, and form components (`AppShell`, `PageHeader`, `Grid`, `Stack`, `Card`, `StatCard`, `Tabs`, `DataTable`, `Badge`, `ProgressBar`, `Callout`, `EmptyState`, `Skeleton`, `Button`, `Field`, `Input`, `Select`, `Textarea`, `DateField`, `Checkbox`, `Modal`, plus currency/number/percent/date formatters). `Button`, `Checkbox`, `Input`, `Select`, and `Textarea` accept `ref`. `Tone` supports `"neutral"`, `"info"`, `"success"`, `"warning"`, and `"danger"`. `Badge` supports `dot`, `Button` supports `loading` and `iconOnly`, `Field` supports `required` and wires `aria-invalid` on errors, `Checkbox` supports `description`, and `Modal` supports `description` and `size` (`"sm" \| "md" \| "lg"`). `DateField` takes and returns `YYYY-MM-DD`, with optional `min` and `max`: ArrowUp and ArrowDown step one day, and `onChange` gets `""` while the text is not a real date inside the bounds |
+| `dohc/ui` | Optional light and dark themed layout, data, and form components (`AppShell`, `PageHeader`, `Grid`, `Stack`, `Card`, `StatCard`, `Tabs`, `DataTable`, `Badge`, `ProgressBar`, `Callout`, `EmptyState`, `Skeleton`, `Button`, `Field`, `Input`, `Select`, `Textarea`, `DateField`, `Checkbox`, `Modal`, plus currency/number/percent/date formatters). `playEffect` marks a change, a finished action, or a refusal ([Effects](#effects)). `Button`, `Checkbox`, `Input`, `Select`, and `Textarea` accept `ref`. `Tone` supports `"neutral"`, `"info"`, `"success"`, `"warning"`, and `"danger"`. `Badge` supports `dot`, `Button` supports `loading` and `iconOnly`, `Field` supports `required` and wires `aria-invalid` on errors, `Checkbox` supports `description`, and `Modal` supports `description` and `size` (`"sm" \| "md" \| "lg"`). `DateField` takes and returns `YYYY-MM-DD`, with optional `min` and `max`: ArrowUp and ArrowDown step one day, and `onChange` gets `""` while the text is not a real date inside the bounds |
 | `dohc/charts` | Responsive SVG charts with light and dark tokens: interactive `LineChart`, `BarChart`, and `DonutChart` (single-tab-stop arrow-key navigation), plus non-interactive `Sparkline`. `LineChart` supports `curve="smooth"` (default `"linear"`) and `markerIndex`, which draws a rule at one label, such as a replay's current step |
 | `dohc/icons` | A curated set of [Lucide](https://lucide.dev) icons as React components (for example `Plus`, `Trash2`, `X`, `ZoomIn`, `PanelRight`, `Play`, `Receipt`, `CalendarDays`). Only the icons an app imports end up in its bundle |
 | `dohc/money` | Exact money in whole minor units (cents): `formatCents(123400, { currency: "EUR", locale: "de-DE" })` gives `1.234,00 €` without floating-point rounding, and `parseCents("$1,234.50")` gives `123450`, or `null` for text that isn't an exact amount |
@@ -136,6 +136,45 @@ createRoot(document.getElementById("root")!).render(
 ```
 
 When a reload fails, `data` and `revision` keep the last good answer and `error` says why, so a page that calls `reload()` on a timer keeps showing data through one failed request. `data` clears when the operation, input, or Collection changes.
+
+## Effects
+
+dohc marks a change, a finished action, and a refusal with short effects on its canvas and lists. `dohc/ui` has the same three for your app. They are opt-in: an app that uses none of them looks as it did before.
+
+**The one rule:** play an effect only for something that really happened, on the thing it happened to. Never play one on load, on a timer, or to draw attention. An effect adds to the words on screen, such as an error message, and never replaces them.
+
+| Effect | Means | Looks like |
+| --- | --- | --- |
+| `"changed"` | Someone or something else changed this value | One soft tint that fades in 0.9 s |
+| `"done"` | The action the person took here finished | A quick settle into place |
+| `"refused"` | The action the person took here was refused | A shake of a few pixels |
+
+With reduced motion, each one holds a still tint or outline for 1.5 s instead.
+
+```tsx
+import { useDatasetMutation, useDatasetQuery } from "dohc/app";
+import { Button, DataTable, Field, Input, playEffect } from "dohc/ui";
+
+const expenses = useDatasetQuery<ExpenseRow[]>("listExpenses");
+
+// Marks the cells that differ when someone else changes the list.
+<DataTable rows={expenses.data ?? []} outsideChanges={expenses.outsideChanges} {...table} />;
+
+// Shakes the control each time `refusals` goes up. Raise it when a submit is refused because of this field.
+<Field label="Amount" error={error} refusal={refusals}>
+  <Input value={amount} onChange={(event) => setAmount(event.target.value)} />
+</Field>;
+
+// Anything else: pass the element.
+playEffect(saveButton.current, "done");
+```
+
+- `outsideChanges`, from `useDatasetQuery` and `useDatasetPages`, is a number that goes up when a newer answer holds a change this app did not make itself. The first answer never counts, and it waits for a write that is still out.
+- An outside change can leave this query's answer the same, because it counts any change to the Collection. `DataTable` compares the rows and marks only what differs. Compare your own values the same way before you call `playEffect(element, "changed")`.
+- `DataTable` marks a whole row when it is new, or when no column's `sortValue` or `key` shows the difference. It marks the table once when more than 6 cells or rows differ, or when rows were only removed.
+- Pass `playEffect` one small element, such as a value, a button, or a row. A `"changed"` tint on an input or image marks the box around it.
+- A `"changed"` effect that lands while the app's page is hidden plays once when the page is visible again.
+- Override `--kit-changed` to use another tint.
 
 ## Paged reads
 

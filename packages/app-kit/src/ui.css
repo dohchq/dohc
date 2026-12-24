@@ -877,6 +877,27 @@
     }
   }
 
+  :where([data-kit-changed]) {
+    position: relative;
+  }
+
+  [data-kit-changed]::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    background: var(--kit-changed);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  @media (forced-colors: active) {
+    [data-kit-changed]::after {
+      forced-color-adjust: none;
+      background: Highlight;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .kit-btn,
     .kit-progress-fill,

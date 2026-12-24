@@ -1,6 +1,6 @@
-import { useMemo, useState, type FormEvent } from "react";
+import { useMemo, useRef, useState, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
-import { AppProvider, useDatasetMutation, useDatasetQuery } from "dohc/app";
+import { AppProvider, isAppBackendError, useDatasetMutation, useDatasetQuery } from "dohc/app";
 import {
   AppShell,
   Badge,
@@ -19,6 +19,7 @@ import {
   StatCard,
   Tabs,
   formatCurrency,
+  playEffect,
 } from "dohc/ui";
 import { BarChart, Sparkline } from "dohc/charts";
 
@@ -85,6 +86,15 @@ export function PersonalControlTower() {
   const [effort, setEffort] = useState("Moderate");
   const [wrkNotes, setWrkNotes] = useState("");
 
+  const addExpenseButton = useRef<HTMLButtonElement>(null);
+  const logWorkoutButton = useRef<HTMLButtonElement>(null);
+  // How often each refusal came back, so the field it is about shakes.
+  const [refusals, setRefusals] = useState<Record<string, number>>({});
+  const countRefusal = (error: unknown) => {
+    const code = isAppBackendError(error) ? error.refusal?.code : undefined;
+    if (code) setRefusals((counts) => ({ ...counts, [code]: (counts[code] ?? 0) + 1 }));
+  };
+
   const expenseRows = expenses.data ?? [];
   const workoutRows = workouts.data ?? [];
 
@@ -128,9 +138,10 @@ export function PersonalControlTower() {
       setAmount("");
       setExpNote("");
       setExpenseModal(false);
+      playEffect(addExpenseButton.current, "done");
       expenses.reload();
-    } catch {
-      return;
+    } catch (error) {
+      countRefusal(error);
     }
   };
 
@@ -148,9 +159,10 @@ export function PersonalControlTower() {
       setMinutes("30");
       setWrkNotes("");
       setWorkoutModal(false);
+      playEffect(logWorkoutButton.current, "done");
       workouts.reload();
-    } catch {
-      return;
+    } catch (error) {
+      countRefusal(error);
     }
   };
 
@@ -162,10 +174,14 @@ export function PersonalControlTower() {
         subtitle="Track spending and workouts in one local workspace."
         actions={
           <div style={{ display: "flex", gap: 8 }}>
-            <Button variant="secondary" onClick={() => setWorkoutModal(true)}>
+            <Button
+              ref={logWorkoutButton}
+              variant="secondary"
+              onClick={() => setWorkoutModal(true)}
+            >
               Log workout
             </Button>
-            <Button variant="primary" onClick={() => setExpenseModal(true)}>
+            <Button ref={addExpenseButton} variant="primary" onClick={() => setExpenseModal(true)}>
               Add expense
             </Button>
           </div>
@@ -285,6 +301,7 @@ export function PersonalControlTower() {
                 content: (
                   <DataTable
                     rows={expenseRows}
+                    outsideChanges={expenses.outsideChanges}
                     rowKey={(row) => row.id}
                     loading={expenses.loading && expenseRows.length === 0}
                     emptyTitle="No expenses logged"
@@ -332,6 +349,7 @@ export function PersonalControlTower() {
                 content: (
                   <DataTable
                     rows={workoutRows}
+                    outsideChanges={workouts.outsideChanges}
                     rowKey={(row) => row.id}
                     loading={workouts.loading && workoutRows.length === 0}
                     emptyTitle="No workouts logged"
@@ -416,7 +434,7 @@ export function PersonalControlTower() {
                 required
               />
             </Field>
-            <Field label="Merchant" htmlFor="exp-merchant">
+            <Field label="Merchant" htmlFor="exp-merchant" refusal={refusals.invalid_merchant}>
               <Input
                 id="exp-merchant"
                 value={merchant}
@@ -438,7 +456,7 @@ export function PersonalControlTower() {
                 ))}
               </Select>
             </Field>
-            <Field label="Amount" htmlFor="exp-amount">
+            <Field label="Amount" htmlFor="exp-amount" refusal={refusals.invalid_amount}>
               <Input
                 id="exp-amount"
                 type="number"

@@ -52,6 +52,16 @@ New apps from `dohc_create_app` start with plain React and `src/styles.css`, wit
 
 - **Tailwind CSS is built in.** Start a stylesheet with `@import "tailwindcss";` to use Tailwind 4 utilities. Write class names whole (`bg-red-500`, not `` `bg-${color}-500` ``). Customize with `@theme`, `@utility`, and `@custom-variant`; `@plugin`, `@config`, and `@source` are refused. `dark:` follows `prefers-color-scheme`. Utilities restyle `dohc/ui` controls through `className`.
 
+### Showing changes, results, and refusals
+
+`dohc/ui` has the three short effects dohc uses itself, with reduced motion handled. Use them instead of designing your own motion:
+
+- Someone else changed the data: pass `outsideChanges` from `useDatasetQuery` to `<DataTable outsideChanges>`, or call `playEffect(element, "changed")` on the value that differs.
+- The person's action finished: `playEffect(element, "done")`.
+- The person's action was refused: raise `<Field refusal={count}>`, or call `playEffect(element, "refused")`. Keep the error text.
+
+**One rule:** only for something that really happened, on the thing it happened to. Never on load, on a timer, or to draw attention.
+
 ## Calling Collection operations (`dohc-app-channel`)
 
 The host delivers one `MessagePort` to the app window on load. Wait for `{ kind: "dohc-app-channel", version: 1 }` and send `backend.invoke` messages on that port. Give each request a timeout, and refresh when the port posts `{ kind: "dataset.changed", dataset, revision }` after someone else changes the Collection:

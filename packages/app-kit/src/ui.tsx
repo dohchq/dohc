@@ -16,6 +16,9 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { playEffect } from "./effects";
+
+export { playEffect, type Effect } from "./effects";
 
 export type Tone = "neutral" | "info" | "success" | "warning" | "danger";
 
@@ -451,14 +454,34 @@ export interface FieldProps {
   readonly htmlFor?: string;
   readonly hint?: string;
   readonly error?: string;
+  /** Raise it each time a submit is refused because of this field, and its control shakes once. */
+  readonly refusal?: number;
   readonly required?: boolean;
   readonly children: ReactNode;
 }
 
 const NON_CONTROL_TAGS = new Set(["div", "span", "section", "fieldset", "p", "ul", "ol"]);
 
-export function Field({ label, htmlFor, hint, error, required = false, children }: FieldProps) {
+export function Field({
+  label,
+  htmlFor,
+  hint,
+  error,
+  refusal = 0,
+  required = false,
+  children,
+}: FieldProps) {
   const messageId = useId();
+  const field = useRef<HTMLDivElement>(null);
+  const refusals = useRef(refusal);
+  useEffect(() => {
+    if (refusal > refusals.current)
+      playEffect(
+        field.current?.querySelector("input, select, textarea, button") ?? field.current,
+        "refused",
+      );
+    refusals.current = refusal;
+  }, [refusal]);
   let enhancedChildren = children;
   if (
     isValidElement<{
@@ -488,7 +511,7 @@ export function Field({ label, htmlFor, hint, error, required = false, children 
   }
 
   return (
-    <div className="kit-field">
+    <div ref={field} className="kit-field">
       <label className={cx("kit-field-label", required && "kit-field-required")} htmlFor={htmlFor}>
         {label}
       </label>
@@ -827,6 +850,28 @@ export interface DataTableProps<T> {
   readonly emptyTitle?: string;
   readonly emptyDescription?: string;
   readonly onRowClick?: (row: T) => void;
+  /** `outsideChanges` of the query these rows come from. When it goes up, the cells that differ are marked. */
+  readonly outsideChanges?: number;
+}
+
+const MAX_MARKS = 6;
+
+function cellValue<T>(row: T, column: DataTableColumn<T>): unknown {
+  return column.sortValue ? column.sortValue(row) : (row as Record<string, unknown>)[column.key];
+}
+
+/** Compares the data in two rows. Functions and elements an app keeps in a row are not data. */
+function sameData(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b) || (typeof a === "function" && typeof b === "function")) return true;
+  if (typeof a !== "object" || typeof b !== "object" || !a || !b) return false;
+  if (isValidElement(a) && isValidElement(b)) return true;
+  if (a instanceof Date && b instanceof Date) return a.getTime() === b.getTime();
+  const [left, right] = [a as Record<string, unknown>, b as Record<string, unknown>];
+  const keys = Object.keys(left);
+  return (
+    keys.length === Object.keys(right).length &&
+    keys.every((key) => sameData(left[key], right[key]))
+  );
 }
 
 const INTERACTIVE_CELL_SELECTOR =
@@ -843,7 +888,11 @@ export function DataTable<T>({
   emptyTitle = "Nothing here yet",
   emptyDescription,
   onRowClick,
+  outsideChanges,
 }: DataTableProps<T>) {
+  const list = useRef<HTMLDivElement>(null);
+  const table = useRef<HTMLTableElement>(null);
+  const shown = useRef({ rows, before: rows, outsideChanges });
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState<{ key: string; direction: "asc" | "desc" } | null>(null);
 
@@ -858,9 +907,7 @@ export function DataTable<T>({
               ? searchText(row)
               : columns
                   .map((column) => {
-                    const value = column.sortValue
-                      ? column.sortValue(row)
-                      : (row as Record<string, unknown>)[column.key];
+                    const value = cellValue(row, column);
                     return value === null || value === undefined ? "" : String(value);
                   })
                   .join(" ")
@@ -876,8 +923,7 @@ export function DataTable<T>({
     if (!sort) return filtered;
     const column = columns.find((item) => item.key === sort.key);
     if (!column) return filtered;
-    const read = (row: T) =>
-      column.sortValue ? column.sortValue(row) : (row as Record<string, unknown>)[column.key];
+    const read = (row: T) => cellValue(row, column) as string | number | null | undefined;
     return filtered.sort((a, b) => {
       const av = read(a);
       const bv = read(b);
@@ -892,6 +938,36 @@ export function DataTable<T>({
     });
   }, [columns, haystacks, rows, sort, trimmed]);
 
+  useLayoutEffect(() => {
+    const last = shown.current;
+    // The count can go up after the rows did, or with the same rows read again.
+    const before =
+      last.rows === rows || (outsideChanges !== undefined && sameData(last.rows, rows))
+        ? last.before
+        : last.rows;
+    shown.current = { rows, before, outsideChanges };
+    if (last.outsideChanges === undefined || (outsideChanges ?? 0) <= last.outsideChanges) return;
+    const old = new Map(before.map((row, index) => [rowKey(row, index), row]));
+    const marks: Element[] = [];
+    visible.forEach((row, index) => {
+      const element = table.current?.tBodies[0]?.rows[index];
+      if (!element) return;
+      const key = rowKey(row, index);
+      const was = old.get(key);
+      if (was === undefined) return void marks.push(element);
+      const cells = columns.flatMap((column, at) =>
+        sameData(cellValue(was, column), cellValue(row, column)) ? [] : [element.cells[at]!],
+      );
+      if (cells.length > 0) marks.push(...cells);
+      else if (!sameData(was, row)) marks.push(element);
+    });
+    const kept = new Set(rows.map((row, index) => rowKey(row, index)));
+    const removed = [...old.keys()].some((key) => !kept.has(key));
+    if (marks.length > MAX_MARKS || (marks.length === 0 && removed))
+      playEffect(table.current ?? list.current, "changed");
+    else for (const element of marks) playEffect(element, "changed");
+  });
+
   const toggleSort = (key: string) => {
     setSort((current) => {
       if (!current || current.key !== key) return { key, direction: "asc" };
@@ -901,7 +977,7 @@ export function DataTable<T>({
   };
 
   return (
-    <div>
+    <div ref={list}>
       {searchable ? (
         <div className="kit-table-tools">
           <div className="kit-table-search-wrap">
@@ -930,7 +1006,7 @@ export function DataTable<T>({
         />
       ) : (
         <div className="kit-table-wrap">
-          <table className="kit-table">
+          <table ref={table} className="kit-table">
             <thead>
               <tr>
                 {columns.map((column) => {

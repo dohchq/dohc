@@ -446,6 +446,14 @@ type Pending = {
 
 const latestRevisionLookup = new WeakMap<AppClient, () => number | null>();
 
+interface OwnWrites {
+  /** Every revision after `from` up to `to` is a write this client made. */
+  explain(from: number, to: number): boolean;
+  /** Resolves once no write is out, or null when none is. */
+  settled(): Promise<void> | null;
+}
+const ownWritesLookup = new WeakMap<AppClient, OwnWrites>();
+
 function createManagedClient(options: AppClientOptions, shared: boolean): AppClient {
   const invokeTimeoutMs = options.invokeTimeoutMs ?? DEFAULT_INVOKE_TIMEOUT_MS;
   // A transfer also gets its bytes at 128 KiB/s, the slowest rate the hosts allow; a read sizes for the largest file.
@@ -664,6 +672,9 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
     );
   const viewFor = (datasetAlias?: string): AppClient => {
     const scope = datasetAlias === undefined ? {} : { dataset: datasetAlias };
+    const ownRevisions = new Set<number>();
+    const writesOut = new Set<Promise<void>>();
+    let answeredRevision = -1;
     const view: AppClient = {
       invoke<T = unknown>(
         operation: string,
@@ -672,7 +683,8 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
         invokeOptions?: { readonly readOnly?: boolean; readonly signal?: AbortSignal },
       ): Promise<InvokeReply<T>> {
         const readOnly = invokeOptions?.readOnly === true ? { readOnly: true } : {};
-        return send(
+        const known = Math.max(answeredRevision, latestRevisionLookup.get(view)?.() ?? -1);
+        const reply = send(
           { op: "backend.invoke", ...scope, operation, idempotencyKey, input, ...readOnly },
           invokeTimeoutMs,
           (value) =>
@@ -682,6 +694,19 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
             typeof value.replayed === "boolean",
           invokeOptions?.signal ? { signal: invokeOptions.signal } : undefined,
         ) as Promise<InvokeReply<T>>;
+        const write: Promise<void> = reply
+          .then(
+            ({ revision, replayed }) => {
+              // A read sent as a plain invoke answers with a revision that may be someone else's.
+              if (invokeOptions?.readOnly !== true && (replayed || revision > known))
+                ownRevisions.add(revision);
+              answeredRevision = Math.max(answeredRevision, revision);
+            },
+            () => {},
+          )
+          .finally(() => writesOut.delete(write));
+        if (invokeOptions?.readOnly !== true) writesOut.add(write);
+        return reply;
       },
       async read<T = unknown>(
         operation: string,
@@ -896,6 +921,15 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
         closeRoot();
       },
     };
+    ownWritesLookup.set(view, {
+      explain(from, to) {
+        let own = 0;
+        for (const revision of ownRevisions) if (revision > from && revision <= to) own += 1;
+        return to > from && own === to - from;
+      },
+      settled: () =>
+        writesOut.size > 0 ? Promise.all([...writesOut]).then(() => undefined) : null,
+    });
     latestRevisionLookup.set(view, () =>
       datasetAlias !== undefined
         ? (latestRevisions.get(datasetAlias) ?? null)
@@ -1021,6 +1055,11 @@ export interface DatasetQueryState<T> {
   readonly revision: number | null;
   readonly loading: boolean;
   readonly error: AppBackendError | null;
+  /**
+   * Goes up when a newer answer holds a change this app did not make itself. The first answer never counts.
+   * Pass it to a `DataTable`, or call `playEffect` on what differs.
+   */
+  readonly outsideChanges: number;
   reload(): void;
 }
 
@@ -1173,6 +1212,7 @@ function useDatasetRead<T>(
     error: invalidRequest ? new AppBackendError(400) : null,
   }));
   const [version, setVersion] = useState(0);
+  const [outsideChanges, setOutsideChanges] = useState(0);
   const generation = useRef(0);
   const liveRef = useRef(live);
   liveRef.current = live;
@@ -1245,7 +1285,18 @@ function useDatasetRead<T>(
           if (!alive || token !== generation.current || controller.signal.aborted) return;
           inFlight = false;
           retryDelay = 250;
+          const from = currentRev;
           currentRev = reply.revision;
+          if (from !== null && from !== reply.revision) {
+            const own = ownWritesLookup.get(target);
+            const count = () => {
+              if (shownRef.current.scope === scope && !own?.explain(from, reply.revision))
+                setOutsideChanges((current) => current + 1);
+            };
+            const settled = own?.explain(from, reply.revision) ? null : own?.settled();
+            if (settled) void settled.then(count);
+            else count();
+          }
           setState({
             scope,
             data: reply.result as T,
@@ -1330,9 +1381,10 @@ function useDatasetRead<T>(
       revision: matched ? state.revision : null,
       loading: matched ? state.loading : enabled && !invalidRequest,
       error: matched ? state.error : invalidRequestError,
+      outsideChanges,
       reload,
     }),
-    [enabled, invalidRequest, invalidRequestError, matched, reload, state],
+    [enabled, invalidRequest, invalidRequestError, matched, outsideChanges, reload, state],
   );
 }
 
