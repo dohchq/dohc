@@ -64,14 +64,16 @@ test("@canvas-number-keys a number opens that canvas from a note, app, web page 
         .poll(() => page.evaluate(() => (window as unknown as { heard: string[] }).heard.join("")))
         .toBe("lost words");
     };
+    // The page itself, once it has loaded. The blank page before it never answers once it is replaced.
     const inGuest = (script: string) =>
-      app.evaluate(async ({ webContents }, code) => {
-        for (const contents of webContents.getAllWebContents())
-          if (contents.getType() === "webview")
-            for (const frame of contents.mainFrame.framesInSubtree)
-              if (await frame.executeJavaScript("!!document.querySelector('input')"))
-                return frame.executeJavaScript(code, true);
-      }, script);
+      app.evaluate(
+        ({ webContents }, { url, code }) =>
+          webContents
+            .getAllWebContents()
+            .find((contents) => contents.getType() === "webview" && contents.getURL() === url)
+            ?.executeJavaScript(code, true),
+        { url: `http://${site}/`, code: script },
+      );
     // Playwright's keyboard skips webviews and Electron's own key events, so keys pressed
     // in a web page, app or visual go in through Electron.
     const pressIn = (contents: number, key: string, modifiers: ("control" | "meta")[] = []) =>

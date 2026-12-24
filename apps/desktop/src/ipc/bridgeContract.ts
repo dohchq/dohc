@@ -6531,7 +6531,12 @@ export const SetAsideDraftFile = z.object({ key: SET_ASIDE_DRAFT_KEY, raw: z.str
 export type SetAsideDraftFile = z.infer<typeof SetAsideDraftFile>;
 export const SetAsideDraftFiles = z.array(SetAsideDraftFile);
 export const SetAsideDraftChange = z
-  .object({ key: SET_ASIDE_DRAFT_KEY, raw: z.string().nullable() })
+  .object({
+    key: SET_ASIDE_DRAFT_KEY,
+    raw: z.string().nullable(),
+    // The person removed its workspace from dohc and agreed to lose the draft.
+    workspaceRemoved: z.boolean().optional(),
+  })
   .strict();
 export type SetAsideDraftChange = z.infer<typeof SetAsideDraftChange>;
 export const setAsideDraftOperations = {
@@ -7397,7 +7402,10 @@ const AgentRunRecordSchema = z.object({
   status: z.enum(["running", "complete", "failed", "interrupted"]),
 });
 
-export const StartAgentRunResult = AgentRunRecordSchema;
+export const StartAgentRunResult = AgentRunRecordSchema.extend({
+  // Where a damaged run history was set aside so this run could start.
+  damagedHistory: z.string().optional(),
+});
 export type StartAgentRunResult = z.infer<typeof StartAgentRunResult>;
 
 export const AgentRunStatusResult = z.object({
@@ -8261,6 +8269,14 @@ export const UsageRecordResult = z.discriminatedUnion("status", [
 export type UsageRecordResult = z.infer<typeof UsageRecordResult>;
 
 export const UsageRecordStoppedEvent = z.undefined();
+
+// Disconnect removed this sign-in from this computer, but its server did not
+// confirm that it ended there.
+export const SignInNotEndedEvent = z.object({
+  serverUrl: z.string().min(1).max(2048),
+  email: z.string().min(1).max(320),
+});
+export type SignInNotEndedEvent = z.infer<typeof SignInNotEndedEvent>;
 
 export const usageRecordOperations = {
   readUsageRecord: {
@@ -10006,6 +10022,11 @@ export const windowEvents = {
   usageRecordStopped: {
     channel: "desktop:usage-record-stopped",
     payload: UsageRecordStoppedEvent,
+    audience: "every-window",
+  },
+  signInNotEnded: {
+    channel: "desktop:sign-in-not-ended",
+    payload: SignInNotEndedEvent,
     audience: "every-window",
   },
   crashReportChanged: {

@@ -24,6 +24,7 @@ export function* draftFiles() {
   for (const [key, raw] of files) yield { key, raw, value: parse(raw) };
 }
 const fileListeners = new Set<() => void>();
+const removalListeners = new Set<(id: number) => void>();
 // Numeric handles belong to this renderer. Each durable recovery owns one file,
 // so another window never rewrites a file holding this window's work.
 const keys = new Map<number, string>();
@@ -77,13 +78,67 @@ function parse(raw: string): unknown {
     return undefined;
   }
 }
+const OPENED_KEY = "dohc.set-aside-edits.opened";
+// When the person first opened each kept draft's workspace, by draft file.
+// Losing this only makes dohc keep the drafts longer.
+function openedTimes(): Partial<Record<string, unknown>> {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(OPENED_KEY) ?? "{}");
+    return typeof value === "object" && value !== null ? { ...value } : {};
+  } catch {
+    return {};
+  }
+}
+// A time from before the draft was kept came from a clock that ran behind.
+function openedAfterCapture(
+  opened: Partial<Record<string, unknown>>,
+  key: string,
+  { capturedAtMs }: StoredOrphanedDraft,
+): number | undefined {
+  const at = opened[key];
+  return typeof at === "number" && at >= capturedAtMs ? at : undefined;
+}
+/** The person has the workspace open, so its drafts' time to be kept starts now. */
+export function startDraftRetention(workspaceId: string): void {
+  const before = openedTimes();
+  const times: Record<string, number> = {};
+  for (const [key, raw] of files) {
+    const row = parse(raw);
+    if (!valid(row) || unsupportedVersion(row)) continue;
+    const openedAtMs =
+      openedAfterCapture(before, key, row) ??
+      (row.workspaceId === workspaceId ? Date.now() : undefined);
+    if (openedAtMs !== undefined) times[key] = openedAtMs;
+  }
+  try {
+    localStorage.setItem(OPENED_KEY, JSON.stringify(times));
+  } catch {
+    // The next open starts the time instead.
+  }
+}
 function notifyFiles(): void {
   for (const listener of [...fileListeners]) listener();
 }
 function apply(change: SetAsideDraftChange): void {
+  // Text this window has not saved yet was not part of what the person agreed to lose.
+  const agreed = change.workspaceRemoved
+    ? [...keys].filter(
+        ([id, key]) => key === change.key && !pending.has(id) && isStoredDraftCurrent(id),
+      )
+    : [];
   if (change.raw === null) files.delete(change.key);
   else files.set(change.key, change.raw);
+  for (const [id] of agreed) {
+    // Main deleted the file. Dismissing the draft here must not delete another window's copy.
+    dropHandles(id);
+    for (const listener of [...removalListeners]) listener(id);
+  }
   notifyFiles();
+}
+
+/** Main deleted this draft with its workspace, so this window lets go of it too. */
+export function onDraftRemovedWithWorkspace(listener: (id: number) => void): void {
+  removalListeners.add(listener);
 }
 
 export function onDraftFilesChanged(listener: () => void): () => void {
@@ -160,6 +215,7 @@ export function loadStoredDrafts(
   const result: StoredOrphanedDraft[] = [];
   const used = new Set<number>();
   const recoveries = new Set<string>();
+  const opened = openedTimes();
   for (const [key, raw] of files) {
     const row = parse(raw);
     if (unsupportedVersion(row)) continue;
@@ -169,7 +225,9 @@ export function loadStoredDrafts(
     }
     const capturedAtMs =
       Number.isFinite(row.capturedAtMs) && row.capturedAtMs > 0 ? row.capturedAtMs : nowMs;
-    if (nowMs - capturedAtMs >= ORPHANED_DRAFT_RETENTION_MS) {
+    // Someone away for longer than this still finds the draft when they return.
+    const openedAtMs = openedAfterCapture(opened, key, row);
+    if (openedAtMs !== undefined && nowMs - openedAtMs >= ORPHANED_DRAFT_RETENTION_MS) {
       if (bind) removeIfCurrent(key, raw);
       continue;
     }
@@ -278,6 +336,10 @@ export function forgetStoredDraft(id: number): void {
     }
   }
   removeIfCurrent(key, raw);
+  dropHandles(id);
+}
+function dropHandles(id: number): void {
+  const key = keys.get(id);
   if (key) ownedKeys.delete(key);
   keys.delete(id);
   expected.delete(id);

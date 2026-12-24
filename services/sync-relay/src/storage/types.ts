@@ -1172,6 +1172,7 @@ export interface SyncRelayStorage {
   endCopyReasonEverywhere(reason: import("./automationWorkspaces").CopyReason): void;
   endCopyReason(workspaceId: string, reason: import("./automationWorkspaces").CopyReason): void;
   listAccountWorkspaces(userId: string): import("./accountWorkspaces").AccountWorkspace[];
+  listOpenQuestions(userId: string): import("@dohc/workspace-contracts/phone-reads").OpenQuestions;
   showsOnPhone(userId: string, workspaceId: string): boolean;
   phoneRole(userId: string, workspaceId: string): import("./accountWorkspaces").PhoneRole | null;
   setShowOnPhone(input: { userId: string; workspaceId: string; showOnPhone: boolean }): boolean;
@@ -1854,6 +1855,11 @@ export interface SyncRelayStorage {
   }): Array<{ path: string; row: SyncRelayLogRow }>;
   /** Folders inside a canvas folder that hold or held a list on main. A canvas share leaves them out. */
   canvasListFolders(workspaceId: string): string[];
+  currentFileRelaySeq(input: {
+    workspaceId: string;
+    versionId: string;
+    path: string;
+  }): number | null;
   isCurrentFileState(input: {
     workspaceId: string;
     versionId: string;

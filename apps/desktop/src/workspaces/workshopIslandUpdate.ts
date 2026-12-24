@@ -282,6 +282,6 @@ export async function workshopIslandUpdateRefusal<Operation extends { workspace:
   if (shareViewIsPresent(workspace.shareView))
     return "Workshop Island can only be updated in your own workspace.";
   if ((await deps.activeVersion(operation)) !== "main")
-    return "Switch to Main to update Workshop Island.";
+    return "To update Workshop Island, ask your agent to switch to Main, or run dohc version switch main.";
   return undefined;
 }

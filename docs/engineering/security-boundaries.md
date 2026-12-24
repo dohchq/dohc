@@ -59,7 +59,12 @@ references that layout holds, and names only files the owner's file reads show. 
 gives no app an address. It checks the session
 again, then checks ownership and builds the whole answer in one read. It refuses
 an intake workspace. The answer names its account, so a page opened by one account
-shows nothing answered for another. The other account
+shows nothing answered for another. `/sync/<id>/ops/searchWorkspace` searches the home's Markdown pages
+on the server's copy, as the owner's phone does. It needs Show on phone, because turning that off
+promises that the server opens no copy for the account. Only the verified owner learns that the setting is
+why search is off. After its last check of the session, ownership, account fence, intake and setting, it drops a
+result whose path no longer holds the page that was indexed, and says the answer is incomplete. A share
+recipient or link holder gets the 404 a missing home gets. The other account
 routes, settings, and sharing still refuse a cookie. A
 browser can't read General, direct messages, or agent chats. Each new read checks the session
 again, so signing the browser out ends its access. A history read already
@@ -717,6 +722,36 @@ workspace that does not exist, even when the account holds a share in it.
 See the [phone workspace list tests](../../services/sync-relay/src/accountWorkspaceRoutes.test.ts)
 and the [phone app tests](../../services/sync-relay/src/phoneApps.test.ts).
 
+## A phone lists the questions its account's own agents asked
+
+`GET /sync/account/open-questions` requires a phone Bearer session. A cookie, a
+desktop session and a fenced account answer 404. It covers only the workspaces
+the account owns now that show on its phone, read in one transaction with
+nothing awaited between the sign-in's check and the answer.
+
+A question counts only when an agent wrote it as this account. The relay admits
+a message's author account from the signed-in sender, never from the message's
+words, so a question asked by a recipient of a share, or by that person's agent,
+is left out of the list and its count. So are a thread the log puts on a hidden
+file, a deleted question, and anything from before the last restore, and the
+answer doesn't say so.
+
+The answer holds IDs and the time asked, and none of the question's words. It
+authorizes nothing. Before a phone shows a question it reads the thread as any
+phone read does, and an answer is written as any reply is: when another answer
+already won, the reply still posts and the question keeps the first.
+
+A decision counts only when every copy would take it, so a malformed one neither
+hides a question nor breaks the list. A share recipient who can write to a Room
+can still send a valid decision that marks a question open or resolved. The relay
+checks the thread it names and not the question's own, so that reaches any
+question whose ID they know, here and in every copy alike.
+
+Each read takes a fixed number of decisions and messages, shared across the
+account's workspaces, and says its list is cut short when there are more.
+
+See the [open question tests](../../services/sync-relay/src/openQuestions.test.ts).
+
 ## A phone shares a single file by link
 
 An owner's phone session may create or reuse a single-file `view` or `comment`
@@ -1134,6 +1169,10 @@ A View or Comment grant reads current files only, by link or by name.
 The relay serves such a grant a file's content only while it is that file's
 current state. No log op, content hash, blob, or live document
 session gives it a version replaced earlier. It keeps following later changes.
+A file moved into the share arrives as a new file, and one moved out is removed,
+at every level. Neither names the path outside the share. A person
+shared with by name gets an arrived version only while it is the current file,
+even at Edit.
 The relay reads the level from the current grant on every request, so a
 narrowed grant loses history on its next read. Bytes a device already holds stay there.
 

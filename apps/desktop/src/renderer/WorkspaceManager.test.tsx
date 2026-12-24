@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -9,6 +9,7 @@ import type {
   ReadCrashReportResult,
   ReadDiagnosticsResult,
   ReportKinds,
+  SignInNotEndedEvent,
   UpdateCheckResult,
   WorkspaceSummary,
 } from "../ipc/bridgeContract";
@@ -40,6 +41,7 @@ const ENDED_DONE: EndedCopyActionResult = {
 };
 
 let menuListener: ((command: MenuCommand) => void) | null = null;
+let signInNotEnded: ((session: SignInNotEndedEvent) => void) | null = null;
 
 const bridge = {
   getDefaultWorkspaceRoot: vi.fn(async () => "/home/sam/dohc"),
@@ -106,6 +108,12 @@ const bridge = {
   markCrashReportRead: vi.fn(async () => undefined),
   onCrashReportChanged: vi.fn(() => () => undefined),
   onNoticesChanged: vi.fn(() => () => undefined),
+  onSignInNotEnded: vi.fn((listener: (session: SignInNotEndedEvent) => void) => {
+    signInNotEnded = listener;
+    return () => {
+      if (signInNotEnded === listener) signInNotEnded = null;
+    };
+  }),
   listKeptTyping: vi.fn(async (): Promise<KeptTyping[]> => []),
   dismissKeptTyping: vi.fn(async () => undefined),
   readReportsNotice: vi.fn(async (): Promise<ReportKinds> => ({ usage: false, errors: false })),
@@ -195,6 +203,25 @@ describe("workspace manager", () => {
       }),
     );
     await waitFor(() => expect(screen.queryByTestId("notice-kept-typing")).toBeNull());
+  });
+
+  it("keeps one warning for each sign-in Disconnect could not end, with no workspace open", async () => {
+    render(
+      <WorkspaceManager
+        workspaces={[]}
+        current={null}
+        onForgot={async () => []}
+        onOpenWorkspace={() => {}}
+      />,
+    );
+    act(() => {
+      signInNotEnded?.({ serverUrl: "https://files.example.test", email: "sam@example.test" });
+      signInNotEnded?.({ serverUrl: "https://files.example.test", email: "lee@example.test" });
+    });
+    fireEvent.click(await screen.findByTestId("notice-center-toggle"));
+    const center = within(await screen.findByTestId("notice-center"));
+    expect(center.getByText(/sign-in for sam@example\.test may still be active/)).toBeTruthy();
+    expect(center.getByText(/sign-in for lee@example\.test may still be active/)).toBeTruthy();
   });
 
   const expectNameError = (message: string) => {

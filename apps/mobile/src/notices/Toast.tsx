@@ -2,7 +2,6 @@ import { noticesWords } from "@dohc/interface-words/notices";
 import { CircleCheck, TriangleAlert } from "../icons";
 import { createContext, useContext, useEffect, useState } from "react";
 import { StyleSheet, Text, View } from "react-native";
-import { useKeyboardState } from "react-native-keyboard-controller";
 import Animated, {
   FadeIn,
   FadeOut,
@@ -11,6 +10,7 @@ import Animated, {
   useReducedMotion,
 } from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
+import { LANDED } from "../Landed";
 import { useLineClamp } from "../textScale";
 import { useTheme } from "../theme";
 import type { SenderKind } from "./phoneNotice";
@@ -37,6 +37,8 @@ export interface ToastMessage {
   readonly sender?: SenderKind;
   /** Its action is the only Undo for a change: it stays until closed, on Notices too. */
   readonly holdsUndo?: boolean;
+  /** Work that just reached the workspace: it settles in as a new card does, once. */
+  readonly landed?: boolean;
   /** A workspace switch clears this message even when it is waiting behind Undo. */
   readonly workspaceId?: string;
   /** A screen revealing work behind this toast can reserve its measured height. */
@@ -61,14 +63,23 @@ export const SetToastDock = createContext<(dock: ToastDock) => () => void>(() =>
 // How long a success stays before it fades; failures, and a toast holding the only Undo, stay until closed. Same as
 // the desktop.
 const FADING_TOAST_MS = 6000;
+let lastLanded: string | undefined;
 
 // The desktop's toast on a phone: bottom, full width in 16pt gutters above the active dock.
 // Copy and × on the title line, worded actions on a row under the text. Closing it keeps its row in Notices.
-export function Toast({ message, onClose }: { message: ToastMessage; onClose(): void }) {
+export function Toast({
+  message,
+  keyboardHeight,
+  onClose,
+}: {
+  message: ToastMessage;
+  /** From `useKeyboardCover`, called where it outlives the toast. */
+  keyboardHeight: number;
+  onClose(): void;
+}) {
   const theme = useTheme();
   const insets = useSafeAreaInsets();
   const dock = useContext(ToastDockValue);
-  const keyboardHeight = useKeyboardState((keyboard) => (keyboard.isVisible ? keyboard.height : 0));
   const success = message.tone === "success";
   // A toast's text column is narrower than a row's, so its title gets a fourth line. A tap shows the rest.
   const titleLines = useLineClamp(message.titleLines ?? 4);
@@ -79,6 +90,11 @@ export function Toast({ message, onClose }: { message: ToastMessage; onClose(): 
   const toggle = () => setOpen((value) => !value);
   const fades = success && !message.holdsUndo;
   const reduced = useReducedMotion();
+  // Notices or an Undo can take the toast down and bring it back, which is not another landing.
+  const [lands] = useState(() => message.landed === true && message.id !== lastLanded);
+  useEffect(() => {
+    if (lands) lastLanded = message.id;
+  }, [lands, message.id]);
   useEffect(() => {
     if (!fades) return;
     const timer = setTimeout(onClose, FADING_TOAST_MS);
@@ -87,7 +103,7 @@ export function Toast({ message, onClose }: { message: ToastMessage; onClose(): 
   return (
     <Animated.View
       onLayout={onHeight ? (event) => onHeight(event.nativeEvent.layout.height) : undefined}
-      entering={reduced ? FADE_IN : RISE_IN}
+      entering={reduced ? FADE_IN : lands ? LANDED : RISE_IN}
       exiting={FADE_OUT}
       style={[
         styles.toast,

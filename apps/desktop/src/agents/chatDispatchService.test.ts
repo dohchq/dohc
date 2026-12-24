@@ -3045,6 +3045,8 @@ describe("chatDispatchService", () => {
     });
     expect(fixture.killCalls).toContainEqual({ pid: -call.process.pid!, signal: "SIGTERM" });
     call.process.emitExit(null, "SIGTERM");
+    // What the runner started ends with it.
+    expect(fixture.killCalls).toContainEqual({ pid: -call.process.pid!, signal: "SIGKILL" });
 
     // A quit right after the runner exits still records the run's end.
     await fixture.service.stop();

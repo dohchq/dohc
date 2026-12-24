@@ -8,6 +8,7 @@ import {
   type SystemCredentialStorage,
   type TokenCipher,
 } from "./cloudCredentialStore";
+import { createCloudLogin } from "./cloudLogin";
 import { createTestScratch } from "./testTemp";
 
 // Stands in for safeStorage: reversible, with a marker so decrypt() can
@@ -147,6 +148,27 @@ describe("cloud credential store", () => {
     );
     const store = createCloudCredentialStore({ dir, cipher: fakeCipher });
     expect(await store.load()).toBeNull();
+  });
+
+  it("lets Disconnect name a sign-in whose token it can't read, and still removes it", async () => {
+    const key = { locked: false };
+    const cipher: TokenCipher = {
+      ...fakeCipher,
+      decrypt: (text) => {
+        if (key.locked) throw new Error("The keychain is locked.");
+        return fakeCipher.decrypt(text);
+      },
+    };
+    const store = createCloudCredentialStore({ dir, cipher });
+    await store.save(credentials);
+    key.locked = true;
+    const login = createCloudLogin({ store });
+    expect(await login.status()).toEqual({ connected: false });
+    expect(await login.logout()).toEqual({
+      serverUrl: credentials.serverUrl,
+      email: credentials.email,
+    });
+    expect(await login.logout()).toBeNull();
   });
 
   it("writes atomically and leaves no temp file behind", async () => {

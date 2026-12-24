@@ -20,6 +20,7 @@ import {
 import type { AppViewEvent, BrowserViewEvent } from "../../ipc/bridgeContract";
 import { hasBlockingModal } from "../modalFocus";
 import { animate } from "../reducedMotion";
+import { ErrorBoundary } from "../ErrorBoundary";
 import { PortalOverlays } from "../Overlay";
 import { CanvasVisible } from "../ui/CanvasTopLayer";
 import { ToastClearanceEnabled } from "../workbench/toastClearance";
@@ -45,11 +46,13 @@ import {
   type Guide,
 } from "./stageGeometry";
 import { useCardMotion } from "./cardMotion";
+import { usePeek } from "./peek";
 import type { Bounds, Camera, Move, MoveInput, Placement, Point } from "./types";
-import { widgetSize } from "./canvasPlacement";
+import { overlaps, widgetSize } from "./canvasPlacement";
+import { isTypingAhead } from "./typeAhead";
 import { WidgetFrame } from "./WidgetSettings";
 import type { MenuEntry } from "../ui/Menu";
-import { CanvasInk, type InkProps } from "./CanvasInkLayer";
+import { CanvasInk, InkFailed, type InkProps } from "./CanvasInkLayer";
 import type { CameraLink } from "./types";
 import { CANVAS_MOVED } from "../editor/floatingMenuPosition";
 import "./stage.css";
@@ -68,6 +71,8 @@ export interface CanvasStageHandle {
   center(): Point;
   // Whether a pointer is moving the view or a widget right now.
   moving(): boolean;
+  // The selected widgets, in the canvas's own order.
+  selected(): readonly string[];
 }
 
 interface Props {
@@ -99,7 +104,8 @@ interface Props {
   canMove?(id: string): boolean;
   onReuse?(id: string, canvas: string): void;
   onExpand(id: string): void;
-  onRemove?(ids: readonly string[]): void;
+  // A key gives no warning, so it leaves behind what the canvas mustn't close without one.
+  onRemove?(ids: readonly string[], input?: "key"): void;
   onDropFiles?(files: File[], at: Point): void;
   onNewNote?(at: Point): void;
   onPaste?(text: string, files: File[]): void;
@@ -121,6 +127,12 @@ interface Gesture {
   placement?: Placement;
   saved?: Bounds;
   edge?: Edge;
+  // The other selected widgets a drag takes along, as they were on screen and where they were saved.
+  group?: Map<string, { shown: Bounds; saved: Bounds }>;
+  // Draws a box that adds to this selection.
+  box?: ReadonlySet<string>;
+  // What a press that never moves does to the selection.
+  click?: "clear" | "toggle";
   tab?: HTMLElement;
   // The pointer's last place, and whether the key that turns snapping off is held.
   at: Point;
@@ -136,6 +148,19 @@ const LIFT_PX = 8;
 
 function client(event: { clientX: number; clientY: number }): Point {
   return { x: event.clientX, y: event.clientY };
+}
+
+// Focus on the paper, a widget's frame or a button around them leaves these keys to the canvas.
+// Text, a widget's content, the drawing and a page each keep their own.
+export function canvasHears(focus: EventTarget | null) {
+  if (focus === document.body) return true;
+  if (!(focus instanceof Element)) return false;
+  return (
+    focus.matches(".cv-stage, .cv-card, .cv-grip") ||
+    (focus.matches("button:not([data-cv-undo])") &&
+      !focus.closest('[role="menu"], .cv-pop, .cv-quick') &&
+      !!focus.closest(".cv-top, .cv-footer, .cv-head"))
+  );
 }
 
 // Command turns snapping off on macOS, where Control and a click open a menu.
@@ -167,6 +192,8 @@ function notched(event: WheelEvent): boolean {
   const ticks = (event as WheelEvent & { wheelDeltaY?: number }).wheelDeltaY;
   return ticks === undefined || (ticks !== 0 && ticks % 120 === 0);
 }
+
+const NONE: ReadonlySet<string> = new Set();
 
 // Snapping back to the start at a fractional zoom can miss it by a rounding error.
 function same(a: Bounds, b: Bounds) {
@@ -260,10 +287,13 @@ function CanvasStageInner(props: Props) {
   // The farthest a gesture strayed, so a quick drag isn't read as a double-click.
   const travel = useRef(0);
   const [gestureKind, setGestureKind] = useState<
-    { kind: "pan" } | { kind: "card"; id: string } | null
+    { kind: "pan" | "box" } | { kind: "card"; ids: ReadonlySet<string> } | null
   >(null);
+  const [picked, setPicked] = useState(NONE);
+  if (picked.size && (props.visible === false || props.ink?.active || expandedId)) setPicked(NONE);
+  const boxElement = useRef<HTMLDivElement>(null);
   const draftCamera = useRef<Camera | null>(null);
-  const draftCard = useRef<{ id: string; bounds: Bounds } | null>(null);
+  const draftCards = useRef<ReadonlyMap<string, Bounds> | null>(null);
   const drafts = useRef<Drafts | null>(null);
   const draftCardListeners = useRef(new Set<() => void>());
   const subscribeCardDraft = useCallback((listener: () => void) => {
@@ -277,8 +307,7 @@ function CanvasStageInner(props: Props) {
     const sliding = cardMotion.sliding();
     const cards = new Map<string, Bounds>();
     for (const [id, { at, to }] of sliding) cards.set(id, { ...to, x: at.x, y: at.y });
-    const dragged = draftCard.current;
-    if (dragged) cards.set(dragged.id, dragged.bounds);
+    for (const [id, bounds] of draftCards.current ?? []) cards.set(id, bounds);
     drafts.current = cards.size
       ? { cards, sliding: sliding.size > 0, of: shownPlacements.current }
       : null;
@@ -294,7 +323,8 @@ function CanvasStageInner(props: Props) {
   const live = useRef(camera);
   const shown = useRef(camera);
   const given = useRef(camera);
-  const motion = useRef<{ course: CameraMotion; start?: number } | null>(null);
+  // `saved` marks the way back from a peek, which ends at the saved view however it is interrupted.
+  const motion = useRef<{ course: CameraMotion; start?: number; saved?: boolean } | null>(null);
   // Whether each of the last two presses stopped a flick, so catching one never makes a note.
   const caught = useRef<[boolean, boolean]>([false, false]);
   // The drawing editor moves with the stage, and moves the stage when someone
@@ -368,16 +398,59 @@ function CanvasStageInner(props: Props) {
     if (frame.current !== null) cancelAnimationFrame(frame.current);
     frame.current = null;
   }, []);
+  const peek = usePeek({
+    out() {
+      const bounds = allBounds();
+      if (!onPaper(stage.current) || !bounds.length) return false;
+      stage.current!.setAttribute("data-cv-peek", "");
+      // Never closer than now, so a peek always steps back.
+      const zoom = Math.min(1, live.current.zoom);
+      peeked.current = fitCamera(rect(), bounds, zoom, props.tabs);
+      show(peeked.current);
+      return true;
+    },
+    back: () => show(live.current, true),
+    go(id) {
+      const p = placements.find((item) => item.id === id);
+      if (p && active()) centerOn(p.bounds);
+      else show(live.current, true);
+    },
+    under(at) {
+      const { x, y } = world(shown.current, local(at));
+      let top: Placement | undefined;
+      // In the order they are painted, so the last of equals is on top.
+      for (const { p } of contents) {
+        const b = { ...p.bounds, ...cardMotion.at(p.id) };
+        const over = x >= b.x && y >= b.y && x <= b.x + b.width && y <= b.y + b.height;
+        if (over && p.z >= (top?.z ?? p.z)) top = p;
+      }
+      return top?.id;
+    },
+    mark(id) {
+      // As thick on screen however far out the canvas is.
+      const width = `${3 / peeked.current.zoom}px`;
+      for (const [key, { style }] of cardElements.current)
+        style.outline = key === id ? `${width} solid var(--cv-accent)` : "";
+    },
+    end: () => stage.current?.removeAttribute("data-cv-peek"),
+  });
+  // Where a peek is heading.
+  const peeked = useRef(camera);
+  const stopPeek = peek.stop;
   const land = useCallback(() => {
+    stopPeek();
     cancelFrame();
     motion.current = null;
     shown.current = live.current;
     paint(draftCamera.current ?? shown.current);
-  }, [cancelFrame, paint]);
+  }, [cancelFrame, paint, stopPeek]);
   useLayoutEffect(() => {
     land();
-    return cancelFrame;
-  }, [land, cancelFrame]);
+    return () => {
+      stopPeek();
+      cancelFrame();
+    };
+  }, [land, cancelFrame, stopPeek]);
   useLayoutEffect(() => {
     // Any render passes back the camera this stage last sent. That mustn't cut a motion short.
     if (camera === given.current) return;
@@ -422,6 +495,13 @@ function CanvasStageInner(props: Props) {
     return measured;
   };
   const movable = (id: string) => !!props.onMove && (!props.canMove || props.canMove(id));
+  const isSelected = (id: string) => picked.has(id) && movable(id);
+  const selection = () => placements.filter((p) => isSelected(p.id));
+  const toggle = (id: string) => {
+    const next = new Set(picked);
+    if (!next.delete(id)) next.add(id);
+    setPicked(next);
+  };
   const center = () => viewport(rect(), props.tabs).center;
   const local = ({ x, y }: Point) => {
     const r = rect();
@@ -486,6 +566,7 @@ function CanvasStageInner(props: Props) {
     position: CanvasPosition | null = chosen(next),
   ) {
     if (gesture.current) return;
+    peek.stop();
     // Save every input at once. Only the last one before a frame needs a paint.
     live.current = next;
     if (!course) shown.current = next;
@@ -506,12 +587,21 @@ function CanvasStageInner(props: Props) {
   });
   const glideTo = (next: Camera, position?: CanvasPosition | null) =>
     change(next, glide(shown.current, next), position);
+  // Moves only the picture. The saved view stays as it is.
+  function show(next: Camera, saved = false) {
+    const course = glide(shown.current, next);
+    if (!course) shown.current = next;
+    motion.current = course && { course, saved };
+    markMoving();
+    frame.current ??= requestAnimationFrame(step);
+  }
   // Stay where the screen is now.
   function halt() {
-    if (motion.current) change(shown.current);
+    if (motion.current?.saved) land();
+    else if (motion.current) change(shown.current);
   }
   function haltFlick() {
-    if (motion.current?.course.flick) halt();
+    if (motion.current?.saved || motion.current?.course.flick) halt();
   }
   const zoomBy = (factor: number) => glideTo(zoomAt(live.current, center(), factor));
   const reset = () =>
@@ -538,6 +628,7 @@ function CanvasStageInner(props: Props) {
           }
         : fitCamera(area, allBounds(), 1, props.tabs);
       if (how === "glide") return glideTo(next, position);
+      peek.stop();
       live.current = next;
       props.onCamera(next, position);
       cancelFrame();
@@ -570,6 +661,7 @@ function CanvasStageInner(props: Props) {
     fit,
     center: () => world(live.current, center()),
     moving: () => !!gesture.current,
+    selected: () => selection().map((p) => p.id),
   }));
 
   function applyCardStyle(id: string, bounds: Bounds | null) {
@@ -578,11 +670,15 @@ function CanvasStageInner(props: Props) {
     el.style.transform = bounds ? `translate(${bounds.x}px, ${bounds.y}px)` : "";
     el.style.width = bounds ? `${bounds.width}px` : "";
     el.style.height = bounds ? `${bounds.height}px` : "";
-    window.dispatchEvent(new Event(CANVAS_MOVED));
   }
+  const showCards = (cards: ReadonlyMap<string, Bounds>) => {
+    for (const [id, bounds] of cards) applyCardStyle(id, bounds);
+    window.dispatchEvent(new Event(CANVAS_MOVED));
+  };
 
   function tabAt(g: Gesture, point: Point) {
-    if (!props.onReuse || !g.placement || g.placement.privateThread || g.edge) return;
+    if (!props.onReuse || !g.placement || g.placement.privateThread || g.edge || g.group?.size)
+      return;
     return (
       document.elementFromPoint?.(point.x, point.y)?.closest<HTMLElement>("[data-cv-tab]") ??
       undefined
@@ -594,18 +690,56 @@ function CanvasStageInner(props: Props) {
   function neighbors(g: Gesture, tab?: HTMLElement) {
     if (!g.placement || g.free || tab || travel.current <= CLICK_PX) return [];
     const { width, height } = rect();
-    const from = world(g.camera, { x: 0, y: 0 });
-    const to = world(g.camera, { x: width, y: height });
+    const { zoom } = g.camera;
+    const view = {
+      ...world(g.camera, { x: 0, y: 0 }),
+      width: width / zoom,
+      height: height / zoom,
+    };
     return placements
-      .filter(
-        ({ id, bounds: b }) =>
-          id !== g.placement!.id &&
-          b.x < to.x &&
-          b.y < to.y &&
-          b.x + b.width > from.x &&
-          b.y + b.height > from.y,
-      )
+      .filter((p) => p.id !== g.placement!.id && !g.group?.has(p.id) && overlaps(p.bounds, view))
       .map((p) => p.bounds);
+  }
+
+  // Where a drag puts its widgets once the grabbed one is at `next`.
+  function placesOf(g: Gesture, next: Bounds) {
+    const { id, bounds } = g.placement!;
+    const places = new Map([[id, next]]);
+    for (const [other, { shown }] of g.group ?? [])
+      places.set(other, {
+        ...shown,
+        x: shown.x + next.x - bounds.x,
+        y: shown.y + next.y - bounds.y,
+      });
+    return places;
+  }
+
+  function drawBox(g: Gesture, point: Point) {
+    if (travel.current <= CLICK_PX) return;
+    const a = local(g.start);
+    const b = local(point);
+    const box = {
+      x: Math.min(a.x, b.x),
+      y: Math.min(a.y, b.y),
+      width: Math.abs(a.x - b.x),
+      height: Math.abs(a.y - b.y),
+    };
+    const element = boxElement.current;
+    if (element) {
+      element.hidden = false;
+      element.style.transform = `translate(${box.x}px, ${box.y}px)`;
+      element.style.width = `${box.width}px`;
+      element.style.height = `${box.height}px`;
+    }
+    const { zoom } = g.camera;
+    const area = { ...world(g.camera, box), width: box.width / zoom, height: box.height / zoom };
+    const next = new Set(g.box);
+    for (const { id, bounds } of placements)
+      if (movable(id) && overlaps(bounds, area)) next.add(id);
+    // Only a widget the box reaches or leaves needs a render.
+    setPicked((now) =>
+      now.size === next.size && [...next].every((id) => now.has(id)) ? now : next,
+    );
   }
 
   function showGuides(camera: Camera, guides: readonly Guide[]) {
@@ -654,6 +788,7 @@ function CanvasStageInner(props: Props) {
   function applyPreview(g: Gesture, point: Point) {
     g.at = point;
     stray(g, point);
+    if (g.box) return drawBox(g, point);
     const tab = tabAt(g, point);
     if (g.tab !== tab) {
       g.tab?.removeAttribute("data-cv-reuse");
@@ -672,8 +807,8 @@ function CanvasStageInner(props: Props) {
       markMoving();
       paint(next.camera);
     } else if (next.id && next.bounds) {
-      draftCard.current = { id: next.id, bounds: next.bounds };
-      applyCardStyle(next.id, next.bounds);
+      draftCards.current = placesOf(g, next.bounds);
+      showCards(draftCards.current);
       showGuides(g.camera, next.guides);
       if (!g.edge && travel.current > CLICK_PX) {
         const longest = Math.max(next.bounds.width, next.bounds.height) * g.camera.zoom;
@@ -687,14 +822,15 @@ function CanvasStageInner(props: Props) {
     gesture.current = g;
     travel.current = 0;
     if (g.placement) {
-      cardMotion.stop(g.placement.id);
       draftCamera.current = null;
-      draftCard.current = { id: g.placement.id, bounds: g.placement.bounds };
+      draftCards.current = placesOf(g, g.placement.bounds);
+      for (const id of draftCards.current.keys()) cardMotion.stop(id);
       notifyCardDraft();
-      setGestureKind({ kind: "card", id: g.placement.id });
-    } else {
-      const hadCardDraft = draftCard.current !== null;
-      draftCard.current = null;
+      setGestureKind({ kind: "card", ids: new Set(draftCards.current.keys()) });
+    } else if (g.box) setGestureKind({ kind: "box" });
+    else {
+      const hadCardDraft = draftCards.current !== null;
+      draftCards.current = null;
       if (hadCardDraft) notifyCardDraft();
       draftCamera.current = g.camera;
       setGestureKind({ kind: "pan" });
@@ -712,21 +848,28 @@ function CanvasStageInner(props: Props) {
     if (g.pointerId !== undefined && g.handle?.hasPointerCapture?.(g.pointerId))
       g.handle.releasePointerCapture(g.pointerId);
     const hadPanDraft = draftCamera.current !== null;
-    const hadCardDraft = draftCard.current !== null;
+    const dragged = draftCards.current;
     draftCamera.current = null;
-    draftCard.current = null;
-    if (hadCardDraft) notifyCardDraft();
-    if (g.placement) {
-      const saved = placements.find((item) => item.id === g.placement!.id);
-      applyCardStyle(
-        g.placement.id,
-        expandedId === g.placement.id ? null : (saved?.bounds ?? g.placement.bounds),
-      );
+    draftCards.current = null;
+    if (dragged) notifyCardDraft();
+    for (const [id, at] of dragged ?? []) {
+      const saved = placements.find((item) => item.id === id);
+      applyCardStyle(id, expandedId === id ? null : (saved?.bounds ?? at));
     }
+    if (dragged) window.dispatchEvent(new Event(CANVAS_MOVED));
+    if (boxElement.current) boxElement.current.hidden = true;
     setGestureKind(null);
     if (!at || !active()) {
       if (hadPanDraft) paint(shown.current);
+      if (g.box) setPicked(g.box);
       return;
+    }
+    if (g.box) return;
+    if (g.click && travel.current <= CLICK_PX) {
+      if (g.click === "toggle") return toggle(g.placement!.id);
+      setPicked(NONE);
+      // A click that slips moves none of them.
+      if (g.placement) return;
     }
     const tab = tabAt(g, at)?.dataset.cvTab;
     if (g.placement && tab) {
@@ -746,7 +889,12 @@ function CanvasStageInner(props: Props) {
     if (g.saved && same(g.saved, next.bounds)) return;
     // A click that slips on a sliding widget leaves it where it was heading.
     if (g.saved && travel.current <= CLICK_PX && !same(g.saved, g.placement.bounds)) return;
-    move([{ id: g.placement.id, from: g.saved!, to: next.bounds }], g.edge ? "resize" : "drag");
+    const moves = [...placesOf(g, next.bounds)].map(([id, to]) => ({
+      id,
+      from: g.group?.get(id)?.saved ?? g.saved!,
+      to,
+    }));
+    move(moves, g.edge ? "resize" : "drag");
   }
 
   useLayoutEffect(() => {
@@ -754,9 +902,19 @@ function CanvasStageInner(props: Props) {
     const g = gesture.current;
     const p = g?.placement;
     const saved = p && placements.find((item) => item.id === p.id);
+    // Another edit moved or removed one of the others. The drag goes on without it.
+    for (const [id, was] of g?.group ?? []) {
+      const now = placements.find((item) => item.id === id);
+      if (now && same(was.saved, now.bounds)) continue;
+      g!.group!.delete(id);
+      const at = draftCards.current?.get(id);
+      if (!now || !at) continue;
+      applyCardStyle(id, now.bounds);
+      cardMotion.place(id, at);
+    }
     if (g && (!active() || expandedId || (p && !(saved && same(g.saved!, saved.bounds))))) {
-      // Another edit moved it. It goes there from where it is on screen.
-      if (draftCard.current) cardMotion.place(draftCard.current.id, draftCard.current.bounds);
+      // Another edit moved it. It goes there from where it is on screen, and the others go back.
+      for (const [id, bounds] of draftCards.current ?? []) cardMotion.place(id, bounds);
       finish();
     }
     // A neighbor may have moved, so show where the widget would land now.
@@ -767,6 +925,7 @@ function CanvasStageInner(props: Props) {
   function escape() {
     if (gesture.current) finish();
     else if (expandedId) props.onExpand(expandedId);
+    else if (selection().length) setPicked(NONE);
     else return false;
     return true;
   }
@@ -779,8 +938,12 @@ function CanvasStageInner(props: Props) {
     const card = target.closest<HTMLElement>(".cv-card");
     const p = card && placements.find((item) => item.id === card.dataset.cvId);
     if (target.closest('[role="menu"]')) return;
-    if (!hand && event.button === 0 && p && target !== card && p.id !== activeId)
-      props.onFocus(p.id);
+    const primary = !hand && event.button === 0;
+    if (primary && p && target !== card && p.id !== activeId) props.onFocus(p.id);
+    const adding = primary && event.shiftKey && !!props.onMove && !props.ink?.active;
+    // A selected widget's title bar and menu keep the selection, and so does adding another's.
+    const kept = !!p && (adding || isSelected(p.id)) && !!target.closest(".cv-head");
+    if (primary && p && target !== card && !kept) setPicked(NONE);
     if (expandedId || (event.button !== 0 && event.button !== 1)) return;
     const grip = p && movable(p.id) ? target.closest<HTMLElement>(".cv-grip") : null;
     const edge = target.closest<HTMLElement>("[data-cv-edge]")?.dataset.cvEdge as Edge | undefined;
@@ -790,7 +953,11 @@ function CanvasStageInner(props: Props) {
     event.preventDefault();
     if (pan) event.stopPropagation();
     const handle = pan ? event.currentTarget : (grip ?? card!);
-    const at = p && cardMotion.at(p.id);
+    const shownAt = ({ id, bounds }: Placement) => ({ ...bounds, ...cardMotion.at(id) });
+    const others =
+      grip && !pan && isSelected(p!.id) ? selection().filter((other) => other.id !== p!.id) : [];
+    // Catching a flick is not a click.
+    const clears = primary && !adding && (pan ? !caught.current[1] : kept);
     begin({
       start: client(event),
       at: client(event),
@@ -799,9 +966,12 @@ function CanvasStageInner(props: Props) {
       samples: [],
       pointerId: event.pointerId,
       handle,
-      placement: pan || !p ? undefined : at ? { ...p, bounds: { ...p.bounds, ...at } } : p,
+      placement: pan || !p ? undefined : { ...p, bounds: shownAt(p) },
       saved: p?.bounds,
       edge,
+      group: new Map(others.map((o) => [o.id, { shown: shownAt(o), saved: o.bounds }])),
+      box: pan && adding ? picked : undefined,
+      click: clears ? "clear" : grip && !pan && adding ? "toggle" : undefined,
     });
     handle.focus({ preventScroll: true });
     handle.setPointerCapture?.(event.pointerId);
@@ -835,6 +1005,7 @@ function CanvasStageInner(props: Props) {
   const wheel = useEffectEvent((event: WheelEvent) => {
     if (expandedId || !active() || event.defaultPrevented || !(event.target instanceof Element))
       return;
+    if (peek.shown()) return event.preventDefault();
     if (event.target.closest(".cv-draw") && !onDrawing(event.target)) return;
     const modified = event.ctrlKey || event.metaKey;
     if (event.target.closest('[role="menu"]') || (!modified && event.target.closest(".cv-body")))
@@ -868,11 +1039,12 @@ function CanvasStageInner(props: Props) {
     const card = stage.current
       ?.querySelector(`webview[data-cv-view="${viewId}"]`)
       ?.closest<HTMLElement>(".cv-card");
-    if (card?.dataset.cvId !== placementId || card.inert) return;
+    if (card?.dataset.cvId !== placementId || card.inert || peek.shown()) return;
     // Scrolling or typing in a page never leaves a glide halfway, such as one showing an agent's new widget.
     if (phase === "stop") return haltFlick();
-    if (phase !== "move" && phase !== "end" && phase !== "zoom") halt();
+    if (motion.current?.saved || (phase !== "move" && phase !== "end" && phase !== "zoom")) halt();
     if (phase === "focus") {
+      setPicked(NONE);
       if (placementId !== activeId) props.onFocus(placementId);
     } else if (phase === "heading")
       card.querySelector<HTMLElement>(".cv-grip")?.focus({ preventScroll: true });
@@ -894,7 +1066,7 @@ function CanvasStageInner(props: Props) {
   });
   const interruptFlick = useEffectEvent((event: Event) => {
     // Holding Space for the hand repeats its key.
-    if (event instanceof globalThis.KeyboardEvent && event.repeat) return;
+    if (event instanceof globalThis.KeyboardEvent && event.repeat && !motion.current?.saved) return;
     if (event.type === "pointerdown")
       caught.current = [caught.current[1], !!motion.current?.course.flick];
     haltFlick();
@@ -914,6 +1086,7 @@ function CanvasStageInner(props: Props) {
       target === window) &&
     !expandedId &&
     !gesture.current &&
+    !peek.shown() &&
     !hand &&
     !props.ink?.active &&
     active();
@@ -944,27 +1117,55 @@ function CanvasStageInner(props: Props) {
       event.isComposing ||
       expandedId ||
       !active() ||
-      event.ctrlKey ||
-      event.metaKey ||
+      isTypingAhead() ||
       event.altKey ||
       gesture.current
     )
       return;
     const target = event.target;
-    if (
-      target !== document.body &&
-      target !== window &&
-      target !== stage.current &&
-      !(target instanceof HTMLElement && target.matches(".cv-grip"))
-    )
-      return;
-    if (event.code === "Space") setHand(true);
+    const grip = target instanceof HTMLElement && target.matches(".cv-grip");
+    const paper = target === document.body || target === window || target === stage.current;
+    if (!paper && !grip && !canvasHears(target)) return;
+    const selects = !!props.onMove && !props.ink?.active;
+    if (snapsFreely(event) && !event.shiftKey && event.key.toLowerCase() === "a" && selects) {
+      setPicked(new Set(placements.filter((p) => movable(p.id)).map((p) => p.id)));
+      if (!grip) stage.current?.focus({ preventScroll: true });
+      return event.preventDefault();
+    }
+    if (event.ctrlKey || event.metaKey) return;
+    if (event.key === "Delete" || event.key === "Backspace") {
+      const ids = selection().map((p) => p.id);
+      if (!ids.length || !props.onRemove) return;
+      props.onRemove(ids, "key");
+      // The widget that had focus may be gone.
+      stage.current?.focus({ preventScroll: true });
+    } else if (!paper && !grip) return;
+    else if (event.key.toLowerCase() === "z" && !event.shiftKey) {
+      if (event.repeat || hand || props.ink?.active) return;
+      peek.press(event);
+    } else if (event.code === "Space") setHand(true);
     else if (event.shiftKey && event.code === "Digit1") fit();
     else if (event.shiftKey && event.code === "Digit2") {
       const current = placements.find((p) => p.id === activeId);
       if (!current) return;
       fitWidget(current);
     } else return;
+    event.preventDefault();
+  });
+
+  // With nothing focused, the shell would hear Escape first and leave Focus mode.
+  const deselect = useEffectEvent((event: globalThis.KeyboardEvent) => {
+    if (
+      event.key !== "Escape" ||
+      !canvasHears(event.target) ||
+      (event.target as Element).matches("[aria-expanded=true]") ||
+      !selection().length ||
+      !active()
+    )
+      return;
+    // Leaving a peek keeps the selection.
+    if (gesture.current || expandedId || peek.shown()) return;
+    setPicked(NONE);
     event.preventDefault();
   });
 
@@ -980,6 +1181,7 @@ function CanvasStageInner(props: Props) {
     for (const type of inputs)
       window.addEventListener(type, interruptFlick, { capture: true, passive: true });
     window.addEventListener("resize", invalidateRect);
+    window.addEventListener("keydown", deselect, true);
     window.addEventListener("keydown", shortcut);
     window.addEventListener("keyup", shortcut);
     window.addEventListener("paste", paste);
@@ -998,6 +1200,7 @@ function CanvasStageInner(props: Props) {
       observer?.disconnect();
       for (const type of inputs) window.removeEventListener(type, interruptFlick, true);
       window.removeEventListener("resize", invalidateRect);
+      window.removeEventListener("keydown", deselect, true);
       window.removeEventListener("keydown", shortcut);
       window.removeEventListener("keyup", shortcut);
       window.removeEventListener("paste", paste);
@@ -1053,14 +1256,16 @@ function CanvasStageInner(props: Props) {
       !gesture.current &&
       target.matches(".cv-grip")
     ) {
-      const card = target.closest<HTMLElement>(".cv-card");
-      if (card?.dataset.cvId) props.onExpand(card.dataset.cvId);
+      const id = target.closest<HTMLElement>(".cv-card")?.dataset.cvId;
+      if (id && event.shiftKey && !expandedId && movable(id)) toggle(id);
+      else if (id) props.onExpand(id);
       event.preventDefault();
       return;
     }
     if (
       expandedId ||
       gesture.current ||
+      isTypingAhead() ||
       event.ctrlKey ||
       event.metaKey ||
       (target !== stage.current && !target.matches(".cv-grip"))
@@ -1071,20 +1276,21 @@ function CanvasStageInner(props: Props) {
     const dir = directions[event.key];
     if (dir) {
       const [x, y] = dir;
-      if (p) {
-        const step = event.shiftKey ? 1 : 8;
-        if (movable(p.id))
-          move(
-            [
-              {
-                id: p.id,
-                from: p.bounds,
-                to: adjust(p.bounds, event.altKey ? "se" : undefined, x * step, y * step),
-              },
-            ],
-            "key",
-          );
-      } else {
+      const step = event.shiftKey ? 1 : 8;
+      const edge = event.altKey ? "se" : undefined;
+      // The selection moves together, whichever title bar has focus. Only one widget resizes at a time.
+      const together = edge ? [] : selection();
+      const cards = together.length ? together : p && movable(p.id) ? [p] : [];
+      if (cards.length)
+        move(
+          cards.map(({ id, bounds }) => ({
+            id,
+            from: bounds,
+            to: adjust(bounds, edge, x * step, y * step),
+          })),
+          "key",
+        );
+      else if (!p) {
         const c = shown.current;
         change({ ...c, x: c.x - x * 48, y: c.y - y * 48 });
       }
@@ -1175,6 +1381,7 @@ function CanvasStageInner(props: Props) {
       onDoubleClick={(event) => {
         if (
           event.button !== 0 ||
+          event.shiftKey ||
           event.defaultPrevented ||
           travel.current > CLICK_PX ||
           caught.current.includes(true) ||
@@ -1268,8 +1475,9 @@ function CanvasStageInner(props: Props) {
               inert={!!expandedId && !expanded}
               data-cv-expanded={expanded ? "" : undefined}
               data-cv-active={activeId === p.id ? "" : undefined}
+              data-cv-selected={isSelected(p.id) ? "" : undefined}
               data-cv-lift={
-                gestureKind?.kind === "card" && gestureKind.id === p.id ? "" : undefined
+                gestureKind?.kind === "card" && gestureKind.ids.has(p.id) ? "" : undefined
               }
               onFocusCapture={(event) => focusCard(p.id, event.target)}
               style={
@@ -1291,6 +1499,7 @@ function CanvasStageInner(props: Props) {
                     tabIndex={0}
                     role="group"
                     aria-labelledby={`cv-title-${p.id}`}
+                    aria-current={isSelected(p.id) || undefined}
                     title={expanded ? "Double-click to restore" : "Double-click to expand"}
                     aria-description={
                       expanded
@@ -1299,7 +1508,9 @@ function CanvasStageInner(props: Props) {
                           ? "Drag or use arrow keys to move. Alt plus arrow keys to resize. Double-click or press Enter to expand."
                           : "Double-click or press Enter to expand"
                     }
-                    onDoubleClick={() => {
+                    onDoubleClick={(event) => {
+                      // Shift and a click selects.
+                      if (event.shiftKey && onMove && !expanded) return;
                       // Without moving, a grip press starts no gesture, so travel is the last pan's.
                       if (expanded || !onMove || travel.current <= CLICK_PX) props.onExpand(p.id);
                     }}
@@ -1311,7 +1522,15 @@ function CanvasStageInner(props: Props) {
                 }
                 onRestore={expanded ? () => props.onExpand(p.id) : undefined}
               >
-                <ToastClearanceEnabled value={expanded}>{body}</ToastClearanceEnabled>
+                <ToastClearanceEnabled value={expanded}>
+                  <ErrorBoundary
+                    scope="widget"
+                    resetKeys={[p.source?.kind, p.source && "path" in p.source && p.source.path]}
+                    recoveryMessage="The rest of the canvas keeps working."
+                  >
+                    {body}
+                  </ErrorBoundary>
+                </ToastClearanceEnabled>
               </WidgetFrame>
               {!expanded &&
                 onMove &&
@@ -1329,14 +1548,21 @@ function CanvasStageInner(props: Props) {
         })}
       </div>
       {props.ink && (
-        <InkOverlay
-          ink={props.ink}
-          boundsRef={drawingBounds}
-          camera={cameraLink}
-          placements={inkPlacements}
-          subscribeDraft={subscribeCardDraft}
-          getDrafts={getDrafts}
-        />
+        // Leaving Draw shows the marks again when only its editor failed.
+        <ErrorBoundary
+          scope="drawing"
+          resetKeys={[props.ink.ctx.versionEpoch, props.ink.active]}
+          fallback={(_card, retry) => <InkFailed {...props.ink!} retry={retry} />}
+        >
+          <InkOverlay
+            ink={props.ink}
+            boundsRef={drawingBounds}
+            camera={cameraLink}
+            placements={inkPlacements}
+            subscribeDraft={subscribeCardDraft}
+            getDrafts={getDrafts}
+          />
+        </ErrorBoundary>
       )}
       {props.onMove &&
         (["x", "y"] as const).map((axis) => (
@@ -1351,6 +1577,7 @@ function CanvasStageInner(props: Props) {
             hidden
           />
         ))}
+      {props.onMove && <div ref={boxElement} className="cv-box" aria-hidden hidden />}
       {drop && (
         <div className="cv-drop" style={{ left: drop.x, top: drop.y }}>
           <span

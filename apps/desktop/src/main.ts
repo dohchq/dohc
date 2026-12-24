@@ -97,9 +97,9 @@ import {
   removeKeptTyping,
   removeLiveDraftCopies,
   preserveLiveDraft,
-  removeWorkspaceLiveDrafts,
   workspaceDraftStore,
 } from "./workspaces/liveDraftRecovery";
+import { createKeptTypingRemoval } from "./workspaces/keptTypingRemoval";
 import { setAsideDraftFiles } from "./workspaces/setAsideDraftFiles";
 import { isRoomOrAutomationRun, tokenMatches } from "./cli/socketAdmission";
 import {
@@ -157,6 +157,7 @@ import {
   createBackgroundDatasetRouter,
   createAttachmentCollectionsSendUp,
   createCollectionsSendUp,
+  collectionOnAnotherServer,
   sendCollectionsUp,
   finishedTransfer,
   movedTransfer,
@@ -810,6 +811,7 @@ import {
   isCollectionFilePath,
   relayFetchWithTimeout,
 } from "./workspaces/sharedChannels";
+import { collectionStopped } from "./workspaces/setupRetry";
 import {
   accountReadReplicationOwner,
   resolveChatRelayIdentity,
@@ -830,6 +832,7 @@ import {
   systemKeyCipherFor,
   type TokenCipher,
 } from "./workspaces/cloudCredentialStore";
+import { createCloudSessionEnd } from "./workspaces/cloudSessionEnd";
 import { createCanvasThreads } from "./agentThreads/canvasThreads";
 import { createAgentThreads, forwardProblemWords } from "./agentThreads/agentThreads";
 import { cliForThread } from "./agentThreads/forwardedText";
@@ -853,6 +856,7 @@ import { registerEndedCopyIpc } from "./ipc/endedCopyIpc";
 import {
   canonicalCloudOrigin,
   insecureLoopbackServersForTests,
+  signedInServerName,
 } from "./workspaces/cloudConfiguration";
 import { createJoinedWorkspaceRunner } from "./workspaces/createJoinedWorkspace";
 import {
@@ -1008,7 +1012,7 @@ import {
 import {
   AgentIntegrationState,
   createAgentIntegration,
-  type AgentRunRecord,
+  type StartedAgentRun,
 } from "./agents/AgentIntegration";
 import {
   createChatDispatchService,
@@ -1904,6 +1908,13 @@ const chatWakes = createChatWakeLifetime({
   report: (workspaceId, problem, intent) => chatWakeNotices.report(workspaceId, problem, intent),
   clear: (workspaceId, problem) => chatWakeNotices.clear(workspaceId, problem),
   log: (error) => console.error("[desktop] chat wake:", error),
+});
+// Disconnect ends this computer's sign-in on the server too, once the chat
+// runners above are withdrawn with it.
+const cloudSessionEnd = createCloudSessionEnd({
+  runnersWithdrawn: () => chatWakes.withdrawn(),
+  unconfirmed: (session) => windowEmit.signInNotEnded(session),
+  log: (error) => console.error("[desktop] ending the sign-in:", error),
 });
 function chatWakeIntentsFile(): string {
   return join(stateDir(), "chat-wakes.json");
@@ -3214,6 +3225,37 @@ async function removeWorkspaceSecrets(workspaceId: string): Promise<void> {
   if (approvals.status === "rejected") throw approvals.reason;
 }
 
+let cachedSetAsideDrafts: ReturnType<typeof setAsideDraftFiles> | null = null;
+function setAsideDrafts() {
+  cachedSetAsideDrafts ??= setAsideDraftFiles(join(stateDir(), "set-aside-drafts"), (change) => {
+    for (const window of BrowserWindow.getAllWindows())
+      if (desktopWindows.showsNotices(window))
+        sendIfOpen(window, CHANNELS.setAsideDraftChanged, change);
+  });
+  return cachedSetAsideDrafts;
+}
+
+const keptTypingRemoval = createKeptTypingRemoval({
+  liveDraftDirectory: () => join(stateDir(), "live-draft-recovery"),
+  setAsideDrafts,
+  flushTyping: flushTypingCheckpoints,
+  hasSecrets: (workspaceId) => localWorkspaceSecrets().hasSaved(workspaceId),
+  ask: async ({ typing, secrets }) => {
+    const answer = await showMessageBox({
+      type: "warning",
+      title: "Remove this workspace from the list?",
+      message: `This workspace has ${[typing && "typing waiting to recover", secrets && "secrets saved on this computer"].filter(Boolean).join(" and ")}.`,
+      detail: secrets
+        ? "Removing it deletes them from this computer. The folder stays. This cannot be undone."
+        : "Removing it deletes its kept copies from dohc. The folder stays. This cannot be undone.",
+      buttons: ["Remove from list", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+    });
+    return answer.response === 0;
+  },
+});
+
 const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
   retireBinding: (binding, retirement) => workspaceAuthorities.retireBinding(binding, retirement),
   removeSecrets: removeWorkspaceSecrets,
@@ -3229,29 +3271,8 @@ const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
     forwardProblems.delete(workspaceId);
     chatDispatchNotices.clear(workspaceId, "forward-stuck");
   },
-  confirmRemoval: async (workspaceId) => {
-    await flushTypingCheckpoints(workspaceId);
-    const drafts = await hasWorkspaceLiveDrafts(
-      join(stateDir(), "live-draft-recovery"),
-      workspaceId,
-    );
-    const secrets = await localWorkspaceSecrets().hasSaved(workspaceId);
-    if (!drafts && !secrets) return true;
-    const answer = await showMessageBox({
-      type: "warning",
-      title: "Remove this workspace from the list?",
-      message: `This workspace has ${[drafts && "typing waiting to recover", secrets && "secrets saved on this computer"].filter(Boolean).join(" and ")}.`,
-      detail: secrets
-        ? "Removing it deletes them from this computer. The folder stays. This cannot be undone."
-        : "Removing it deletes its kept copies from dohc. The folder stays. This cannot be undone.",
-      buttons: ["Remove from list", "Cancel"],
-      defaultId: 1,
-      cancelId: 1,
-    });
-    return answer.response === 0;
-  },
-  removeDrafts: (workspaceId) =>
-    removeWorkspaceLiveDrafts(join(stateDir(), "live-draft-recovery"), workspaceId),
+  confirmRemoval: keptTypingRemoval.confirmRemoval,
+  removeDrafts: keptTypingRemoval.removeDrafts,
   onError: (workspaceId, error) =>
     console.warn(
       `[desktop] Could not remove recovery records for workspace "${workspaceId}":`,
@@ -5592,8 +5613,8 @@ async function openWorkspaceActivityUnderEngineStoreLock(
 async function startAgentRunWithWorkspaceActivity(
   workspace: CreatedWorkspace,
   agentId: string,
-): Promise<AgentRunRecord> {
-  let run: AgentRunRecord | undefined;
+): Promise<StartedAgentRun> {
+  let run: StartedAgentRun | undefined;
   await openWorkspaceActivity(workspace, {
     whileEngineStoreLockHeld: async () => {
       run = await agentIntegration.startAgentRun(workspace.workspaceId, agentId);
@@ -7785,6 +7806,13 @@ function finishedTransferOf(
   read: typeof finishedTransfer = finishedTransfer,
 ) {
   return read({ local, datasetId, ...transferSession(workspace, signal) });
+}
+function collectionName(local: LocalDatasetHost, datasetId: string): string {
+  try {
+    return local.describe(datasetId, { includeArchived: true }).name;
+  } catch {
+    return datasetId;
+  }
 }
 function transferSession(workspace: RegistryEntry, signal: AbortSignal) {
   return {
@@ -10382,7 +10410,11 @@ const appLifecycle = createAppLifecycle<BrowserWindow, WorkspaceSummary, Desktop
       stopNoticeRefusals: () => noticeStore().stopWorkspaceRefusals(),
       stopAutomationWakes: async () => {
         cachedAgentThreads?.stop();
-        await Promise.all([automationWakeConsumer.stop(), chatWakes.stop()]);
+        await Promise.all([
+          automationWakeConsumer.stop(),
+          chatWakes.stop(),
+          cloudSessionEnd.stop(),
+        ]);
       },
       stopSearch: () => workspaceSearchOwner.dispose(),
       stopVisualPreviews: () => visualPreviewHost.stop(),
@@ -11700,6 +11732,7 @@ function registerIpcHandlers(): AgentDoors {
     assertTrustedSender,
     cloudLogin,
     clearCachedCredentials,
+    endSession: (session) => void cloudSessionEnd.end(session),
     clearAccountCaches: () => settleDirectCache(),
     refreshCredentialCache,
     warmCredentialCache,
@@ -11728,9 +11761,17 @@ function registerIpcHandlers(): AgentDoors {
     relayClientForWorkspace,
     enrollWorkspaceKeyEnvelope,
     installWorkspaceDataKey,
-    async assertCanStartSync(workspace, signal) {
+    async assertCanStartSync(workspace, signal, retry) {
       if (workspace.pausedRemote || !(await localDatasetStoreExists(workspace.rootPath))) return;
       await warmCredentialCache().catch(() => undefined);
+      if (!workspace.remote && cachedCredentials?.relayUrl) {
+        const local = await localDatasetHostFor(workspace, signal);
+        const elsewhere = collectionOnAnotherServer(local, cachedCredentials.relayUrl);
+        if (elsewhere)
+          throw new Error(
+            `dohc couldn't turn on sync because “${collectionName(local, elsewhere.datasetId)}” already started moving to ${elsewhere.host}. Sign in to ${elsewhere.host}, then turn on sync again.`,
+          );
+      }
       await drainLocalIntakesBeforeSync({
         workspace,
         credentials: cachedCredentials,
@@ -11738,13 +11779,15 @@ function registerIpcHandlers(): AgentDoors {
         signal,
         deps: {
           currentCredentialGeneration: () => credentialCacheGeneration,
-          relayJson: relayShareJsonWithCredentials,
+          // Each request carries its own idempotency key, so the server takes it once.
+          relayJson: (session, path, init) =>
+            retry.run(() => relayShareJsonWithCredentials(session, path, init)),
           findWorkspace,
           hostForWorkspace: localDatasetHostFor,
         },
       });
     },
-    async sendCollectionsUp(workspace, credentials) {
+    async sendCollectionsUp(workspace, credentials, retry) {
       if (!(await localDatasetStoreExists(workspace.rootPath))) return;
       const signal = new AbortController().signal;
       const credentialGeneration = credentialCacheGeneration;
@@ -11754,18 +11797,16 @@ function registerIpcHandlers(): AgentDoors {
         ...transferSession(workspace, signal),
         // The workspace has no remote until its Collections are there.
         server: async () => ({ credentials, credentialGeneration }),
+        retry,
       });
       for (const [datasetId, error] of unsent) {
-        let name = datasetId;
-        try {
-          name = local.describe(datasetId, { includeArchived: true }).name;
-        } catch {}
-        const host = new URL(credentials.relayUrl ?? credentials.serverUrl).host;
-        const reason = error instanceof Error ? error.message : String(error);
-        throw new Error(
-          `dohc could not start syncing this workspace because it could not move Collection "${name}" to ${host}. ${reason}`,
-          { cause: error },
-        );
+        // A changed window or sign-in says more than the move it stopped.
+        await retry.assertCurrent();
+        throw collectionStopped(error, {
+          server: signedInServerName(credentials),
+          name: collectionName(local, datasetId),
+          readOnly: local.transferStatus(datasetId)?.state === "ready",
+        });
       }
     },
     sendCollectionsUpLater: (workspace) => {
@@ -12048,7 +12089,7 @@ function registerIpcHandlers(): AgentDoors {
           ).length <= 1
       );
     },
-    hasDrafts: (workspaceId: string) => setAsideDrafts.hasDrafts(workspaceId),
+    hasDrafts: (workspaceId: string) => setAsideDrafts().hasDrafts(workspaceId),
     numberMarks: () => numberMarks(app.getLocale()),
     collectionRulesChanged: notifyCollectionRulesChanged,
     collectionPlace: async (
@@ -13861,16 +13902,11 @@ function registerIpcHandlers(): AgentDoors {
   });
   clearButtonInspections = buttonsIpc.clearInspections;
 
-  const setAsideDrafts = setAsideDraftFiles(join(stateDir(), "set-aside-drafts"), (change) => {
-    for (const window of BrowserWindow.getAllWindows())
-      if (desktopWindows.showsNotices(window))
-        sendIfOpen(window, CHANNELS.setAsideDraftChanged, change);
-  });
   registerOperations(operationBoundary, setAsideDraftOperations, {
-    listSetAsideDrafts: () => setAsideDrafts.list(),
-    writeSetAsideDraft: ({ key, raw, ifCurrent }) => setAsideDrafts.write(key, raw, ifCurrent),
-    removeSetAsideDraft: ({ key, ifCurrent }) => setAsideDrafts.remove(key, ifCurrent),
-    moveSetAsideDrafts: ({ workspaceId, changes }) => setAsideDrafts.move(workspaceId, changes),
+    listSetAsideDrafts: () => setAsideDrafts().list(),
+    writeSetAsideDraft: ({ key, raw, ifCurrent }) => setAsideDrafts().write(key, raw, ifCurrent),
+    removeSetAsideDraft: ({ key, ifCurrent }) => setAsideDrafts().remove(key, ifCurrent),
+    moveSetAsideDrafts: ({ workspaceId, changes }) => setAsideDrafts().move(workspaceId, changes),
   });
 
   registerOperations(operationBoundary, liveDraftRecoveryOperations, {
