@@ -75,6 +75,8 @@ test("@canvas-cutover-home an agent's private copy merges once a person approves
       }),
     });
     expect(guests).toMatchObject({ kind: "approved" });
+    const named = (items: Record<string, string>[], name: string) =>
+      items.find((item) => item.name === name)!;
     const invite = async (name: string) => {
       const datasetPath = "Guests/dataset.json";
       const { dataset: rules } = await dataset("describe", { datasetPath });
@@ -82,10 +84,8 @@ test("@canvas-cutover-home an agent's private copy merges once a person approves
         datasetPath,
         revision: rules.revision,
         revisionSha256: rules.revisionSha256,
-        operationId: rules.operations.find(
-          (operation: { name: string }) => operation.name === "records.create",
-        ).operationId,
-        input: { values: { [rules.tables[0].fields[0].fieldId]: name } },
+        operationId: named(rules.operations, "records.create").operationId,
+        input: { values: { [named(rules.tables[0].fields, "Name").fieldId]: name } },
         idempotencyKey: name,
       });
     };
