@@ -286,6 +286,33 @@ function folds() {
       (doc) => doc.getText(BODY_SEQUENCE_FIELD).delete(3, 1),
       "b\n",
     ),
+    beside(
+      fold(
+        "two lines changed around one a peer types in",
+        formatTwo("One\n\nTwo\n\nSix\n"),
+        "One!\n\nTwo\n\nSix!\n",
+      ),
+      (doc) => doc.getText(BODY_SEQUENCE_FIELD).insert(8, "X"),
+      "One!\n\nTwoX\n\nSix!\n",
+    ),
+    beside(
+      fold(
+        "two lines next to each other changed, one a peer types in",
+        formatTwo("One\n\nTwo\n\nSix\n"),
+        "One!\n\nTwo!\n\nSix\n",
+      ),
+      (doc) => doc.getText(BODY_SEQUENCE_FIELD).insert(5, "X"),
+      "One!\n\nXTwo!\n\nSix\n",
+    ),
+    beside(
+      fold(
+        "an item added and a later one changed, around one a peer types in",
+        formatTwo("- One\n- Two\n- Six\n"),
+        "- New\n- One\n- Two\n- Six!\n",
+      ),
+      (doc) => doc.getText(BODY_SEQUENCE_FIELD).insert(8, "X"),
+      "- New\n- One\n- TwoX\n- Six!\n",
+    ),
     fold("a whole file replaced", formatTwo("# A\n\nB\n"), "- x\n- y\n\n> z\n"),
     fold(
       "code inside a link, which format 2 holds as code alone",

@@ -5094,6 +5094,308 @@
     }
   },
   {
+    "name": "two lines changed around one a peer types in",
+    "before": "AQ0BACgBBG1ldGENc2NoZW1hVmVyc2lvbgF9AgcBCHNlcXVlbmNlAwVibG9jaygAAQEEdHlwZQF3CXBhcmFncmFwaCgAAQEEcGF0aAF1AIQBAQNPbmWHAQYDBWJsb2NrKAABBwR0eXBlAXcJcGFyYWdyYXBoKAABBwRwYXRoAXUAhAEHA1R3b4cBDAMFYmxvY2soAAENBHR5cGUBdwlwYXJhZ3JhcGgoAAENBHBhdGgBdQCEAQ0DU2l4AA==",
+    "target": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "One!"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Two"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Six!"
+            }
+          ]
+        }
+      ]
+    },
+    "file": "One!\n\nTwo\n\nSix!\n",
+    "after": {
+      "document": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "One!"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Two"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Six!"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "One!\n\nTwo\n\nSix!\n"
+    },
+    "peer": {
+      "update": "AQECAMQBDAENAVgA",
+      "merged": "One!\n\nTwoX\n\nSix!\n"
+    }
+  },
+  {
+    "name": "two lines next to each other changed, one a peer types in",
+    "before": "AQ0BACgBBG1ldGENc2NoZW1hVmVyc2lvbgF9AgcBCHNlcXVlbmNlAwVibG9jaygAAQEEdHlwZQF3CXBhcmFncmFwaCgAAQEEcGF0aAF1AIQBAQNPbmWHAQYDBWJsb2NrKAABBwR0eXBlAXcJcGFyYWdyYXBoKAABBwRwYXRoAXUAhAEHA1R3b4cBDAMFYmxvY2soAAENBHR5cGUBdwlwYXJhZ3JhcGgoAAENBHBhdGgBdQCEAQ0DU2l4AA==",
+    "target": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "One!"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Two!"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "Six"
+            }
+          ]
+        }
+      ]
+    },
+    "file": "One!\n\nTwo!\n\nSix\n",
+    "after": {
+      "document": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "One!"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Two!"
+              }
+            ]
+          },
+          {
+            "type": "paragraph",
+            "content": [
+              {
+                "type": "text",
+                "text": "Six"
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "One!\n\nTwo!\n\nSix\n"
+    },
+    "peer": {
+      "update": "AQECAMQBBwEKAVgA",
+      "merged": "One!\n\nXTwo!\n\nSix\n"
+    }
+  },
+  {
+    "name": "an item added and a later one changed, around one a peer types in",
+    "before": "ARcBACgBBG1ldGENc2NoZW1hVmVyc2lvbgF9AigBCmNvbnRhaW5lcnMBMAF3CmJ1bGxldExpc3QoAQpjb250YWluZXJzBzAubG9vc2UBfigBCmNvbnRhaW5lcnMHMC5zdGFydAF9ASgBCmNvbnRhaW5lcnMGMC50eXBlAX4oAQpjb250YWluZXJzATEBdwhsaXN0SXRlbSgBCmNvbnRhaW5lcnMJMS5jaGVja2VkAXkoAQpjb250YWluZXJzATIBdwhsaXN0SXRlbSgBCmNvbnRhaW5lcnMJMi5jaGVja2VkAXkoAQpjb250YWluZXJzATMBdwhsaXN0SXRlbSgBCmNvbnRhaW5lcnMJMy5jaGVja2VkAXkHAQhzZXF1ZW5jZQMFYmxvY2soAAELBHR5cGUBdwlwYXJhZ3JhcGgoAAELBHBhdGgBdQJ3ATB3ATGEAQsDT25lhwEQAwVibG9jaygAAREEdHlwZQF3CXBhcmFncmFwaCgAAREEcGF0aAF1AncBMHcBMoQBEQNUd2+HARYDBWJsb2NrKAABFwR0eXBlAXcJcGFyYWdyYXBoKAABFwRwYXRoAXUCdwEwdwEzhAEXA1NpeAA=",
+    "target": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "bulletList",
+          "attrs": {
+            "loose": null
+          },
+          "content": [
+            {
+              "type": "listItem",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "New"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "One"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Two"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "type": "listItem",
+              "content": [
+                {
+                  "type": "paragraph",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "Six!"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "file": "- New\n- One\n- Two\n- Six!\n",
+    "after": {
+      "document": {
+        "type": "doc",
+        "content": [
+          {
+            "type": "bulletList",
+            "attrs": {
+              "loose": null
+            },
+            "content": [
+              {
+                "type": "listItem",
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "New"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "listItem",
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "One"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "listItem",
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Two"
+                      }
+                    ]
+                  }
+                ]
+              },
+              {
+                "type": "listItem",
+                "content": [
+                  {
+                    "type": "paragraph",
+                    "content": [
+                      {
+                        "type": "text",
+                        "text": "Six!"
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "markdown": "- New\n- One\n- Two\n- Six!\n"
+    },
+    "peer": {
+      "update": "AQECAMQBFgEXAVgA",
+      "merged": "- New\n- One\n- TwoX\n- Six!\n"
+    }
+  },
+  {
     "name": "a whole file replaced",
     "before": "AQoBACgBBG1ldGENc2NoZW1hVmVyc2lvbgF9AgcBCHNlcXVlbmNlAwVibG9jaygAAQEFbGV2ZWwBfQEoAAEBBHR5cGUBdwdoZWFkaW5nKAABAQRwYXRoAXUAhAEBAUGHAQUDBWJsb2NrKAABBgR0eXBlAXcJcGFyYWdyYXBoKAABBgRwYXRoAXUAhAEGAUIA",
     "target": {

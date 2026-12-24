@@ -84,7 +84,7 @@ fn each_shared_fold_reads_as_its_document_after() {
             }
         }
     }
-    assert_eq!(folds.len(), 36);
+    assert_eq!(folds.len(), 39);
     assert!(differing.is_empty(), "{}", differing.join("\n"));
 }
 
@@ -541,4 +541,263 @@ fn two_computers_that_take_in_the_same_outside_save_in_format_two_write_it_once(
     merged
         .project(ContentKind::Richdoc)
         .expect("the merged note reads");
+}
+
+/// Each pair of saves changes other lines of one note. Merged, both are whole.
+#[test]
+fn saves_of_other_lines_come_out_whole_beside_each_other() {
+    let cases = [
+        (
+            "paragraphs",
+            "Aa\n\nBb\n\nCc\n\nDd\n\nEe\n",
+            [
+                "Aa one\n\nBb\n\nCc\n\nDd\n\nEe one\n",
+                "Aa\n\nBb\n\nNew middle\n\nDd\n\nEe\n",
+            ],
+            "Aa one\n\nBb\n\nNew middle\n\nDd\n\nEe one\n",
+        ),
+        (
+            "headings",
+            "# Aa\n\nBb\n\n## Cc\n\nDd\n\n# Ee\n",
+            [
+                "# Aa one\n\nBb\n\n## Cc\n\nDd\n\n# Ee one\n",
+                "# Aa\n\nBb\n\n## New middle\n\nDd\n\n# Ee\n",
+            ],
+            "# Aa one\n\nBb\n\n## New middle\n\nDd\n\n# Ee one\n",
+        ),
+        (
+            "list items",
+            "- Aa\n- Bb\n- Cc\n- Dd\n- Ee\n",
+            [
+                "- Aa one\n- Bb\n- Cc\n- Dd\n- Ee one\n",
+                "- Aa\n- Bb\n- New middle\n- Dd\n- Ee\n",
+            ],
+            "- Aa one\n- Bb\n- New middle\n- Dd\n- Ee one\n",
+        ),
+        (
+            "to-dos",
+            "- [ ] Aa\n- [ ] Bb\n- [ ] Cc\n- [ ] Dd\n",
+            [
+                "- [x] Aa one\n- [ ] Bb\n- [ ] Cc\n- [ ] Dd one\n",
+                "- [ ] Aa\n- [ ] Bb\n- [x] New middle\n- [ ] Dd\n",
+            ],
+            "- [x] Aa one\n- [ ] Bb\n- [x] New middle\n- [ ] Dd one\n",
+        ),
+        (
+            "quotes",
+            "> Aa\n>\n> Bb\n>\n> Cc\n>\n> Dd\n",
+            [
+                "> Aa one\n>\n> Bb\n>\n> Cc\n>\n> Dd one\n",
+                "> Aa\n>\n> New middle\n>\n> Cc\n>\n> Dd\n",
+            ],
+            "> Aa one\n>\n> New middle\n>\n> Cc\n>\n> Dd one\n",
+        ),
+        (
+            "around code",
+            "Aa\n\n```js\nlet a;\n```\n\nBb\n",
+            [
+                "Aa one\n\n```js\nlet a;\n```\n\nBb one\n",
+                "Aa\n\n```js\nlet other;\n```\n\nBb\n",
+            ],
+            "Aa one\n\n```js\nlet other;\n```\n\nBb one\n",
+        ),
+        (
+            "table cells",
+            "| Aa | Bb |\n| --- | --- |\n| Cc | Dd |\n| Ee | Ff |\n",
+            [
+                "| Aa one | Bb |\n| --- | --- |\n| Cc | Dd |\n| Ee | Ff one |\n",
+                "| Aa | Bb |\n| --- | --- |\n| New | Dd |\n| Ee | Ff |\n",
+            ],
+            "| Aa one | Bb |\n| --- | --- |\n| New | Dd |\n| Ee | Ff one |\n",
+        ),
+        (
+            "formatting",
+            "Aa\n\nBb\n\nCc\n\nDd\n",
+            [
+                "**Aa** one\n\nBb\n\nCc\n\n*Dd* one\n",
+                "Aa\n\nBb\n\n**New** middle\n\nDd\n",
+            ],
+            "**Aa** one\n\nBb\n\n**New** middle\n\n*Dd* one\n",
+        ),
+        (
+            "next lines",
+            "Aa\n\nBb\n\nCc\n",
+            ["Aa one\n\nBb one\n\nCc\n", "Aa\n\nBb\n\nCc two\n"],
+            "Aa one\n\nBb one\n\nCc two\n",
+        ),
+        (
+            "a line added and one changed",
+            "Aa\n\nBb\n\nCc\n\nDd\n",
+            [
+                "Aa\n\nAdded\n\nBb\n\nCc\n\nDd one\n",
+                "Aa\n\nBb\n\nNew\n\nDd\n",
+            ],
+            "Aa\n\nAdded\n\nBb\n\nNew\n\nDd one\n",
+        ),
+    ];
+    let mut wrong = Vec::new();
+    let written = |file: &str| markdown_of(&seeded(2, file));
+    for (name, base, saves, whole) in cases {
+        for [mine, other] in [saves, [saves[1], saves[0]]] {
+            let (ours, theirs) = peers(&seeded(2, base));
+            fold(&ours, mine);
+            fold(&theirs, other);
+            assert_eq!(
+                [markdown_of(&ours), markdown_of(&theirs)],
+                [written(mine), written(other)],
+                "{name}"
+            );
+            let merged = merged(&ours, &theirs);
+            if merged != [written(whole), written(whole)] {
+                wrong.push(format!("{name}: {merged:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// Random saves over every kind of line: each reads as its file, and what two
+/// computers saved reads the same on both.
+#[test]
+fn random_saves_read_as_their_file_and_merge_alike() {
+    let mut state = 0x2545_f491_u64;
+    let mut random = |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % below as u64) as usize
+    };
+    let words = [
+        "ab",
+        "bc",
+        "**ab** ca",
+        "cab",
+        "*b* a",
+        "`ab`",
+        "a[b](https://a.example)",
+        "é😀",
+    ];
+    for round in 0..400 {
+        let block = |random: &mut dyn FnMut(usize) -> usize| {
+            let word = |random: &mut dyn FnMut(usize) -> usize| {
+                format!("{}{}", words[random(8)], random(9))
+            };
+            match random(9) {
+                0 => format!("# {}", word(random)),
+                1 => format!(
+                    "- {}\n- {}\n  - {}",
+                    word(random),
+                    word(random),
+                    word(random)
+                ),
+                2 => format!("- [ ] {}\n- [x] {}", word(random), word(random)),
+                3 => format!("> {}\n>\n> {}", word(random), word(random)),
+                4 => format!("```js\na{}\nb\n```", random(9)),
+                5 => format!(
+                    "| {} | b |\n| --- | --- |\n| {} | d |",
+                    word(random),
+                    word(random)
+                ),
+                6 => "---".to_owned(),
+                _ => word(random),
+            }
+        };
+        let base: Vec<String> = (0..2 + random(6)).map(|_| block(&mut random)).collect();
+        let save = |random: &mut dyn FnMut(usize) -> usize| {
+            let mut blocks = base.clone();
+            for _ in 0..1 + random(4) {
+                let at = random(blocks.len());
+                match random(4) {
+                    0 if blocks.len() > 1 => drop(blocks.remove(at)),
+                    1 => blocks.insert(at, block(random)),
+                    2 => {
+                        let to = random(blocks.len());
+                        blocks.swap(at, to);
+                    }
+                    _ => blocks[at] = block(random),
+                }
+            }
+            blocks.join("\n\n") + "\n"
+        };
+        let saves = [save(&mut random), save(&mut random)];
+        let note = seeded(2, &(base.join("\n\n") + "\n"));
+        if random(2) == 0 {
+            // Some lines lose their own boundary, as after a join.
+            for _ in 0..1 + random(3) {
+                let (mut lines, mut passed) = (Vec::new(), 0);
+                let sequence = note.doc.get_or_insert_text(ROOT_SEQUENCE);
+                let _ = sequence.try_visit_items(&note.doc.transact(), |item| {
+                    passed += match item {
+                        yrs::types::text::TextItem::Letters(text) => {
+                            text.encode_utf16().count() as u32
+                        }
+                        yrs::types::text::TextItem::Format(..) => 0,
+                        _ => {
+                            lines.push(passed);
+                            1
+                        }
+                    };
+                    Ok::<_, ()>(())
+                });
+                if lines.is_empty() {
+                    break;
+                }
+                let at = lines[random(lines.len())];
+                edited(&note, |txn, sequence, _| sequence.remove_range(txn, at, 1));
+            }
+            if note.project(ContentKind::Richdoc).is_err() {
+                continue;
+            }
+        }
+        let (ours, theirs) = peers(&note);
+        for (doc, file) in [(&ours, &saves[0]), (&theirs, &saves[1])] {
+            fold(doc, file);
+            assert_eq!(
+                markdown_of(doc),
+                markdown_of(&seeded(2, file)),
+                "{round}: {base:?} to {file:?}"
+            );
+        }
+        let [here, there] = merged(&ours, &theirs);
+        assert_eq!(here, there, "{round}: {base:?} to {saves:?}");
+    }
+}
+
+#[test]
+fn a_save_writes_only_the_lines_it_changes() {
+    let lines: Vec<String> = (0..200).map(|n| format!("item {n} of the list")).collect();
+    let file = |lines: &[String]| lines.join("\n\n") + "\n";
+    let (doc, mut saved) = (seeded(2, &file(&lines)), lines);
+    for at in [0, 99, 199] {
+        saved[at].push('!');
+    }
+    let update = doc
+        .rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, &file(&saved))
+        .expect("the fold");
+    assert!(update.len() < 100, "{} bytes", update.len());
+}
+
+/// Past the most changes a fold writes apart, it writes one range.
+#[test]
+fn a_save_of_very_many_lines_reads_as_its_file() {
+    for lines in [1_000, 1_001] {
+        let file = |end: &str| {
+            (0..lines)
+                .map(|n| format!("i{n}{end}\n\n"))
+                .collect::<String>()
+        };
+        let doc = seeded(2, file("").trim_end());
+        let length = sequence_length(&doc);
+        let update = doc
+            .rewrite_content_to_markdown_for_fold(ContentKind::Richdoc, file("!").trim_end())
+            .expect("the fold");
+        assert_eq!(sequence_length(&doc), length + lines);
+        assert_eq!(markdown_of(&doc).trim_end(), file("!").trim_end());
+        assert_eq!(
+            update.len() > 40 * lines,
+            lines > 1_000,
+            "{} bytes",
+            update.len()
+        );
+    }
 }

@@ -1,5 +1,5 @@
 //! Folds a new tree onto a note stored as one sequence (format 2), keeping
-//! every item the two share at either end. The rules are section 4 of
+//! every item the two share at either end and around each changed line. The rules are section 4 of
 //! `docs/engineering/note-body-sequence.md`, and
 //! `packages/ydoc-projection/src/fixtures/body-sequence-folds.json` pins what
 //! each fold reads as.
@@ -7,10 +7,15 @@
 use super::body_sequence::{self, Line, Slot, Stored, Trace, BOUNDARY, CONTAINERS, LEAVES};
 use super::body_sequence_writer::{self, NewBody, Piece};
 use super::*;
+use std::ops::Range;
 use yrs::types::text::TextItem;
 use yrs::types::{Attrs, Delta};
 
 const FRESH_ID_LETTERS: usize = 12;
+
+/// Each range is written by a walk from the note's start, so a save that
+/// changes more of them than this is written as one range.
+const MOST_CHANGES: usize = 1_000;
 
 #[cfg(test)]
 thread_local! {
@@ -134,7 +139,7 @@ fn same(before: &Trace, target: &Target, at: usize, wanted: usize) -> bool {
     }
 }
 
-fn unit_in(slot: &Slot, surrogates: std::ops::Range<u16>) -> bool {
+fn unit_in(slot: &Slot, surrogates: Range<u16>) -> bool {
     matches!(slot, Slot::Unit(unit, _) if surrogates.contains(unit))
 }
 
@@ -143,10 +148,203 @@ pub(super) struct Fold {
     records: Vec<(String, Any)>,
     attributes: Vec<(yrs::XmlElementRef, &'static str, Any)>,
     formats: Vec<Delta<Piece>>,
+    edits: Vec<Edit>,
+    before: Vec<(u32, Stored)>,
+}
+
+/// One changed range. The last is written first, so every offset is one the
+/// note had before the fold.
+#[derive(Default)]
+struct Edit {
     after: Vec<(u32, Stored)>,
     middle: Vec<Delta<Piece>>,
     placed: Vec<Delta<Piece>>,
-    before: Vec<(u32, Stored)>,
+}
+
+/// The slots a change replaces, and the slots it writes for them.
+struct Change {
+    had: Range<usize>,
+    given: Range<usize>,
+}
+
+impl Change {
+    fn of(had: Range<usize>, given: Range<usize>) -> Change {
+        Change { had, given }
+    }
+}
+
+/// `change` without what both of its sides start and end with.
+fn trimmed(before: &Trace, target: &Target, change: Change) -> Change {
+    let Change { had, given } = change;
+    let shorter = had.len().min(given.len());
+    let mut start = 0;
+    while start < shorter && same(before, target, had.start + start, given.start + start) {
+        start += 1;
+    }
+    start -=
+        usize::from(start > 0 && unit_in(&before.slots[had.start + start - 1], 0xD800..0xDC00));
+    let mut end = 0;
+    while end < shorter - start && same(before, target, had.end - 1 - end, given.end - 1 - end) {
+        end += 1;
+    }
+    end -= usize::from(end > 0 && unit_in(&before.slots[had.end - end], 0xDC00..0xE000));
+    let at = |start: usize, end: usize| {
+        Change::of(
+            had.start + start..had.end - end,
+            given.start + start..given.end - end,
+        )
+    };
+    if start + end < shorter || had.len() == given.len() {
+        return at(start, end);
+    }
+    let deletes = had.len() > given.len();
+    let mut slid = 0;
+    while slid < start && {
+        let change = at(start - 1 - slid, end + slid);
+        let (at, wanted) = match deletes {
+            true => (change.had.end - 1, change.given.start),
+            false => (change.had.start, change.given.end - 1),
+        };
+        same(before, target, at, wanted)
+    } {
+        slid += 1;
+    }
+    let clean = |slid: usize| {
+        let change = at(start - slid, end + slid);
+        match deletes {
+            true => [change.had.start, change.had.end].iter().all(|&at| {
+                let slot = before.slots.get(at);
+                slot.is_none_or(|slot| matches!(slot, Slot::Line(_)))
+            }),
+            false => [change.given.start, change.given.end].iter().all(|&at| {
+                let slot = target.slots.get(at);
+                slot.is_none_or(|slot| matches!(slot, Wanted::Line(_)))
+            }),
+        }
+    };
+    let slid = (0..=slid).find(|&slid| clean(slid)).unwrap_or(0);
+    at(start - slid, end + slid)
+}
+
+/// The whole lines `range` covers, each with a key equal lines share. `unit`
+/// reads a slot: a letter, or None for a line's boundary.
+fn lines_in(range: Range<usize>, unit: impl Fn(usize) -> Option<u32>) -> Vec<(usize, Vec<u32>)> {
+    let mut lines: Vec<(usize, Vec<u32>)> = Vec::new();
+    for at in range {
+        visit(1);
+        match (unit(at), lines.last_mut()) {
+            (Some(unit), Some((_, key))) => key.push(unit),
+            (unit, _) => lines.push((at, unit.into_iter().collect())),
+        }
+    }
+    lines
+}
+
+/// Every range the fold replaces, in order. Lines that stand once on each side
+/// with the same content stay, and split what changed around them. Between
+/// two of them, as many lines as there were are each changed on their own.
+fn changed(before: &Trace, target: &Target) -> Vec<Change> {
+    let (have, want) = (before.slots.len(), target.slots.len());
+    let whole = trimmed(before, target, Change::of(0..have, 0..want));
+    if whole.had.is_empty() || whole.given.is_empty() {
+        return Vec::from_iter((!whole.had.is_empty() || !whole.given.is_empty()).then_some(whole));
+    }
+    let is_line = |at: usize| matches!(before.slots[at], Slot::Line(_));
+    let start = (0..whole.had.start)
+        .rev()
+        .find(|&at| is_line(at))
+        .unwrap_or(0);
+    let past = (whole.had.end..have)
+        .find(|&at| is_line(at))
+        .unwrap_or(have)
+        - whole.had.end;
+    let (had_end, given_end) = (whole.had.end + past, whole.given.end + past);
+    const INLINE: u32 = 1 << 16;
+    let had = lines_in(start..had_end, |at| match &before.slots[at] {
+        Slot::Unit(unit, _) => Some(u32::from(*unit)),
+        Slot::Line(_) => None,
+        _ => Some(INLINE),
+    });
+    let given = lines_in(start..given_end, |at| match &target.slots[at] {
+        Wanted::Unit(unit, _) => Some(u32::from(*unit)),
+        Wanted::Line(_) => None,
+        Wanted::Inline(_) => Some(INLINE),
+    });
+    let once = |lines: &[(usize, Vec<u32>)]| {
+        let mut once: HashMap<Vec<u32>, Option<usize>> = HashMap::new();
+        for (line, (_, key)) in lines.iter().enumerate() {
+            once.entry(key.clone())
+                .and_modify(|line| *line = None)
+                .or_insert(Some(line));
+        }
+        once
+    };
+    let (once_had, once_given) = (once(&had), once(&given));
+    let same_line = |line: usize, wanted: usize| {
+        let (at, to) = (had[line].0, given[wanted].0);
+        (0..=had[line].1.len()).all(|slot| same(before, target, at + slot, to + slot))
+    };
+    let stays: Vec<(usize, usize)> = (0..had.len())
+        .filter(|&line| !had[line].1.is_empty() && once_had[&had[line].1].is_some())
+        .filter_map(|line| Some((line, (*once_given.get(&had[line].1)?)?)))
+        .filter(|&(line, wanted)| same_line(line, wanted))
+        .collect();
+    let mut stays = in_order(&stays);
+    stays.push((had.len(), given.len()));
+    let had_at = |line: usize| had.get(line).map_or(had_end, |line| line.0);
+    let given_at = |line: usize| given.get(line).map_or(given_end, |line| line.0);
+    let mut changes = Vec::new();
+    let mut add = |lines: Range<usize>, wanted: Range<usize>| {
+        let range = Change::of(
+            had_at(lines.start)..had_at(lines.end),
+            given_at(wanted.start)..given_at(wanted.end),
+        );
+        let change = trimmed(before, target, range);
+        if !change.had.is_empty() || !change.given.is_empty() {
+            changes.push(change);
+        }
+    };
+    let (mut line, mut wanted) = (0, 0);
+    for (stay, stay_wanted) in stays {
+        if stay - line == stay_wanted - wanted {
+            for next in 0..stay - line {
+                add(
+                    line + next..line + next + 1,
+                    wanted + next..wanted + next + 1,
+                );
+            }
+        } else {
+            add(line..stay, wanted..stay_wanted);
+        }
+        (line, wanted) = (stay + 1, stay_wanted + 1);
+    }
+    match changes.len() > MOST_CHANGES {
+        true => vec![whole],
+        false => changes,
+    }
+}
+
+/// The longest run of `pairs`, sorted by their first, that also rises in
+/// their second.
+fn in_order(pairs: &[(usize, usize)]) -> Vec<(usize, usize)> {
+    let mut tails: Vec<usize> = Vec::new();
+    let mut previous = vec![None; pairs.len()];
+    for (at, pair) in pairs.iter().enumerate() {
+        let length = tails.partition_point(|&tail| pairs[tail].1 < pair.1);
+        previous[at] = length.checked_sub(1).map(|length| tails[length]);
+        match tails.get_mut(length) {
+            Some(tail) => *tail = at,
+            None => tails.push(at),
+        }
+    }
+    let mut run = Vec::with_capacity(tails.len());
+    let mut at = tails.last().copied();
+    while let Some(pair) = at {
+        run.push(pairs[pair]);
+        at = previous[pair];
+    }
+    run.reverse();
+    run
 }
 
 pub(super) fn plan<T: ReadTxn>(
@@ -162,47 +360,8 @@ pub(super) fn plan<T: ReadTxn>(
     if before.unknown_width {
         return Err(refused());
     }
-    let (have, want) = (before.slots.len(), target.slots.len());
-    let mut start = 0;
-    while start < have.min(want) && same(&before, &target, start, start) {
-        start += 1;
-    }
-    start -= usize::from(start > 0 && unit_in(&before.slots[start - 1], 0xD800..0xDC00));
-    let mut end = 0;
-    while end < have.min(want) - start && same(&before, &target, have - 1 - end, want - 1 - end) {
-        end += 1;
-    }
-    end -= usize::from(end > 0 && unit_in(&before.slots[have - end], 0xDC00..0xE000));
-    if start + end == have.min(want) && have != want {
-        let pair = |slid: usize| match have > want {
-            true => (have - 1 - end - slid, start - 1 - slid),
-            false => (start - 1 - slid, want - 1 - end - slid),
-        };
-        let mut slid = 0;
-        while slid < start && {
-            let (at, wanted) = pair(slid);
-            same(&before, &target, at, wanted)
-        } {
-            slid += 1;
-        }
-        let clean = |slid: usize| match have > want {
-            true => [start - slid, have - end - slid].iter().all(|&at| {
-                before
-                    .slots
-                    .get(at)
-                    .is_none_or(|slot| matches!(slot, Slot::Line(_)))
-            }),
-            false => [start - slid, want - end - slid].iter().all(|&at| {
-                target
-                    .slots
-                    .get(at)
-                    .is_none_or(|slot| matches!(slot, Wanted::Line(_)))
-            }),
-        };
-        if let Some(slid) = (0..=slid).find(|&slid| clean(slid)) {
-            (start, end) = (start - slid, end + slid);
-        }
-    }
+    let have = before.slots.len();
+    let changes = changed(&before, &target);
     visit(have);
     let mut offsets = Vec::with_capacity(have + 1);
     let mut offset = 0_u32;
@@ -214,12 +373,24 @@ pub(super) fn plan<T: ReadTxn>(
         };
     }
     offsets.push(offset);
-    visit(start + end);
-    let kept = (0..start).map(|at| (at, at));
-    let kept = kept.chain((have - end..have).map(|at| (at, at + want - have)));
-    let (mut formats, mut cursor, mut last) = (Vec::new(), 0, None);
+    let ends = changes
+        .iter()
+        .map(|change| (change.had.end, change.given.end));
+    let starts = changes.iter().map(|change| change.had.start);
+    let kept = std::iter::once((0, 0))
+        .chain(ends)
+        .zip(starts.chain([have]));
+    let kept: Vec<(usize, usize)> = kept
+        .flat_map(|((at, wanted), to)| (at..to).zip(wanted..))
+        .collect();
+    visit(kept.len());
+    let starts: BTreeSet<u32> = changes
+        .iter()
+        .map(|change| offsets[change.had.start])
+        .collect();
+    let (mut formats, mut cursor, mut last) = (Vec::new(), 0, HashMap::new());
     let mut restyled = BTreeSet::new();
-    for (at, wanted) in kept.clone() {
+    for &(at, wanted) in &kept {
         let (Slot::Unit(_, had), Wanted::Unit(_, given)) =
             (&before.slots[at], &target.slots[wanted])
         else {
@@ -241,8 +412,8 @@ pub(super) fn plan<T: ReadTxn>(
                 .filter(|name| !shown.contains_key(*name))
                 .map(|name| (name.clone(), Any::Null)),
         );
-        if offsets[at] + 1 == offsets[start] {
-            last = Some(diff.clone());
+        if starts.contains(&(offsets[at] + 1)) {
+            last.insert(offsets[at] + 1, diff.clone());
         }
         let offset = offsets[at];
         match formats.last_mut() {
@@ -259,8 +430,9 @@ pub(super) fn plan<T: ReadTxn>(
         cursor = offset + 1;
     }
     let pairs: Vec<(usize, usize)> = kept
+        .iter()
         .filter_map(
-            |(at, wanted)| match (&before.slots[at], &target.slots[wanted]) {
+            |&(at, wanted)| match (&before.slots[at], &target.slots[wanted]) {
                 (Slot::Line(line), Wanted::Line(given)) => Some((*line, *given)),
                 _ => None,
             },
@@ -271,9 +443,7 @@ pub(super) fn plan<T: ReadTxn>(
         records: ids.records(txn, containers, &before, &target),
         attributes: Vec::new(),
         formats,
-        after: Vec::new(),
-        middle: Vec::new(),
-        placed: Vec::new(),
+        edits: Vec::new(),
         before: Vec::new(),
     };
     let boundary = |wanted: &WantedLine| {
@@ -287,7 +457,7 @@ pub(super) fn plan<T: ReadTxn>(
         let Some(element) = &had.boundary else {
             continue;
         };
-        for (name, value) in changes(had, given, &before, &ids) {
+        for (name, value) in settings(had, given, &before, &ids) {
             fold.attributes.push((element.clone(), name, value));
             written[line] = true;
         }
@@ -296,8 +466,7 @@ pub(super) fn plan<T: ReadTxn>(
         let next = before.lines.get(line + 1).map_or(have, |next| next.slot);
         (before.lines[line].slot, next)
     };
-    let (low, high) = (start, have - end);
-    let edited = low < high || start < want - end;
+    fold.edits.resize_with(changes.len(), Edit::default);
     for &(line, wanted) in &pairs {
         let (had, given) = (&before.lines[line], &target.lines[wanted]);
         if had.boundary.is_some() {
@@ -310,89 +479,93 @@ pub(super) fn plan<T: ReadTxn>(
         }
         let owner = had.owner.unwrap_or(line);
         let given_again = had.owner.is_some_and(|owner| written[owner])
-            || (edited && low <= to && high >= from)
+            || changes
+                .iter()
+                .any(|change| change.had.start <= to && change.had.end >= from)
             || restyled
                 .range(line.min(owner) + 1..=line.max(owner) + 1)
                 .next()
                 .is_some()
-            || !changes(had, given, &before, &ids).is_empty();
+            || !settings(had, given, &before, &ids).is_empty();
         if given_again {
             let promoted = (offsets[had.slot], boundary(given));
-            match had.slot < start {
-                true => fold.before.push(promoted),
-                false => fold.after.push(promoted),
+            match changes.partition_point(|change| change.had.start <= had.slot) {
+                0 => fold.before.push(promoted),
+                edit => fold.edits[edit - 1].after.push(promoted),
             }
         }
     }
     fold.before.reverse();
-    fold.after.reverse();
-    let (from, to) = (offsets[start], offsets[have - end]);
-    let middle = &target.slots[start..want - end];
-    let places_items = middle.iter().any(|slot| !matches!(slot, Wanted::Unit(..)));
-    if from > 0 {
-        fold.middle.push(Delta::Retain(from, None));
-    }
-    if to > from {
-        fold.middle.push(Delta::Deleted(to - from));
-    }
-    visit(middle.len());
-    let mut in_force = match places_items {
-        true => formatting_at(txn, sequence, from, false),
-        false => Attrs::new(),
-    };
-    for (name, value) in last.into_iter().flatten() {
-        match value {
-            Any::Null => in_force.remove(&name),
-            value => in_force.insert(name, value),
+    for (change, edit) in changes.iter().zip(&mut fold.edits) {
+        edit.after.reverse();
+        let (from, to) = (offsets[change.had.start], offsets[change.had.end]);
+        let middle = &target.slots[change.given.clone()];
+        let places_items = middle.iter().any(|slot| !matches!(slot, Wanted::Unit(..)));
+        if from > 0 {
+            edit.middle.push(Delta::Retain(from, None));
+        }
+        if to > from {
+            edit.middle.push(Delta::Deleted(to - from));
+        }
+        visit(middle.len());
+        let mut in_force = match places_items {
+            true => formatting_at(txn, sequence, from, false),
+            false => Attrs::new(),
         };
-    }
-    let placed = places_items
+        for (name, value) in last.remove(&from).into_iter().flatten() {
+            match value {
+                Any::Null => in_force.remove(&name),
+                value => in_force.insert(name, value),
+            };
+        }
+        let placed = places_items
         && (!in_force.is_empty()
-            || middle.iter().chain(target.slots.get(want - end)).any(
+            || middle.iter().chain(target.slots.get(change.given.end)).any(
                 |slot| matches!(slot, Wanted::Unit(_, marks) if !target.marks[*marks].is_empty()),
             )
             || (to > from && !formatting_at(txn, sequence, to, true).is_empty()));
-    let (mut at, mut position, mut retained) = (0, from, 0);
-    while at < middle.len() {
-        let piece = match &middle[at] {
-            Wanted::Unit(_, marks) => {
-                let mut units = Vec::new();
-                while let Some(Wanted::Unit(unit, _)) = middle
-                    .get(at)
-                    .filter(|slot| matches!(slot, Wanted::Unit(_, other) if other == marks))
-                {
-                    units.push(*unit);
-                    at += 1;
+        let (mut at, mut position, mut retained) = (0, from, 0);
+        while at < middle.len() {
+            let piece = match &middle[at] {
+                Wanted::Unit(_, marks) => {
+                    let mut units = Vec::new();
+                    while let Some(Wanted::Unit(unit, _)) = middle
+                        .get(at)
+                        .filter(|slot| matches!(slot, Wanted::Unit(_, other) if other == marks))
+                    {
+                        units.push(*unit);
+                        at += 1;
+                    }
+                    position += units.len() as u32;
+                    let letters = String::from_utf16(&units).map_err(|_| refused())?;
+                    in_force = target.marks[*marks].clone();
+                    let marks = Box::new(in_force.clone());
+                    edit.middle
+                        .push(Delta::Inserted(Piece::Letters(letters), Some(marks)));
+                    continue;
                 }
-                position += units.len() as u32;
-                let letters = String::from_utf16(&units).map_err(|_| refused())?;
-                in_force = target.marks[*marks].clone();
-                let marks = Box::new(in_force.clone());
-                fold.middle
-                    .push(Delta::Inserted(Piece::Letters(letters), Some(marks)));
-                continue;
-            }
-            Wanted::Inline(item) => {
-                let (tag, attributes) = target.inline[*item].clone();
-                Piece::Element { tag, attributes }
-            }
-            Wanted::Line(line) => Piece::Element {
-                tag: BOUNDARY,
-                attributes: boundary(&target.lines[*line]),
-            },
-        };
-        match placed {
-            true => {
-                if position > retained {
-                    fold.placed.push(Delta::Retain(position - retained, None));
+                Wanted::Inline(item) => {
+                    let (tag, attributes) = target.inline[*item].clone();
+                    Piece::Element { tag, attributes }
                 }
-                let formatting = Some(Box::new(in_force.clone()));
-                fold.placed.push(Delta::Inserted(piece, formatting));
-                retained = position + 1;
+                Wanted::Line(line) => Piece::Element {
+                    tag: BOUNDARY,
+                    attributes: boundary(&target.lines[*line]),
+                },
+            };
+            match placed {
+                true => {
+                    if position > retained {
+                        edit.placed.push(Delta::Retain(position - retained, None));
+                    }
+                    let formatting = Some(Box::new(in_force.clone()));
+                    edit.placed.push(Delta::Inserted(piece, formatting));
+                    retained = position + 1;
+                }
+                false => edit.middle.push(Delta::Inserted(piece, None)),
             }
-            false => fold.middle.push(Delta::Inserted(piece, None)),
+            (at, position) = (at + 1, position + 1);
         }
-        (at, position) = (at + 1, position + 1);
     }
     Ok(fold)
 }
@@ -421,7 +594,7 @@ fn formatting_at<T: ReadTxn>(
     attrs
 }
 
-fn changes(had: &Line, given: &WantedLine, before: &Trace, ids: &Ids) -> Vec<(&'static str, Any)> {
+fn settings(had: &Line, given: &WantedLine, before: &Trace, ids: &Ids) -> Vec<(&'static str, Any)> {
     let retyped = had.tag != given.tag;
     let ids_had = had
         .frames
@@ -640,18 +813,20 @@ impl Fold {
                 element.insert_attribute(txn, name, value);
             }
         };
-        for promoted in self.after {
-            promote(txn, promoted);
-        }
-        if self
-            .middle
-            .iter()
-            .any(|delta| !matches!(delta, Delta::Retain(..)))
-        {
-            sequence.apply_delta(txn, self.middle);
-        }
-        if !self.placed.is_empty() {
-            sequence.apply_delta(txn, self.placed);
+        for edit in self.edits.into_iter().rev() {
+            for promoted in edit.after {
+                promote(txn, promoted);
+            }
+            if edit
+                .middle
+                .iter()
+                .any(|delta| !matches!(delta, Delta::Retain(..)))
+            {
+                sequence.apply_delta(txn, edit.middle);
+            }
+            if !edit.placed.is_empty() {
+                sequence.apply_delta(txn, edit.placed);
+            }
         }
         for promoted in self.before {
             promote(txn, promoted);
