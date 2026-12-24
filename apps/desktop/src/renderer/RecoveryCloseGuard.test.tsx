@@ -57,6 +57,7 @@ function stubBridge(overrides: Record<string, unknown> = {}): void {
     platform: "linux" as const,
     typingRecovery: async () => ({ failures: [] }),
     onExitRound: () => () => undefined,
+    onEditorDraftsAsked: () => () => undefined,
     onWindowFullScreen: () => () => undefined,
     onWindowFocused: () => () => undefined,
     getSystemReducedMotion: async () => false,
