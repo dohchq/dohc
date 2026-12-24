@@ -2480,7 +2480,7 @@ async function dispatchPrivateCopy(
   const caller = { cwd: request.args.cwd, workspaceId: workspace?.workspaceId ?? null };
   switch (request.verb) {
     case "privateCopyCreate":
-      return copies.create({ name: request.args.name }, caller);
+      return copies.create({ name: request.args.name, empty: request.args.empty }, caller);
     case "privateCopyList":
       return copies.list();
     case "privateCopyUpdate":

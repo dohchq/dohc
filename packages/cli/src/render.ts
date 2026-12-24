@@ -166,16 +166,35 @@ const copyConflicts = (conflicts: readonly string[]): string[] =>
 const notMerged = (paths: readonly string[], intro: string): string[] =>
   paths.length === 0 ? [] : [intro, ...listOf(paths)];
 
+// Each database's path, which any SQLite tool opens.
+const copyRecords = ({
+  records,
+  recordsLeftOut,
+}: Pick<CopyAnswer<"privateCopyCreate">, "records" | "recordsLeftOut">): string[] => [
+  ...(records.length === 0
+    ? []
+    : [
+        "Records in the copy, each a SQLite database:",
+        ...listOf(
+          records.map(
+            ({ name, file, savedAtMs }) =>
+              `${name}, as of ${new Date(savedAtMs).toISOString()}: ${file}`,
+          ),
+        ),
+      ]),
+  ...(recordsLeftOut.length === 0
+    ? []
+    : [
+        "Records that didn't come:",
+        ...listOf(recordsLeftOut.map(({ name, reason }) => `${name}: ${reason}`)),
+      ]),
+];
+
 function renderCopyCreate(made: CopyAnswer<"privateCopyCreate">): string {
   return [
     `Copied ${counted(made.files, "file", "files")} from ${lineSafe(made.workspace)} to:`,
     `  ${lineSafe(made.folder)}`,
-    ...(made.recordsLeftOut.length > 0
-      ? [
-          "These Collections came without their records, which stay in the workspace:",
-          ...listOf(made.recordsLeftOut),
-        ]
-      : []),
+    ...copyRecords(made),
     ...(made.leftOutTotal > 0
       ? ["These stay out of the copy and its merges:", ...listOf(made.leftOut, made.leftOutTotal)]
       : []),
@@ -736,6 +755,7 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
               ...listOf(done.notUpdated),
             ]
           : []),
+        ...copyRecords(done),
       ].join("\n");
     }
     case "privateCopyReview":

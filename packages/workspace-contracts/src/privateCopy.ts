@@ -16,7 +16,13 @@ const CopyName = z
   .max(80)
   .regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u, "Use a name on one line.");
 
-export const PrivateCopyCreateInput = z.object({ name: CopyName }).strict();
+export const PrivateCopyCreateInput = z
+  .object({
+    name: CopyName,
+    // Leave the records in the workspace. Its Collections start empty here.
+    empty: z.boolean().optional(),
+  })
+  .strict();
 export type PrivateCopyCreateInput = z.infer<typeof PrivateCopyCreateInput>;
 
 export const PrivateCopyListInput = z.object({}).strict();
@@ -85,6 +91,28 @@ const answer = <Shape extends z.ZodRawShape>(shape: Shape) =>
     PrivateCopyRefusal,
   ]);
 
+const records = {
+  // What each Collection held when the copy last took its records, as an
+  // ordinary SQLite database. Nothing carries them back to the workspace.
+  records: z
+    .array(
+      z
+        .object({
+          name: z.string().min(1),
+          file: z.string().min(1),
+          savedAtMs: z.number().int().nonnegative(),
+        })
+        .strict(),
+    )
+    .max(PRIVATE_COPY_LISTED_FILES),
+  // Collections whose records didn't come now. The copy keeps any it had.
+  recordsLeftOut: z
+    .array(z.object({ name: z.string().min(1), reason: z.string().min(1) }).strict())
+    .max(PRIVATE_COPY_LISTED_FILES),
+};
+const PrivateCopyRecords = z.object(records);
+export type PrivateCopyRecords = z.infer<typeof PrivateCopyRecords>;
+
 export const PrivateCopyCreateResult = answer({
   name: z.string().min(1),
   workspace: z.string().min(1),
@@ -93,8 +121,7 @@ export const PrivateCopyCreateResult = answer({
   // In the workspace but not in the copy, or in the copy but never merged.
   leftOut: Paths,
   leftOutTotal: Total,
-  // Collections whose records stay in the workspace.
-  recordsLeftOut: Paths,
+  ...records,
 });
 export type PrivateCopyCreateResult = z.infer<typeof PrivateCopyCreateResult>;
 
@@ -123,6 +150,7 @@ export const PrivateCopyUpdateResult = answer({
   // Files the workspace still has but the copy can't take now, such as one that
   // grew over History's limit. The copy keeps what it had.
   notUpdated: Paths,
+  ...records,
 });
 export type PrivateCopyUpdateResult = z.infer<typeof PrivateCopyUpdateResult>;
 

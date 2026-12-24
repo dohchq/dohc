@@ -47,17 +47,19 @@ Try adding an arrival date next. Review the changes before you approve them.
 
 ## Let an agent work on a copy
 
-For a change that touches many files, give your agent a private copy. It's a folder of its own with your workspace's files. Your workspace stays as it is until you approve a merge. Several agents can work at the same time, each in its own copy.
+For a change that touches many files, give your agent a private copy. It's a folder of its own with your workspace's files and records. Your workspace stays as it is until you approve a merge. Several agents can work at the same time, each in its own copy.
 
-1. In the workspace's folder, run `dohc copy create faster-checkout`. It prints the new folder and what it left out.
-2. Start your agent in that folder. It can use its own tools there.
+1. In the workspace's folder, run `dohc copy create faster-checkout`. It prints the new folder, where the records are and what it left out.
+2. Start your agent in that folder. It can use its own tools there, and run an app on the copy's records with [`dohc-dev`](../../apps/desktop/src/dev/README.md).
 3. Run `dohc copy review` in the copy's folder to list the changed files. Compare the two folders to see each change.
 4. Run `dohc copy merge`, or let your agent run it. dohc brings in what changed in your workspace since, then asks you to approve the files it lists. No command can approve for you.
 5. Run `dohc copy finish faster-checkout` from another folder to move the copy to the trash.
 
 If your workspace and the copy changed the same lines, dohc lists the file and waits for you to choose with `dohc copy resolve`. Secrets, files over 10 MB and files dohc doesn't track never merge. `dohc copy review` lists the ones a merge leaves behind. To undo a merged file, restore it from History.
 
-A copy holds files only. Collections come without the records dohc keeps for them, so test an app that needs records in your workspace. Canvas layouts, automations and secrets such as `.env` stay in your workspace too.
+Each Collection's records come as a SQLite database in the copy's `.dohc/local/records` folder. They are your real records, and an agent in that folder can read them. To leave them out, run `dohc copy create faster-checkout --empty`. A merge never brings records back. `dohc copy update` replaces the copy's records with today's.
+
+dohc lists a Collection whose records it can't copy and says why. For a Collection on a server, the copy gets what this computer last received, without changes that are still waiting to be sent. Files attached to records, canvas layouts, automations and secrets such as `.env` stay in your workspace.
 
 For code in git, use a git worktree.
 

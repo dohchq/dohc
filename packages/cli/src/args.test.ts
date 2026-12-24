@@ -860,6 +860,10 @@ it("names a private copy only outside its folder, and prints what needs a decisi
     verb: "privateCopyCreate",
     name: "checkout",
   });
+  expect(parseCliArguments(["copy", "create", "checkout"], {})).not.toHaveProperty("empty");
+  expect(parseCliArguments(["copy", "create", "checkout", "--empty"], {})).toMatchObject({
+    empty: true,
+  });
   expect(() => parseCliArguments(["copy", "create"], {})).toThrow("requires a name");
   for (const [action, verb] of [
     ["update", "privateCopyUpdate"],
@@ -899,9 +903,11 @@ it("names a private copy only outside its folder, and prints what needs a decisi
     "/files/Shop",
   ])
     expect(review).toContain(part);
+  const noRecords = { records: [], recordsLeftOut: [] };
   expect(
     renderCliResult("privateCopyUpdate", {
       ...{ ok: true, name: "checkout", updated: 0, conflicts: ["d.md"], notUpdated: ["big.csv"] },
+      ...noRecords,
     } as const),
   ).toMatch(
     /^checkout already has the workspace's other changes\.\n1 file changed in both\.[^]*the ones it has:\n  big\.csv$/u,
@@ -909,8 +915,18 @@ it("names a private copy only outside its folder, and prints what needs a decisi
   expect(
     renderCliResult("privateCopyUpdate", {
       ...{ ok: true, name: "checkout", updated: 0, conflicts: [], notUpdated: ["big.csv"] },
+      ...noRecords,
     } as const),
   ).toMatch(/^checkout already has the workspace's other changes\.\n/u);
+  const created = renderCliResult("privateCopyCreate", {
+    ...{ ok: true, name: "checkout", workspace: "Shop", folder: "/copies/checkout", files: 2 },
+    ...{ leftOut: [], leftOutTotal: 0 },
+    records: [{ name: "Orders", file: "/copies/checkout/records.sqlite", savedAtMs: 0 }],
+    recordsLeftOut: [{ name: "Stock", reason: "It is archived." }],
+  } as const);
+  expect(created).toContain(
+    "Records in the copy, each a SQLite database:\n  Orders, as of 1970-01-01T00:00:00.000Z: /copies/checkout/records.sqlite\nRecords that didn't come:\n  Stock: It is archived.",
+  );
   expect(
     renderCliResult("privateCopyMerge", {
       ...{ ok: true, name: "checkout", workspace: "Shop" },

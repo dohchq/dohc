@@ -293,6 +293,35 @@ describe("persistent dataset worker", () => {
     });
   });
 
+  it("says where a migration's tables differ from the new schema", async () => {
+    const nextSchema =
+      "CREATE TABLE items(id INTEGER PRIMARY KEY, value TEXT NOT NULL,\n note TEXT); CREATE INDEX by_note ON items(note);";
+    const index = "CREATE INDEX by_note ON items(note);";
+    await fixture(async ({ root, open }) => {
+      const worker = await open();
+      for (const [migrationSql, message] of [
+        [
+          `ALTER TABLE items ADD COLUMN note TEXT; ${index}`,
+          'The migration must make the table "items" with the same SQL as the new schema, spaces and line breaks included. It makes "NTEGER PRIMARY KEY, value TEXT NOT NULL, note TEXT)" where the new schema has "NTEGER PRIMARY KEY, value TEXT NOT NULL,\\n note TEXT)".',
+        ],
+        [
+          "ALTER TABLE items ADD COLUMN note TEXT;",
+          'The migration doesn\'t make the index "by_note", which the new schema has.',
+        ],
+        [
+          `ALTER TABLE items ADD COLUMN note TEXT; ${index} CREATE INDEX old ON items(value);`,
+          'The migration leaves the index "old", which the new schema doesn\'t have.',
+        ],
+      ] as const)
+        await expect(
+          worker.migrateCheckpoint({
+            ...{ path: join(root, "differs.sqlite"), schemaSql: nextSchema },
+            ...{ tables: ["items"], migrationSql },
+          }),
+        ).rejects.toThrow(message);
+    });
+  });
+
   it("refuses unsafe or mismatched migration without changing live data", async () => {
     for (const migrationSql of [
       "ATTACH DATABASE ':memory:' AS escape",

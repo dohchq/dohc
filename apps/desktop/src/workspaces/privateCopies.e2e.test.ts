@@ -12,13 +12,22 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { initializeAppDatabase } from "@dohc/app-backend-runtime";
 import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { expect, it, vi } from "vitest";
+import { isInside } from "../security/pathContainment";
+import { collectionFiles } from "../testing/collectionFiles";
+import { unguardedCollections } from "../testing/collectionsHolder";
+import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { createWorkspaceFolder, movableWorkspaceFolder } from "./createWorkspaceFolder";
+import { createLocalDatasetHost } from "./localDatasetHost";
 import { createPrivateCopies, type MergeQuestion } from "./privateCopies";
 import type { ApprovedFiles } from "./privateCopyFiles";
+import type { WorkspaceCollections } from "./privateCopyRecords";
 import { createTestScratch } from "./testTemp";
 import { engine, openNote, openRealCapture, RESTORER } from "./workspaceEngineCaptureRust.fixture";
+import { readLocalStateFrom } from "./workspaceLocalState";
 
 // Each test starts several engines, and the longest takes 23 s on a busy PC.
 vi.setConfig({ testTimeout: 60_000 });
@@ -62,7 +71,9 @@ async function open(files: Files, answer: (question: MergeQuestion) => Promise<b
     answer,
     write: (approved: ApprovedFiles): Promise<unknown> => real.capture.writeApprovedFiles(approved),
     closed: async (): Promise<void> => {},
+    records: null as WorkspaceCollections["local"],
   };
+  readLocalStateFrom(real.sessions);
   const make = () =>
     createPrivateCopies({
       file: () => join(stateDir, "private-copies.json"),
@@ -72,6 +83,11 @@ async function open(files: Files, answer: (question: MergeQuestion) => Promise<b
         name: "Shop",
         rootPath: real.root,
         read: (work) => real.withEngine(work),
+        collections: async () => ({
+          local: world.records,
+          synced: false,
+          server: async () => null,
+        }),
         write: async (approved) => void (await world.write(approved)),
       }),
       freeFolder: async (workspace, name) => join(home, "copies", workspace, name),
@@ -89,7 +105,7 @@ async function open(files: Files, answer: (question: MergeQuestion) => Promise<b
         const folder = { workspaceId, rootPath, attachmentId: Symbol(workspaceId) };
         try {
           return await real.sessions.run(folder, ({ client, workspace }) =>
-            work(new VersionedLiveAdapter(client, workspace, { workspaceId })),
+            work(new VersionedLiveAdapter(client, workspace, { workspaceId }), folder),
           );
         } finally {
           await real.sessions.closeWorkspace(folder);
@@ -130,8 +146,8 @@ async function open(files: Files, answer: (question: MergeQuestion) => Promise<b
     },
     // dohc quits and opens again: only the saved list is left.
     restart: () => void (copies = make()),
-    async create(name: string) {
-      const made = await copies.create({ name }, inWorkspace);
+    async create(name: string, options: { empty?: boolean } = {}) {
+      const made = await copies.create({ name, ...options }, inWorkspace);
       if (!made.ok) throw new Error(made.reason);
       const here = { cwd: made.folder, workspaceId: null };
       return {
@@ -828,3 +844,64 @@ it.skipIf(engine.missing)("leaves a change behind with the one it depends on", a
     await w.real.stop();
   }
 });
+
+it.skipIf(engine.missing)(
+  "brings today's records unless asked not to, and never merges them",
+  async () => {
+    const orders = collectionFiles("Orders", 1);
+    const { revision, schemaSql, operationSource } = orders;
+    const w = await open(orders.files, approve);
+    // Its engine prepares the folder that the store is in.
+    await w.real.withEngine(async () => {});
+    const store = await createLocalDatasetHost({
+      ...{ workspaceId: "real", workspaceRoot: w.real.root, attachmentId: w.real.attachmentId },
+      localPersonId: () => "person",
+      ...{ compile: createDatasetFixtureCompiler(), holder: unguardedCollections },
+    });
+    try {
+      const tables = revision.definition.tables.map(({ sqlName }) => sqlName);
+      const records = await initializeAppDatabase({ schemaSql, tables, journaled: true });
+      await store.startWithRecords({ revision, schemaSql, operationSource, records });
+      const add = (name: string) =>
+        store.action({
+          ...{ datasetId: revision.datasetId, operationId: orders.operations.add },
+          ...{ revision: 1, revisionSha256: revision.revisionSha256 },
+          ...{ input: { name }, idempotencyKey: name },
+        });
+      const inCopy = (file: string) => {
+        const database = new DatabaseSync(file, { readOnly: true });
+        try {
+          return database.prepare("SELECT name FROM items ORDER BY id").all();
+        } finally {
+          database.close();
+        }
+      };
+      w.world.records = store;
+
+      await add("Tea");
+      const copy = await w.create("work");
+      expect(copy.made).toMatchObject({
+        records: [{ name: "Orders", savedAtMs: 1 }],
+        recordsLeftOut: [],
+      });
+      const { file } = copy.made.records[0]!;
+      expect(isInside(copy.root, file)).toBe(true);
+      expect(inCopy(file)).toEqual([{ name: "Tea" }]);
+      const empty = await w.create("tests", { empty: true });
+      expect(empty.made).toMatchObject({ records: [], recordsLeftOut: [] });
+
+      await add("Coffee");
+      await put(w.real.root, { "new.txt": "new\n" });
+      const updated = await copy.update();
+      if (!updated.ok) throw new Error(updated.reason);
+      expect(updated).toMatchObject({ updated: 1, recordsLeftOut: [] });
+      expect(inCopy(updated.records[0]!.file)).toEqual([{ name: "Tea" }, { name: "Coffee" }]);
+      w.restart();
+      expect(await empty.update()).toMatchObject({ ok: true, updated: 1, records: [] });
+      expect(await copy.changes()).toEqual([]);
+    } finally {
+      await store.close();
+      await w.real.stop();
+    }
+  },
+);

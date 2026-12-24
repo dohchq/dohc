@@ -1,6 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { access, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { datasetDefinitionFromDrafts } from "../src/renderer/collections/datasetDefinitionFromDrafts";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint, type DohcCliFailure } from "./helpers/dohcCli";
 import {
@@ -25,7 +27,7 @@ test("@canvas-cutover-home an agent's private copy merges once a person approves
     ]);
     desktop = await launchDesktopApp({ workspace: temp });
     const { app, page } = desktop;
-    await openWorkspaceFromFirstRun(page, temp);
+    const { workspaceId } = await openWorkspaceFromFirstRun(page, temp);
     await waitForCliEndpoint(temp.homeDir);
     await createCanvas(page);
     const plan = await placeCanvasFile(page, "Plan.md");
@@ -45,14 +47,71 @@ test("@canvas-cutover-home an agent's private copy merges once a person approves
         return { response: reply, checkboxChecked: false };
       };
       shell.trashItem = async (path) => {
-        await process.getBuiltinModule("node:fs/promises").rename(path, trashFolder);
+        const { basename, join } = process.getBuiltinModule("node:path");
+        const { mkdir, rename } = process.getBuiltinModule("node:fs/promises");
+        await mkdir(trashFolder, { recursive: true });
+        await rename(path, join(trashFolder, basename(path)));
       };
       return asked;
     }, trash);
 
+    const dataset = async (verb: string, input: object) =>
+      JSON.parse(
+        (
+          await runDohcCli(temp, [
+            "dataset",
+            verb,
+            JSON.stringify({ workspaceId, ...input }),
+            "--json",
+          ])
+        ).stdout,
+      );
+    const guests = await dataset("create", {
+      definition: datasetDefinitionFromDrafts({
+        name: "Guests",
+        schemaPath: "Guests/schema.sql",
+        operationsPath: "Guests/operations.js",
+        fields: [{ name: "Name", type: "text", required: false, unique: false }],
+      }),
+    });
+    expect(guests).toMatchObject({ kind: "approved" });
+    const invite = async (name: string) => {
+      const datasetPath = "Guests/dataset.json";
+      const { dataset: rules } = await dataset("describe", { datasetPath });
+      await dataset("invoke", {
+        datasetPath,
+        revision: rules.revision,
+        revisionSha256: rules.revisionSha256,
+        operationId: rules.operations.find(
+          (operation: { name: string }) => operation.name === "records.create",
+        ).operationId,
+        input: { values: { [rules.tables[0].fields[0].fieldId]: name } },
+        idempotencyKey: name,
+      });
+    };
+    await invite("Mina");
+
     const created = await runDohcCli(temp, ["copy", "create", "Night train", "--json"]);
-    const { folder, files } = JSON.parse(created.stdout) as { folder: string; files: number };
-    expect(files).toBe(2);
+    const { folder, records } = JSON.parse(created.stdout) as {
+      folder: string;
+      records: { name: string; file: string }[];
+    };
+    // The copy holds today's guests. Later ones, and what happens to these, stay apart.
+    expect(records).toMatchObject([{ name: "Guests" }]);
+    await invite("Sam");
+    const copied = new DatabaseSync(records[0]!.file);
+    const [table] = copied
+      .prepare(
+        "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE '\\_%' ESCAPE '\\'",
+      )
+      .all();
+    const rows = JSON.stringify(copied.prepare(`SELECT * FROM "${table!.name}"`).all());
+    copied.close();
+    expect(rows).toContain("Mina");
+    expect(rows).not.toContain("Sam");
+    const empty = await runDohcCli(temp, ["copy", "create", "Empty", "--empty", "--json"]);
+    expect(JSON.parse(empty.stdout)).toMatchObject({ records: [], recordsLeftOut: [] });
+    await runDohcCli(temp, ["copy", "finish", "Empty", "--discard"]);
     const inCopy = (...args: string[]) => runDohcCli({ ...temp, rootPath: folder }, args);
     const text = await readFile(join(folder, "Plan.md"), "utf8");
     await writeFile(join(folder, "Plan.md"), text.replace("Train at nine", "Night train at ten"));
@@ -98,7 +157,7 @@ test("@canvas-cutover-home an agent's private copy merges once a person approves
 
     await runDohcCli(temp, ["copy", "finish", "Night train"]);
     await expect(access(folder)).rejects.toThrow();
-    expect(await readFile(join(trash, "Tickets.md"), "utf8")).toBe("Two beds\n");
+    expect(await readFile(join(trash, basename(folder), "Tickets.md"), "utf8")).toBe("Two beds\n");
     expect((await runDohcCli(temp, ["copy", "list"])).stdout).toContain("No private copies.");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);

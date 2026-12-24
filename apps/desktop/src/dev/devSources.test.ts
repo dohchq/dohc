@@ -61,7 +61,7 @@ it("notices a file added to the app folder, and one that was missing", async () 
 
   const waiting = sources();
   await expect(capture(waiting, "later/dataset.json")).rejects.toThrow(
-    `later/dataset.json does not exist in ${root}. Paths in app.publish.json start at that folder. Use --root to choose another.`,
+    `later/dataset.json does not exist in ${root}. Paths in app.publish.json and --migration start at that folder. Use --root to choose another.`,
   );
   // Its folder is not there yet, so the one above it says when it arrives.
   expect(await waiting.folders()).toContain(root);

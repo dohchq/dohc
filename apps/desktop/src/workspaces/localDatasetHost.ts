@@ -1,6 +1,14 @@
 import { createLocalDatasetHistoryReader } from "./localDatasetHistoryReader";
 import { createHash, randomUUID } from "node:crypto";
-import { lstat, open as openFile, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  lstat,
+  mkdtemp,
+  open as openFile,
+  readdir,
+  realpath,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -40,6 +48,7 @@ import {
   type JournalDb,
 } from "@dohc/app-backend-runtime/journal";
 import { createRecoveryInstaller } from "@dohc/app-backend-runtime/recovery-install";
+import { createDatasetReplica } from "@dohc/app-backend-runtime/replica";
 import { sqliteFilePath } from "@dohc/app-backend-runtime/sqlite-path";
 import {
   createDatasetSupervisor,
@@ -865,6 +874,17 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
     };
     let localApps: ReturnType<typeof createLocalApps>;
     const exportDirectory = () => folderOnce("exports");
+    let copying: Promise<unknown> | undefined;
+    // Removes the records that a copy left there when dohc stopped, before the first one here.
+    const copyDirectory = async () => {
+      const directory = await exportDirectory();
+      await (copying ??= (async () => {
+        for (const name of await readdir(directory))
+          if (name.startsWith("records-"))
+            await rm(join(directory, name), { recursive: true, force: true });
+      })().catch(() => undefined));
+      return realpath(await mkdtemp(join(directory, "records-")));
+    };
     const host = createDatasetHost<LocalContext>({
       db,
       transaction,
@@ -1540,6 +1560,51 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
               records,
             ),
           ),
+        );
+      },
+      /**
+       * What startWithRecords needs to start this Collection elsewhere: its records
+       * now, as one SQLite database, and the approved rules they were saved under.
+       */
+      copyRecords(input: { datasetId: string; signal?: AbortSignal }) {
+        return tracked(() =>
+          trackDatasetOperation(input.datasetId, async () => {
+            const abort = signal(input.signal);
+            const scope = { workspaceId, datasetId: input.datasetId };
+            const { revision, schemaSql, operationSource } = host.approvedArtifacts(owner, scope);
+            // The checkpoint and the changes after it, put together outside the store.
+            const directory = await copyDirectory();
+            try {
+              const replica = await createDatasetReplica({
+                directory,
+                scope,
+                ownerKey: "local",
+                origin: "http://localhost",
+                assertOwner: assertCurrent,
+                runtime: options.persistentRuntime,
+              });
+              try {
+                await replica.catchUp(
+                  {
+                    capture: async () => host.replicaCapture(owner, scope),
+                    page: async ({ through, after, limit }) =>
+                      host.replicaPage(owner, { ...scope, through, after, limit }),
+                    blob: async ({ record, offset, length }) =>
+                      host.replicaBlob(owner, { ...scope, record, offset, length }),
+                  },
+                  abort,
+                );
+                const copy = await replica.snapshot(abort);
+                if (copy?.cursor.approvedRevisionHash !== revision.revisionSha256)
+                  throw new Error("This Collection's rules changed. Try again.");
+                return { revision, schemaSql, operationSource, records: copy.bytes };
+              } finally {
+                await replica.close();
+              }
+            } finally {
+              await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
+            }
+          }),
         );
       },
       preflightCreate(input: {
