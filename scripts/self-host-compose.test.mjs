@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createECDH } from "node:crypto";
 import fs, { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +24,7 @@ import {
   relayDeploymentCheck,
   relayDeploymentError,
 } from "../tools/self-host/config.mjs";
+import { parseRecoveryArguments, recoveryComposeArgs } from "./self-host/recovery.mjs";
 import {
   pairedRelayMatches,
   postgresUrl,
@@ -745,6 +747,67 @@ test("automatic initialization cannot overwrite orphaned data or continuity", ()
     );
     writeFileSync(config, "{}");
     assert.equal(relayInitializationRequired(config, data, continuity), false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("Android alerts need one key pair and a contact, and a recovery drill sends none", () => {
+  const pair = () => {
+    const key = createECDH("prime256v1");
+    key.generateKeys();
+    return {
+      DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY: key.getPublicKey("base64url"),
+      DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY: Buffer.concat([Buffer.alloc(32), key.getPrivateKey()])
+        .subarray(-32)
+        .toString("base64url"),
+    };
+  };
+  const on = {
+    ...settings(),
+    ...pair(),
+    DOHC_RELAY_PUSH_VAPID_SUBJECT: "mailto:admin@team.invalid",
+  };
+  const problems = (value) =>
+    validateSettings(value).filter((error) => error.includes("DOHC_RELAY_PUSH_"));
+  const overlay = "tools/self-host/compose.android-alerts.yml";
+  assert.deepEqual(problems(settings()), []);
+  assert.deepEqual(problems(on), []);
+  assert.ok(!composeArgs(".env.self-host", settings()).includes(overlay));
+  assert.ok(composeArgs(".env.self-host", on).includes(overlay));
+  assert.equal(problems({ ...on, DOHC_RELAY_PUSH_VAPID_SUBJECT: "" }).length, 1);
+  assert.equal(problems({ ...on, DOHC_RELAY_PUSH_VAPID_SUBJECT: "admin" }).length, 1);
+  assert.equal(problems({ ...on, DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY: "" }).length, 1);
+  assert.equal(
+    problems({
+      ...on,
+      DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY: pair().DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY,
+    }).length,
+    1,
+  );
+  // The overlay passes every value the relay reads, so its own check never sees half of them.
+  const { environment } = load(readFileSync(overlay, "utf8")).services["sync-relay"];
+  assert.deepEqual(Object.keys(environment), [
+    "DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY",
+    "DOHC_RELAY_PUSH_VAPID_PRIVATE_KEY",
+    "DOHC_RELAY_PUSH_VAPID_SUBJECT",
+  ]);
+
+  const root = mkdtempSync(join(tmpdir(), "dohc-android-alerts-"));
+  try {
+    const envFile = join(root, "env");
+    writeFileSync(
+      envFile,
+      Object.entries(on)
+        .map(([name, value]) => `${name}=${value}\n`)
+        .join(""),
+    );
+    const args = (action, ...rest) =>
+      recoveryComposeArgs(parseRecoveryArguments([action, ...rest, "--env-path", envFile]));
+    assert.ok(args("backup", join(root, "snapshot")).includes(overlay));
+    assert.ok(
+      !args("verify", join(root, "drill"), "--snapshot", join(root, "snapshot")).includes(overlay),
+    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -4,7 +4,7 @@ import { notFound } from "../errors";
 import { accountIsFenced } from "./accountDeletion";
 import { saveAccountName } from "./accountNames";
 import { SyncRelayConflictError } from "./errors";
-import { PUSH_REVOKED_SESSIONS, PUSH_SUBSCRIPTIONS } from "./pushSchema";
+import { PUSH_ANDROID_DEVICES, PUSH_REVOKED_SESSIONS, PUSH_SUBSCRIPTIONS } from "./pushSchema";
 import { nextGeneration, PUSH_INSTALLATIONS_PER_ACCOUNT } from "./pushSubscriptions";
 
 /** One phone sign-in's native binding. The session is its only key. */
@@ -44,13 +44,57 @@ function rowFrom(row: Record<string, unknown>): PushDeviceRow {
   };
 }
 
-/** Ends the bindings `where` selects, with every delivery queued for them. */
-function endBindings(storage: StorageContext, where: string, ...values: unknown[]): void {
+type BindingTable = typeof PUSH_SUBSCRIPTIONS | typeof PUSH_ANDROID_DEVICES;
+
+/** Ends the bindings `where` selects in one table, with every delivery queued for them. */
+function endBindingsIn(
+  storage: StorageContext,
+  table: BindingTable,
+  where: string,
+  ...values: unknown[]
+): void {
   storage.db
     .prepare(`DELETE FROM sync_relay_push_deliveries WHERE generation IN
-      (SELECT generation FROM ${PUSH_SUBSCRIPTIONS} WHERE ${where})`)
+      (SELECT generation FROM ${table} WHERE ${where})`)
     .run(...values);
-  storage.db.prepare(`DELETE FROM ${PUSH_SUBSCRIPTIONS} WHERE ${where}`).run(...values);
+  storage.db.prepare(`DELETE FROM ${table} WHERE ${where}`).run(...values);
+}
+
+const endBindings = (storage: StorageContext, where: string, ...values: unknown[]) =>
+  endBindingsIn(storage, PUSH_SUBSCRIPTIONS, where, ...values);
+const endAndroidBindings = (storage: StorageContext, where: string, ...values: unknown[]) =>
+  endBindingsIn(storage, PUSH_ANDROID_DEVICES, where, ...values);
+
+interface PhoneSignIn {
+  userId: string;
+  sessionId: string;
+  nowMs: number;
+}
+
+/** Refuses a sign-in that has ended, in the transaction that binds it. */
+function assertMayBind(storage: StorageContext, input: PhoneSignIn): void {
+  // Deletion fences the account in its own transaction; a bind that waited on it must not land after.
+  if (accountIsFenced(storage, input.userId)) throw notFound();
+  // A session the account is revoking, or has revoked, must not take a token back, even
+  // when this request's lookup began first.
+  if (
+    storage.db
+      .prepare(`SELECT 1 FROM ${PUSH_REVOKED_SESSIONS}
+        WHERE session_id = ? AND account_user_id = ? AND expires_at_ms > ?`)
+      .get(input.sessionId, input.userId, input.nowMs)
+  )
+    throw notFound();
+}
+
+function assertRoomToBind(storage: StorageContext, input: PhoneSignIn): void {
+  const held = storage.db
+    .prepare(
+      `SELECT (SELECT count(*) FROM ${PUSH_SUBSCRIPTIONS} WHERE account_user_id = ? AND expires_at_ms > ?)
+        + (SELECT count(*) FROM ${PUSH_ANDROID_DEVICES} WHERE account_user_id = ? AND expires_at_ms > ?) AS n`,
+    )
+    .get(input.userId, input.nowMs, input.userId, input.nowMs);
+  if (Number(held!.n) >= PUSH_INSTALLATIONS_PER_ACCOUNT)
+    throw new SyncRelayConflictError("too many devices have alerts on for this account");
 }
 
 export function readPushDevice(
@@ -68,6 +112,7 @@ export function readPushDevice(
 export function sweepExpiredPushDevices(storage: StorageContext, nowMs: number): void {
   storage.tx(() => {
     endBindings(storage, "kind = 'apns' AND expires_at_ms <= ?", nowMs);
+    endAndroidBindings(storage, "expires_at_ms <= ?", nowMs);
     storage.db.prepare(`DELETE FROM ${PUSH_REVOKED_SESSIONS} WHERE expires_at_ms <= ?`).run(nowMs);
   });
 }
@@ -90,17 +135,7 @@ export function bindPushDevice(storage: StorageContext, input: BindPushDeviceInp
   };
   return storage.tx(() => {
     const db = storage.db;
-    // Deletion fences the account in its own transaction; a bind that waited on it must not land after.
-    if (accountIsFenced(storage, input.userId)) throw notFound();
-    // A session the account is revoking, or has revoked, must not take a token back, even
-    // when this request's lookup began first.
-    if (
-      db
-        .prepare(`SELECT 1 FROM ${PUSH_REVOKED_SESSIONS}
-          WHERE session_id = ? AND account_user_id = ? AND expires_at_ms > ?`)
-        .get(input.sessionId, input.userId, input.nowMs)
-    )
-      throw notFound();
+    assertMayBind(storage, input);
     const existing = readPushDevice(storage, input);
     if (
       existing &&
@@ -124,15 +159,9 @@ export function bindPushDevice(storage: StorageContext, input: BindPushDeviceInp
       input.environment,
       input.token,
     );
-    const held = Number(
-      db
-        .prepare(
-          `SELECT count(*) AS n FROM ${PUSH_SUBSCRIPTIONS} WHERE account_user_id = ? AND expires_at_ms > ?`,
-        )
-        .get(input.userId, input.nowMs)!.n,
-    );
-    if (held >= PUSH_INSTALLATIONS_PER_ACCOUNT)
-      throw new SyncRelayConflictError("too many devices have alerts on for this account");
+    // A sign-in is one phone, so it holds one binding of either kind.
+    endAndroidBindings(storage, "session_id = ?", input.sessionId);
+    assertRoomToBind(storage, input);
     const generation = nextGeneration(storage);
     db.prepare(`INSERT INTO ${PUSH_SUBSCRIPTIONS} (kind, account_user_id, session_id, apns_token, apns_environment,
       apns_topic, generation, created_at_ms, updated_at_ms, expires_at_ms) VALUES ('apns', ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
@@ -243,5 +272,169 @@ export function settlePushSessionFence(
         VALUES (?, ?, ?, ?) ON CONFLICT(session_id, attempt_id) DO UPDATE SET expires_at_ms = excluded.expires_at_ms`)
       .run(...attempt, input.userId, input.revokedExpiresAtMs);
     endBindings(storage, "session_id = ? AND account_user_id = ?", input.sessionId, input.userId);
+    endAndroidBindings(
+      storage,
+      "session_id = ? AND account_user_id = ?",
+      input.sessionId,
+      input.userId,
+    );
   });
+}
+
+/** One Android sign-in's binding: where Google takes its alerts, and the keys only that phone can read them with. */
+export interface AndroidPushDeviceRow {
+  userId: string;
+  sessionId: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  vapidKeyId: string;
+  generation: number;
+  expiresAtMs: number;
+}
+
+export interface BindAndroidPushDeviceInput extends PhoneSignIn {
+  sessionExpiresAtMs: number;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  vapidKeyId: string;
+  accountName?: string;
+}
+
+const ANDROID_COLUMNS =
+  "account_user_id, session_id, endpoint, p256dh, auth, vapid_key_id, generation, expires_at_ms";
+
+const androidRowFrom = (row: Record<string, unknown>): AndroidPushDeviceRow => ({
+  userId: String(row.account_user_id),
+  sessionId: String(row.session_id),
+  endpoint: String(row.endpoint),
+  p256dh: String(row.p256dh),
+  auth: String(row.auth),
+  vapidKeyId: String(row.vapid_key_id),
+  generation: Number(row.generation),
+  expiresAtMs: Number(row.expires_at_ms),
+});
+
+/** The caller's binding, unless it was made with a server key that has since changed. */
+export function readAndroidPushDevice(
+  storage: StorageContext,
+  input: PhoneSignIn & { vapidKeyId: string },
+): AndroidPushDeviceRow | null {
+  const row = storage.db
+    .prepare(`SELECT ${ANDROID_COLUMNS} FROM ${PUSH_ANDROID_DEVICES}
+      WHERE session_id = ? AND account_user_id = ? AND vapid_key_id = ? AND expires_at_ms > ?`)
+    .get(input.sessionId, input.userId, input.vapidKeyId, input.nowMs);
+  return row ? androidRowFrom(row) : null;
+}
+
+/** Binds the caller's Android sign-in to its push address, as `bindPushDevice` does an iPhone's to its token. */
+export function bindAndroidPushDevice(
+  storage: StorageContext,
+  input: BindAndroidPushDeviceInput,
+): AndroidPushDeviceRow {
+  return storage.tx(() => {
+    const db = storage.db;
+    assertMayBind(storage, input);
+    // Mentions match the account's name, as the iPhone's binding keeps it.
+    saveAccountName(storage, input.userId, input.accountName ?? null, input.nowMs);
+    const existing = readAndroidPushDevice(storage, input);
+    if (
+      existing &&
+      existing.endpoint === input.endpoint &&
+      existing.p256dh === input.p256dh &&
+      existing.auth === input.auth
+    ) {
+      db.prepare(`UPDATE ${PUSH_ANDROID_DEVICES} SET expires_at_ms = ?, updated_at_ms = max(updated_at_ms, ?)
+        WHERE generation = ?`).run(input.sessionExpiresAtMs, input.nowMs, existing.generation);
+      return { ...existing, expiresAtMs: input.sessionExpiresAtMs };
+    }
+    endAndroidBindings(storage, "session_id = ? OR endpoint = ?", input.sessionId, input.endpoint);
+    endBindings(storage, "kind = 'apns' AND session_id = ?", input.sessionId);
+    assertRoomToBind(storage, input);
+    const generation = nextGeneration(storage);
+    db.prepare(`INSERT INTO ${PUSH_ANDROID_DEVICES} (generation, account_user_id, session_id, endpoint, p256dh, auth,
+      vapid_key_id, created_at_ms, updated_at_ms, expires_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+      generation,
+      input.userId,
+      input.sessionId,
+      input.endpoint,
+      input.p256dh,
+      input.auth,
+      input.vapidKeyId,
+      input.nowMs,
+      input.nowMs,
+      input.sessionExpiresAtMs,
+    );
+    return {
+      userId: input.userId,
+      sessionId: input.sessionId,
+      endpoint: input.endpoint,
+      p256dh: input.p256dh,
+      auth: input.auth,
+      vapidKeyId: input.vapidKeyId,
+      generation,
+      expiresAtMs: input.sessionExpiresAtMs,
+    };
+  });
+}
+
+export function readLiveAndroidPushDevice(
+  storage: StorageContext,
+  generation: number,
+  nowMs: number,
+): AndroidPushDeviceRow | null {
+  const row = storage.db
+    .prepare(`SELECT ${ANDROID_COLUMNS} FROM ${PUSH_ANDROID_DEVICES} s WHERE generation = ?
+      AND expires_at_ms > ? AND NOT EXISTS (SELECT 1 FROM ${PUSH_REVOKED_SESSIONS} r
+        WHERE r.session_id = s.session_id AND r.account_user_id = s.account_user_id AND r.expires_at_ms > ?)`)
+    .get(generation, nowMs, nowMs);
+  return row ? androidRowFrom(row) : null;
+}
+
+/** Ends the caller's binding only while it is still `generation`, so a late removal keeps a newer one. */
+export function removeAndroidPushDevice(
+  storage: StorageContext,
+  input: { userId: string; sessionId: string; generation: number },
+): void {
+  storage.tx(() =>
+    endAndroidBindings(
+      storage,
+      "session_id = ? AND account_user_id = ? AND generation = ?",
+      input.sessionId,
+      input.userId,
+      input.generation,
+    ),
+  );
+}
+
+/** Google has let this address go. A phone that registers again gets a new one, so none returns to it. */
+export function removeGoneAndroidPushDevice(storage: StorageContext, generation: number): void {
+  storage.tx(() => endAndroidBindings(storage, "generation = ?", generation));
+}
+
+/** Ends the bindings made with another server key, which Google refuses. Each phone registers again when dohc opens. */
+export function removeAndroidPushDevicesOfOtherKeys(
+  storage: StorageContext,
+  vapidKeyId: string,
+): void {
+  storage.tx(() => endAndroidBindings(storage, "vapid_key_id <> ?", vapidKeyId));
+}
+
+/** The bindings an account's phone alerts go to, of the kinds this server is set up to send. */
+export function phoneGenerations(storage: StorageContext, userId: string, nowMs: number): number[] {
+  const { apnsConfigured, androidVapidKeyId } = storage.options;
+  const apple = apnsConfigured
+    ? storage.db
+        .prepare(`SELECT generation FROM ${PUSH_SUBSCRIPTIONS}
+          WHERE kind = 'apns' AND account_user_id = ? AND expires_at_ms > ?`)
+        .all(userId, nowMs)
+    : [];
+  const android = androidVapidKeyId
+    ? storage.db
+        .prepare(`SELECT generation FROM ${PUSH_ANDROID_DEVICES}
+          WHERE account_user_id = ? AND vapid_key_id = ? AND expires_at_ms > ?`)
+        .all(userId, androidVapidKeyId, nowMs)
+    : [];
+  return [...apple, ...android].map((row) => Number(row.generation));
 }

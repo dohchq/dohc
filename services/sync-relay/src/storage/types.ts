@@ -1056,6 +1056,16 @@ export interface SyncRelayStorage {
     input: import("./pushDevices").BindPushDeviceInput,
   ): import("./pushDevices").PushDeviceRow;
   removePushDevice(input: { userId: string; sessionId: string; generation: number }): void;
+  readAndroidPushDevice(input: {
+    userId: string;
+    sessionId: string;
+    vapidKeyId: string;
+    nowMs: number;
+  }): import("./pushDevices").AndroidPushDeviceRow | null;
+  bindAndroidPushDevice(
+    input: import("./pushDevices").BindAndroidPushDeviceInput,
+  ): import("./pushDevices").AndroidPushDeviceRow;
+  removeAndroidPushDevice(input: { userId: string; sessionId: string; generation: number }): void;
   fencePushSession(input: import("./pushDevices").PushSessionFence & { expiresAtMs: number }): void;
   settlePushSessionFence(
     input: import("./pushDevices").PushSessionFence & { revokedExpiresAtMs: number | null },
@@ -2374,6 +2384,8 @@ export interface OpenSyncRelayStorageOptions {
   opened?: (part: SyncRelayOpenPart) => void;
   pushConfigured?: boolean;
   apnsConfigured?: boolean;
+  /** The server key Android phones register with. Absent: the server sends them no alerts. */
+  androidVapidKeyId?: string;
   liveTickets?: LiveTicketStoragePolicy;
   workspaceQuotaBytes?: number;
   /** Each account's limits unless its plan sets them. Unlimited when absent. */

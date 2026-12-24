@@ -9,11 +9,13 @@ import {
 } from "../chatMessageInterest";
 import type { StorageContext } from "./context";
 import { alertsOwnQuestion, questionIsOpen } from "./openQuestions";
+import { phoneGenerations } from "./pushDevices";
 import {
   phoneAlertAllowed,
   phoneAlertCategory,
   readPushNotificationPreferences,
 } from "./pushPreferences";
+import { PUSH_ANDROID_DEVICES } from "./pushSchema";
 import type { SqliteDb } from "./types";
 
 export const PUSH_DELIVERY_EXPIRY_MS = 15 * 60_000;
@@ -25,6 +27,9 @@ export const PUSH_SENDER_ATTEMPTS_PER_MINUTE = 6;
 const TABLE = "sync_relay_push_deliveries";
 const MARKER = "push-deliveries-v1";
 const NATIVE_MARKER = "push-native-deliveries-v1";
+/** SQL for whether a delivery goes to an Android phone, which nothing about Apple holds back. */
+const toAndroid = (delivery: string) =>
+  `EXISTS (SELECT 1 FROM ${PUSH_ANDROID_DEVICES} a WHERE a.generation = ${delivery}.generation)`;
 // Mentions match account names (accountNames.ts), so the names each
 // installation once kept are gone.
 const DROP_INSTALLATION_NAMES = "push-deliveries-v2";
@@ -299,7 +304,7 @@ export function recordPushArrival(
   message: PushMessage,
   nowMs: number,
 ): void {
-  if (!storage.options.apnsConfigured) return;
+  if (!storage.options.apnsConfigured && !storage.options.androidVapidKeyId) return;
   const { workspaceId, threadId, messageId, relaySeq } = message;
   storage.db
     .prepare("DELETE FROM sync_relay_push_arrivals WHERE arrived_at_ms <= ?")
@@ -365,10 +370,11 @@ export function recordPushDeliveries(
   reason: ChatMessageReason,
   nowMs: number,
 ): void {
-  const { pushConfigured, apnsConfigured } = storage.options;
+  const { pushConfigured } = storage.options;
   const { workspaceId, threadId, messageId, relaySeq } = message;
+  const phones = phoneGenerations(storage, userId, nowMs);
   const native =
-    apnsConfigured &&
+    phones.length > 0 &&
     phoneCanShow(storage, userId, workspaceId, threadId) &&
     !answered(storage, message, userId) &&
     phoneAlertAllowed(readPushNotificationPreferences(storage, userId, nowMs), {
@@ -376,10 +382,7 @@ export function recordPushDeliveries(
       category: phoneAlertCategory(message, userId, reason),
       nowMs,
     })
-      ? storage.db
-          .prepare(`SELECT generation FROM sync_relay_push_subscriptions
-          WHERE kind = 'apns' AND account_user_id = ? AND expires_at_ms > ?`)
-          .all(userId, nowMs)
+      ? phones.map((generation) => ({ installation_id: undefined, generation }))
       : [];
   const web =
     pushConfigured && reason !== "agent"
@@ -423,13 +426,8 @@ export function recordNoticePushDeliveries(
   },
 ): void {
   const { userId, workspaceId, threadId, messageId, nowMs } = input;
-  if (!storage.options.apnsConfigured || !phoneCanShow(storage, userId, workspaceId, threadId))
-    return;
-  const bindings = storage.db
-    .prepare(`SELECT generation FROM sync_relay_push_subscriptions
-      WHERE kind = 'apns' AND account_user_id = ? AND expires_at_ms > ?`)
-    .all(userId, nowMs);
-  if (!bindings.length) return;
+  const generations = phoneGenerations(storage, userId, nowMs);
+  if (!generations.length || !phoneCanShow(storage, userId, workspaceId, threadId)) return;
   const arrival = storage.db
     .prepare(`SELECT relay_seq, arrived_at_ms FROM sync_relay_push_arrivals
       WHERE workspace_id = ? AND thread_id = ? AND message_id = ?`)
@@ -459,7 +457,7 @@ export function recordNoticePushDeliveries(
     })
   )
     return;
-  for (const binding of bindings)
+  for (const generation of generations)
     insertDelivery(
       storage,
       {
@@ -469,7 +467,7 @@ export function recordNoticePushDeliveries(
         relaySeq,
         userId,
         installationId: null,
-        generation: Number(binding.generation),
+        generation,
         reason: "agent",
         senderKey: `user:${userId}`,
         noticeId: input.noticeId,
@@ -519,7 +517,7 @@ export function claimPushDelivery(
           AND (lease_until_ms IS NULL OR lease_until_ms <= ?)
           AND NOT EXISTS (SELECT 1 FROM ${TABLE} o WHERE o.account_user_id = d.account_user_id AND o.state = 'pending' AND o.lease_until_ms > ?)
           AND coalesce((SELECT attempts FROM sync_relay_push_rate r WHERE r.account_user_id = d.account_user_id AND r.minute = ?), 0) < ?
-          AND relay_seq IS NOT NULL AND (? OR installation_id IS NOT NULL)
+          AND relay_seq IS NOT NULL AND (? OR installation_id IS NOT NULL OR ${toAndroid("d")})
           AND (installation_id IS NOT NULL OR coalesce((SELECT attempts FROM sync_relay_push_sender_rate s
             WHERE s.account_user_id = d.account_user_id AND s.sender_key = d.sender_key AND s.minute = ?), 0) < ?)
         ORDER BY sort_last, d.created_at_ms, d.rowid LIMIT 1`,
@@ -636,7 +634,7 @@ export function nextPushDeliveryAt(
       UNION ALL
       SELECT min(CASE WHEN relay_seq IS NULL THEN expires_at_ms
       ELSE max(coalesce(lease_until_ms, 0), min(expires_at_ms, max(available_at_ms,
-        CASE WHEN installation_id IS NULL THEN ? ELSE 0 END,
+        CASE WHEN installation_id IS NULL AND NOT ${toAndroid("d")} THEN ? ELSE 0 END,
         coalesce((SELECT max(o.lease_until_ms) FROM ${TABLE} o WHERE o.account_user_id = d.account_user_id
           AND o.state = 'pending' AND o.lease_until_ms > ?), 0),
         CASE WHEN coalesce((SELECT attempts FROM sync_relay_push_rate r

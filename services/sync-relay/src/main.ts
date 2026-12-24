@@ -23,7 +23,7 @@ import {
   createPostgresCredentialFence,
   type CredentialFence,
 } from "@dohc/workspace-auth/credentialFence";
-import { readApnsConfig, readPushConfig } from "./pushConfig";
+import { androidPushConfig, readApnsConfig, readPushConfig } from "./pushConfig";
 import { createPushSender } from "./pushSender";
 import { createApnsClient } from "./apnsClient";
 import {
@@ -546,6 +546,7 @@ const apnsConfig = (() => {
     fatal(`FATAL: ${error instanceof Error ? error.message : "Invalid APNs configuration."}`);
   }
 })();
+const androidPush = pool ? androidPushConfig(pushConfig) : undefined;
 const smtpSettings = (() => {
   try {
     return smtpSettingsFromEnv(process.env);
@@ -570,6 +571,7 @@ const storageOptions = {
   accountLimits: accountLimitConfig.limits,
   pushConfigured: Boolean(pool && pushConfig),
   apnsConfigured: Boolean(pool && apnsConfig),
+  androidVapidKeyId: androidPush?.keyId,
   largeFiles: largeFilesSetting === "1",
   ...(namedLiveConfig ? { liveTickets: { ...namedLiveConfig.tickets, now: Date.now } } : {}),
   opened: (part: SyncRelayOpenPart) => startTimeline.done(`database ${part}`),
@@ -1154,6 +1156,7 @@ const relay = await startRelay({
     ...(analytics ? { onWorkspaceCreated: () => analytics.track("sync_workspace_activated") } : {}),
     billingUrl: accountLimitConfig.billingUrl,
     ...(apnsConfig ? { apnsConfig } : {}),
+    ...(androidPush ? { androidPush } : {}),
     ...(sendEmail ? { sendShareInvitationEmail: sendEmail } : {}),
     // App sign-in codes go out through the same mail server, which answers within its 5 second timeout.
     ...(pool && shareWebOrigin
