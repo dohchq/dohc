@@ -464,11 +464,18 @@ describe("What this invitation includes", () => {
       },
     });
     live();
-    const more = await screen.findByRole("button", { name: "Show 6 more" });
+    const more = await screen.findByRole("button", { name: "Show 5 more" });
     expect(preview().textContent).toContain("whole history");
     expect(preview().textContent).toContain("saved searches and filters");
     expect(detail("Plan")).toContain("shared if synced");
-    expect(detail("Private")).toContain("Outside this share");
+    expect(within(preview()).queryByText("Private")).toBeNull();
+    const outside = screen.getByRole("region", { name: "Files outside this canvas" });
+    expect(outside.textContent).toContain("They won’t see this file.");
+    expect(
+      within(outside)
+        .getAllByRole("listitem")
+        .map((row) => row.textContent),
+    ).toEqual(["PrivateIn Library"]);
     expect(detail("Tally")).toContain("Source files may be shared");
     expect(detail("Friday")).toContain("List folder left out");
     expect(detail("Quotes")).toContain("List left out");
@@ -501,8 +508,10 @@ describe("What this invitation includes", () => {
     live();
     await screen.findByRole("button", { name: "Include Leads" });
     expect(detail("Leads")).toContain("List left out");
-    expect(detail("Ana")).toContain("Outside this share");
+    const outside = () => screen.queryByRole("region", { name: "Files outside this canvas" });
+    expect(outside()!.textContent).toContain("AnaPart of a list or app");
     await u.click(screen.getByRole("button", { name: "Include Leads" }));
+    expect(outside()).toBeNull();
     expect(detail("Leads")).toContain("List included · read records");
     expect(detail("Ana")).toContain("Comes with Leads");
     await u.click(screen.getByTestId("share-access"));
@@ -653,6 +662,7 @@ describe("Share canvas", () => {
   const read = (lists: Lists = {}) => ({
     lists: lists.lists ?? [stock],
     collections: lists.collections ?? NO_FILES,
+    outside: [],
     inventory: lists.pending
       ? undefined
       : {

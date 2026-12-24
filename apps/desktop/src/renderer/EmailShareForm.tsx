@@ -19,6 +19,7 @@ import {
   type Picked,
 } from "./canvas/CanvasShareLists";
 import { CanvasInvitation } from "./canvas/CanvasInvitation";
+import { CanvasShareFiles } from "./canvas/CanvasShareFiles";
 import type { RelayShareTarget } from "./RelayShareDialog";
 import { bridge } from "./bridge";
 import { ipcErrorMessage } from "./ipcError";
@@ -34,6 +35,7 @@ const CORE_LEVELS = ["view", "edit"] as const;
 const NO_LISTS: CanvasListsRead = {
   lists: [],
   collections: [],
+  outside: [],
   inventory: undefined,
   missed: false,
   retry: () => undefined,
@@ -340,6 +342,7 @@ export function EmailShareForm(props: {
 
       {canvas && props.target.kind === "paths" ? (
         <div className="mt-3 flex flex-col gap-3">
+          <CanvasShareFiles files={lists.outside} collections={collections} />
           <CanvasInvitation
             paths={props.target.paths}
             lists={lists}

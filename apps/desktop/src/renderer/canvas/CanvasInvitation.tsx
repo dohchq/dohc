@@ -150,16 +150,13 @@ function widgetRows(
         });
         continue;
       }
+      if (!inside) continue; // Files outside this canvas lists it.
       let folder = dirnameOf(normalized);
       while (folder && !listFolders.has(folder)) folder = dirnameOf(folder);
       // Local files cannot prove delivery. The server also remembers former list folders.
       rows.set(path, {
         name,
-        detail: !inside
-          ? "Outside this share"
-          : folder
-            ? "List folder left out"
-            : "In this folder · shared if synced",
+        detail: folder ? "List folder left out" : "In this folder · shared if synced",
       });
     }
   }

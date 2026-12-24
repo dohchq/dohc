@@ -140,6 +140,7 @@ describe("EmailShareForm", () => {
           inventory: undefined,
           lists: [],
           collections: [],
+          outside: [],
           missed: false,
           retry: () => undefined,
           pending: false,

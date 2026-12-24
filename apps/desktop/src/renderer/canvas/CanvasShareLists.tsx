@@ -33,6 +33,7 @@ import {
   readRoomWire,
   resolveCardsReporting,
 } from "./canvasStore";
+import { outsideFiles, type OutsideFile } from "./CanvasShareFiles";
 import type { Source } from "./types";
 
 /** A list the owner included, under the rules they saw when they picked. */
@@ -61,6 +62,7 @@ export type DocumentList = {
  */
 const NO_LISTS: readonly DatasetDescription[] = [];
 const NO_COLLECTIONS: readonly DocumentList[] = [];
+const NO_OUTSIDE: readonly OutsideFile[] = [];
 
 // The folder whose list a file widget shows, when this home can share it.
 function collectionFolderOf(source: Source): string | null {
@@ -95,16 +97,17 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
         }),
       );
       signal.throwIfAborted();
-      // File references can point inside a list folder, which the relay leaves out.
+      // A file widget can show a file inside a list folder, which the relay leaves out, or one
+      // outside the canvas, which the share doesn't reach.
       const folder = canvasFolder(canvasId!);
       const placed = new Set<string>();
       for (const source of sources.values()) {
         const list = collectionFolderOf(source);
         if (list) placed.add(list);
       }
-      const checkFiles =
-        placed.size > 0 ||
-        [...sources.values()].some((s) => s.kind === "file" && s.path.startsWith(folder + "/"));
+      const checkFiles = [...sources.values()].some(
+        (s) => s.kind === "file" && !isSharedWithMePath(s.path),
+      );
       const listing = checkFiles
         ? await bridge()
             .listWorkspaceFiles({ workspaceId, allowCached: true })
@@ -130,6 +133,12 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
               .filter((path) => policy(path).visibility !== "hidden"),
           )
         : [];
+      const outside = outsideFiles(
+        folder,
+        sources.values(),
+        (listing?.files ?? []).map((file) => file.path),
+        policy,
+      );
       const lists = read.flatMap((answer) => (answer.status === "fulfilled" ? [answer.value] : []));
       // Sync can report activity during the share check without changing any widget.
       // Pin the layout, its resolved sources and the rules behind the offered actions.
@@ -141,6 +150,7 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
         listing?.visibility,
         [...listFolders].sort(),
         collections,
+        outside,
       ]);
       return {
         inventory: { cards: layout.cards, sources, unread, policy, listFolders },
@@ -148,6 +158,7 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
         hash,
         lists,
         collections,
+        outside,
         missed:
           missed || (checkFiles && !policy) || read.some((answer) => answer.status === "rejected"),
       };
@@ -205,6 +216,8 @@ export function useCanvasShareLists(workspaceId: string, canvasId: string | null
     inventory: unavailable ? undefined : query.value?.inventory,
     lists: query.value?.lists ?? NO_LISTS,
     collections: query.value?.collections ?? NO_COLLECTIONS,
+    /** The files with a widget here that a share of the canvas doesn't reach. */
+    outside: (unavailable ? undefined : query.value?.outside) ?? NO_OUTSIDE,
     missed: !!query.value?.missed || unavailable,
     retry,
     /** The lists are being read, as again after a refusal. */
