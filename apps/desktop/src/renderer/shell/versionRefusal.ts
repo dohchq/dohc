@@ -12,6 +12,6 @@ export async function versionRefusal(
   if (file.versionId === activeVersionId) return null;
   const version = versions.find(({ id }) => id === file.versionId);
   return version
-    ? `The file "${file.path}" is in the version "${version.name}". To open it, ask your agent to switch to that version, or run dohc version switch.`
+    ? `The file "${file.path}" is in the version "${version.name}". To open it, ask your agent to switch to that version, or run dohc version switch with its name.`
     : `The file "${file.path}" is not in the open version.`;
 }

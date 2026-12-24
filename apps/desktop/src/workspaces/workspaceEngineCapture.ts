@@ -5656,7 +5656,7 @@ export function createWorkspaceEngineCapture(
       if (restoreOptions.expectedHeadMomentId !== undefined) return { kind: "changed" };
       if (secretMoment.versionId !== activeVersionId) {
         throw new Error(
-          "This moment belongs to a different version. To restore it, ask your agent to switch to that version, or run dohc version switch.",
+          "This moment belongs to a different version. To restore it, ask your agent to switch to that version, or run dohc version switch with its name.",
         );
       }
       const secretPath = secretMoment.path;
@@ -5740,7 +5740,7 @@ export function createWorkspaceEngineCapture(
     }
     if (moment.versionId !== activeVersionId) {
       throw new Error(
-        "This moment belongs to a different version. To restore it, ask your agent to switch to that version, or run dohc version switch.",
+        "This moment belongs to a different version. To restore it, ask your agent to switch to that version, or run dohc version switch with its name.",
       );
     }
     if (moment.operation === "rename") {
@@ -7163,7 +7163,7 @@ export function createWorkspaceEngineCapture(
           versionId !== writeOptions.expectedVersionId
         ) {
           throw new Error(
-            "The workspace version changed. Ask your agent to switch back, or run dohc version switch. Then try again.",
+            "The workspace version changed. Ask your agent to switch back, or run dohc version switch with its name. Then try again.",
           );
         }
         const metadata: ActorNeutralWriteMetadata = {
@@ -7986,7 +7986,7 @@ export function createWorkspaceEngineCapture(
         const activeVersionId = await activeVersionIdOf(engine);
         if (copy.versionId !== activeVersionId) {
           throw new Error(
-            "Your change was kept in a different version. To restore it, ask your agent to switch to that version, or run dohc version switch.",
+            "Your change was kept in a different version. To restore it, ask your agent to switch to that version, or run dohc version switch with its name.",
           );
         }
         if (Buffer.byteLength(copy.text) > MAX_PROTECTED_HISTORY_BYTES) {

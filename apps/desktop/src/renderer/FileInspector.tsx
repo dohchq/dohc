@@ -930,7 +930,7 @@ export const FileInspector = memo(function FileInspector(props: FileInspectorPro
                 </span>
               ) : null}
               To open it, ask your agent to switch to the version that has it, or run dohc version
-              switch.
+              switch with its name.
             </>
           }
         />
