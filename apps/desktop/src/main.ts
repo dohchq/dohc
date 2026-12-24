@@ -1704,6 +1704,8 @@ function notifyCloudSessionChangedWithKey(
     phase,
     settled: !ownerDatasetCopies.sessionChanging(),
   });
+  // Another account can own other homes.
+  if (phase === "ready") void cachedThreadWaits?.look();
 }
 // One session change, from its "changing" broadcast to its own "ready". Until
 // that ready, no Collection opens signed out, so a page or agent never reads
@@ -2022,9 +2024,15 @@ function threadWaits() {
   return (cachedThreadWaits ??= createThreadWaits({
     t3: t3Code(),
     links: () => canvasThreads().links(),
-    owns: localPersonOwns,
+    async owns(workspaceId) {
+      if (await localPersonOwns(workspaceId)) return true;
+      // Signed out, dohc can't tell whose a synced home is.
+      const workspace = findWorkspace(workspaceId);
+      return workspace && !workspace.shareView && cachedCredentials === null ? null : false;
+    },
     canvasTitle: canvasTitleOf,
     rooms: (workspaceId) => agentThreads().waits(workspaceId),
+    roomThreads: () => agentThreads().roomThreads(),
     notices: noticeStore(),
     changed: (event) => windowEmit.waitingAgentQuestions(event),
     onError: (error) => console.error("[desktop] threads that wait on you:", error),
@@ -14970,10 +14978,7 @@ function registerIpcHandlers(): AgentDoors {
   registerOperations(operationBoundary, agentThreadOperations, {
     ...canvasThreads().handlers,
     readAgentThreadLines: ({ workspaceId }) => agentThreadLinesOf(workspaceId),
-    readWaitingAgentQuestions: ({ workspaceId }) => {
-      threadWaits().resume();
-      return threadWaits().read(workspaceId);
-    },
+    readWaitingAgentQuestions: ({ workspaceId }) => threadWaits().read(workspaceId),
     // An agent that is off still has its thread, and its page opens it.
     openAgentThread: async ({ workspaceId, agentId }) => {
       const agent = await agentWithThreadFor(workspaceId, agentId);

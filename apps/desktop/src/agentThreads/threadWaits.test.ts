@@ -10,7 +10,7 @@ import { browser, startFakeT3Code } from "../testing/fakeT3Code";
 import { createCanvasThreads } from "./canvasThreads";
 import { createT3CodeConnection } from "./t3CodeConnection";
 import { createT3CodeSignInStore } from "./t3CodeSignInStore";
-import { createThreadWaits, type RoomWaits } from "./threadWaits";
+import { createThreadWaits, type RoomThreads, type RoomWaits } from "./threadWaits";
 
 const cleanups: Array<() => Promise<void> | void> = [];
 afterEach(async () => {
@@ -126,7 +126,13 @@ async function setup() {
   };
   const own = new Set(["home"]);
   const owns = async (workspaceId: string) => own.has(workspaceId);
-  const state = { room: { waiting: [], toolThreadIds: new Set(), complete: true } as RoomWaits };
+  const state = {
+    room: { waiting: [], complete: true } as RoomWaits,
+    roomThreads: { following: new Set(), telling: new Set() } as RoomThreads,
+    signedOut: false,
+    unreadable: new Set<string>(),
+    aheadMs: 0,
+  };
   const context = {
     operation: { assertCurrent: () => {}, signal: new AbortController().signal },
     event: null,
@@ -155,9 +161,14 @@ async function setup() {
     const waits = createThreadWaits({
       t3: connection,
       links: canvasThreads.links,
-      owns,
-      canvasTitle: async ({ canvasId }) => canvases.get(canvasId) ?? null,
+      owns: async (workspaceId) => own.has(workspaceId) || (state.signedOut ? null : false),
+      canvasTitle: async ({ canvasId }) => {
+        if (state.unreadable.has(canvasId)) throw new Error("The layout is damaged.");
+        return canvases.get(canvasId) ?? null;
+      },
       rooms: async () => state.room,
+      roomThreads: async () => state.roomThreads,
+      nowMs: () => Date.now() + state.aheadMs,
       notices,
       changed: (event) => void events.push(WaitingAgentQuestions.parse(event)),
       onError: (error) => void errors.push(error),
@@ -170,6 +181,8 @@ async function setup() {
     });
     return {
       waits,
+      notices,
+      errors,
       events,
       post,
       handlers: canvasThreads.handlers,
@@ -248,7 +261,7 @@ it("tells of a question on another canvas once, says nothing it asks, and opens 
   // An agent that reads this home's Notices learns nothing of the person's thread.
   expect(agentNotices([notice!], [workspace], "home")).toEqual([]);
   const saved = await readFile(join(home, "notices", "local.json"), "utf8");
-  for (const kept of [SECRET_TITLE, "thread-raw-id", "q1"]) expect(saved).not.toContain(`"${kept}`);
+  for (const kept of [SECRET_TITLE, "thread-raw-id", "q1"]) expect(saved).not.toContain(kept);
   expect(JSON.stringify(waiting)).not.toContain("thread-raw-id");
   // dohc never asks what the question says.
   expect(t3.calls.filter((call) => call.args.action === "read")).toEqual([]);
@@ -430,6 +443,12 @@ it("drops everything when the person takes dohc's access away, and claims nothin
   expect(await app.listed()).toEqual([]);
   expect(await app.read()).toMatchObject({ waiting: [], complete: false });
   expect(t3.calls).toEqual([]);
+
+  // The question still waits once the person allows dohc again.
+  await connection.signIn({ open: browser });
+  await app.waits.look();
+  expect(await app.listed()).toHaveLength(1);
+  expect(await app.read()).toMatchObject({ waiting: [{ requestId: "q1" }], complete: true });
 });
 
 it("posts one Notice for a thread on two canvases, and moves it when the first is unlinked", async () => {
@@ -475,11 +494,8 @@ it("gives each question once when a Room agent runs in a linked thread, and leav
     requestId: "q1",
     sinceMs: 1,
   };
-  state.room = {
-    waiting: [{ ...room, toolThreadId: "a" }],
-    toolThreadIds: new Set(["a"]),
-    complete: true,
-  };
+  state.room = { waiting: [{ ...room, toolThreadId: "a" }], complete: true };
+  state.roomThreads = { following: new Set(["a"]), telling: new Set(["a"]) };
   await app.waits.look();
   expect((await app.read()).waiting).toEqual([room]);
   expect(await app.listed()).toEqual([]);
@@ -538,4 +554,146 @@ it("asks T3 Code once a look for 25 linked threads, and not at all when nothing 
   t3.calls.length = 0;
   await app.waits.look();
   expect(t3.calls).toEqual([]);
+});
+
+it("never says all clear while it asks about a thread that was just linked", async () => {
+  const { t3, ask, canvas, start } = await setup();
+  const app = start();
+  await app.waits.look();
+  expect(await app.read()).toMatchObject({ waiting: [], complete: true });
+
+  ask("a", "q1");
+  const list = t3.tools.t3_thread_list!;
+  let answer = () => {};
+  const held = new Promise<void>((resolve) => (answer = resolve));
+  const asked = new Promise<void>((resolve) => {
+    t3.tools.t3_thread_list = async (args) => {
+      resolve();
+      await held;
+      return list(args);
+    };
+  });
+  await app.link(canvas("Launch"), "a");
+  expect(await app.read()).toMatchObject({ waiting: [], complete: false });
+  await asked;
+  expect(await app.read()).toMatchObject({ waiting: [], complete: false });
+  answer();
+  await vi.waitFor(() =>
+    expect(app.events.at(-1)).toMatchObject({ waiting: [{ requestId: "q1" }], complete: true }),
+  );
+});
+
+it("tells a window that read before the first look, though its home has no link", async () => {
+  const { own, start } = await setup();
+  own.add("other");
+  const app = start();
+  expect(await app.waits.read("other")).toMatchObject({ waiting: [], complete: false });
+  await vi.waitFor(() =>
+    expect(app.events).toMatchObject([{ workspaceId: "other", waiting: [], complete: true }]),
+  );
+});
+
+it("posts the Notice again when an unlink is undone, unless the person dismissed it", async () => {
+  const { ask, canvas, start, context } = await setup();
+  ask("a", "q1");
+  ask("b", "q2");
+  const app = start();
+  const targets = [await app.link(canvas("Launch"), "a"), await app.link(canvas("Plans"), "b")];
+  await app.waits.look();
+  const [kept, dismissed] = await app.listed();
+  await app.notices.mark([{ store: "local", noticeId: dismissed!.noticeId }], "dismissed", null);
+  const unlinkAndUndo = async () => {
+    for (const { linkId, ...scope } of targets) {
+      await app.handlers.unlinkCanvasThread({ ...scope, linkId }, context);
+      await app.waits.look();
+      await app.handlers.linkCanvasThread(
+        { ...scope, source: { kind: "undo", linkId }, bounds },
+        context,
+      );
+    }
+    await app.waits.look();
+  };
+  await unlinkAndUndo();
+  expect((await app.listed()).map((row) => row.noticeId)).toEqual([kept!.noticeId]);
+  expect((await app.read()).waiting).toHaveLength(2);
+});
+
+it("keeps looking when one canvas can't be read, and keeps that canvas's own waits", async () => {
+  const { ask, canvas, start, state } = await setup();
+  ask("a", "q1");
+  ask("b");
+  const app = start();
+  const damaged = await app.link(canvas("Launch"), "a");
+  await app.link(canvas("Plans"), "b");
+  await app.waits.look();
+  state.unreadable.add(damaged.canvasId);
+  ask("b", "q2");
+  await app.waits.look();
+  expect((await app.listed()).map((row) => row.title).sort()).toEqual([
+    'A T3 Code thread on "Launch" is waiting for your answer',
+    'A T3 Code thread on "Plans" is waiting for your answer',
+  ]);
+  expect((await app.read()).complete).toBe(true);
+});
+
+it("says something may be missing when the links can't be read or the person is signed out", async () => {
+  const { home, ask, canvas, own, start, state } = await setup();
+  ask("a", "q1");
+  const app = start();
+  await app.link(canvas("Launch"), "a");
+  await app.waits.look();
+  own.clear();
+  state.signedOut = true;
+  await app.waits.look();
+  expect(app.events.at(-1)).toMatchObject({ waiting: [], complete: false });
+  expect(await app.listed()).toEqual([]);
+  own.add("home");
+  await app.waits.look();
+  expect(app.events.at(-1)).toMatchObject({ waiting: [{ requestId: "q1" }], complete: true });
+  expect(await app.listed()).toHaveLength(1);
+  app.waits.stop();
+
+  await writeFile(join(home, "links.json"), "{");
+  const after = start();
+  await after.waits.look();
+  expect(after.errors.splice(0)).not.toEqual([]);
+  expect(await after.read()).toMatchObject({ complete: false });
+});
+
+it("leaves a question to the Room that follows its thread at first, and tells of it when the Room doesn't", async () => {
+  const { ask, canvas, start, state } = await setup();
+  ask("a", "q1");
+  state.roomThreads = { following: new Set(["a"]), telling: new Set() };
+  const app = start();
+  await app.link(canvas("Launch"), "a");
+  await app.waits.look();
+  expect(await app.listed()).toEqual([]);
+  expect((await app.read()).waiting).toHaveLength(1);
+  state.aheadMs = 31_000;
+  await app.waits.look();
+  expect(await app.listed()).toHaveLength(1);
+  // The Room tells of it after all, even one in another home.
+  state.roomThreads = { following: new Set(["a"]), telling: new Set(["a"]) };
+  await app.waits.look();
+  expect(await app.listed()).toEqual([]);
+});
+
+it("asks about no thread by itself when T3 Code doesn't say what waits, and says so", async () => {
+  const { t3, ask, canvas, start } = await setup();
+  ask("a", "q1");
+  const list = t3.tools.t3_thread_list!;
+  t3.tools.t3_thread_list = (args) => {
+    const page = list(args) as { threads: Record<string, unknown>[] };
+    return {
+      ...page,
+      threads: page.threads.map(({ waitingForInput: _flag, ...row }) => row),
+    };
+  };
+  const app = start();
+  await app.link(canvas("Launch"), "a");
+  await app.waits.look();
+  t3.calls.length = 0;
+  await app.waits.look();
+  expect(t3.calls.map((call) => call.tool)).toEqual(["t3_thread_list"]);
+  expect(await app.read()).toMatchObject({ waiting: [], complete: false });
 });

@@ -1138,7 +1138,10 @@ export async function readT3CodeThread(
       ? first
       : null;
   const waitingItemId = items.find(
-    (item) => ASKS.includes(item.type) && item.status === "waiting",
+    (item) =>
+      ASKS.includes(item.type) &&
+      item.status === "waiting" &&
+      (thread.activeRunId === null || item.runId === thread.activeRunId),
   )?.itemId;
   return {
     title: thread.title,
@@ -1304,8 +1307,8 @@ export interface T3CodeThreadActivity {
   waiting: boolean | null;
   updatedAtMs: number;
 }
-// A run that waits on background work can also wait on the person.
-const OPEN_NOW = ["preparing", "starting", "running", "waiting"];
+// A run that waits on background work, or has more work in line, can also wait on the person.
+const OPEN_NOW = ["preparing", "queued", "starting", "running", "waiting"];
 /** One page of what threads are doing, newest activity first. A null project reads every project's. No titles leave this call. */
 export async function listT3CodeThreadActivity(
   session: T3CodeSession,

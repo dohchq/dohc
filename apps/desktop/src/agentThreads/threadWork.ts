@@ -52,9 +52,12 @@ export async function unlessRefused<T>(answer: Promise<T>): Promise<T | T3CodeEr
     return error;
   }
 }
+// Every act of a batch ends before the first failure is thrown, so none writes into a later read.
 export async function each<T>(all: Iterable<T>, act: (one: T) => Promise<void>) {
   const left = [...all];
-  while (left.length) await Promise.all(left.splice(0, TOGETHER).map(act));
+  while (left.length)
+    for (const done of await Promise.allSettled(left.splice(0, TOGETHER).map(act)))
+      if (done.status === "rejected") throw done.reason;
 }
 
 export function createThreadWork(

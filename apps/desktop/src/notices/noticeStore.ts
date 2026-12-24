@@ -128,7 +128,7 @@ export interface NoticeStore {
   ): Promise<"first" | "not-first" | "unanswered">;
   // Takes back a notice this computer posted: an unsent post goes, and a
   // sent one is dismissed.
-  withdraw(noticeId: string): Promise<void>;
+  withdraw(noticeId: string, options?: { mayReturn: boolean }): Promise<void>;
   // Sends waiting posts and marks, then pulls changes. A scoped pass stops
   // when its caller is no longer current. Never rejects.
   sync(isCurrent?: () => boolean): Promise<void>;
@@ -1481,16 +1481,21 @@ export function createNoticeStore(deps: {
 
   // Takes back a notice this computer posted, as a skipped schedule's notice
   // whose skip did not happen after all: an unsent post goes, and a sent
-  // one is dismissed.
-  async function withdraw(noticeId: string): Promise<void> {
+  // one is dismissed. With `mayReturn`, a notice kept on this computer goes
+  // without a trace unless the person dismissed it, so it can be posted again.
+  async function withdraw(noticeId: string, options?: { mayReturn: boolean }): Promise<void> {
     const session = await deps.session();
     const changed = await locked(async () => {
       let touched = false;
       const local = await loadLocal();
       const row = local.rows.find((candidate) => candidate.noticeId === noticeId);
       if (row && row.dismissedAtMs === null) {
-        row.dismissedAtMs = nowMs();
-        await saveLocal(local);
+        if (options?.mayReturn) {
+          await saveLocal({ ...local, rows: local.rows.filter((other) => other !== row) });
+        } else {
+          row.dismissedAtMs = nowMs();
+          await saveLocal(local);
+        }
         touched = true;
       }
       if (session?.isCurrent()) {

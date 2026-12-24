@@ -1916,13 +1916,14 @@ function Desk({
   // A thread widget opened from elsewhere comes into view once its canvas has read its threads.
   const [threadReveal, setThreadReveal] = useState<{ canvas: string; link: string } | null>(null);
   useLayoutEffect(() => {
-    if (!threadReveal || (threadReveal.canvas === id && (!localThreads || threads.pending))) return;
+    const reading = threads.pending || (localThreads === undefined && !threads.error);
+    if (!threadReveal || (threadReveal.canvas === id && reading)) return;
     setThreadReveal(null);
     const link = localThreads?.find((each) => each.id === threadReveal.link);
     if (threadReveal.canvas !== id || !link) return;
     setActive("thread:" + link.id);
     stage.current?.reveal(link.bounds);
-  }, [threadReveal, id, localThreads, threads.pending]);
+  }, [threadReveal, id, localThreads, threads.pending, threads.error]);
 
   function select(canvas: string) {
     if (!live.current) return;
@@ -2555,10 +2556,13 @@ function Desk({
     setSettingsPage(null);
   }
   function openThreadWidget(target: { canvas: string; link: string }) {
-    if (!records.some((record) => record.layout.id === target.canvas)) return false;
+    if (!records.some((record) => record.layout.id === target.canvas))
+      return unavailableIds.includes(target.canvas)
+        ? "dohc can't read this thread's canvas right now."
+        : "This thread's canvas is no longer on this computer.";
     select(target.canvas);
     setThreadReveal({ canvas: target.canvas, link: target.link });
-    return true;
+    return null;
   }
   function openChatTarget(target: {
     channelId?: string | null;

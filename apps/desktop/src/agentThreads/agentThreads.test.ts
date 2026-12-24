@@ -377,3 +377,49 @@ it("keeps the T3 sign-in across workspace opens until the last canvas link is re
   await settled();
   expect(forget).toHaveBeenCalledOnce();
 });
+
+it("gives what a Room agent's thread waits on, under its Notice's id, and says when it can't know", async () => {
+  const made = started(setup({ chief }));
+  const { agentThreads, order, tool, posts, unreadable } = made;
+  agentThreads.watch(WORKSPACE);
+  await vi.waitFor(() => expect(order).toContain("sent message"));
+  const look = async () => {
+    agentThreads.look(WORKSPACE);
+    for (let turn = 0; turn < 5; turn++) await settled();
+    return agentThreads.waits(WORKSPACE);
+  };
+  expect(await look()).toEqual({ waiting: [], complete: true });
+  expect(await agentThreads.roomThreads()).toEqual({
+    following: new Set([thread.id]),
+    telling: new Set(),
+  });
+
+  // An approval waits. The Room posts no Notice of it, and it is answered in T3 Code.
+  tool.state = { ...tool.state, waitingOnPerson: true, waitingItemId: "item-1" };
+  const approval = await look();
+  expect(approval).toMatchObject({
+    waiting: [{ title: "Chief", requestId: null, toolThreadId: thread.id }],
+    complete: true,
+  });
+  expect((await agentThreads.roomThreads()).telling).toEqual(new Set());
+  expect(posts).toEqual([]);
+
+  tool.state = { ...tool.state, questionId: "q-1" };
+  const question = await look();
+  expect(question.waiting).toEqual([
+    {
+      id: posts[0]!.noticeId,
+      source: { from: "room", chatThreadId: "thread-a", agentId: "chief" },
+      title: "Chief",
+      requestId: "q-1",
+      sinceMs: 9_000,
+      toolThreadId: thread.id,
+    },
+  ]);
+  expect(question.waiting[0]!.id).not.toBe(approval.waiting[0]!.id);
+  expect((await agentThreads.roomThreads()).telling).toEqual(new Set([thread.id]));
+  expect((await agentThreads.waits("another-home")).waiting).toEqual([]);
+
+  unreadable.add(thread.id);
+  expect(await look()).toMatchObject({ waiting: [{ requestId: "q-1" }], complete: false });
+});

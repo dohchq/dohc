@@ -123,6 +123,8 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
   const lastAnswer = new Map<string, { atMs: number; failedLooks: number }>();
   // What waits on the person in each row's thread, and since when dohc has seen it wait.
   const asks = new Map<string, { what: string; sinceMs: number }>();
+  // The rows whose last look failed.
+  const unheard = new Set<string>();
   const answeredThisLook = new Map<string, number | false>();
   let stopped = false;
   let ready = false;
@@ -163,6 +165,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
     read.delete(key);
     lastAnswer.delete(key);
     asks.delete(key);
+    unheard.delete(key);
     void write(() => ledger.remove(row)).catch(() => undefined);
     return true;
   };
@@ -383,6 +386,7 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
       const key = keyOf(first);
       const before = lines.get(key);
       const asked = asks.get(key);
+      const wasUnheard = unheard.delete(key);
       const settled = before?.state === "silent";
       const chatChanged = scope.all || scope.workspaces.has(first.workspaceId);
       try {
@@ -405,11 +409,17 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
             if (row.toolThreadId === first.toolThreadId && drop(row)) changed.add(row.workspaceId);
         } else {
           anyFailed = true;
+          if (rows.has(key)) unheard.add(key);
           failed(error);
         }
       }
       tallyLook(key);
-      if (lines.get(key) !== before || asks.get(key) !== asked || !rows.has(key))
+      if (
+        lines.get(key) !== before ||
+        asks.get(key) !== asked ||
+        unheard.has(key) !== wasUnheard ||
+        !rows.has(key)
+      )
         changed.add(first.workspaceId);
     }
     for (const workspaceId of changed) {
@@ -523,16 +533,18 @@ export function createThreadStates(dependencies: ThreadStatesDependencies) {
       );
     },
     /**
-     * The rows whose threads dohc still asks about, with what waits on the
-     * person in each. A row dohc has not heard about yet has no line. Null
-     * until the saved rows are read.
+     * The rows of every workspace whose threads dohc still asks about, with
+     * what waits on the person in each and whether the last look heard about
+     * it. Null when the saved rows can't be read.
      */
-    followed(workspaceId: string) {
+    async followed() {
+      await loaded;
       if (!ready) return null;
-      return [...rows].flatMap(([key, row]) => {
+      return [...rows].flatMap(([key, { workspaceId, toolThreadId }]) => {
         const line = lines.get(key);
-        if (row.workspaceId !== workspaceId || line?.state === "silent") return [];
-        return [{ toolThreadId: row.toolThreadId, line, asks: asks.get(key) }];
+        if (line?.state === "silent") return [];
+        const heard = line !== undefined && !unheard.has(key);
+        return [{ workspaceId, toolThreadId, line, asks: asks.get(key), heard }];
       });
     },
     /** Forgets every row that matches, such as a workspace's when it leaves this computer or an agent's when it is removed. */

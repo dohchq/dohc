@@ -171,6 +171,44 @@ describe("what an agent thread is doing with a forwarded message", () => {
     states.stop();
   });
 
+  it("says what waits and since when, and whether the last look heard about it", async () => {
+    const row: ForwardRow = { ...forwarded(), reminder: { state: "none" } };
+    const { states, tool, at, read, changes } = setup({}, [row]);
+    // The saved rows are read, and no thread is heard about yet.
+    expect(await states.followed()).toMatchObject([{ toolThreadId: "t3-1", heard: false }]);
+    at(7_000);
+    const approval = (waitingItemId: string) =>
+      tool(thread([run("run-1", "working")], { waitingOnPerson: true, waitingItemId }));
+    approval("item-1");
+    await states.check();
+    expect(await states.followed()).toMatchObject([
+      { workspaceId: WORKSPACE, asks: { what: "item-1", sinceMs: 7_000 }, heard: true },
+    ]);
+    at(8_000);
+    await states.check();
+    expect(await states.followed()).toMatchObject([{ asks: { sinceMs: 7_000 } }]);
+
+    // One failed look is told at once, before the line says so.
+    read.mockRejectedValueOnce(new Error("T3 Code is not answering."));
+    let before = changes.length;
+    await states.check();
+    expect(await states.followed()).toMatchObject([{ heard: false }]);
+    expect(line(states)?.uncheckedSinceMs).toBeUndefined();
+    expect(changes.length).toBe(before + 1);
+
+    approval("item-2");
+    before = changes.length;
+    await states.check();
+    expect(await states.followed()).toMatchObject([
+      { asks: { what: "item-2", sinceMs: 8_000 }, heard: true },
+    ]);
+    expect(changes.length).toBe(before + 1);
+    tool(thread([run("run-1", "working")]));
+    await states.check();
+    expect((await states.followed())?.[0]?.asks).toBeUndefined();
+    states.stop();
+  });
+
   it("never sends a second reminder after a restart between recording it and sending it", async () => {
     const stopped: ForwardRow = { ...forwarded(), reminder: { state: "recorded", atMs: 3_000 } };
     const { states, tool, forward } = setup({}, [stopped]);

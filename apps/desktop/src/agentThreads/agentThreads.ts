@@ -24,7 +24,7 @@ import type { T3CodeConnection } from "./t3CodeConnection";
 import type { RoomWorkspace } from "../workspaces/room";
 import { agentRooms } from "../workspaces/sharedRoomRequests";
 import { createThreadStates, type AgentThreadLine } from "./threadStates";
-import type { RoomWaits } from "./threadWaits";
+import type { RoomThreads, RoomWaits } from "./threadWaits";
 
 // What the desktop does with agents that have a thread: it forwards each
 // open workspace's messages to them when a chat write lands and when their
@@ -342,7 +342,7 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
     /** What waits on the person in the threads that have a message from the workspace's chats in hand. */
     async waits(workspaceId: string): Promise<RoomWaits> {
       const { agents } = await dependencies.readSettings();
-      const followed = states.followed(workspaceId);
+      const followed = (await states.followed())?.filter((row) => row.workspaceId === workspaceId);
       const waiting = new Map<string, RoomWaits["waiting"][number]>();
       for (const { toolThreadId, line, asks } of followed ?? []) {
         if (!line?.threadWaiting || !asks) continue;
@@ -363,11 +363,16 @@ export function createAgentThreads(dependencies: AgentThreadsDependencies) {
       }
       return {
         waiting: [...waiting.values()],
-        toolThreadIds: new Set(followed?.map((row) => row.toolThreadId)),
-        complete:
-          followed?.every(
-            ({ line }) => line !== undefined && line.uncheckedSinceMs === undefined,
-          ) ?? false,
+        complete: followed?.every((row) => row.heard) ?? false,
+      };
+    },
+    /** The threads with a message from any workspace's chats in hand, and those whose question has its own Notice. */
+    async roomThreads(): Promise<RoomThreads> {
+      const followed = (await states.followed()) ?? [];
+      const telling = followed.filter(({ line }) => line?.threadWaiting && line.questionId);
+      return {
+        following: new Set(followed.map((row) => row.toolThreadId)),
+        telling: new Set(telling.map((row) => row.toolThreadId)),
       };
     },
     /** Asks the tool now what a workspace's agent threads are doing, as after the person answered a thread's question. */

@@ -186,7 +186,7 @@ function TestDesk(props: {
   openSearch?: () => void;
   closeTop?: () => boolean;
   openCanvasNumber?: (number: number) => void;
-  openThreadWidget?: (target: { canvas: string; link: string }) => boolean;
+  openThreadWidget?: (target: { canvas: string; link: string }) => string | null;
   children?: ReactNode;
 }) {
   const { runtime, openCanvasSettings, closeSheets, openChat } = props;
@@ -208,7 +208,7 @@ function TestDesk(props: {
       openCanvasNumber: (number) => desk.current.openCanvasNumber?.(number),
       closeSheets,
       openChat,
-      openThreadWidget: (target) => desk.current.openThreadWidget?.(target) ?? false,
+      openThreadWidget: (target) => desk.current.openThreadWidget?.(target) ?? null,
     });
     return () => registerDesk(null);
   }, [registerDesk, openCanvasSettings, closeSheets, openChat]);
@@ -274,7 +274,7 @@ function renderHost(
     openSearch?: () => void;
     closeTop?: () => boolean;
     openCanvasNumber?: (number: number) => void;
-    openThreadWidget?: (target: { canvas: string; link: string }) => boolean;
+    openThreadWidget?: (target: { canvas: string; link: string }) => string | null;
     desk?: ReactNode;
     onRuntime?: (runtime: CanvasRuntimeHandle) => void;
   },
@@ -1188,7 +1188,7 @@ describe("CanvasRuntimeHost", () => {
         openChat: vi.fn(),
         openAgentSettings: vi.fn(),
         openCanvasSettings: vi.fn(),
-        openThreadWidget: vi.fn(() => true),
+        openThreadWidget: vi.fn(() => null),
       };
       let runtime: CanvasRuntimeHandle | null = null;
       renderHost(desk.openCanvasSettings, { ...desk, onRuntime: (next) => (runtime = next) });
@@ -1211,14 +1211,15 @@ describe("CanvasRuntimeHost", () => {
     },
   );
 
-  it("says when the canvas of a thread's Notice is gone", async () => {
+  it("says why a thread's Notice can't open its canvas", async () => {
     setupBridge();
     let runtime: CanvasRuntimeHandle | null = null;
-    renderHost(vi.fn(), { openThreadWidget: () => false, onRuntime: (next) => (runtime = next) });
+    renderHost(vi.fn(), {
+      openThreadWidget: () => "The canvas is gone.",
+      onRuntime: (next) => (runtime = next),
+    });
     act(() => runtime!.openNoticeTarget({ to: "thread-widget", canvas: "gone", link: "link-1" }));
-    expect(
-      await screen.findByText("This thread's canvas is no longer on this computer."),
-    ).toBeTruthy();
+    expect(await screen.findByText("The canvas is gone.")).toBeTruthy();
   });
 
   // A Notice from another workspace, such as a mention, names the message but
