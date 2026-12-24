@@ -1910,6 +1910,12 @@ export class WriteQueue {
     this.pump();
   }
 
+  /** With no answer about it, a change that main was never asked to keep is saved: no other window can have let go of it. */
+  private keepNow(write: QueuedWrite): boolean {
+    if (!write.waited || this.waitsForAccount || this.file.get(write.key)) return false;
+    write.waited = false;
+    return true;
+  }
   /** Every change not sent yet goes by itself once the server answers. One that may have run goes back to the person. */
   private holdUnsent(): void {
     let held = false;
@@ -1921,6 +1927,7 @@ export class WriteQueue {
         this.cannotConfirm(write, new Error(NOT_CONFIRMED));
         continue;
       }
+      if (this.keepNow(write)) held = true;
       if (write.request || write.offlineQueued) continue;
       write.offlineQueued = held = true;
       for (const page of this.pages) page.host?.queuedOffline?.(write);
@@ -1938,6 +1945,7 @@ export class WriteQueue {
       reports = this.reports();
     write.state = "unconfirmed";
     write.doubted = true;
+    this.keepNow(write);
     if (reports) this.ownRows.add(write);
     for (const page of this.pages) page.host?.unconfirmed(write);
     // Try again sends the change only while it still waits, so a row left in Notices can't send it twice.

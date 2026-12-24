@@ -647,6 +647,133 @@ describe("a change checked before its session ran out, and let go of meanwhile",
     expect(a.sent).toHaveLength(0);
     expect(a.queue.size).toBe(0);
   });
+
+  it("is not saved again while the server is still out of reach", async () => {
+    const pc = computer(),
+      a = windowOn(pc);
+    a.queue.enqueue(create("first"), a.page);
+    a.queue.enqueue(create("second"), a.page);
+    await vi.waitFor(() => expect(a.sent).toHaveLength(1));
+    await vi.waitFor(() => expect(pc.disk.size).toBe(2));
+    const { key } = pc.entries().find((entry) => valuesOf(entry) === "second")!;
+    await stay("A", { expired: true });
+    a.sent[0]!.answer.resolve({ result: { id: 1 } });
+    await tick();
+    pc.disk.delete(key);
+    pc.removed.add(key);
+    pc.puts.length = 0;
+    a.page.sync({ ...a, offline: true });
+    await stay("A");
+    await tick();
+    expect(pc.puts.flat().map(valuesOf)).toEqual([]);
+    a.checkChanges.mockImplementation((async () => ({
+      serverOnline: true,
+      otherEpoch: [],
+      gone: [key],
+    })) as never);
+    a.page.sync({ ...a, offline: false });
+    await tick();
+    expect(a.sent).toHaveLength(1);
+    expect(a.queue.size).toBe(0);
+  });
+});
+
+describe("a change typed while the session is out, once its account is back and the server is not", () => {
+  type Check = WriteQueueHost["checkChanges"];
+  const ways: Record<string, { check?: Check; offline?: "before" | "after" }> = {
+    "is slow to answer": { check: () => new Promise(() => {}), offline: "after" },
+    "was already out of reach": { offline: "before" },
+    "can't be asked": { check: () => Promise.reject(new Error("no answer")) },
+    "says it is out of reach": {
+      check: async () => ({ serverOnline: false, otherEpoch: [], gone: [] }),
+    },
+  };
+  const typed = async (
+    { check, offline }: (typeof ways)[string],
+    list: Partial<WriteQueueHost> = {},
+  ) => {
+    const pc = computer(),
+      a = windowOn(pc, list);
+    if (offline === "before") a.page.sync({ ...a, offline: true });
+    await stay("A", { expired: true });
+    a.queue.enqueue(create("Lisbon"), a.page);
+    a.queue.enqueue(edit("Porto"), a.page);
+    await tick();
+    expect(pc.disk.size).toBe(0);
+    if (check) a.checkChanges.mockImplementation(check as never);
+    await stay("A");
+    if (offline === "after") a.page.sync({ ...a, offline: true });
+    await tick();
+    return { pc, a };
+  };
+
+  it.each(Object.keys(ways))("is on this computer when the server %s", async (way) => {
+    const { pc, a } = await typed(ways[way]!);
+    expect(pc.entries().map(valuesOf)).toEqual(["Lisbon", "Porto"]);
+    expect(a.sent).toHaveLength(0);
+    kill(pc);
+    await stay("A");
+    const again = windowOn(pc, { offline: true });
+    expect(seen(again.queue)).toEqual([
+      ["waiting", "Lisbon"],
+      ["waiting", "Porto"],
+    ]);
+  });
+
+  it("is still asked about before it goes", async () => {
+    const { pc, a } = await typed(ways["was already out of reach"]!);
+    a.checkChanges.mockClear();
+    a.checkChanges.mockImplementation((async (keys: string[]) => ({
+      serverOnline: true,
+      otherEpoch: keys,
+      gone: [],
+    })) as never);
+    a.page.sync({ ...a, offline: false });
+    await tick();
+    expect(a.checkChanges).toHaveBeenCalledWith([...pc.disk.keys()]);
+    expect(a.sent).toHaveLength(0);
+    expect(seen(a.queue)).toEqual([
+      ["held", "Porto", false],
+      ["record", "Lisbon", false],
+    ]);
+  });
+
+  it("goes when an earlier change finds the server out of reach before the account is back", async () => {
+    const pc = computer(),
+      a = windowOn(pc);
+    a.queue.enqueue(edit("Porto"), a.page);
+    await vi.waitFor(() => expect(a.sent).toHaveLength(1));
+    await stay("A", { expired: true });
+    a.queue.enqueue(create("Lisbon"), a.page);
+    a.sent[0]!.answer.reject(refused("offline"));
+    await tick();
+    // Main names no epoch for a change it has not heard of.
+    a.checkChanges.mockImplementation((async (keys: string[]) => ({
+      serverOnline: true,
+      otherEpoch: keys.filter((key) => !pc.disk.has(key)),
+      gone: [],
+    })) as never);
+    await stay("A");
+    await vi.waitFor(() => expect(a.sent.length).toBeGreaterThan(1));
+    for (const { answer } of a.sent.slice(1)) answer.resolve({ result: { id: 1 } });
+    await tick();
+    expect(a.sent.map(({ request }) => request.input)).toContainEqual({
+      values: { name: "Lisbon" },
+    });
+    expect(seen(a.queue).filter(([, value]) => value === "Lisbon")).toEqual([]);
+  });
+
+  it.each(["can't be asked", "says it is out of reach"])(
+    "is on this computer when a list that queues nothing offline finds its server %s",
+    async (way) => {
+      const { pc, a } = await typed(ways[way]!, { allowOfflineQueue: false });
+      expect(seen(a.queue)).toEqual([
+        ["unconfirmed", "Lisbon"],
+        ["unconfirmed", "Porto"],
+      ]);
+      expect(pc.entries().map(valuesOf)).toEqual(["Lisbon", "Porto"]);
+    },
+  );
 });
 
 it("a late word that main had no session finds the account back, and goes again", async () => {
