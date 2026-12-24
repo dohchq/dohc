@@ -394,11 +394,27 @@ async fn fresh_import_opens_early_fences_partial_reads_and_preserves_foreign_hea
         .await
         .expect("a document open reads the active version while importing");
     assert_eq!(active.result["id"], json!("main"));
+    let versions = transport
+        .call(
+            RequestContext::unbounded(),
+            request(
+                59,
+                "versions.list",
+                Some(handle.clone()),
+                json!({ "includeArchived": true }),
+            ),
+        )
+        .await
+        .expect("the app names the open version before it shows a home that is importing");
+    assert_eq!(versions.result["versions"][0]["versionId"], json!("main"));
+    assert_eq!(versions.result["versions"][0]["name"], json!("Main"));
 
     for (id, method) in [
         (5, "history.page"),
         (6, "search.queryPage"),
-        (7, "versions.list"),
+        (7, "versions.createNamed"),
+        (60, "versions.setActive"),
+        (61, "versions.setArchived"),
         (50, "collections.list"),
         (51, "collections.get"),
         (52, "collections.query"),

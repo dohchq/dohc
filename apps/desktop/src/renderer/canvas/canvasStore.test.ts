@@ -480,6 +480,33 @@ it("offers each current table once and hides stale, protected, deleted, mounted 
   ).toEqual([]);
 });
 
+// A new home opens while the engine still imports its files, and the engine refuses most reads until
+// that ends. Before adding a request here, check that the engine answers it then: see
+// `fresh_import_opens_early_fences_partial_reads_and_preserves_foreign_heads` in its capture tests.
+it("opens a home with only what the engine answers during its first import", async () => {
+  await createCanvas(home, newCanvas("Shop"));
+  const asked = new Set<string>();
+  const spies = Object.entries(desk).flatMap(([name, value]) =>
+    typeof value === "function"
+      ? [
+          vi.spyOn(desk, name as "openWorkspace").mockImplementation((...args) => {
+            asked.add(name);
+            return Reflect.apply(value, desk, args);
+          }),
+        ]
+      : [],
+  );
+  await loadHome(home);
+  for (const spy of spies) spy.mockRestore();
+  expect([...asked].sort()).toEqual([
+    "listChatChannels",
+    "listWorkspaceFiles",
+    "listWorkspaceVersions",
+    "openWorkspace",
+    "readWorkspaceText",
+  ]);
+});
+
 it("opens the home with the version it read, taken before the canvases, and saves only into that one", async () => {
   const made = await createCanvas(home, newCanvas("Shop"));
   let active = "draft";
