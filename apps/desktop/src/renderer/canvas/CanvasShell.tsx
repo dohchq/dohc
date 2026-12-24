@@ -2655,7 +2655,6 @@ function Desk({
     context,
     edit,
     show,
-    active,
     setActive,
     setExpanded,
     setRunning,
@@ -3615,7 +3614,6 @@ interface LayerDeskBridge {
   context: (record: CanvasRecord) => CanvasContext;
   edit: (canvas: string, update: (layout: Layout) => Layout) => boolean;
   show: (next: Sheet) => void;
-  active: string | null;
   setActive: Dispatch<SetStateAction<string | null>>;
   setExpanded: Dispatch<SetStateAction<string | null>>;
   setRunning: Dispatch<SetStateAction<View[]>>;
@@ -3870,6 +3868,14 @@ const CanvasLayer = memo(function CanvasLayer({
   // Once Draw has opened here, the drawing stays: its first file may still be on the way.
   const [drew, setDrew] = useState(drawingHere);
   if (drawingHere && !drew) setDrew(true);
+  // A drawing the first read of the home's files held back can come long after
+  // the canvas. It never moves the view under someone using a widget.
+  const heldBack = useRef(false);
+  useLayoutEffect(() => {
+    if (!visible) heldBack.current = false;
+    else if (filesPending) heldBack.current = true;
+  }, [visible, filesPending]);
+  const hasWidgets = placements.length > 0;
   const ink = useMemo(
     () =>
       // Until the files are read, a drawing may be there that isn't known of.
@@ -3881,12 +3887,9 @@ const CanvasLayer = memo(function CanvasLayer({
             canAsk,
             dark: style === "Dusk",
             onReady: () => {
+              if (heldBack.current && hasWidgets) return;
               const d = deskRef.current;
-              // A drawing can come long after the canvas. It must not move the
-              // view under someone already using the canvas.
-              const inUse = d.active || d.stage.current?.used();
-              if (visible && !d.position.current && !inUse && !expandedId)
-                d.stage.current?.restore(null);
+              if (visible && !d.position.current && !expandedId) d.stage.current?.restore(null);
             },
             close: () => deskRef.current.setDrawing(undefined),
             onUnsaved: (unsaved: boolean) => onUnsavedInk(record.layout.id, unsaved),
@@ -3905,6 +3908,7 @@ const CanvasLayer = memo(function CanvasLayer({
       canAsk,
       style,
       visible,
+      hasWidgets,
       cards,
       deskRef,
       onUnsavedInk,

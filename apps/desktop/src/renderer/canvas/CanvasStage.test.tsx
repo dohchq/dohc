@@ -1214,9 +1214,7 @@ it("stops only a flick for a scroll or a key inside a guest", () => {
     y: 200,
     delta: 0,
   } as const;
-  expect(ref.current!.used()).toBe(false);
   act(() => emit(event));
-  expect(ref.current!.used()).toBe(true);
   expect(onCamera).not.toHaveBeenCalled();
   act(() => ref.current!.zoomBy(2));
   const goal = saved();

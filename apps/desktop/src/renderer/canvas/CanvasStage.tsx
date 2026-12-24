@@ -69,8 +69,6 @@ export interface CanvasStageHandle {
   center(): Point;
   // Whether a pointer is moving the view or a widget right now.
   moving(): boolean;
-  // Whether anyone has pressed, scrolled or typed since this canvas came on screen.
-  used(): boolean;
 }
 
 interface Props {
@@ -301,7 +299,6 @@ function CanvasStageInner(props: Props) {
   const motion = useRef<{ course: CameraMotion; start?: number; saved?: boolean } | null>(null);
   // Whether each of the last two presses stopped a flick, so catching one never makes a note.
   const caught = useRef<[boolean, boolean]>([false, false]);
-  const used = useRef(false);
   // The drawing editor moves with the stage, and moves the stage when someone
   // pans or zooms with its own hand tool and keys.
   const cameraListeners = useRef(new Set<() => void>());
@@ -438,7 +435,6 @@ function CanvasStageInner(props: Props) {
     if (props.visible !== false) return;
     land();
     clearMoving();
-    used.current = false;
   }, [props.visible, land, clearMoving]);
   useEffect(() => clearMoving, [clearMoving]);
 
@@ -630,7 +626,6 @@ function CanvasStageInner(props: Props) {
     fit,
     center: () => world(live.current, center()),
     moving: () => !!gesture.current,
-    used: () => used.current,
   }));
 
   function applyCardStyle(id: string, bounds: Bounds | null) {
@@ -931,7 +926,6 @@ function CanvasStageInner(props: Props) {
       ?.querySelector(`webview[data-cv-view="${viewId}"]`)
       ?.closest<HTMLElement>(".cv-card");
     if (card?.dataset.cvId !== placementId || card.inert || peek.shown()) return;
-    used.current = true;
     // Scrolling or typing in a page never leaves a glide halfway, such as one showing an agent's new widget.
     if (phase === "stop") return haltFlick();
     if (motion.current?.saved || (phase !== "move" && phase !== "end" && phase !== "zoom")) halt();
@@ -956,16 +950,14 @@ function CanvasStageInner(props: Props) {
     }
   });
   const interruptFlick = useEffectEvent((event: Event) => {
-    // The whole window counts, so adding a widget from the footer does too.
-    if (props.visible !== false) used.current = true;
     // Holding Space for the hand repeats its key.
     if (event instanceof globalThis.KeyboardEvent && event.repeat && !motion.current?.saved) return;
     if (event.type === "pointerdown")
       caught.current = [caught.current[1], !!motion.current?.course.flick];
     haltFlick();
   });
-  const cancel = useEffectEvent(() => {
-    haltFlick();
+  const cancel = useEffectEvent((event: Event) => {
+    interruptFlick(event);
     finish();
     setHand(false);
     setDrop(null);
@@ -1187,8 +1179,6 @@ function CanvasStageInner(props: Props) {
     event.dataTransfer.dropEffect = "copy";
     const at = local(client(event));
     if (event.type !== "drop") return setDrop(at);
-    // Dragging a file in from another program sends no press.
-    used.current = true;
     const list = Array.from(event.dataTransfer.files);
     if (list.length) onDropFiles(list, world(shown.current, at));
   }
