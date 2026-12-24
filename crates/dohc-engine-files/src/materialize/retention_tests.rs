@@ -204,6 +204,26 @@ fn a_large_file_on_another_volume_stays_until_history_holds_it() {
     }
 }
 
+/// Reading a large copy back from History takes a while.
+#[test]
+fn a_large_file_saved_while_history_is_read_is_not_replaced() {
+    let scratch = ScratchDir::new_named("large-saved-meanwhile").unwrap();
+    let target = scratch.path().join("film.mov");
+    let film = vec![7; MAX_ORDINARY_FILE_BYTES + 1];
+    let preimage = Preimage::Present(hex_sha256(&film));
+    for saved in [None, Some(b"a newer save")] {
+        std::fs::write(&target, &film).unwrap();
+        let may = may_replace(&target, &preimage, |sha256, is_large| {
+            assert!(is_large && sha256 == hex_sha256(&film));
+            if let Some(saved) = saved {
+                std::fs::write(&target, saved).unwrap();
+            }
+            Ok(true)
+        });
+        assert_eq!(may.unwrap(), saved.is_none());
+    }
+}
+
 #[cfg(feature = "fault-injection")]
 #[test]
 fn p0_sibling_staging_crash_recovers_pending_job() {

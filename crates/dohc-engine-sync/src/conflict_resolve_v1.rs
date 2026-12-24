@@ -574,7 +574,7 @@ fn parse_paths(value: &Value) -> Result<Vec<String>, SyncError> {
     Ok(paths)
 }
 
-fn path_ref(value: &Value, path_count: usize) -> Result<usize, SyncError> {
+pub(crate) fn path_ref(value: &Value, path_count: usize) -> Result<usize, SyncError> {
     let value = usize::try_from(wire_integer(value)?)
         .map_err(|_| invalid("conflict.resolve pathRef is outside the wire range"))?;
     if value >= path_count {

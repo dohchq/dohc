@@ -442,7 +442,7 @@ fn taken_path(op: &ReplicationEnvelope) -> Option<(&str, &str)> {
     if result["present"] != true {
         return None;
     }
-    let path = usize::try_from(result["pathRef"].as_u64()?).ok()?;
+    let path = crate::conflict_resolve_v1::path_ref(&result["pathRef"], usize::MAX).ok()?;
     Some((
         op.payload["paths"][path].as_str()?,
         op.payload["targetVersionId"].as_str()?,
@@ -533,10 +533,13 @@ mod tests {
             }),
             recorded_at_ms: 1,
         };
-        assert_eq!(
-            taken_path(&resolve(json!({"present": true, "pathRef": 1}))),
-            Some(("film/b.md", "main"))
-        );
+        // The resolve itself is read with both ways to write a number.
+        for path in [json!(1), json!(1.0)] {
+            assert_eq!(
+                taken_path(&resolve(json!({"present": true, "pathRef": path}))),
+                Some(("film/b.md", "main"))
+            );
+        }
         assert_eq!(
             taken_path(&resolve(json!({"present": false, "pathRef": 1}))),
             None

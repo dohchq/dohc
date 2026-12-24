@@ -2322,16 +2322,9 @@ fn materialize_cross_volume(
         options.backoff,
         MAX_REPLACE_ATTEMPTS,
         || {
-            let current = read_current_no_follow(target)?;
-            if !preimage_matches(&job.preimage, &current) {
-                return Ok(Attempt::Done(false));
-            }
-            // The file read just now says whether it is large. This removes it.
-            if let (Preimage::Present(expected), CurrentTarget::Present(bytes)) =
-                (&job.preimage, &current)
-                && !bytes.is_empty()
-                && !store.holds_whole_content(expected, bytes.len() > MAX_ORDINARY_FILE_BYTES)?
-            {
+            if !may_replace(target, &job.preimage, |sha256, is_large| {
+                Ok(store.holds_whole_content(sha256, is_large)?)
+            })? {
                 return Ok(Attempt::Done(false));
             }
             let result = match tmp {
@@ -2363,6 +2356,33 @@ fn materialize_cross_volume(
     }
     store.mark_materialization_complete(&job.job_id, options.now_ms)?;
     Ok(JobOutcome::Completed)
+}
+
+/// Whether the file at `target` is still the one `preimage` names, and History
+/// has it. `is_held` says the latter, given the hash and whether it is large.
+fn may_replace(
+    target: &Path,
+    preimage: &Preimage,
+    is_held: impl FnOnce(&str, bool) -> Result<bool, MaterializeError>,
+) -> Result<bool, MaterializeError> {
+    let current = read_current_no_follow(target)?;
+    if !preimage_matches(preimage, &current) {
+        return Ok(false);
+    }
+    let (Preimage::Present(expected), CurrentTarget::Present(bytes)) = (preimage, &current) else {
+        return Ok(true);
+    };
+    if bytes.is_empty() {
+        return Ok(true);
+    }
+    let is_large = bytes.len() > MAX_ORDINARY_FILE_BYTES;
+    // Not in memory beside the copy History reads.
+    drop(current);
+    if !is_held(expected, is_large)? {
+        return Ok(false);
+    }
+    // Reading a large copy back takes long enough for another save.
+    Ok(!is_large || preimage_matches(preimage, &read_current_no_follow(target)?))
 }
 
 /// A staged file whose row is not yet resolved, with what its row expects.
