@@ -273,22 +273,31 @@ const handoffUrl = `dohc://open/${"a".repeat(43)}?relay=${encodeURIComponent("ht
 const workLinkUrl = `dohc://l/${"b".repeat(43)}?server=${encodeURIComponent("https://dohc.example")}`;
 
 describe("desktop open intents", () => {
-  it("opens the paths after the app's entry, not the scripts Electron preloads before it", async () => {
+  it("opens the paths a launch names, not the scripts Electron preloads", async () => {
     const at = (path: string) => resolve("/checkout", path);
-    const args = [
+    const opened = (f: ReturnType<typeof fixture>) =>
+      vi.mocked(f.dependencies.workspaces.openPath).mock.calls.map(([path]) => path);
+    for (const entry of [at("apps/desktop/dist/main/main.js"), "dist/main/main.js", "."]) {
+      const f = fixture((d) => {
+        d.runtime.argv = [process.execPath, "-r", at("probe.cjs"), entry, at("plan.md")];
+      });
+      await boot(f);
+      expect(opened(f)).toEqual([at("plan.md")]);
+    }
+
+    // Chromium puts its own switch between -r and the script here.
+    const f = fixture();
+    await boot(f);
+    f.app.emit("second-instance", {}, [
       process.execPath,
       "-r",
-      at("probe.cjs"),
       `--open-workspace=${at("home")}`,
+      "--allow-file-access-from-files",
+      at("probe.cjs"),
       at("apps/desktop/dist/main/main.js"),
       at("plan.md"),
-    ];
-    const f = fixture((d) => {
-      d.runtime.argv = args;
-    });
-    await boot(f);
-    const opened = vi.mocked(f.dependencies.workspaces.openPath);
-    expect(opened.mock.calls.map(([path]) => path)).toEqual([at("home"), at("plan.md")]);
+    ]);
+    await vi.waitFor(() => expect(opened(f)).toEqual([at("home"), at("plan.md")]));
   });
 
   it("opens a second instance's work link and ignores a malformed one", async () => {

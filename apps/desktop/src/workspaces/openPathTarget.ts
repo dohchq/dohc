@@ -135,7 +135,7 @@ export function createOpenPathOpener<Workspace extends { rootPath: string }, Win
   };
 }
 
-const OPEN_AS_WORKSPACE = 0;
+const OPEN = 0;
 
 /** Main's question before a folder from outside dohc becomes a workspace. */
 export async function confirmOpenPathWorkspace(
@@ -158,7 +158,7 @@ export async function confirmOpenPathWorkspace(
     ? `Open "${basename(folder.file)}" in dohc?`
     : `Open the folder "${basename(folder.rootPath)}" in dohc?`;
   const place = folder.file
-    ? `dohc opens the whole folder a file is in:\n${folder.rootPath}`
+    ? `dohc will open this whole folder, not just the file:\n${folder.rootPath}`
     : folder.rootPath;
   if (cloudSync) {
     const provider = cloudSync.service;
@@ -174,7 +174,7 @@ export async function confirmOpenPathWorkspace(
       cancelId: 1,
       noLink: true,
     });
-    return response === OPEN_AS_WORKSPACE;
+    return response === OPEN;
   }
   const { response } = await deps.showMessageBox({
     type: "question",
@@ -185,9 +185,9 @@ export async function confirmOpenPathWorkspace(
         : "dohc adds a .dohc folder there to keep history."
     } Your files stay where they are.`,
     buttons: ["Open", "Cancel"],
-    defaultId: OPEN_AS_WORKSPACE,
+    defaultId: OPEN,
     cancelId: 1,
     noLink: true,
   });
-  return response === OPEN_AS_WORKSPACE;
+  return response === OPEN;
 }

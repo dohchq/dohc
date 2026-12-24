@@ -121,7 +121,7 @@ describe("confirmOpenPathWorkspace", () => {
     const rootPath = "/Users/sam/Recipes";
     await confirmOpenPathWorkspace(
       { showMessageBox },
-      { rootPath, hasManifest: false, file: "soups/ramen.md" },
+      { rootPath, hasManifest: false, file: "ramen.md" },
     );
     await confirmOpenPathWorkspace({ showMessageBox }, { rootPath, hasManifest: true, file: null });
     expect(showMessageBox).toHaveBeenNthCalledWith(
@@ -129,7 +129,7 @@ describe("confirmOpenPathWorkspace", () => {
       expect.objectContaining({
         message: 'Open "ramen.md" in dohc?',
         detail:
-          "dohc opens the whole folder a file is in:\n/Users/sam/Recipes\n\n" +
+          "dohc will open this whole folder, not just the file:\n/Users/sam/Recipes\n\n" +
           "dohc adds a .dohc folder there to keep history. Your files stay where they are.",
         buttons: ["Open", "Cancel"],
       }),
@@ -162,7 +162,7 @@ describe("confirmOpenPathWorkspace", () => {
       type: "warning",
       message: 'Open "plan.md" in dohc?',
       detail:
-        "dohc opens the whole folder a file is in:\n/Users/sam/OneDrive/Notes\n\n" +
+        "dohc will open this whole folder, not just the file:\n/Users/sam/OneDrive/Notes\n\n" +
         "OneDrive can corrupt your workspace data when syncing across computers. " +
         "Move this folder outside OneDrive first, or open it here.",
       buttons: ["Open anyway", "Cancel"],
