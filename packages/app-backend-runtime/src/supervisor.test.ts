@@ -991,12 +991,14 @@ it(
 it("says storage is full only when that is why a Collection can't reopen", workerWait, async () => {
   let now = 0,
     refuse: (() => Error) | undefined;
-  const asked: { bytes: number; needed?: boolean }[] = [];
+  const asked: { bytes: number; needed?: boolean }[] = [],
+    logged: string[] = [];
   const f = await fixture({
     maxWorkers: 1,
     // Every replayed event with more left to replay needs a saved copy.
     replayCacheMs: 0,
     nowMs: () => now,
+    onMaintenanceError: (_scope, error) => logged.push((error as Error).message),
     maintenanceStorage: {
       authorize() {},
       account({ scope, bytes, needed }) {
@@ -1031,7 +1033,15 @@ it("says storage is full only when that is why a Collection can't reopen", worke
     "This Collection is waiting to reopen. Try again in 10 seconds.",
   );
 
+  // The log names each new reason once, so whoever runs the host can find the current one.
   now = 15_000;
+  refuse = () => new DatasetStorageFullError("The disk is full.");
+  await expect(f.items()).rejects.toThrow("The disk is full. Try again later.");
+  now = 35_000;
+  await expect(f.items()).rejects.toThrow("The disk is full. Try again later.");
+  expect(logged).toEqual(["There is no room.", "C:/private/path broke", "The disk is full."]);
+
+  now = 75_000;
   refuse = undefined;
   expect(await f.items()).toHaveLength(2);
 });

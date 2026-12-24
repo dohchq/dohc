@@ -503,7 +503,8 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   }
   const lanes = new Map<string, Lane>();
   const blockedMaintenance = new Set<string>();
-  const maintenanceWarnings = new Set<string>();
+  /** Collections whose copy could not be saved, with the storage reason last logged. Other causes share one entry. */
+  const maintenanceWarnings = new Map<string, string>();
   const maintenance = new Map<string, { cancel: AbortController; done: Promise<void> }>();
   const candidates = new Map<string, Candidate>();
   const candidateCleanup = new Set<Promise<void>>();
@@ -599,9 +600,10 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   }
 
   function reportMaintenanceError(scope: DatasetScope, error: unknown): void {
-    const key = JSON.stringify(scope);
-    if (maintenanceWarnings.has(key)) return;
-    maintenanceWarnings.add(key);
+    const key = JSON.stringify(scope),
+      reason = error instanceof DatasetStorageFullError ? error.message : "";
+    if (maintenanceWarnings.get(key) === reason) return;
+    maintenanceWarnings.set(key, reason);
     try {
       options.onMaintenanceError?.({ ...scope }, error);
     } catch {

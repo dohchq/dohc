@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
@@ -1399,6 +1399,8 @@ async function fullAccount(overrides?: Partial<RelayDatasetHostOptions>) {
   return f;
 }
 
+const isWorkers = (directory: string) => basename(directory).startsWith("relay-dataset-test-");
+
 it("opens a Collection whose changes need a saved copy when its account has no storage left", async () => {
   const f = await fullAccount();
   const full = accountBytes(f);
@@ -1424,8 +1426,14 @@ it.each([
       "This Collection can't open because this workspace has reached its storage limit. Its owner needs to free up space.",
   },
   {
-    refused: "the server's disk is nearly full",
-    freeBytes: () => 1024 ** 3,
+    refused: "the disk that holds the database is nearly full",
+    freeBytes: (directory: string) => (isWorkers(directory) ? Infinity : 1024 ** 3),
+    words:
+      "This Collection can't open because this server is out of room. Whoever runs it needs to free up space.",
+  },
+  {
+    refused: "the disk that holds the workers' files is nearly full",
+    freeBytes: (directory: string) => (isWorkers(directory) ? 1024 ** 3 : Infinity),
     words:
       "This Collection can't open because this server is out of room. Whoever runs it needs to free up space.",
   },

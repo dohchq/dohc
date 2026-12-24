@@ -301,7 +301,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
     nowMs,
     onMaintenanceError(scope, error) {
       if (error instanceof DatasetStorageFullError)
-        console.warn("dataset_materialization_deferred", scope, (error.cause as Error).message);
+        console.warn("dataset_materialization_deferred", scope, String(error.cause));
       else console.warn("dataset_materialization_deferred", scope);
     },
     maintenanceStorage: {
@@ -356,7 +356,7 @@ export async function createRelayDatasetHost(options: RelayDatasetHostOptions) {
             { cause },
           );
         }
-        if (free < REOPEN_COPY_FREE_BYTES)
+        if (!(free >= REOPEN_COPY_FREE_BYTES))
           throw new DatasetStorageFullError(
             "This Collection can't open because this server is out of room. Whoever runs it needs to free up space.",
             {
