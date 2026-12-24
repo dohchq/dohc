@@ -482,7 +482,7 @@ export async function importNameFor(
 
 /**
  * Could this copy failure be about the name being too long? Exported for unit
- * testing, as `extractFrontmatterIcon` above is: neither an ENOENT from a
+ * testing: neither an ENOENT from a
  * vanished source nor a real MAX_PATH refusal is arrangeable on demand in that
  * suite, and getting the two confused is the whole point.
  *
@@ -578,8 +578,8 @@ class DanglingLinkError extends Error {
 type LadderStop = "gone" | "replaced" | "unchecked";
 
 /**
- * The decision, separated from the I/O. Exported for unit testing, as
- * extractFrontmatterIcon above is: an EACCES on the second look is not
+ * The decision, separated from the I/O. Exported for unit testing: an EACCES
+ * on the second look is not
  * arrangeable in this suite, and it is the case that carries the defect.
  *
  * `null` means "same entry, carry on".
