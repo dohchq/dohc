@@ -69,7 +69,7 @@ export function createWorkspaceVersionActions(deps: WorkspaceVersionActionDepend
         if (
           (error instanceof VersionFilesError &&
             (error.versionMade || error.outcome.kind === "unwritten")) ||
-          (error instanceof MergeStoppedError && error.written > 0)
+          (error instanceof MergeStoppedError && error.done.length > 0)
         )
           deps.notifyRenderer({ workspaceId });
         throw error;

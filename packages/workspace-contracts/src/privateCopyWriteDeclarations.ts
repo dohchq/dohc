@@ -189,7 +189,7 @@ export const PRIVATE_COPY_WRITE_DECLARATIONS = {
       operands: name,
       flags: [{ name: "--discard", text: "Finish it even if the workspace lacks some changes." }],
       notes: [
-        "It refuses while the copy has changes the workspace doesn't have, and lists them.",
+        "It refuses while the copy has work the workspace doesn't have, even files a merge leaves behind, and lists it.",
         "Run it from another folder. The files stay in the trash until you empty it.",
       ],
       example: [sample],

@@ -5,6 +5,7 @@ import {
   ApprovedFilesChangedError,
   MergeStoppedError,
   type ApprovedFiles,
+  type CopyStep,
 } from "../workspaces/privateCopyFiles";
 import {
   createWorkspaceVersionActions,
@@ -143,13 +144,17 @@ describe("workspace version actions", () => {
 
   it("asks the windows to save before a private copy's merge, and syncs what it wrote", async () => {
     const approved = {} as ApprovedFiles;
+    const deleted: CopyStep = {
+      ...{ change: "deleted", path: "a.md" },
+      before: { kind: "text", sha256: "a" },
+    };
     const h = setup();
     await h.actions.mergeCopy(h.operation, approved);
     expect(h.steps.slice(0, 3)).toEqual(["round", "merge copy", "repaint ws-1"]);
     expect(h.steps).toContain("sync ws-1");
     for (const [fails, repaints] of [
-      [new MergeStoppedError(2, new Error("The disk is full.")), true],
-      [new MergeStoppedError(0, new Error("The disk is full.")), false],
+      [new MergeStoppedError([deleted], new Error("The disk is full.")), true],
+      [new MergeStoppedError([], new Error("The disk is full.")), false],
       [new ApprovedFilesChangedError(["a.md"]), false],
     ] as const) {
       const stopped = setup({ fails });

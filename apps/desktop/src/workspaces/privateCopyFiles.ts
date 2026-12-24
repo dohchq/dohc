@@ -1,16 +1,33 @@
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
-import { copyFile, lstat, mkdir, readdir, rename, rmdir } from "node:fs/promises";
+import {
+  copyFile,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  rename,
+  rmdir,
+  stat,
+  utimes,
+} from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { AUTOMATIONS_FILE_NAME } from "@dohc/automation-executor/collection-automations";
 import { isFolderMarkerPath } from "@dohc/security-contract/access-rules";
-import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
+import {
+  MAX_VERSIONED_BINARY_FILE_BYTES,
+  type MomentWriteAuthor,
+} from "@dohc/workspace-contracts/engine";
 import { pathCollisionKey } from "@dohc/workspace-contracts/path-floor";
+import { validateUserMaterializePath } from "@dohc/workspace-contracts/workspace-paths";
+import { sameFsEntry } from "@dohc/workspace-core";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { mergeMarkdown } from "@dohc/workspace-engine-client/merge";
 import { isCanvasLayoutPath } from "../canvasFolder";
-import type { CopySource } from "./copyWorkspaceFiles";
+import { readCopySource, type CopySource } from "./copyWorkspaceFiles";
 import { indexFolder } from "./unlistedWorkspaceEngine";
 import type { CaptureVersionedTextStore } from "./workspaceEngineCaptureLiveStore";
+import { historyPathAdmission, readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
 
 // The files of a private copy. The copy has its own folder and its own engine
 // store, which never syncs. In that store, Main is the copy's work, and a
@@ -25,6 +42,10 @@ import type { CaptureVersionedTextStore } from "./workspaceEngineCaptureLiveStor
 //
 // So the workspace never holds a draft, and nothing interrupted needs repair:
 // catching up again finds the files that arrived and goes on with the rest.
+//
+// Some files on disk stay out of all this: secrets, files over History's limit,
+// anything it doesn't track. A side that has one still has it, so its absence
+// from History never reads as a delete, and nothing is written over it.
 //
 // This leaves the engine's own merges between Versions alone. They take a file
 // that goes back to what it was as an undone merge, and merge it again, so a
@@ -73,6 +94,7 @@ interface ListedFile {
   contentKind: "text" | "binary";
   sha256: string | null;
   binarySha256?: string | null;
+  byteLength?: number | null;
 }
 
 async function headsOf(
@@ -87,13 +109,45 @@ async function headsOf(
 ): Promise<Heads> {
   const heads = new Map<string, Head>();
   for (const file of await engine.listTextFileMetadata({ workspaceId, versionId })) {
-    if (!travels(file.path)) continue;
+    // A workspace can keep larger files for itself. No write between stores carries one.
+    if (!travels(file.path) || (file.byteLength ?? 0) > MAX_VERSIONED_BINARY_FILE_BYTES) continue;
     const { contentKind: kind, objectId } = file;
     const sha256 = (kind === "binary" ? file.binarySha256 : null) ?? file.sha256;
     if (sha256 === null) throw new Error(`dohc has not finished reading ${file.path}.`);
     heads.set(file.path, { kind, sha256, objectId });
   }
   return heads;
+}
+
+/** What a copy leaves out by name. Folders dohc ignores, such as node_modules, go unmentioned. */
+export const staysBehind = ({ canvases, automations, leftOut }: CopySource): string[] => [
+  ...canvases,
+  ...automations,
+  ...leftOut.secrets,
+  ...leftOut.untracked,
+  ...leftOut.links,
+  ...leftOut.folderRules,
+  ...leftOut.other,
+];
+
+/** A folder's files now: those that travel, and the others on its disk. */
+interface Side {
+  heads: Heads;
+  apart: readonly string[];
+  isApart(path: string): boolean;
+}
+
+async function sideOf({ engine, workspaceId, rootPath }: OpenFolder): Promise<Side> {
+  await indexFolder(engine);
+  const heads = await headsOf(engine, workspaceId, MAIN);
+  const source = await readCopySource(rootPath, { leave: new Set() });
+  // Some disks spell a name's accents another way than History does.
+  const held = new Set([...heads.keys()].map((path) => path.normalize("NFC")));
+  const apart = [...source.files.map((file) => file.path), ...staysBehind(source)]
+    .filter((path) => !held.has(path.normalize("NFC")))
+    .sort();
+  const keys = new Set(apart.map(pathCollisionKey));
+  return { heads, apart, isApart: (path) => keys.has(pathCollisionKey(path)) };
 }
 
 /**
@@ -131,7 +185,34 @@ function stepsBetween(before: Heads, after: Heads): CopyStep[] {
   for (const [path, head] of before)
     if (!after.has(path) && !movedFrom.has(path))
       steps.push({ change: "deleted", path, before: content(head) });
-  return inWriteOrder(steps);
+  return inWriteOrder(untangled(steps));
+}
+
+// A move that needs another move's old name, or a folder in its place, can't
+// run in any order. It becomes a delete and an add, which do.
+function untangled(steps: CopyStep[]): CopyStep[] {
+  const above = (key: string) =>
+    key.split("/").flatMap((_, index, names) => (index ? [names.slice(0, index).join("/")] : []));
+  const left = new Map<string, number>();
+  for (const step of steps)
+    if (step.change === "moved") {
+      const key = pathCollisionKey(step.from);
+      left.set(key, (left.get(key) ?? 0) + 1);
+    }
+  const folders = new Set([...left.keys()].flatMap(above));
+  return steps.flatMap((step): CopyStep[] => {
+    if (step.change !== "moved") return [step];
+    const { from, path, before, after } = step;
+    const key = pathCollisionKey(path);
+    // A file that only changes its capitals takes its own old name.
+    const others = (left.get(key) ?? 0) - (pathCollisionKey(from) === key ? 1 : 0);
+    if (others === 0 && !folders.has(key) && !above(key).some((folder) => left.has(folder)))
+      return [step];
+    return [
+      { change: "deleted", path: from, before },
+      { change: "added", path, after },
+    ];
+  });
 }
 
 // Deletes and moves free the names that later steps take, on a disk that
@@ -162,9 +243,9 @@ const contentReader =
 export interface OpenFolder {
   engine: VersionedLiveAdapter;
   workspaceId: string;
+  rootPath: string;
 }
 export interface OpenCopy extends OpenFolder {
-  rootPath: string;
   baseVersionId: string;
 }
 
@@ -215,7 +296,10 @@ async function place(
 }
 
 /** Records the new folder's files and keeps where the copy started. */
-export async function startBase({ engine, workspaceId }: OpenFolder): Promise<string> {
+export async function startBase({
+  engine,
+  workspaceId,
+}: Omit<OpenFolder, "rootPath">): Promise<string> {
   await indexFolder(engine);
   const version = await engine.createNamedVersion({
     workspaceId,
@@ -225,31 +309,38 @@ export async function startBase({ engine, workspaceId }: OpenFolder): Promise<st
   return version.id;
 }
 
+const baseOf = (copy: OpenCopy) => headsOf(copy.engine, copy.workspaceId, copy.baseVersionId);
+
 // What the workspace did since the copy last took it in.
 async function behind(copy: OpenCopy, workspace: OpenFolder) {
-  await Promise.all([indexFolder(workspace.engine), indexFolder(copy.engine)]);
-  const theirs = await headsOf(workspace.engine, workspace.workspaceId, MAIN);
-  const base = await headsOf(copy.engine, copy.workspaceId, copy.baseVersionId);
-  const mine = await headsOf(copy.engine, copy.workspaceId, MAIN);
+  const [theirs, mine] = await Promise.all([sideOf(workspace), sideOf(copy)]);
+  const base = await baseOf(copy);
+  const steps = stepsBetween(base, inBaseIdentities(theirs.heads, base, mine.heads));
+  const outgrown = (step: CopyStep) => step.change === "deleted" && theirs.isApart(step.path);
   return {
-    mine,
-    steps: stepsBetween(base, inBaseIdentities(theirs, base, mine)),
+    mine: mine.heads,
+    steps: steps.filter((step) => !outgrown(step)),
+    // The workspace still has these, in a form a copy can't take.
+    notUpdated: steps.filter(outgrown).map((step) => step.path),
     read: contentReader(workspace.engine, workspace.workspaceId),
   };
 }
 
-/** A file both changed, and what the workspace's held then. Null: it was deleted. */
+/**
+ * A file both changed, and what each side's held then. Null: none that travels.
+ */
 export interface CopyConflict {
   path: string;
-  sha256: string | null;
+  workspace: string | null;
+  copy: string | null;
 }
 
 /** Brings what the workspace changed since the last time into the copy. */
 export async function catchUp(
   copy: OpenCopy,
   workspace: OpenFolder,
-): Promise<{ updated: number; conflicts: CopyConflict[] }> {
-  const { mine, steps, read } = await behind(copy, workspace);
+): Promise<{ updated: number; conflicts: CopyConflict[]; notUpdated: string[] }> {
+  const { mine, steps, notUpdated, read } = await behind(copy, workspace);
   const conflicts: CopyConflict[] = [];
   for (const step of steps) {
     const now = mine.get(step.path);
@@ -258,14 +349,18 @@ export async function catchUp(
     if (!same(now, theirs)) {
       const taken = await combine(copy, step, now, read);
       if (taken === "clash") {
-        conflicts.push({ path: step.path, sha256: theirs?.sha256 ?? null });
+        conflicts.push({
+          path: step.path,
+          workspace: theirs?.sha256 ?? null,
+          copy: now?.sha256 ?? null,
+        });
         continue;
       }
       await place(copy, step.path, now, taken.value);
     }
     await writeBase(copy, [step], read);
   }
-  return { updated: steps.length - conflicts.length, conflicts };
+  return { updated: steps.length - conflicts.length, conflicts, notUpdated };
 }
 
 // The copy's file once it has the workspace's change too.
@@ -290,24 +385,25 @@ async function combine(
 }
 
 // Whether a file can go at a path, once the merge has taken away the files in
-// `freed`. Capture leaves some files alone, and some disks ignore capitals, so
-// this looks at the folder. A folder that holds no files is no obstacle.
+// `freed`. History leaves some files alone, and some disks ignore capitals, so
+// this looks at the disk: a file or a link where the path needs a folder is in
+// the way, and a folder that holds no files is not.
 async function isFree(
   rootPath: string,
   path: string,
   freed: ReadonlySet<string> = new Set(),
 ): Promise<boolean> {
-  if (freed.has(pathCollisionKey(path))) return true;
-  const absolute = join(rootPath, path);
-  const found = await lstat(absolute).catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT" || error.code === "ENOTDIR") return error.code;
-    throw error;
-  });
-  if (found === "ENOENT") return true;
-  // A file where the path needs a folder.
-  if (found === "ENOTDIR") return isFree(rootPath, dirname(path), freed);
-  if (!found.isDirectory()) return false;
-  for (const name of await readdir(absolute))
+  const names = path.split("/");
+  for (let depth = 1; depth <= names.length; depth++) {
+    const at = names.slice(0, depth).join("/");
+    const found = await lstat(join(rootPath, at)).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    });
+    if (!found) return true;
+    if (!found.isDirectory()) return freed.has(pathCollisionKey(at));
+  }
+  for (const name of await readdir(join(rootPath, path)))
     if (!(await isFree(rootPath, `${path}/${name}`, freed))) return false;
   return true;
 }
@@ -332,13 +428,41 @@ function inBaseIdentities(theirs: Heads, base: Heads, mine: Heads): Heads {
   );
 }
 
-/** What the copy changed since it last caught up. */
-export async function changesIn(copy: OpenCopy): Promise<CopyStep[]> {
-  await indexFolder(copy.engine);
-  return stepsBetween(
-    await headsOf(copy.engine, copy.workspaceId, copy.baseVersionId),
-    await headsOf(copy.engine, copy.workspaceId, MAIN),
-  );
+/** Everything the copy did since it last caught up, whether or not a merge can take it. */
+export async function workIn(copy: OpenCopy): Promise<{ steps: CopyStep[]; mine: Side }> {
+  const mine = await sideOf(copy);
+  return { steps: stepsBetween(await baseOf(copy), mine.heads), mine };
+}
+
+/** What a merge would write, and what it would leave in the copy. */
+export async function changesIn(
+  copy: OpenCopy,
+  workspace: OpenFolder,
+): Promise<{ all: CopyStep[]; steps: CopyStep[]; notMerged: string[] }> {
+  const { steps: all, mine } = await workIn(copy);
+  const theirs = await sideOf(workspace);
+  const { rootPath } = workspace;
+  const tracked = historyPathAdmission(await readWorkspaceEnginePolicy(rootPath));
+  const writable = (path: string) =>
+    tracked(path) && validateUserMaterializePath(path, { platform: process.platform }).ok;
+  // The next update sorts out what History holds, so only the rest is in the way.
+  const held = new Set([...theirs.heads.keys()].map(pathCollisionKey));
+  const fits = async (step: CopyStep) => {
+    if (step.change === "deleted" && mine.isApart(step.path)) return false;
+    if (step.change !== "added" && theirs.isApart(step.change === "moved" ? step.from : step.path))
+      return false;
+    if (step.change === "deleted") return true;
+    return (
+      writable(step.path) && (step.change === "edited" || (await isFree(rootPath, step.path, held)))
+    );
+  };
+  const steps: CopyStep[] = [];
+  const left = new Set(mine.apart);
+  for (const step of all) {
+    if (await fits(step)) steps.push(step);
+    else left.add(step.path);
+  }
+  return { all, steps, notMerged: [...left].sort() };
 }
 
 /** Records that these steps are in the workspace now, so they stop being changes. */
@@ -347,21 +471,22 @@ export const recordMerged = (copy: OpenCopy, steps: readonly CopyStep[]): Promis
 
 /**
  * Settles a conflict with the copy's file as it is now, or with the
- * workspace's. It does nothing when the workspace changed the file again since
- * the conflict was found, or when something else has its name in the copy.
+ * workspace's. It does nothing when the file it would give up changed since the
+ * conflict was found, or when something else has its name in the copy.
  */
 export async function settleConflict(
   copy: OpenCopy,
   workspace: OpenFolder,
-  { path, sha256 }: CopyConflict,
+  { path, ...found }: CopyConflict,
   keep: "copy" | "workspace",
 ): Promise<"settled" | "changed" | "name-taken"> {
   const { mine, steps, read } = await behind(copy, workspace);
   const step = steps.find((current) => current.path === path);
-  if (!step || (after(step)?.sha256 ?? null) !== sha256) return "changed";
+  if (!step || (after(step)?.sha256 ?? null) !== found.workspace) return "changed";
   const now = mine.get(path);
   const theirs = after(step);
   if (keep === "workspace" && !same(now, theirs)) {
+    if ((now?.sha256 ?? null) !== found.copy) return "changed";
     if (!now && !(await isFree(copy.rootPath, path))) return "name-taken";
     await place(copy, path, now, theirs && (await read(theirs)));
   }
@@ -381,7 +506,8 @@ export class ApprovedFilesChangedError extends Error {
 export class MergeStoppedError extends Error {
   override name = "MergeStoppedError";
   constructor(
-    readonly written: number,
+    /** What the workspace has now. A file that moved but wasn't edited is here as a move. */
+    readonly done: readonly CopyStep[],
     cause: unknown,
   ) {
     super("The merge stopped partway.", { cause });
@@ -440,83 +566,121 @@ export async function writeApprovedFiles(
   if (changed.length > 0) throw new ApprovedFilesChangedError(changed);
 
   const at = { workspaceId, versionId, author, metadata: { ...quiet, summary, correlationId } };
-  // The engine records a move that the disk already made, and capture waits
-  // meanwhile so it doesn't record a deleted file and a new one.
-  const move = async (from: string, to: string) => {
-    const { holdCapture, releaseCapture, moveFileUnderHold } = engine;
-    if (!holdCapture || !releaseCapture || !moveFileUnderHold)
-      throw new Error("This engine cannot move a file. Restart dohc to try again.");
-    const { holdId } = await holdCapture.call(engine, {});
-    try {
-      const outcome = await moveFileUnderHold.call(engine, { holdId, fromPath: from, toPath: to });
-      if (!outcome.moved) {
-        // Some disks can't refuse to replace a file, so look first.
-        if (outcome.reason !== "no-replace-unsupported" || !(await isFree(rootPath, to)))
-          throw new Error(`dohc could not move ${from} to ${to}.`);
-        await rename(join(rootPath, from), join(rootPath, to));
-      }
-      await engine.renameTextFile({ ...at, fromPath: from, toPath: to, captureHoldId: holdId });
-    } finally {
-      // A hold nobody releases ends by itself.
-      await releaseCapture.call(engine, holdId).catch(() => false);
-    }
-  };
-  let written = 0;
+  const done: CopyStep[] = [];
   try {
     for (const step of steps) {
-      if (step.change === "deleted")
-        await engine.deleteTextFile({
-          ...at,
-          path: step.path,
-          expectedSha256: step.before.sha256,
-        });
-      else {
-        if (step.change !== "edited") await removeEmptyFolder(join(rootPath, step.path));
-        if (step.change === "moved") await move(step.from, step.path);
-        if (step.change !== "moved" || !same(step.before, step.after)) {
-          const guard =
-            step.change === "added" ? { createOnly: true } : { expectedSha256: step.before.sha256 };
-          const value = await read(step.after);
-          assertPublished(
-            step.path,
-            typeof value === "string"
-              ? await engine.writeTextFile({
-                  ...at,
-                  ...guard,
-                  path: step.path,
-                  text: value,
-                  publish: true,
-                })
-              : await engine.writeBinaryFile({ ...at, ...guard, path: step.path, bytes: value }),
-          );
-        }
+      if (step.change === "deleted") {
+        const { path, before } = step;
+        await engine.deleteTextFile({ ...at, path, expectedSha256: before.sha256 });
+        done.push(step);
+        continue;
       }
-      written += 1;
+      const { path } = step;
+      const edits = step.change !== "moved" || !same(step.before, step.after);
+      // First, so a file that can't be read changes nothing.
+      const value = edits ? await read(step.after) : null;
+      if (step.change !== "edited") await removeEmptyFolder(join(rootPath, path));
+      if (step.change === "moved") {
+        await moveFile(engine, rootPath, at, step, () =>
+          done.push({ ...step, after: step.before }),
+        );
+      }
+      if (value !== null) {
+        const guard =
+          step.change === "added" ? { createOnly: true } : { expectedSha256: step.before.sha256 };
+        assertPublished(
+          path,
+          typeof value === "string"
+            ? await engine.writeTextFile({ ...at, ...guard, path, text: value, publish: true })
+            : await engine.writeBinaryFile({ ...at, ...guard, path, bytes: value }),
+        );
+      }
+      if (step.change === "moved") done.pop();
+      done.push(step);
     }
   } catch (error) {
-    throw new MergeStoppedError(written, error);
+    throw new MergeStoppedError(done, error);
   }
 }
 
+// The engine records a move that the disk already made, and capture waits
+// meanwhile so it doesn't record a deleted file and a new one.
+async function moveFile(
+  engine: CaptureVersionedTextStore,
+  rootPath: string,
+  at: Omit<Parameters<CaptureVersionedTextStore["renameTextFile"]>[0], "fromPath" | "toPath">,
+  { from, path, before }: Extract<CopyStep, { change: "moved" }>,
+  onMoved: () => void,
+): Promise<void> {
+  const { holdCapture, releaseCapture, moveFileUnderHold } = engine;
+  if (!holdCapture || !releaseCapture || !moveFileUnderHold)
+    throw new Error("This engine cannot move a file. Restart dohc to try again.");
+  const [source, target] = [join(rootPath, from), join(rootPath, path)];
+  const { holdId } = await holdCapture.call(engine, {});
+  let newFolder: string | undefined;
+  try {
+    newFolder = await mkdir(dirname(target), { recursive: true });
+    // The engine moves whatever is there, so check that it's what they approved.
+    if (
+      createHash("sha256")
+        .update(await readFile(source))
+        .digest("hex") !== before.sha256
+    )
+      throw new Error(`${from} changed after you approved the merge.`);
+    const outcome = await moveFileUnderHold.call(engine, { holdId, fromPath: from, toPath: path });
+    if (!outcome.moved) {
+      // A Mac says a file's own name in other capitals is taken, and some disks
+      // can't refuse to replace a file. So look, then rename.
+      const free =
+        (await isSameFile(source, target)) ||
+        (outcome.reason === "no-replace-unsupported" && (await isFree(rootPath, path)));
+      if (!free) throw new Error(`dohc could not move ${from} to ${path}.`);
+      await rename(source, target);
+    }
+    newFolder = undefined;
+    onMoved();
+    await engine.renameTextFile({ ...at, fromPath: from, toPath: path, captureHoldId: holdId });
+  } finally {
+    if (newFolder) await removeEmptyFolder(newFolder).catch(() => undefined);
+    // A hold nobody releases ends by itself.
+    await releaseCapture.call(engine, holdId).catch(() => false);
+  }
+}
+
+async function isSameFile(source: string, target: string): Promise<boolean> {
+  if (pathCollisionKey(source) !== pathCollisionKey(target)) return false;
+  const [a, b] = await Promise.all(
+    [source, target].map((path) => lstat(path, { bigint: true }).catch(() => null)),
+  );
+  return !!a && !!b && sameFsEntry(a, b) === "same";
+}
+
 /**
- * Fills a new folder from the workspace's. A file that can't be read now is
- * skipped: the first catch up writes every file History has.
+ * Fills a new folder from the workspace's, and returns the files it skipped:
+ * those over History's limit, and those it can't read now. The first catch up
+ * writes every file History has.
  */
 export async function seedCopy(rootPath: string, folder: string, source: CopySource) {
   const files = source.files.map((file) => file.path);
   for (const path of new Set([...files.map(dirname), ...source.emptyFolders]))
     await mkdir(join(folder, path), { recursive: true });
   const skipped: string[] = [];
+  const copy = async (path: string) => {
+    const [from, to] = [join(rootPath, path), join(folder, path)];
+    const { size, atime, mtime } = await stat(from);
+    if (size > MAX_VERSIONED_BINARY_FILE_BYTES) return false;
+    await copyFile(from, to, constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE);
+    // The engine follows a moved file only if it knew the file, and it doesn't
+    // trust what it knows of a file that changed a moment ago.
+    await utimes(to, atime, mtime);
+    return true;
+  };
   let next = 0;
   await Promise.all(
     Array.from({ length: SEED_LANES }, async () => {
       while (next < files.length) {
         const path = files[next++]!;
-        await copyFile(
-          join(rootPath, path),
-          join(folder, path),
-          constants.COPYFILE_EXCL | constants.COPYFILE_FICLONE,
-        ).catch(() => skipped.push(path));
+        if (!(await copy(path).catch(() => false))) skipped.push(path);
       }
     }),
   );

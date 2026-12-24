@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { expect, it } from "vitest";
@@ -12,6 +12,8 @@ import { engine, openNote, openRealCapture, RESTORER } from "./workspaceEngineCa
 
 const lines = (edits: Record<number, string> = {}) =>
   Array.from({ length: 30 }, (_, i) => edits[i + 1] ?? `line ${i + 1}`).join("\n") + "\n";
+
+const LAYOUT = "canvas-0b8f6c1e-3d5a-4b7c-9e21-6a4f0d2c8b13/canvas.dohc.json";
 
 type Files = Record<string, string | Buffer | null>;
 async function put(root: string, files: Files): Promise<void> {
@@ -95,6 +97,9 @@ async function open(files: Files, answer: (question: MergeQuestion) => Promise<b
   const inWorkspace = { cwd: real.root, workspaceId: "real" };
   try {
     await put(real.root, files);
+    // Older than a moment, like most files. The engine rereads one that isn't.
+    const before = new Date(Date.now() - 3_600_000);
+    for (const path of Object.keys(files)) await utimes(join(real.root, path), before, before);
   } catch (error) {
     await real.stop();
     throw error;
@@ -151,7 +156,7 @@ it.skipIf(engine.missing)(
         "notes/guide.md": "# Guide\n",
         "notes/index.md": "See [the guide](guide.md).\n",
         ".env": "TOKEN=workspace\n",
-        "Shop.canvas.json": "{}\n",
+        [LAYOUT]: "{}\n",
       },
       approve,
     );
@@ -159,7 +164,7 @@ it.skipIf(engine.missing)(
       const a = await w.create("first");
       const b = await w.create("second");
       expect(await onDisk(a.root)).toMatchObject({ "plan.md": lines(), "old.txt": "old\n" });
-      expect(a.made.leftOut).toContain(".env");
+      expect(a.made.leftOut).toEqual([".env", LAYOUT]);
       expect(existsSync(join(a.root, ".env"))).toBe(false);
       expect(await a.changes()).toEqual([]);
 
@@ -201,7 +206,7 @@ it.skipIf(engine.missing)(
         "notes/handbook.md": "# Guide\n",
         "notes/index.md": "See [the guide](handbook.md).\n",
         ".env": "TOKEN=workspace\n",
-        "Shop.canvas.json": "{}\n",
+        [LAYOUT]: "{}\n",
       });
       expect(await a.changes()).toEqual([]);
       const { moments } = await w.real.capture.listMoments({ limit: 50 });
@@ -479,7 +484,21 @@ it.skipIf(engine.missing)("ends or refuses a copy it can't use, and never opens 
       code: "not-found",
     });
     await expect(w.copies.refuseOpening(copy.root)).rejects.toThrow("a private copy of Shop");
+    for (const at of [dirname(copy.root), join(copy.root, "not/made/yet")])
+      await expect(w.copies.refuseOpening(at)).rejects.toThrow("a private copy of Shop");
     await w.copies.refuseOpening(w.real.root);
+
+    // Finishing waits for a copy that is still being made.
+    const making = w.copies.create({ name: "quick" }, w.inWorkspace);
+    await expect
+      .poll(async () => (await w.copies.list()) as object)
+      .toMatchObject({
+        copies: [{ name: "Work" }, { name: "quick" }],
+      });
+    expect(await w.copies.finish({ name: "quick" }, w.inWorkspace)).toMatchObject({
+      trashed: true,
+    });
+    expect(await making).toMatchObject({ ok: true });
 
     // dohc stopped while making it.
     const file = join(w.stateDir, "private-copies.json");
@@ -492,7 +511,8 @@ it.skipIf(engine.missing)("ends or refuses a copy it can't use, and never opens 
     // Someone moved the folder away, then put another in its place.
     await rename(copy.root, `${copy.root} moved`);
     expect(await w.copies.list()).toMatchObject({ copies: [{ state: "missing" }] });
-    await mkdir(copy.root);
+    await expect(w.copies.refuseOpening(`${copy.root} moved`)).rejects.toThrow("a private copy");
+    await put(copy.root, { ".dohc/manifest.json": "{" });
     expect(await w.copies.finish({ name: "work" }, w.inWorkspace)).toMatchObject({
       code: "failed",
     });
@@ -500,8 +520,189 @@ it.skipIf(engine.missing)("ends or refuses a copy it can't use, and never opens 
       ok: true,
       trashed: false,
     });
-    expect(w.trash).toEqual([]);
+    expect(w.trash).toHaveLength(1);
     expect(await w.copies.list()).toEqual({ ok: true, copies: [] });
+    await w.copies.refuseOpening(`${copy.root} moved`);
+  } finally {
+    await w.real.stop();
+  }
+});
+
+const LARGE = 11 * 1024 * 1024;
+
+it.skipIf(engine.missing)(
+  "never deletes a file because the other side's outgrew History",
+  async () => {
+    const w = await open(
+      { "data.csv": "a,b\n", "keep.txt": "k\n", "photo.bin": Buffer.of(0), "clip.bin": "" },
+      approve,
+    );
+    try {
+      // The workspace keeps this one on this computer only.
+      await put(w.real.root, { "clip.bin": Buffer.alloc(LARGE, 1) });
+      await w.real.withEngine(async (store) => {
+        await store.reconcileCapture();
+        await store.trackLargeFile({ path: "clip.bin", upgrade: true });
+      });
+      const copy = await w.create("work");
+      expect(copy.made).toMatchObject({ files: 3, leftOut: ["clip.bin"] });
+      expect(await copy.update()).toMatchObject({ ok: true, conflicts: [] });
+
+      await copy.put({ "data.csv": Buffer.alloc(LARGE, "1,2\n"), "new.bin": Buffer.alloc(LARGE) });
+      const left = ["data.csv", "new.bin"];
+      expect(await copy.review()).toMatchObject({ changes: [], notMerged: left });
+      expect(await copy.merge()).toMatchObject({ ok: true, changesTotal: 0, notMerged: left });
+      expect((await onDisk(w.real.root))["data.csv"]).toBe("a,b\n");
+      expect(await copy.finish()).toMatchObject({ ok: false, code: "unmerged", paths: left });
+
+      // The other way round. The copy keeps the file it took in.
+      await put(w.real.root, { "photo.bin": Buffer.alloc(LARGE, 2), "keep.txt": "k2\n" });
+      expect(await copy.update()).toMatchObject({
+        ok: true,
+        updated: 1,
+        notUpdated: ["photo.bin"],
+        conflicts: [],
+      });
+      expect((await onDisk(copy.root))["photo.bin"]).toBe("\0");
+      await copy.put({ "photo.bin": Buffer.of(0, 1), "data.csv": "a,b\n1,2\n", "new.bin": null });
+      expect(await copy.merge()).toMatchObject({
+        ok: true,
+        changes: [{ path: "data.csv", change: "edited" }],
+        notMerged: ["photo.bin"],
+      });
+      expect((await onDisk(w.real.root))["photo.bin"]).toHaveLength(LARGE);
+      expect(w.questions).toHaveLength(1);
+    } finally {
+      await w.real.stop();
+    }
+  },
+);
+
+it.skipIf(engine.missing)("moves files into new folders and onto a folder's name", async () => {
+  const w = await open(
+    {
+      ...{ "a.txt": "a\r\n", "b.md": "\uFEFF# B\n", "guide/index": "guide\n" },
+      ...{ foo: "foo\n", "bar.txt": "bar\n", "B2.txt": "2\n", "a1.txt": "1\n" },
+    },
+    approve,
+  );
+  try {
+    const copy = await w.create("work");
+    await mkdir(join(copy.root, "new/deep"), { recursive: true });
+    await rename(join(copy.root, "a.txt"), join(copy.root, "new/deep/a.txt"));
+    await rename(join(copy.root, "b.md"), join(copy.root, "new/b.md"));
+    await copy.put({ "new/b.md": "\uFEFF# B\n\nMore\n" });
+    await rename(join(copy.root, "guide/index"), join(copy.root, "index"));
+    await rm(join(copy.root, "guide"), { recursive: true });
+    await rename(join(copy.root, "index"), join(copy.root, "guide"));
+    // Each of these needs another's old name first.
+    await rename(join(copy.root, "foo"), join(copy.root, "zzz"));
+    await mkdir(join(copy.root, "foo"));
+    await rename(join(copy.root, "bar.txt"), join(copy.root, "foo/bar.txt"));
+    await rename(join(copy.root, "B2.txt"), join(copy.root, "c.txt"));
+    await rename(join(copy.root, "a1.txt"), join(copy.root, "b2.txt"));
+    expect(await copy.changes()).toContain("moved a.txt new/deep/a.txt");
+    expect(await copy.merge()).toMatchObject({ ok: true, notMerged: [] });
+    expect(await onDisk(w.real.root)).toEqual(await onDisk(copy.root));
+    expect(await copy.changes()).toEqual([]);
+  } finally {
+    await w.real.stop();
+  }
+});
+
+it.skipIf(engine.missing)("stops at a file that changes while it merges", async () => {
+  const w = await open({ "a.txt": "a\n", "b.txt": "b\n", "c.txt": "c\n" }, approve);
+  try {
+    const copy = await w.create("work");
+    await rename(join(copy.root, "b.txt"), join(copy.root, "moved.txt"));
+    await copy.put({ "a.txt": "a2\n" });
+    expect(await copy.changes()).toEqual(["edited a.txt", "moved b.txt moved.txt"]);
+    const { write } = w.world;
+    // Someone saves the file after dohc checked them all, before it moves this one.
+    w.world.write = (approved) =>
+      write({
+        ...approved,
+        read: async (file) => {
+          await put(w.real.root, { "b.txt": "typed\n" });
+          return approved.read(file);
+        },
+      });
+    expect(await copy.merge()).toMatchObject({
+      ok: false,
+      code: "stopped",
+      reason: expect.stringContaining("b.txt"),
+    });
+    expect(await onDisk(w.real.root)).toEqual({
+      "a.txt": "a2\n",
+      "b.txt": "typed\n",
+      "c.txt": "c\n",
+    });
+
+    expect(await copy.update()).toMatchObject({ conflicts: ["b.txt"] });
+    await put(w.real.root, { "b.txt": "b\n" });
+    expect(await copy.update()).toMatchObject({ conflicts: [] });
+
+    // This time the file moves, then its edit is more than the engine takes.
+    await copy.put({ "moved.txt": "b\nmore\n" });
+    w.world.write = (approved) =>
+      write({ ...approved, read: async () => "x".repeat(17 * 1024 * 1024) });
+    expect(await copy.merge()).toMatchObject({ ok: false, code: "stopped" });
+    expect(await onDisk(w.real.root)).toMatchObject({ "moved.txt": "b\n" });
+    expect(await w.copies.list()).toMatchObject({ copies: [{ mergeStopped: true }] });
+    w.world.write = write;
+    expect(await copy.changes()).toEqual(["edited moved.txt"]);
+    expect(await copy.merge()).toMatchObject({ ok: true, changesTotal: 1 });
+    expect(await onDisk(w.real.root)).toEqual(await onDisk(copy.root));
+  } finally {
+    await w.real.stop();
+  }
+});
+
+it.skipIf(engine.missing)("never settles a conflict over work nobody saw", async () => {
+  const w = await open({ "a.txt": "a\n" }, approve);
+  try {
+    const copy = await w.create("work");
+    await copy.put({ "a.txt": "mine\n" });
+    await put(w.real.root, { "a.txt": "theirs\n" });
+    expect(await copy.update()).toMatchObject({ conflicts: ["a.txt"] });
+    await copy.put({ "a.txt": "mine, and an hour's work\n" });
+    const take = () => w.copies.resolve({ file: "a.txt", keep: "workspace" }, copy.here);
+    expect(await take()).toMatchObject({ ok: false, code: "changed" });
+    expect((await onDisk(copy.root))["a.txt"]).toBe("mine, and an hour's work\n");
+    expect(await copy.update()).toMatchObject({ conflicts: ["a.txt"] });
+    expect(await take()).toMatchObject({ ok: true, conflicts: [] });
+    expect((await onDisk(copy.root))["a.txt"]).toBe("theirs\n");
+  } finally {
+    await w.real.stop();
+  }
+});
+
+it.skipIf(engine.missing)("merges around files only one side tracks", async () => {
+  const w = await open({ "a.txt": "a\n", "b.txt": "b\n" }, approve);
+  try {
+    const copy = await w.create("work");
+    // A fresh copy can end, whatever the system leaves in its folder.
+    await copy.put({ ".DS_Store": "x", "sub/Thumbs.db": "x" });
+    expect(await copy.review()).toMatchObject({ changes: [], notMerged: [] });
+
+    await put(w.real.root, {
+      ".dohc/files.toml": '[[rule]]\npath = "dist/**"\ntracked = false\n',
+      "dist/app.js": "built here\n",
+      ".env": "TOKEN=1\n",
+    });
+    await copy.put({ "dist/app.js": "built there\n", ".env/nested.txt": "x\n", "a.txt": "a2\n" });
+    await symlink(w.stateDir, join(copy.root, "link"), "junction");
+    const left = [".env/nested.txt", "dist/app.js", "link"];
+    expect(await copy.review()).toMatchObject({ changesTotal: 1, notMerged: left });
+    expect(await copy.merge()).toMatchObject({ ok: true, changesTotal: 1, notMerged: left });
+    expect(w.questions[0]).toMatchObject({ notMerged: 3 });
+    expect((await onDisk(w.real.root))["dist/app.js"]).toBe("built here\n");
+    expect(await copy.finish()).toMatchObject({ ok: false, code: "unmerged", paths: left });
+
+    // A folder of the workspace's can't go through a link of the copy's.
+    await put(w.real.root, { "link/new.txt": "new\n", "b.txt": "b2\n" });
+    expect(await copy.update()).toMatchObject({ updated: 1, conflicts: ["link/new.txt"] });
+    expect(await readdir(w.stateDir)).not.toContain("new.txt");
   } finally {
     await w.real.stop();
   }

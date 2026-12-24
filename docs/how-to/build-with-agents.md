@@ -55,7 +55,7 @@ For a change that touches many files, give your agent a private copy. It's a fol
 4. Run `dohc copy merge`, or let your agent run it. dohc brings in what changed in your workspace since, then asks you to approve the files it lists. No command can approve for you.
 5. Run `dohc copy finish faster-checkout` from another folder to move the copy to the trash.
 
-If your workspace and the copy changed the same lines, dohc lists the file and waits for you to choose with `dohc copy resolve`. To undo a merged file, restore it from History.
+If your workspace and the copy changed the same lines, dohc lists the file and waits for you to choose with `dohc copy resolve`. Secrets, files over 10 MB and files dohc doesn't track never merge. `dohc copy review` lists the ones a merge leaves behind. To undo a merged file, restore it from History.
 
 A copy holds files only. Collections come without the records dohc keeps for them, so test an app that needs records in your workspace. Canvas layouts, automations and secrets such as `.env` stay in your workspace too.
 

@@ -1795,7 +1795,7 @@ Bring the workspace's changes into the copy.
 
 Changes to different lines combine. Where both sides changed the same lines, the copy keeps its file and dohc lists a conflict. Settle it with dohc copy resolve.
 
-With `--json`, prints `{ schemaVersion, ok: true, name, updated, conflicts }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+With `--json`, prints `{ schemaVersion, ok: true, name, updated, conflicts, notUpdated }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
 
 #### `dohc copy review`
 
@@ -1834,7 +1834,7 @@ Ask to merge the copy's changes into the workspace.
 
 It updates the copy, then dohc asks the person at this computer. No command can answer for them. If you stop this command, the question stays open. If a file changes after they approve, nothing is merged. Merge again to review it. To undo a merged file, restore it from History.
 
-With `--json`, prints `{ schemaVersion, ok: true, name, workspace, changes: { path, change, from? }[], changesTotal }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
+With `--json`, prints `{ schemaVersion, ok: true, name, workspace, changes: { path, change, from? }[], changesTotal, notMerged }` or `{ schemaVersion, ok: false, code, reason, paths? }`.
 
 #### `dohc copy finish`
 
@@ -1844,7 +1844,7 @@ dohc copy finish [name] [options]
 
 Move a copy's folder to the trash.
 
-It refuses while the copy has changes the workspace doesn't have, and lists them. Run it from another folder. The files stay in the trash until you empty it.
+It refuses while the copy has work the workspace doesn't have, even files a merge leaves behind, and lists it. Run it from another folder. The files stay in the trash until you empty it.
 
 - `--discard`: Finish it even if the workspace lacks some changes.
 

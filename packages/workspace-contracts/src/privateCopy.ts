@@ -9,7 +9,12 @@ export const PRIVATE_COPY_LISTED_FILES = 1000;
 
 // The CLI socket keeps `workspaceId` for the workspace a command runs from, so
 // a copy goes by its name. Inside the copy's folder the name can be left out.
-const CopyName = z.string().trim().min(1).max(80);
+const CopyName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(80)
+  .regex(/^[^\p{Cc}\p{Zl}\p{Zp}]*$/u, "Use a name on one line.");
 
 export const PrivateCopyCreateInput = z.object({ name: CopyName }).strict();
 export type PrivateCopyCreateInput = z.infer<typeof PrivateCopyCreateInput>;
@@ -114,6 +119,9 @@ export const PrivateCopyUpdateResult = answer({
   // Files the workspace changed since the last update.
   updated: Total,
   conflicts: Paths,
+  // Files the workspace still has but the copy can't take now, such as one that
+  // grew over History's limit. The copy keeps what it had.
+  notUpdated: Paths,
 });
 export type PrivateCopyUpdateResult = z.infer<typeof PrivateCopyUpdateResult>;
 
@@ -125,7 +133,8 @@ export const PrivateCopyReviewResult = answer({
   changes: z.array(PrivateCopyChange).max(PRIVATE_COPY_LISTED_FILES),
   changesTotal: Total,
   conflicts: Paths,
-  // Files in the copy that a merge leaves behind.
+  // What a merge leaves behind: files that never leave the copy, and changes the
+  // workspace can't take.
   notMerged: Paths,
   // A merge stopped partway, so the workspace has only some of its files.
   mergeStopped: z.boolean(),
@@ -144,6 +153,8 @@ export const PrivateCopyMergeResult = answer({
   workspace: z.string().min(1),
   changes: z.array(PrivateCopyChange).max(PRIVATE_COPY_LISTED_FILES),
   changesTotal: Total,
+  // As review lists it.
+  notMerged: Paths,
 });
 export type PrivateCopyMergeResult = z.infer<typeof PrivateCopyMergeResult>;
 

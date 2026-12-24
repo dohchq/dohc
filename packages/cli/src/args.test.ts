@@ -894,16 +894,24 @@ it("names a private copy only outside its folder, and prints what needs a decisi
     "The last merge stopped partway.",
     "checkout changed 5 files since its last update:\n  moved a.md to b.md\n  edited c.md\n  and 3 more",
     "1 file changed in both. The copy keeps its own until you choose:\n  d.md",
-    "A merge leaves these files in the copy:\n  .env",
+    "A merge leaves these behind:\n  .env",
     "/copies/checkout",
     "/files/Shop",
   ])
     expect(review).toContain(part);
   expect(
     renderCliResult("privateCopyUpdate", {
-      ...{ ok: true, name: "checkout", updated: 0, conflicts: ["d.md"] },
+      ...{ ok: true, name: "checkout", updated: 0, conflicts: ["d.md"], notUpdated: ["big.csv"] },
     } as const),
-  ).toContain("checkout already has the workspace's other changes.\n1 file changed in both.");
+  ).toMatch(
+    /^checkout already has the workspace's other changes\.\n1 file changed in both\.[^]*the ones it has:\n  big\.csv$/u,
+  );
+  expect(
+    renderCliResult("privateCopyMerge", {
+      ...{ ok: true, name: "checkout", workspace: "Shop" },
+      ...{ changes: [], changesTotal: 0, notMerged: [".env"] },
+    } as const),
+  ).toBe("Shop already has every other change in checkout.\nThe merge left these behind:\n  .env");
 });
 
 it("names the change that lists older ones", () => {

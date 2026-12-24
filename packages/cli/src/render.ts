@@ -161,6 +161,9 @@ const copyConflicts = (conflicts: readonly string[]): string[] =>
         "  Settle each with dohc copy resolve <path> --keep copy or --keep workspace.",
       ];
 
+const notMerged = (paths: readonly string[], intro: string): string[] =>
+  paths.length === 0 ? [] : [intro, ...listOf(paths)];
+
 function renderCopyCreate(made: CopyAnswer<"privateCopyCreate">): string {
   return [
     `Copied ${counted(made.files, "file", "files")} from ${lineSafe(made.workspace)} to:`,
@@ -205,9 +208,7 @@ function renderCopyReview(review: CopyAnswer<"privateCopyReview">): string {
           ...copyChanges(review),
         ]),
     ...copyConflicts(review.conflicts),
-    ...(review.notMerged.length > 0
-      ? ["A merge leaves these files in the copy:", ...listOf(review.notMerged)]
-      : []),
+    ...notMerged(review.notMerged, "A merge leaves these behind:"),
     `The copy:      ${lineSafe(review.folder)}`,
     `The workspace: ${lineSafe(review.workspaceFolder)}`,
   ].join("\n");
@@ -727,6 +728,12 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
           ? `${lineSafe(done.name)} already has the workspace's ${done.conflicts.length > 0 ? "other " : ""}changes.`
           : `Brought ${counted(done.updated, "changed file", "changed files")} into ${lineSafe(done.name)}.`,
         ...copyConflicts(done.conflicts),
+        ...(done.notUpdated.length > 0
+          ? [
+              "These changed into files a copy can't hold, so it keeps the ones it has:",
+              ...listOf(done.notUpdated),
+            ]
+          : []),
       ].join("\n");
     }
     case "privateCopyReview":
@@ -740,12 +747,17 @@ export function renderCliResult<Verb extends keyof CliResultByVerb>(
     }
     case "privateCopyMerge": {
       const done = result as CopyAnswer<"privateCopyMerge">;
-      return done.changesTotal === 0
-        ? `${lineSafe(done.workspace)} already has everything in ${lineSafe(done.name)}.`
-        : [
-            `Merged ${counted(done.changesTotal, "file", "files")} into ${lineSafe(done.workspace)}:`,
-            ...copyChanges(done),
-          ].join("\n");
+      return [
+        ...(done.changesTotal === 0
+          ? [
+              `${lineSafe(done.workspace)} already has every${done.notMerged.length > 0 ? " other" : ""} change in ${lineSafe(done.name)}.`,
+            ]
+          : [
+              `Merged ${counted(done.changesTotal, "file", "files")} into ${lineSafe(done.workspace)}:`,
+              ...copyChanges(done),
+            ]),
+        ...notMerged(done.notMerged, "The merge left these behind:"),
+      ].join("\n");
     }
     case "privateCopyFinish": {
       const done = result as CopyAnswer<"privateCopyFinish">;

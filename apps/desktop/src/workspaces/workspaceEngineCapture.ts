@@ -8058,8 +8058,9 @@ export function createWorkspaceEngineCapture(
           { workspaceId, versionId, rootPath, assertPublished: requirePublishedWrite },
           approved,
         );
-        // Collections and links find the new files together.
-        await engine.reconcileCapture?.();
+        // Collections and links find the new files together. The files are in
+        // even if this fails, and the watcher looks again.
+        await engine.reconcileCapture?.().catch(() => undefined);
         return {};
       });
     },

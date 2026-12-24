@@ -258,6 +258,18 @@ async function folderOf(
     : null;
 }
 
+/** The id of the workspace a folder holds, or null when it holds none dohc can read. */
+export async function workspaceIdIn(rootPath: string): Promise<string | null> {
+  try {
+    const metadata = await resolveWorkspaceMetadataDir(rootPath, { create: false });
+    if (!metadata) return null;
+    const manifest = await inspectManifest(metadata);
+    return manifest.kind === "valid" ? manifest.workspaceId : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * The identity of a workspace's folder when dohc may move the whole folder:
  * the real folder at the listed path, with no link in the way, still holding
