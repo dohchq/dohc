@@ -96,7 +96,11 @@ async function islandWorkspace() {
     prepareMigrationCandidate: (input) => host.prepareMigrationCandidate(input),
     approveMigrationCandidate: (input) => host.approveMigrationCandidate(input),
     discardMigrationCandidate: (input) => host.discardMigrationCandidate(input),
-    activateApp: (prepared, signal, agent) => host.apps.activate(prepared, signal, agent),
+    admitApp: async (candidate, by) => {
+      host.apps.checkApproval(candidate, by);
+      return by;
+    },
+    activateApp: (prepared, signal, by) => host.apps.activate(prepared, signal, by),
     withExclusiveDatasets: (datasetIds, signal, work) =>
       host.withExclusiveDatasets(datasetIds, signal, (exclusive) =>
         work({
@@ -119,7 +123,11 @@ it("stages Workshop Island, and its grant lets the app move, rewrite, read bottl
   });
   // The island reads the work summary, so only the dohc window approves it.
   await expect(
-    staged.approve({ stageId: summary.stageId, reviewDigest: summary.reviewDigest, signal }),
+    staged.approve({
+      stageId: summary.stageId,
+      reviewDigest: summary.reviewDigest,
+      signal,
+    }),
   ).rejects.toThrow(
     "This app reads the daily work summary. Approve it in the dohc window: open the app and choose Review.",
   );

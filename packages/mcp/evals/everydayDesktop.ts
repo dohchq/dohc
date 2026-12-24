@@ -11,6 +11,7 @@ import {
 } from "@dohc/app-backend-runtime";
 import { compileDatasetOperations } from "@dohc/app-backend-runtime/dataset-compiler";
 import { openPersistentAppBackend } from "@dohc/app-backend-runtime/persistent";
+import { addedAppAccess } from "@dohc/security-contract/app-access";
 import { parseAppCollectionCapability } from "@dohc/security-contract/app-publication";
 import {
   datasetColumnFields,
@@ -739,6 +740,43 @@ export async function createEverydayDesktop(
       capabilities: pub.capabilities ? structuredClone(pub.capabilities) : [],
     });
   }
+
+  const refuseWiderAccess = (pending: PendingAppApproval) => {
+    const locals = [...appPublications.values()].filter(
+      (pub) => pub.local && pub.appRoot === pending.appRoot,
+    );
+    const active = locals.find((pub) => pub.active);
+    if (!active && locals.length)
+      throw new Error(
+        "This app's approval was removed. Only a person can approve it again, in dohc: open the app and choose App access.",
+      );
+    const added = addedAppAccess(
+      { capabilities: active?.capabilities ?? [] },
+      { capabilities: pending.capabilities },
+      (held, next) => {
+        const stored = [...datasetsByPath.values()].find(
+          (entry) => entry.revision.datasetId === next.datasetId,
+        );
+        const before = stored?.history.get(held.revisionSha256);
+        const after = stored?.history.get(next.revisionSha256);
+        if (!stored || !before || !after) return false;
+        const fieldsOf = (revision: DatasetRevision, operationId: string) =>
+          revision.definition.operations.find((entry) => entry.operationId === operationId)
+            ?.fieldIds;
+        return (
+          datasetRevisionsPreserveAccess(before, after, { generatedSources: stored.generated }) &&
+          next.operationIds.every((operationId) => {
+            const fields = fieldsOf(before, operationId);
+            return fieldsOf(after, operationId)?.every((field) => fields?.includes(field));
+          })
+        );
+      },
+    );
+    if (added.length)
+      throw new Error(
+        `This app asks to ${added.join(", ")}, which ${active ? "its approval doesn't allow" : "no one has approved yet"}. It is waiting for a person to approve it in dohc: open the app and choose App access.${active ? " The approved version keeps running." : ""}`,
+      );
+  };
 
   const groups = (
     seed.groups ?? [
@@ -2175,6 +2213,8 @@ export async function createEverydayDesktop(
           throw new Error("candidateDigest does not match prepared app.");
         }
         appApprovals.delete(req.approvalId);
+        // As the desktop does, a local approval from here stays within the active one.
+        if (pending.local) refuseWiderAccess(pending);
         const affectedDatasetIds = new Set<string>();
         if (pending.local) {
           for (const existing of appPublications.values()) {

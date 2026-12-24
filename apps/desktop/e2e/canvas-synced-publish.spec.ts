@@ -13,6 +13,7 @@ import {
 } from "./helpers/sharedDatasetBrowser";
 import { spawnSyncRelay, type SyncRelayHandle } from "./helpers/syncRelay";
 import {
+  approveAppInWindow,
   cleanupDesktopWorkspace,
   canvasWidget,
   createCanvas,
@@ -124,15 +125,7 @@ test("@canvas-synced-publish a synced canvas publishes an app from the widget me
           fieldIds: [nameField.fieldId],
         }),
       ).toMatchObject({ kind: "form-created" });
-      const prepared = await cli<{ approvalId: string; candidateDigest: string }>(
-        "app",
-        "prepareLocal",
-        { appRoot: APP },
-      );
-      await cli("app", "approve", {
-        approvalId: prepared.approvalId,
-        candidateDigest: prepared.candidateDigest,
-      });
+      await approveAppInWindow(page, workspaceId, APP);
     });
 
     await test.step("Place the app widget on a synced Canvas", async () => {

@@ -29,6 +29,7 @@ import {
   readLocalAppSource,
   type AppPublicationPreparationDependencies,
 } from "../workspaces/ownerAppPublication";
+import { checkKeptRules, type AppApprover, type ListRules } from "../workspaces/appApproval";
 import { createLocalStagedApps, type StagedDatasetApproved } from "../workspaces/localStagedApps";
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "../workspaces/closedAppCompiler";
 import type { LocalDatasetHost } from "../workspaces/localDatasetHost";
@@ -111,6 +112,13 @@ export function localReview(
   return source.sourceRevision === approval.sourceRevision ? "approved" : "changed";
 }
 
+const datasetsOf = (row: object): AppDatasetCapability[] =>
+  "datasetCapabilities" in row
+    ? (row.datasetCapabilities as AppDatasetCapability[])
+    : "datasetCapability" in row
+      ? [row.datasetCapability as AppDatasetCapability]
+      : [];
+
 // A Collection the app binds that no one has created yet. Only a staged review creates it.
 export function collectionNotSetUp(error: unknown): boolean {
   return (
@@ -136,7 +144,10 @@ export function createLocalOwnerAppPublicationHandler<
     signal: AbortSignal,
   ): Promise<
     {
-      apps: Pick<LocalDatasetHost["apps"], "activate" | "has" | "list" | "withdraw"> &
+      apps: Pick<
+        LocalDatasetHost["apps"],
+        "activate" | "approval" | "checkApproval" | "has" | "list" | "withdraw"
+      > &
         Partial<Pick<LocalDatasetHost["apps"], "history" | "readHistory">>;
     } & Partial<Omit<LocalDatasetHost, "apps">>
   >;
@@ -146,6 +157,8 @@ export function createLocalOwnerAppPublicationHandler<
     datasetId: string,
     signal: AbortSignal,
   ): Promise<{ revision: DatasetRevision; schemaSql: string; active: boolean }>;
+  /** The Collections' rules and their saved revisions, to tell a harmless rule change from one that adds reach. */
+  listRules?(workspace: Workspace, signal: AbortSignal): Promise<ListRules>;
   /** A Personal app's Collection access, from what the member's own grant shows. */
   datasetCapability?(
     workspace: Workspace,
@@ -217,6 +230,7 @@ export function createLocalOwnerAppPublicationHandler<
       signal: AbortSignal;
       digest: string;
       expectedAuthorityRevision?: number;
+      restoring: boolean;
       direct: boolean;
       clear(): void;
     }
@@ -288,6 +302,26 @@ export function createLocalOwnerAppPublicationHandler<
     const appSource = (adapter: VersionedLiveAdapter): SourceAdapter =>
       deps.appSource?.(operation.workspace, adapter) ?? adapter;
     const workspaceId = operation.workspace.workspaceId;
+    // Who approves, with what it takes to compare the app with Main's approval. The store decides, and decides again
+    // as it commits.
+    const approver = async (
+      apps: Awaited<ReturnType<typeof deps.datasetForWorkspace>>["apps"],
+      candidate: Parameters<typeof apps.checkApproval>[0],
+      restoring = false,
+    ): Promise<AppApprover> => {
+      if (fromWindow) return { agent, window: true };
+      if (room) return { agent, roomLists: room.created };
+      const by = { agent, ...(restoring ? { restoring: true as const } : {}) };
+      const { listRules } = deps;
+      if (!listRules) return by;
+      const keptRules = await checkKeptRules(
+        apps.approval(candidate.appRoot).active,
+        candidate,
+        () => listRules(operation.workspace, operation.signal),
+      );
+      current();
+      return { ...by, keptRules };
+    };
     const activeVersionId = async () =>
       (
         await deps.withAdapter(operation.workspace, (adapter) =>
@@ -411,8 +445,12 @@ export function createLocalOwnerAppPublicationHandler<
             if (local.discardMigrationCandidate)
               return local.discardMigrationCandidate(migrationInput);
           },
-          activateApp: (prepared, signal, approvalAgent) =>
-            local.apps.activate(prepared, signal, approvalAgent),
+          admitApp: async (candidate) => {
+            const by = await approver(local.apps, candidate);
+            local.apps.checkApproval(candidate, by);
+            return by;
+          },
+          activateApp: (prepared, signal, by) => local.apps.activate(prepared, signal, by),
           withExclusiveDatasets: local.withExclusiveDatasets
             ? (datasetIds, signal, work) =>
                 local.withExclusiveDatasets!(datasetIds, signal, (exclusive) =>
@@ -575,13 +613,14 @@ export function createLocalOwnerAppPublicationHandler<
         )
           throw new Error("Check App access before opening this app.");
       }
+      const by = await approver(local.apps, entry.prepared.candidate, entry.restoring);
       const result =
         entry.expectedAuthorityRevision === undefined
-          ? await local.apps.activate(entry.prepared, operation.signal, agent)
+          ? await local.apps.activate(entry.prepared, operation.signal, by)
           : await local.apps.activate(
               entry.prepared,
               operation.signal,
-              agent,
+              by,
               entry.expectedAuthorityRevision,
               room?.check,
             );
@@ -656,6 +695,21 @@ export function createLocalOwnerAppPublicationHandler<
         }
         current();
       }
+      // The app keeps its approved access after its Collections' rules change. Approving again takes the new rules, even
+      // with the same source. A check that skips an unapproved app's source skips this read too.
+      let rulesChanged = false;
+      if (approval && !input.sourceIfApproved && !deps.appSource)
+        for (const capability of datasetsOf(approval)) {
+          // Rules that can't be read say nothing here. Preparing the app reports why.
+          const rules = await (async () =>
+            deps.approvedArtifacts?.(
+              operation.workspace,
+              capability.datasetId,
+              operation.signal,
+            ))().catch(() => undefined);
+          current();
+          rulesChanged ||= !!rules && rules.revision.revisionSha256 !== capability.revisionSha256;
+        }
       return OwnerAppPublicationResult.parse({
         kind: "localChecked",
         appRoot,
@@ -664,6 +718,7 @@ export function createLocalOwnerAppPublicationHandler<
         ended: publications.filter((row) => !row.approved),
         ...histories,
         ...(source ? { source } : sourceError ? { sourceError } : {}),
+        ...(rulesChanged ? { rulesChanged } : {}),
         ...(staged ? { staged } : {}),
       });
     }
@@ -904,6 +959,7 @@ export function createLocalOwnerAppPublicationHandler<
         signal: operation.signal,
         digest,
         expectedAuthorityRevision,
+        restoring: !!storedHistory,
         direct: typeof opening === "object",
         clear,
       });

@@ -1803,7 +1803,14 @@ const SYNC_STATUS_BASE_FIELDS = {
     .optional(),
   heldFiles: z.array(CaptureFileHold).optional(),
   appsNotSent: z
-    .array(z.object({ appRoot: z.string().min(1).nullable(), reason: z.string() }))
+    .array(
+      z.object({
+        appRoot: z.string().min(1).nullable(),
+        reason: z.string(),
+        // The app was never allowed on this computer. Its access shows this, and Notices doesn't.
+        unapproved: z.literal(true).optional(),
+      }),
+    )
     .optional(),
   outsideChanges: z.array(OutsideChange).optional(),
   // Collection updates wait for a pull that has not finished, as the engine

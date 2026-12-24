@@ -283,7 +283,7 @@ async function fixture(
     );
   };
   const prepared = await collectionApp();
-  const published = await host.apps.activate(prepared, signal());
+  const published = await host.apps.activate(prepared, signal(), { window: true });
   const create = (
     fields: Record<string, unknown>,
     idempotencyKey = "response-1",
@@ -421,7 +421,7 @@ describe("local document Collection apps", () => {
     const f = await fixture();
     for (const prepared of [await f.unconnectedApp(), await f.collectionApp()]) {
       const expected = prepared.candidate.capabilities.length === 0;
-      await f.host.apps.activate(prepared, signal());
+      await f.host.apps.activate(prepared, signal(), { window: true });
       const result = OwnerAppPublicationResult.parse({
         kind: "localListed",
         publications: f.host.apps.list("trip", "main"),
@@ -438,7 +438,7 @@ describe("local document Collection apps", () => {
       [await f.unconnectedApp(), []],
       [await f.collectionApp(), ["collection:trip/responses"]],
     ] as const) {
-      await f.host.apps.activate(prepared, signal());
+      await f.host.apps.activate(prepared, signal(), { window: true });
       expect(await readLocalAppApprovals(f.workspaceRoot)).toEqual([
         expect.objectContaining({
           appRoot: "trip",
@@ -600,13 +600,13 @@ describe("local document Collection apps", () => {
       throw new Error("disk I/O error");
     });
     vi.spyOn(console, "warn").mockImplementationOnce(() => {});
-    await f.host.apps.activate(await f.unconnectedApp(), signal());
+    await f.host.apps.activate(await f.unconnectedApp(), signal(), { window: true });
     expect(markApp).toHaveBeenCalledWith(expect.any(Number), "person", "trip");
     expect(f.host.apps.list("trip", "main").find((value) => value.active)).toBeDefined();
     expect(() => f.host.apps.setWorkSummary("trip", true)).toThrow(/doesn't ask/);
     const prepared = await f.unconnectedApp(true);
     expect(prepared.candidate.workSummary).toBe(true);
-    const app = await f.host.apps.activate(prepared, signal());
+    const app = await f.host.apps.activate(prepared, signal(), { window: true });
     const active = () => f.host.apps.list("trip", "main").find((value) => value.active);
     expect(active()?.workSummary).toEqual({ on: true });
     // A read admitted before a count records can't mark the new arrival seen with a cursor past it.
@@ -618,10 +618,12 @@ describe("local document Collection apps", () => {
     expect(f.host.apps.workSummary?.(app.publicationId, app.authorityRevision)?.(1)).toEqual([]);
     expect(f.host.apps.workSummary?.(app.publicationId, app.authorityRevision)?.(0)).toEqual([]);
     markApp.mockClear();
-    expect(await f.host.apps.activate(prepared, signal())).toEqual(app);
+    expect(await f.host.apps.activate(prepared, signal(), { window: true })).toEqual(app);
     expect(markApp).not.toHaveBeenCalled();
     f.sources.set("trip/main.ts", "document.body.textContent = 'Trip, again';");
-    const next = await f.host.apps.activate(await f.unconnectedApp(true), signal());
+    const next = await f.host.apps.activate(await f.unconnectedApp(true), signal(), {
+      window: true,
+    });
     expect(next.publicationId).not.toBe(app.publicationId);
     expect(markApp).toHaveBeenCalledWith(expect.any(Number), "person", "trip");
     expect(active()?.workSummary).toEqual({ on: true });
@@ -633,14 +635,18 @@ describe("local document Collection apps", () => {
     expect(active()?.workSummary).toEqual({ on: false });
     expect(f.host.apps.workSummary?.(next.publicationId, next.authorityRevision)).toBeNull();
     f.sources.set("trip/main.ts", "document.body.textContent = 'Trip, stayed off';");
-    const stayedOff = await f.host.apps.activate(await f.unconnectedApp(true), signal());
+    const stayedOff = await f.host.apps.activate(await f.unconnectedApp(true), signal(), {
+      window: true,
+    });
     expect(active()?.workSummary).toEqual({ on: false });
     let ended = await f.host.apps.withdraw(stayedOff.publicationId, stayedOff.authorityRevision);
     if (ended.kind !== "withdrawn")
       ended = await f.host.apps.withdraw(stayedOff.publicationId, ended.authorityRevision);
     expect(f.host.workSummary.isOn("trip")).toBe(false);
     // A fresh approval after withdrawal turns work summary back on.
-    const again = await f.host.apps.activate(await f.unconnectedApp(true), signal());
+    const again = await f.host.apps.activate(await f.unconnectedApp(true), signal(), {
+      window: true,
+    });
     expect(active()?.publicationId).toBe(again.publicationId);
     expect(active()?.workSummary).toEqual({ on: true });
   });
@@ -651,7 +657,7 @@ describe("local document Collection apps", () => {
     const agent = { kind: "agent", label: "Builder", labelSource: "agent-declared" } as const;
     const prepared = await f.unconnectedApp();
     expect(prepared.candidate.capabilities).toEqual([]);
-    const app = await f.host.apps.activate(prepared, signal(), agent);
+    const app = await f.host.apps.activate(prepared, signal(), { agent });
     expect(app.authorityRevision).toBeGreaterThan(f.published.authorityRevision);
     expect(() =>
       f.host.apps.assertBrowserPublication(
@@ -670,6 +676,8 @@ describe("local document Collection apps", () => {
           approved: true,
           active: true,
           versionId: "main",
+          // An agent opened it within what the person had given, so that stays theirs.
+          accessApproval: { by: "person", atMs: expect.any(Number) },
         },
         expect.objectContaining({
           publicationId: f.published.publicationId,
@@ -703,6 +711,7 @@ describe("local document Collection apps", () => {
       );
       expect(provenance).toEqual({
         agent,
+        access: { window: true, agent: null, atMs: expect.any(Number) },
         committedCandidateDigest: createHash("sha256")
           .update(JSON.stringify(prepared.candidate))
           .digest("hex"),
@@ -769,7 +778,9 @@ describe("local document Collection apps", () => {
       ).toBe(404);
       expect(f.engine.state.writes).toEqual([]);
       expect((await proven("/resume", {})).status).toBe(200);
-      const collection = await f.host.apps.activate(await f.collectionApp(), signal());
+      const collection = await f.host.apps.activate(await f.collectionApp(), signal(), {
+        window: true,
+      });
       expect(
         await proven("/resume", {}).then(
           (response) => response.status === 200,
@@ -798,7 +809,7 @@ describe("local document Collection apps", () => {
       lifetime.abort();
       await launcher.close();
     }
-    const again = await f.host.apps.activate(await f.unconnectedApp(), signal());
+    const again = await f.host.apps.activate(await f.unconnectedApp(), signal(), { window: true });
     expect(again.publicationId).toBe(app.publicationId);
     expect(await f.host.apps.withdraw(again.publicationId, again.authorityRevision)).toEqual({
       kind: "withdrawn",
@@ -860,7 +871,7 @@ describe("local document Collection apps", () => {
           .get()!.kind,
       ).toBe("accepted"),
     );
-    const again = await f.host.apps.activate(f.prepared, signal());
+    const again = await f.host.apps.activate(f.prepared, signal(), { window: true });
     const receipt = await f.create(
       { destination: "Tokyo" },
       "aborted",

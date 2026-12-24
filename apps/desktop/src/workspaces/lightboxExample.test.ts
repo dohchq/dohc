@@ -75,7 +75,11 @@ async function openWorkspace() {
     prepareMigrationCandidate: (input) => host.prepareMigrationCandidate(input),
     approveMigrationCandidate: (input) => host.approveMigrationCandidate(input),
     discardMigrationCandidate: (input) => host.discardMigrationCandidate(input),
-    activateApp: (prepared, signal, agent) => host.apps.activate(prepared, signal, agent),
+    admitApp: async (candidate, by) => {
+      host.apps.checkApproval(candidate, by);
+      return by;
+    },
+    activateApp: (prepared, signal, by) => host.apps.activate(prepared, signal, by),
     withExclusiveDatasets: (datasetIds, signal, work) =>
       host.withExclusiveDatasets(datasetIds, signal, (exclusive) =>
         work({
@@ -98,7 +102,12 @@ it("stages the Lightbox studio and client portal, and a portal can read a photo 
       adapter: sourceCaptureAdapter(files),
       signal,
     });
-    return staged.approve({ stageId: summary.stageId, reviewDigest: summary.reviewDigest, signal });
+    return staged.approve({
+      stageId: summary.stageId,
+      reviewDigest: summary.reviewDigest,
+      fromWindow: true,
+      signal,
+    });
   };
   const studio = await install("lightbox");
   const portal = await install("lightbox/portal");
@@ -210,7 +219,12 @@ it("prepares the client portal from a share link scoped only to lightbox/portal 
     adapter: sourceCaptureAdapter(files),
     signal,
   });
-  await staged.approve({ stageId: summary.stageId, reviewDigest: summary.reviewDigest, signal });
+  await staged.approve({
+    stageId: summary.stageId,
+    reviewDigest: summary.reviewDigest,
+    fromWindow: true,
+    signal,
+  });
 
   const prepared = await prepareOwnerAppPublication(
     {

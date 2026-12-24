@@ -372,6 +372,33 @@ can use. Opening it prepares the same digest again and checks that the app
 has never held access here. App access under the widget menu handles earlier
 decisions, sensitive grants, staged changes and withdrawal.
 
+A person approves what an app reaches. Outside the desktop window, an approval on
+this computer can't go beyond Main's active one: no other Collection, action,
+writable field, link read, outside service or sign-in, and no work summary or
+agent messages. An app never approved here opens only if it asks for nothing,
+and one whose approval ended waits for a person. The window is the line because
+the CLI can't tell a person from an agent: a caller names its own actor. The
+window's IPC registration marks its own requests, and each approval there follows
+a click. The store compares the app before anything changes and again inside the
+commit, so an approval that ends meanwhile counts
+([the rule](../../apps/desktop/src/workspaces/appApproval.ts)). On a synced home
+the first check comes before the server hears of the app. The comparison counts
+what it doesn't know as more, including new fields of a candidate or capability.
+
+An update may move to a Collection's changed rules when the two revisions are
+compatible and no action the app uses gained a field. Another version's preview
+reads the same records, so it is held to Main's approval too. The approval keeps
+who gave the access: an update within it leaves that unchanged.
+
+This limits apps, not agents. An agent you run still reads your Collections
+directly, and a process running as the same OS user can bypass dohc. Two doors
+don't follow the rule yet:
+
+- **Links and canvas recipients.** `prepare` and `approve`, and the review
+  `deploy` or `rollback` returns, can still be confirmed from the CLI or MCP.
+- **Personal apps** on a canvas shared with you. An agent can approve one. It
+  runs only the actions your own access allows, and stays on this computer.
+
 A person can ask a private Room to build and open a new local app. Only the
 authenticated run on Main in the owning home can open it, and only with no
 data or the exact Collection revisions it created. The local store checks the
@@ -631,8 +658,13 @@ thirty-minute idle window forward on authenticated `/status`, `/backend`, and
 checks on every call; one that ends within a minute isn't opened again. The
 owner's own current publications launch directly without a duplicate phone
 review ceremony. So the owner's desktop sends an app
-someone else can edit, or could, only once the owner approved that exact source
-there (`phoneAppSender.ts`).
+only while that computer holds an active approval of it, and only within it. That
+includes refreshing a sent app after its Collection's rules change, and finishing
+one another send left. An app someone else can edit, or could, goes only at the
+exact approved source (`phoneAppSender.ts`). Each computer needs its own approval,
+so another computer of the same account can't send what this one holds back. A
+dohc from before this rule still sends without it, and removing an approval
+doesn't take back an app the phone already has.
 
 - iOS uses react-native-webview: incognito, a navigation rule for every frame,
   and a separate web content process.

@@ -107,7 +107,11 @@ async function openFixture(overrides?: {
       return migrated;
     },
     discardMigrationCandidate: (input) => host.discardMigrationCandidate(input),
-    activateApp: (prepared, signal, agent) => host.apps.activate(prepared, signal, agent),
+    admitApp: async (candidate, by) => {
+      host.apps.checkApproval(candidate, by);
+      return by;
+    },
+    activateApp: (prepared, signal, by) => host.apps.activate(prepared, signal, by),
     withExclusiveDatasets: (datasetIds, signal, work) => {
       overrides?.onEnterExclusiveDatasets?.();
       return host.withExclusiveDatasets(datasetIds, signal, (exclusive) =>
@@ -159,13 +163,19 @@ describe("localStagedApps", () => {
     );
 
     await expect(
-      staged.approve({ stageId: summary.stageId, reviewDigest: "0".repeat(64), signal }),
+      staged.approve({
+        stageId: summary.stageId,
+        reviewDigest: "0".repeat(64),
+        fromWindow: true,
+        signal,
+      }),
     ).rejects.toThrow(/changed or expired/i);
     expect(host.list().datasets).toHaveLength(0);
 
     const approved = await staged.approve({
       stageId: summary.stageId,
       reviewDigest: summary.reviewDigest,
+      fromWindow: true,
       signal,
     });
     expect(approved.collectionsApplied).toHaveLength(2);
@@ -244,6 +254,7 @@ describe("localStagedApps", () => {
     const secondApproved = await staged.approve({
       stageId: secondStage.stageId,
       reviewDigest: secondStage.reviewDigest,
+      fromWindow: true,
       signal,
     });
     expect(secondApproved.collectionsApplied).toHaveLength(1);
@@ -292,7 +303,12 @@ describe("localStagedApps", () => {
     });
 
     await expect(
-      staged.approve({ stageId: summary.stageId, reviewDigest: summary.reviewDigest, signal }),
+      staged.approve({
+        stageId: summary.stageId,
+        reviewDigest: summary.reviewDigest,
+        fromWindow: true,
+        signal,
+      }),
     ).rejects.toThrow(/Simulated crash/);
 
     const [pending] = await staged.list("personal-control-tower");
@@ -309,6 +325,7 @@ describe("localStagedApps", () => {
     const resumed = await reopened.staged.approve({
       stageId: summary.stageId,
       reviewDigest: summary.reviewDigest,
+      fromWindow: true,
       signal,
     });
     expect(resumed.collectionsApplied).toHaveLength(2);
@@ -369,6 +386,7 @@ describe("localStagedApps", () => {
     const initialApproved = await staged.approve({
       stageId: initialStage.stageId,
       reviewDigest: initialStage.reviewDigest,
+      fromWindow: true,
       signal,
     });
     initialPublicationId = initialApproved.publicationId;
@@ -396,6 +414,7 @@ describe("localStagedApps", () => {
     const migrated = await staged.approve({
       stageId: updateStage.stageId,
       reviewDigest: updateStage.reviewDigest,
+      fromWindow: true,
       signal,
     });
     expect(injected).toBe(true);
@@ -439,7 +458,12 @@ describe("localStagedApps", () => {
     await writeFile(revisionPath, JSON.stringify(parsed));
 
     await expect(
-      staged.approve({ stageId: summary.stageId, reviewDigest: summary.reviewDigest, signal }),
+      staged.approve({
+        stageId: summary.stageId,
+        reviewDigest: summary.reviewDigest,
+        fromWindow: true,
+        signal,
+      }),
     ).rejects.toThrow(/failed integrity check/i);
     expect(host.list().datasets).toHaveLength(0);
   }, 60_000);

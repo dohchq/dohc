@@ -85,7 +85,11 @@ async function openStagedHexClash() {
     prepareMigrationCandidate: (input) => host.prepareMigrationCandidate(input),
     approveMigrationCandidate: (input) => host.approveMigrationCandidate(input),
     discardMigrationCandidate: (input) => host.discardMigrationCandidate(input),
-    activateApp: (prepared, signal, agent) => host.apps.activate(prepared, signal, agent),
+    admitApp: async (candidate, by) => {
+      host.apps.checkApproval(candidate, by);
+      return by;
+    },
+    activateApp: (prepared, signal, by) => host.apps.activate(prepared, signal, by),
     withExclusiveDatasets: (datasetIds, signal, work) =>
       host.withExclusiveDatasets(datasetIds, signal, (exclusive) =>
         work({
@@ -106,6 +110,7 @@ async function openStagedHexClash() {
   const approved = await staged.approve({
     stageId: summary.stageId,
     reviewDigest: summary.reviewDigest,
+    fromWindow: true,
     signal,
   });
 

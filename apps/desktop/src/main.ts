@@ -671,6 +671,7 @@ import {
   liveBuildIntervalIsClean,
   syncedLiveReloadRoster,
 } from "./workspaces/liveReloadPolicy";
+import { checkKeptRules } from "./workspaces/appApproval";
 import {
   CollectionAutomations,
   type CollectionAutomationsOptions,
@@ -12700,6 +12701,20 @@ function registerIpcHandlers(): AgentDoors {
     ...dryRunRuntime(),
     runBrowser: runAppFrontendBrowserVerification,
   });
+  // On this computer or the workspace's server, whichever keeps the Collections.
+  const listRulesOf = async (
+    workspace: DesktopRendererWorkspaceOperation["workspace"],
+    signal: AbortSignal,
+  ) => {
+    const data = await datasetDependencies.dataForWorkspace(workspace, signal);
+    return {
+      current: async (datasetId: string) => data.approvedArtifacts(datasetId),
+      saved: async (datasetId: string, revisionSha256: string) => {
+        if (!data.historyRevision) throw new Error("Collection history is unavailable.");
+        return data.historyRevision({ datasetId, revisionSha256 });
+      },
+    };
+  };
   const localPublication = createLocalOwnerAppPublicationHandler<
     DesktopRendererWorkspaceOperation["workspace"],
     {
@@ -12714,6 +12729,7 @@ function registerIpcHandlers(): AgentDoors {
     datasetForWorkspace: localDatasetHostFor,
     approvedArtifacts: async (workspace, datasetId, signal) =>
       (await datasetDependencies.dataForWorkspace(workspace, signal)).approvedArtifacts(datasetId),
+    listRules: listRulesOf,
     migrationAuthority: async (workspace, signal) => {
       const data = await datasetDependencies.dataForWorkspace(workspace, signal);
       return {
@@ -13564,14 +13580,14 @@ function registerIpcHandlers(): AgentDoors {
         work(operation.workspace, operation.signal, credentials),
       );
     },
-    reviewed: async (workspace, { appRoot, sourceRevision, sourcePaths }) =>
-      (await liveReloadAllowed(workspace.workspaceId, [appRoot, ...sourcePaths])) ||
-      (await readLocalAppApprovals(workspace.rootPath)).some(
-        (approval) =>
-          approval.appRoot === appRoot &&
-          approval.versionId === "main" &&
-          approval.sourceRevision === sourceRevision,
-      ),
+    approval: async (workspace, appRoot) =>
+      (await readLocalAppApprovals(workspace.rootPath)).find(
+        (approval) => approval.appRoot === appRoot && approval.versionId === "main",
+      ) ?? null,
+    soleAuthor: (workspace, { appRoot, sourcePaths }) =>
+      liveReloadAllowed(workspace.workspaceId, [appRoot, ...sourcePaths]),
+    keptRules: (workspace, held, next, signal) =>
+      checkKeptRules(held, next, () => listRulesOf(workspace, signal)),
     admitted: async (workspace, credentials) => {
       if (credentials !== cachedCredentials || !(await sendsToPhones())) return false;
       const active = await withEngineAdapter(workspace, (adapter) =>

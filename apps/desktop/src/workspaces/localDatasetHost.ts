@@ -2541,7 +2541,7 @@ export async function createLocalDatasetHost(options: LocalDatasetHostOptions) {
       };
     };
     const main = appsOver(appStore, false);
-    const preview = appsOver(createLocalPreviewStore(assertCurrent), true);
+    const preview = appsOver(createLocalPreviewStore(assertCurrent, appStore.approval), true);
     previews = preview;
     apps = main.datasets;
     onServer = main.onServer;
@@ -2890,6 +2890,8 @@ export async function readLocalAppApprovals(workspaceRoot: string): Promise<
     sourceRevision: string;
     targets: string[];
     manifestSha256: string | null;
+    publicationId: string;
+    candidate: AppPublicationCandidate;
   }>
 > {
   return withStoreHere(await realpath(workspaceRoot), async (path) => {
@@ -2901,22 +2903,23 @@ export async function readLocalAppApprovals(workspaceRoot: string): Promise<
         db.prepare("SELECT 1 FROM sqlite_master WHERE name=?").get(table)
           ? (db
               .prepare(
-                `SELECT r.app_root AS appRoot, p.candidate FROM local_app_roots r JOIN ${table} p
+                `SELECT r.app_root AS appRoot, p.publication_id AS publicationId, p.candidate FROM local_app_roots r JOIN ${table} p
                    ON r.active_kind=? AND p.publication_id=r.active_publication_id AND p.active=1 AND p.authority_revision=r.revision
                  ORDER BY appRoot`,
               )
-              .all(kind) as Array<{ appRoot: string; candidate: string }>)
+              .all(kind) as Array<{ appRoot: string; publicationId: string; candidate: string }>)
           : [];
       const rows = [
         ...active("collection", "local_collection_apps"),
         ...active("dataset", "local_dataset_apps"),
         ...active("unconnected", "local_unconnected_apps"),
       ];
-      return rows.map(({ appRoot, candidate }) => {
-        const { capabilities, inputs, versionId, sourceRevision } = JSON.parse(
-          candidate,
-        ) as AppPublicationCandidate;
+      return rows.map(({ appRoot, publicationId, candidate: stored }) => {
+        const candidate = JSON.parse(stored) as AppPublicationCandidate;
+        const { capabilities, inputs, versionId, sourceRevision } = candidate;
         return {
+          publicationId,
+          candidate,
           appRoot,
           versionId,
           sourceRevision,

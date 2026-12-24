@@ -13,6 +13,7 @@ import {
   parseApprovalAgent,
   type ApprovalAgent,
 } from "@dohc/security-contract/approval-provenance";
+import type { AppApprover } from "./appApproval";
 import {
   isDatasetColumnField,
   parseDatasetDefinition,
@@ -135,10 +136,12 @@ export interface LocalStagedAppsDependencies {
     candidateId: string;
     signal?: AbortSignal;
   }): Promise<unknown>;
+  /** Throws when `by` may not give the app what it asks for. Runs before any Collection changes. */
+  admitApp(candidate: AppPublicationCandidate, by: AppApprover): Promise<AppApprover>;
   activateApp(
     prepared: LocalAppPrepared,
     signal: AbortSignal,
-    agent?: ApprovalAgent | null,
+    by: AppApprover,
   ): Promise<{ publicationId: string; authorityRevision: number }>;
   withExclusiveDatasets?<T>(
     datasetIds: readonly string[],
@@ -1097,9 +1100,8 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
       reviewDigest: string;
       agent?: ApprovalAgent | null;
       signal: AbortSignal;
-      /** False for the CLI and MCP: only the window approves an app that reads the work summary. */
+      /** Set only for dohc's own window, the only place an approval may widen. */
       fromWindow?: boolean;
-      refuse?(proposal: StoredStageProposal): Promise<string | undefined>;
     }): Promise<{
       stageId: string;
       publicationId: string;
@@ -1141,8 +1143,12 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
           input.fromWindow === true,
         );
         if (refused) throw new Error(refused.reason);
-        const refusal = await input.refuse?.(proposal);
-        if (refusal !== undefined) throw new Error(refusal);
+        const by = await deps.admitApp(proposal.app.candidate, {
+          agent,
+          ...(input.fromWindow === true ? { window: true } : {}),
+        });
+        deps.assertCurrent();
+        input.signal.throwIfAborted();
         activeStageApprovals.set(lockKey, { stageId, appRoot: proposal.appRoot });
         const dir = stageDirIn(root, stageId);
 
@@ -1472,7 +1478,7 @@ export function createLocalStagedApps(deps: LocalStagedAppsDependencies) {
               files: verifiedBundleFiles,
             },
             input.signal,
-            agent,
+            by,
           );
           deps.assertCurrent();
           return { activated, collectionsApplied };

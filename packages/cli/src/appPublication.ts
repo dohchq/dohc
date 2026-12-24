@@ -91,6 +91,14 @@ const localPublication = {
   agent: z.literal(true).optional(),
   // Present when a share link's visitors may sign in to the app.
   signIn: z.literal(true).optional(),
+  // Who gave the app the access it holds. unknown: the command line, or a dohc from before it kept this.
+  accessApproval: z
+    .object({
+      by: z.enum(["person", "agent", "unknown"]),
+      atMs: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+    })
+    .strict()
+    .optional(),
 };
 const LocalPublicationHistory = z
   .object({
@@ -790,6 +798,8 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
         .strict()
         .optional(),
       sourceError: z.string().min(1).max(1024).optional(),
+      // A Collection the app uses has newer rules than the approval names.
+      rulesChanged: z.literal(true).optional(),
       staged: StagedAppSummary.optional(),
     })
     .strict(),

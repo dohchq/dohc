@@ -20,6 +20,7 @@ import {
   parseDatasetAttemptResult,
 } from "@dohc/security-contract/dataset-attempts";
 import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
+import type { AppApprover } from "./appApproval";
 import {
   parseDatasetDescription,
   parseDatasetRevision,
@@ -713,7 +714,7 @@ export function createServerDatasetApps(options: {
     async activate(
       prepared: LocalAppPrepared,
       signal: AbortSignal,
-      agent?: ApprovalAgent | null,
+      by: AppApprover,
       expectedAuthorityRevision?: number,
     ) {
       options.assertCurrent();
@@ -731,7 +732,7 @@ export function createServerDatasetApps(options: {
         options.store.assertRootRevision(candidate.appRoot, expectedAuthorityRevision);
       if (options.preview)
         return options.store.activate(
-          { kind: "dataset", resourceId, publicationId, prepared, agent },
+          { kind: "dataset", resourceId, publicationId, prepared, by },
           signal,
           (_existing, _displaced, commit) => commit(),
         );
@@ -742,7 +743,7 @@ export function createServerDatasetApps(options: {
             resourceId,
             publicationId,
             prepared,
-            agent,
+            by,
             expectedAuthorityRevision,
           },
           signal,
@@ -753,6 +754,8 @@ export function createServerDatasetApps(options: {
               withdraw(displaced);
           },
         );
+      // The server keeps what it approves, so it hears only of an app this approver may open. The commit checks again.
+      options.store.checkApproval(candidate, by);
       return approve(publicationId, candidate, signal, (approved) => {
         if (approved.publicationId !== publicationId) throw new Error("Invalid app approval.");
         try {

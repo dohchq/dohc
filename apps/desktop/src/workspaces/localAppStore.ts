@@ -8,6 +8,7 @@ import {
   type ApprovalAgent,
 } from "@dohc/security-contract/approval-provenance";
 import { preparedStatement, type JournalDb } from "@dohc/app-backend-runtime/journal";
+import { assertMayApprove, type AppApproval, type AppApprover } from "./appApproval";
 import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
 import type { ClosedAppBuild } from "./closedAppCompiler";
 import {
@@ -71,6 +72,12 @@ type StoredRow = {
   storage_bytes: number;
   active: number;
 };
+/** Who gave an app the access it holds. A narrower or equal update keeps it. */
+export interface AppAccessApproval {
+  by: "person" | "agent" | "unknown";
+  atMs?: number;
+}
+type StoredAccess = { window: boolean; agent: ApprovalAgent | null; atMs?: number };
 type Root = { revision: number; active_kind: string | null; active_publication_id: string | null };
 const hash = (value: Uint8Array) => createHash("sha256").update(value).digest("hex");
 export const MAX_LOCAL_APP_HISTORY_PER_ROOT = 3;
@@ -85,6 +92,8 @@ export function createLocalAppStore(options: {
   charge(kind: LocalAppKind, resourceId: string, bytes: number): void;
   maxHistoryBytes?: number;
   markWork?: WorkSummaryStore["markApp"];
+  /** Personal apps, whose access the canvas's owner limits, are approved without the check for now. */
+  personal?: true;
 }) {
   const { db } = options;
   // Every statement here is one of a fixed set built from the sources' table names.
@@ -256,6 +265,41 @@ export function createLocalAppStore(options: {
     )
       throw new Error("This app approval changed. Prepare the app again.");
     return value;
+  }
+  /** Main's approval of an app root, read now. An app whose active row is not whole counts as ended. */
+  function approval(appRoot: string): AppApproval {
+    const authority = root(appRoot);
+    const value = authority?.active_publication_id && lookup(authority.active_publication_id);
+    return {
+      revision: authority?.revision ?? 0,
+      active: value && held(value) ? value.candidate : null,
+    };
+  }
+  /** Throws when `by` may not give the app what it asks for. */
+  function checkApproval(candidate: AppPublicationCandidate, by: AppApprover) {
+    options.assertCurrent();
+    if (!options.personal) assertMayApprove(candidate, by, approval(candidate.appRoot));
+  }
+  const grantedNow = (by: AppApprover): StoredAccess => ({
+    window: by.window === true,
+    agent: parseApprovalAgent(by.agent),
+    atMs: Date.now(),
+  });
+  function storedAccess(publicationId: string): StoredAccess {
+    const stored = sql(
+      "SELECT provenance FROM local_app_approval_provenance WHERE publication_id=?",
+    ).get(publicationId);
+    const { agent, access } = (stored ? JSON.parse(String(stored.provenance)) : {}) as {
+      agent?: unknown;
+      access?: StoredAccess;
+    };
+    // An approval from before dohc kept this says only whether an agent named itself.
+    return access ?? { window: false, agent: parseApprovalAgent(agent) };
+  }
+  function writeAccess(publicationId: string, access: StoredAccess) {
+    sql(
+      "UPDATE local_app_approval_provenance SET provenance=json_set(provenance,'$.access',json(?)) WHERE publication_id=?",
+    ).run(JSON.stringify(access), publicationId);
   }
   function list(appRoot: string) {
     options.assertCurrent();
@@ -435,6 +479,15 @@ export function createLocalAppStore(options: {
       const value = lookup(publicationId);
       return value && held(value) ? value : null;
     },
+    approval,
+    checkApproval,
+    accessApproval(publicationId: string): AppAccessApproval {
+      const { window, agent, atMs } = storedAccess(publicationId);
+      return {
+        by: window ? "person" : agent ? "agent" : "unknown",
+        ...(atMs === undefined ? {} : { atMs }),
+      };
+    },
     /** `displaced` is another kind's publication that holds the root; the commit deactivates it. */
     activate(
       input: {
@@ -442,7 +495,7 @@ export function createLocalAppStore(options: {
         resourceId: string;
         publicationId: string;
         prepared: LocalAppPrepared;
-        agent?: ApprovalAgent | null;
+        by: AppApprover;
         expectedAuthorityRevision?: number;
       },
       signal: AbortSignal,
@@ -458,6 +511,7 @@ export function createLocalAppStore(options: {
         candidate = parseAppPublicationCandidate(input.prepared.candidate, APP_PUBLICATION_LIMITS);
       if (input.expectedAuthorityRevision !== undefined)
         assertRootRevision(candidate.appRoot, input.expectedAuthorityRevision);
+      checkApproval(candidate, input.by);
       const atRoot = list(candidate.appRoot),
         previous = atRoot.find((value) => value.kind === input.kind);
       const displaced = atRoot.find((value) => value.kind !== input.kind && held(value));
@@ -475,17 +529,21 @@ export function createLocalAppStore(options: {
           throw new Error("App bundle files changed. Prepare the app again.");
         return { path: file.path, bytes: Uint8Array.from(file.bytes) };
       });
-      if (previous?.publicationId === input.publicationId && held(previous))
+      if (previous?.publicationId === input.publicationId && held(previous)) {
+        // The person approves here what an agent opened before, so the access becomes theirs.
+        if (input.by.window) writeAccess(input.publicationId, grantedNow(input.by));
         return {
           publicationId: input.publicationId,
           authorityRevision: row(input.publicationId, previous.authorityRevision).authorityRevision,
         };
+      }
       const json = JSON.stringify(candidate),
         provenance = JSON.stringify({
-          agent: parseApprovalAgent(input.agent),
+          agent: parseApprovalAgent(input.by.agent),
           committedCandidateDigest: createHash("sha256").update(json).digest("hex"),
           sourceRevision: candidate.sourceRevision,
           capabilities: candidate.capabilities,
+          access: grantedNow(input.by),
         });
       const storageBytes =
         Buffer.byteLength(json) +
@@ -497,6 +555,8 @@ export function createLocalAppStore(options: {
         options.transaction(() => {
           signal.throwIfAborted();
           options.assertCurrent();
+          // The approval may have ended or narrowed since the first check.
+          checkApproval(candidate, input.by);
           const currentRoot = root(candidate.appRoot);
           if (
             input.expectedAuthorityRevision !== undefined &&
@@ -515,6 +575,7 @@ export function createLocalAppStore(options: {
             if (retired) source(retired.kind).assertRetirable?.(retired.publicationId);
           const outgoing =
             previous && held(previous) ? previous : displaced && held(displaced) ? displaced : null;
+          const kept = outgoing && !input.by.window ? storedAccess(outgoing.publicationId) : null;
           const outgoingFiles =
             outgoing &&
             outgoing.publicationId !== input.publicationId &&
@@ -569,6 +630,7 @@ export function createLocalAppStore(options: {
             input.publicationId,
             provenance,
           );
+          if (kept) writeAccess(input.publicationId, kept);
           for (const file of files)
             sql("INSERT INTO " + storage.artifactTable + " VALUES(?,?,?)").run(
               input.publicationId,
@@ -593,7 +655,7 @@ export function createLocalAppStore(options: {
       row(input.publicationId, authorityRevision);
       // The approval has committed. A lost mark only costs an app arrival.
       try {
-        options.markWork?.(Date.now(), input.agent ? "agent" : "person", candidate.appRoot);
+        options.markWork?.(Date.now(), input.by.agent ? "agent" : "person", candidate.appRoot);
       } catch (error) {
         console.warn("[desktop] work summary mark:", error);
       }

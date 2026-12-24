@@ -1,18 +1,31 @@
 import { createHash } from "node:crypto";
 import { parseAppPublicationCandidate } from "@dohc/security-contract/app-publication";
-import type { ApprovalAgent } from "@dohc/security-contract/approval-provenance";
+import { assertMayApprove, type AppApproval, type AppApprover } from "./appApproval";
 import { APP_PUBLICATION_LIMITS } from "./ownerAppPublication";
-import type { LocalAppKind, LocalAppPrepared, LocalAppRow, LocalAppStore } from "./localAppStore";
+import type {
+  AppAccessApproval,
+  LocalAppKind,
+  LocalAppPrepared,
+  LocalAppRow,
+  LocalAppStore,
+} from "./localAppStore";
 
 export const MAIN_ONLY_SCHEMA_CHANGES =
   "Collection schema and rule changes can only be approved on Main. Merge this version into Main first.";
 export const PREVIEW_READ_ONLY =
   "Previews of non-Main versions are read-only. Merge into Main to save changes to this Collection.";
 
-type Held = LocalAppRow & { files: Map<string, Uint8Array> };
+type Held = LocalAppRow & { files: Map<string, Uint8Array>; access: AppAccessApproval };
 const hash = (value: Uint8Array) => createHash("sha256").update(value).digest("hex");
 
-export function createLocalPreviewStore(assertCurrent: () => void): LocalAppStore {
+/**
+ * Approvals of other versions' previews, kept until dohc quits. A preview reads the same records as Main's app, so
+ * only a person in dohc's window gives one more than Main's approval, which `approval` reads.
+ */
+export function createLocalPreviewStore(
+  assertCurrent: () => void,
+  approval: (appRoot: string) => AppApproval,
+): LocalAppStore {
   const rows = new Map<string, Held>();
   const roots = new Map<string, { revision: number; active: string | null }>();
   const rootOf = (value: Pick<LocalAppRow, "appRoot" | "candidate">) =>
@@ -31,6 +44,10 @@ export function createLocalPreviewStore(assertCurrent: () => void): LocalAppStor
     if (!value || !held(value) || (expected !== undefined && expected !== value.authorityRevision))
       throw new Error("This app approval changed. Prepare the app again.");
     return value;
+  }
+  function checkApproval(candidate: LocalAppRow["candidate"], by: AppApprover) {
+    assertCurrent();
+    assertMayApprove(candidate, by, approval(candidate.appRoot));
   }
   const advance = (key: string, active: string | null) => {
     const revision = (roots.get(key)?.revision ?? 0) + 1;
@@ -80,6 +97,10 @@ export function createLocalPreviewStore(assertCurrent: () => void): LocalAppStor
       assertCurrent();
       return [...rows.values()].filter((value) => value.appRoot === appRoot);
     },
+    approval,
+    checkApproval,
+    accessApproval: (publicationId: string) =>
+      rows.get(publicationId)?.access ?? { by: "unknown" as const },
     history: () => [],
     readHistory: () => null,
     heldRow(publicationId: string) {
@@ -92,7 +113,7 @@ export function createLocalPreviewStore(assertCurrent: () => void): LocalAppStor
         resourceId: string;
         publicationId: string;
         prepared: LocalAppPrepared;
-        agent?: ApprovalAgent | null;
+        by: AppApprover;
         expectedAuthorityRevision?: number;
       },
       signal: AbortSignal,
@@ -108,6 +129,7 @@ export function createLocalPreviewStore(assertCurrent: () => void): LocalAppStor
         input.prepared.candidate,
         APP_PUBLICATION_LIMITS,
       );
+      checkApproval(candidate, input.by);
       const files = new Map(
         input.prepared.files.map((file) => [file.path, Uint8Array.from(file.bytes)]),
       );
@@ -133,7 +155,7 @@ export function createLocalPreviewStore(assertCurrent: () => void): LocalAppStor
       let authorityRevision = 0;
       bind(previous, displaced, () => {
         signal.throwIfAborted();
-        assertCurrent();
+        checkApproval(candidate, input.by);
         authorityRevision = advance(key, input.publicationId);
         if (displaced) end(rows.get(displaced.publicationId)!, authorityRevision);
         if (previous) rows.delete(previous.publicationId);
@@ -147,6 +169,10 @@ export function createLocalPreviewStore(assertCurrent: () => void): LocalAppStor
           storageBytes: 0,
           active: true,
           files,
+          access: {
+            by: input.by.window ? "person" : input.by.agent ? "agent" : "unknown",
+            atMs: Date.now(),
+          },
         });
       });
       row(input.publicationId, authorityRevision);

@@ -244,7 +244,7 @@ describe("local app publication review", () => {
     expect(h.activate).toHaveBeenCalledWith(
       expect.objectContaining({ candidate: page }),
       operation.signal,
-      null,
+      { agent: null, window: true },
       0,
       undefined,
     );
@@ -341,7 +341,7 @@ describe("local app publication review", () => {
     expect(h.activate).toHaveBeenCalledWith(
       expect.objectContaining({ candidate }),
       h.operation.signal,
-      agent,
+      { agent, roomLists: room.created },
       0,
       room.check,
     );
@@ -487,7 +487,7 @@ describe("local app publication review", () => {
     expect(h.activate).toHaveBeenCalledWith(
       { candidate, files: [], likelySecrets: [] },
       h.controller.signal,
-      null,
+      { agent: null },
     );
     expect(
       await h.handler(

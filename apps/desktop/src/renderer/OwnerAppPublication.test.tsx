@@ -10,6 +10,7 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parseAppDatasetCapability } from "@dohc/security-contract/dataset";
 import { useState, type ComponentProps, type ReactElement, type ReactNode } from "react";
 import type {
   CloudStatusResult,
@@ -120,7 +121,7 @@ function checkedAnswer(
   appRoot: string,
   rows: Checked["ended"],
   source: NonNullable<Checked["source"]> | string,
-  more: Partial<Pick<Checked, "staged" | "history">> = {},
+  more: Partial<Pick<Checked, "staged" | "history" | "rulesChanged">> = {},
 ): Checked {
   const approval = rows.find((row) => row.approved) ?? null;
   const read = typeof source === "string" ? null : source;
@@ -792,8 +793,123 @@ describe("owner app publication", () => {
       renderLocal();
       await openLocal();
       await ready();
-      expect(lines("Changes data")).toEqual(["Adds recordsItem, QuantityNew"]);
-      expect(within(screen.getByTestId("app-access")).getAllByText("New")).toHaveLength(1);
+      const pending = screen.getByTestId("app-access-pending");
+      expect(pending.textContent).toContain("Adds recordsItem, QuantityNew");
+      expect(within(pending).getAllByText("New")).toHaveLength(1);
+      // What the app may use now stays apart, unmarked.
+      expect(lines("Changes data")).toEqual(["Adds recordsItem"]);
+      expect(within(screen.getByTestId("app-access")).queryByText("New")).toBeNull();
+    });
+
+    describe("while a change waits", () => {
+      const wide = [approvedAccess];
+      const narrow = [
+        {
+          ...approvedAccess,
+          operationIds: [listOperation.operationId],
+          operations: [listOperation],
+        },
+      ];
+      const approvedFor = (
+        capability: Capability,
+        accessApproval: LocalRow["accessApproval"] = { by: "person", atMs: Date.now() },
+      ) =>
+        // Main parses both sides, which sorts their actions.
+        ({
+          ...localRow,
+          datasetCapability: parseAppDatasetCapability(capability),
+          accessApproval,
+        }) as LocalRow;
+      const access = () => screen.getByTestId("app-access");
+
+      it("shows all the active approval allows when the edited source asks for less", async () => {
+        api.publishOwnerApp.mockImplementation(
+          local([approvedFor(wide[0]!)], { revision: "e".repeat(64), capabilities: narrow }),
+        );
+        renderLocal();
+        await openLocal();
+        await ready();
+        expect(access().textContent).toContain("Adds records");
+        const pending = screen.getByTestId("app-access-pending");
+        expect(pending.textContent).toContain("Reads records");
+        expect(pending.textContent).not.toContain("Adds records");
+        expect(screen.getByRole("heading", { name: "Waiting for your approval" })).toBeTruthy();
+      });
+
+      it("keeps showing it when the edited source doesn't build", async () => {
+        const answers = local([approvedFor(wide[0]!)], { revision: "e".repeat(64) });
+        api.publishOwnerApp.mockImplementation(async (request) => {
+          if (request.action === "prepareLocal") throw new Error("trip/main.tsx has a mistake.");
+          return answers(request);
+        });
+        renderLocal();
+        await openLocal();
+        const alert = await screen.findByRole("alert");
+        expect(alert.textContent).toContain("trip/main.tsx has a mistake.");
+        expect(screen.getByTestId("app-access-pending").contains(alert)).toBe(true);
+        expect(access().textContent).toContain("Adds records");
+        expect(approveButton().disabled).toBe(true);
+        expect(screen.getByRole("button", { name: "Remove approval" })).toBeTruthy();
+      });
+
+      it("shows one list when the change asks for the same access", async () => {
+        api.publishOwnerApp.mockImplementation(
+          local([approvedFor(wide[0]!)], { revision: "e".repeat(64) }),
+        );
+        renderLocal();
+        await openLocal();
+        await ready();
+        expect(screen.queryByTestId("app-access-pending")).toBeNull();
+        expect(await stateText()).toContain("It asks for nothing new.");
+      });
+
+      it("offers the same source for approval once its Collection's rules changed", async () => {
+        const answers = local([approvedFor(wide[0]!)]);
+        api.publishOwnerApp.mockImplementation(async (request) =>
+          request.action === "checkLocal"
+            ? checkedAnswer("trip", [approvedFor(wide[0]!)], checkedSource, { rulesChanged: true })
+            : answers(request),
+        );
+        renderLocal();
+        await openLocal();
+        await ready();
+        expect(await stateText()).toContain(
+          "A Collection this app uses changed since it was approved.",
+        );
+        expect(approveButton().textContent).toBe("Approve changes");
+        await userEvent.setup().click(approveButton());
+        await waitFor(() => expect(dialog()).toBeNull());
+        expect(actions("approve")).toHaveLength(1);
+      });
+
+      it("reads the approval again when it changes elsewhere, keeping the list on screen", async () => {
+        const listeners = new Set<(event: { workspaceId: string }) => void>();
+        api.onLocalAppsChanged.mockImplementation((listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        });
+        let rows = [approvedFor(wide[0]!)];
+        api.publishOwnerApp.mockImplementation(async (request) => local(rows)(request));
+        renderLocal();
+        await openLocal();
+        await waitFor(() => expect(access().textContent).toContain("Adds records"));
+        rows = [approvedFor(narrow[0]!)];
+        act(() => listeners.forEach((listener) => listener({ workspaceId: "ws-trip" })));
+        expect(access().textContent).toContain("Reads records");
+        await waitFor(() => expect(access().textContent).not.toContain("Adds records"));
+      });
+    });
+
+    it.each([
+      [{ by: "person" as const, atMs: Date.now() }, /^You approved this access · Today, /],
+      [{ by: "agent" as const, atMs: Date.now() }, /^An agent approved this access · Today, /],
+      [{ by: "agent" as const }, /^An agent approved this access$/],
+      [{ by: "unknown" as const }, /^Approved from the command line or an earlier dohc$/],
+    ])("says who gave the app its access: %o", async (accessApproval, words) => {
+      api.publishOwnerApp.mockImplementation(local([{ ...localRow, accessApproval }]));
+      renderLocal();
+      await openLocal();
+      expect((await screen.findByTestId("app-access-approver")).textContent).toMatch(words);
     });
 
     it("keeps an unconfirmed removal distinct from success and retries at its ending revision", async () => {
