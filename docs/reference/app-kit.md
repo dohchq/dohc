@@ -141,7 +141,7 @@ When a reload fails, `data` and `revision` keep the last good answer and `error`
 
 dohc marks a change, a finished action, and a refusal with short effects on its canvas and lists. `dohc/ui` has the same three for your app. They are opt-in: an app that uses none of them looks as it did before.
 
-**The one rule:** play an effect only for something that really happened, on the thing it happened to. Never play one on load, on a timer, or to draw attention. An effect adds to the words on screen, such as an error message, and never replaces them.
+**The one rule:** play an effect only for something that really happened, on the thing it happened to. Never play one on load, on a timer, or to draw attention. When time alone makes something true, such as an item turning overdue while the page is open, call `playEffect(element, "changed")` yourself: dohc and `outsideChanges` only know about changed data. An effect adds to the words on screen, such as an error message, and never replaces them.
 
 | Effect | Means | Looks like |
 | --- | --- | --- |
@@ -169,10 +169,10 @@ const expenses = useDatasetQuery<ExpenseRow[]>("listExpenses");
 playEffect(saveButton.current, "done");
 ```
 
-- `outsideChanges`, from `useDatasetQuery` and `useDatasetPages`, is `{ count, waiting }`. `count` goes up when a newer answer holds a change this app did not make itself. The first answer never counts. `waiting` is true while the answer shown may hold one and a write of the app's own is still out.
+- `outsideChanges`, from `useDatasetQuery` and `useDatasetPages`, is `{ count, waiting, source }`. `count` goes up when a newer answer holds a change this app did not make itself. The first answer never counts, and `count` starts at 0 again when the operation, input, or Collection changes, which gives it another `source`. `waiting` is true while the answer shown may hold one and a write of the app's own is still out.
 - `count` covers any change to the Collection, so this query's answer can be the same as before. `DataTable` compares the rows and marks only what differs. Compare your own values the same way before you call `playEffect(element, "changed")`, with the values from before `waiting` became true.
 - Send writes with `useDatasetMutation`, or give `client.invoke` a key. Send reads with a query hook or `client.read`. A write without a key counts as someone else's change, and a read with its own key can hide one.
-- When one answer brings the app's own write and someone else's together, both are marked. So is an own write that timed out or was cancelled but still saved.
+- When one answer brings the app's own write and someone else's together, or someone else's lands while the app's own write is still out, both are marked. So is an own write that timed out or was cancelled but still saved.
 - `DataTable` marks a whole row when it is new, or when no column's `sortValue` or `key` shows the difference. It marks the table once when more than 6 cells or rows differ, or when rows only left it.
 - Pass `playEffect` one small element, such as a value, a button, or a row. A `"changed"` tint on an input or image marks the box around it.
 - The tint is the element's `::after`, and the element is `position: relative` while it shows. For an element that has its own `::after` or holds absolutely positioned content, pass a wrapper.

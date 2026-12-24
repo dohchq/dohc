@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useRef,
   useState,
@@ -689,12 +690,13 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
       invoke<T = unknown>(
         operation: string,
         input: unknown = {},
-        idempotencyKey = `read:${crypto.randomUUID()}`,
+        givenKey?: string,
         invokeOptions?: { readonly readOnly?: boolean; readonly signal?: AbortSignal },
       ): Promise<InvokeReply<T>> {
         const readOnly = invokeOptions?.readOnly === true ? { readOnly: true } : {};
         // A call that gives no key is a read. A write needs its own, to be retried safely.
-        const isRead = invokeOptions?.readOnly === true || idempotencyKey.startsWith("read:");
+        const isRead = invokeOptions?.readOnly === true || givenKey === undefined;
+        const idempotencyKey = givenKey ?? `read:${crypto.randomUUID()}`;
         const known = Math.max(answeredRevision, latestRevisionLookup.get(view)?.() ?? -1);
         const reply = send(
           { op: "backend.invoke", ...scope, operation, idempotencyKey, input, ...readOnly },
@@ -717,7 +719,8 @@ function createManagedClient(options: AppClientOptions, shared: boolean): AppCli
           )
           .finally(() => mine.out.delete(write));
         if (!isRead) mine.out.add(write);
-        return reply;
+        // Its own promise, so a failure nobody handles is still reported.
+        return reply.then((value) => value);
       },
       async read<T = unknown>(
         operation: string,
@@ -1069,6 +1072,8 @@ export interface OutsideChanges {
   readonly count: number;
   /** The answer shown may hold such a change, and the app is waiting for its own write to know. */
   readonly waiting: boolean;
+  /** Names the query and its input. `count` starts at 0 again when they change. */
+  readonly source?: string;
 }
 
 export interface DatasetQueryState<T> {
@@ -1237,12 +1242,16 @@ function useDatasetRead<T>(
     error: invalidRequest ? new AppBackendError(400) : null,
   }));
   const [version, setVersion] = useState(0);
-  const [outsideChanges, setOutsideChanges] = useState<OutsideChanges>({
-    count: 0,
-    waiting: false,
-  });
-  // The revisions still to judge: after `from`, up to `newest`. `to` is the one shown.
-  const unjudged = useRef<{ from: number; to: number; newest: number } | null>(null);
+  const [outside, setOutside] = useState({ scope, count: 0, waiting: false });
+  const hook = useId();
+  // The revisions still to judge: after `from`, up to `newest`. `to` is the one shown, and `out`
+  // ends with the app's own writes that were out when it arrived. A later write can't be in it.
+  const unjudged = useRef<{
+    from: number;
+    to: number;
+    newest: number;
+    out: Promise<unknown> | null;
+  } | null>(null);
   const generation = useRef(0);
   const liveRef = useRef(live);
   liveRef.current = live;
@@ -1262,7 +1271,7 @@ function useDatasetRead<T>(
   useEffect(() => {
     if (shownRef.current.scope !== scope) {
       unjudged.current = null;
-      setOutsideChanges((current) => (current.waiting ? { ...current, waiting: false } : current));
+      setOutside({ scope, count: 0, waiting: false });
     }
     if (!enabled) {
       setState({ scope, data: undefined, revision: null, loading: false, error: null });
@@ -1298,24 +1307,28 @@ function useDatasetRead<T>(
     const latestWanted = () =>
       Math.max(wantedRev ?? -1, latestRevisionLookup.get(target)?.() ?? -1);
     const parsedInput: unknown = JSON.parse(serializedInput);
-    const judge = () => {
+    const judge = (settled = false) => {
       const seen = unjudged.current;
       if (!seen) return;
-      const own = ownWritesLookup.get(target);
-      const outside = seen.newest > seen.from && !own?.explain(seen.from, seen.newest);
-      const settled = outside ? own?.settled() : null;
-      if (settled)
-        void settled.then(() => {
+      const changed =
+        seen.newest > seen.from && !ownWritesLookup.get(target)?.explain(seen.from, seen.newest);
+      const out = changed && !settled ? seen.out : null;
+      if (out)
+        void out.then(() => {
           // A newer answer judges for itself.
-          if (alive && unjudged.current === seen) judge();
+          if (alive && unjudged.current === seen) judge(true);
         });
-      else unjudged.current = { from: seen.to, to: seen.to, newest: seen.to };
-      const waiting = Boolean(settled);
-      const count = outside && !waiting ? 1 : 0;
-      setOutsideChanges((current) =>
-        count === 0 && current.waiting === waiting
+      else {
+        // An answer from before the last one brings nothing new, and neither does the way back.
+        const from = Math.max(seen.from, seen.to);
+        unjudged.current = { from, to: from, newest: from, out: null };
+      }
+      const waiting = out !== null;
+      const count = changed && !waiting ? 1 : 0;
+      setOutside((current) =>
+        current.scope === scope && count === 0 && current.waiting === waiting
           ? current
-          : { count: current.count + count, waiting },
+          : { scope, count: (current.scope === scope ? current.count : 0) + count, waiting },
       );
     };
     judge();
@@ -1342,13 +1355,14 @@ function useDatasetRead<T>(
           retryDelay = 250;
           currentRev = reply.revision;
           const newest = reply.newest ?? reply.revision;
-          unjudged.current = unjudged.current
-            ? {
-                from: unjudged.current.from,
-                to: reply.revision,
-                newest: Math.max(unjudged.current.newest, newest),
-              }
-            : { from: newest, to: reply.revision, newest };
+          const last = unjudged.current;
+          unjudged.current = {
+            from: last?.from ?? reply.revision,
+            to: reply.revision,
+            // The first answer has nothing before it to differ from.
+            newest: last ? Math.max(last.newest, newest) : reply.revision,
+            out: ownWritesLookup.get(target)?.settled() ?? null,
+          };
           // In the same render as the rows, so a table compares the right ones.
           judge();
           setState({
@@ -1428,6 +1442,10 @@ function useDatasetRead<T>(
     () => (invalidRequest ? new AppBackendError(400) : null),
     [invalidRequest],
   );
+  // An answer to an earlier question can still land after the page asked another one.
+  const { count, waiting } = outside.scope === scope ? outside : { count: 0, waiting: false };
+  const source = `${hook}:${scope}`;
+  const outsideChanges = useMemo(() => ({ count, waiting, source }), [count, waiting, source]);
   // A render that changes nothing returns the same object, so a caller's memo or effect keyed on it stays put.
   return useMemo(
     () => ({

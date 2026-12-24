@@ -60,7 +60,7 @@ New apps from `dohc_create_app` start with plain React and `src/styles.css`, wit
 - The person's action finished: `playEffect(element, "done")`.
 - The person's action was refused: raise `<Field refusal={count}>`, or call `playEffect(element, "refused")`. Keep the error text.
 
-**One rule:** only for something that really happened, on the thing it happened to. Never on load, on a timer, or to draw attention.
+**One rule:** only for something that really happened, on the thing it happened to. Never on load, on a timer, or to draw attention. When time alone makes something true, such as an item turning overdue while the page is open, call `playEffect(element, "changed")` yourself.
 
 ## Calling Collection operations (`dohc-app-channel`)
 

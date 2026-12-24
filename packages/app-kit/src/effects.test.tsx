@@ -31,7 +31,7 @@ let watched = new Map<Element, (entries: unknown[]) => void>();
 /** The browser reports what came into view. */
 const look = () => {
   for (const [target, tell] of [...watched])
-    if (!hidden && !unseen(target)) tell([{ target, isIntersecting: true }]);
+    if (!hidden && !unseen(target)) tell([{ target, isIntersecting: true, intersectionRatio: 1 }]);
 };
 
 beforeEach(() => {
@@ -131,13 +131,17 @@ describe("playEffect", () => {
       expect(frames[0]).not.toHaveProperty("translate");
       expect(frames[0]).not.toHaveProperty("scale");
       expect(options.duration).toBe(1500);
+      expect(options.composite).toBeUndefined();
+      expect(options.pseudoElement).toBe(effect === "changed" ? "::after" : undefined);
+      expect(Object.keys(frames[0]!)).toEqual([effect === "changed" ? "opacity" : "outline"]);
     },
   );
 
   it("settles a finished action into place, once", () => {
     playEffect(box(), "done");
     const { frames, options } = played[0]!;
-    expect(frames.at(-1)).toEqual({ scale: "1", opacity: 1 });
+    // Ends at the size and opacity the app gave the element.
+    expect(frames).toHaveLength(1);
     expect(options.duration).toBeLessThan(300);
   });
 
@@ -157,12 +161,40 @@ describe("playEffect", () => {
     const element = box();
     hidden = true;
     playEffect(element, "changed");
+    const listeners = vi.spyOn(document, "addEventListener");
     // Some hosts report elements in a page that is still hidden.
-    watched.get(element)!([{ target: element, isIntersecting: true }]);
+    const report = () =>
+      watched.get(element)!([{ target: element, isIntersecting: true, intersectionRatio: 1 }]);
+    report();
+    playEffect(element, "changed");
+    report();
     expect(played).toHaveLength(0);
+    expect(listeners).not.toHaveBeenCalled();
     hidden = false;
     document.dispatchEvent(new Event("visibilitychange"));
     document.dispatchEvent(new Event("visibilitychange"));
+    look();
+    expect(played).toHaveLength(1);
+  });
+
+  it("drops a waiting mark when its element is gone, and never waits for one that is", () => {
+    const element = box();
+    hidden = true;
+    playEffect(element, "changed");
+    cleanup();
+    playEffect(element, "changed");
+    // The next mark clears what is left.
+    playEffect(box(), "changed");
+    expect([...watched.keys()]).toEqual([screen.getByTestId("box")]);
+  });
+
+  it("does not count an element at the very edge of the view as seen", () => {
+    const element = box();
+    unseen = () => true;
+    playEffect(element, "changed");
+    watched.get(element)!([{ target: element, isIntersecting: true, intersectionRatio: 0 }]);
+    expect(played).toHaveLength(0);
+    unseen = () => false;
     look();
     expect(played).toHaveLength(1);
   });
@@ -210,6 +242,20 @@ describe("Field refusal", () => {
     rerender(field(1));
     expect(played.map(({ element }) => element.id)).toEqual(["amount"]);
   });
+
+  it("shakes an input rather than a button before it when the label names neither", () => {
+    const field = (refusal: number) => (
+      <Field label="Amount" refusal={refusal}>
+        <div>
+          <button>Clear</button>
+          <Input id="amount" />
+        </div>
+      </Field>
+    );
+    const { rerender } = render(field(0));
+    rerender(field(1));
+    expect(played.map(({ element }) => element.id)).toEqual(["amount"]);
+  });
 });
 
 describe("DataTable outsideChanges", () => {
@@ -222,12 +268,16 @@ describe("DataTable outsideChanges", () => {
   const table = (
     rows: Row[],
     count?: number,
-    { waiting = false, ...props }: { waiting?: boolean; loading?: boolean; byIndex?: boolean } = {},
+    {
+      waiting = false,
+      source,
+      ...props
+    }: { waiting?: boolean; source?: string; loading?: boolean; byIndex?: boolean } = {},
   ) => (
     <DataTable
       rows={rows}
       rowKey={(row, index) => (props.byIndex ? `${index}` : row.id)}
-      outsideChanges={count === undefined ? undefined : { count, waiting }}
+      outsideChanges={count === undefined ? undefined : { count, waiting, source }}
       loading={props.loading}
       searchable
       columns={[
@@ -236,6 +286,7 @@ describe("DataTable outsideChanges", () => {
       ]}
     />
   );
+  const frame = (container: Element) => container.querySelector(".kit-table-frame");
   const edit = (change: (row: Row, index: number) => Row) => start.map(change);
 
   it("marks the exact cell, and a row whose change no column shows", () => {
@@ -263,7 +314,7 @@ describe("DataTable outsideChanges", () => {
     // Safari can't tint a row, so its cells are.
     expect(names()).toEqual(["new", "$1"]);
     rerender(table(start, 2));
-    expect(played[2]!.element.className).toBe("kit-table-wrap");
+    expect(played[2]!.element.className).toBe("kit-table-frame");
     rerender(
       table(
         edit((row) => ({ ...row, cost: 99 })),
@@ -271,7 +322,7 @@ describe("DataTable outsideChanges", () => {
       ),
     );
     expect(played).toHaveLength(4);
-    expect(played[3]!.element.className).toBe("kit-table-wrap");
+    expect(played[3]!.element.className).toBe("kit-table-frame");
   });
 
   it("stays still for the app's own change, a first load, and without the prop", () => {
@@ -290,7 +341,7 @@ describe("DataTable outsideChanges", () => {
   it("marks the list when its only row is removed", () => {
     const { container, rerender } = render(table(start.slice(0, 1), 0));
     rerender(table([], 1));
-    expect(played.map(({ element }) => element)).toEqual([container.firstElementChild]);
+    expect(played.map(({ element }) => element)).toEqual([frame(container)]);
   });
 
   const costs = (...changed: number[]) =>
@@ -342,7 +393,7 @@ describe("DataTable outsideChanges", () => {
     expect(played).toHaveLength(0);
     // The only row shown no longer matches.
     rerender(table(edit((row, i) => (i === 3 ? { ...row, name: "x" } : row)).slice(0, 8), 2));
-    expect(played.map(({ element }) => element)).toEqual([container.firstElementChild]);
+    expect(played.map(({ element }) => element)).toEqual([frame(container)]);
   });
 
   it("matches rows keyed by position in the order shown", () => {
@@ -351,6 +402,76 @@ describe("DataTable outsideChanges", () => {
     fireEvent.click(screen.getByRole("button", { name: "Name" }));
     rerender(table(costs(1), 1, { byIndex: true }));
     expect(names()).toEqual(["$51"]);
+  });
+
+  it("keeps a waiting mark through a reload that redraws the table", () => {
+    unseen = () => true;
+    const { rerender } = render(table(start, 0));
+    rerender(table(costs(1), 1));
+    rerender(table([], 1, { loading: true }));
+    unseen = () => false;
+    look();
+    expect(played).toHaveLength(0);
+    rerender(table(costs(1), 1));
+    expect(names()).toEqual(["$51"]);
+    rerender(table(costs(1), 1));
+    expect(played).toHaveLength(1);
+  });
+
+  it("keeps a waiting bulk mark through a reload", () => {
+    unseen = () => true;
+    const { container, rerender } = render(table(start, 0));
+    rerender(table(costs(1, 2, 3, 4, 5, 6, 7), 1));
+    rerender(table([], 1, { loading: true }));
+    unseen = () => false;
+    look();
+    expect(played).toHaveLength(0);
+    rerender(table(costs(1, 2, 3, 4, 5, 6, 7), 1));
+    expect(played.map(({ element }) => element)).toEqual([frame(container)]);
+  });
+
+  it("drops a waiting mark when the app's own edit replaces the value", () => {
+    unseen = () => true;
+    const { rerender } = render(table(start, 0));
+    rerender(table(costs(1, 2), 1));
+    rerender(
+      table(
+        costs(1, 2).map((row, i) => (i === 1 ? { ...row, cost: 7 } : row)),
+        1,
+      ),
+    );
+    unseen = () => false;
+    look();
+    expect(names()).toEqual(["$52"]);
+  });
+
+  it("follows a waiting mark through a search, and drops it with its row", () => {
+    const search = (text: string) =>
+      fireEvent.change(screen.getByRole("searchbox"), { target: { value: text } });
+    unseen = () => true;
+    const { rerender } = render(table(start, 0));
+    rerender(table(costs(1, 2), 1));
+    search("n5");
+    unseen = () => false;
+    look();
+    expect(played).toHaveLength(0);
+    // The app's own delete of a row the search hides.
+    rerender(table(costs(1, 2).toSpliced(2, 1), 1));
+    rerender(table(costs(1, 2), 1));
+    search("");
+    expect(names()).toEqual(["$51"]);
+  });
+
+  it("starts over when another query's rows take the table's place", () => {
+    unseen = () => true;
+    const { rerender } = render(table(start, 0, { source: "a" }));
+    rerender(table(costs(1), 1, { source: "a" }));
+    rerender(table(costs(2), 5, { source: "b" }));
+    unseen = () => false;
+    look();
+    expect(played).toHaveLength(0);
+    rerender(table(costs(2, 3), 6, { source: "b" }));
+    expect(names()).toEqual(["$53"]);
   });
 
   it("tells values of different kinds apart", () => {
@@ -373,7 +494,11 @@ describe("DataTable outsideChanges", () => {
 describe("useDatasetQuery outsideChanges", () => {
   const setup = (
     dataset?: string,
-    { writeTo = dataset, pages = false }: { writeTo?: string | null; pages?: boolean } = {},
+    {
+      writeTo = dataset,
+      pages = false,
+      table = false,
+    }: { writeTo?: string | null; pages?: boolean; table?: boolean } = {},
   ) => {
     const sent: Array<Record<string, unknown>> = [];
     let onMessage: ((event: MessageEvent) => void) | null = null;
@@ -392,7 +517,20 @@ describe("useDatasetQuery outsideChanges", () => {
       const query = useRead("list", { item }, { dataset });
       latest = query.outsideChanges;
       return (
-        <button onClick={query.reload}>{`${query.revision}/${query.outsideChanges.count}`}</button>
+        <>
+          <button
+            onClick={query.reload}
+          >{`${query.revision}/${query.outsideChanges.count}`}</button>
+          {table && (
+            <DataTable
+              rows={(query.data ?? []) as { id: string; cost: number }[]}
+              rowKey={(row) => row.id}
+              loading={query.loading}
+              outsideChanges={query.outsideChanges}
+              columns={[{ key: "cost", header: "Cost" }]}
+            />
+          )}
+        </>
       );
     }
     const page = (item: string) => (
@@ -421,6 +559,12 @@ describe("useDatasetQuery outsideChanges", () => {
       )!;
     const answer = (revision: number, result?: unknown) => reply(out(), revision, result);
     const confirm = (key: string, revision: number) => reply(out(key), revision);
+    /** The write was already saved, and this is its first answer again. */
+    const replay = (key: string, revision: number) => {
+      const { id } = out(key);
+      answered.add(id);
+      return post({ id, ok: true, value: { result: [], revision, replayed: true } });
+    };
     const fail = (key: string, status: number) => {
       const { id } = out(key);
       answered.add(id);
@@ -435,7 +579,19 @@ describe("useDatasetQuery outsideChanges", () => {
     };
     const shown = () => screen.getByRole("button").textContent;
     const waiting = () => latest!.waiting;
-    return { sent, answer, confirm, fail, reply, changed, write, show, shown, waiting };
+    return {
+      sent,
+      answer,
+      confirm,
+      replay,
+      fail,
+      reply,
+      changed,
+      write,
+      show,
+      shown,
+      waiting,
+    };
   };
 
   it("counts a change from elsewhere, not the first answer", async () => {
@@ -536,6 +692,80 @@ describe("useDatasetQuery outsideChanges", () => {
     fireEvent.click(screen.getByRole("button"));
     await app.answer(4);
     expect(app.shown()).toBe("4/0");
+    // The way back holds nothing new, and neither does the app's own next write.
+    fireEvent.click(screen.getByRole("button"));
+    await app.answer(5);
+    expect(app.shown()).toBe("5/0");
+    app.write("k1");
+    await app.confirm("k1", 6);
+    await app.changed(6);
+    await app.answer(6);
+    expect(app.shown()).toBe("6/0");
+  });
+
+  it("does not wait for a write sent after the answer arrived", async () => {
+    const app = setup("costs");
+    await app.answer(4);
+    app.write("k1");
+    await app.changed(5);
+    await app.answer(5);
+    app.write("k2");
+    await app.fail("k1", 409);
+    expect([app.shown(), app.waiting()]).toEqual(["5/1", false]);
+  });
+
+  it("knows its own write again when a retry says it was already saved", async () => {
+    const app = setup("costs");
+    await app.answer(4);
+    app.write("k1");
+    // Its first reply was lost, and the page has read the change by now.
+    await app.changed(5);
+    await app.answer(5);
+    await app.replay("k1", 5);
+    expect([app.shown(), app.waiting()]).toEqual(["5/0", false]);
+  });
+
+  it("does not take someone else's change for its own when a write changed nothing", async () => {
+    const app = setup("costs");
+    await app.answer(4);
+    await app.changed(5);
+    app.write("k1");
+    // The newest revision, from someone else, is what a write that changed nothing answers with.
+    await app.confirm("k1", 5);
+    await app.answer(5);
+    expect(app.shown()).toBe("5/1");
+  });
+
+  it("does not take a write to another Collection for its own", async () => {
+    const app = setup("costs", { writeTo: "trips" });
+    await app.answer(4);
+    app.write("k1");
+    await app.confirm("k1", 5);
+    await app.changed(5);
+    await app.answer(5);
+    expect(app.shown()).toBe("5/1");
+  });
+
+  it.each(["read", "read:1"])("counts a write named or keyed %s as its own", async (key) => {
+    const app = setup("costs");
+    await app.answer(4);
+    app.write(key);
+    await app.confirm(key, 5);
+    await app.changed(5);
+    await app.answer(5);
+    expect(app.shown()).toBe("5/0");
+  });
+
+  it("starts its count again for another input", async () => {
+    const app = setup("costs");
+    await app.answer(4);
+    await app.changed(5);
+    await app.answer(5);
+    expect(app.shown()).toBe("5/1");
+    app.show("b");
+    expect(app.shown()).toBe("null/0");
+    await app.answer(5);
+    expect(app.shown()).toBe("5/0");
   });
 
   it.each(["costs", undefined])(
@@ -566,5 +796,38 @@ describe("useDatasetQuery outsideChanges", () => {
       await app.answer(8, last);
     }
     expect(app.shown()).toBe("7/1");
+  });
+
+  it("counts what a first load of pages that never agreed still showed the old way", async () => {
+    const app = setup("costs", { pages: true });
+    const first = { nextCursor: "p2" };
+    const last = { nextCursor: null };
+    for (let tries = 0; tries < 3; tries += 1) {
+      await app.answer(7, first);
+      await app.answer(8, last);
+    }
+    expect(app.shown()).toBe("7/0");
+    await app.changed(8);
+    await app.answer(8, first);
+    await app.answer(8, last);
+    expect(app.shown()).toBe("8/1");
+  });
+
+  it("marks someone else's cell in a table, and not the app's own edit", async () => {
+    const app = setup("costs", { table: true });
+    const rows = (...costs: number[]) => costs.map((cost, id) => ({ id: `${id}`, cost }));
+    await app.answer(4, rows(1, 2));
+    app.write("k1");
+    await app.confirm("k1", 5);
+    await app.changed(5);
+    await app.answer(5, rows(10, 2));
+    expect(played).toHaveLength(0);
+    await app.changed(6);
+    await app.answer(6, rows(10, 20));
+    expect(names()).toEqual(["20"]);
+    // Another input shows other rows, with nothing to mark in them.
+    app.show("b");
+    await app.answer(6, rows(3, 4));
+    expect(played).toHaveLength(1);
   });
 });

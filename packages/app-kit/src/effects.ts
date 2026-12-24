@@ -9,10 +9,8 @@ const NO_TINT = "input, select, textarea, progress, meter, img, svg, svg *, vide
 const EFFECTS = {
   changed: { frames: [{ opacity: 0.22 }, { opacity: 0 }], still: { opacity: 0.22 }, ms: 900 },
   done: {
-    frames: [
-      { scale: "0.86", opacity: 0.5 },
-      { scale: "1", opacity: 1 },
-    ],
+    // No last frame, so it ends at whatever size and opacity the app gives the element.
+    frames: [{ scale: "0.86", opacity: 0.5 }],
     still: { outline: "2px solid var(--kit-success)" },
     ms: 160,
   },
@@ -25,20 +23,59 @@ const EFFECTS = {
 
 const playing = new WeakMap<Element, Partial<Record<Effect, Animation>>>();
 
+// Changes whose element has not been seen yet, with who to tell when one is.
+const due = new Map<Element, Set<() => void>>();
 let arrivals: IntersectionObserver | undefined;
 
-/** Marks a change once its element can be seen: at once, or when its tab opens, it scrolls into view, or the page shows. */
-function markWhenSeen(element: Element) {
-  arrivals ??= new IntersectionObserver((entries) => {
-    for (const { target, isIntersecting } of entries) {
-      if (!isIntersecting) continue;
-      arrivals!.unobserve(target);
-      if (document.hidden)
-        document.addEventListener("visibilitychange", () => markWhenSeen(target), { once: true });
-      else play(target, "changed");
+function drop(element: Element) {
+  due.delete(element);
+  arrivals?.unobserve(element);
+}
+
+function watch(): IntersectionObserver {
+  const observer = new IntersectionObserver(
+    (entries) => {
+      // A hidden page shows nothing. Each element is asked about again when it is visible.
+      if (document.hidden) return;
+      for (const { target, isIntersecting, intersectionRatio } of entries) {
+        const told = due.get(target);
+        // An element that only touches the edge of the view has nothing on screen.
+        if (!told || !isIntersecting || intersectionRatio === 0) continue;
+        drop(target);
+        play(target, "changed");
+        for (const tell of told) tell();
+      }
+    },
+    { threshold: [0, 0.0001] },
+  );
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) return;
+    for (const element of [...due.keys()]) {
+      observer.unobserve(element);
+      observer.observe(element);
     }
   });
-  arrivals.observe(element);
+  return observer;
+}
+
+/**
+ * Marks a change once its element can be seen: at once, or when its tab opens, it scrolls into view,
+ * or the page shows. Returns a way to take the mark back while it still waits.
+ */
+export function markWhenSeen(element: Element, seen: () => void = () => {}): () => void {
+  if (typeof element.animate !== "function") return () => {};
+  for (const waiting of [...due.keys()]) if (!waiting.isConnected) drop(waiting);
+  const known = due.get(element);
+  const told = known ?? new Set();
+  told.add(seen);
+  if (!known) {
+    due.set(element, told);
+    (arrivals ??= watch()).observe(element);
+  }
+  return () => {
+    told.delete(seen);
+    if (told.size === 0 && due.get(element) === told) drop(element);
+  };
 }
 
 /**
@@ -46,7 +83,7 @@ function markWhenSeen(element: Element) {
  * With reduced motion the element is marked without moving.
  */
 export function playEffect(target: Element | null, effect: Effect): void {
-  if (!target || typeof target.animate !== "function") return;
+  if (!target?.isConnected || typeof target.animate !== "function") return;
   const changed = effect === "changed";
   let element = target;
   while (

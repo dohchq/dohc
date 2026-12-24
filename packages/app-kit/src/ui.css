@@ -685,6 +685,10 @@
     padding-left: 32px;
   }
 
+  .kit-table-frame {
+    border-radius: 8px;
+  }
+
   .kit-table-wrap {
     width: 100%;
     overflow-x: auto;
