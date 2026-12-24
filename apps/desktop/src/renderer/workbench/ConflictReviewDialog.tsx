@@ -199,7 +199,7 @@ function ConflictResolver(props: {
   names: readonly [source: string, target: string];
   pair?: { sourceVersionId: string; targetVersionId: string };
   expanded: boolean;
-  /// The file left the list while the person was writing a combined copy.
+  /// The question closed while the person was writing a combined copy.
   closed: boolean;
   onToggle: () => void;
   onDraft: (conflictId: string, draft: WorkspaceVersionConflict | null) => void;
@@ -590,8 +590,9 @@ export function ConflictList(props: {
   beginLineageOperation: () => Promise<() => void>;
   onWorkspaceStateChanged: () => void;
   conflicts: WorkspaceVersionConflict[];
-  // Files that left the list while the person was writing a combined copy.
-  closedDrafts: WorkspaceVersionConflict[];
+  // Files with an unsent combined copy that are not in `conflicts`. Their
+  // questions are closed only if the list has no more pages.
+  unlistedDrafts: WorkspaceVersionConflict[];
   onDraft: (conflictId: string, draft: WorkspaceVersionConflict | null) => void;
   hasMore: boolean;
   onLoadMore: () => Promise<void>;
@@ -607,8 +608,8 @@ export function ConflictList(props: {
   const [chosenId, setChosenId] = useState<string | null | undefined>(undefined);
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
-  const { closedDrafts, conflicts, onLoadMore } = props;
-  const cards = [...closedDrafts, ...conflicts];
+  const { conflicts, onLoadMore, unlistedDrafts } = props;
+  const cards = [...unlistedDrafts, ...conflicts];
   const openId = openConflictId(cards, chosenId);
   // The pending flag belongs to the loaded window: when the
   // window changes identity (a resolution replaced it, or a page appended),
@@ -648,7 +649,7 @@ export function ConflictList(props: {
           names={props.namesFor(conflict)}
           pair={props.pair}
           expanded={conflict.conflictId === openId}
-          closed={closedDrafts.includes(conflict)}
+          closed={!props.hasMore && unlistedDrafts.includes(conflict)}
           onDraft={props.onDraft}
           onToggle={() => setChosenId(conflict.conflictId === openId ? null : conflict.conflictId)}
           onResolved={props.onResolved}
@@ -950,17 +951,24 @@ export function ConflictReviewDialog(props: {
     });
   }, []);
   const conflicts = state.status === "ready" ? state.conflicts : [];
-  const closedDrafts = drafts.filter(
+  const unlistedDrafts = drafts.filter(
     (draft) => !conflicts.some((conflict) => conflict.conflictId === draft.conflictId),
   );
   const hasMoreConflicts = state.status === "ready" && state.nextAfterConflictId !== null;
+  // An answer or a reread can leave a file the person is writing about on a
+  // later page. Read on until the list shows it, or ends without it.
+  const seeksDraft = unlistedDrafts.length > 0 && hasMoreConflicts;
+  useEffect(() => {
+    // After a failed read the card stays open, and "Show more files" tries again.
+    if (seeksDraft) void loadMoreConflicts().catch(() => {});
+  }, [seeksDraft, loadMoreConflicts]);
   // A continuation with an empty window still means open conflicts exist —
   // the empty state and the close discipline must not read it as "all done".
   const anyOpen = conflicts.length > 0 || hasMoreConflicts;
   // Same close discipline as the merge dialog: while conflicts are open,
   // closing is explicit only — Escape must not discard a hand-written
   // combined copy.
-  const canCloseByEscape = state.status !== "ready" || (!anyOpen && closedDrafts.length === 0);
+  const canCloseByEscape = state.status !== "ready" || (!anyOpen && unlistedDrafts.length === 0);
 
   return (
     <Overlay onClose={() => (canCloseByEscape ? props.onClose() : undefined)}>
@@ -996,7 +1004,7 @@ export function ConflictReviewDialog(props: {
               }}
             />
           ) : null}
-          {state.status === "ready" && !anyOpen && closedDrafts.length === 0 ? (
+          {state.status === "ready" && !anyOpen && unlistedDrafts.length === 0 ? (
             <p
               data-testid="conflict-review-empty"
               className="m-0 text-[13px] leading-5 text-muted"
@@ -1005,14 +1013,14 @@ export function ConflictReviewDialog(props: {
               {state.resolvedAny ? "You chose a copy for every file." : "No files have two copies."}
             </p>
           ) : null}
-          {state.status === "ready" && conflicts.length + closedDrafts.length > 0 ? (
+          {state.status === "ready" && conflicts.length + unlistedDrafts.length > 0 ? (
             <ConflictList
               workspaceId={workspaceId}
               onError={props.onError}
               beginLineageOperation={props.beginLineageOperation}
               onWorkspaceStateChanged={props.onWorkspaceStateChanged}
               conflicts={conflicts}
-              closedDrafts={closedDrafts}
+              unlistedDrafts={unlistedDrafts}
               onDraft={onDraft}
               hasMore={hasMoreConflicts}
               onLoadMore={loadMoreConflicts}

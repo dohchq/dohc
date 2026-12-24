@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 // A file can change again while its question is open. Each answer names the
 // copies it was given to, so a newer one is never replaced unread.
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { WorkspaceVersionConflict } from "../../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -67,8 +67,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function open(conflict: ReturnType<typeof asked>) {
-  lists(conflict);
+function show() {
   render(
     <WorkspaceSessionProvider workspaceId="ws-1">
       <ConflictReviewDialog
@@ -79,7 +78,12 @@ async function open(conflict: ReturnType<typeof asked>) {
       />
     </WorkspaceSessionProvider>,
   );
-  await screen.findByTestId("version-conflict");
+  return screen.findByTestId("version-conflict");
+}
+
+async function open(conflict: ReturnType<typeof asked>) {
+  lists(conflict);
+  await show();
 }
 
 const press = (name: string) => fireEvent.click(screen.getByTestId(`version-conflict-${name}`));
@@ -170,6 +174,59 @@ it("keeps what a person wrote when the question closes by itself", async () => {
   expect(screen.getByDisplayValue(/Print 66/)).toBeTruthy();
   expect(screen.queryByTestId("version-conflict-apply-combined")).toBeNull();
 });
+
+it.each(["still asked about", "closed"])(
+  "reads on after another answer to learn if the file being written about is %s",
+  async (outcome) => {
+    const other = asked("other", { conflictId: "c-0", path: "other.md" });
+    const between = asked("between", { conflictId: "c-05", path: "between.md" });
+    const written = asked("first");
+    bridge.listWorkspaceVersionConflicts.mockImplementation(async ({ afterConflictId }) =>
+      afterConflictId === undefined
+        ? { conflicts: [other], nextAfterConflictId: "c-0" }
+        : { conflicts: [written], nextAfterConflictId: null },
+    );
+    await show();
+    fireEvent.click(screen.getByTestId("conflict-list-show-more"));
+    await waitFor(() => expect(screen.getAllByTestId("version-conflict")).toHaveLength(2));
+    const expand = (path: string) => {
+      const card = within(screen.getByRole("region", { name: `Conflict in ${path}` }));
+      const toggle = card.getByTestId("version-conflict-toggle");
+      if (toggle.getAttribute("aria-expanded") === "false") fireEvent.click(toggle);
+    };
+    expand("notes.md");
+    press("combine");
+    fireEvent.change(screen.getByTestId("version-conflict-combined-input"), {
+      target: { value: "Print 66.\n" },
+    });
+
+    let answerNextPage!: (page: object) => void;
+    bridge.listWorkspaceVersionConflicts.mockReturnValue(
+      new Promise((resolve) => {
+        answerNextPage = resolve;
+      }),
+    );
+    bridge.resolveWorkspaceVersionConflict.mockResolvedValueOnce({
+      conflicts: [between],
+      nextAfterConflictId: "c-05",
+    });
+    expand("other.md");
+    press("keep-current");
+    await screen.findByRole("region", { name: "Conflict in between.md" });
+    // Until the rest of the list is read, the question is not called closed.
+    expect(screen.queryByTestId("version-conflict-closed")).toBeNull();
+
+    const stillOpen = outcome === "still asked about";
+    answerNextPage({ conflicts: stillOpen ? [written] : [], nextAfterConflictId: null });
+    await waitFor(() => expect(screen.queryByTestId("conflict-list-show-more")).toBeNull());
+    expect(screen.queryByTestId("version-conflict-closed") === null).toBe(stillOpen);
+    expand("notes.md");
+    expect(screen.getByDisplayValue(/Print 66/)).toBeTruthy();
+    if (!stillOpen) return;
+    press("apply-combined");
+    await waitFor(() => expect(sent()).toEqual(["other", "first"]));
+  },
+);
 
 it.each([true, false])("leaves no text behind once a choice is applied (%s)", async (typed) => {
   await open(asked("first"));
