@@ -24,7 +24,7 @@ import {
   runCloudLogoutTransition,
   type CloudLogin,
 } from "../workspaces/cloudLogin";
-import { SIGN_IN_UNFINISHED } from "../workspaces/cloudConfiguration";
+import { SIGN_IN_UNFINISHED, signedInServerName } from "../workspaces/cloudConfiguration";
 import { chatShareSessionKey } from "../mainChatIpcHandlers";
 import {
   assertSyncEnrollmentCredentials,
@@ -391,7 +391,7 @@ export function registerCloudIpcHandlers<
     let saved: SyncStatusResult | null = null;
     // What the log says setup was doing when it stopped.
     let step = "sign-in";
-    let host = "";
+    let server = "";
     let alreadySyncs = false;
     const status = () => SyncStatusResult.parse(activity.getStatus(input.workspaceId));
     const afterSaving = (error: unknown) =>
@@ -430,7 +430,7 @@ export function registerCloudIpcHandlers<
           if (!credentials.relayUrl) {
             throw new Error("Sync requires a relay URL.");
           }
-          host = new URL(credentials.relayUrl).host;
+          server = signedInServerName(credentials);
           const retry = createSetupRetry({
             signal: operation.signal,
             assertCurrent: async () => {
@@ -567,7 +567,7 @@ export function registerCloudIpcHandlers<
     ).catch((error: unknown) => {
       if (!saved) {
         console.error(`[desktop] sync setup stopped: step=${step} ${failureCode(error)}`);
-        throw setupStopped(error, { host, alreadySyncs }) ?? error;
+        throw setupStopped(error, { server, alreadySyncs }) ?? error;
       }
       afterSaving(error);
       try {

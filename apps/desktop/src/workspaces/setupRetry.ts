@@ -136,18 +136,18 @@ function waitWords(milliseconds: number | undefined): string {
  */
 export function setupStopped(
   error: unknown,
-  input: { host: string; readOnly?: string; alreadySyncs?: boolean },
+  input: { server: string; readOnly?: string; alreadySyncs?: boolean },
 ): SyncSetupStoppedError | null {
   if (error instanceof SyncSetupStoppedError) return error;
   const kind = passing(error);
   if (kind === null) return null;
-  const { host } = input;
+  const { server } = input;
   const what =
     kind === "busy"
-      ? `${host} is busy`
+      ? `${server} is busy`
       : kind === "unreachable"
-        ? `it can't reach ${host}`
-        : `${host} had a problem`;
+        ? `it can't reach ${server}`
+        : `${server} had a problem`;
   const next = kind === "unreachable" ? "Check your connection" : waitWords(askedWait(error));
   const readOnly =
     input.readOnly === undefined ? "" : ` “${input.readOnly}” is read-only until then.`;

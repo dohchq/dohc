@@ -411,6 +411,55 @@ describe("CloudSyncSettings", () => {
     expect(bridgeMock.cloudEnableSync).toHaveBeenCalledOnce();
   });
 
+  it("keeps the reason beside the switch until sync is tried again", async () => {
+    const reason =
+      "dohc couldn't turn on sync because dohc Drive is busy. Wait a minute, then turn on sync again.";
+    bridgeMock.cloudEnableSync.mockRejectedValueOnce(new Error(reason));
+    const settings = cloud(SIGNED_IN);
+    const page = (status: CloudStatusResult) => (
+      <CloudSyncSettings workspaceId="ws-1" cloud={{ ...settings, status }} />
+    );
+    const { rerender } = render(page(SIGNED_IN));
+
+    fireEvent.click(syncSwitch());
+    // The notice can be replaced by the next failure's, so the row says it too.
+    expect((await screen.findByTestId("cloud-sync-stopped")).textContent).toBe(reason);
+    expect(settings.onError).toHaveBeenCalledOnce();
+    expect(syncSwitch().getAttribute("aria-checked")).toBe("false");
+
+    fireEvent.click(syncSwitch());
+    await waitFor(() => expect(syncSwitch().getAttribute("aria-checked")).toBe("true"));
+    expect(screen.queryByTestId("cloud-sync-stopped")).toBeNull();
+
+    // An old reason doesn't come back when sync is paused later.
+    rerender(page(SYNCED));
+    rerender(page({ ...SIGNED_IN, syncPause: PAUSE_BY_YOU }));
+    expect(screen.getByTestId("cloud-sync-paused")).toBeTruthy();
+    expect(screen.queryByTestId("cloud-sync-stopped")).toBeNull();
+  });
+
+  it.each(["another account", "another workspace"])(
+    "drops the reason when the page shows %s",
+    async (next) => {
+      bridgeMock.cloudEnableSync.mockRejectedValueOnce(new Error("dohc Drive had a problem."));
+      const settings = cloud({ ...SIGNED_IN, sessionKey: "owner" });
+      const { rerender } = render(<CloudSyncSettings workspaceId="ws-1" cloud={settings} />);
+      fireEvent.click(syncSwitch());
+      await screen.findByTestId("cloud-sync-stopped");
+      rerender(
+        next === "another account" ? (
+          <CloudSyncSettings
+            workspaceId="ws-1"
+            cloud={{ ...settings, status: { ...SIGNED_IN, sessionKey: "other" } }}
+          />
+        ) : (
+          <CloudSyncSettings workspaceId="ws-2" cloud={settings} />
+        ),
+      );
+      expect(screen.queryByTestId("cloud-sync-stopped")).toBeNull();
+    },
+  );
+
   // Disconnect reaches every workspace, so its failure goes through the
   // installation-wide report, never the workspace-guarded one. The shell's
   // tests follow it through a workspace switch.

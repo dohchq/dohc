@@ -7,6 +7,14 @@ export function serverDisplayName(origin: string): string | null {
   return origin === DRIVE_SERVER_ORIGIN ? "dohc Drive" : null;
 }
 
+// How a message names the server this sign-in syncs with.
+export function signedInServerName(credentials: { serverUrl: string; relayUrl?: string }): string {
+  return (
+    serverDisplayName(new URL(credentials.serverUrl).origin) ??
+    new URL(credentials.relayUrl ?? credentials.serverUrl).host
+  );
+}
+
 export const DRIVE_CONNECTION_FAILED = "Could not connect to dohc Drive.";
 
 // The sign-in is saved, but main failed while changing over to it.

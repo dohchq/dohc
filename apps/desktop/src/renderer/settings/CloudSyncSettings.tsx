@@ -148,6 +148,9 @@ export function CloudSyncSettings(props: {
   } | null>(null);
   // Turning sync on was refused because the server doesn't have this workspace.
   const [refusedNotOnServer, setRefusedNotOnServer] = useState(false);
+  // Why turning sync on failed. Other failures can take the place of its toast,
+  // so the row keeps the reason until the next try.
+  const [stopped, setStopped] = useState<string | null>(null);
   const passphrasePurpose = prompt?.purpose ?? null;
   const [passphrase, setPassphrase] = useState("");
   const [drive, setDrive] = useState<DriveSignIn>({ kind: "idle" });
@@ -172,6 +175,7 @@ export function CloudSyncSettings(props: {
     setPassphrase("");
     setDrive({ kind: "idle" });
     setRefusedNotOnServer(false);
+    setStopped(null);
   }, [props.workspaceId]);
   useEffect(() => setChanged(null), [status, props.workspaceId]);
   useLayoutEffect(() => {
@@ -185,6 +189,7 @@ export function CloudSyncSettings(props: {
     setPrompt(null);
     setPassphrase("");
     setRefusedNotOnServer(false);
+    setStopped(null);
   }, [status?.settled, status?.connected, status?.sessionKey]);
 
   const sync: WorkspaceSync = changed ?? {
@@ -193,6 +198,9 @@ export function CloudSyncSettings(props: {
     workspaceSecretState: status?.workspaceSecretState ?? "none",
     ...(status?.syncPause ? { syncPause: status.syncPause } : {}),
   };
+  useEffect(() => {
+    if (sync.workspaceSynced) setStopped(null);
+  }, [sync.workspaceSynced]);
   // Sync is on, but nothing syncs. A switch can only read on or off, so the
   // row offers Try again, or Sign in again, and Pause sync in its place.
   const unconfirmed = sync.workspaceSynced && !sync.workspaceSyncConnected;
@@ -248,6 +256,7 @@ export function CloudSyncSettings(props: {
     setSyncBusy("enable");
     setSyncError(null);
     setRefusedNotOnServer(false);
+    setStopped(null);
     const keepAgain = stopKeepingEngineDocs(props.workspaceId);
     try {
       await bridge().cloudEnableSync({
@@ -301,8 +310,10 @@ export function CloudSyncSettings(props: {
       // it leaves with the toast and Notices row every operational failure
       // uses. So does any failure that arrives after the page closed. Its
       // retry then opens the page again.
+      const words = ipcErrorMessage(cause, "dohc could not enable sync for this workspace.");
+      if (here() && !sync.workspaceSynced) setStopped(words);
       cloud.onError({
-        message: ipcErrorMessage(cause, "dohc could not enable sync for this workspace."),
+        message: words,
         cause,
         serverUrl: null,
         retry: () => {
@@ -644,6 +655,11 @@ export function CloudSyncSettings(props: {
                 >
                   <TriangleAlert size={12} aria-hidden className="mt-0.5 shrink-0" />
                   <span>{expired ? SYNC_SIGN_IN_EXPIRED : SYNC_UNCONFIRMED_ACCOUNT}</span>
+                </span>
+              ) : stopped !== null && syncBusy === null && !sync.workspaceSynced ? (
+                <span data-testid="cloud-sync-stopped" className="flex gap-1 text-danger">
+                  <TriangleAlert size={12} aria-hidden className="mt-0.5 shrink-0" />
+                  <span>{stopped}</span>
                 </span>
               ) : syncPause || needsServer ? (
                 <>

@@ -8,7 +8,7 @@ import { CHANNELS } from "./channels";
 import { workspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sync";
 import { syncPauseFor } from "../workspaces/syncPauseFor";
 import { createWorkspaceSyncStop } from "../workspaces/stopWorkspaceSync";
-import { SIGN_IN_UNFINISHED } from "../workspaces/cloudConfiguration";
+import { DRIVE_SERVER_ORIGIN, SIGN_IN_UNFINISHED } from "../workspaces/cloudConfiguration";
 import { registerCloudIpcHandlers } from "./cloudIpc";
 import { usageEventFor } from "../telemetry/telemetry";
 import { workspaceSyncOperations, type SyncStatusResult } from "./bridgeContract";
@@ -758,6 +758,18 @@ describe("registered cloud handlers", () => {
         );
       },
     );
+
+    it("names dohc Drive, not its address", async () => {
+      const h = await failing("claim", busy, 20);
+      const drive = { ...credentials, serverUrl: DRIVE_SERVER_ORIGIN };
+      h.cache.set(drive);
+      h.login.credentials.mockResolvedValue(drive);
+      const result = expect(
+        h.invoke(CHANNELS.cloudEnableSync, { workspaceId: "existing" }),
+      ).rejects.toThrow("dohc couldn't turn on sync because dohc Drive is busy.");
+      await vi.runAllTimersAsync();
+      await result;
+    });
 
     it("says what failed when a home that already syncs only changes its passphrase", async () => {
       const h = await failing("key upload", busy, 20);

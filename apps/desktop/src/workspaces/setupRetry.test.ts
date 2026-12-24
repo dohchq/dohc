@@ -98,7 +98,7 @@ describe("a request of sync setup", () => {
     const { outcome, tries } = run([error]);
     expect(await outcome).toEqual({ error, at: 0 });
     expect(tries).toEqual([0]);
-    expect(setupStopped(error, { host })).toBeNull();
+    expect(setupStopped(error, { server: host })).toBeNull();
   });
 
   it("ends with the last failure when 30 seconds of tries don't help", async () => {
@@ -138,7 +138,7 @@ describe("a request of sync setup", () => {
       const { outcome, tries } = run([error]);
       expect(await outcome).toEqual({ error, at: 0 });
       expect(tries).toEqual([0]);
-      expect(setupStopped(error, { host })?.message).toBe(
+      expect(setupStopped(error, { server: host })?.message).toBe(
         `dohc couldn't turn on sync because ${host} is busy. ${words}, then turn on sync again.`,
       );
     },
@@ -170,7 +170,7 @@ describe("a request of sync setup", () => {
 
 it("says why setup stopped, what to do, and which Collection can't change until it moves", () => {
   const words = (error: unknown, readOnly?: string) =>
-    setupStopped(error, { host, ...(readOnly ? { readOnly } : {}) })?.message;
+    setupStopped(error, { server: host, ...(readOnly ? { readOnly } : {}) })?.message;
   expect(words(new CollectionMoveUnfinishedError(host, { cause: refused(429) }), "Tasks")).toBe(
     `dohc couldn't turn on sync because ${host} is busy. Wait a minute, then turn on sync again. “Tasks” is read-only until then.`,
   );
