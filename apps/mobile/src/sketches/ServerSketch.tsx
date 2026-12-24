@@ -308,12 +308,13 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     // A Save under way decides what this read is compared with, and its answer replaces it.
     // Under another screen it waits: the same sketch open there may have kept more changes than this canvas has.
     if (!answered || edit.saving || mutating || covered) return;
-    // Once the server has answered, a sketch stays as editable as it was then.
+    // Once the server has answered, a sketch stays the file it was, and as editable. Its web view may have a stroke
+    // that this screen hasn't heard of yet.
     if (
       fresh &&
       (viewState.value === takenRef.current ||
-        (viewState.value.objectId === activeScene.objectId &&
-          viewState.value.readOnly !== activeScene.readOnly))
+        viewState.value.objectId !== activeScene.objectId ||
+        viewState.value.readOnly !== activeScene.readOnly)
     )
       return;
     // Another file at the path, or one that can't be edited now, waits until nothing here is unsaved.
@@ -517,7 +518,8 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   }, [keepDraft, keepsDraft]);
 
   const discardConflicts = useCallback(() => {
-    if (!sceneRef.current) return;
+    // A Save under way may already have sent them.
+    if (!sceneRef.current || saveAbortRef.current?.signal.aborted === false) return;
     saveAttemptRef.current = null;
     discardDraft();
     sendScene(sceneRef.current, "__dohcSketchApplySaved", true, { draft: null, keeps: keepsDraft });
@@ -699,8 +701,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
           key: "conf",
           icon: "lock" as const,
           text: workspaceWords.sketchSaveConflict(edit.conflicts.length),
-          // A Save under way may already have sent them.
-          action: edit.saving ? undefined : documentWords.discardEdits,
+          action: documentWords.discardEdits,
           onAction: edit.saving ? undefined : discardConflicts,
         }
       : null,

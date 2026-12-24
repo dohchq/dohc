@@ -363,7 +363,11 @@ function SketchCanvas() {
       }
       setSaved(saved);
       if (dirty) post("dirty", { dirty, conflicts });
-      else if (edited) loadedAs(false);
+      else if (edited) {
+        // As in `onChange`, the host hears first that nothing is left to keep.
+        if (saved.turn !== null) post("draft", { turn: saved.turn, ...saved.kept });
+        loadedAs(false);
+      }
       appStateRef.current = appStateKey;
       addNewFiles(api, scene.files);
       api.updateScene({

@@ -551,19 +551,29 @@ it("can't discard changes that a Save is already sending", async () => {
   expect(world.actions.get(strip)).toBeTypeOf("function");
   let answer = () => {};
   server.slow = new Promise((resolve) => (answer = resolve));
-  await live(() => world.save?.());
+  const discard = world.actions.get(strip);
+  await live(() => {
+    world.save?.();
+    // A tap that came before the Save had rendered.
+    discard?.();
+  });
+  expect(kept()).toEqual([["sketch", ["shape"]]]);
   expect(world.actions.get(strip)).toBeUndefined();
   answer();
   await settle();
   expect(server.saved).toEqual([["shape"]]);
 });
 
-it("shows a file that replaced the sketch after the server had answered", async () => {
-  await launch();
+it("keeps a stroke it hasn't heard of when another file replaces the sketch", async () => {
+  const open = await launch();
+  // Drawn, but the web view's message is still on its way.
+  open.strokes = [theirs("stroke", 1)];
   server.objectId = "another";
   await editElsewhere(theirs("theirs", 1));
-  const opened = await page();
-  expect(opened.handed?.elements.map((e) => e.id)).toEqual(["theirs"]);
+  expect(sketchPool.state().editors.map(({ id }) => id)).toEqual([open.id]);
+  await act(async () => open.postDraft(open.handed!.turn));
+  await settle();
+  expect(kept()).toEqual([["sketch", ["stroke"]]]);
 });
 
 it("says again that pictures are missing only when their number changes", async () => {
