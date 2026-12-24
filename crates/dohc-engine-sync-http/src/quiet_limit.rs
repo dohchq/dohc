@@ -68,7 +68,8 @@ mod tests {
     use crate::{HttpRelayTransport, configured_agent};
     use dohc_engine_storage::hex_sha256;
     use dohc_engine_sync::{
-        BlobDownloadBatchRequest, BlobDownloadBatchResponse, BlobDownloadSpec, RelayError,
+        BlobDownloadBatchRequest, BlobDownloadBatchResponse, BlobDownloadSpec, BlobUploadRequest,
+        RelayError,
     };
     use std::io::{Read, Write};
     use std::net::TcpListener;
@@ -80,6 +81,19 @@ mod tests {
     const PIECE_EVERY: Duration = Duration::from_millis(1_200);
     const PIECES: usize = 4;
     const PIECE: &[u8] = &[7; 1024];
+
+    fn transport(url: String) -> HttpRelayTransport {
+        let mut transport =
+            HttpRelayTransport::new_insecure_loopback_for_tests(url, "token").unwrap();
+        transport.agent = configured_agent(
+            TIMEOUT,
+            true,
+            None,
+            &transport.endpoint_key,
+            &transport.relay_accepts_gzip_request,
+        );
+        transport
+    }
 
     /// A transport, and the request for a file of `PIECES` from a server
     /// that sends `pieces` of them and then nothing.
@@ -106,15 +120,7 @@ mod tests {
             // Silent until the other side gives up.
             let _ = stream.read(&mut [0]);
         });
-        let mut transport =
-            HttpRelayTransport::new_insecure_loopback_for_tests(url, "token").unwrap();
-        transport.agent = configured_agent(
-            TIMEOUT,
-            true,
-            None,
-            &transport.endpoint_key,
-            &transport.relay_accepts_gzip_request,
-        );
+        let transport = transport(url);
         let request = BlobDownloadBatchRequest {
             workspace_id: "ws".into(),
             replication_epoch: "epoch".into(),
@@ -158,5 +164,100 @@ mod tests {
         assert_eq!(only(file), Err(RelayError::Partitioned));
         let took = started.elapsed();
         assert!(took >= TIMEOUT && took < TIMEOUT * 5, "{took:?}");
+    }
+
+    /// Far more than the sockets between the two sides hold.
+    const UPLOAD: usize = 16 * 1024 * 1024;
+
+    /// A transport, a file, and a server that takes `UPLOAD` in a little over
+    /// two timeouts, but stops reading after `takes` bytes. It answers what it
+    /// was sent whole.
+    fn slow_server(takes: usize) -> (HttpRelayTransport, BlobUploadRequest) {
+        let mut state = 1_u32;
+        let bytes = std::iter::repeat_with(|| {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (state >> 24) as u8
+        });
+        let bytes: Vec<u8> = bytes.take(UPLOAD).collect();
+        let request = BlobUploadRequest {
+            workspace_id: "ws".into(),
+            replication_epoch: "epoch".into(),
+            stream_identity: "stream".into(),
+            sha256: hex_sha256(&bytes),
+            bytes,
+        };
+        let sha256 = request.sha256.clone();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                head.push(byte[0]);
+            }
+            let head = String::from_utf8(head).unwrap().to_lowercase();
+            assert!(
+                head.contains(&format!("content-length: {UPLOAD}\r\n")),
+                "{head}"
+            );
+            assert!(!head.contains("transfer-encoding"), "{head}");
+            let began = Instant::now();
+            let mut taken = Vec::new();
+            let mut piece = vec![0; 64 * 1024];
+            while taken.len() < takes {
+                let Ok(read @ 1..) = stream.read(&mut piece) else {
+                    return;
+                };
+                taken.extend_from_slice(&piece[..read]);
+                let due = TIMEOUT.mul_f64(2.2 * taken.len() as f64 / UPLOAD as f64);
+                std::thread::sleep(due.saturating_sub(began.elapsed()));
+            }
+            if takes < UPLOAD {
+                // Holds the connection open and takes nothing.
+                std::thread::sleep(TIMEOUT * 6);
+                return;
+            }
+            assert_eq!(hex_sha256(&taken), sha256);
+            let body = r#"{"ok":true}"#;
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(answer.as_bytes()).unwrap();
+        });
+        (transport(url), request)
+    }
+
+    #[test]
+    fn a_file_that_keeps_moving_is_sent_past_the_time_a_request_has() {
+        let (transport, request) = slow_server(UPLOAD);
+        let started = Instant::now();
+        let sent = transport.upload_file_cancellable(&request, || false);
+        assert_eq!(sent, Ok(()));
+        assert!(started.elapsed() > TIMEOUT * 2, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn an_upload_that_stops_moving_or_is_cancelled_fails_soon() {
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                let (transport, request) = slow_server(UPLOAD / 8);
+                let started = Instant::now();
+                let sent = transport.upload_file_cancellable(&request, || false);
+                assert_eq!(sent, Err(RelayError::Partitioned));
+                let took = started.elapsed();
+                assert!(took >= TIMEOUT && took < TIMEOUT * 4, "{took:?}");
+            });
+            scope.spawn(|| {
+                let (transport, request) = slow_server(UPLOAD);
+                let started = Instant::now();
+                let cancelled = || started.elapsed() > TIMEOUT / 3;
+                let sent = transport.upload_file_cancellable(&request, cancelled);
+                assert_eq!(sent, Err(RelayError::Partitioned));
+                assert!(started.elapsed() < TIMEOUT, "{:?}", started.elapsed());
+            });
+        });
     }
 }

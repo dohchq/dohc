@@ -950,6 +950,7 @@ fn relay_outcome_json(outcome: RelayOperationOutcome) -> Result<Value, WireError
         RelayOperationOutcome::HostedPass { .. }
         | RelayOperationOutcome::PullFetched(_)
         | RelayOperationOutcome::FilesArriving
+        | RelayOperationOutcome::FileSending
         | RelayOperationOutcome::PullRetry
         | RelayOperationOutcome::HostedCursorCommitted { .. } => {
             return Err(WireError::new(
@@ -1354,6 +1355,9 @@ impl EngineService {
         let mut outcome = self
             .relay_execute(ctx, &open, configuration, push()?, "sync.push")
             .await?;
+        if matches!(outcome, RelayOperationOutcome::FileSending) {
+            return Ok(json!({ "fileSending": true }));
+        }
         // A push can be what makes enrollment ready. The sweep inside it left
         // each open document to its session. Claim those now, then request a
         // fresh push budget for the newly queued bytes.

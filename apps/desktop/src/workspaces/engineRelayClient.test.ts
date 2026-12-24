@@ -834,6 +834,18 @@ describe("EngineRelayClient", () => {
     };
   }
 
+  it("answers a push whose file is still on its way as unfinished", async () => {
+    const daemon = new MockDaemon((request) =>
+      request.method === "sync.push" ? { fileSending: true } : undefined,
+    );
+    const { sessions, client } = await harness(daemon);
+    try {
+      expect(await client.push()).toMatchObject({ pushed: 0, hasMore: true, fileSending: true });
+    } finally {
+      await sessions.closeAll();
+    }
+  });
+
   it("goes on fetching while large files arrive, and applies only the finished page", async () => {
     let stages = 0;
     const daemon = new MockDaemon((request) =>

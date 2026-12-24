@@ -797,6 +797,33 @@ describe("relaySyncEngine", () => {
       await sync.stop();
     });
 
+    it("waits for a file that takes many pushes, receives meanwhile, and keeps what is known", async () => {
+      const sending = { ...more, pushed: 0, fileSending: true as const };
+      const declined = { versionId: "main", objectId: "big", path: "big.md" };
+      const sync = engine({ capture: capture() });
+      pushMock.mockResolvedValueOnce({
+        ...more,
+        sharingDeclined: [declined] as unknown as (typeof more)["sharingDeclined"],
+      });
+      await sync.start();
+      pullMock.mockClear();
+      for (let push = 0; push < 12; push += 1) pushMock.mockResolvedValueOnce(sending);
+      const received = vi.fn(async () => {
+        expect(sync.snapshot().uploadedChangeCount).toBe(500);
+        return pullResult();
+      });
+      for (let pull = 0; pull < 12; pull += 1) pullMock.mockImplementationOnce(received);
+      const drained = sync.drainRecorded();
+      while (received.mock.calls.length < 12) {
+        expect(sync.snapshot().sharingDeclined).toEqual([declined]);
+        await vi.advanceTimersByTimeAsync(0);
+      }
+      await drained;
+      expect(sync.snapshot()).toMatchObject({ pendingChangeCount: 0, sharingDeclined: [] });
+      expect(sync.snapshot().syncFailure).toBeNull();
+      await sync.stop();
+    });
+
     it("drains until a push leaves nothing behind, and refuses once sync stopped", async () => {
       const sync = engine({ capture: capture() });
       await sync.start();

@@ -190,7 +190,13 @@ const DRAIN_EMPTY_PASS_LIMIT = 8;
 // failure still gets the longer waits.
 const MAX_UNREACHABLE_WAIT_MS = 30_000;
 
-type PushOutcome = { ran?: boolean; hasMore: boolean; sent?: number; held?: number };
+type PushOutcome = {
+  ran?: boolean;
+  hasMore: boolean;
+  sent?: number;
+  held?: number;
+  fileSending?: boolean;
+};
 
 // While another computer listens, the first edit uploads at once and steady
 // edits follow at this pace. Each upload makes that computer pull.
@@ -431,6 +437,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
 
   async function pushOnce() {
     const result = await pushWithIdentity({ push: () => operations.push(), claim });
+    // What the last push said is held or declined still stands.
+    if (result.fileSending) return { ...result, ownerAdmissionPending, sharingDeclined };
     const held = result.ownerAdmissionPending.some((pending) => pending.historyHeld);
     const hasMore = result.hasMore && !held;
     uploadedChangeCount = hasMore && result.pushed > 0 ? uploadedChangeCount + result.pushed : 0;
@@ -457,7 +465,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
           lastWatchedStart = Date.now();
           const pushed = await pushOnce();
           countOwnAppends(pushed.pushed);
-          watchedDirty ||= pushed.pushed > 0 && pushed.hasMore;
+          watchedDirty ||= pushed.fileSending || (pushed.pushed > 0 && pushed.hasMore);
           watchedPushPaused = pushed.pushed === 0 && !watchedDirty;
           // A push reports every decline that stands, so one it leaves out has cleared.
           sharingDeclined = mergeSharingDeclined(pushed.sharingDeclined);
@@ -687,6 +695,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       if (pushed) {
         pushed.ran = true;
         pushed.hasMore = result.hasMore;
+        pushed.fileSending = result.fileSending === true;
         pushed.sent = (pushed.sent ?? 0) + result.pushed;
         pushed.held = result.ownerAdmissionPending.length;
       }
@@ -1072,10 +1081,17 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
           throw new Error(
             "dohc could not send changes to your server because sync stopped for this workspace.",
           );
-        const pushed = { ran: false, hasMore: true, sent: 0, held: 0 };
+        const pushed: PushOutcome & { sent: number; held: number } = {
+          ran: false,
+          hasMore: true,
+          sent: 0,
+          held: 0,
+        };
         await runPass(true, false, undefined, pushed);
         if (!pushed.ran) continue;
-        emptyPasses = pushed.hasMore && pushed.sent === 0 ? emptyPasses + 1 : 0;
+        // A file on its way is progress. One that stops moving fails the pass.
+        emptyPasses =
+          pushed.hasMore && pushed.sent === 0 && !pushed.fileSending ? emptyPasses + 1 : 0;
         if (emptyPasses === DRAIN_EMPTY_PASS_LIMIT)
           throw new Error(
             `dohc could not send changes to your server. It took none of them ${DRAIN_EMPTY_PASS_LIMIT} times in a row and said more were waiting.`,

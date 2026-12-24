@@ -192,7 +192,7 @@ pub(super) fn hold_clock() -> std::sync::mpsc::Sender<()> {
 
 /// Runs `work` while virtual time passes, but only once the actor has done
 /// what it was given.
-async fn as_time_passes<T>(actor: &ActorHandle, work: impl Future<Output = T>) -> T {
+pub(super) async fn as_time_passes<T>(actor: &ActorHandle, work: impl Future<Output = T>) -> T {
     let mut work = std::pin::pin!(work);
     loop {
         let tick = async {
@@ -422,7 +422,7 @@ async fn a_film_and_photos_arrive_over_a_slow_link() {
 }
 
 /// Lets a second pass without asking the actor for anything.
-async fn a_second_passes() {
+pub(super) async fn a_second_passes() {
     for _ in 0..20 {
         for _ in 0..20 {
             tokio::task::yield_now().await;
@@ -629,7 +629,7 @@ async fn a_download_that_hears_the_stop_first_answers_that_the_server_is_away() 
             let (link, pulls) = (Arc::clone(&link), pulls.clone());
             async move {
                 if matches!(request, RelayIoRequest::DownloadFile(_)) {
-                    pulls.stop_downloads();
+                    pulls.stop_files();
                     assert!(token.is_cancelled());
                     return Err(relay_io_cancelled());
                 }

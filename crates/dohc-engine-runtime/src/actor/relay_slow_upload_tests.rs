@@ -1,0 +1,286 @@
+//! Files that cross a link too slow for one push, sent the way the app does:
+//! 30 seconds a push, and the next one at once.
+use super::super::relay_slow_link_tests::{a_second_passes, as_time_passes, hold_clock};
+use super::*;
+use crate::ActorHandle;
+use std::time::Duration;
+use tokio::time::Instant;
+
+const KIB: usize = 1024;
+/// The app's deadline for one push.
+const DEADLINE: Duration = Duration::from_secs(30);
+
+/// A relay behind a link that carries `bytes_a_second`, shared in turn by
+/// whatever is being uploaded.
+struct SlowLink {
+    relay: Mutex<Relay>,
+    bytes_a_second: usize,
+    link: tokio::sync::Mutex<()>,
+    carried: Mutex<usize>,
+    /// What the next single upload answers, once its bytes are here.
+    refusal: Mutex<Option<RelayError>>,
+}
+
+impl SlowLink {
+    fn new(bytes_a_second: usize) -> Arc<Self> {
+        Arc::new(Self {
+            relay: Mutex::default(),
+            bytes_a_second,
+            link: tokio::sync::Mutex::default(),
+            carried: Mutex::default(),
+            refusal: Mutex::default(),
+        })
+    }
+
+    async fn carry(&self, mut bytes: usize) {
+        while bytes > 0 {
+            let _turn = self.link.lock().await;
+            let chunk = bytes.min(self.bytes_a_second / 4);
+            let took = chunk as f64 / self.bytes_a_second as f64;
+            tokio::time::sleep(Duration::from_secs_f64(took)).await;
+            *self.carried.lock().unwrap() += chunk;
+            bytes -= chunk;
+        }
+    }
+
+    async fn answer(&self, request: RelayIoRequest) -> Result<RelayIoResponse, RelayError> {
+        match &request {
+            RelayIoRequest::UploadBlob(upload) => {
+                self.carry(upload.bytes.len()).await;
+                if let Some(refusal) = self.refusal.lock().unwrap().take() {
+                    return Err(refusal);
+                }
+            }
+            RelayIoRequest::UploadBlobs(uploads) => {
+                let bytes = uploads.iter().map(|upload| upload.bytes.len()).sum();
+                self.carry(bytes).await;
+            }
+            _ => {}
+        }
+        Ok(self.relay.lock().unwrap().answer(&request))
+    }
+
+    fn sent(&self) -> usize {
+        self.relay.lock().unwrap().ops.len()
+    }
+}
+
+struct Home {
+    _scratch: ScratchDir,
+    path: std::path::PathBuf,
+    supervisor: WorkspaceSupervisor,
+    actor: ActorHandle,
+    link: Arc<SlowLink>,
+}
+
+/// A home with one change for each of `files`, given by their sizes.
+fn home(files: &[usize], bytes_a_second: usize) -> Home {
+    let (scratch, path, mut store) = fixture_with_files(0);
+    for (at, bytes) in files.iter().enumerate() {
+        let mut content = vec![at as u8; *bytes];
+        content[0] = 200;
+        append_file_bytes(&mut store, at, &format!("moment-{at}"), content);
+    }
+    drop(store);
+    let supervisor = WorkspaceSupervisor::new();
+    let actor = supervisor.open(&path, 1_100).unwrap().actor;
+    Home {
+        _scratch: scratch,
+        path,
+        supervisor,
+        actor,
+        link: SlowLink::new(bytes_a_second),
+    }
+}
+
+type Pushed = Result<RelayOperationOutcome, RuntimeError>;
+
+impl Home {
+    /// Pushes for `account`, or for none that is named.
+    async fn push_as(&self, account: Option<&str>) -> Pushed {
+        let link = Arc::clone(&self.link);
+        let account = account.map(|token| RelayConfiguration {
+            base_url: "https://relay.example".into(),
+            socket_path: None,
+            bearer_token: token.into(),
+            #[cfg(debug_assertions)]
+            allow_insecure_loopback_for_tests: false,
+        });
+        let push = self.actor.relay_with_io(
+            AnsweredBy {
+                native_settlements: false,
+                account,
+            },
+            push_operation(),
+            LeaseRegistry::default(),
+            CancellationToken::new(),
+            None,
+            move |request, _token| {
+                let link = Arc::clone(&link);
+                async move { link.answer(request).await }
+            },
+        );
+        let began = Instant::now();
+        let pushed = as_time_passes(&self.actor, push).await;
+        let took = began.elapsed();
+        assert!(took < DEADLINE, "the app gave up long before {took:?}");
+        pushed
+    }
+
+    async fn push(&self) -> Pushed {
+        self.push_as(None).await
+    }
+
+    async fn push_until_sent(&self, account: Option<&str>) {
+        let began = Instant::now();
+        loop {
+            let pushed = self.push_as(account).await;
+            if !still_sending(&pushed) {
+                pushed.unwrap();
+                return;
+            }
+            assert!(began.elapsed() < Duration::from_secs(200));
+        }
+    }
+
+    async fn wait(&self, seconds: u64) {
+        let slept = tokio::time::sleep(Duration::from_secs(seconds));
+        as_time_passes(&self.actor, slept).await;
+    }
+
+    /// Whether the file is still on its way.
+    async fn sends(&self) -> bool {
+        a_second_passes().await;
+        let before = *self.link.carried.lock().unwrap();
+        a_second_passes().await;
+        *self.link.carried.lock().unwrap() > before
+    }
+}
+
+fn still_sending(pushed: &Pushed) -> bool {
+    matches!(pushed, Ok(RelayOperationOutcome::FileSending))
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_file_that_needs_minutes_is_sent_once_and_changes_before_it_go_first() {
+    let _held = hold_clock();
+    let files = [KIB, 8 * KIB * KIB, KIB];
+    let home = home(&files, 64 * KIB);
+    let began = Instant::now();
+    let mut sent = Vec::new();
+    loop {
+        let more = match home.push().await {
+            Ok(RelayOperationOutcome::FileSending) => true,
+            Ok(RelayOperationOutcome::Sync(SyncPassOutcome::Complete { has_more, .. })) => has_more,
+            other => panic!("{other:?}"),
+        };
+        sent.push(home.link.sent());
+        if !more {
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(200), "{sent:?}");
+    }
+    assert_eq!(sent.first(), Some(&1), "{sent:?}");
+    assert_eq!(sent.last(), Some(&3), "{sent:?}");
+    let bytes: usize = files.iter().sum();
+    assert_eq!(*home.link.carried.lock().unwrap(), bytes);
+    home.supervisor.close(&home.path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_that_failed_between_two_pushes_fails_the_next_and_starts_over() {
+    let _held = hold_clock();
+    let home = home(&[2 * KIB * KIB], 64 * KIB);
+    *home.link.refusal.lock().unwrap() = Some(RelayError::ServerBusy);
+    assert!(still_sending(&home.push().await));
+    home.wait(30).await;
+    let pushed = home.push().await;
+    assert!(
+        matches!(pushed, Err(RuntimeError::Relay(RelayError::ServerBusy))),
+        "{pushed:?}"
+    );
+    assert!(still_sending(&home.push().await));
+    home.push_until_sent(None).await;
+    assert_eq!(home.link.sent(), 1);
+    home.supervisor.close(&home.path).unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn two_pushes_at_once_send_a_file_once() {
+    let _held = hold_clock();
+    let home = home(&[2 * KIB * KIB], 64 * KIB);
+    let (one, two) = tokio::join!(home.push(), home.push());
+    assert!(
+        still_sending(&one) && still_sending(&two),
+        "{one:?} {two:?}"
+    );
+    home.push_until_sent(None).await;
+    assert_eq!(home.link.sent(), 1);
+    assert_eq!(*home.link.carried.lock().unwrap(), 2 * KIB * KIB);
+    home.supervisor.close(&home.path).unwrap();
+}
+
+/// Whether the file is still on its way after `then` ran, once one push began it.
+async fn goes_on_after(then: impl AsyncFnOnce(&Home)) -> bool {
+    let _held = hold_clock();
+    let home = home(&[10 * KIB * KIB], 32 * KIB);
+    let pushed = home.push_as(Some("one")).await;
+    assert!(still_sending(&pushed), "{pushed:?}");
+    then(&home).await;
+    home.sends().await
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_stops_once_no_push_comes_for_it() {
+    assert!(goes_on_after(async |home| home.wait(60).await).await);
+    assert!(!goes_on_after(async |home| home.wait(150).await).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_stops_when_the_home_closes() {
+    let closes = async |home: &Home| {
+        home.supervisor.close(&home.path).unwrap();
+    };
+    assert!(!goes_on_after(closes).await);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_starts_over_for_another_account() {
+    for (token, uploads) in [("one", 1), ("two", 2)] {
+        let _held = hold_clock();
+        let home = home(&[2 * KIB * KIB], 64 * KIB);
+        assert!(still_sending(&home.push_as(Some("one")).await));
+        let before = *home.link.carried.lock().unwrap();
+        home.push_until_sent(Some(token)).await;
+        let first = if uploads == 1 { 0 } else { before };
+        assert_eq!(
+            *home.link.carried.lock().unwrap(),
+            first + 2 * KIB * KIB,
+            "{token}"
+        );
+        home.supervisor.close(&home.path).unwrap();
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_upload_stops_when_the_server_refuses_the_sign_in() {
+    let refused = async |home: &Home| {
+        let fetch = home.actor.relay_with_io(
+            AnsweredBy::default(),
+            RelayOperation::FetchPull {
+                workspace_id: WORKSPACE.into(),
+                settle_repairs: false,
+            },
+            LeaseRegistry::default(),
+            CancellationToken::new(),
+            None,
+            |_request, _token| async { Err(RelayError::Unauthorized) },
+        );
+        let fetched = as_time_passes(&home.actor, fetch).await;
+        assert!(
+            matches!(fetched, Err(RuntimeError::Relay(RelayError::Unauthorized))),
+            "{fetched:?}"
+        );
+    };
+    assert!(!goes_on_after(refused).await);
+}
