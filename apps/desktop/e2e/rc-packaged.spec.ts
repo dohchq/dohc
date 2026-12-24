@@ -1748,7 +1748,8 @@ async function signInAgain(
       break;
     if (nativeButton(pc, false)) {
       screenshotDesktop(`asked-before-${who.name}`);
-      asked.push(nativeButton(pc, true));
+      const button = nativeButton(pc, true);
+      if (button) asked.push(button);
     }
     await delay(1_500);
   }
@@ -1764,6 +1765,14 @@ async function signInAgain(
 /** Finds, and presses if asked to, the button that goes on in the question dohc asks before another account signs in. */
 function nativeButton(pc: Computer, press: boolean): string {
   const names = ["Sign in and discard", "Sign in and remove"];
+  // The box offers no press action here, so its button gets a click message, then its box the number, then the mouse.
+  const pressed = `$w=[IntPtr]$b.Current.NativeWindowHandle; $r=$b.Current.BoundingRectangle
+      function Gone { Start-Sleep -Milliseconds 800; -not [Box]::IsWindowVisible($h) }
+      if ($w -ne [IntPtr]::Zero) { [void][Box]::PostMessage($w,0xF5,[IntPtr]::Zero,[IntPtr]::Zero); if (Gone) { "$n (click)"; exit }
+        [void][Box]::PostMessage($h,0x466,[IntPtr][Box]::GetDlgCtrlID($w),[IntPtr]::Zero); if (Gone) { "$n (number)"; exit } }
+      [void][Box]::SetWindowPos($h,[IntPtr](-1),0,0,0,0,3); Start-Sleep -Milliseconds 300
+      [void][Box]::SetCursorPos([int]($r.X+$r.Width/2),[int]($r.Y+$r.Height/2)); [Box]::mouse_event(2,0,0,0,[IntPtr]::Zero); [Box]::mouse_event(4,0,0,0,[IntPtr]::Zero)
+      if (Gone) { "$n (mouse)"; exit }; [Console]::Error.WriteLine("not pressed: window $w at $r"); exit`;
   try {
     if (mac)
       return execFileSync(
@@ -1793,14 +1802,20 @@ end tell`,
         "-NoProfile",
         "-Command",
         `Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
-Add-Type 'using System; using System.Runtime.InteropServices; public static class Box { [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string t); }'
+Add-Type 'using System; using System.Runtime.InteropServices; public static class Box { [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr p, IntPtr a, string c, string t);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+[DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr h);
+[DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr a, int x, int y, int w, int t, uint f);
+[DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+[DllImport("user32.dll")] public static extern void mouse_event(uint f, uint x, uint y, uint d, IntPtr e); }'
 $h=[IntPtr]::Zero
 while (($h=[Box]::FindWindowEx([IntPtr]::Zero,$h,'#32770',[NullString]::Value)) -ne [IntPtr]::Zero) {
   $e=[Windows.Automation.AutomationElement]::FromHandle($h)
   foreach ($n in '${names.join("','")}') {
     $c=New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty,$n)
     $b=$e.FindFirst([Windows.Automation.TreeScope]::Descendants,$c)
-    if ($b) { ${press ? "$b.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()" : ""}; $n; exit }
+    if ($b) { ${press ? pressed : ""}; $n; exit }
   }
 }`,
       ],
