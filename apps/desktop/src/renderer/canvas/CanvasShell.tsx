@@ -129,6 +129,7 @@ import {
   palette,
 } from "./CanvasFooter";
 import { AgentLightsContext } from "./AgentLight";
+import { useSparks } from "./widgetSpark";
 import type { AgentLights } from "./agentLights";
 import { createAgentWatch } from "./agentWatch";
 import { CanvasFileIcon } from "./CanvasArtwork";
@@ -4071,6 +4072,8 @@ const CanvasLayer = memo(function CanvasLayer({
     }
     return next;
   }, [record.layout.cards, cards, sourceFor, visible, activeId, localThreads, versionId]);
+  const root = useRef<HTMLDivElement>(null);
+  useSparks(root, seen, workspaceId, placements, visible);
   const roomId = record.channel.id;
   const lightsHere = useMemo(
     () => ({ lights: agentLights, canvasId: canvas, roomId }),
@@ -4529,6 +4532,7 @@ const CanvasLayer = memo(function CanvasLayer({
   );
   return (
     <div
+      ref={root}
       hidden={!visible}
       inert={!visible}
       data-paper={style}

@@ -25,6 +25,7 @@ import {
   type ListAsk,
   type ListWrite,
 } from "./listReads";
+import type { Sparks } from "./sparks";
 
 // What each widget last showed this person, kept on this device. It holds short fingerprints and
 // ids, never names, paths or contents. A widget whose content differs from it is due a mark.
@@ -68,6 +69,8 @@ type Widget = Entry & {
   // Collection was restored since.
   tops: Map<string, number>;
   listTops: { at: number; revision: number }[];
+  // What its list shows as a whole now, and the revision that was first read at.
+  look?: { name: string; from: number };
   // Ends what a closed editor left listening.
   leave?: () => void;
 };
@@ -122,6 +125,8 @@ export class SeenCanvas {
    * comes from a restored one. Anywhere else it can come from a copy that is behind.
    */
   local = false;
+  /** Hears which saves apps made here, and which revisions changed what lists show. */
+  sparks?: Pick<Sparks, "saved" | "changed" | "restored" | "listRestored">;
 
   /** Without a home nothing is compared, saved or lit, until `takeOver` hands on what it heard. */
   constructor(home: string | null, canvas: string) {
@@ -363,6 +368,7 @@ export class SeenCanvas {
         if (!saved) return;
         if (!saved.replayed) this.appBack(widget, saved, true);
         ownWrite((widget.app ??= {}), saved.dataset, saved.revision);
+        if (!saved.replayed) this.sparks?.saved(id, saved.dataset, saved.revision);
       });
     } else {
       const read = "token" in event ? event : { ...event, back: this.appBack(widget, event) };
@@ -374,9 +380,22 @@ export class SeenCanvas {
   list(id: string, ask: ListAsk, answer: ListAnswer): void {
     if (this.later((seen) => seen.list(id, ask, answer))) return;
     const widget = this.widget(id);
-    const back = this.listBack(widget, answer.revision, answer.asked);
+    const back = this.listBack(id, answer.revision, answer.asked);
     this.answer(id, widget, () => {
-      const due = listRead((widget.list ??= noReads()), ask, answer, back);
+      let since = answer.revision;
+      const due = listRead((widget.list ??= noReads()), ask, answer, back, (last) => {
+        since = Math.min(since, last);
+      });
+      const { look } = ask;
+      if (look !== undefined) {
+        const from = look === widget.look?.name ? widget.look.from : answer.revision;
+        widget.look = { name: look, from: Math.min(from, answer.revision) };
+      }
+      // One that waited for a write while the Collection was restored is from before that. And what
+      // changed while the list showed something else could be from anyone.
+      const top = widget.listTops.at(-1)?.revision ?? -1;
+      if (due && answer.revision <= top && since >= (widget.look?.from ?? -1))
+        this.sparks?.changed(id, since, answer.revision);
       // What changed is taken over here, so only this says that a mark is still due.
       if (due) widget.unseen = true;
       return due;
@@ -458,7 +477,7 @@ export class SeenCanvas {
         if (saved.length === 0) return;
         // A retry gets the revision of the write it repeats.
         const fresh = saved.filter(({ replayed }) => !replayed).map(({ revision }) => revision);
-        if (fresh.length) this.listBack(widget, Math.min(...fresh), asked, true);
+        if (fresh.length) this.listBack(id, Math.min(...fresh), asked, true);
         listWrote((widget.list ??= noReads()), saved);
       });
   }
@@ -473,16 +492,20 @@ export class SeenCanvas {
     if (!this.local || !(back || revision < top || (write && revision === top))) return false;
     widget.tops.delete(dataset);
     restored((widget.app ??= {}), dataset);
+    this.sparks?.restored(dataset);
     return true;
   }
 
   /** The same for its list. What was asked for before the answer that showed it is no sign of another. */
-  private listBack(widget: Widget, revision: number, asked = 0, write = false): boolean {
+  private listBack(id: string, revision: number, asked = 0, write = false): boolean {
+    const widget = this.widget(id);
     const at = performance.now();
     const top = widget.listTops.findLast((each) => each.at < asked)?.revision ?? -1;
     if (this.local && (revision < top || (write && revision === top))) {
       widget.listTops = [{ at, revision }];
+      delete widget.look;
       listRestored((widget.list ??= noReads()));
+      this.sparks?.listRestored(id);
       return true;
     }
     if (revision > (widget.listTops.at(-1)?.revision ?? -1))
