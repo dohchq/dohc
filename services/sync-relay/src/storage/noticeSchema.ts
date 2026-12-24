@@ -232,4 +232,21 @@ export function initializeNoticeSchema(db: SqliteDb): void {
     ["sync_relay_automation_wakes", "sync_relay_automation_wake_receipts"],
     "automation-wakes-v1",
   );
+  // How an agent-run notice's run ended, for the notices whose computer said.
+  initializeSchema(
+    db,
+    {
+      sync_relay_notice_run_results: `CREATE TABLE sync_relay_notice_run_results (
+      recipient_user_id TEXT NOT NULL,
+      notice_id TEXT NOT NULL,
+      outcome TEXT NOT NULL CHECK (length(outcome) BETWEEN 1 AND 32),
+      asked_by TEXT CHECK (asked_by IS NULL OR asked_by IN ('owner', 'automation')),
+      PRIMARY KEY (recipient_user_id, notice_id),
+      FOREIGN KEY (recipient_user_id, notice_id)
+        REFERENCES sync_relay_notices(recipient_user_id, notice_id) ON DELETE CASCADE
+    ) STRICT`,
+    },
+    ["sync_relay_notice_run_results"],
+    "notice-run-results-v1",
+  );
 }

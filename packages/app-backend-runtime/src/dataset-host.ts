@@ -358,8 +358,15 @@ export interface DatasetHostOptions<Context> {
     context: Context,
     allocation: DatasetScope & { bytes: number; capacityBytes: number },
   ): void;
-  /** Signed retained-byte delta; runs in the binding or grant transaction. */
-  accountMetadata?(context: Context, allocation: DatasetScope & { bytes: number }): void;
+  /**
+   * Signed retained-byte delta; runs in the binding or grant transaction.
+   * `archiving` marks the note that a Collection is archived, at most 1,280 bytes for each. Only an archived Collection
+   * can be deleted, so a host must not refuse it for lack of room.
+   */
+  accountMetadata?(
+    context: Context,
+    allocation: DatasetScope & { bytes: number; archiving?: true },
+  ): void;
   /** Remove host-private resources and refund their ledger inside the destruction transaction. */
   deleteResources?(context: Context, scope: DatasetScope): void;
   /** Checkpoint retention and signed catalog replacement delta, in the transition transaction. */
@@ -1641,6 +1648,7 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
                 Buffer.byteLength(reason) -
                 Buffer.byteLength(current.reason) +
                 (current.generation === 0 ? 256 : 0),
+              archiving: true,
             }),
           );
         db.prepare(

@@ -732,7 +732,8 @@ An account at its storage limit keeps reading, deleting files or messages, settl
 The server refuses new uploads and new content writes with `quota_exceeded` and tells the owner the limit, the unit and the current usage.
 People the owner shares with only see that the workspace has reached its storage limit.
 After a refused upload, desktop dohc keeps downloading changes from other devices. It keeps the refused work on that computer, shows that it isn't sent, and tries again by itself.
-Deleting files may not lower usage, because sync history keeps their contents. To let uploads continue, raise the limit.
+Deleting files may not lower usage, because sync history keeps their contents. Permanently deleting a Collection does. To let uploads continue, do that or raise the limit.
+A Collection that needs a new saved copy to open can take an account past its limit, by 2 GiB at most and only while the server has at least 3 GiB free. Its workspace's own limit still applies.
 Desktop Settings shows the account's usage against its limits.
 
 To link Settings to the page where people change plan, set `DOHC_SERVER_BILLING_URL` to an `https://` address (`http://` is accepted for local testing).

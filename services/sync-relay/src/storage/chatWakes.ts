@@ -532,6 +532,20 @@ export function enabledChatRunners(
   );
 }
 
+/** The name this computer declared for one of the agents it starts in the workspace, on or off, or null. */
+export function declaredRunnerName(
+  storage: StorageContext,
+  input: { accountId: string; workspaceId: string; installId: string; agentId: string },
+): string | null {
+  const row = storage.db
+    .prepare(
+      `SELECT display_name FROM sync_relay_chat_runners
+       WHERE workspace_id = ? AND account_id = ? AND install_id = ? AND agent_id = ?`,
+    )
+    .get(input.workspaceId, input.accountId, input.installId, input.agentId);
+  return row === undefined ? null : String(row.display_name);
+}
+
 function insertWakeRows(
   storage: StorageContext,
   wake: {

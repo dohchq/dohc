@@ -31,6 +31,8 @@ import { createUnsentCaptures, type UnsentCaptures } from "../home/unsentCapture
 import { DamagedKept } from "../conversation/DamagedKept";
 import { useOutboxState } from "../conversation/useOutbox";
 import { createPageDrafts, type PageDrafts } from "../pages/pageDrafts";
+import { SharedText } from "../../modules/capture-shortcut";
+import { createSharedText, type SharedTextStore } from "../home/sharedText";
 import { createScopedEnds, type ScopedEnds } from "../pages/pageLive";
 import { createAccount, type Account, type AccountState, type SignIn } from "../server/account";
 import { clearBinaryCacheOnSignInChange, clearBinaryFileCache } from "../server/binaryFiles";
@@ -77,6 +79,8 @@ export interface AccountStores {
   /** Chat writes waiting for the server. Only the composer adds to it. */
   readonly outbox: Outbox;
   readonly captureQueue: CaptureQueue;
+  /** What other apps shared into dohc, waiting to be added. In memory only. */
+  readonly sharedText: SharedTextStore;
   readonly data: WorkspaceData | null;
   /** The account's Notices, whichever workspace is open. */
   readonly notices: NoticeStore | null;
@@ -184,6 +188,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       },
     }),
   );
+  const [sharedText] = useState(() => createSharedText(SharedText));
   const [account] = useState(() =>
     createAccount({
       store: secureSignInStore,
@@ -232,6 +237,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 
   useEffect(() => outbox.follow(account), [account, outbox]);
   useEffect(() => captureQueue.follow(account), [account, captureQueue]);
+  useEffect(() => sharedText.follow(account), [account, sharedText]);
   const deletion = useSyncExternalStore(outbox.subscribe, () => outbox.state().deletion);
   useEffect(() => {
     // Only a return to the front tries again: going to the background asks for nothing iOS would end anyway.
@@ -431,6 +437,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     signIn,
     outbox,
     captureQueue,
+    sharedText,
     data,
     notices,
     wakes,

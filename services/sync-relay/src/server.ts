@@ -119,6 +119,7 @@ import {
   createAccountOperationRateLimiter,
   createAccountOperationRoute,
 } from "./accountOperationRoutes";
+import { createActiveRuns } from "./activeRuns";
 import { createChatWakeRoutes, createChatWakeWaits } from "./chatWakeRoutes";
 import type { ServerCopies } from "./serverCopies";
 import type { AccountFileWriteLiveHost } from "./accountFileWrites";
@@ -1025,6 +1026,11 @@ export function createSyncRelayHandler({
     : undefined;
   const accountFeedWaits = createAccountFeedWaits(storage, discussionActivity);
   const chatWakeWaits = createChatWakeWaits(storage, discussionActivity);
+  const activeRuns = createActiveRuns({
+    storage,
+    nowMs,
+    changed: (accountId) => chatWakeWaits.wakeRuns(accountId),
+  });
   // A credential change makes the account's held feed, wake, and Notice reads check it now.
   const wakeAccountWaits = (userId: string) => {
     accountFeedWaits.wakeAccount(userId);
@@ -1093,6 +1099,7 @@ export function createSyncRelayHandler({
         limiter: accountOperationRateLimiter,
         feedWaits: accountFeedWaits,
         wakeWaits: chatWakeWaits,
+        runs: activeRuns,
         lookupUserDisplayName,
         refreshMentionAccountNames,
         serverUrl: relayPublicOrigin,
@@ -1126,6 +1133,7 @@ export function createSyncRelayHandler({
         storage,
         resolveAccountSession,
         waits: chatWakeWaits,
+        runs: activeRuns,
         nowMs,
         limiter: accountOperationRateLimiter,
       })
@@ -2184,6 +2192,7 @@ export function createSyncRelayHandler({
       : undefined,
     "account-operation": respondToAccountOperation,
     "chat-runners": respondToChatWakes,
+    "chat-runs": respondToChatWakes,
     "chat-wakes": respondToChatWakes,
     "chat-wake": respondToChatWakes,
     notices: respondToNoticeRoute,
@@ -2375,6 +2384,7 @@ export function createSyncRelayHandler({
     dispose() {
       accountFeedWaits.close();
       appEventWaits?.close();
+      activeRuns.close();
       chatWakeWaits.close();
       noticeWaits.close();
       return personalAgents.dispose();
@@ -2382,6 +2392,7 @@ export function createSyncRelayHandler({
     endPhoneAppLaunches: (scope: PhoneAppLaunchScope) => phoneApps.end(scope),
     deleteAccount(userId: string, workspaceIds: readonly string[], shareIds: readonly string[]) {
       // Held reads check the fenced account now.
+      activeRuns.deleteAccount(userId);
       wakeAccountWaits(userId);
       ownerListeners.deleteAccount(userId);
       personalAgents.deleteAccount(userId);

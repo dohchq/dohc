@@ -1,13 +1,17 @@
 import { expect, test } from "@playwright/test";
-import { readFile } from "node:fs/promises";
+import { readFile, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { launchDesktopApp } from "./helpers/desktopApp";
 import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
+import { DOCUMENT_END } from "./helpers/keys";
 import {
   cleanupDesktopWorkspace,
+  closeHomeFile,
   createTempWorkspace,
+  openHomeFile,
   openWorkspaceFromFirstRun,
+  waitForWorkspaceFile,
   writeWorkspaceFiles,
   type TempWorkspace,
 } from "./helpers/workspace";
@@ -220,6 +224,56 @@ test("the wedge: create a version, edit in it, switch, and merge back to Main", 
     expect(await version(temp, "archive", "Agent draft")).toMatchObject({ archived: true });
     const listed = await version<{ versions: Version[] }>(temp, "list");
     expect(listed.versions.map((entry) => entry.name)).not.toContain("Agent draft");
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+test("an agent's switch goes on over a page deleted with unsaved text, and says where the text is", async () => {
+  test.setTimeout(120_000);
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  const path = "plan.md";
+
+  try {
+    await writeWorkspaceFiles(temp, [{ path, contents: "Main plan\n" }]);
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { page } = desktop;
+    const { workspaceId } = await openWorkspaceFromFirstRun(page, temp);
+    await waitForCliEndpoint(temp.homeDir);
+    await waitForWorkspaceFile(page, workspaceId, path);
+    const draftId = await createVersion(temp, "Draft");
+    await openHomeFile(page, path);
+    const editor = page.getByTestId("markdown-editor");
+    await expect(editor).toContainText("Main plan");
+    await editor.click();
+    await page.keyboard.press(DOCUMENT_END);
+    await page.keyboard.insertText(" first");
+    await expect
+      .poll(() => engineSnapshotText(temp.rootPath, draftId, path), { timeout: 30_000 })
+      .toBe("Main plan first\n");
+
+    // The file goes before the next edit can save.
+    await page.keyboard.insertText(" kept");
+    await rm(join(temp.rootPath, path));
+    await expect(page.getByTestId("markdown-save-state")).toHaveAttribute("data-state", "error");
+
+    const switched = await version<{ keptPages?: string[] }>(temp, "switch", "Main");
+    expect(switched.keptPages).toEqual([path]);
+    await expect
+      .poll(() => readWorkspaceText(temp.rootPath, path), { timeout: 20_000 })
+      .toBe("Main plan\n");
+    const words = `“${path}” has edits that weren't saved to it. They are kept in Notices.`;
+    await expect(page.getByText(words).first()).toBeVisible();
+    await page.screenshot({ path: test.info().outputPath("kept-toast.png") });
+
+    await closeHomeFile(page);
+    await page.getByTestId("notice-center-toggle").click();
+    const kept = page.getByTestId("notice-set-aside-edits");
+    await expect(kept).toContainText("1 set-aside edit is waiting");
+    await expect(kept).toContainText(path);
+    await expect(page.getByText(`Could not save ${path}`)).toHaveCount(0);
+    await page.screenshot({ path: test.info().outputPath("kept-notices.png") });
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

@@ -1457,11 +1457,13 @@ const WORKSPACE_ASSET_BYTES = z.custom<Uint8Array>(
   "Asset bytes are not a Uint8Array within the 20MB write bound.",
 );
 
-export const WriteWorkspaceAssetPayload = z.object({
-  workspaceId: WORKSPACE_ID,
-  relativePath: PATH_STRING,
-  bytes: WORKSPACE_ASSET_BYTES,
-});
+// `copyOf` names an image already in the workspace. The renderer can show
+// one but can't read its bytes, so main makes the copy.
+const ASSET_TARGET = z.object({ workspaceId: WORKSPACE_ID, relativePath: PATH_STRING });
+export const WriteWorkspaceAssetPayload = z.union([
+  ASSET_TARGET.extend({ bytes: WORKSPACE_ASSET_BYTES }),
+  ASSET_TARGET.extend({ copyOf: PATH_STRING }),
+]);
 export type WriteWorkspaceAssetPayload = z.infer<typeof WriteWorkspaceAssetPayload>;
 
 // The `/image` slash command's file picker. A renderer <input type="file">
@@ -6607,7 +6609,10 @@ export const LiveDraftRecoveryRecord = z
   })
   .strict();
 export type LiveDraftRecoveryRecord = z.infer<typeof LiveDraftRecoveryRecord>;
-export const LiveDraftRecoveryChangedEvent = z.object({ workspaceId: WORKSPACE_ID }).strict();
+export const LiveDraftRecoveryChangedEvent = z
+  // `kept` names a page whose unsaved text a version change just set aside.
+  .object({ workspaceId: WORKSPACE_ID, kept: PATH_STRING.optional() })
+  .strict();
 export type LiveDraftRecoveryChangedEvent = z.infer<typeof LiveDraftRecoveryChangedEvent>;
 const SET_ASIDE_DRAFT_KEY = z
   .string()

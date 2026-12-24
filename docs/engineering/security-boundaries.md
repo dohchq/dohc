@@ -289,6 +289,21 @@ See the [personal live route tests](../../services/sync-relay/src/personalLiveRo
 the [held open tests](../../services/sync-relay/src/personalLiveDocumentRoutes.test.ts),
 and the [share-web tool tests](../../services/share-web/src/personalLiveDocument.test.ts).
 
+## What another app shares waits for the person
+
+On Android any app can hand dohc text or a link (`ShareTextActivity` in
+`apps/mobile/modules/capture-shortcut`). It takes only a plain text share, reads
+the text and its subject and never a file, passes on nothing else from the
+intent, and survives extras it can't read. A share is at most 256 KiB, and at most
+8 wait, in one list in memory whose limit holds while the app runs. Past either,
+it says which. It says nothing about being saved: the person sees the text and its
+home, and Add saves it.
+
+A share belongs to the sign-in it arrived in. When that sign-in ends, by Sign out
+or a 401, everything waiting goes in the same step that names the next one, and so
+does a share a form already holds. One that arrives signed out waits for the next
+sign-in, and no home is chosen for it (`apps/mobile/src/home/sharedText.ts`).
+
 ## A phone edits a page only with its sign-in's ticket
 
 A phone sign-in reaches a page for editing in two steps. Each one checks the
@@ -784,6 +799,37 @@ the account's own, a reach names only workspaces the account owns, and a reach c
 `Show on phone` on for any of its account's workspaces, so the reach rules don't depend on it.
 See the [personal agent tests](../../services/sync-relay/src/personalAgents.test.ts).
 
+## A phone sees which of its account's agents are running
+
+A computer reports the agent run it has going with `PUT /sync/workspaces/:workspaceId/runs`. That
+takes a desktop Bearer session: a phone, a browser session and a cookie are refused. The relay takes the account from the session, checks that it owns
+the workspace now, and keeps the run only for an agent that computer declares there. The phone gets
+the agent's name from that declaration, never from the report. A report names the agent, run, thread
+and starting message by ID and carries no words, and the relay keeps it in memory for 30 seconds. It
+is never written to storage. Anything else a report could be wrong about, such as a run that isn't
+going, misleads only the account that sent it.
+
+Only the account's own phone session reads runs, in the wake changes it already holds open, with that
+read's checks: the session, ownership and Show on phone again after each wait and before the answer.
+A run in a thread on a hidden file, or in a thread the log can't place, is left out of the answer and
+its digest. When a computer goes from a shown run to a hidden one, the phone sees only that the
+shown run is over. No share recipient, link holder, browser or personal
+agent gets any of it.
+
+While a workspace's sync is paused, its computer reports nothing, as it keeps the run's Notice to
+itself. A run ends when its `agent-run` Notice is in the account's list, and no report starts that run
+again while the list holds the Notice. One whose reports stop lapses, and the relay doesn't say how it went. An
+absent run never means an agent is idle: dohc can't see agents it didn't start, and an older
+desktop reports none.
+
+The Notice also carries how the run ended, which is `finished` only when the agent replied in the
+thread it was asked in, and whether the owner or an automation asked for it. The
+owner's own computer says so, only for a Notice to themselves. It is for display and authorizes
+nothing.
+
+See the [run report tests](../../services/sync-relay/src/activeRuns.test.ts) and the
+[desktop report tests](../../apps/desktop/src/chatWakes/agentRunReports.test.ts).
+
 ## A personal agent stays out of a shared Room
 
 A canvas's Room is a Group whose folder is the canvas folder. While anyone else can read it, the
@@ -1146,6 +1192,12 @@ A share this computer sends in that home meanwhile waits until the file has move
 When a share reaches a canvas layout, the relay sends a recipient copy at the same path. It keeps the canvas name, Room binding, arrangement and work references. List widgets keep their type, grouping or date field and sort order. The relay leaves out searches, filters, web widgets and unrecognized widgets, including on lists the owner shared. This applies to named and link reads and to earlier layouts that Edit can read. It changes no list or Room grant.
 
 The copy has its own content hash. A download must still pass the original revision's access checks. A layout stays a layout for people with a share after it is renamed and edited, as long as it still reads as one, valid or broken. Once it is rewritten as another file, its new contents are shared like any other file's, and its earlier revisions stay a layout's. A file that has been a layout opens for live editing only for its owner, because a live page carries its earlier text. In a member's search, a moved layout has no result, and a rewritten one shows only its name. A copy is a separate file with its own history. A member’s personal agent gets the same trimmed copy as the member. An ordinary file containing identical bytes can independently grant them. Owner files, earlier downloads, and content someone separately included in a Room post or page stay as they were. Older servers can still send complete layouts.
+
+## A canvas background runs apart from the workspace
+
+A canvas folder can hold `canvas.background.html`, a page dohc draws behind the widgets. It runs in the visual preview sandbox: an opaque origin with scripts only, and no web requests, storage, permissions, dohc bridge or workspace files. dohc also keeps sound, the pointer and the keyboard from it. `inert` alone does not stop a frame in another process from focusing itself, so the main window turns on Chromium's `focus-without-user-activation` policy and the frame is denied it. The window also requires a click before a page makes sound, and a background never gets one. Both rules reach any frame the page adds, and refuse every sandboxed frame by default. A new frame that may focus itself or play sound needs `allow="focus-without-user-activation *; autoplay *"`. A background can still use the processor, so dohc runs it only while its canvas is in view.
+
+The page starts by itself in a home the person owns, as their own `.html` files do. Anyone or any agent who can write there can change it, and an owner who accepts a proposed change to this file runs it at once if the canvas is open, or the next time it opens. On a received canvas it waits for **Play background**, and a page that changes, is deleted and written again, or could not be read waits for it again. See the [tests](../../apps/desktop/src/renderer/canvas/CanvasBackground.test.tsx).
 
 ## Edit can move widgets on a shared canvas
 

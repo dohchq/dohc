@@ -16,6 +16,8 @@ export const BrowserSearch = z.object({
     }),
     /** Show on phone is off, so the server opens no copy of this home to search. */
     z.object({ status: z.literal("off") }),
+    /** The server is still making its copy of this home, so it has not searched yet. Asking again finds it further along. */
+    z.object({ status: z.literal("preparing") }),
     /** The query has no letter or number to look for. */
     z.object({ status: z.literal("needs-text") }),
   ]),

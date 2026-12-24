@@ -123,6 +123,7 @@ it("refuses the owner's phone on every workspace route, as if it had no sign-in"
     ["POST", `/sync/wakes/${WAKE}/claim`, {}],
     ["POST", `/sync/wakes/${WAKE}/queued`, {}],
     ["PUT", "/sync/workspaces/trip/runners", { installId: "i", computerLabel: "c", runners: [] }],
+    ["PUT", "/sync/workspaces/trip/runs", {}],
   ] as const;
   for (const route of routes) {
     const label = `${route[0]} ${route[1]}`;

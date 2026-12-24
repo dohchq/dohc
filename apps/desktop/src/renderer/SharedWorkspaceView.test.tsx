@@ -222,7 +222,7 @@ const known: Record<string, (...args: never[]) => unknown> = {
   openWorkspace: async () => ({}),
   fileTokens: async ({ paths }: { paths: string[] }) => ({ tokens: paths.map(() => "1") }),
   listWorkspaceFiles: async () => ({
-    files: files.map((path) => ({ path })),
+    files: files.map((path) => ({ path, kind: "file" })),
     visibility: { status: "ready", rules: [] },
   }),
   dataset: async () => ({ kind: "list", datasets: [], nextCursor: null }),
@@ -1011,6 +1011,62 @@ it("opens a list the canvas share includes on its widget, and leaves how it is s
     expect(within(viewed).getByTestId("doc-collection").dataset.readonly).toBe("true"),
   );
   expect(edges(viewed)).toBe(0);
+});
+
+it("shows a received canvas's background picture and runs its page only once the person starts it", async () => {
+  const canvasId = crypto.randomUUID();
+  const folder = `canvas-${canvasId}`;
+  const page = `${folder}/canvas.background.html`;
+  files = [`${folder}/canvas.dohc.json`, page, `${folder}/canvas.background.png`];
+  const layout = {
+    version: 1,
+    id: canvasId,
+    title: "Fair",
+    channelName: "Fair room",
+    roomId: "room-1",
+    cards: [],
+  };
+  fake("readWorkspaceText").mockImplementation(async (input: { relativePath: string }) => ({
+    text: input.relativePath === page ? "<p>waves</p>" : JSON.stringify(layout),
+    truncated: false,
+    contentHash: "h1",
+  }));
+  fake("visualPreview").mockImplementation(async (input: { action: string }) =>
+    input.action === "open"
+      ? { kind: "opened", token: "0".repeat(64), url: "http://preview/1" }
+      : { kind: "closed" },
+  );
+  const activity = new Set<(event: { workspaceId: string; paths: string[] }) => void>();
+  fake("onWorkspaceActivity").mockImplementation((listener) => {
+    activity.add(listener);
+    return () => activity.delete(listener);
+  });
+  const change = (next: string[]) => {
+    files = next;
+    act(() => activity.forEach((listener) => listener({ workspaceId: ID, paths: [page] })));
+  };
+  render(show(withShare({ access: "view" })));
+  const canvas = await screen.findByRole("region", { name: "Fair" });
+  const play = await within(canvas).findByRole("button", { name: "Play background" });
+  expect(canvas.querySelector(".cv-backdrop img")?.getAttribute("src")).toContain(
+    `${folder}/canvas.background.png`,
+  );
+  expect(called("visualPreview")).toEqual([]);
+  expect(called("readWorkspaceText")).not.toContainEqual([{ workspaceId: ID, relativePath: page }]);
+  fireEvent.click(play);
+  await within(canvas).findByTitle("Canvas background");
+  fireEvent.click(within(canvas).getByRole("button", { name: "Stop background" }));
+  expect(within(canvas).queryByTitle("Canvas background")).toBeNull();
+
+  // One the owner deletes and writes again waits for another start.
+  fireEvent.click(within(canvas).getByRole("button", { name: "Play background" }));
+  await within(canvas).findByTitle("Canvas background");
+  const [marker] = files;
+  change([marker!]);
+  await waitFor(() => expect(canvas.querySelector(".cv-backdrop")).toBeNull());
+  change([marker!, page]);
+  await within(canvas).findByRole("button", { name: "Play background" });
+  expect(within(canvas).queryByTitle("Canvas background")).toBeNull();
 });
 
 it("shows a received canvas as arranged, moves only its open widgets and runs none of the owner's content", async () => {

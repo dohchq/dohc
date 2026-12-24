@@ -93,6 +93,10 @@ export function hasPendingEditorDrafts(): boolean {
   return [...editors].some((editor) => editor.pending());
 }
 
+export function forgetPendingEditorDraftsForTests(): void {
+  editors.clear();
+}
+
 const pendingDrafts = (workspaceId: string, path?: string) =>
   [...editors].filter((editor) => {
     const target = editor.target?.();

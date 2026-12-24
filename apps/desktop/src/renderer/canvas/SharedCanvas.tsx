@@ -1,5 +1,15 @@
+import { canvasBackground } from "@dohc/workspace-contracts/canvas";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
-import { AppWindow, Globe, History, LockKeyhole, MessageCircle, Table2 } from "lucide-react";
+import {
+  AppWindow,
+  Globe,
+  History,
+  LockKeyhole,
+  MessageCircle,
+  Play,
+  Square,
+  Table2,
+} from "lucide-react";
 import {
   Suspense,
   useCallback,
@@ -26,12 +36,14 @@ import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { documentCollectionFolder } from "../collections/useCreateCollectionRecord";
 import type { HeadingTarget } from "../MarkdownView";
 import { basenameOf } from "../path";
+import { useReducedMotion } from "../useReducedMotion";
 import type { RefreshCauses } from "../refreshCauses";
 import type { PathAllows } from "../shell/pathAllows";
 import { LazySharedCanvasList } from "../shell/lazyViews";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { CanvasFileIcon } from "./CanvasArtwork";
+import { backgroundPictureUrl, CanvasBackground } from "./CanvasBackground";
 import { CanvasFile, type FileContext } from "./CanvasFile";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
 import { CanvasZoom } from "./CanvasZoom";
@@ -466,31 +478,78 @@ export function SharedCanvas(props: Props) {
     ],
   );
 
+  const reduced = useReducedMotion();
+  const found = useMemo(
+    () =>
+      canvasBackground(
+        canvasFolder(canvasId),
+        new Set(files.flatMap((file) => (file.kind === "file" ? [file.path] : []))),
+      ),
+    [files, canvasId],
+  );
+  const page = found?.page;
+  // Someone else's code waits for this person to start it, each time they open
+  // the canvas and each time it changes, is deleted or their access ends.
+  const [playing, setPlaying] = useState(false);
+  const stopPlaying = useCallback(() => setPlaying(false), []);
+  const playable = !!page && !accessEnded;
+  useEffect(() => {
+    if (!playable) stopPlaying();
+  }, [playable, stopPlaying]);
+  const picture =
+    found?.picture && backgroundPictureUrl(workspaceId, found.picture, String(revision));
+  const background = useMemo(
+    () =>
+      page || picture ? (
+        <CanvasBackground
+          workspaceId={workspaceId}
+          picture={picture}
+          page={page}
+          pageRevision={String(revision)}
+          play={playing && playable}
+          onScreen={!expanded}
+          onReplaced={stopPlaying}
+          report={report}
+        />
+      ) : undefined,
+    [workspaceId, picture, page, revision, playing, playable, expanded, stopPlaying, report],
+  );
+
   return (
-    <div className="cv-shared" role="region" aria-labelledby={`cv-shared-${canvasId}`}>
+    <div
+      className="cv-shared"
+      role="region"
+      aria-labelledby={`cv-shared-${canvasId}`}
+      data-cv-backdrop={background && (page ? "live" : "still")}
+    >
       <h2 id={`cv-shared-${canvasId}`} className="cv-shared-title">
         {value?.layout.title ?? "Canvas"}
       </h2>
-      {value && writable && (
-        <>
-          <button
-            type="button"
-            className="cv-btn cv-shared-history"
-            onClick={() => showHistory(true)}
-          >
-            <History size={15} aria-hidden /> History
-          </button>
-          {history && (
-            <CanvasHistory
-              close={() => showHistory(false)}
-              ctx={{ ...ctx, folder: canvasFolder(canvasId), title: value.layout.title }}
-            />
+      {value && (
+        <div className="cv-shared-actions">
+          {playable && !reduced && !expanded && (
+            <button type="button" className="cv-btn" onClick={() => setPlaying(!playing)}>
+              {playing ? <Square size={15} aria-hidden /> : <Play size={15} aria-hidden />}
+              {playing ? "Stop background" : "Play background"}
+            </button>
           )}
-        </>
+          {writable && (
+            <button type="button" className="cv-btn" onClick={() => showHistory(true)}>
+              <History size={15} aria-hidden /> History
+            </button>
+          )}
+        </div>
+      )}
+      {value && writable && history && (
+        <CanvasHistory
+          close={() => showHistory(false)}
+          ctx={{ ...ctx, folder: canvasFolder(canvasId), title: value.layout.title }}
+        />
       )}
       {value ? (
         <CanvasStage
           ref={stage}
+          background={background}
           placements={placements}
           seen={seen}
           camera={camera.current}

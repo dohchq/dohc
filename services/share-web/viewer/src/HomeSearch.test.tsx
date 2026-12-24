@@ -144,6 +144,80 @@ it("retries a busy server once, then says it could not search and searches again
   expect(status()).toBe("1 page");
 });
 
+it("says the server is still preparing the home, keeps asking by itself, then shows what it found", async () => {
+  reply = () => found({ status: "preparing" });
+  await open();
+  await type("plan");
+  expect(status()).toContain("still getting this home ready to search");
+  expect(button("Try again")).toBeUndefined();
+  // A busy region may keep its announcements to itself.
+  expect(host.querySelector('[role="status"]')!.closest('[aria-busy="true"]')).toBeNull();
+  const said = host.querySelector('[role="status"]')!.firstChild;
+  await pass(5 * 60_000);
+  // One second apart here, where the server answers at once. It waits five of its own.
+  expect(sent.length).toBeGreaterThan(100);
+  expect(sent.length).toBeLessThanOrEqual(301);
+  expect(host.querySelector('[role="status"]')!.firstChild).toBe(said);
+  // One failure in between, as when the copy closes on a busy engine and opens again, changes nothing.
+  reply = () => jsonResponse({ ok: false }, 503);
+  await pass(1_000);
+  expect(status()).toContain("still getting this home ready to search");
+  reply = () => found({ status: "preparing" });
+  await pass(2_000);
+  // Another query waits for the same home, and never looks as if its search had begun.
+  await act(async () => setControlValue(host.querySelector("input")!, "trip"));
+  expect(status()).toContain("still getting this home ready to search");
+  reply = () => found(ready());
+  await pass(1_000);
+  expect(status()).toBe("1 page");
+  expect(sent.at(-1)).toEqual({ workspaceId: "home-1", query: "trip" });
+  const count = sent.length;
+  await pass(60_000);
+  expect(sent).toHaveLength(count);
+});
+
+it("stops waiting for a home that is never ready, and starts over when asked", async () => {
+  reply = () => found({ status: "preparing" });
+  await open();
+  await type("plan");
+  await pass(10 * 60_000);
+  // Typing something else does not start the wait again.
+  await type("trip");
+  await pass(5 * 60_000);
+  expect(status()).toContain("has not finished getting this home ready");
+  const count = sent.length;
+  await pass(60_000);
+  expect(sent).toHaveLength(count);
+  await act(async () => button("Try again")!.click());
+  await pass(600);
+  expect(status()).toContain("still getting this home ready to search");
+  reply = () => jsonResponse({ ok: false }, 503);
+  await pass(10_000);
+  expect(status()).toBe("dohc could not search this workspace.");
+});
+
+it("starts the wait again after the field was emptied, when nobody was asking", async () => {
+  reply = () => found({ status: "preparing" });
+  await open();
+  await type("plan");
+  await type("");
+  await pass(16 * 60_000);
+  await act(async () => setControlValue(host.querySelector("input")!, "trip"));
+  expect(status()).toBe("Searching…");
+  await pass(600);
+  expect(status()).toContain("still getting this home ready to search");
+});
+
+it("stops asking once search closes", async () => {
+  reply = () => found({ status: "preparing" });
+  await open();
+  await type("plan");
+  const count = sent.length;
+  await act(async () => root.render(null));
+  await pass(60_000);
+  expect(sent).toHaveLength(count);
+});
+
 it("sends at most two searches a second, drops the retry, and never shows an older query's answer", async () => {
   await open();
   await type("p", 260);

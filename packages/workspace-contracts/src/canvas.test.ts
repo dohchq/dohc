@@ -1,7 +1,9 @@
 import { expect, it } from "vitest";
 import {
   ArrangeCanvas,
+  canvasBackground,
   CreateCanvas,
+  isCanvasBackground,
   starterTitle,
   arrangeCanvas,
   combineLayouts,
@@ -272,6 +274,34 @@ it("combines two layouts into the same text from either side, and leaves a share
     const generated = print({ ...base, title: "Porto", autoTitle: "generated" });
     expect(JSON.parse(combineLayouts(untitled, named, generated)).title).toBe(title);
   }
+});
+
+it("finds a canvas's background page and its first picture by their reserved names", () => {
+  const folder = "canvas-" + crypto.randomUUID();
+  const files = (...names: string[]) => new Set(names.map((name) => `${folder}/${name}`));
+  expect(canvasBackground(folder, files("canvas.dohc.json", "beach.png"))).toBeUndefined();
+  expect(canvasBackground(folder, files("canvas.background.png"))).toEqual({
+    picture: `${folder}/canvas.background.png`,
+  });
+  expect(
+    canvasBackground(
+      folder,
+      files("canvas.background.jpg", "canvas.background.svg", "canvas.background.html"),
+    ),
+  ).toEqual({
+    page: `${folder}/canvas.background.html`,
+    picture: `${folder}/canvas.background.svg`,
+  });
+});
+
+it("reserves background names only directly inside a canvas folder", () => {
+  const folder = "canvas-" + crypto.randomUUID();
+  expect(isCanvasBackground(`${folder}/canvas.background.html`)).toBe(true);
+  expect(isCanvasBackground(`${folder}/canvas.background.jpeg`)).toBe(true);
+  expect(isCanvasBackground(`${folder}/canvas.background.md`)).toBe(false);
+  expect(isCanvasBackground(`${folder}/art/canvas.background.png`)).toBe(false);
+  expect(isCanvasBackground("Trips/canvas.background.png")).toBe(false);
+  expect(isCanvasBackground("canvas.background.png")).toBe(false);
 });
 
 it("combines newer settings one by one, and leaves one that both changed to the person", () => {
