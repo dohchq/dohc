@@ -351,6 +351,19 @@ impl ActorHandle {
                     faults.as_ref(),
                     &token,
                 )?;
+                if restore_before_moment_id.is_some() {
+                    // An image that cannot be written now keeps its own job, as
+                    // any file does. It never holds back the drawing.
+                    let jobs = scene_asset_jobs_restored_with(store, &input, &write.moment)?;
+                    materialize_restored_scene_assets(
+                        store,
+                        &root,
+                        &input.workspace_id,
+                        &jobs,
+                        self_writes.as_ref(),
+                        faults.as_ref(),
+                    );
+                }
                 let (materialized, materialize_outcome) = publish_write_job(
                     store,
                     &root,
@@ -1036,6 +1049,9 @@ pub(super) fn versioned_text_write_with_publication_on_store(
         .map_err(RuntimeError::from)?;
         if !result.deduped && conditions.is_some() {
             ensure_publication_version(tx, &input.workspace_id, &input.version_id)?;
+        }
+        if !result.deduped && restore_before_moment_id.is_some() && !result.moment.before_present {
+            restore_latest_deleted_scene_assets_in_tx(tx, input, &result.moment)?;
         }
         if !result.deduped
             && let (Some(conditions), Some(root)) = (conditions, root_dir)
@@ -3307,6 +3323,65 @@ fn versioned_text_rollback_on_store(
     })
 }
 
+/// A write that brings a deleted drawing back brings back the images its
+/// newest delete removed.
+fn restore_latest_deleted_scene_assets_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    input: &WriteText,
+    restored: &dohc_engine_domain::MomentRecord,
+) -> Result<(), RuntimeError> {
+    let drawing_delete: Option<String> = tx
+        .query_row(
+            "SELECT a.drawing_delete_moment_id FROM scene_asset_delete_authorities a \
+             JOIN moments m ON m.workspace_id=a.workspace_id AND m.version_id=a.version_id \
+               AND m.moment_id=a.drawing_delete_moment_id \
+             WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.drawing_object_id=?3 \
+             ORDER BY m.moment_order DESC LIMIT 1",
+            params![input.workspace_id, input.version_id, restored.object_id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(StorageError::corrupt_public)?;
+    if let Some(drawing_delete) = drawing_delete {
+        restore_deleted_scene_assets_in_tx(
+            tx,
+            &input.workspace_id,
+            &input.version_id,
+            &drawing_delete,
+            &restored.object_id,
+            &restored.moment_id,
+            input.author_json.as_deref(),
+        )?;
+    }
+    Ok(())
+}
+
+/// The disk jobs for the images that came back with a drawing's restore.
+fn scene_asset_jobs_restored_with(
+    store: &EngineStore,
+    input: &WriteText,
+    restored: &dohc_engine_domain::MomentRecord,
+) -> Result<Vec<String>, RuntimeError> {
+    store.read_with(|conn| {
+        let mut statement = conn
+            .prepare(
+                "SELECT m.moment_id FROM moments m WHERE m.workspace_id=?1 AND m.version_id=?2 \
+                 AND m.metadata_correlation_id=?3 AND m.metadata_origin='ydoc' \
+                 AND m.object_id LIKE 'scene-asset-rollback-object-%' ORDER BY m.path",
+            )
+            .map_err(StorageError::corrupt_public)?;
+        let moments = statement
+            .query_map(
+                params![input.workspace_id, input.version_id, restored.moment_id],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(StorageError::corrupt_public)?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StorageError::corrupt_public)?;
+        Ok(moments.iter().map(|id| binary_write_job_id(id)).collect())
+    })
+}
+
 fn restore_deleted_scene_assets_in_tx(
     tx: &rusqlite::Transaction<'_>,
     workspace_id: &str,
@@ -3354,16 +3429,22 @@ fn restore_deleted_scene_assets_in_tx(
         .map_err(|error| DomainError::Storage(StorageError::corrupt_public(error)))?;
     let mut jobs = Vec::with_capacity(deleted_assets.len());
     for (delete_moment_id, path, sha256, recorded_at_ms) in deleted_assets {
-        let occupied: bool = tx
+        let occupant: Option<Option<String>> = tx
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM path_aliases \
-                 WHERE workspace_id = ?1 AND version_id = ?2 AND path = ?3)",
+                "SELECT s.binary_sha256 FROM path_aliases a LEFT JOIN snapshots s \
+                   ON s.workspace_id=a.workspace_id AND s.version_id=a.version_id \
+                  AND s.object_id=a.object_id \
+                 WHERE a.workspace_id=?1 AND a.version_id=?2 AND a.path=?3",
                 params![workspace_id, version_id, path],
                 |row| row.get(0),
             )
+            .optional()
             .map_err(|error| DomainError::Storage(StorageError::corrupt_public(error)))?;
-        if occupied {
-            return Err(DomainError::TargetPathExists);
+        match occupant {
+            None => {}
+            // The same image is already back.
+            Some(Some(present)) if present == sha256 => continue,
+            Some(_) => return Err(DomainError::TargetPathExists),
         }
         let identity = scene_asset_restore_identity(
             workspace_id,

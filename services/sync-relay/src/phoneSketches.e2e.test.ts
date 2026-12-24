@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { mkdir } from "node:fs/promises";
+import { mkdir, readdir } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -179,6 +179,7 @@ async function computer(input: {
   };
   cleanup.push(close);
   return {
+    root: input.root,
     client,
     workspace,
     versionId: main.id as string,
@@ -660,6 +661,87 @@ it.skipIf(engine.missing)(
         })
       )?.text,
     ).toBe(badAssetText);
+  },
+  120_000,
+);
+
+it.skipIf(engine.missing)(
+  "brings a deleted sketch's pictures back with it when the phone undoes the delete",
+  async () => {
+    const { storage, owner, op } = await setupE2E();
+    const path = "Pictured.excalidraw";
+    const fileId = "picture-1";
+    const picture: ElementSnapshot = {
+      ...rect("picture", 1, 12),
+      type: "image",
+      fileId,
+      status: "saved",
+      scale: [1, 1],
+    };
+    const written = await owner.files.writeTextFile({
+      workspaceId: WORKSPACE,
+      versionId: owner.versionId,
+      path,
+      text: JSON.stringify({
+        type: "excalidraw",
+        version: 2,
+        elements: [picture],
+        appState: {},
+        files: {
+          [fileId]: { id: fileId, mimeType: "image/png", dataURL: PNG_DATA_URL, created: 1 },
+        },
+      }),
+      publish: true,
+      createOnly: true,
+      metadata: { origin: "api", summary: "Seed pictured sketch" },
+    });
+    const objectId = written.moment.objectId;
+    await owner.sync();
+    // The first save moves the picture into its own file, which the sketch then owns.
+    await op("saveSketch", {
+      path,
+      objectId,
+      requestId: "req-pictured-save",
+      elements: [rect("beside", 1, 13, { index: "a1" })],
+    });
+    await owner.sync();
+    const pictures = async () => ({
+      server: (storage as StorageContext).db
+        .prepare(
+          "SELECT path FROM sync_relay_current_files WHERE workspace_id = ? AND path LIKE '%.png'",
+        )
+        .all(WORKSPACE)
+        .map((row) => row.path),
+      computer: (await readdir(owner.root, { recursive: true }))
+        .map((file) => file.replaceAll("\\", "/"))
+        .filter((file) => file.endsWith(".png")),
+    });
+    const shown = { missingAssets: 0, files: { [fileId]: { dataURL: PNG_DATA_URL } } };
+    expect(await op("readSketch", { path })).toMatchObject(shown);
+    await owner.sync();
+    const before = await pictures();
+    expect(before.server).toEqual([expect.stringContaining(".png")]);
+    expect(before.computer).toEqual(before.server);
+
+    const removed = await op("deleteFile", {
+      path,
+      expectedObjectId: objectId,
+      requestId: "req-pictured-delete",
+    });
+    expect(removed).toMatchObject({ ok: true, deleteMomentId: expect.any(String) });
+    await owner.sync();
+    expect(await pictures()).toEqual({ server: [], computer: [] });
+
+    const restored = await op("restoreDeletedFile", {
+      path,
+      objectId,
+      deleteMomentId: removed.deleteMomentId,
+      requestId: "req-pictured-restore",
+    });
+    expect(restored).toMatchObject({ ok: true, objectId });
+    await owner.sync();
+    expect(await pictures()).toEqual(before);
+    expect(await op("readSketch", { path })).toMatchObject(shown);
   },
   120_000,
 );
