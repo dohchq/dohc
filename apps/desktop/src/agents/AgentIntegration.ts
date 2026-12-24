@@ -69,7 +69,8 @@ export interface AgentIntegrationOptions {
   // Injectable id seam (oracle/tests) for the AgentRunRecord id. Omitted ⇒ a
   // real randomUUID, identical to today's behavior.
   createId?: () => string;
-  // Fired after a known run's terminal status is durably recorded.
+  // Fired after a known run's terminal status is durably recorded, or when a
+  // run ends and its history is damaged.
   // endAgentRun is the single funnel every terminal path goes through
   // (a Settings stop, the endAgentRun IPC),
   // so run-completion consumers (the post-run dispatch scan) hook here.
@@ -320,11 +321,13 @@ export function createAgentIntegration(options: AgentIntegrationOptions) {
       }
       await sweepInterrupted(state, root);
       const recorded = await serialize(state, async () => {
-        const runs = await ownRuns(root).catch((cause: unknown): AgentRunRecord[] => {
-          // A damaged history holds no run to end. The next start sets it aside.
-          if (cause instanceof DamagedRunHistoryError) return [];
+        const runs = await ownRuns(root).catch((cause: unknown) => {
+          if (cause instanceof DamagedRunHistoryError) return null;
           throw cause;
         });
+        // A damaged history has no record to end, but the run is over all the
+        // same. The next start sets the file aside.
+        if (runs === null) return true;
         const record = runs.find((r) => r.id === runId);
         if (!record) return false;
         record.status = status;

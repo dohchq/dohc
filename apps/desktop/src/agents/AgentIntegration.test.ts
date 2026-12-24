@@ -140,9 +140,11 @@ describe("AgentIntegration", () => {
 
   it("stops a run whose history was damaged while it ran", async () => {
     await withWorkspace(async ({ root, setSlot }) => {
+      const ended: string[] = [];
       const integration = createAgentIntegration({
         rootFor: () => root,
         setAgentRun: (_id, run) => setSlot(run),
+        onRunEnded: ({ runId }) => ended.push(runId),
       });
       const run = await integration.startAgentRun("ws", "terminal");
       await writeFile(runsPath(root), "\0".repeat(64));
@@ -150,6 +152,8 @@ describe("AgentIntegration", () => {
       await integration.endAgentRun("ws", run.id);
 
       expect((await integration.getAgentRunStatus("ws")).activeRun).toBeNull();
+      // Requests that waited for the run can start now.
+      expect(ended).toEqual([run.id]);
       const next = await integration.startAgentRun("ws", "terminal");
       expect(next.damagedHistory).toBeDefined();
     });
