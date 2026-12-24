@@ -77,11 +77,17 @@ export interface LargeFiles {
    * What the operation at `relaySeq` did here. Its log row can start from a
    * file that was never current here, such as the other one a question was
    * about, and name files that a version keeps only for merging.
+   *
+   * With `history`, it keeps the files a version names but didn't take because
+   * their name was in use. Shares don't show those, but such a file can be the
+   * only findable trace of one that they do show, and people who may read a
+   * file's earlier versions must be able to download that one.
    */
   asApplied<
     Row extends Pick<SyncRelayLogRow, "workspaceId" | "relaySeq" | "opKind" | "payloadJson">,
   >(
     row: Row,
+    history?: boolean,
   ): Row;
   /**
    * The files that the `version.create` at `relaySeq` gave its version here. It
@@ -121,6 +127,9 @@ export interface LargeFiles {
 
 const partLength = (file: FileParts, i: number): number =>
   Math.min(PART_BYTES, file.byteLength - i * PART_BYTES);
+
+const isKeptForMerging = (file: unknown) =>
+  (file as { forkBaseOnly?: unknown } | null)?.forkBaseOnly === true;
 
 export function createLargeFiles(storage: StorageContext, accepted: boolean): LargeFiles {
   const { db } = storage;
@@ -278,12 +287,14 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
           .get(relaySeq);
       return row ? { path: String(row.replaced_path), sha256: String(row.replaced_sha256) } : null;
     },
-    asApplied(row) {
+    asApplied(row, history = false) {
       if (row.opKind === "version.create") {
         if (!leftOut?.get(row.relaySeq) && !row.payloadJson.includes('"forkBaseOnly"')) return row;
         const op = JSON.parse(row.payloadJson) as Record<string, unknown>;
         if (!Array.isArray(op.forkSnapshots)) return row;
-        const forkSnapshots = this.takenSnapshots(row.relaySeq, op.forkSnapshots);
+        const forkSnapshots = history
+          ? op.forkSnapshots.filter((file) => !isKeptForMerging(file))
+          : this.takenSnapshots(row.relaySeq, op.forkSnapshots);
         if (forkSnapshots.length === op.forkSnapshots.length) return row;
         return { ...row, payloadJson: JSON.stringify({ ...op, forkSnapshots }) };
       }
@@ -305,10 +316,7 @@ export function createLargeFiles(storage: StorageContext, accepted: boolean): La
     },
     takenSnapshots(relaySeq, forkSnapshots) {
       const out = new Set(leftOut?.all(relaySeq).map((row) => Number(row.ordinal)));
-      return forkSnapshots.filter(
-        (file, i) =>
-          !out.has(i) && (file as { forkBaseOnly?: unknown } | null)?.forkBaseOnly !== true,
-      );
+      return forkSnapshots.filter((file, i) => !out.has(i) && !isKeptForMerging(file));
     },
     beginsWith({ workspaceId, versionId, objectId, path, relaySeq }) {
       return begins?.get(workspaceId, versionId, objectId, relaySeq, path) !== undefined;

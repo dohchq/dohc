@@ -827,16 +827,18 @@ describe("access", () => {
         const shown = filesFromLog(ops as RelayOp[]).map(({ blobSha256 }) => blobSha256);
         expect(shown).toEqual(isLarge ? [] : [content]);
         expect(JSON.stringify(ops)).not.toContain(sha256Hex("note"));
-        expect((await get(access, `/blobs/${sha256Hex("note")}`)).status).toBe(404);
+        // Edit includes the history, so what the version names can be read there.
+        const inHistory = access === "edit" ? 200 : 404;
+        expect((await get(access, `/blobs/${sha256Hex("note")}`)).status).toBe(inHistory);
         expect((await get(access, `/blobs/${content}`)).status).toBe(isLarge ? 404 : 200);
       }
     },
   );
 
-  it("lets every reader download a file that a version names again where it has it", async () => {
+  it("lets readers download each file that a version names again after it was written", async () => {
     const { h, now } = await synced();
-    const note = sha256Hex("note");
-    await putBlob(h, OWNER, HOME, "note");
+    const [note, last] = ["note", "last"].map(sha256Hex) as [string, string];
+    for (const small of ["note", "last"]) await putBlob(h, OWNER, HOME, small);
     const path = "docs/note.png";
     const change = names(note, { versionId: "copy", objectId: "note", momentId: "note-1" });
     const wrote = { ...change.payload, path, payloadAfterPath: path, recordedAtMs: undefined };
@@ -854,17 +856,34 @@ describe("access", () => {
       { ...change, payload: wrote },
       { ...logOp("version.create", { ...version, forkSnapshots: [row] }), originSeq: 1 },
     ];
-    for (const op of sent) {
+    const send = async (op: unknown) => {
       const response = await now.append([op], "origin-b");
       expect(response.status, await response.clone().text()).toBe(200);
-    }
-    for (const access of ["view", "edit"] as const) {
+    };
+    for (const op of sent) await send(op);
+    const shares = new Map<string, string>();
+    for (const access of ["view", "edit"]) {
       const recipient = { recipientUserId: access, versionId: "copy", paths: ["docs"], access };
-      const share = `/sync/shares/${await createShare(h, OWNER, HOME, recipient)}`;
-      const { ops } = await json(await h(request(access, `${share}/log?since=0`)));
-      expect(filesFromLog(ops as RelayOp[])).toMatchObject([{ path, blobSha256: note }]);
-      expect((await h(request(access, `${share}/blobs/${note}`))).status).toBe(200);
+      shares.set(access, await createShare(h, OWNER, HOME, recipient));
     }
+    const read = async (access: "view" | "edit") => {
+      const share = `/sync/shares/${shares.get(access)}`;
+      const { ops } = await json(await h(request(access, `${share}/log?since=0`)));
+      const wrote = (ops as { payload: { payloadAfterBlobSha256?: string } }[]).flatMap(
+        ({ payload }) => payload.payloadAfterBlobSha256 ?? [],
+      );
+      for (const sha256 of wrote)
+        expect((await h(request(access, `${share}/blobs/${sha256}`))).status).toBe(200);
+      return wrote;
+    };
+    expect(await read("view")).toEqual([note]);
+    expect(await read("edit")).toEqual([note]);
+    const next = { payloadBeforePath: path, payloadBeforeBlobSha256: note, beforePath: path };
+    const after = { momentId: "note-2", payloadAfterBlobSha256: last, recordedAtMs: 2 };
+    await send({ ...change, originSeq: 2, payload: { ...wrote, ...next, ...after } });
+    expect(await read("view")).toEqual([last]);
+    // Edit shows the earlier version too.
+    expect(await read("edit")).toEqual([note, last]);
   });
 
   it("leaves nothing out of a version in a home without large files", async () => {
