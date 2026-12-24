@@ -69,6 +69,25 @@ const roomCard = (page: Page) =>
     .locator("[data-current-canvas] .cv-card")
     .filter({ has: page.locator("[data-canvas-room]") });
 const lightOf = (page: Page, id: string) => page.locator(`[data-cv-id="${id}"] .cv-light`);
+/** Says whether the window has focus, whatever else is open on this computer. */
+const sayFocus = ({ app }: LaunchedDesktopApp, event: "focus" | "blur") =>
+  app.evaluate(
+    ({ BrowserWindow }, name) => void BrowserWindow.getAllWindows()[0]!.emit(name),
+    event,
+  );
+/** How the light's turn stands, and what else moves on its ring. */
+const turnOf = (light: Locator) =>
+  light.evaluate((ring) => {
+    const turn = ring
+      .firstElementChild!.getAnimations({ subtree: true })
+      .find((motion) => (motion as CSSAnimation).animationName === "cv-light-turn")!;
+    return {
+      state: turn.playState,
+      at: Number(turn.currentTime),
+      ringMotions: ring.getAnimations().length,
+      opacity: getComputedStyle(ring).opacity,
+    };
+  });
 
 /** Asks as an agent's dohc tool does. */
 async function cli<Verb extends CliVerb>(
@@ -224,6 +243,25 @@ test("a Room is lit for as long as its agent's run lives, whatever the window do
     await composer.fill("keep working");
     await composer.press("Enter");
     await expect(light).toHaveCount(1);
+
+    // Out of focus the light holds still where it is, as bright as before, and
+    // goes on from there. It neither starts again nor ends.
+    await recordLights(page);
+    await sayFocus(desktop, "focus");
+    const state = async () => (await turnOf(light)).state;
+    await expect.poll(state, { timeout: 35_000 }).toBe("running");
+    await sayFocus(desktop, "blur");
+    await expect.poll(state).toBe("paused");
+    const still = await turnOf(light);
+    expect(still).toMatchObject({ opacity: "0.8", ringMotions: 0 });
+    await page.waitForTimeout(300);
+    expect(await turnOf(light)).toEqual(still);
+    await sayFocus(desktop, "focus");
+    await expect.poll(state, { timeout: 35_000 }).toBe("running");
+    const moving = await turnOf(light);
+    expect(moving).toMatchObject({ opacity: "0.8", ringMotions: 0 });
+    expect(moving.at).toBeGreaterThanOrEqual(still.at);
+    expect(await timesLit(page, id)).toBe(1);
 
     // Another canvas shows nothing, and coming back finds the light on.
     await createCanvas(page);
@@ -477,10 +515,14 @@ test("a web page is lit from an agent opening it until the person takes it back"
     await expect(lightOf(page, placementId)).toHaveCount(1);
     // The person clicks into the page, which takes control back.
     await cameraStill(page);
+    await sayFocus(desktop, "focus");
     const view = (await card.getByTestId("browser-view-webview").boundingBox())!;
     await page.mouse.click(view.x + view.width / 2, view.y + view.height / 2);
     await expect(card.getByText("Agent in control")).toBeHidden();
     await expect(lightOf(page, placementId)).toHaveCount(0);
+    // Focus inside the page is still focus in this window, so lights go on moving.
+    await expect(card.getByTestId("browser-view-webview")).toBeFocused();
+    await expect(page.locator("html[data-window-inactive]")).toHaveCount(0);
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
     site.close();

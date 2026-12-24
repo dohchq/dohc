@@ -108,3 +108,29 @@ it("says nothing to assistive technology", () => {
   expect(ring.getAttribute("aria-hidden")).toBe("true");
   expect(ring.textContent).toBe("");
 });
+
+it("travels one lap, rests, and goes again without starting or ending the light", () => {
+  const laps = () => document.documentElement.hasAttribute("data-cv-light-lap");
+  const first = show(true);
+  const ring = first.ring();
+  expect(laps()).toBe(true);
+  wait(12_000);
+  expect(laps()).toBe(false);
+  wait(18_000);
+  expect(laps()).toBe(true);
+  wait(12_000);
+  expect(first.ring()).toBe(ring);
+  expect(motions).toHaveLength(0);
+
+  // A light that comes on in a rest starts a lap, and the lights keep one rhythm.
+  const second = show(true);
+  expect(laps()).toBe(true);
+  first.set(false);
+  wait(2000);
+  expect(laps()).toBe(true);
+  wait(10_000);
+  expect(laps()).toBe(false);
+  second.set(false);
+  wait(60_000);
+  expect(laps()).toBe(false);
+});
