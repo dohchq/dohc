@@ -408,25 +408,6 @@ jobs:
             --version "${{ needs.preflight.outputs.version }}" \
             --channel "${{ needs.preflight.outputs.release_channel }}"
 
-      # dohc-dev runs an app from a terminal, and one build works on every
-      # system. This installs the file as its users will, then checks an app.
-      - name: Package dohc-dev
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          set -euo pipefail
-          tarball="$PWD/apps/desktop/release/dohc-dev.tgz"
-          work="$RUNNER_TEMP/dohc-dev"
-          mkdir "$work"
-          node apps/desktop/scripts/build-dev-package.mjs "$work/package"
-          cp -R examples/personal-control-tower "$work"
-          cd "$work"
-          npm pack ./package --silent
-          mv dohc-dev-*.tgz "$tarball"
-          npm install --prefix "$work/installed" "$tarball"
-          cd personal-control-tower
-          "$work/installed/node_modules/.bin/dohc-dev" --check --call workouts.listWorkouts
-
       - name: Fuse smoke
         if: runner.os == 'Linux'
         env:
@@ -539,12 +520,78 @@ jobs:
       version: ${{ needs.preflight.outputs.version }}
       channel: ${{ needs.preflight.outputs.release_channel }}
 
+  # dohc-dev runs an app from a terminal, and one build works on every system.
+  # Installing it runs code from npm, so this stays off the runners that build
+  # the installers, has no release environment, and installs the file only after
+  # uploading the one Publish takes.
+  dohc-dev:
+    name: Package dohc-dev
+    needs:
+      - preflight
+      - unused-version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version-file: .node-version
+
+      - name: Setup pnpm
+        run: |
+          corepack enable
+          corepack prepare pnpm@11.20.0 --activate
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Stamp desktop package version
+        env:
+          DESKTOP_VERSION: ${{ needs.preflight.outputs.version }}
+        run: node scripts/update-desktop-package-version.mjs
+
+      - name: Package
+        shell: bash
+        run: |
+          set -euo pipefail
+          node apps/desktop/scripts/build-dev-package.mjs "$RUNNER_TEMP/package"
+          cd "$RUNNER_TEMP"
+          npm pack ./package --silent
+          mv dohc-dev-*.tgz dohc-dev.tgz
+
+      # Publish takes every artifact named desktop-*.
+      - name: Upload the package
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: desktop-dohc-dev
+          path: ${{ runner.temp }}/dohc-dev.tgz
+          overwrite: true
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Install it and check an app
+        shell: bash
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          cp -R examples/personal-control-tower "$RUNNER_TEMP"
+          npm install --prefix "$RUNNER_TEMP/installed" --ignore-scripts --no-audit --no-fund \
+            "$RUNNER_TEMP/dohc-dev.tgz"
+          cd "$RUNNER_TEMP/personal-control-tower"
+          "$RUNNER_TEMP/installed/node_modules/.bin/dohc-dev" --check --call workouts.listWorkouts
+
   publish:
     name: Publish
     environment: desktop-release
     needs:
       - preflight
       - build
+      - dohc-dev
       - packaged-sync
       - packaged-sync-mac
     if: ${{ needs.preflight.outputs.dry_run != 'true' }}
@@ -645,6 +692,10 @@ jobs:
             copy_unique "$file"
           done < <(find release-artifacts -type f -print0)
 
+          if [[ ! -f release-upload/dohc-dev.tgz ]]; then
+            echo "dohc-dev.tgz was not produced."
+            exit 1
+          fi
           expected_manifests=(release-upload/"$channel"*.yml)
           if (( ${#expected_manifests[@]} == 0 )); then
             echo "No $channel update manifests were produced."

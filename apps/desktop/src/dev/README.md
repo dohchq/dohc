@@ -6,17 +6,25 @@ When you save a file, it rebuilds the app and the open page reloads.
 
 ## Install
 
-It needs Node.js 24 or newer.
+It needs Node.js 24.16 or newer.
 Each [dohc release](https://github.com/dohchq/dohc/releases) after 0.4.0 has it as `dohc-dev.tgz`.
-Copy that file's link, which names the release, and install it:
+Copy that file's link, which holds the release's tag, and install it:
 
 ```sh
-npm install --global https://github.com/dohchq/dohc/releases/download/<release>/dohc-dev.tgz
+npm install --global --allow-remote=root https://github.com/dohchq/dohc/releases/download/<tag>/dohc-dev.tgz
 ```
 
-To give everyone on a project the same version, use `npm install --save-dev` with that link in the project, then run `npx dohc-dev`.
-To update, install a newer release's link.
-npm may warn that it skipped esbuild's install script. dohc-dev works without it.
+npm 12 installs from a link only with `--allow-remote=root`.
+To update, run the same command with a newer release's link. To remove it, run `npm uninstall --global dohc-dev`.
+
+To give everyone on a project the same version, add the line `allow-remote=root` to the project's `.npmrc`. Then install it there:
+
+```sh
+npm install --save-dev https://github.com/dohchq/dohc/releases/download/<tag>/dohc-dev.tgz
+```
+
+Commit `.npmrc`, `package.json` and `package-lock.json`. Everyone else runs `npm ci`, then `npx --no -- dohc-dev`.
+Keep the `--no`. dohc doesn't publish dohc-dev on npm, and without it npx can fetch and run someone else's package of that name.
 
 ## Run an app
 
@@ -42,4 +50,4 @@ Add `--json` to get one JSON object per line: `ready` (with the link and the ope
 - Only this computer can open the link. Over SSH, forward the port: `ssh -L 4400:127.0.0.1:4400 host`.
 - Run it on apps you trust to build on your computer. It compiles them without the desktop app's process limits.
 
-AGPL-3.0-only. `licenses/` holds the licenses of the software inside.
+AGPL-3.0-only. The release it came from has its source. `licenses/` holds the licenses of the software inside.
