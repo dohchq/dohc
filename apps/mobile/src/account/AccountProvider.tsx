@@ -28,6 +28,7 @@ import { createChatWakes, type ChatWakes } from "../conversation/chatWakeState";
 import { createDraftStore, type DraftStore } from "../conversation/drafts";
 import { DamagedKept } from "../conversation/DamagedKept";
 import { useOutboxState } from "../conversation/useOutbox";
+import { createPageDrafts, type PageDrafts } from "../pages/pageDrafts";
 import { createScopedEnds, type ScopedEnds } from "../pages/pageLive";
 import { createAccount, type Account, type AccountState, type SignIn } from "../server/account";
 import { clearBinaryCacheOnSignInChange, clearBinaryFileCache } from "../server/binaryFiles";
@@ -95,6 +96,8 @@ export interface AccountStores {
   readonly drafts: DraftStore;
   /** Each sketch's unsaved changes, in kept.db; Sign out deletes them. */
   readonly sketchDrafts: SketchDrafts;
+  /** Each page's edits the server hasn't confirmed, in kept.db; Sign out deletes them. */
+  readonly pageDrafts: PageDrafts;
   readonly chooseWorkspace: (workspaceId: string) => void;
   readonly preloadWorkspace: (workspaceId: string) => void;
   readonly reloadWorkspaces: () => void;
@@ -161,6 +164,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [outbox] = useState(() => createOutbox({ store: kept }));
   const [drafts] = useState(() => createDraftStore({ store: kept, held: outbox.holding }));
   const [sketchDrafts] = useState(() => createSketchDrafts({ store: kept, held: outbox.holding }));
+  const [pageDrafts] = useState(() => createPageDrafts({ store: kept, held: outbox.holding }));
   const openRef = useRef<ReturnType<typeof createOpenWorkspace> | null>(null);
   const [captureQueue] = useState(() =>
     createCaptureQueue({
@@ -425,6 +429,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     cacheRows,
     drafts,
     sketchDrafts,
+    pageDrafts,
     chooseWorkspace,
     preloadWorkspace,
     reloadWorkspaces,
