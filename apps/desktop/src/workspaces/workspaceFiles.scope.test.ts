@@ -118,6 +118,11 @@ describe("scoped file listings", () => {
       root,
       join(root, "notes"),
     ]);
+    vi.mocked(readdir).mockClear();
+    const top = await listFolder(root, ".");
+    expect(top.files.map((file) => file.path)).toEqual(["root.md"]);
+    expect(top.folders).toEqual(["[notes]", "notes", "notes-other", "other"]);
+    expect(readdir).toHaveBeenCalledOnce();
     expect(stat).not.toHaveBeenCalled();
     expect(open).not.toHaveBeenCalled();
     expect(await listFolder(root, "../outside")).toEqual({ files: [], folders: [] });

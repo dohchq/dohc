@@ -8,7 +8,7 @@ import { dialogPanel, Overlay } from "../Overlay";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { foldCase } from "../workbench/quick-open-rank";
-import { nextPagePath } from "../workbench/new-file-name";
+import { nextPagePath, pathsInFolder } from "../workbench/new-file-name";
 import { CanvasFileIcon } from "./CanvasArtwork";
 
 // One collator for every comparison; same order as default localeCompare.
@@ -97,10 +97,14 @@ export function CanvasHomeFilesModal(props: {
   async function createNote() {
     if (busy) return;
     // An untitled page at the home's top level, opened at once, as Library's Markdown makes.
-    const used = new Set(liveFiles.map((entry) => entry.path.toLowerCase()));
     setBusy(true);
     setError(null);
     const createdFor = props.workspaceId;
+    const unread = readFiles ? [] : await pathsInFolder(createdFor, "");
+    if (!mountedRef.current) return;
+    const used = new Set(
+      [...liveFiles.map((entry) => entry.path), ...unread].map((path) => path.toLowerCase()),
+    );
     for (;;) {
       const relativePath = nextPagePath("", "Untitled", used, bridge().platform);
       try {

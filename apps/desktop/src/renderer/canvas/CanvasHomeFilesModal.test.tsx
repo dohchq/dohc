@@ -16,6 +16,7 @@ vi.mock("../bridge", () => ({ bridge: () => api }));
 beforeEach(() => {
   api.files = [];
   api.listWorkspaceFiles.mockReset();
+  api.createWorkspaceFile.mockReset();
   api.listWorkspaceFiles.mockImplementation(async () => ({ files: api.files }));
 });
 afterEach(cleanup);
@@ -239,4 +240,22 @@ it("creates an untitled note at the top of the home in one click and opens it", 
     exclusive: true,
   });
   expect(screen.queryByRole("textbox", { name: "New note name" })).toBeNull();
+});
+
+it("names a new note from the home's top level while its files are still being read", async () => {
+  api.listWorkspaceFiles.mockImplementation(({ folderPath }: { folderPath?: string }) =>
+    folderPath === "."
+      ? Promise.resolve({
+          files: [{ path: "untitled.md", kind: "file" }],
+          folders: ["Untitled 2.md"],
+        })
+      : new Promise(() => {}),
+  );
+  api.createWorkspaceFile.mockImplementation(async ({ relativePath }) => ({ path: relativePath }));
+  const onOpenFile = vi.fn();
+  render(modal(undefined, 0, undefined, onOpenFile));
+
+  fireEvent.click(screen.getByTestId("home-new-note"));
+  await waitFor(() => expect(onOpenFile).toHaveBeenCalledWith("Untitled 3.md"));
+  expect(api.createWorkspaceFile).toHaveBeenCalledOnce();
 });

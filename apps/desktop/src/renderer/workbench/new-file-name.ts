@@ -22,11 +22,11 @@ export function pageFileStem(title: string, platform: string, fallback = "Untitl
   return stem && validateUserMaterializePath(`${stem}.md`, { platform }).ok ? stem : fallback;
 }
 
-// The paths directly in `folder`, to choose a free name before the home's files
-// are read. When they can't be read, creating refuses each taken name instead.
+// The paths directly in `folder` ("" is the home's top level), to choose a free
+// name before the home's files are read. When they can't be read, creating refuses each taken name instead.
 export async function pathsInFolder(workspaceId: string, folder: string): Promise<string[]> {
   try {
-    const listed = await bridge().listWorkspaceFiles({ workspaceId, folderPath: folder });
+    const listed = await bridge().listWorkspaceFiles({ workspaceId, folderPath: folder || "." });
     return [...listed.files.map((file) => file.path), ...(listed.folders ?? [])];
   } catch {
     return [];
