@@ -20,6 +20,7 @@ import {
 import type { AppViewEvent, BrowserViewEvent } from "../../ipc/bridgeContract";
 import { hasBlockingModal } from "../modalFocus";
 import { animate } from "../reducedMotion";
+import { ErrorBoundary } from "../ErrorBoundary";
 import { PortalOverlays } from "../Overlay";
 import { CanvasVisible } from "../ui/CanvasTopLayer";
 import { ToastClearanceEnabled } from "../workbench/toastClearance";
@@ -49,7 +50,7 @@ import type { Bounds, Camera, Move, MoveInput, Placement, Point } from "./types"
 import { widgetSize } from "./canvasPlacement";
 import { WidgetFrame } from "./WidgetSettings";
 import type { MenuEntry } from "../ui/Menu";
-import { CanvasInk, type InkProps } from "./CanvasInkLayer";
+import { CanvasInk, InkFailed, type InkProps } from "./CanvasInkLayer";
 import type { CameraLink } from "./types";
 import { CANVAS_MOVED } from "../editor/floatingMenuPosition";
 import "./stage.css";
@@ -1311,7 +1312,19 @@ function CanvasStageInner(props: Props) {
                 }
                 onRestore={expanded ? () => props.onExpand(p.id) : undefined}
               >
-                <ToastClearanceEnabled value={expanded}>{body}</ToastClearanceEnabled>
+                <ToastClearanceEnabled value={expanded}>
+                  <ErrorBoundary
+                    scope="widget"
+                    resetKeys={[
+                      p.source?.kind,
+                      p.source && "path" in p.source && p.source.path,
+                      props.ink?.ctx.versionEpoch,
+                    ]}
+                    recoveryMessage="The rest of the canvas keeps working."
+                  >
+                    {body}
+                  </ErrorBoundary>
+                </ToastClearanceEnabled>
               </WidgetFrame>
               {!expanded &&
                 onMove &&
@@ -1329,14 +1342,21 @@ function CanvasStageInner(props: Props) {
         })}
       </div>
       {props.ink && (
-        <InkOverlay
-          ink={props.ink}
-          boundsRef={drawingBounds}
-          camera={cameraLink}
-          placements={inkPlacements}
-          subscribeDraft={subscribeCardDraft}
-          getDrafts={getDrafts}
-        />
+        // Leaving Draw shows the marks again when only its editor failed.
+        <ErrorBoundary
+          scope="drawing"
+          resetKeys={[props.ink.ctx.versionEpoch, props.ink.active]}
+          fallback={(_card, retry) => <InkFailed {...props.ink!} retry={retry} />}
+        >
+          <InkOverlay
+            ink={props.ink}
+            boundsRef={drawingBounds}
+            camera={cameraLink}
+            placements={inkPlacements}
+            subscribeDraft={subscribeCardDraft}
+            getDrafts={getDrafts}
+          />
+        </ErrorBoundary>
       )}
       {props.onMove &&
         (["x", "y"] as const).map((axis) => (

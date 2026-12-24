@@ -667,6 +667,33 @@ export function CanvasInk(props: Props) {
   );
 }
 
+// Stands in for a drawing that failed to show, where its messages go.
+export function InkFailed(props: { active: boolean; close: () => void; retry: () => void }) {
+  return (
+    <div
+      className="cv-ink-tools cv-glass"
+      role="group"
+      aria-label="Drawing"
+      data-drawing={props.active ? "" : undefined}
+    >
+      <span role="alert">The drawing ran into a problem.</span>
+      <button className="cv-btn" onClick={props.retry}>
+        Try again
+      </button>
+      {props.active && (
+        <button
+          className="cv-icon"
+          title="Done drawing"
+          aria-label="Done drawing"
+          onClick={props.close}
+        >
+          <X size={17} />
+        </button>
+      )}
+    </div>
+  );
+}
+
 const boundsOf = (e: ElementSnapshot) => turnedBounds(e as unknown as Bounds, Number(e.angle ?? 0));
 
 const looseCache = new WeakMap<ElementSnapshot, ElementSnapshot>();

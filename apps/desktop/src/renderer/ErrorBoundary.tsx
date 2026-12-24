@@ -9,8 +9,8 @@ import { SecondaryButton } from "./ui/controls";
 // render/lifecycle error reaches the root with no boundary — the user sees a
 // permanently blank window ("the app broke"). Two layers stop that:
 //
-//   1. Scoped <ErrorBoundary> around each risky island (editor area, side
-//      panel, chats/history rail): one island crashing renders a small inline
+//   1. Scoped <ErrorBoundary> around each risky island (each Widget, the
+//      canvas drawing, each dialog): one island crashing renders a small inline
 //      "this view hit an error" card with a Try again affordance while the
 //      rest of the app keeps working. `resetKeys` clear the error when the
 //      user navigates away (switch tab/view) — the crashed render is gone, so
@@ -42,7 +42,7 @@ function arraysDiffer(a: ReadonlyArray<unknown>, b: ReadonlyArray<unknown>): boo
 }
 
 type ErrorBoundaryProps = {
-  // Names the island in logs and testids ("editor", "side-panel", "rail").
+  // Names the island in logs and testids ("widget", "drawing", "dialog").
   scope: string;
   // When any of these change (e.g. the active tab or view), a shown error is
   // cleared and the children re-render fresh — navigating away recovers.
@@ -55,6 +55,8 @@ type ErrorBoundaryProps = {
   recoveryMessage?: ReactNode;
   // A dialog island's way out, where the loaded dialog puts its own.
   closeControl?: ReactNode;
+  // Puts the card somewhere else, or shows something in its place.
+  fallback?: (card: ReactNode, retry: () => void) => ReactNode;
   children: ReactNode;
 };
 
@@ -85,11 +87,11 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
 
   override render(): ReactNode {
     if (!this.state.hasError) return this.props.children;
-    return (
+    const card = (
       <div
         data-testid={`error-boundary-${this.props.scope}`}
         role="alert"
-        className={`flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center gap-2 bg-bg px-6 py-8 text-center${
+        className={`flex min-h-0 min-w-0 flex-1 flex-col items-center justify-center-safe gap-2 overflow-auto bg-bg px-6 py-8 text-center${
           this.props.fallbackClassName ? ` ${this.props.fallbackClassName}` : ""
         }`}
       >
@@ -113,6 +115,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         {this.props.closeControl}
       </div>
     );
+    return this.props.fallback ? this.props.fallback(card, this.reset) : card;
   }
 }
 
