@@ -86,13 +86,15 @@ export const listTop = (list: ListReads) =>
 
 /**
  * Takes an answer this widget now shows, and says whether something else changed it since. `back`:
- * the Collection was restored to an earlier revision since the answer before it.
+ * the Collection was restored to an earlier revision since the answer before it. `changed` hears after
+ * which revision each part that differs was last shown.
  */
 export function listRead(
   list: ListReads,
   ask: ListAsk,
   { result, revision }: ListAnswer,
   back = false,
+  changed?: (since: number) => void,
 ): boolean {
   // An answer from before that was still waiting may have been taken since.
   if (back && listTop(list) > past(list.own, revision)) listRestored(list);
@@ -106,6 +108,10 @@ export function listRead(
   // Records this widget already showed as they are here, in another view.
   const met = new Set<string>();
   let due = false;
+  const differs = (since: number) => {
+    due = true;
+    changed?.(since);
+  };
   // A change of this widget's own, or of time alone, leaves nothing else between the two.
   const news = (since: number) => past(list.own, since) < revision;
   // Nothing else changed since this widget showed that the record is gone from a view.
@@ -127,7 +133,7 @@ export function listRead(
     if (last && revision < last[2]) continue;
     // One that left another view with this very change has been marked for it.
     if (last?.[1] === now || toldGone(id)) met.add(id);
-    else if (last && news(last[2]) && !left.has(id)) due = true;
+    else if (last && news(last[2]) && !left.has(id)) differs(last[2]);
     known.delete(key);
     known.set(key, [key, now, revision]);
   }
@@ -152,7 +158,8 @@ export function listRead(
       const row = known.get(keyOf(id));
       return toldGone(id) || (!!row && !news(row[2]));
     };
-    if ((came || gone.some((id) => !told(id)) || last[1] !== around) && news(last[3])) due = true;
+    if ((came || gone.some((id) => !told(id)) || last[1] !== around) && news(last[3]))
+      differs(last[3]);
     for (const id of gone) {
       const key = keyOf(id, true);
       known.delete(key);

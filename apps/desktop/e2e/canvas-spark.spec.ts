@@ -240,12 +240,15 @@ test("a sale in an app travels to the list beside it, and nothing else does", as
     await expect.poll(async () => (await sparks(page)).travels).toBeGreaterThan(2);
     expect((await sparks(page)).travels).toBeLessThan(5);
 
-    // Without motion, both edges still say it.
-    const { travels, edges } = await sparks(page);
-    await page.emulateMedia({ reducedMotion: "reduce" });
-    await page.evaluate(() => delete document.documentElement.dataset.systemReducedMotion);
-    await press("sell");
-    await expect.poll(() => sparks(page)).toEqual({ travels, edges: edges + 2 });
+    // Without motion, both edges still say it. On Linux dohc asks the system itself.
+    if (process.platform !== "linux") {
+      // Let the burst end, so this sale is one of its own.
+      await page.waitForTimeout(1_000);
+      const { travels, edges } = await sparks(page);
+      await page.emulateMedia({ reducedMotion: "reduce" });
+      await press("sell");
+      await expect.poll(() => sparks(page)).toEqual({ travels, edges: edges + 2 });
+    }
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

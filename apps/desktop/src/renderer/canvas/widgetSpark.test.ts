@@ -54,6 +54,7 @@ afterEach(() => {
 });
 
 const shows = (id: string, revision: number, name: string) => {
+  vi.advanceTimersByTime(1);
   const asked = performance.now();
   vi.advanceTimersByTime(1);
   seen.list(
@@ -153,14 +154,68 @@ it("joins a burst, and goes to every widget that shows the list", async () => {
   ]);
 });
 
-it("works after the list was restored to an earlier revision", async () => {
-  seen.local = true;
-  shows("list", 40, "a");
-  shows("list", 4, "b");
+it("finds a save in a list read in parts, whichever part it was in", async () => {
+  const part = (column: string, revision: number, names: string[]) =>
+    seen.list(
+      "list",
+      { operationId: "read", input: { column } },
+      {
+        result: {
+          rows: names.map((name, at) => ({ id: column + at, version: 1, values: { name } })),
+          nextCursor: null,
+        },
+        revision,
+      },
+    );
+  part("todo", 4, ["a"]);
+  part("done", 4, []);
   saves(5);
+  // Another table changed between the two reads. A late answer says nothing.
+  tables[6] = ["stock"];
+  part("todo", 5, ["a"]);
+  part("todo", 4, ["a"]);
+  part("done", 6, ["new"]);
+  await soon();
+  expect(draw).toHaveBeenCalledTimes(1);
+});
+
+it("starts over when the list was restored to an earlier revision", async () => {
+  seen.local = true;
+  shows("list", 4, "a");
+  shows("list", 7, "b");
+  saves(6);
+  sparks.clear();
+  shows("list", 4, "a");
+  // Its revision is used again, in a part the list doesn't show.
+  saves(5);
+  await soon();
+  expect(draw).not.toHaveBeenCalled();
   shows("list", 5, "c");
   await soon();
   expect(draw).toHaveBeenCalledTimes(1);
+});
+
+it("forgets a save from before a restore", async () => {
+  seen.local = true;
+  shows("list", 4, "a");
+  saves(5);
+  shows("list", 3, "a");
+  shows("list", 5, "someone else");
+  await soon();
+  expect(draw).not.toHaveBeenCalled();
+});
+
+it("forgets a save whose widget was removed, even if Undo brings it back", async () => {
+  let answer!: (value: object) => void;
+  dataset.mockImplementationOnce(() => new Promise((done) => (answer = done)));
+  shows("list", 4, "a");
+  saves(5);
+  shows("list", 5, "b");
+  sparks.keep(new Set(["list"]));
+  sparks.keep(new Set(["app", "list"]));
+  answer({ kind: "history", entries: [{ revision: 5, changesetBytes: 9, tableIds: ["sales"] }] });
+  await soon();
+  expect(draw).not.toHaveBeenCalled();
 });
 
 it("forgets a save when its canvas leaves the screen, and after a minute", async () => {
@@ -208,6 +263,7 @@ it("draws only between two widgets that can both be seen, and takes itself away"
       b: [400, 0, 200, 300],
       touching: [200, 0, 200, 300],
       away: [2000, 0, 200, 300],
+      tiny: [400, 400, 24, 16],
     });
     drawSpark(plane, "a", "away");
     expect(animate).not.toHaveBeenCalled();
@@ -215,10 +271,14 @@ it("draws only between two widgets that can both be seen, and takes itself away"
     expect(plane.querySelectorAll(".cv-spark")).toHaveLength(1);
     expect(plane.querySelectorAll(".cv-spark-edge")).toHaveLength(2);
     for (const animation of running) animation.onfinish?.({} as AnimationPlaybackEvent);
-    expect(plane.children).toHaveLength(4);
+    expect(plane.children).toHaveLength(5);
     drawSpark(plane, "a", "touching");
     expect(plane.querySelectorAll(".cv-spark")).toHaveLength(0);
     expect(plane.querySelectorAll(".cv-spark-edge")).toHaveLength(2);
+    for (const animation of running) animation.onfinish?.({} as AnimationPlaybackEvent);
+    // Far out, a small widget is all there.
+    drawSpark(plane, "a", "tiny");
+    expect(plane.querySelectorAll(".cv-spark")).toHaveLength(1);
     for (const animation of running) animation.onfinish?.({} as AnimationPlaybackEvent);
     // Without motion, both edges still say it.
     document.documentElement.dataset.systemReducedMotion = "true";

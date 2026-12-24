@@ -3,7 +3,7 @@ import { bridge } from "../bridge";
 import { animate, flash, prefersReducedMotion } from "../reducedMotion";
 import type { Placement } from "./types";
 import type { SeenCanvas } from "./seen";
-import { createSparks } from "./sparks";
+import { createSparks, type Sparks } from "./sparks";
 import "./widgetSpark.css";
 
 const LEAVE_MS = 200;
@@ -15,7 +15,7 @@ const STILL_MS = 500;
 const LENGTH = 56;
 /** A widget has a bar of this height above its box, which the lights leave out. */
 const BAR = 46;
-/** How much of a widget has to be on screen, in pixels each way. */
+/** How much of a widget has to be on screen, in pixels each way. A smaller one has to be there whole. */
 const IN_VIEW = 24;
 
 type Box = { x: number; y: number; width: number; height: number };
@@ -31,8 +31,10 @@ function nearest(a: number, aSize: number, b: number, bSize: number): [number, n
 function inView(card: Element, stage: DOMRect): boolean {
   const box = card.getBoundingClientRect();
   return (
-    Math.min(box.right, stage.right) - Math.max(box.left, stage.left) >= IN_VIEW &&
-    Math.min(box.bottom, stage.bottom) - Math.max(box.top, stage.top) >= IN_VIEW
+    Math.min(box.right, stage.right) - Math.max(box.left, stage.left) >=
+      Math.min(IN_VIEW, box.width) &&
+    Math.min(box.bottom, stage.bottom) - Math.max(box.top, stage.top) >=
+      Math.min(IN_VIEW, box.height)
   );
 }
 
@@ -88,7 +90,8 @@ export function drawSpark(plane: HTMLElement, from: string, to: string): void {
   const distance = Math.hypot(x2 - x1, y2 - y1);
   // Touching widgets have nothing between them to cross. Their edges say it.
   if (distance === 0) return;
-  const length = LENGTH / scale;
+  // No longer than the widgets it hides behind.
+  const length = Math.min(LENGTH / scale, a.width, a.height, b.width, b.height);
   const thick = 4 / scale;
   // It starts and ends behind the widgets, so it comes out of one and goes into the other.
   const [dx, dy] = [((x2 - x1) / distance) * (length / 2), ((y2 - y1) / distance) * (length / 2)];
@@ -119,6 +122,7 @@ export function useSparks(
 ): void {
   const now = useRef(placements);
   now.current = placements;
+  const current = useRef<Sparks>(undefined);
   useEffect(() => {
     if (!visible) return;
     // A widget is kept under another id where the canvas shows a version.
@@ -136,10 +140,13 @@ export function useSparks(
         if (plane && source && target) drawSpark(plane, source, target);
       },
     });
-    seen.sparks = sparks;
+    seen.sparks = current.current = sparks;
     return () => {
       sparks.clear();
       if (seen.sparks === sparks) delete seen.sparks;
     };
   }, [root, seen, workspaceId, visible]);
+  useEffect(() => {
+    current.current?.keep(new Set(placements.map((p) => p.seenAs ?? p.id)));
+  }, [placements]);
 }

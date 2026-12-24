@@ -23,7 +23,7 @@ type Change = { after: number; upTo: number };
 
 /**
  * Finds the lists on one canvas that an app beside them just changed. The app's widget says which
- * revision its own save made. The list's widget says which revisions made it show something else.
+ * revision its own save made. The list's widget says between which revisions what it shows changed.
  * History says which table a save changed. A spark is due when all three agree, never because two
  * things happened close together.
  */
@@ -36,7 +36,8 @@ export function createSparks(deps: {
 }) {
   const { api, workspaceId } = deps;
   const saves = new Set<Save>();
-  const changes = new Map<string, Change & { kept: Change[] }>();
+  // By list. One that is no longer on the canvas has none.
+  const changes = new Map<string, Change[]>();
   const drawnAt = new Map<string, number>();
   const timers = new Set<ReturnType<typeof setTimeout>>();
 
@@ -66,8 +67,7 @@ export function createSparks(deps: {
     save.tables ??= tablesOf(save, list);
     // Without an answer, the list's own light is all that is certain.
     const tables = await save.tables.catch((): string[] => []);
-    if (!saves.has(save) || !tables.includes(list.tableId)) return;
-    if (!deps.lists().some((now) => key(now) === key(list))) return;
+    if (!saves.has(save) || !changes.has(key(list)) || !tables.includes(list.tableId)) return;
     const pair = `${save.from} ${list.id}`;
     const now = performance.now();
     if (now - (drawnAt.get(pair) ?? -BURST_MS) < BURST_MS) return;
@@ -82,9 +82,15 @@ export function createSparks(deps: {
         !save.matched.has(list.id) &&
         changes
           .get(key(list))
-          ?.kept.some(({ after, upTo }) => after < save.revision && save.revision <= upTo)
+          ?.some(({ after, upTo }) => after < save.revision && save.revision <= upTo)
       )
         void match(save, list);
+  }
+
+  /** Saves above this revision were made before the Collection was restored. */
+  function forget(datasetId: string, revision: number): void {
+    for (const save of saves)
+      if (save.datasetId === datasetId && save.revision > revision) saves.delete(save);
   }
 
   return {
@@ -100,20 +106,42 @@ export function createSparks(deps: {
       timers.add(timer);
       settle(save);
     },
-    /** A list's widget shows its records as of this revision. `changed`: they differ from before. */
-    shown(id: string, revision: number, changed: boolean): void {
+    /** Something a list's widget last showed after one revision differs in another. */
+    changed(id: string, after: number, upTo: number): void {
       const list = deps.lists().find((each) => each.id === id);
       if (!list) return;
-      const last = changes.get(key(list)) ?? { after: -1, upTo: -1, kept: [] };
-      // A restored list goes back to an earlier revision.
-      if (revision !== last.upTo) {
-        last.after = Math.min(last.upTo, revision - 1);
-        last.upTo = revision;
-      }
-      changes.set(key(list), last);
-      if (!changed) return;
-      last.kept = [...last.kept, { after: last.after, upTo: revision }].slice(-MAX_CHANGES);
+      const kept = changes.get(key(list)) ?? [];
+      changes.set(key(list), [...kept, { after, upTo }].slice(-MAX_CHANGES));
       for (const save of saves) settle(save);
+    },
+    /**
+     * An app found this Collection restored: it is at this revision now, and the ones above are used
+     * again. `write`: the app's own save made this one.
+     */
+    restored(datasetId: string, revision: number, write: boolean): void {
+      forget(datasetId, write ? revision - 1 : revision);
+      for (const list of deps.lists())
+        if (list.datasetId === datasetId) {
+          const kept = changes.get(key(list));
+          if (kept)
+            changes.set(
+              key(list),
+              kept.filter(({ upTo }) => upTo <= revision),
+            );
+        }
+    },
+    /** The same, found by a list. Nothing it showed before counts. */
+    listRestored(id: string, revision: number): void {
+      const list = deps.lists().find((each) => each.id === id);
+      if (!list) return;
+      forget(list.datasetId, revision);
+      changes.delete(key(list));
+    },
+    /** Only these widgets are still on the canvas. One that comes back starts afresh. */
+    keep(ids: ReadonlySet<string>): void {
+      for (const save of saves) if (!ids.has(save.from)) saves.delete(save);
+      const lists = new Set(deps.lists().map(key));
+      for (const list of changes.keys()) if (!lists.has(list)) changes.delete(list);
     },
     /** The canvas left the screen. A save from before that is never shown later. */
     clear(): void {

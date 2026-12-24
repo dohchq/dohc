@@ -124,7 +124,7 @@ export class SeenCanvas {
    */
   local = false;
   /** Hears which saves apps made here, and which revisions changed what lists show. */
-  sparks?: Pick<Sparks, "saved" | "shown">;
+  sparks?: Pick<Sparks, "saved" | "changed" | "restored" | "listRestored">;
 
   /** Without a home nothing is compared, saved or lit, until `takeOver` hands on what it heard. */
   constructor(home: string | null, canvas: string) {
@@ -379,11 +379,15 @@ export class SeenCanvas {
     if (this.later((seen) => seen.list(id, ask, answer))) return;
     const widget = this.widget(id);
     const back = this.listBack(widget, answer.revision, answer.asked);
+    if (back) this.sparks?.listRestored(id, answer.revision);
     this.answer(id, widget, () => {
-      const due = listRead((widget.list ??= noReads()), ask, answer, back);
+      let since = answer.revision;
+      const due = listRead((widget.list ??= noReads()), ask, answer, back, (last) => {
+        since = Math.min(since, last);
+      });
+      if (due) this.sparks?.changed(id, since, answer.revision);
       // What changed is taken over here, so only this says that a mark is still due.
       if (due) widget.unseen = true;
-      this.sparks?.shown(id, answer.revision, due);
       return due;
     });
   }
@@ -478,6 +482,7 @@ export class SeenCanvas {
     if (!this.local || !(back || revision < top || (write && revision === top))) return false;
     widget.tops.delete(dataset);
     restored((widget.app ??= {}), dataset);
+    this.sparks?.restored(dataset, revision, write);
     return true;
   }
 
