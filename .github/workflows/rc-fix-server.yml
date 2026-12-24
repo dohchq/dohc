@@ -8,14 +8,14 @@ on:
 permissions:
   contents: read
 env:
-  RC: 27d5fe7dc00ffd71cd482c4c8fc82c2401842ae0
+  RC: 486215f61154da88e7627e4771143d61301bf51d
 jobs:
   server:
     name: Server bundle
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     env:
-      IMAGE: dohc-self-host:27d5fe7dc00ffd71cd482c4c8fc82c2401842ae0
+      IMAGE: dohc-self-host:486215f61154da88e7627e4771143d61301bf51d
       ORIGIN: https://self-host-smoke.localhost
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
