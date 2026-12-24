@@ -777,6 +777,69 @@ fn security_policy_binary_excalidraw_and_degraded_fail_closed() {
     );
 }
 
+/// A shared file's comments can arrive before it, or without it.
+#[test]
+fn a_shared_files_comments_are_found_only_while_the_file_is_here() {
+    let (scratch, mut store) = setup_store();
+    let here = format!("share-object:v1:{}", "a".repeat(64));
+    let away = format!("share-object:v1:{}", "b".repeat(64));
+    write_text(&mut store, &here, "docs/plan.md", "# Plan", 2);
+    store
+        .mutate_with_connection(|conn| {
+            for (thread, file) in [("thr-here", &here), ("thr-away", &away)] {
+                conn.execute(
+                    "INSERT INTO chat_threads (workspace_id,thread_id,title,created_at_ms, \
+                       updated_at_ms,linked_object_id,linked_path_hint,linked_at_ms) \
+                     VALUES (?1,?2,'',3,3,?3,'docs/plan.md',3)",
+                    params![WS, thread, file],
+                )
+                .map_err(StorageError::corrupt_public)?;
+                conn.execute(
+                    "INSERT INTO chat_messages (workspace_id,thread_id,message_order,message_id, \
+                       author_kind,author_display_name,body,created_at_ms) \
+                     VALUES (?1,?2,0,?2 || '-1','human','Alice','Is the marquee booked?',3)",
+                    params![WS, thread],
+                )
+                .map_err(StorageError::corrupt_public)?;
+                dohc_engine_domain::chats::index_replicated_chat_message_search_rows(
+                    conn,
+                    WS,
+                    thread,
+                    &format!("{thread}-1"),
+                    "Alice",
+                    "human",
+                    "Is the marquee booked?",
+                )
+                .expect("index the comment");
+            }
+            Ok::<_, StorageError>(())
+        })
+        .expect("seed comments");
+    rebuild_search_index(&mut store, scratch.path());
+    let found = store
+        .read_with(|conn| {
+            retrieve_workspace_on_conn(
+                conn,
+                &read_engine_search_policy(scratch.path()),
+                WS,
+                VER,
+                &default_req("marquee"),
+                None,
+                false,
+                &CancellationToken::new(),
+            )
+        })
+        .expect("retrieve");
+    assert_eq!(
+        found
+            .results
+            .iter()
+            .map(|hit| hit.thread_id.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("thr-here")]
+    );
+}
+
 #[test]
 fn response_byte_budget_truncates_gracefully_within_limit() {
     let mut hits = Vec::new();

@@ -779,7 +779,19 @@ fn thread_linked_path(
     let Some(object_id) = thread_linked_object(tx, workspace_id, thread_id)? else {
         return Ok(None);
     };
-    object_main_path(tx, workspace_id, &object_id)
+    let here = object_main_path(tx, workspace_id, &object_id)?;
+    if here.is_some() || !super::relay::received_object_token(&object_id) {
+        return Ok(here);
+    }
+    // The owner's log can hold a comment before the version of the file this
+    // copy is served. The thread's create named where the owner has the file,
+    // and the caller checks that path against the grant as the create's was.
+    tx.query_row(
+        "SELECT linked_path_hint FROM chat_threads WHERE workspace_id = ?1 AND thread_id = ?2",
+        params![workspace_id, thread_id],
+        |row| row.get(0),
+    )
+    .map_err(SyncError::corrupt)
 }
 
 /// Whether `thread_id` resolves to a channel carrying the granted wire id.

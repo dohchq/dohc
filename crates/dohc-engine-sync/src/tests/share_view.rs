@@ -684,6 +684,191 @@ fn share_view_refuses_a_thread_scoped_op_whose_thread_is_unknown_or_out_of_grant
     }
 }
 
+const SHARED_FILE: &str =
+    "share-object:v1:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+/// One page of a share's log, as the relay serves it to a named recipient.
+fn view_page(
+    ops: Vec<ShareReplicationEnvelope>,
+    next_cursor: i64,
+    has_more: bool,
+) -> ShareViewResponse {
+    ShareViewResponse {
+        reach_signatures: None,
+        work_references: Vec::new(),
+        next_reference_after: None,
+        reference_has_more: false,
+        ops,
+        next_cursor,
+        has_more,
+    }
+}
+
+fn served(
+    origin: &str,
+    seq: i64,
+    kind: &str,
+    payload: serde_json::Value,
+) -> ShareReplicationEnvelope {
+    ShareReplicationEnvelope {
+        origin_id: origin.to_owned(),
+        origin_seq: seq,
+        op_kind: kind.to_owned(),
+        payload,
+        recorded_at_ms: 10 + seq,
+    }
+}
+
+/// A View or Comment reader is served only a file's current version, so a file
+/// saved after it was commented on comes after its comments: here on the next
+/// page, under a new name, with a deleted comment and a personal agent's.
+#[test]
+fn a_new_copy_keeps_the_comments_that_come_before_their_file() {
+    let (_scratch, _path, mut engine) = open_store();
+    seed_replication_version(&mut engine, "main", "main");
+    let grant = ShareGrant {
+        reach: None,
+        scope: crate::ShareScope::Paths(vec!["docs".to_owned()]),
+        version_id: None,
+        access: crate::ShareAccess::View,
+    };
+    let body = b"the plan, saved again".to_vec();
+    let sha = dohc_engine_storage::hex_sha256(&body);
+    let thread = |seq: i64, thread_id: &str, object: &str, path: &str| {
+        served(
+            "owner",
+            seq,
+            "chat.thread.create",
+            json!({"threadId": thread_id, "title": "", "createdAtMs": 1, "linkedAtMs": 1,
+                "linkedObjectId": object, "linkedPathHint": path}),
+        )
+    };
+    let message = |seq: i64, thread_id: &str, message_id: &str| {
+        served(
+            "owner",
+            seq,
+            "chat.message.append",
+            thread_message(seq, thread_id, message_id).payload,
+        )
+    };
+    let away = SHARED_FILE.replace("0123", "aaaa");
+    let mut file = share_view_write_op(9, "docs/renamed.md", &sha);
+    file.payload["objectId"] = json!(SHARED_FILE);
+    let agent = "p-aaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let client = RelaySyncClient::new(
+        PagedShareRelay::new(
+            [],
+            [
+                (
+                    0,
+                    view_page(
+                        vec![
+                            thread(0, "t", SHARED_FILE, "docs/plan.md"),
+                            message(1, "t", "first"),
+                            served(
+                                "owner",
+                                2,
+                                "chat.message.tombstone",
+                                json!({"messageId": "gone", "threadId": "t", "authorKind": "human",
+                                    "authorDisplayName": "Granter", "createdAtMs": 2, "deletedAtMs": 9}),
+                            ),
+                            served(
+                                &format!("relay:personal-agent:{agent}"),
+                                0,
+                                "chat.message.append",
+                                json!({"messageId": "personal-message:reply", "threadId": "t",
+                                    "authorKind": "agent", "authorDisplayName": "Helper",
+                                    "authorOwnerDisplayName": "Granter", "authorUserId": "granter-user",
+                                    "authorAgentId": agent, "agentConnectionId": "connection",
+                                    "body": "from the agent", "createdAtMs": 3}),
+                            ),
+                            // A file that is never served, and one whose thread
+                            // names no place this share gives.
+                            thread(3, "t-away", &away, "docs/film.mov"),
+                            message(4, "t-away", "about the film"),
+                            thread(5, "t-private", &away, "private/plan.md"),
+                            message(6, "t-private", "SECRET"),
+                        ],
+                        7,
+                        true,
+                    ),
+                ),
+                (7, view_page(vec![file, message(10, "t", "after")], 11, false)),
+            ],
+        )
+        .with_view_blobs([(sha, body)]),
+    );
+
+    let mut refused = Vec::new();
+    loop {
+        let pull = client
+            .pull_share_view(&mut engine, "ws", "share", &grant, &NoFaults)
+            .expect("share pull");
+        refused.extend(pull.refusals.iter().map(|refusal| refusal.origin_seq));
+        client
+            .commit_share_view_cursor(&mut engine, "ws", &pull.pending_cursor, &NoFaults)
+            .expect("commit cursor");
+        if !pull.has_more {
+            break;
+        }
+    }
+    assert_eq!(
+        refused,
+        [5, 6],
+        "only the thread outside the grant is refused"
+    );
+    for (id, expected) in [
+        ("first", Some("hello")),
+        ("personal-message:reply", Some("from the agent")),
+        ("after", Some("hello")),
+        ("SECRET", None),
+    ] {
+        assert_eq!(message_body(&engine, id).as_deref(), expected, "{id}");
+    }
+
+    let chats = LinkedChatStore::new(&mut engine);
+    let on_file = chats
+        .list_messages("ws", "t", 10, None)
+        .expect("the thread's messages");
+    assert_eq!(
+        on_file
+            .messages
+            .iter()
+            .map(|message| (message.message_id.as_str(), message.deleted_at_ms.is_some()))
+            .collect::<Vec<_>>(),
+        [
+            ("first", false),
+            ("gone", true),
+            ("personal-message:reply", false),
+            ("after", false),
+        ],
+        "in the order the owner's log has them",
+    );
+    // The film's comments wait for it, and no list shows them until then.
+    assert_eq!(
+        chats
+            .list_unread_file_threads("ws", None, 10)
+            .expect("unread file threads")
+            .iter()
+            .map(|row| row.thread_id.as_str())
+            .collect::<Vec<_>>(),
+        ["t"],
+    );
+    let reader = dohc_engine_domain::AgentReader::Unnamed {
+        requesters: vec!["granter-user".to_owned()],
+        unattributed_counts: false,
+    };
+    assert_eq!(
+        chats
+            .list_agent_unread_threads("ws", &reader, None, 10)
+            .expect("an agent's unread threads")
+            .iter()
+            .map(|row| row.thread.thread_id.as_str())
+            .collect::<Vec<_>>(),
+        ["t"],
+    );
+}
+
 /// Comments follow the live files, so a share of one version, with or without
 /// paths, takes none of them, as the relay's `takesFileComments` does. A share
 /// of main takes those on its files.

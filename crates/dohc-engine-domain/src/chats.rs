@@ -102,6 +102,12 @@ SELECT EXISTS( \
   WHERE workspace_id=?1 LIMIT 1)";
 /// The default linked-chat projection kind (`linkedChatStore.ts:90`).
 pub const LINKED_CHAT_PROJECTION_KIND: &str = "thread";
+/// Leaves out a thread `t` on a shared file this copy doesn't hold: its
+/// comments can arrive before the file, and the file can stay away.
+const SHARED_FILE_IS_HERE: &str = "\
+    (t.linked_object_id IS NULL OR t.linked_object_id NOT GLOB 'share-object:v1:*' \
+      OR EXISTS(SELECT 1 FROM path_aliases held WHERE held.workspace_id = t.workspace_id \
+        AND held.object_id = t.linked_object_id))";
 
 /// Message body byte cap (64 KiB UTF-8, `normalizeBody`).
 pub const MAX_MESSAGE_BODY_BYTES: usize = 64 * 1024;
@@ -1477,6 +1483,7 @@ fn agent_requests_sql(reader: &AgentReader, detail: bool) -> String {
              OR (m.created_at_ms = ?4 AND m.message_id > ?5)) \
            AND (?7 IS NULL OR t.channel_id = ?7) \
            AND (?8 IS NULL OR m.thread_id = ?8) \
+           AND {SHARED_FILE_IS_HERE} \
          ORDER BY m.created_at_ms, m.message_id LIMIT ?6"
     )
 }
@@ -5381,6 +5388,7 @@ impl<'a> LinkedChatStore<'a> {
                            AND agent_chat.channel_id = t.channel_id \
                            AND agent_chat.kind = 'agent')) \
                        AND (?7 = 0 OR ({own})) \
+                       AND {SHARED_FILE_IS_HERE} \
                      ORDER BY latest.created_at_ms DESC, latest.message_id DESC LIMIT ?5",
                     own = by_requester("latest", "?8", "?9")
                 ))
@@ -5730,6 +5738,7 @@ impl<'a> LinkedChatStore<'a> {
                         WHERE t.workspace_id = ?1 \
                           AND t.channel_id IS NULL \
                           AND t.linked_object_id IS NOT NULL \
+                          AND {SHARED_FILE_IS_HERE} \
                           AND (?2 IS NULL OR t.thread_id > ?2) \
                     ) \
                     SELECT thread_id, message_count, last_read_sequence \
