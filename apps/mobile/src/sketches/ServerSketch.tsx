@@ -173,7 +173,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       else openCanvases.delete(canvasKey);
     };
   }, [activeObjectId, canvasKey]);
-  // Before the read below, which leaves out what was set aside of these.
+  // Before the read and the load below, which leave out what was set aside of these.
   useEffect(() => {
     if (activeScene && data)
       sketchDrafts.onServer(signIn, data.workspaceId, activeScene.objectId, activeScene.elements);
@@ -187,7 +187,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
     const settle = ({ draft, keeps }: typeof NOT_KEPT) => {
       if (!active) return;
       const read = {
-        draft: openCanvases.get(canvasKey) === 1 ? draft : draftFor(draft, false, []),
+        draft: openCanvases.get(canvasKey) === 1 ? draft : draftFor(draft, false),
         keeps,
       };
       if (read.draft) {
@@ -378,13 +378,28 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
       return;
     }
     turnRef.current += 1;
-    // Counted again: another canvas can have opened since the read.
+    // Checked again: since the read, another canvas can have opened, or shown that the server has a stroke set aside.
     const alone = openCanvases.get(canvasKey) === 1;
-    const draft = draftFor(kept.draft, alone, activeScene.elements);
+    const now =
+      kept.draft && data
+        ? sketchDrafts.current(signIn, data.workspaceId, activeScene.objectId, kept.draft)
+        : null;
+    const draft = draftFor(now, alone);
     draftRef.current = draft;
     for (const { id } of draft?.elements ?? []) hadRef.current.add(id);
     sendScene(activeScene, "__dohcSketchLoad", activeFresh, { draft, keeps: kept.keeps });
-  }, [webPhase, activeScene, activeFresh, canvasKey, kept, sendScene, shownId]);
+  }, [
+    webPhase,
+    activeScene,
+    activeFresh,
+    canvasKey,
+    data,
+    kept,
+    sendScene,
+    shownId,
+    signIn,
+    sketchDrafts,
+  ]);
 
   useEffect(() => {
     if (webPhase !== "idle")

@@ -34,6 +34,11 @@ export interface SketchDrafts {
     draft: SketchDraft | null,
     had: ReadonlySet<string>,
   ): void;
+  /**
+   * `kept` with only the strokes set aside that still count: none without room, and none seen on the server. A canvas
+   * can load long after its read, so it asks again then.
+   */
+  current(signIn: SignIn, workspaceId: string, objectId: string, kept: KeptSketch): KeptSketch;
   /** Notes what the server holds of the sketch, so an old copy of a saved stroke isn't set aside. */
   onServer(
     signIn: SignIn,
@@ -45,18 +50,10 @@ export interface SketchDrafts {
   count(signIn: SignIn): Promise<number>;
 }
 
-/**
- * The draft to give a canvas: with the strokes set aside too when no other canvas of the sketch is open, except any that
- * the scene it goes over already has.
- */
-export function draftFor(
-  kept: KeptSketch | null,
-  alone: boolean,
-  scene: readonly ElementSnapshot[],
-): SketchDraft | null {
+/** The draft to give a canvas: with the strokes set aside too when no other canvas of the sketch is open. */
+export function draftFor(kept: KeptSketch | null, alone: boolean): SketchDraft | null {
   if (!kept) return null;
-  const known = new Set(scene.map((e) => e.id));
-  const aside = alone ? (kept.aside ?? []).filter((e) => !known.has(e.id)) : [];
+  const aside = alone ? (kept.aside ?? []) : [];
   const elements = [...kept.elements, ...aside];
   const base = { ...kept.base, ...Object.fromEntries(aside.map((e) => [e.id, null])) };
   return elements.length ? { elements, base } : null;
@@ -129,7 +126,6 @@ export function createSketchDrafts({
   const saved = new WeakMap<SignIn, Map<string, Set<string>>>();
   let again: ReturnType<typeof setTimeout> | undefined;
 
-  /** `kept` with only the strokes set aside that still count: none without room, and none seen on the server. */
   function current(signIn: SignIn, id: string, { aside = [], ...draft }: KeptSketch): KeptSketch {
     const onServer = saved.get(signIn)?.get(id);
     const left = aside.filter((e) => !onServer?.has(e.id));
@@ -190,6 +186,8 @@ export function createSketchDrafts({
       const now = current(signIn, id, kept);
       return isEmpty(now) ? null : now;
     },
+    current: (signIn, workspaceId, objectId, kept) =>
+      current(signIn, JSON.stringify([signIn.origin, signIn.userId, workspaceId, objectId]), kept),
     write(signIn, workspaceId, objectId, draft, had) {
       const key = [signIn.origin, signIn.userId, workspaceId, objectId];
       const id = JSON.stringify(key);

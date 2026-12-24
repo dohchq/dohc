@@ -95,6 +95,7 @@ const sampleStores = (): AccountStores => ({
   sketchDrafts: inert<SketchDrafts>("unsaved sketches", {
     read: () => Promise.resolve(null),
     write: nothing,
+    current: (_signIn, _workspaceId, _objectId, kept) => kept,
     onServer: nothing,
   }),
   chooseWorkspace: nothing,

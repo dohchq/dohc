@@ -155,9 +155,8 @@ it("sets aside a stroke that the canvas writing never had, for the next to open 
   expect(await drafts().count(me)).toBe(1);
   relaunch();
   const kept = await home(drafts(), me);
-  expect(draftFor(kept, true, [])).toEqual(draft("y"));
-  expect(draftFor(kept, true, [stroke("y")])).toBeNull();
-  expect(draftFor(kept, false, [])).toBeNull();
+  expect(draftFor(kept, true)).toEqual(draft("y"));
+  expect(draftFor(kept, false)).toBeNull();
   upper(null);
   expect(await row()).toBeNull();
 });
@@ -184,6 +183,8 @@ it("sets aside no stroke that was erased, saved, or only changed", async () => {
   await row();
   drafts().onServer(me, "home", "sketch", [stroke("y")]);
   expect(await home(drafts(), me)).toEqual(draft("x"));
+  // What a canvas read before that, and loads only now.
+  expect(drafts().current(me, "home", "sketch", ASIDE)).toEqual(draft("x"));
   lower(draft("x"));
   expect(await row()).toEqual(draft("x"));
 });

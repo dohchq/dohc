@@ -898,3 +898,20 @@ it("gives them back only with a scene read for them", async () => {
   expect(alone.ids()).toEqual(["stroke"]);
   expect((await reopen()).ids()).toEqual(["stroke", "newer"]);
 });
+
+it("never puts an old copy back over a stroke it saw saved before its page started", async () => {
+  const lower = await launch();
+  await draw(lower, "stroke");
+  const { upper } = await openAbove();
+  await draw(upper, "newer");
+  await draw(lower, "later");
+  // The app closed before it heard of the save, and the scene it opens with is older than that.
+  const late = await launch(false);
+  server.scene = [{ id: "newer", type: "freedraw", version: 2, versionNonce: 7, isDeleted: false }];
+  world.path = "Renamed.excalidraw";
+  const { back } = await openAbove();
+  await back();
+  await act(async () => late.start());
+  await settle();
+  expect(late.ids()).toEqual(["stroke", "later"]);
+});
