@@ -288,11 +288,9 @@ export class TableFile {
   private lacks(): boolean {
     return this.desks().some((queue) =>
       [...queue.wanted()].some(([key, entry]) => {
-        const note = this.notes.get(key),
-          json = JSON.stringify(entry);
+        const note = this.notes.get(key);
         if (!note || settledKeys.has(key)) return false;
-        if (note.unfit === json) return true;
-        return !!note.trouble && (!!note.out || note.saved !== json);
+        return !!note.trouble || note.unfit === JSON.stringify(entry);
       }),
     );
   }

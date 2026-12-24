@@ -8,7 +8,6 @@ import {
   kill,
   openWindow,
   name,
-  operations,
   refused,
   scope,
   seen,

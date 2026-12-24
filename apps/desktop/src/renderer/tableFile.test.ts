@@ -1349,6 +1349,21 @@ describe("the warning says what is so, whoever can act on it", () => {
     expect([pc.disk.size, words(), tableChangesAtRisk()]).toEqual([0, [], []]);
   });
 
+  it("still after Try again, when the session ran out and nobody's list can ask", async () => {
+    const { a, slowly, words, tryAgain } = await opened(["Lisbon"]);
+    const file = slowly();
+    discard(a.queue, "Lisbon");
+    await pass();
+    a.close();
+    await file.calls[0]!.fails();
+    for (const call of file.calls.filter(({ ended }) => !ended)) await call.fails();
+    await turn(stay("A", { expired: true }));
+    const asked = file.calls.length;
+    tryAgain();
+    await pass();
+    expect([words(), file.calls.length]).toEqual([[notRemoved], asked]);
+  });
+
   it("still after a sign-in that began with the session out ended with nobody", async () => {
     const { a, copy, keys, slowly, words } = await opened(["Lisbon"]);
     a.close();
@@ -1458,6 +1473,16 @@ describe("the warning says what is so, whoever can act on it", () => {
     await turn(stay("A"));
     expect(file.puts("Lisbon")).not.toEqual([]);
     expect([words(), tableDelivery("w")]).toEqual([[], "pending"]);
+  });
+
+  it("until the slow save of a change that was taken back works", async () => {
+    const all = await opened([], { offline: true }),
+      call = await takenBack(all, all.slowly());
+    await pass(SAVE_WAIT_MS + 100);
+    // It may still replace what the file has.
+    expect(all.words()).toEqual([notKept]);
+    await call.works();
+    expect([all.words(), tableDelivery("w")]).toEqual([[], "waiting"]);
   });
 
   it.each(["before", "after"] as const)(
