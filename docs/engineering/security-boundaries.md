@@ -737,6 +737,24 @@ the account's own, a reach names only workspaces the account owns, and a reach c
 `Show on phone` on for any of its account's workspaces, so the reach rules don't depend on it.
 See the [personal agent tests](../../services/sync-relay/src/personalAgents.test.ts).
 
+## A phone answers an agent's question from its alert
+
+An iPhone can send a reply typed in an alert, without opening dohc. iOS asks for the phone to be
+unlocked first, and the saved sign-in stays readable only while it is. The alert authorizes nothing.
+The phone sends the reply only when the alert was made for its current sign-in's registration, and
+fresh reads show that the account still shows that workspace on its phone and that the exact message
+is still an agent's open text question this phone hasn't answered. It then goes through the outbox as
+any answer does, so the server checks it again, under an operation ID made from the alert's delivery,
+so a reply iOS delivers twice is written once.
+
+iOS is told to show a "Not sent" alert before anything else runs, and dohc cancels it only once the
+reply is sent. That alert holds the words the person typed, and iOS shows or hides them on the lock
+screen by the person's own setting. Nothing is kept for sending once it has shown, so a reply it says
+wasn't sent never goes later. When the server may already have the reply, the alert says it is still
+sending instead.
+
+See the [alert reply tests](../../apps/mobile/src/push/alertReply.test.ts).
+
 ## A personal agent stays out of a shared Room
 
 A canvas's Room is a Group whose folder is the canvas folder. While anyone else can read it, the
