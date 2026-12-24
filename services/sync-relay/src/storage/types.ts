@@ -2183,19 +2183,16 @@ export interface SyncRelayStorage {
     workspaceId: string,
     threadId: string,
   ): ThreadFileBinding | null | undefined;
-  // Where this object sits right NOW. undefined means the relay has never
-  // seen the object; null means its latest moment deleted it (or named no
-  // readable path). Both deny.
+  // Where main has this object now, by the changes the relay took. undefined
+  // means main never had it; null means it left main's files. Both deny.
   objectCurrentPath(workspaceId: string, objectId: string): string | null | undefined;
   // The object at this path right now, or undefined when none is. The reverse
   // of the lookup above; a thread bound by path is re-proved through it.
   objectIdAtPath(workspaceId: string, path: string): string | undefined;
   // Which object sits at this path, in the one version a share
-  // exposes. `objectIdAtPath` above answers across every version at once, so
-  // a path last touched in a side version resolves to an object that share
-  // never saw — and every lookup below would then be scoped to a version that
-  // object has nothing in. undefined means "nothing is there", which the
-  // submit door refuses rather than minting a create.
+  // exposes. `objectIdAtPath` above answers for main alone. undefined means
+  // "nothing is there", which the submit door refuses rather than minting a
+  // create.
   objectIdAtPathInVersion(input: {
     workspaceId: string;
     versionId: string;

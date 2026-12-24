@@ -825,6 +825,18 @@ describe("comments on a shared list's records", () => {
     expect((await log(h, ids)).comments).toEqual([]);
   });
 
+  it("keeps a record and its comments when the server doesn't take a move of it", async () => {
+    const { h } = await setup();
+    await appendLog(h, OWNER, WS, [thread("on-a", { linkedObjectId: "a" }), message("on-a")]);
+    const ids = await shared(h, "comment");
+    await edit(h, RECORDS[0]!, "saved meanwhile");
+    // Made from the record as it was before that save.
+    await move(h, RECORDS[0]!, "Private/a.md");
+    expect((await log(h, ids)).comments).toHaveLength(2);
+    expect(await blob(h, ids, "saved meanwhile")).toBe(200);
+    expect(await comment(h, ids, "ben-a", "Tasks/a.md")).toBe(200);
+  });
+
   it("takes comments on records from Comment up, and on nothing else in the folder", async () => {
     const { h } = await setup();
     const views = await shared(h, "view");
