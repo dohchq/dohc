@@ -51,6 +51,25 @@ export function answerLookup(state: OutboxState | null, scope: OutboxScope) {
   };
 }
 
+/**
+ * The questions the account's answers name while the outbox holds them unsettled, in any workspace: on their way, or
+ * waiting for the person, one that lost to another answer among them. Without its records, the outbox can't say.
+ */
+export function outstandingQuestions(
+  state: OutboxState | null,
+  scope: OutboxScope,
+): readonly MessageTarget[] | "loading" | "failed" {
+  if (state === null || state.status === "loading") return "loading";
+  if (state.status !== "ready") return "failed";
+  return state.records.flatMap(({ origin, accountId, workspaceId, write, stage }) => {
+    if (origin !== scope.origin || accountId !== scope.accountId || stage === "saved") return [];
+    if (write.operation !== "reply" || !write.args.resolves || write.args.threadId === null)
+      return [];
+    const { messageId } = write.args.resolves;
+    return [{ workspaceId, threadId: write.args.threadId, messageId, answer: true as const }];
+  });
+}
+
 /** The workspace and question an agent-run Notice names, whether or not the phone shows its workspace now. */
 export function namedQuestion(
   record: NoticeRecord,
