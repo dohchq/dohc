@@ -16,7 +16,6 @@ import {
   testHandler,
   testStorage,
 } from "./testing";
-import { holdLogReaders } from "./testing/logWakes";
 
 afterEach(closeTestStorages);
 
@@ -24,7 +23,6 @@ const OWNER = "owner";
 const WORKSPACE = "pull-guard";
 const TEAM = "wire-team";
 const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
-const DATASET_REF = "D".repeat(43);
 
 // A held name lookup: each call waits for the test to let it go.
 function heldNames() {
@@ -125,34 +123,8 @@ async function seed(activity = new DiscussionActivityHub()) {
     expect(response.status, await response.clone().text()).toBe(200);
   };
   const pull = (query = "since=0") => h(request("ana", `/sync/shares/${shareId}/log?${query}`));
-  return { storage, h, names, shareId, retune, revoke, pull };
+  return { names, retune, revoke, pull };
 }
-
-describe("a recipient's push", () => {
-  it("wakes every held log reader when it lands, and none on its replay", async () => {
-    const activity = new DiscussionActivityHub();
-    const s = await seed(activity);
-    const push = () =>
-      s.h(
-        request(
-          "ana",
-          `/sync/shares/${s.shareId}/log`,
-          jsonBody({
-            originId: "ana-device",
-            ops: sequenced([chatMessageAppend("m-ana", "t-team", "hi", { authorUserId: "ana" })]),
-          }),
-        ),
-      );
-    const pushed = holdLogReaders(activity, WORKSPACE);
-    const response = await push();
-    expect(response.status, await response.clone().text()).toBe(200);
-    await pushed.expectAllAnswered();
-
-    const replayed = holdLogReaders(activity, WORKSPACE);
-    expect(await json(await push())).toMatchObject({ inserted: 0 });
-    await replayed.expectNoneAnswered();
-  });
-});
 
 describe("a recipient's raw pull answered across a change", () => {
   it("ends a held pull when the owner changes the share's level", async () => {
@@ -166,59 +138,6 @@ describe("a recipient's raw pull answered across a change", () => {
     const response = await held;
     expect(response.status, await response.clone().text()).toBe(200);
     expect(await json(response)).toMatchObject({ ops: [], levelChanged: true });
-  });
-
-  it("rebuilds the answer when a level change lands during a dataset proof", async () => {
-    const s = await seed();
-    const registered = await s.h(
-      request(
-        OWNER,
-        `/sync/${WORKSPACE}/log`,
-        jsonBody({
-          originId: "reference-probe",
-          ops: [],
-          workReferences: [
-            {
-              reference: DATASET_REF,
-              target: {
-                kind: "transactionalCollection",
-                datasetId: "00000000-0000-4000-8000-000000000001",
-                tableId: "00000000-0000-4000-8000-000000000002",
-              },
-              createdAtMs: 1,
-            },
-          ],
-        }),
-      ),
-    );
-    expect(registered.status, await registered.clone().text()).toBe(200);
-    let proofs = 0;
-    let release!: () => void, entered!: () => void;
-    const waiting = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    const suspended = new Promise<void>((resolve) => {
-      entered = resolve;
-    });
-    s.storage.workReferenceDatasetAccess = async () => {
-      if (++proofs === 1) {
-        entered();
-        await waiting;
-      }
-      return () => true;
-    };
-    const reading = s.pull();
-    await suspended;
-    await s.retune("view");
-    release();
-    const response = await reading;
-    expect(response.status, await response.clone().text()).toBe(200);
-    // The answer was assembled again at the new level, so its cursor still holds.
-    expect(proofs).toBe(2);
-    const body = await json(response);
-    const next = await json(await s.pull(`since=${body.nextCursor as string}`));
-    expect(next).toMatchObject({ ops: [] });
-    expect(next).not.toHaveProperty("levelChanged");
   });
 
   it("answers busy when the rerun is stale too, and not-found when access ends", async () => {

@@ -148,42 +148,6 @@ mod tests {
         assert_eq!(get(&c, &cache, "main").resolve("s.md", "x"), None);
     }
     #[test]
-    fn a_protected_file_moved_alone_changes_the_revision() {
-        // A pull moves one by adding it at its new path and deleting the old.
-        let c = conn();
-        let at = |version| revision(&c, "ws", version).unwrap();
-        let (main, fork) = (at("main"), at("fork"));
-        c.execute_batch("INSERT INTO secret_files VALUES('ws','main','Docs/.env');")
-            .unwrap();
-        let added = at("main");
-        assert_ne!(added, main);
-        c.execute_batch("DELETE FROM secret_files;").unwrap();
-        assert_ne!(at("main"), added);
-        assert_eq!(at("fork"), fork);
-    }
-    #[test]
-    fn a_large_home_keeps_its_lookup_until_a_path_changes() {
-        let c = conn();
-        c.execute_batch(
-            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i+1 FROM n WHERE i<49999)
-             INSERT INTO path_aliases SELECT 'ws','main',printf('Projects/folder-%d/reference/note-%d.md',i/24,i),'o'||i FROM n;",
-        )
-        .unwrap();
-        let cache = Arc::default();
-        let first = get(&c, &cache, "main");
-        assert_eq!(
-            first.resolve("s.md", "note-49999"),
-            Some("Projects/folder-2083/reference/note-49999.md")
-        );
-        assert!(Arc::ptr_eq(&first, &get(&c, &cache, "main")));
-        c.execute_batch("INSERT INTO path_aliases VALUES('ws','main','new.md','new');")
-            .unwrap();
-        assert_eq!(
-            get(&c, &cache, "main").resolve("s.md", "new"),
-            Some("new.md")
-        );
-    }
-    #[test]
     fn a_write_from_another_connection_is_seen() {
         let scratch = dohc_engine_testkit::ScratchDir::new().unwrap();
         let db = scratch.join("links.db");

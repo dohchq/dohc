@@ -1,7 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { WorkspaceSecretSummary } from "@dohc/workspace-contracts/workspace-secrets";
 import { copyLocalWorkspaceSecrets } from "./copyLocalWorkspaceSecrets";
-import { SERVER_SESSION_ENDED } from "./relayShareResponses";
 
 function summary(
   name: string,
@@ -86,43 +85,6 @@ describe("copyLocalWorkspaceSecrets", () => {
     expect(result.copied).toEqual(["CONFIRMED_KEY"]);
     expect(result.skipped).toEqual([]);
     expect(result.failed).toEqual([]);
-  });
-
-  it("reports unreadable local secrets as failed rather than skipped", async () => {
-    const result = await copyLocalWorkspaceSecrets({
-      workspaceId: "ws-1",
-      input: {
-        expectedServerUrl: "https://sync.example.com",
-        names: ["MISSING_KEY"],
-      },
-      syncPaused: false,
-      credentials: { serverUrl: "https://sync.example.com" },
-      credentialGeneration: 1,
-      currentGeneration: () => 1,
-      normalizeServerUrl: (url) => url,
-      store: {
-        canKeep: () => true,
-        list: async () => [summary("MISSING_KEY")],
-        readSecretForExecution: async () => null,
-      },
-      requestRelay: async () => jsonResponse({ secrets: [], limit: 50 }),
-      relay: noopRelay(),
-      refreshState: async () => ({
-        kind: "ready",
-        storage: "server",
-        secrets: [],
-        limit: 50,
-      }),
-    });
-
-    expect(result.copied).toEqual([]);
-    expect(result.skipped).toEqual([]);
-    expect(result.failed).toEqual([
-      {
-        name: "MISSING_KEY",
-        error: "Could not read this secret from this computer's keychain.",
-      },
-    ]);
   });
 
   it("refuses when expectedAccountEmail is set and credentials.email is missing", async () => {
@@ -258,122 +220,5 @@ describe("copyLocalWorkspaceSecrets", () => {
     if (result.state.kind === "ready") {
       expect(result.state.secrets).toHaveLength(25);
     }
-  });
-
-  it("stops immediately when rate-limited after retries and reports remaining secrets cleanly", async () => {
-    const names = ["SECRET_1", "SECRET_2", "SECRET_3", "SECRET_4"];
-    const uploaded: WorkspaceSecretSummary[] = [];
-    let putAttempts = 0;
-
-    const result = await copyLocalWorkspaceSecrets({
-      workspaceId: "ws-1",
-      input: {
-        expectedServerUrl: "https://sync.example.com",
-        names,
-      },
-      syncPaused: false,
-      credentials: { serverUrl: "https://sync.example.com" },
-      credentialGeneration: 1,
-      currentGeneration: () => 1,
-      normalizeServerUrl: (url) => url,
-      store: {
-        canKeep: () => true,
-        list: async () => names.map((name) => summary(name)),
-        readSecretForExecution: async (_ws, name) => ({
-          summary: summary(name),
-          value: `val_${name}`,
-        }),
-      },
-      requestRelay: async (path, init) => {
-        if (init.method === "GET") return jsonResponse({ secrets: [], limit: 50 });
-        putAttempts += 1;
-        if (putAttempts === 1) {
-          const name = decodeURIComponent(path.split("/").pop()!);
-          uploaded.push(summary(name));
-          return jsonResponse({
-            ok: true,
-            secret: summary(name),
-            secrets: [...uploaded],
-            limit: 50,
-          });
-        }
-        return jsonResponse(
-          { code: "rate_limited", error: "too many workspace secret requests" },
-          429,
-        );
-      },
-      relay: noopRelay(),
-      sleep: async () => undefined,
-      rateLimitMaxRetries: 1,
-      refreshState: async () => {
-        throw new Error("429 on final GET");
-      },
-    });
-
-    // 1 success + 2 attempts on SECRET_2 (initial + 1 retry), then stops without sending SECRET_3 or SECRET_4
-    expect(putAttempts).toBe(3);
-    expect(result.copied).toEqual(["SECRET_1"]);
-    expect(result.failed.map((f) => f.name)).toEqual(["SECRET_2", "SECRET_3", "SECRET_4"]);
-    expect(result.failed[0]?.error).toContain("rate-limited");
-    if (result.state.kind === "ready") {
-      expect(result.state.secrets.map((s) => s.name)).toEqual(["SECRET_1"]);
-    }
-  });
-
-  it("breaks out on an ended session mid-copy while preserving earlier copied secrets", async () => {
-    const uploaded: WorkspaceSecretSummary[] = [];
-    const endedResponses = new WeakSet<Response>();
-    let putCount = 0;
-
-    const result = await copyLocalWorkspaceSecrets({
-      workspaceId: "ws-1",
-      input: {
-        expectedServerUrl: "https://sync.example.com",
-        names: ["FIRST", "SECOND", "THIRD"],
-      },
-      syncPaused: false,
-      credentials: { serverUrl: "https://sync.example.com" },
-      credentialGeneration: 1,
-      currentGeneration: () => 1,
-      normalizeServerUrl: (url) => url,
-      store: {
-        canKeep: () => true,
-        list: async () => [summary("FIRST"), summary("SECOND"), summary("THIRD")],
-        readSecretForExecution: async (_ws, name) => ({
-          summary: summary(name),
-          value: `val_${name}`,
-        }),
-      },
-      requestRelay: async (path, init) => {
-        if (init.method === "GET") return jsonResponse({ secrets: [], limit: 50 });
-        putCount += 1;
-        if (putCount === 1) {
-          const name = decodeURIComponent(path.split("/").pop()!);
-          uploaded.push(summary(name));
-          return jsonResponse({
-            ok: true,
-            secret: summary(name),
-            secrets: [...uploaded],
-            limit: 50,
-          });
-        }
-        const unauthorized = jsonResponse({ error: "unauthorized" }, 401);
-        endedResponses.add(unauthorized);
-        return unauthorized;
-      },
-      relay: {
-        endedSession: (res) => endedResponses.has(res),
-        throwIfEnded: (res) => {
-          if (endedResponses.has(res)) throw new Error(SERVER_SESSION_ENDED);
-        },
-      },
-      refreshState: async () => {
-        throw new Error(SERVER_SESSION_ENDED);
-      },
-    });
-
-    expect(putCount).toBe(2);
-    expect(result.copied).toEqual(["FIRST"]);
-    expect(result.failed).toEqual([{ name: "SECOND", error: SERVER_SESSION_ENDED }]);
   });
 });

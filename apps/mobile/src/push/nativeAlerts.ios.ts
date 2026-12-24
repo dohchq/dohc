@@ -2,7 +2,10 @@ import { chatWords } from "@dohc/interface-words/notices";
 import * as Notifications from "expo-notifications";
 import { alertReplies } from "../../modules/alert-reply";
 import type { Account, AccountState } from "../server/account";
+import { appleDevices } from "../server/pushDevices";
 import type { NativeAlerts, Permission } from "./alerts";
+
+export const pushDevices = appleDevices(__DEV__ ? "sandbox" : "production");
 
 const permission = (status: Notifications.NotificationPermissionsStatus): Permission =>
   status.status === Notifications.PermissionStatus.GRANTED
@@ -28,11 +31,12 @@ export const nativeAlerts: NativeAlerts = {
   },
 };
 
-// A sign-in the keychain refused still counts as in: its alerts stay until it is read again or given up.
+// A phone that can't read its sign-in, or whether a Sign out is pending, still counts as in: its alerts, and the replies
+// typed in them, stay until it reads that or the sign-in is given up. Nothing is sent or shown meanwhile.
 const phase = (state: AccountState) =>
-  state.status === "signed-in" || (state.status === "unreadable" && state.what === "sign-in")
+  state.status === "signed-in" || state.status === "unreadable"
     ? "in"
-    : state.status === "unreadable" || (state.status === "signed-out" && state.pendingSignOut)
+    : state.status === "signed-out" && state.pendingSignOut
       ? "pending"
       : "out";
 

@@ -31,7 +31,7 @@ function fixture() {
     typingAhead: false,
     typingStopped: false,
   };
-  let unsent: UnsentText | null = { text: " typed here", deletes: false };
+  const unsent: UnsentText = { text: " typed here", deletes: false };
   const notify = () => {
     for (const listener of listeners) listener(state);
   };
@@ -62,10 +62,6 @@ function fixture() {
   };
   return {
     session,
-    unsent(value: UnsentText | null) {
-      unsent = value;
-      notify();
-    },
     // Queued edits are unsent; a test names `unsent` itself for edits refused before the queue.
     update(value: Partial<NamedLiveBrowserState>) {
       state = { ...state, unsent: (value.pendingUpdates ?? state.pendingUpdates) > 0, ...value };
@@ -154,6 +150,7 @@ it("retains a quarantined draft after access loss, including updates rejected be
   await click("Discard draft and continue");
   expect(onClose).toHaveBeenCalledOnce();
 });
+
 it("requires explicit discard before opening a fresh session and never replays the held draft", async () => {
   const first = fixture(),
     next = fixture();

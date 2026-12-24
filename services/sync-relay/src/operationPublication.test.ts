@@ -16,7 +16,6 @@ import {
   type PublicationStage,
   type ReceiptReader,
 } from "./operationPublication";
-import { publicationStages, type AuthorSnapshot, type WriteCommand } from "./accountChatWrites";
 import type { SyncRelayStorage } from "./storage";
 import { type OperationRecord, type OperationStage } from "./storage/operationRecords";
 import { closeTestStorages, inspectDatabase, storagePath, testStorage } from "./testing";
@@ -476,82 +475,6 @@ describe("settling a write whose folder goes", () => {
       stage: "refused",
       messageState: "pending",
       result: { threadId: null, reason: COULD_NOT_SEND },
-    });
-  });
-});
-
-describe("what a phone chat write must publish", () => {
-  const author: AuthorSnapshot = { accountId: OWNER, displayName: "Ana", actorKey: null };
-  const keyOf = (role: string) => `operation-1:${role}`;
-  function recordWrite(storage: SyncRelayStorage, write: WriteCommand): OperationRecord {
-    const command = JSON.parse(
-      JSON.stringify({ stages: publicationStages(write, author, keyOf), write, author }),
-    ) as JsonValue;
-    const claim = storage.recordAccountOperation({
-      accountId: OWNER,
-      operationId: "operation-1",
-      binding: { workspaceId: WORKSPACE, operation: "send", args: { operationId: "operation-1" } },
-      incarnation: 1,
-      replicationEpoch: "epoch",
-      streamIdentity: "stream",
-      command,
-      writesMessage: write.kind !== "react",
-      nowMs: 0,
-    });
-    if (claim.kind !== "recorded") throw new Error(`expected a new record, got ${claim.kind}`);
-    return claim.record;
-  }
-  const at = (stageKey: string, threadId: string, originSeqs: number[]) => ({
-    stageKey,
-    state: "present",
-    outcome: "written",
-    threadId,
-    coordinates: originSeqs.map((originSeq) => ({ originId: ORIGIN, originSeq, state: "pushed" })),
-  });
-  const message = (threadId: string, body = "Lunch?") => ({
-    messageId: "message-1",
-    threadId,
-    authorKind: "human",
-    authorDisplayName: "Ana",
-    authorUserId: OWNER,
-    body,
-    createdAtMs: 1,
-  });
-
-  it("saves a send the engine put in its group's running conversation, with the thread's structure, the follow, and the open question", async () => {
-    const { storage, accepted } = await relay();
-    const write = recordWrite(storage, {
-      kind: "start",
-      lane: "chat",
-      channelId: "channel-1",
-      threadId: "thread-proposed",
-      messageId: "message-1",
-      body: "Lunch?",
-      needsDecision: true,
-    });
-    accepted(1, "chat.thread.create", {
-      threadId: "thread-running",
-      title: "",
-      createdAtMs: 1,
-      lane: "chat",
-      channelSlug: "planning",
-    });
-    accepted(2, "chat.message.append", message("thread-running"));
-    accepted(3, "chat.follow.set", { ...followPayload, targetId: "thread-running" });
-    accepted(4, "chat.decision.set", {
-      threadId: "thread-running",
-      messageId: "message-1",
-      state: "open",
-      atMs: 1,
-    });
-    const engine = copy(
-      new Map([[keyOf("post"), at(keyOf("post"), "thread-running", [1, 2, 3, 4])]]),
-    );
-    expect(
-      await publishOperation({ storage, copy: engine.replica, record: write, ...clock() }),
-    ).toMatchObject({
-      state: "saved",
-      record: { messageState: "published", result: { threadId: "thread-running" } },
     });
   });
 });

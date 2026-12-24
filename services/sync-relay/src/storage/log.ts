@@ -29,6 +29,7 @@ import {
   versionIdFromVersionCreatePayload,
 } from "./blobReferences";
 import {
+  recordLargeFileChangeInTransaction,
   recordNamedLargeFilesInTransaction,
   recordOutdatedLargeFileOpInTransaction,
 } from "./largeFiles";
@@ -623,21 +624,24 @@ export function appendLogBatchInTransaction(
         }
       }
     }
-    const taken = applyCurrentFileOp(
+    const did = applyCurrentFileOp(
       currentFileStmt,
       input.workspaceId,
       op.opKind,
       op.payloadJson,
       Number(result.lastInsertRowid),
+      storage.largeFiles,
       replacesStoredFile,
     );
-    if (taken) {
-      const { left, at, objectId } = taken;
+    if (did?.taken) {
+      const { left, at, objectId } = did.taken;
       for (const path of [left, at]) if (path) objectLeftStmt.run(input.workspaceId, path);
       if (at && objectId)
         objectPathStmt.run(input.workspaceId, objectId, at, Number(result.lastInsertRowid));
     }
-    if (op.opKind === "moment.append")
+    if (did?.large)
+      recordLargeFileChangeInTransaction(storage.db, Number(result.lastInsertRowid), did.large);
+    else if (op.opKind === "moment.append")
       recordOutdatedLargeFileOpInTransaction(
         storage,
         input.workspaceId,

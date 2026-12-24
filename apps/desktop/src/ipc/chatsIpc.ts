@@ -1,4 +1,5 @@
 import type { AgentModel } from "../agents/agentToolCatalog";
+import type { RecentThreadWork } from "../agents/recentAgentWork";
 import { othersAuthorName } from "../workspaces/shareAuthorName";
 import type { createChatLinksReader } from "../workspaces/chatLinks";
 import { agentColorsForPresentation } from "../settings/userSettingsStore";
@@ -24,6 +25,7 @@ import {
   ListChatThreadAttachmentsResult,
   ListChatChannelsResult,
   ListChatUnreadResult,
+  type ChatUnreadRow,
   ListChatFollowsResult,
   SetChatFollowResult,
   ListPersonalChatFeedResult,
@@ -288,7 +290,10 @@ export function registerChatsIpcHandlers<
     model: AgentModel,
     agentId: string,
   ): Promise<void>;
-  liveThreadIdForWorkspace(workspaceId: string): string | null;
+  liveRunForWorkspace(workspaceId: string): { runId: string; threadId: string } | null;
+  recentAgentWork(workspaceId: string): readonly RecentThreadWork[];
+  // The chat threads whose forwarded message an agent's own thread is working on.
+  forwardedThreadIds(workspaceId: string): readonly string[];
 }) {
   const {
     registerHandler,
@@ -313,7 +318,7 @@ export function registerChatsIpcHandlers<
     ensureGroupFolder,
     automationCollectionOf,
     rememberRunModel,
-    liveThreadIdForWorkspace,
+    liveRunForWorkspace,
     subscribeChatWrites,
   } = dependencies;
   const { requireChatScope, chatFileObjectId, resolveChatFileReferences } = dependencies.chatScope;
@@ -1066,16 +1071,39 @@ export function registerChatsIpcHandlers<
   // Local rows only, without the shared-channel pass or General's creation:
   // the tab strip asks after every workspace change.
   const listChatUnread: ChatHandler<"listChatUnread"> = async (input, { operation }) => {
-    const { workspace, store } = await requireChatScope(operation.workspace.workspaceId);
+    const { workspace, store, kind } = await requireChatScope(operation.workspace.workspaceId);
     operation.assertCurrent();
     const { workspaceId } = workspace;
     const channels = await store.listChannels({ workspaceId });
     operation.assertCurrent();
-    const threadId = liveThreadIdForWorkspace(workspaceId);
+    const live = liveRunForWorkspace(workspaceId);
     let activeChannelId: string | null = null;
-    if (threadId !== null) {
-      activeChannelId = await store.findThreadChannelId({ workspaceId, threadId });
+    if (live) {
+      activeChannelId = await store.findThreadChannelId({ workspaceId, threadId: live.threadId });
       operation.assertCurrent();
+    }
+    const agentWork = new Map<string, NonNullable<ChatUnreadRow["agentWork"]>>();
+    if (kind === "workspace") {
+      const forwarded = new Set(dependencies.forwardedThreadIds(workspaceId));
+      const recent = new Map(
+        dependencies.recentAgentWork(workspaceId).map((work) => [work.threadId, work]),
+      );
+      if (live && activeChannelId !== null)
+        agentWork.set(activeChannelId, { runId: live.runId, forwarded: false });
+      for (const id of new Set([...forwarded, ...recent.keys()])) {
+        const channelId = await store.findThreadChannelId({ workspaceId, threadId: id });
+        operation.assertCurrent();
+        if (channelId === null) continue;
+        const { lastRun, lastPost } = recent.get(id) ?? {};
+        const was = agentWork.get(channelId);
+        agentWork.set(channelId, {
+          ...was,
+          forwarded: was?.forwarded || forwarded.has(id),
+          lastRun:
+            (was?.lastRun?.endedAtMs ?? 0) > (lastRun?.endedAtMs ?? 0) ? was?.lastRun : lastRun,
+          lastPost: (was?.lastPost?.atMs ?? 0) > (lastPost?.atMs ?? 0) ? was?.lastPost : lastPost,
+        });
+      }
     }
     return ListChatUnreadResult.parse({
       chats: channels
@@ -1088,6 +1116,7 @@ export function registerChatsIpcHandlers<
           title: channel.name,
           ...(channel.folderPath !== undefined ? { folderPath: channel.folderPath } : {}),
           ...(channel.id === activeChannelId ? { activeRun: true } : {}),
+          ...(agentWork.has(channel.id) ? { agentWork: agentWork.get(channel.id) } : {}),
         })),
     });
   };

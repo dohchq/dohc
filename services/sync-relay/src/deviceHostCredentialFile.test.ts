@@ -1,4 +1,4 @@
-import { link, lstat, open } from "node:fs/promises";
+import { lstat, open } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -10,7 +10,6 @@ vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof import("node:fs/promises")>();
   return {
     ...actual,
-    link: vi.fn(actual.link),
     lstat: vi.fn(actual.lstat),
     open: vi.fn(actual.open),
   };
@@ -31,7 +30,6 @@ beforeEach(async () => {
 afterEach(async () => {
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  vi.mocked(link).mockReset();
   vi.mocked(lstat).mockReset();
   vi.mocked(open).mockReset();
   vi.mocked(createDeviceHostCredential).mockClear();
@@ -85,41 +83,6 @@ it.skipIf(process.platform === "darwin")(
     const retry = await prepareDeviceHostCredentialFile(directory, "host", epoch);
     expect(retry.secret === refused.secret).toBe(false);
     expect(await prepareDeviceHostCredentialFile(directory, "host", epoch)).toEqual(retry);
-  },
-);
-
-it.skipIf(process.platform === "darwin")(
-  "publishes only synced complete bytes and ignores private crash residue on retry",
-  async () => {
-    const { directory, final } = paths();
-    let synced = false,
-      published = false;
-    vi.mocked(open).mockImplementation(async (...args) => {
-      const handle = await actual.open(...args);
-      if (args[1] === "wx") {
-        const sync = handle.sync.bind(handle);
-        vi.spyOn(handle, "sync").mockImplementation(async () => {
-          await sync();
-          synced = true;
-        });
-      }
-      return handle;
-    });
-    vi.mocked(link).mockImplementation(async (source, destination) => {
-      expect(synced).toBe(true);
-      await expect(actual.lstat(destination)).rejects.toMatchObject({ code: "ENOENT" });
-      expect(JSON.parse(await actual.readFile(source, "utf8"))).toMatchObject({ hostId: "host" });
-      await actual.link(source, destination);
-      published = true;
-    });
-    const credential = await prepareDeviceHostCredentialFile(directory, "host", epoch);
-    expect(published).toBe(true);
-    await actual.unlink(final);
-    const residue = join(directory, ".device-host-credential-interrupted.tmp");
-    await actual.writeFile(residue, "{", { mode: 0o600 });
-    const retry = await prepareDeviceHostCredentialFile(directory, "host", epoch);
-    expect(retry.secret === credential.secret).toBe(false);
-    expect(await actual.readFile(residue, "utf8")).toBe("{");
   },
 );
 

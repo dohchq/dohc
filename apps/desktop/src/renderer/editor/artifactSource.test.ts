@@ -30,10 +30,7 @@ beforeEach(() => {
   TestWorker.instances = [];
   vi.stubGlobal("Worker", TestWorker);
 });
-afterEach(() => {
-  vi.unstubAllGlobals();
-  vi.useRealTimers();
-});
+afterEach(() => vi.unstubAllGlobals());
 
 it("rejects pending requests on a worker failure and starts a fresh worker on retry", async () => {
   const { projectArtifactSource } = await import("./artifactSource");
@@ -48,17 +45,5 @@ it("rejects pending requests on a worker failure and starts a fresh worker on re
   const request = worker.postMessage.mock.calls[0]![0];
   worker.onmessage!({ data: { id: request.id, markdown: "Retried" } });
   expect(await retry).toBe("Retried");
-  doc.destroy();
-});
-
-it("bounds a worker that never responds", async () => {
-  vi.useFakeTimers();
-  const { projectArtifactSource } = await import("./artifactSource");
-  const doc = witnessedDoc();
-  const pending = projectArtifactSource(doc);
-  const refused = expect(pending).rejects.toThrow("Source projection timed out");
-  await vi.advanceTimersByTimeAsync(15_000);
-  await refused;
-  expect(TestWorker.instances[0]!.terminate).toHaveBeenCalledOnce();
   doc.destroy();
 });

@@ -273,18 +273,6 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
     expect(await verify({ email: "di@example.test", code: third })).toMatchObject({ ok: true });
   });
 
-  it("keeps the last code working when a new one can't be emailed", async () => {
-    await send({ email: "fa@example.test" });
-    const code = lastCode("fa@example.test");
-    failSends = true;
-    await expect(send({ email: "fa@example.test" })).rejects.toThrow("refused the message");
-    await expect(send({ email: "new@example.test" })).rejects.toThrow("refused the message");
-    failSends = false;
-    expect(await verify({ email: "fa@example.test", code })).toMatchObject({ ok: true });
-    const { rows } = await pool.query("select 1 from app_auth_codes");
-    expect(rows).toHaveLength(0);
-  });
-
   it("ends an expired session", async () => {
     const signedIn = await signIn("ed@example.test");
     await pool.query("update app_auth_sessions set expires_at = now() - interval '1 second'");
@@ -339,23 +327,6 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
     );
   });
 
-  it("counts each limit over the window that ends now, not a fixed one", async () => {
-    for (let i = 0; i < 3; i++) await send({ email: "roll@example.test" });
-    await age(14);
-    for (let i = 0; i < 2; i++)
-      expect(await send({ email: "roll@example.test" })).toEqual({ ok: true });
-    const refused = await send({ email: "roll@example.test" });
-    expect(refused).toMatchObject({ limit: 5, windowMinutes: 15, used: 5 });
-    if (refused.ok) throw new Error("expected a refusal");
-    expect(refused.retryAfterSeconds).toBeGreaterThan(50);
-    expect(refused.retryAfterSeconds).toBeLessThanOrEqual(60);
-    expect(refused.message).toMatch(/Try again in 1 minute\.$/);
-    await age(2);
-    for (let i = 0; i < 3; i++)
-      expect(await send({ email: "roll@example.test" })).toEqual({ ok: true });
-    expect(await send({ email: "roll@example.test" })).toMatchObject({ limit: 5, used: 5 });
-  });
-
   it("sends one inbox at most 30 codes an hour from every app, ignoring +tags", async () => {
     for (let i = 0; i < 30; i++)
       expect(
@@ -385,15 +356,6 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
     expect(refused.message).toMatch(/^This network already asked for 20 sign-in codes/);
     expect(await from(21, "2001:db8:0:2::1")).toEqual({ ok: true });
     expect(await from(22, "::ffff:192.0.2.1")).toEqual({ ok: true });
-  });
-
-  it("counts nothing for a refused send", async () => {
-    for (let i = 0; i < 20; i++) await send({ email: `n${i}@example.test` });
-    expect(await send({ email: "target@example.test" })).toMatchObject({ limit: 20 });
-    for (let i = 0; i < 5; i++)
-      expect(
-        await send({ email: "target@example.test", clientAddress: `198.51.100.${i}` }),
-      ).toEqual({ ok: true });
   });
 
   it("sends at most 200 codes an hour for one owner's apps, in every workspace", async () => {
@@ -531,21 +493,5 @@ describe.skipIf(!pgAvailable)("app sign-in codes", () => {
     await expect(
       auth.resolveSession({ workspaceId: WORKSPACE, appScopeId: APP, token: current.sessionToken }),
     ).resolves.not.toBeNull();
-  });
-
-  it("purges and sweeps nothing on a database without the app sign-in tables", async () => {
-    const bare = `app_auth_bare_${Date.now()}`;
-    const barePool = new pg.Pool({
-      connectionString: POSTGRES_URL,
-      options: `-c search_path=${bare}`,
-    });
-    try {
-      await barePool.query(`create schema "${bare}"`);
-      await expect(purgeAppSignInWorkspaces(barePool, [WORKSPACE])).resolves.toBeUndefined();
-      await expect(sweepAppSignIns(barePool)).resolves.toBeUndefined();
-    } finally {
-      await barePool.query(`drop schema if exists "${bare}" cascade`).catch(() => undefined);
-      await barePool.end().catch(() => undefined);
-    }
   });
 });

@@ -22,6 +22,10 @@ use dohc_engine_sync_http::HttpRelayTransport;
 use std::sync::{Arc, Mutex};
 use tokio_util::sync::CancellationToken;
 
+#[path = "relay_file_downloads.rs"]
+mod relay_file_downloads;
+use relay_file_downloads::FileDownloads;
+
 // A build watches folders as well as individual files. Include a change
 // replacing an ancestor, and aliases on a case-insensitive disk.
 fn disjoint_paths(inputs: &[String], changed: &[String]) -> bool {
@@ -305,7 +309,7 @@ enum Replicas {
 
 const RELAY_IO_PENDING: &str = "relay-io-pending";
 
-/// How long one fetch downloads large files before it answers, so that its
+/// How long one fetch downloads files before it answers, so that its
 /// caller's deadline, 30 seconds in the app, never cuts it off, and local work
 /// is sent between fetches.
 const MAX_FILES_FETCH: std::time::Duration = std::time::Duration::from_secs(15);
@@ -329,6 +333,8 @@ enum RelayIoRequest {
     UploadBlob(BlobUploadRequest),
     UploadBlobs(Vec<BlobUploadRequest>),
     DownloadBlobs(BlobDownloadBatchRequest),
+    /// One file of such a batch, for as long as it keeps arriving.
+    DownloadFile(BlobDownloadBatchRequest),
     UploadKeyEnvelope(KeyEnvelopeRequest),
     DownloadKeyEnvelope(KeyEnvelopeDownloadRequest),
     SharedChannelPull(SharedChannelRequest),
@@ -351,6 +357,7 @@ impl RelayIoRequest {
                 | RelayIoRequest::Probe(_)
                 | RelayIoRequest::BlobsHave(_)
                 | RelayIoRequest::DownloadBlobs(_)
+                | RelayIoRequest::DownloadFile(_)
                 | RelayIoRequest::DownloadKeyEnvelope(_)
                 | RelayIoRequest::SharedChannelPull(_)
                 | RelayIoRequest::ShareViewPull(_)
@@ -399,7 +406,11 @@ struct DeferredRelayState {
 /// would reclaim the owner settlements this one's report already owns.
 #[derive(Clone, Default)]
 pub(super) struct PullPermit {
-    held: Arc<tokio::sync::Mutex<()>>,
+    held: Arc<tokio::sync::Mutex<FileDownloads>>,
+    /// Cancelled when the store closes.
+    closed: CancellationToken,
+    /// Stops the downloads that run now, whoever holds the permit.
+    stop: Arc<Mutex<CancellationToken>>,
     /// What the fetches of one page have read so far.
     whole_files: dohc_engine_sync::WholeFiles,
     /// Woken each time a pull finds the permit held.
@@ -413,7 +424,7 @@ impl PullPermit {
     async fn acquire(
         &self,
         token: &CancellationToken,
-    ) -> Result<tokio::sync::OwnedMutexGuard<()>, RuntimeError> {
+    ) -> Result<tokio::sync::OwnedMutexGuard<FileDownloads>, RuntimeError> {
         if let Ok(held) = Arc::clone(&self.held).try_lock_owned() {
             return Ok(held);
         }
@@ -425,6 +436,14 @@ impl PullPermit {
             held = Arc::clone(&self.held).lock_owned() => Ok(held),
         }
     }
+}
+
+/// The relay that answers an operation.
+#[derive(Default)]
+struct AnsweredBy {
+    native_settlements: bool,
+    /// The account and server, unless a test answers.
+    account: Option<RelayConfiguration>,
 }
 
 #[derive(Clone, Default)]
@@ -482,6 +501,27 @@ impl DeferredRelayTransport {
         }
         state.pending = Some(request);
         Err(RelayError::Local(RELAY_IO_PENDING.to_owned()))
+    }
+
+    /// The answers for files, from `FileDownloads`, that no step has read.
+    fn unread_files(&self) -> Vec<(BlobDownloadBatchRequest, BlobDownloadBatchResponse)> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut unread = Vec::new();
+        for answered in std::mem::take(&mut state.completed) {
+            match answered {
+                (
+                    RelayIoRequest::DownloadBlobs(batch),
+                    Ok(RelayIoResponse::DownloadBlobs(received)),
+                ) if !batch.likely_small && batch.blobs.iter().all(|blob| blob.part.is_none()) => {
+                    unread.push((batch, received));
+                }
+                other => state.completed.push(other),
+            }
+        }
+        unread
     }
 
     fn take_pending(&self) -> Option<RelayIoRequest> {
@@ -900,6 +940,10 @@ mod relay_hosted_origin_tests;
 mod relay_large_file_tests;
 
 #[cfg(test)]
+#[path = "relay_slow_link_tests.rs"]
+mod relay_slow_link_tests;
+
+#[cfg(test)]
 #[path = "relay_share_comment_tests.rs"]
 mod relay_share_comment_tests;
 
@@ -927,7 +971,7 @@ mod deferred_relay_tests {
         let io_started = Arc::clone(&started);
         let io_release = Arc::clone(&release);
         let push = actor.relay_with_io(
-            false,
+            AnsweredBy::default(),
             RelayOperation::Push {
                 workspace_id: "ws".into(),
                 now_ms: 1_200,
@@ -1421,6 +1465,7 @@ impl ActorHandle {
         if token.is_cancelled() {
             return Err(RuntimeError::Cancelled);
         }
+        let account = Some(configuration.clone());
         let http_transport = build_http_transport(configuration)?;
         // A hosted replica reads and writes only the session host's scoped
         // feed, and so does the operation that creates one.
@@ -1436,7 +1481,10 @@ impl ActorHandle {
         });
         // Keep the deferred I/O state out of callers' inline RPC futures.
         Box::pin(self.relay_with_io(
-            http_transport.publishes_native_settlements(),
+            AnsweredBy {
+                native_settlements: http_transport.publishes_native_settlements(),
+                account,
+            },
             operation,
             leases,
             token,
@@ -1459,7 +1507,10 @@ impl ActorHandle {
         T: RelayTransport + Send + Sync + 'static,
     {
         Box::pin(self.relay_with_io(
-            transport.publishes_native_settlements(),
+            AnsweredBy {
+                native_settlements: transport.publishes_native_settlements(),
+                account: None,
+            },
             operation,
             LeaseRegistry::new(),
             token,
@@ -1480,7 +1531,7 @@ impl ActorHandle {
 
     async fn relay_with_io<F, Fut>(
         &self,
-        native_settlements: bool,
+        relay: AnsweredBy,
         operation: RelayOperation,
         leases: LeaseRegistry,
         mut token: CancellationToken,
@@ -1489,14 +1540,14 @@ impl ActorHandle {
     ) -> Result<RelayOperationOutcome, RuntimeError>
     where
         F: Fn(RelayIoRequest, CancellationToken) -> Fut,
-        Fut: std::future::Future<Output = Result<RelayIoResponse, RelayError>>,
+        Fut: Future<Output = Result<RelayIoResponse, RelayError>> + Send + 'static,
     {
         let transport = DeferredRelayTransport {
-            native_settlements,
+            native_settlements: relay.native_settlements,
             continuation: dohc_engine_sync::PullContinuation::after(&self.pulls.whole_files),
             ..DeferredRelayTransport::default()
         };
-        let _pull = match &operation {
+        let mut pull = match &operation {
             RelayOperation::FetchPull { .. }
             | RelayOperation::ApplyPull { .. }
             | RelayOperation::PullHosted { .. } => Some(self.pulls.acquire(&token).await?),
@@ -1506,6 +1557,13 @@ impl ActorHandle {
             RelayOperation::FetchPull { workspace_id, .. } => Some(workspace_id.clone()),
             _ => None,
         };
+        let mut downloads = pull.as_mut().filter(|_| fetching_workspace.is_some());
+        if let Some(downloads) = &mut downloads {
+            if let Some(account) = &relay.account {
+                downloads.of(account);
+            }
+            downloads.fetch_begins();
+        }
         let started = tokio::time::Instant::now();
         let answer = async {
             // Each step and each effect-free read stops on cancellation until a
@@ -1592,6 +1650,39 @@ impl ActorHandle {
                         {
                             return Ok(RelayOperationOutcome::FilesArriving);
                         }
+                        let answer_by = started + MAX_FILES_FETCH;
+                        if let RelayIoRequest::DownloadBlobs(batch) = &request
+                            && let Some(downloads) = &mut downloads
+                            && batch.blobs.iter().any(|blob| blob.part.is_some())
+                        {
+                            let alone = tokio::select! {
+                                biased;
+                                () = token.cancelled() => return Err(RuntimeError::Cancelled),
+                                () = self.pulls.closed.cancelled() => return Err(RuntimeError::ActorUnavailable),
+                                alone = downloads.all_done(answer_by) => alone,
+                            };
+                            if !alone {
+                                return Ok(RelayOperationOutcome::FilesArriving);
+                            }
+                        } else if let RelayIoRequest::DownloadBlobs(batch) = &request
+                            && let Some(downloads) = &mut downloads
+                            && !batch.likely_small
+                        {
+                            self.pulls.watch(downloads);
+                            downloads.take_back(&transport);
+                            let stop = self.pulls.stop();
+                            let received = tokio::select! {
+                                biased;
+                                () = token.cancelled() => return Err(RuntimeError::Cancelled),
+                                () = self.pulls.closed.cancelled() => return Err(RuntimeError::ActorUnavailable),
+                                received = downloads.receive(batch, answer_by, &stop, &execute_io) => received,
+                            };
+                            let Some(received) = received else {
+                                return Ok(RelayOperationOutcome::FilesArriving);
+                            };
+                            transport.complete(request, Ok(RelayIoResponse::DownloadBlobs(received)));
+                            continue;
+                        }
                         let io_token = if request.changes_relay() {
                             let uncancellable = CancellationToken::new();
                             if fetching_workspace.is_none() {
@@ -1647,6 +1738,13 @@ impl ActorHandle {
             }
         }
         .await;
+        if let Some(downloads) = downloads {
+            downloads.fetch_ends(&answer, &transport);
+        } else if matches!(answer, Err(RuntimeError::Relay(RelayError::Unauthorized))) {
+            // The app stops syncing, so no fetch comes to hear it. Who may not
+            // write may still read, so no other refusal stops the downloads.
+            self.pulls.stop_downloads();
+        }
         if matches!(answer, Err(_) | Ok(RelayOperationOutcome::FilesArriving))
             && let Some(workspace_id) = fetching_workspace
         {
@@ -1783,6 +1881,14 @@ async fn execute_http_request(
         .await
         .map(RelayIoResponse::DownloadBlobs);
     }
+    if let RelayIoRequest::DownloadFile(request) = request {
+        let download_transport = Arc::clone(&transport);
+        return execute_blob_download_batch(request, token, move |request, worker_token| {
+            download_transport.download_file_cancellable(request, || worker_token.is_cancelled())
+        })
+        .await
+        .map(RelayIoResponse::DownloadBlobs);
+    }
 
     tokio::task::spawn_blocking(move || execute_blocking_request(&*transport, request))
         .await
@@ -1849,6 +1955,7 @@ where
 /// Fan one deterministic bridge request into bounded blocking GETs. At the
 /// 20 MiB widest ceiling, four active bodies plus eight capped ordered replies
 /// bound blob bytes held here to 240 MiB, plus allocator and request overhead.
+/// `FileDownloads` holds about eight more replies that wait for their fetch.
 /// Typed updates run all at once. The transport still reads four large bodies.
 async fn execute_blob_download_batch<F>(
     request: BlobDownloadBatchRequest,
@@ -1972,7 +2079,7 @@ fn execute_blocking_request<T: RelayTransport + ?Sized>(
         RelayIoRequest::UploadBlob(request) => transport
             .upload_blob(request)
             .map(|()| RelayIoResponse::UploadBlob),
-        RelayIoRequest::DownloadBlobs(request) => transport
+        RelayIoRequest::DownloadBlobs(request) | RelayIoRequest::DownloadFile(request) => transport
             .download_blobs(request)
             .map(RelayIoResponse::DownloadBlobs),
         RelayIoRequest::UploadKeyEnvelope(request) => transport

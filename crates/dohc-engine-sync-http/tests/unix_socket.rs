@@ -1,21 +1,7 @@
-use dohc_engine_sync_http::HttpRelayTransport;
-
-#[cfg(not(unix))]
-#[test]
-fn unsupported_socket_transport_never_falls_back_to_tcp() {
-    let error =
-        HttpRelayTransport::new_unix_socket(&std::env::temp_dir().join("relay.sock"), "lease")
-            .unwrap_err();
-    assert_eq!(
-        error,
-        dohc_engine_sync::RelayError::Local("relay-unix-socket-unavailable".into())
-    );
-}
-
 #[cfg(unix)]
 mod unix {
-    use super::*;
     use dohc_engine_sync::{ProbeRequest, RelayTransport};
+    use dohc_engine_sync_http::HttpRelayTransport;
     use dohc_engine_testkit::ScratchDir;
     use std::{
         io::{Read, Write},

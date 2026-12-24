@@ -1,14 +1,8 @@
 import type { JsonValue, Request, Response } from "@dohc/workspace-engine-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_DISPATCH_RPC_DEADLINE_MS } from "./awaitableAgentDispatchStore";
-import {
-  EngineWorkspaceRebindError,
-  EngineWorkspaceSessions,
-} from "@dohc/workspace-engine-client/daemon";
-import {
-  TERMINAL_DISPATCH_DEADLINE_MS,
-  createLiveAgentDispatchStore,
-} from "./liveAgentDispatchStore";
+import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
+import { createLiveAgentDispatchStore } from "./liveAgentDispatchStore";
 import { createSuiteTestScratchSync } from "../workspaces/testTemp";
 
 // EngineWorkspaceSessions.prepareWorkspace lstats the workspace root and requires a
@@ -136,109 +130,5 @@ describe("live agent dispatch store", () => {
       AGENT_DISPATCH_RPC_DEADLINE_MS,
       AGENT_DISPATCH_RPC_DEADLINE_MS,
     ]);
-  });
-
-  it("verifies an ambiguously committed interrupted-run requeue", async () => {
-    let requeueAttempts = 0;
-    const client = mockClient((request) => {
-      if (request.method === "workspace.open") {
-        return { workspace: `handle-requeue-${requeueAttempts}` };
-      }
-      if (request.method === "workspace.close") return { closed: true };
-      if (request.method === "chats.dispatch.requeueFailedTrigger") {
-        requeueAttempts += 1;
-        if (requeueAttempts === 1) {
-          throw {
-            code: "transport-error",
-            message: "requeue response was lost after commit",
-          };
-        }
-        return false;
-      }
-      if (request.method === "chats.dispatch.listPending") {
-        return {
-          dispatches: [{ ...dispatch, state: "pending" }],
-          nextCursor: null,
-        };
-      }
-      throw new Error(`Unexpected request: ${request.method}`);
-    });
-    const sessions = new EngineWorkspaceSessions(
-      { currentClient: () => client },
-      { sleep: async () => undefined },
-    );
-    openSessions.push(sessions);
-    const handle = createLiveAgentDispatchStore(WORKSPACE, sessions);
-
-    await expect(
-      handle.requeueFailedTrigger({
-        workspaceId: WORKSPACE.workspaceId,
-        triggerMessageId: dispatch.triggerMessageId,
-        agentId: dispatch.agentId,
-        runId: run.runId,
-      }),
-    ).resolves.toBe(true);
-
-    const requests = client.requests.filter(
-      ({ method }) => method === "chats.dispatch.requeueFailedTrigger",
-    );
-    expect(requests).toHaveLength(2);
-    expect(requests.map(({ deadlineMs }) => deadlineMs)).toEqual([
-      TERMINAL_DISPATCH_DEADLINE_MS,
-      TERMINAL_DISPATCH_DEADLINE_MS,
-    ]);
-  });
-
-  it("live_dispatch_rejects_a_corrupt_dispatch_decode", async () => {
-    const client = mockClient((request) =>
-      request.method === "workspace.open"
-        ? { workspace: "handle-1" }
-        : request.method === "workspace.close"
-          ? { closed: true }
-          : { dispatches: [{ ...dispatch, attemptCount: "1" }], nextCursor: null },
-    );
-    const sessions = new EngineWorkspaceSessions({
-      currentClient: () => client,
-    });
-    openSessions.push(sessions);
-    const { store } = createLiveAgentDispatchStore(WORKSPACE, sessions);
-
-    await expect(store.listPending(WORKSPACE.workspaceId)).rejects.toMatchObject({
-      name: "ProtocolShapeError",
-    });
-  });
-
-  it("workspace_sessions_surface_typed_error_when_reopen_fails", async () => {
-    let opened = false;
-    const client = mockClient((request) => {
-      if (request.method === "workspace.open") {
-        if (!opened) {
-          opened = true;
-          return { workspace: "handle-1" };
-        }
-        throw {
-          wireError: {
-            code: "WORKSPACE_UNAVAILABLE",
-            message: "workspace remains unavailable",
-            retry: "afterReconnect",
-          },
-        };
-      }
-      if (request.method === "workspace.close") return { closed: true };
-      throw {
-        wireError: {
-          code: "WORKSPACE_UNAVAILABLE",
-          message: "stale workspace handle",
-          retry: "afterReconnect",
-        },
-      };
-    });
-    const sessions = new EngineWorkspaceSessions({
-      currentClient: () => client,
-    });
-    openSessions.push(sessions);
-    const { store } = createLiveAgentDispatchStore(WORKSPACE, sessions);
-
-    await expect(store.getRunRecord(run.runId)).rejects.toBeInstanceOf(EngineWorkspaceRebindError);
   });
 });

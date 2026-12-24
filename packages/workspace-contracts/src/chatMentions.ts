@@ -100,7 +100,7 @@ export function codeRanges(body: string): Array<[number, number]> {
 
 // For positions asked in ascending order: whether each is inside code. Each
 // call moves forward through the ranges, so a whole scan reads them once.
-export function codeCover(body: string): (position: number) => boolean {
+function codeCover(body: string): (position: number) => boolean {
   const ranges = codeRanges(body).sort((a, b) => a[0] - b[0]);
   let next = 0;
   let end = -1;
@@ -188,7 +188,7 @@ export interface ChatFileReferenceToken extends ChatFileReference {
 // the end of the last token, as a regular expression would, but every check
 // at an opener is a lookup into arrays built in one backward pass, so its
 // time grows linearly with the body.
-export function extractChatFileReferenceTokens(body: string): ChatFileReferenceToken[] {
+function extractChatFileReferenceTokens(body: string): ChatFileReferenceToken[] {
   return scanChatLinks(body).files;
 }
 

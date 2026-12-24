@@ -3,7 +3,7 @@ import {
   HTML_FILE_KIND,
   type FileDisplayKind,
 } from "@dohc/workspace-contracts/kinds";
-import type { WorkspaceFileEntry } from "../../../../desktop/src/ipc/bridgeContract";
+import type { DemoFile } from "../../demoFile";
 import {
   FileGlyph,
   isObjectKind,
@@ -22,7 +22,7 @@ export type TabMark = { glyph: FileDisplayKind | ObjectKind | "html"; icon: stri
 
 export function tabMark(
   path: string,
-  files: ReadonlyMap<string, WorkspaceFileEntry> | undefined,
+  files: ReadonlyMap<string, DemoFile> | undefined,
   object?: ObjectKind,
   tabIcons?: ReadonlyMap<string, string>,
 ): TabMark {

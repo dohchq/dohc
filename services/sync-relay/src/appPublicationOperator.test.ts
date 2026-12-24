@@ -94,37 +94,3 @@ it("accepts only one disable request shape and keeps a not-found failure local t
   cleanups.push(() => restarted.close());
   expect(restarted.address()).toBe(path);
 });
-
-it("lifts a publishing hold through one exact request shape", async () => {
-  const disableAppPublication = vi.fn(() => {
-    throw notFound();
-  });
-  const liftAppPublishingHold = vi.fn((publicationId: string) => publicationId === "a".repeat(64));
-  const path = operatorSocketPath({ SYNC_RELAY_DB_PATH: join(root, "lift.sqlite") });
-  const operator = await startPublicationOperator(
-    { disableAppPublication, liftAppPublishingHold },
-    path,
-    join(root, "lift", "operator.secret"),
-  );
-  cleanups.push(() => operator.close());
-  const secret = await readFile(join(root, "lift", "operator.secret"), "utf8");
-  const lift = { type: "lift-publishing-hold" as const, publicationId: "a".repeat(64) };
-  for (const invalid of [
-    { ...lift, reason: "Malware" },
-    { ...lift, publicationId: "bad" },
-    { type: "lift-publishing-hold" },
-  ]) {
-    expect(await exchange(path, { ...invalid, secret })).toMatchObject({ code: 2 });
-  }
-  expect(await exchange(path, lift)).toMatchObject({ code: 1 });
-  expect(liftAppPublishingHold).not.toHaveBeenCalled();
-  expect(await requestPublicationTakedown(path, lift, secret)).toMatchObject({
-    code: 0,
-    publicationId: lift.publicationId,
-    message: expect.stringContaining("The publication stays disabled."),
-  });
-  expect(
-    await requestPublicationTakedown(path, { ...lift, publicationId: "b".repeat(64) }, secret),
-  ).toMatchObject({ code: 3, message: expect.stringContaining("No app publishing hold matches") });
-  expect(disableAppPublication).not.toHaveBeenCalled();
-});

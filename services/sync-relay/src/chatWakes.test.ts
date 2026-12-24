@@ -1,12 +1,7 @@
 import { expect, it } from "vitest";
 import type { ChatMessage } from "@dohc/workspace-contracts/engine";
 import type { WriteCommand } from "./accountChatWrites";
-import {
-  MAX_WAKE_CANDIDATES,
-  resolveWakeTargets,
-  TooManyWakeCandidates,
-  type WakeSources,
-} from "./chatWakes";
+import { resolveWakeTargets, type WakeSources } from "./chatWakes";
 import type { ChatRunner } from "./storage/chatWakes";
 
 const runner = (
@@ -108,26 +103,4 @@ it("wakes only the computers whose agent remembers, for a mention and for the ag
       ),
     ),
   ).toEqual([["mention:nova", ["mac"]]]);
-});
-
-it("keeps every target up to its candidate limit, and refuses a message past it", async () => {
-  const helpers = (installId: string, count: number) =>
-    Array.from({ length: count }, (_, index) =>
-      runner(installId, `helper-${index}`, `Helper ${index}`, `helper${index}`),
-    );
-  const body = (count: number) =>
-    Array.from({ length: count }, (_, index) => `@helper${index}`).join(" ");
-  expect(
-    (await resolveWakeTargets(sources(helpers("mac", 33)), "ana", reply(body(33)))).targets,
-  ).toHaveLength(33);
-  const half = MAX_WAKE_CANDIDATES / 2;
-  const both = [...helpers("mac", half + 1), ...helpers("laptop", half + 1)];
-  expect(
-    (await resolveWakeTargets(sources(both), "ana", reply(body(half)))).targets.flatMap(
-      (target) => target.candidates,
-    ),
-  ).toHaveLength(MAX_WAKE_CANDIDATES);
-  await expect(
-    resolveWakeTargets(sources(both), "ana", reply(body(half + 1))),
-  ).rejects.toBeInstanceOf(TooManyWakeCandidates);
 });

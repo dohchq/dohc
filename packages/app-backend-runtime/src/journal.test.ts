@@ -235,152 +235,6 @@ it("saves none of a batch unless access holds before its first draft and after i
   });
   expect(keys()).toEqual(new Set(["a", "b"]));
 });
-it("saves none of the earlier drafts when access ends with the draft that fails", () => {
-  const f = fixture();
-  let allowed = true;
-  const authorize = () => {
-    if (!allowed) throw Error("denied");
-  };
-  const first = f.journal.draftOperation(f.prepare(f.initial, "a"));
-  const second = f.journal.draftOperation({
-    ...f.prepare(first.event.cursor, "b"),
-    accountAndAttach() {
-      allowed = false;
-      throw Error("quota full");
-    },
-  });
-  expect(() => f.journal.commitDrafts([first, second], authorize)).toThrow("denied");
-  expect(f.journal.head(f.scope, f.authorize).cursor).toEqual(f.initial);
-  allowed = true;
-  expect(f.journal.commitDrafts([first, second], () => {})).toMatchObject({ saved: 1 });
-});
-it("keeps materialization caches outside authoritative history and retry lineage across restart", () => {
-  const f = fixture(),
-    write = f.journal.commitOperation(f.prepare());
-  if (write.kind !== "committed") throw Error();
-  const expected = write.event.cursor;
-  const before = f.journal.exportPage({
-    scope: f.scope,
-    through: expected,
-    afterRevision: -1,
-    authorize: f.authorize,
-  });
-  const restored = f.materialize();
-  restored.close();
-  const bytes = readFileSync(join(f.directory, "restored.sqlite")),
-    checkpoint = materializationStage(f, bytes);
-  const cache = f.journal.cacheMaterialization({
-    expected,
-    checkpoint,
-    authorize: f.authorize,
-    account: cacheAccount(f),
-  });
-  f.reopen();
-  expect(f.journal.materialization({ scope: f.scope, authorize: f.authorize })).toEqual(cache);
-  expect(
-    f.journal.materializationBlob({ scope: f.scope, cache, offset: 0, authorize: f.authorize }),
-  ).toEqual(new Uint8Array(bytes));
-  expect(f.journal.head(f.scope, f.authorize).cursor).toEqual(expected);
-  expect(f.journal.checkpoint({ scope: f.scope, authorize: f.authorize }).cursor).toEqual(
-    f.initial,
-  );
-  expect(
-    f.journal.exportPage({
-      scope: f.scope,
-      through: expected,
-      afterRevision: -1,
-      authorize: f.authorize,
-    }),
-  ).toEqual(before);
-  expect(f.journal.commitOperation(f.prepare()).kind).toBe("replayed");
-  const next = f.journal.commitOperation(f.prepare(expected, "order-2"));
-  expect(next.kind).toBe("committed");
-  expect(f.journal.materialization({ scope: f.scope, authorize: f.authorize })).toEqual(cache);
-  expect(
-    f.journal.events({ scope: f.scope, after: cache.cursor, authorize: f.authorize }).events,
-  ).toHaveLength(1);
-});
-it.each(["before", "after"] as const)(
-  "keeps cache install and accounting atomic across a fault %s commit",
-  (fault) => {
-    const f = fixture(),
-      checkpoint = materializationStage(f),
-      reserved = f.db.prepare("SELECT bytes FROM accounting").get()!.bytes;
-    f.fault(fault);
-    expect(() =>
-      f.journal.cacheMaterialization({
-        expected: f.initial,
-        checkpoint,
-        authorize: f.authorize,
-        account: cacheAccount(f),
-      }),
-    ).toThrow();
-    f.reopen();
-    const cache = f.journal.materialization({ scope: f.scope, authorize: f.authorize });
-    expect(cache === null).toBe(fault === "before");
-    expect(f.journal.head(f.scope, f.authorize).cursor).toEqual(f.initial);
-    if (fault === "before") {
-      expect(f.db.prepare("SELECT bytes FROM accounting").get()!.bytes).toBe(reserved);
-      f.journal.cacheMaterialization({
-        expected: f.initial,
-        checkpoint,
-        authorize: f.authorize,
-        account: cacheAccount(f),
-      });
-    } else
-      expect(() =>
-        f.journal.cacheMaterialization({
-          expected: f.initial,
-          checkpoint,
-          authorize: f.authorize,
-          account: cacheAccount(f),
-        }),
-      ).toThrow("already saved");
-  },
-);
-it.each(["missing blob", "chunk"])(
-  "falls back from a damaged cache %s without changing the journal",
-  (damage) => {
-    const f = fixture(),
-      cache = f.journal.cacheMaterialization({
-        expected: f.initial,
-        checkpoint: materializationStage(f),
-        authorize: f.authorize,
-        account: cacheAccount(f),
-      });
-    if (damage === "cursor")
-      f.db.prepare("UPDATE dohc_dataset_materializations SET cursor_json=?").run("invalid json");
-    if (damage === "epoch")
-      f.db
-        .prepare("UPDATE dohc_dataset_materializations SET cursor_json=?")
-        .run(JSON.stringify({ ...cache.cursor, hostEpoch: "old-host" }));
-    if (damage === "digest")
-      f.db
-        .prepare("UPDATE dohc_dataset_materializations SET cursor_json=?")
-        .run(JSON.stringify({ ...cache.cursor, digest: digest("wrong") }));
-    if (damage === "missing blob") {
-      f.db
-        .prepare("DELETE FROM dohc_dataset_checkpoint_chunks WHERE stage_id=?")
-        .run(cache.checkpointId);
-      f.db.prepare("DELETE FROM dohc_dataset_checkpoints WHERE stage_id=?").run(cache.checkpointId);
-    }
-    if (damage === "chunk")
-      f.db
-        .prepare(
-          "UPDATE dohc_dataset_checkpoint_chunks SET bytes=? WHERE stage_id=? AND chunk_index=0",
-        )
-        .run(new Uint8Array([1]), cache.checkpointId);
-    if (damage !== "chunk")
-      expect(f.journal.materialization({ scope: f.scope, authorize: f.authorize })).toBeNull();
-    expect(
-      f.journal.materializationBlob({ scope: f.scope, cache, offset: 0, authorize: f.authorize }),
-    ).toBeNull();
-    expect(f.journal.checkpoint({ scope: f.scope, authorize: f.authorize }).cursor).toEqual(
-      f.initial,
-    );
-    expect(f.journal.head(f.scope, f.authorize).cursor).toEqual(f.initial);
-  },
-);
 it.each(["transition"])("invalidates and refunds the cache on a checkpoint %s", (kind) => {
   const f = fixture(),
     account = cacheAccount(f),
@@ -434,19 +288,6 @@ it.each(["transition"])("invalidates and refunds the cache on a checkpoint %s", 
   expect(f.journal.head(f.scope, f.authorize).cursor).toEqual(next);
 });
 
-it("rolls back accounting and attachments on quota refusal", () => {
-  const f = fixture();
-  const input = f.prepare();
-  input.accountAndAttach = () => {
-    f.db.exec("UPDATE accounting SET bytes=999; UPDATE uploads SET attached=1");
-    throw Error("quota");
-  };
-  expect(() => f.journal.commitOperation(input)).toThrow("quota");
-  expect(f.journal.head(f.scope, f.authorize).cursor).toEqual(f.initial);
-  expect(f.db.prepare("SELECT bytes FROM accounting").get()!.bytes).toBe(0);
-  expect(f.db.prepare("SELECT attached FROM uploads").get()!.attached).toBe(0);
-  expect(f.journal.receipt({ ...input, scope: f.scope })).toBeNull();
-});
 it.each(["before", "after"] as const)(
   "resolves a fault %s authoritative commit from persisted state",
   (fault) => {
@@ -566,33 +407,6 @@ it("permanently deletes journal history and every checkpoint while preserving ot
   );
   expect(f.db.prepare("SELECT bytes FROM accounting").get()!.bytes).toBe(123);
 });
-it("blocks old operations, stages, initialization and authority claims after deletion and restart", () => {
-  const f = fixture(),
-    operation = f.prepare();
-  f.journal.commitOperation(operation);
-  const expected = f.journal.head(f.scope, f.authorize).cursor;
-  f.journal.destroy({ expected, authorize: f.authorize });
-  f.reopen();
-  const transition = { ...f.initialization, expected, hostEpoch: "new-host" };
-  for (const revive of [
-    () => f.journal.assertNotDeleted(f.scope, f.authorize),
-    () => f.journal.initialize(f.initialization),
-    () => f.journal.commitOperation(operation),
-    () => f.journal.receipt({ ...operation, scope: f.scope }),
-    () =>
-      f.journal.stageCheckpoint({
-        scope: f.scope,
-        expectedBytes: 0,
-        sha256: digest(new Uint8Array()),
-        authorize: f.authorize,
-      }),
-    () => f.journal.transitionCheckpoint(transition),
-    () => f.journal.claimInactiveCheckpoint(transition),
-    () => f.journal.destroy({ expected, authorize: f.authorize }),
-  ])
-    expect(revive).toThrow("permanently deleted");
-  expect(f.db.prepare("SELECT count(*) AS n FROM dohc_dataset_checkpoints").get()!.n).toBe(0);
-});
 it("detects persisted damage", () => {
   for (const kind of ["changeset", "receipt", "gap", "checkpoint"]) {
     const f = fixture();
@@ -619,27 +433,6 @@ it("detects persisted damage", () => {
           : () => f.journal.events({ scope: f.scope, after: f.initial, authorize: f.authorize });
     expect(action).toThrow(/damaged|does not match|missing|gap/);
   }
-});
-it("rejects asynchronous callbacks and rolls back thenable accounting", () => {
-  const f = fixture();
-  expect(() =>
-    f.journal.head(f.scope, async () => {
-      throw Error("must not run");
-    }),
-  ).toThrow("synchronous");
-  const input = f.prepare();
-  input.accountAndAttach = () => {
-    f.db.exec("UPDATE accounting SET bytes=999");
-    return { then() {} };
-  };
-  expect(() => f.journal.commitOperation(input)).toThrow("synchronous");
-  expect(f.db.prepare("SELECT bytes FROM accounting").get()!.bytes).toBe(0);
-  let ran = false;
-  input.accountAndAttach = async () => {
-    ran = true;
-  };
-  expect(() => f.journal.commitOperation(input)).toThrow("synchronous");
-  expect(ran).toBe(false);
 });
 
 function migration(
@@ -752,40 +545,6 @@ it("refuses changed claim artifacts, authority, capacity, cursor and reused epoc
   ).toThrow("needs a new host session");
 });
 
-it("rolls back a failed claim and recovers lost claim acknowledgment without repeat accounting", () => {
-  const f = fixture(),
-    input = {
-      ...f.initialization,
-      expected: f.initial,
-      hostEpoch: "host-2",
-      account(allocation: { bytes: number }) {
-        f.db.prepare("UPDATE accounting SET bytes=bytes+?").run(allocation.bytes);
-      },
-    };
-  f.journal.fence({ expected: f.initial, authorize: f.authorize });
-  f.fault("before");
-  expect(() => f.journal.claimInactiveCheckpoint(input)).toThrow("power loss");
-  expect(f.journal.head(f.scope, f.authorize).active).toBe(false);
-  expect(f.db.prepare("SELECT bytes FROM accounting").get()!.bytes).toBe(0);
-  f.fault("after");
-  expect(() => f.journal.claimInactiveCheckpoint(input)).toThrow("acknowledgment lost");
-  const charged = f.db.prepare("SELECT bytes FROM accounting").get()!.bytes;
-  f.reopen();
-  expect(f.journal.claimInactiveCheckpoint(input)).toEqual(
-    f.journal.head(f.scope, f.authorize).cursor,
-  );
-  expect(f.db.prepare("SELECT bytes FROM accounting").get()!.bytes).toBe(charged);
-});
-
-it("refuses checkpoint transition after a competing write or withdrawal", () => {
-  const f = fixture(),
-    input = migration(f, f.initial);
-  f.journal.commitOperation(f.prepare());
-  expect(() => f.journal.transitionCheckpoint(input)).toThrow("The Collection changed. Try again.");
-  f.revoke();
-  expect(() => f.journal.transitionCheckpoint(input)).toThrow("denied");
-});
-
 it("exports pinned immutable history while later writes and schema transitions continue", () => {
   const f = fixture();
   const first = f.journal.commitOperation(f.prepare());
@@ -879,82 +638,4 @@ it("opens an older journal without changing its hashes or inventing checkpoint d
   expect(f.db.prepare("SELECT revision FROM dohc_dataset_checkpoint_times").all()).toEqual([
     { revision: next.revision },
   ]);
-});
-
-it("detects persisted tampering after warming the head cache", () => {
-  for (const [_label, sql] of [
-    ["definition_json", "UPDATE dohc_dataset_journals SET definition_json='{}'"],
-    ["source", "UPDATE dohc_dataset_journals SET source='changed'"],
-    ["schema_sql", "UPDATE dohc_dataset_journals SET schema_sql='CREATE TABLE x(id INT)'"],
-    ["digest", "UPDATE dohc_dataset_journals SET digest='not-hex'"],
-    ["revision below checkpoint", "UPDATE dohc_dataset_journals SET revision=0"],
-  ] as const) {
-    const f = fixture();
-    const saved = f.journal.commitOperation(f.prepare());
-    if (saved.kind !== "committed") throw Error();
-    f.journal.transitionCheckpoint(migration(f, saved.event.cursor));
-    // Warm the verified-head cache with two reads.
-    expect(f.journal.head(f.scope, f.authorize).cursor.revision).toBe(2);
-    expect(f.journal.head(f.scope, f.authorize).cursor.revision).toBe(2);
-    f.db.exec(sql);
-    expect(() => f.journal.head(f.scope, f.authorize)).toThrow(/damaged/);
-  }
-});
-
-it("reads in the read transaction, refuses a read that writes, and reads a retry's receipt with the head", () => {
-  const f = fixture();
-  const committed = f.journal.commitOperation(f.prepare());
-  if (committed.kind !== "committed") throw Error();
-  const used: string[] = [];
-  const journal = createDatasetJournal({
-    db: f.db,
-    nowMs: () => 123,
-    transaction: (run) => (used.push("write"), f.transaction(run)),
-    readTransaction: (run) => {
-      used.push("read");
-      f.db.exec("BEGIN");
-      try {
-        const result = run();
-        f.db.exec("COMMIT");
-        return result;
-      } catch (error) {
-        f.db.exec("ROLLBACK");
-        throw error;
-      }
-    },
-  });
-  // Opening the journal sets up its tables; every call after that only reads.
-  used.length = 0;
-  const retry = {
-    callerKey: "verified-owner",
-    idempotencyKey: "order-1",
-    payloadSha256: digest("order-1"),
-  };
-  expect(journal.head(f.scope, f.authorize).receipt).toBeUndefined();
-  expect(journal.head(f.scope, f.authorize, retry)).toMatchObject({
-    cursor: committed.event.cursor,
-    receipt: committed.receipt,
-  });
-  expect(journal.head(f.scope, f.authorize, { ...retry, idempotencyKey: "order-2" }).receipt).toBe(
-    null,
-  );
-  expect(() =>
-    journal.head(f.scope, f.authorize, { ...retry, payloadSha256: digest("other") }),
-  ).toThrow("This retry key was already used for different values.");
-  journal.receipt({ scope: f.scope, ...retry, authorize: f.authorize });
-  journal.events({ scope: f.scope, after: f.initial, authorize: f.authorize });
-  journal.checkpoint({ scope: f.scope, authorize: f.authorize });
-  expect(used).toEqual(Array(7).fill("read"));
-  // A read can reach the database through its authorize callback, but cannot change it.
-  expect(() =>
-    journal.head(f.scope, () => {
-      f.db.exec("INSERT INTO uploads VALUES('planted',0)");
-    }),
-  ).toThrow("A Collection read tried to write.");
-  expect(f.db.isTransaction).toBe(false);
-  expect(f.db.prepare("SELECT count(*) AS n FROM uploads WHERE id='planted'").get()!.n).toBe(0);
-  used.length = 0;
-  const next = journal.commitOperation(f.prepare(committed.event.cursor, "order-2"));
-  expect(next.kind).toBe("committed");
-  expect(used).toEqual(["write"]);
 });

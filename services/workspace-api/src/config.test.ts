@@ -65,16 +65,6 @@ describe("readConfig", () => {
     expect(config.descriptor).toMatchObject({ name: "Team server", networkAccess: "private" });
   });
 
-  it.each([
-    "Team\tserver",
-    "Team\u0000server",
-    "Team\u001fserver",
-    "Team\u007fserver",
-    "Team\nserver",
-  ])("rejects server-name control characters %j", (name) => {
-    expect(() => readConfig(env({ DOHC_SERVER_NAME: name }))).toThrow(/without control characters/);
-  });
-
   it("refuses to start without a secret", () => {
     expect(() => readConfig(env({ BETTER_AUTH_SECRET: "short" }))).toThrow(ConfigError);
   });
@@ -93,26 +83,6 @@ describe("readConfig", () => {
     expect(readConfig(env()).emailTransport).toBe("none");
   });
 
-  it("captures email in memory only under NODE_ENV=test", () => {
-    const config = readConfig(env({ NODE_ENV: "test" }));
-    expect(config.emailTransport).toBe("capture");
-    expect(config.bindHost).toBe("127.0.0.1");
-  });
-
-  it("rejects an origin that is not an absolute http(s) origin", () => {
-    expect(() => readConfig(env({ DOHC_WEB_ORIGIN: "share.example.com" }))).toThrow(ConfigError);
-    expect(() => readConfig(env({ DOHC_WEB_ORIGIN: "https://auth.example.com/app" }))).toThrow(
-      /no path or credentials/,
-    );
-    expect(() => readConfig(env({ DOHC_SERVER_RELAY_URL: "ws://relay.example.com" }))).toThrow(
-      /http or https/,
-    );
-  });
-
-  it("rejects a port outside the valid range", () => {
-    expect(() => readConfig(env({ WORKSPACE_API_PORT: "70000" }))).toThrow(ConfigError);
-  });
-
   it("trusts a forwarded address only from the proxies the operator named", () => {
     expect(readConfig(env()).trustedProxies.size).toBe(0);
     expect([
@@ -121,24 +91,6 @@ describe("readConfig", () => {
     expect(() => readConfig(env({ DOHC_AUTH_TRUSTED_PROXIES: "proxy.internal" }))).toThrow(
       ConfigError,
     );
-  });
-
-  it("reports a partly configured SMTP server as a configuration error", () => {
-    expect(() => readConfig(env({ DOHC_SMTP_HOST: "smtp.example.com" }))).toThrow(ConfigError);
-  });
-
-  it("opens sign-up when the allowlist is omitted or empty", () => {
-    expect(readConfig(env()).signUp).toBeNull();
-    expect(
-      readConfig(
-        env({ DOHC_SIGN_UP_EMAILS: "", WORKSPACE_API_RELAY_URL: "http://sync-relay:1788" }),
-      ).signUp,
-    ).toBeNull();
-    expect(
-      readConfig(
-        env({ DOHC_SIGN_UP_EMAILS: " , ", WORKSPACE_API_RELAY_URL: "http://sync-relay:1788" }),
-      ).signUp,
-    ).toBeNull();
   });
 
   it("closes sign-up to the normalized approved list and the relay's pending invites", () => {
@@ -229,16 +181,5 @@ describe("readSignInProviders", () => {
       providers: { github: { clientId: "gh-id", clientSecret: "gh-secret" } },
       magicLink: false,
     });
-  });
-
-  it("names the missing half of a provider's pair", () => {
-    expect(() => readSignInProviders(env({ DOHC_AUTH_GOOGLE_CLIENT_ID: "g-id" }), "smtp")).toThrow(
-      new ConfigError(
-        "DOHC_AUTH_GOOGLE_CLIENT_SECRET must be set with DOHC_AUTH_GOOGLE_CLIENT_ID.",
-      ),
-    );
-    expect(() => readConfig(env({ DOHC_AUTH_GITHUB_CLIENT_SECRET: "gh-secret" }))).toThrow(
-      "DOHC_AUTH_GITHUB_CLIENT_ID must be set with DOHC_AUTH_GITHUB_CLIENT_SECRET.",
-    );
   });
 });

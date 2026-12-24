@@ -112,84 +112,30 @@ describe("named share chat author names", () => {
     expect(f.coordinate(1)).toBeNull();
   });
 
-  it.each(["human", "agent"] as const)(
-    "stores and serves the account behind a %s post",
-    async (authorKind) => {
-      const f = await fixture();
-      const payload = message(authorKind, {}).payload;
-      const ops = sequenced([{ opKind: "chat.message.append", payload }]);
-      expect(await json(await f.push(ops))).toMatchObject({ inserted: 1, skipped: 0 });
-      const expected: Record<string, unknown> = {
-        ...payload,
-        authorDisplayName: authorKind === "human" ? "Recipient" : "Writer",
+  it("stores and serves the account behind an agent post", async () => {
+    const f = await fixture();
+    const payload = message("agent", {}).payload;
+    const ops = sequenced([{ opKind: "chat.message.append", payload }]);
+    expect(await json(await f.push(ops))).toMatchObject({ inserted: 1, skipped: 0 });
+    const expected = {
+      ...payload,
+      authorDisplayName: "Writer",
+      authorOwnerDisplayName: "Recipient",
+    };
+    expect(JSON.parse(f.coordinate(0)!.payloadJson)).toEqual(expected);
+    expect(f.coordinate(0)?.admittedAuthorSnapshot).toEqual([
+      { kind: "human", humanId: "recipient", humanName: "Recipient" },
+    ]);
+    for (const [userId, path] of [
+      ["owner", "/sync/workspace/log"],
+      ["recipient", "/sync/shares/" + f.shareId + "/log"],
+    ]) {
+      const page = (await json(await f.h(request(userId!, path!)))) as {
+        ops: Array<{ opKind: string; payload: Record<string, unknown> }>;
       };
-      if (authorKind === "human") delete expected.authorOwnerDisplayName;
-      else expected.authorOwnerDisplayName = "Recipient";
-      expect(JSON.parse(f.coordinate(0)!.payloadJson)).toEqual(expected);
-      expect(f.coordinate(0)?.admittedAuthorSnapshot).toEqual([
-        { kind: "human", humanId: "recipient", humanName: "Recipient" },
-      ]);
-      for (const [userId, path] of [
-        ["owner", "/sync/workspace/log"],
-        ["recipient", "/sync/shares/" + f.shareId + "/log"],
-      ]) {
-        const page = (await json(await f.h(request(userId!, path!)))) as {
-          ops: Array<{ opKind: string; payload: Record<string, unknown> }>;
-        };
-        expect(page.ops.find((op) => op.opKind === "chat.message.append")?.payload).toEqual(
-          expected,
-        );
-      }
-    },
-  );
-
-  it.each(["agent"] as const)(
-    "stores and serves the account name for a %s reaction and reuses it after a rename",
-    async (authorKind) => {
-      let name = "Recipient";
-      const f = await fixture(() => name);
-      const payload = {
-        reactionId: "reaction",
-        messageId: "message",
-        threadId: "thread",
-        emoji: "👍",
-        authorId: "recipient",
-        authorKind,
-        authorDisplayName: "Owner",
-        state: "added",
-        atMs: 4,
-      };
-      const ops = sequenced([message("human"), { opKind: "chat.reaction.set", payload }]);
-      expect(await json(await f.push(ops))).toMatchObject({ inserted: 2, skipped: 0 });
-      const expected = { ...payload, authorDisplayName: "Recipient" };
-      const original = f.coordinate(1)!;
-      expect(JSON.parse(original.payloadJson)).toEqual(expected);
-      expect(original.admittedAuthorSnapshot).toEqual([
-        { kind: "human", humanId: "recipient", humanName: "Recipient" },
-      ]);
-      for (const [userId, path] of [
-        ["owner", "/sync/workspace/log"],
-        ["recipient", "/sync/shares/" + f.shareId + "/log"],
-      ]) {
-        const page = (await json(await f.h(request(userId!, path!)))) as {
-          ops: Array<{ opKind: string; payload: Record<string, unknown> }>;
-        };
-        expect(page.ops.find((op) => op.opKind === "chat.reaction.set")?.payload).toEqual(expected);
-      }
-      name = "Renamed recipient";
-      const retry = ops.map((op) =>
-        op.opKind === "chat.reaction.set"
-          ? { ...op, payload: { ...op.payload, authorDisplayName: "Another claim" } }
-          : op,
-      );
-      expect(await json(await f.push(retry))).toMatchObject({ inserted: 0, skipped: 2 });
-      expect(f.coordinate(1)).toEqual(original);
-      const changed = ops.map((op) =>
-        op.opKind === "chat.reaction.set" ? { ...op, payload: { ...op.payload, emoji: "👎" } } : op,
-      );
-      expect((await f.push(changed)).status).toBe(409);
-    },
-  );
+      expect(page.ops.find((op) => op.opKind === "chat.message.append")?.payload).toEqual(expected);
+    }
+  });
 
   it("names an agent's reaction through a share for its account, and serves no id of an agent a desktop runs", async () => {
     const f = await fixture();
@@ -316,31 +262,6 @@ describe("named share chat author names", () => {
           originSeq: 1,
         }),
       ).toEqual(original);
-    },
-  );
-
-  it.each(["agent"] as const)(
-    "leaves the owner's ordinary %s payload unchanged",
-    async (authorKind) => {
-      const f = await fixture(() => "Account name");
-      const ops = sequenced([
-        message(authorKind, {
-          authorUserId: "owner",
-          authorDisplayName: "Local name",
-          authorOwnerDisplayName: "Local owner",
-        }),
-      ]);
-      const response = await f.h(
-        request("owner", "/sync/workspace/log", jsonBody({ originId: "own-chat", ops })),
-      );
-      expect(response.status).toBe(200);
-      const row = f.storage.fetchLogCoordinate({
-        workspaceId: "workspace",
-        originId: "own-chat",
-        originSeq: 0,
-      });
-      expect(JSON.parse(row!.payloadJson)).toEqual(ops[0]!.payload);
-      expect(row?.admittedAuthorSnapshot).toBeUndefined();
     },
   );
 

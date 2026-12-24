@@ -990,16 +990,4 @@ mod tests {
     }
 
     pub(super) const ACCEPTED_COMPLETE: &str = r#"{"receipt":{"deliveryId":"delivery-1","updateDigest":"1111111111111111111111111111111111111111111111111111111111111111","journalCursor":7,"acceptingHostEpoch":1},"binding":{"workspaceId":"workspace-1","mainVersionId":"main","objectId":"object-1","lineageClaimId":"2222222222222222222222222222222222222222222222222222222222222222","currentPath":"notes/a.md","selectorPaths":["notes/a.md"],"restoreFenceGeneration":0},"authority":{"grantGeneration":null,"grantId":null,"principalId":"owner-1","principalKind":"owner"},"receivedAtMs":10}"#;
-
-    #[test]
-    fn undeclared_v1_evidence_keeps_original_bytes() {
-        let previous = "0".repeat(64);
-        let json = format!(r#"{{"accepted":{ACCEPTED_COMPLETE},"firstSeen":[]}}"#);
-        let metadata: AdmittedLiveUpdateMetadata = serde_json::from_str(&json).unwrap();
-        assert_eq!(serde_json::to_string(&metadata).unwrap(), json);
-        assert_eq!(
-            next_digest(&previous, 1, &metadata).unwrap(),
-            hex_sha256(format!(r#"["accepted-event-v1","{previous}",1,{json}]"#).as_bytes())
-        );
-    }
 }

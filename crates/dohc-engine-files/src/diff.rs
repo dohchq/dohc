@@ -12,6 +12,7 @@
 use crate::bounds::ScanBounds;
 use crate::error::FilesError;
 use crate::folder_names::HistoryFolders;
+use crate::identity::FileIdentity;
 use crate::scan::{FileEntry, ScanListing};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -29,7 +30,33 @@ pub struct ManifestEntry {
     pub mtime_ms: i64,
     /// Which file the path named when that scan read it, recorded only
     /// beside a non-zero `mtime_ms`. A hint, never part of the diff.
-    pub file_identity: Option<crate::identity::FileIdentity>,
+    pub file_identity: Option<FileIdentity>,
+}
+
+impl ManifestEntry {
+    /// The recorded hash and the identity to keep beside it, when a file
+    /// found at this entry's path with this size and mtime still has that
+    /// hash, so its content need not be read. A file moved over another can
+    /// bring the same size and mtime, so an identity `found` there on
+    /// `volume`, the one where identities last, has to be the recorded one.
+    /// One that can't be compared isn't kept: it could be another file's.
+    pub(crate) fn hash_without_reading(
+        &self,
+        size: u64,
+        mtime_ms: i64,
+        found: Option<FileIdentity>,
+        volume: Option<u64>,
+    ) -> Option<(String, Option<FileIdentity>)> {
+        let found = found.filter(|found| found.is_on(volume));
+        let same = mtime_ms != 0
+            && self.mtime_ms == mtime_ms
+            && self.size == size
+            && found.is_none_or(|found| {
+                self.file_identity
+                    .is_some_and(|recorded| !recorded.replaced_by(found))
+            });
+        same.then(|| (self.sha256.clone(), found.or(self.file_identity)))
+    }
 }
 
 /// A prior scan generation as a path → (size, hash) manifest. `BTreeMap` keeps
@@ -100,16 +127,6 @@ impl ScanManifest {
 
     pub(crate) fn remove(&mut self, path: &str) {
         self.entries.remove(path);
-    }
-
-    /// Mutable access to every entry from `from` on, in path order, for the
-    /// reconcile controller's identity fill. As with [`Self::entry_mut`], an
-    /// entry's size and hash are never rewritten through this.
-    pub(crate) fn range_mut(
-        &mut self,
-        from: std::ops::Bound<String>,
-    ) -> impl Iterator<Item = (&String, &mut ManifestEntry)> {
-        self.entries.range_mut((from, std::ops::Bound::Unbounded))
     }
 
     /// Drop the paths the floor excludes. The scanner never lists them, so
@@ -326,63 +343,25 @@ pub(crate) fn gone_untracked<'a>(
 mod tests {
     use super::*;
 
-    fn entry(path: &str, size: u64, sha: &str) -> FileEntry {
-        FileEntry {
-            path: path.to_owned(),
-            size,
-            mtime_ms: 0,
-            sha256: sha.to_owned(),
-            media_type: "text/markdown",
-            file_identity: None,
-        }
-    }
-
-    fn manifest(rows: &[(&str, u64, &str)]) -> ScanManifest {
-        ScanManifest::from_entries(rows.iter().map(|(p, s, h)| {
-            (
-                (*p).to_owned(),
-                ManifestEntry {
-                    size: *s,
-                    sha256: (*h).to_owned(),
-                    mtime_ms: 0,
-                    file_identity: None,
-                },
-            )
-        }))
-    }
-
+    /// A scan that can't tell which volume it is on keeps the hash, and the
+    /// next one that can still finds the file moved over it.
     #[test]
-    fn diff_classifies_added_changed_removed() {
-        let prior = manifest(&[
-            ("same.md", 5, "hSAME"),
-            ("changed.md", 7, "hOLD"),
-            ("gone.md", 4, "hGONE"),
-        ]);
-        let current = ScanListing {
-            respelled_folders: Vec::new(),
-            files: vec![
-                entry("same.md", 5, "hSAME"),
-                entry("changed.md", 6, "hNEW"),
-                entry("added.md", 3, "hADD"),
-            ],
-            skipped: vec![],
-            failed: vec![],
+    fn a_hash_kept_unchecked_keeps_the_identity_it_was_read_with() {
+        let file = |inode| FileIdentity::Unix {
+            device: 7,
+            inode,
+            born_ns: 1,
         };
-        let diff = diff_core(&prior, &current, is_unchanged, usize::MAX).expect("diff");
-        assert_eq!(
-            diff.added
-                .iter()
-                .map(|f| f.path.as_str())
-                .collect::<Vec<_>>(),
-            ["added.md"]
-        );
-        assert_eq!(
-            diff.changed
-                .iter()
-                .map(|f| f.path.as_str())
-                .collect::<Vec<_>>(),
-            ["changed.md"]
-        );
-        assert_eq!(diff.removed, ["gone.md"]);
+        let recorded = ManifestEntry {
+            size: 5,
+            sha256: "old".to_owned(),
+            mtime_ms: 9,
+            file_identity: Some(file(1)),
+        };
+        let kept = recorded.hash_without_reading(5, 9, Some(file(2)), None);
+        assert_eq!(kept, Some(("old".to_owned(), Some(file(1)))));
+        let found = |inode| recorded.hash_without_reading(5, 9, Some(file(inode)), Some(7));
+        assert_eq!(found(2), None);
+        assert_eq!(found(1), kept);
     }
 }

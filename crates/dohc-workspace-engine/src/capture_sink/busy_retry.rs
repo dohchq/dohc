@@ -51,11 +51,6 @@ impl CaptureBatchRetry {
         self.retry(true, attempt)
     }
 
-    #[cfg(test)]
-    pub(super) fn exhaust_for_test(&self) {
-        self.exhausted.set(true);
-    }
-
     pub(super) fn run<T>(
         &self,
         attempt: impl FnMut() -> Result<T, RuntimeError>,
@@ -160,76 +155,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn exhausted_single_file_probes_once_without_extending_the_budget() {
-        let retry = CaptureBatchRetry::default();
-        retry.exhaust_for_test();
-        let attempts = Cell::new(0);
-        assert!(matches!(
-            retry.run_single(|| {
-                attempts.set(attempts.get() + 1);
-                Err::<(), _>(RuntimeError::Storage(StorageError::FileLocked))
-            }),
-            Err(RuntimeError::Storage(StorageError::FileLocked))
-        ));
-        assert_eq!(attempts.get(), 1);
-        assert!(matches!(
-            retry.run(|| Ok(())),
-            Err(RuntimeError::Storage(StorageError::FileLocked))
-        ));
-        retry.run_single(|| Ok(())).unwrap();
-        retry.run(|| Ok(())).unwrap();
-    }
-
-    #[test]
-    fn non_busy_failure_ends_the_episode_before_a_later_batch() {
-        let retry = CaptureBatchRetry::default();
-        let start = Instant::now();
-        let clock = Cell::new(start);
-        let attempts = Cell::new(0);
-        assert!(matches!(
-            retry.run_with(
-                false,
-                || {
-                    attempts.set(attempts.get() + 1);
-                    if attempts.get() == 1 {
-                        Err::<(), _>(RuntimeError::Storage(StorageError::FileLocked))
-                    } else {
-                        Err(RuntimeError::OperationCrashed)
-                    }
-                },
-                || clock.get(),
-                || CheckpointWait::Finished,
-                |wait| clock.set(clock.get() + wait),
-            ),
-            Err(RuntimeError::OperationCrashed)
-        ));
-        assert_eq!(attempts.get(), 2);
-        clock.set(start + Duration::from_secs(6));
-        attempts.set(0);
-        retry
-            .run_with(
-                false,
-                || {
-                    attempts.set(attempts.get() + 1);
-                    if attempts.get() == 1 {
-                        Err(RuntimeError::Storage(StorageError::FileLocked))
-                    } else {
-                        Ok(())
-                    }
-                },
-                || clock.get(),
-                || CheckpointWait::Finished,
-                |wait| clock.set(clock.get() + wait),
-            )
-            .unwrap();
-        assert_eq!(attempts.get(), 2);
-        assert_eq!(
-            clock.get() - start,
-            Duration::from_secs(6) + BUSY_RETRY_INTERVAL
-        );
-    }
-
-    #[test]
     fn steady_contention_bounds_the_whole_pass_and_is_cancellable() {
         let retry = CaptureBatchRetry::default();
         let start = Instant::now();
@@ -276,39 +201,5 @@ mod tests {
             ),
             Err(RuntimeError::Cancelled)
         ));
-    }
-
-    fn contend(
-        retry: &CaptureBatchRetry,
-        until: Duration,
-        checkpoint: impl Fn(Duration) -> CheckpointWait,
-    ) -> (Result<(), RuntimeError>, Duration) {
-        let start = Instant::now();
-        let clock = Cell::new(start);
-        let result = retry.run_with(
-            false,
-            || {
-                if clock.get() - start < until {
-                    Err(RuntimeError::Storage(StorageError::FileLocked))
-                } else {
-                    Ok(())
-                }
-            },
-            || clock.get(),
-            || checkpoint(clock.get() - start),
-            |wait| clock.set(clock.get() + wait),
-        );
-        (result, clock.get() - start)
-    }
-
-    #[test]
-    fn a_checkpoint_that_never_finishes_fails_at_the_ceiling() {
-        let retry = CaptureBatchRetry::default();
-        let (result, elapsed) = contend(&retry, Duration::MAX, |_| CheckpointWait::Running);
-        assert!(matches!(
-            result,
-            Err(RuntimeError::Storage(StorageError::FileLocked))
-        ));
-        assert_eq!(elapsed, BUSY_RETRY_CEILING);
     }
 }

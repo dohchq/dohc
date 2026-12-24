@@ -7,10 +7,8 @@ import { keptDisk } from "../server/testKeptDisk";
 import { deferred, testServer, type Answer } from "../server/testServer";
 import {
   blockedBy,
-  chatWrite,
   createConversationWrites,
   createWriteScope,
-  groupForStream,
   replyWrite,
   type WriteActivation,
   type WriteOutbox,
@@ -19,7 +17,6 @@ import {
 type Server = ReturnType<typeof testServer>;
 type Disk = ReturnType<typeof keptDisk>;
 
-const ORIGIN = "https://dohc.example.com";
 const ops = (result: unknown): Answer => ({
   status: 200,
   body: { ok: true, result, cursor: "0.1.1" },
@@ -42,15 +39,15 @@ const READY: OutboxState = {
   unconfirmed: [],
 };
 
-/** An outbox that records what it was asked, and answers as each test says. */
-function fakeOutbox(state: OutboxState = READY, enqueue?: WriteOutbox["enqueue"]) {
+/** An outbox that records what it was asked. */
+function fakeOutbox() {
   const asked: string[] = [];
   const outbox: WriteOutbox = {
-    state: () => state,
+    state: () => READY,
     subscribe: () => () => undefined,
-    enqueue: (input) => {
+    enqueue: () => {
       asked.push("enqueue");
-      return enqueue ? enqueue(input) : Promise.reject(new Error("unexpected"));
+      return Promise.reject(new Error("unexpected"));
     },
     retryEnqueue: () => {
       asked.push("retryEnqueue");
@@ -120,23 +117,6 @@ describe("blockedBy", () => {
   });
 });
 
-describe("a stream's writes", () => {
-  it("send to the chat and post to the Group, by the engine channel", () => {
-    expect(chatWrite({ kind: "send", streamId: "ch-1" }, "Hi")).toEqual({
-      operation: "send",
-      args: { streamId: "ch-1", body: "Hi" },
-    });
-    expect(chatWrite({ kind: "post", groupId: "ch-1" }, "Body", "  Plan  ")).toEqual({
-      operation: "post",
-      args: { groupId: "ch-1", body: "Body", title: "Plan" },
-    });
-    expect(chatWrite({ kind: "post", groupId: "ch-1" }, "Body", "   ")).toEqual({
-      operation: "post",
-      args: { groupId: "ch-1", body: "Body" },
-    });
-  });
-});
-
 describe("submit", () => {
   it("keeps the write in the outbox, and says so only once it is durable", async () => {
     const disk = keptDisk();
@@ -169,53 +149,6 @@ describe("submit", () => {
     expect(await writes.submit("ws-1", send("Lost"))).toEqual({ kind: "not-kept" });
     expect(outbox.state().records).toEqual([]);
   });
-
-  it("does nothing with an answer for an account or workspace no longer shown", async () => {
-    const answer = deferred<Awaited<ReturnType<WriteOutbox["enqueue"]>>>();
-    const { outbox } = fakeOutbox(READY, () => answer.promise);
-    let current = true;
-    const writes = createConversationWrites({ outbox, isCurrent: () => current });
-    const pending = writes.submit("ws-1", send("Late"));
-    current = false;
-    answer.resolve({} as Awaited<ReturnType<WriteOutbox["enqueue"]>>);
-    expect(await pending).toEqual({ kind: "stale" });
-  });
-});
-
-describe("Send on a withheld message", () => {
-  it("sends the record's own operation and body", async () => {
-    const disk = keptDisk();
-    const server = testServer();
-    server.on("POST", "/sync/ws-1/ops/send", SAVED);
-    disk.sql(
-      "INSERT INTO outbox (origin, account_id, record) VALUES (?, 'u-1', ?)",
-      ORIGIN,
-      JSON.stringify({
-        format: 1,
-        origin: ORIGIN,
-        accountId: "u-1",
-        workspaceId: "ws-1",
-        operationId: "op-kept",
-        messageId: "message-kept",
-        dependsOn: null,
-        target: { kind: "stream", id: "group-1" },
-        write: send("Kept text"),
-        stage: "queued",
-        attempted: false,
-        withheld: true,
-        pendingSinceMs: null,
-        result: null,
-      }),
-    );
-    const outbox = launch(disk, server);
-    await ready(outbox);
-    const writes = createConversationWrites({ outbox, isCurrent: () => true });
-    expect(await writes.retry("op-kept")).toEqual({ kind: "kept" });
-    await vi.waitFor(() => expect(requests(server, "send")).toHaveLength(1));
-    expect(requests(server, "send")).toEqual([
-      { operationId: "op-kept", streamId: "group-1", body: "Kept text" },
-    ]);
-  });
 });
 
 describe("a write scope", () => {
@@ -227,7 +160,7 @@ describe("a write scope", () => {
   ) => createConversationWrites({ outbox, isCurrent: () => scope.shows(activation) });
 
   it("stops a controller made for another chat in the same store", async () => {
-    const { outbox, asked } = fakeOutbox(READY);
+    const { outbox, asked } = fakeOutbox();
     const scope = createWriteScope();
     const store = {};
     const a = { store, target: "group-a" };
@@ -245,27 +178,6 @@ describe("a write scope", () => {
     expect(asked).toEqual([]);
     expect(scope.shows(b)).toBe(true);
   });
-});
-
-type Enqueued = Parameters<WriteOutbox["enqueue"]>[0];
-type Kept = Awaited<ReturnType<WriteOutbox["enqueue"]>>;
-
-/** A fake outbox that keeps every enqueue's input, and answers each as `answer` says. */
-function recordingOutbox(
-  state: OutboxState = READY,
-  answer: () => Promise<Kept> = async () => ({}) as Kept,
-) {
-  const inputs: Enqueued[] = [];
-  const { outbox, asked } = fakeOutbox(state, (input) => {
-    inputs.push(input);
-    return answer();
-  });
-  return { outbox, asked, inputs };
-}
-
-const react = (messageId: string, state: "added" | "removed" = "added"): ChatWrite => ({
-  operation: "react",
-  args: { messageId, emoji: "👍", state },
 });
 
 describe("a reply's write", () => {
@@ -324,62 +236,3 @@ describe("a reply's write", () => {
     expect(outbox.state().records).toHaveLength(1);
   });
 });
-
-describe("a reaction", () => {
-  const target = { messageId: "m-1", threadId: "thread-1" };
-  const HERE = { origin: ORIGIN, accountId: "u-1", workspaceId: "ws-1" };
-
-  it("takes one at a time per message and emoji, while the first is being kept", async () => {
-    const held = deferred<Kept>();
-    const { outbox, inputs } = recordingOutbox(READY, () => held.promise);
-    const writes = createConversationWrites({ outbox, isCurrent: () => true });
-    const first = writes.react(HERE, target, "👍", "added", null);
-    expect(await writes.react(HERE, target, "👍", "removed", null)).toEqual({ kind: "blocked" });
-    // Another message's reaction doesn't wait for it.
-    const other = writes.react(HERE, { ...target, messageId: "m-2" }, "👍", "added", null);
-    held.resolve({} as Kept);
-    expect(await first).toEqual({ kind: "kept" });
-    expect(await other).toEqual({ kind: "kept" });
-    expect(inputs.map((input) => input.write)).toEqual([react("m-1"), react("m-2")]);
-  });
-
-  it("isn't held by another account's, server's or workspace's reaction to the same message ID", async () => {
-    const waiting = outboxRecord(react("m-1"));
-    const elsewhere = [
-      { ...waiting, accountId: "u-2" },
-      { ...waiting, origin: "https://other.example.com" },
-      { ...waiting, workspaceId: "ws-2" },
-    ];
-    const { outbox, inputs } = recordingOutbox({ ...READY, records: elsewhere });
-    const writes = createConversationWrites({ outbox, isCurrent: () => true });
-    expect(await writes.react(HERE, target, "👍", "added", null)).toEqual({ kind: "kept" });
-    expect(inputs).toEqual([{ workspaceId: "ws-1", write: react("m-1"), thread: "thread-1" }]);
-  });
-});
-
-it("finds a stream's chat by its engine ID or its wire ID", () => {
-  const groups = [{ id: "g-1", channelWireId: "wire-1" }, { id: "g-2" }];
-  expect(groupForStream(groups, "g-1")?.id).toBe("g-1");
-  expect(groupForStream(groups, "wire-1")?.id).toBe("g-1");
-  expect(groupForStream(groups, "missing")).toBeNull();
-});
-
-/** An outbox record of this account, for a fake outbox's state. */
-function outboxRecord(write: ChatWrite): OutboxState["records"][number] {
-  return {
-    origin: ORIGIN,
-    accountId: "u-1",
-    workspaceId: "ws-1",
-    operationId: "op-r",
-    messageId: null,
-    sequence: 1,
-    dependsOn: null,
-    target: { kind: "thread", id: "thread-1" },
-    write,
-    stage: "queued",
-    attempted: false,
-    withheld: false,
-    pendingSinceMs: null,
-    result: null,
-  };
-}

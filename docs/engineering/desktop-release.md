@@ -722,24 +722,20 @@ For a local smoke with another package path, set `DOHC_SMOKE_PACKAGE_DIRECTORY` 
 After the packages are built, `Packaged sync` jobs run them against a sync server built from the same commit.
 `Publish` needs every one of them to pass, on each system. They also run in dry runs.
 If GitHub has no free Mac runner, the macOS job stays queued and `Publish` waits for it. The run's page says so.
-The [scheduled nightly job](#publish-nightlies-on-a-schedule) waits up to 6 hours for the whole run, including the 22-list report. If the run publishes after that, the job adds the macOS files the next night.
+The [scheduled nightly job](#publish-nightlies-on-a-schedule) waits up to 6 hours for the whole run. If the run publishes after that, the job adds the macOS files the next night.
 No input publishes without the macOS check. The release owner can decide to, by merging a change that removes the `packaged-sync-mac` job, takes it out of what `Publish` needs, and takes it out of `gates` in [`gate.test.mjs`](../../tools/release-sync/gate.test.mjs). Put all three back after that release.
 The jobs are in [`packaged-sync.yml`](../../.github/workflows/packaged-sync.yml) and [`packaged-sync-mac.yml`](../../.github/workflows/packaged-sync-mac.yml).
 The journeys are in [`packaged-sync.spec.ts`](../../apps/desktop/e2e/release-sync/packaged-sync.spec.ts).
 
 On Windows, Linux, and macOS, with fictional accounts, two copies of the app and Chrome:
 
-1. A home that the newest stable release made and synced opens in the new package. It still syncs without another sign-in. Its second computer then disconnects. An edit on the first still reaches Chrome, and nothing travels to or from the second. The previous release is the newest stable one that has a package for that system.
-2. A home with notes, files, a canvas, and 4 lists with a row each signs in and turns on sync. Both computers then have every file, list, row, and widget position from before the sign-in. Edits to a page travel both ways, and a row added on the second computer reaches the first.
+1. A home that the newest stable release made and synced opens in the new package. It still syncs without another sign-in. Its second computer then disconnects. The server refuses every credential that computer held, an edit on the first still reaches Chrome, and nothing travels to or from the second. The previous release is the newest stable one that has a package for that system.
+2. A home with notes, files, a canvas, and 22 lists with a row each signs in and turns on sync. Both computers then have every file, list, row, and widget position from before the sign-in. Edits to a page travel both ways, and a row added on the second computer reaches the first.
 3. The server becomes unreachable. Both computers keep working. After it returns, both have every earlier and offline edit once. The file they changed differently shows both versions as a conflict, and the version chosen there is on both.
 4. The home opens in Chrome, and an edit made there reaches both computers.
 5. The second computer is removed from the account, with the request the phone app sends. The server refuses every credential that computer held, for reading and writing. An edit on the first computer still reaches Chrome, and nothing travels to or from the second.
 
-`Packaged sync report` jobs run the same with 22 lists on Windows and Linux. A failure there adds a warning to the run and does not stop `Publish`.
-Many lists start many requests at once, and the server can refuse some of them. The app then sometimes switches sync off. Until that is fixed, 22 lists would stop good releases.
-After the fix, and nine passes in a row, make 22 the required number and remove the report.
-
-Disconnect makes a computer forget its credential, then asks the server to end it. Step 1 checks only that files stop. `disconnect-ends-sign-in.spec.ts` checks the server's side in the cloud checks, and step 5 checks a removed device here.
+Many lists start many requests at once, and the server can refuse some of them. Earlier versions of the app then sometimes switched sync off, so don't lower the number.
 
 The server is the services' production build, run with Node on the runner, with Postgres and an HTTPS front on a `.test` name.
 It runs on GitHub's own runners, which accept no connections from outside, and no tunnel or public address leads to it.
@@ -758,6 +754,7 @@ The job fails unless all of these are true:
 
 A new Rust or `webpki-roots` version that changes how the key is stored fails the job. It never skips the check.
 Fix [`test-ca.mjs`](../../tools/release-sync/test-ca.mjs) then.
+[`prepare.mts`](../../tools/release-sync/prepare.mts) also talks to the previous release's engine, with this commit's client and a fixed `protocolVersion` of 2. A later protocol change can fail the job there with nothing wrong in the product. Fix `prepare.mts` then.
 
 These are all the places where the test changes trust. The app needs no change for any of them:
 

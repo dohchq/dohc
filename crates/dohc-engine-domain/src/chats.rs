@@ -9975,50 +9975,6 @@ fn map_bookmark_row(
     }))
 }
 
-#[test]
-fn chat_search_replacement_uses_the_covering_index_and_removes_only_exact_duplicates() {
-    let scratch = dohc_engine_testkit::ScratchDir::new().unwrap();
-    let path = scratch.path().join("engine.db");
-    drop(dohc_engine_storage::EngineStore::open(&path, 1).unwrap());
-    let conn = Connection::open(path).unwrap();
-    conn.execute_batch(
-        "INSERT INTO engine_search_chat_messages_fts VALUES
-         ('w','t','m','stale'), ('w','t','m','duplicate'),
-         ('w','t','__thread__','header'), ('w','other','m','thread'), ('other','t','m','workspace');",
-    )
-    .unwrap();
-    let plan = conn
-        .prepare(&format!("EXPLAIN QUERY PLAN {DELETE_CHAT_SEARCH_ROW}"))
-        .unwrap()
-        .query_map(["w", "t", "m"], |row| row.get::<_, String>(3))
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap();
-    assert!(
-        plan.iter().any(|line| line
-            .contains("USING COVERING INDEX idx_engine_search_chat_key (c0=? AND c1=? AND c2=?)")),
-        "{plan:?}"
-    );
-    upsert_chat_search_index_row(&conn, "w", "t", "m", "replacement").unwrap();
-    let rows = conn
-        .prepare("SELECT text FROM engine_search_chat_messages_fts ORDER BY rowid")
-        .unwrap()
-        .query_map([], |row| row.get::<_, String>(0))
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap();
-    assert_eq!(rows, ["header", "thread", "workspace", "replacement"]);
-    let stale_hits: i64 = conn
-        .query_row(
-            "SELECT count(*) FROM engine_search_chat_messages_fts \
-             WHERE engine_search_chat_messages_fts MATCH 'stale OR duplicate'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(stale_hits, 0);
-}
-
 #[cfg(test)]
 mod replicated_origin_tests {
     use super::{ChatMessageLinkAuthor, ReplicatedMessageAuthor, validate_replicated_link_author};

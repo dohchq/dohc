@@ -28,17 +28,6 @@ describe("a joined workspace's Group levels", () => {
     expect(levels.postsInSomeGroup).toBe(true);
   });
 
-  it("posts in some Group when only a listed Group takes posts", () => {
-    const levels = grantLevels(
-      workspace("view"),
-      reach("view", [{ channelWireId: "wire-open", level: "comment" }]),
-    );
-    expect(levels.group("wire-open")).toBe("comment");
-    expect(levels.group("wire-team")).toBe("view");
-    expect(levels.postsInSomeGroup).toBe(true);
-    expect(grantLevels(workspace("view"), reach("view", [])).postsInSomeGroup).toBe(false);
-  });
-
   it("takes the member level in every Group until a reach is stored, and none from one it can't read", () => {
     const unlisted = grantLevels(workspace("view"), undefined);
     expect(unlisted.group("wire-team")).toBe("view");

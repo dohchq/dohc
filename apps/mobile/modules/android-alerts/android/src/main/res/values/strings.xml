@@ -1,0 +1,4 @@
+<resources>
+  <string name="dohc_alerts_channel">Messages</string>
+  <string name="dohc_alerts_silent_channel">Messages without sound</string>
+</resources>

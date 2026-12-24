@@ -184,6 +184,7 @@ export const OPERATION_TABLE_CHANNELS = {
   readAgentToolThread: "desktop:read-agent-tool-thread",
   readAgentsListening: "desktop:read-agents-listening",
   readCanvasThread: "desktop:read-canvas-thread",
+  readCanvasThreadWork: "desktop:read-canvas-thread-work",
   readCanvasThreadQuestion: "desktop:read-canvas-thread-question",
   readChatDispatchPaused: "desktop:read-chat-dispatch-paused",
   readCollectionCopiesLeft: "desktop:read-collection-copies-left",

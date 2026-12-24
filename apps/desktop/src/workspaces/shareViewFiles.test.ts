@@ -574,7 +574,7 @@ describe("ShareViewFiles", () => {
     expect((await files.list(view)).files).toHaveLength(1);
   });
 
-  it("lists the same paths without reading a file when no icons are asked for", async () => {
+  it("lists a share's paths without reading a file", async () => {
     const rootPath = await workspaceRoot();
     const store = readStore({
       text: "unused",
@@ -599,8 +599,7 @@ describe("ShareViewFiles", () => {
     });
     const view = { kind: "standalone", workspaceId: "workspace-a" } as const;
 
-    const paths = await files.list(view, { projectedOnly: true, includeIcons: false });
-    expect(paths).toEqual({
+    expect(await files.list(view, { projectedOnly: true })).toEqual({
       files: [
         { path: "canvas/a.md", kind: "file" },
         { path: "canvas/b.md", kind: "file" },
@@ -608,20 +607,8 @@ describe("ShareViewFiles", () => {
       folders: ["canvas"],
     });
     expect(store.readTextFile).not.toHaveBeenCalled();
-
-    // The same listing with its icons reads each page it lists, once.
-    const withIcons = await files.list(view, { projectedOnly: true });
-    expect(withIcons).toEqual({
-      files: [
-        { path: "canvas/a.md", kind: "file", icon: "📄" },
-        { path: "canvas/b.md", kind: "file", icon: "🧭" },
-      ],
-      folders: ["canvas"],
-    });
-    expect(store.readTextFile).toHaveBeenCalledTimes(2);
-    // Icons a listing already read stay out of one that asks for none.
-    expect(await files.list(view, { projectedOnly: true, includeIcons: false })).toEqual(paths);
-    expect(store.readTextFile).toHaveBeenCalledTimes(2);
+    expect((await files.list(view)).files).toHaveLength(3);
+    expect(store.readTextFile).not.toHaveBeenCalled();
   });
 
   it("refuses a dynamically chosen import path outside the pinned grant", async () => {

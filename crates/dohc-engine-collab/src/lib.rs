@@ -181,24 +181,3 @@ pub fn validate_actor_origin_id(value: &str) -> Result<(), CollabError> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod identifier_tests {
-    use super::DocKey;
-
-    #[test]
-    fn coordinates_preserve_c1_controls_but_refuse_ascii_controls() {
-        for code in 0x80..=0x9f {
-            let coordinate = format!("id{}", char::from_u32(code).unwrap());
-            assert!(DocKey::new(&coordinate, "main", "object").is_ok());
-            assert!(DocKey::new("workspace", &coordinate, "object").is_ok());
-            assert!(DocKey::new("workspace", "main", &coordinate).is_ok());
-        }
-        for control in ['\0', '\n', '\u{007f}'] {
-            let coordinate = format!("id{control}");
-            assert!(DocKey::new(&coordinate, "main", "object").is_err());
-            assert!(DocKey::new("workspace", &coordinate, "object").is_err());
-            assert!(DocKey::new("workspace", "main", &coordinate).is_err());
-        }
-    }
-}

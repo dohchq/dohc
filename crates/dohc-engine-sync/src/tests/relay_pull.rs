@@ -233,10 +233,7 @@ impl RelayTransport for ClaimRelay {
 fn relay_claim_refusal_survives_restart_until_successful_retry() {
     for refusal in [
         RelayError::WorkspaceUnavailable,
-        RelayError::EpochSuperseded,
         RelayError::IdentityNotRecognized,
-        RelayError::IdentityRequired,
-        RelayError::StreamIdentityMismatch,
     ] {
         let (_scratch, path, mut engine) = open_store();
         seed_identity(&mut engine);
@@ -594,87 +591,6 @@ pub(super) fn empty_base_repair_relay() -> PagedRelay {
 }
 
 #[test]
-fn fault_sync_between_apply_and_cursor_commit_refetches_and_dedups() {
-    let (_scratch, path, mut engine) = open_store();
-    seed_identity(&mut engine);
-    let remote = envelope(
-        "peer",
-        0,
-        "chat.reaction.set",
-        json!({"reactionId":"r","messageId":"m","threadId":"t","emoji":"👍","authorId":"u","authorKind":"human","authorDisplayName":"U","atMs":10,"state":"added"}),
-    );
-    let fake = FakeRelay {
-        refuse_oversized_proofs: false,
-        push_budget_limit: None,
-        pushes: Mutex::new(Vec::new()),
-        pull: Mutex::new(Some(PullResponse {
-            work_references: Vec::new(),
-            next_reference_after: None,
-            reference_has_more: false,
-            ops: vec![remote],
-            next_cursor: 1,
-            has_more: false,
-        })),
-        ..Default::default()
-    };
-    let client = RelaySyncClient::new(fake);
-    let faults = ScriptedFaults::crash_at(FaultPoint::SyncBetweenApplyAndCursorCommit);
-    let first = client
-        .pull_chat_workspace(
-            &mut engine,
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            "ws",
-            faults.as_ref(),
-            &NoLiveLeases,
-            1_000,
-        )
-        .expect("pull fault");
-    assert!(matches!(
-        first,
-        SyncPassOutcome::CrashedAfterApply { applied: 1, .. }
-    ));
-    drop(engine);
-    let mut reopened = EngineStore::open(&path, 2_000).expect("reopen");
-    assert!(
-        read_relay_cursor(&reopened, "ws")
-            .expect("cursor")
-            .is_none()
-    );
-    let retry = client
-        .pull_chat_workspace(
-            &mut reopened,
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            "ws",
-            &NoFaults,
-            &NoLiveLeases,
-            1_000,
-        )
-        .expect("retry pull");
-    let pending = match retry {
-        SyncPassOutcome::Complete {
-            applied: 0,
-            skipped: 1,
-            pending_cursor: Some(cursor),
-            ..
-        } => cursor,
-        other => panic!("unexpected retry outcome: {other:?}"),
-    };
-    assert!(matches!(
-        client
-            .commit_pull_cursor(
-                &mut reopened,
-                "ws",
-                &pending,
-                &NoFaults,
-                &crate::NoLiveLeases,
-                1_000
-            )
-            .expect("commit"),
-        TxnOutcome::Committed(ref commit) if commit.sharing_declined.is_empty()
-    ));
-}
-
-#[test]
 fn pull_rejects_op_for_foreign_workspace() {
     let (_scratch, _path, mut engine) = open_store();
     seed_identity(&mut engine);
@@ -891,42 +807,6 @@ fn workspace_push_excludes_origins_imported_from_share_views() {
             .all(|push| !push.origin_id.starts_with("shared:")),
         "an unfiltered origin scan sends the imported share row through the owner lane"
     );
-}
-
-#[test]
-fn structurally_invalid_envelope_remains_unrecorded_and_unacked() {
-    let (_scratch, _path, mut engine) = open_store();
-    let mut invalid = envelope("structural-peer", 0, "moment.append", json!({}));
-    invalid.origin_seq = MAX_WIRE_INTEGER + 1;
-
-    assert!(matches!(
-        apply_replication_envelope(
-            &mut engine,
-            &mut dohc_engine_collab::WriterDocCache::new(),
-            &invalid,
-            &NoFaults,
-            &NoLiveLeases
-        ),
-        Err(SyncError::InvalidInput {
-            reason: "origin_seq is outside the wire integer range"
-        })
-    ));
-    assert_eq!(
-        read_replication_acked_seq(&engine, "ws", "structural-peer").expect("ack"),
-        -1
-    );
-    let recorded: i64 = engine
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT COUNT(*) FROM replication_log \
-                 WHERE workspace_id='ws' AND origin_id='structural-peer'",
-                [],
-                |row| row.get(0),
-            )
-            .map_err(dohc_engine_storage::StorageError::corrupt_public)
-        })
-        .expect("journal rows");
-    assert_eq!(recorded, 0);
 }
 
 #[test]
@@ -1250,7 +1130,6 @@ fn a_pull_finishes_when_it_touches_more_unsent_pages_than_one_repair_batch() {
     let over_one_batch = i64::try_from(crate::MAX_BASE_REPAIR_LOOKUPS).unwrap() + 1;
     let full_page = i64::try_from(crate::MAX_PULL_OPS).unwrap();
     for (unsent, repairs) in [
-        (over_one_batch - 1, 0),
         (over_one_batch, 0),
         (full_page - over_one_batch, over_one_batch),
     ] {

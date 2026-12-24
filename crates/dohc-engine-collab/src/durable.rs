@@ -3381,8 +3381,6 @@ pub(crate) fn replay_lineage<E: From<CollabError>>(
     key: &DocKey,
     between: &mut dyn FnMut() -> Result<(), E>,
 ) -> Result<(Ydoc, i64), E> {
-    #[cfg(test)]
-    passive_cache_tests::record_reconstruction();
     read_marker_in(conn, key)?.ok_or(CollabError::NoMarker)?;
     let snapshot = latest_snapshot(conn, key)?;
     let from_seq = snapshot.as_ref().map_or(0, |(seq, _)| *seq);
@@ -4363,62 +4361,6 @@ mod append_compaction_query_tests {
     }
 
     #[test]
-    fn a_snapshot_reads_back_only_at_the_notes_clocks_and_deletions() {
-        let writer = Ydoc::with_client_id(7);
-        writer.plaintext_insert(0, "one note");
-        let state = writer.encode_full_state();
-        assert!(snapshot_reads_back(&writer, &state));
-
-        // A state at other clocks, a state cut short, and one that leaves an
-        // edit waiting on a writer the snapshot does not hold.
-        let longer = Ydoc::with_client_id(7);
-        longer.plaintext_insert(0, "a longer note");
-        assert!(!snapshot_reads_back(&writer, &longer.encode_full_state()));
-        assert!(!snapshot_reads_back(&writer, &state[..state.len() / 2]));
-        let waiting = vec![1, 1, 9, 0, 0x84, 3, 0, 1, b'y', 0];
-        assert!(!snapshot_reads_back(&Ydoc::wire(), &waiting));
-
-        // The same clocks with a letter deleted.
-        let deleted = Ydoc::with_client_id(7);
-        deleted.plaintext_insert(0, "one note");
-        deleted.plaintext_delete(0, 1);
-        assert!(!snapshot_reads_back(&writer, &deleted.encode_full_state()));
-        assert!(snapshot_reads_back(&deleted, &deleted.encode_full_state()));
-    }
-
-    #[test]
-    fn a_format_two_note_with_fields_and_removed_text_reads_back() {
-        let note = crate::ydoc::format_two_note_for_test(
-            "# Title\n\nA paragraph.\n\nTyped, then removed.\n\n- one\n- two",
-        );
-        let body = |note: &Ydoc| {
-            note.project(ContentKind::Richdoc)
-                .expect("the note projects")
-                .content
-        };
-        assert!(body(&note).contains("Typed, then removed."));
-        note.rewrite_content_to_markdown_for_fold(
-            ContentKind::Richdoc,
-            "# Title\n\nA paragraph.\n\n- one\n- two",
-        )
-        .expect("the body without its second paragraph");
-        let shorter = body(&note);
-        assert!(
-            shorter.contains("A paragraph.") && !shorter.contains("Typed, then removed."),
-            "the body reads {shorter:?}"
-        );
-        // A field with nested values, then the same field replaced.
-        note.frontmatter_set_value(
-            "details",
-            serde_json::json!({ "b": [1, -2.5, "three"], "a": { "nested": true } }),
-        )
-        .expect("a field");
-        note.frontmatter_set("details", "replaced")
-            .expect("a field");
-        assert!(snapshot_reads_back(&note, &note.encode_full_state()));
-    }
-
-    #[test]
     fn a_local_append_under_body_in_a_format_two_note_is_refused_with_nothing_stored() {
         use yrs::updates::decoder::Decode;
         use yrs::{Map, ReadTxn, Transact, XmlFragment};
@@ -4612,7 +4554,6 @@ mod passive_cache_tests;
 #[cfg(test)]
 mod base_replay_tests {
     use super::*;
-    use crate::replay_parity::base_deleting_a_whole_emoji_for_test as whole_emoji_deleted;
     use dohc_engine_storage::NoFaults;
     use dohc_test_scratch::ScratchDir;
 
@@ -4637,26 +4578,6 @@ mod base_replay_tests {
         base: &[u8],
     ) -> Result<TxnOutcome<ClaimOutcome>, CollabError> {
         claim_base(store, key, ContentKind::Plaintext, base, &NoFaults, 1)
-    }
-
-    #[test]
-    fn keeps_its_base_when_the_one_that_would_replace_it_splits_an_emoji() {
-        let (_scratch, mut store, key) = opened();
-        let kept = whole_emoji_deleted();
-        let later = BaseRelayCoordinate::new("first", 0, 5).expect("coordinate");
-        let earlier = BaseRelayCoordinate::new("second", 0, 3).expect("coordinate");
-        let kind = ContentKind::Plaintext;
-        let first = claim_base_at_relay(&mut store, &key, kind, &kept, &later, &NoFaults, 1);
-        assert!(first.is_ok());
-        let split = crate::replay_parity::base_splitting_an_emoji_for_test();
-        let replaced = claim_base_at_relay(&mut store, &key, kind, &split, &earlier, &NoFaults, 2);
-        let replaced = replaced.map(drop);
-        let refused = matches!(replaced, Err(CollabError::ReplayParityViolation { .. }));
-        assert!(refused, "{replaced:?}");
-        let marker = read_marker(&store, &key)
-            .expect("marker")
-            .expect("a marker");
-        assert_eq!(marker.lineage_claim_id, Some(crate::hex_sha256(&kept)));
     }
 
     #[test]

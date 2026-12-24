@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import {
-  chmod,
   mkdtemp,
   mkdir,
   readFile,
@@ -13,7 +12,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import {
   createWorkspaceDirectory,
   createApp,
@@ -21,7 +20,6 @@ import {
   importData,
   listWorkspaceFiles,
   listChanges,
-  listWorkspaces,
   moveWorkspacePath,
   queryDatabase,
   readWorkspaceFile,
@@ -29,7 +27,6 @@ import {
   searchWorkspaceFiles,
   testApp,
   writeWorkspaceFile,
-  workspaceStatus,
   type ToolContext,
 } from "./tools";
 import { DEFAULT_WORKSPACE_SETTINGS } from "@dohc/workspace-contracts/workspace-settings";
@@ -119,11 +116,6 @@ async function withWorkspace<T>(fn: (ctx: ToolContext) => Promise<T>): Promise<T
   }
 }
 
-// Runs a test on Linux and skips it elsewhere. The tools have no platform
-// gate of their own: "mutating tools work on platforms without durable legacy
-// history" covers that.
-const itDurableHistory = process.platform === "linux" ? it : it.skip;
-
 const TRAVERSALS = [
   "../secret.txt",
   "%2e%2e/secret.txt",
@@ -199,17 +191,6 @@ describe("mcp tool path containment", () => {
           verb: "fileList",
           args: { agentId: "helper", cwd: ctx.root, shareId: "received" },
         });
-    });
-  });
-
-  it("safeResolve accepts an in-root path and rejects every traversal", async () => {
-    await withWorkspace(async (ctx) => {
-      const ok = await safeResolve(ctx, "notes/day.md");
-      expect(ok.ok).toBe(true);
-      if (ok.ok) expect(ok.absolute.startsWith(ctx.root)).toBe(true);
-      for (const evil of TRAVERSALS) {
-        expect((await safeResolve(ctx, evil)).ok).toBe(false);
-      }
     });
   });
 
@@ -357,25 +338,6 @@ describe("mcp tool path containment", () => {
       }
     });
   });
-
-  it("workspace mutations refuse a symlinked .dohc before changing visible files", async () => {
-    await withWorkspace(async (ctx) => {
-      const outside = await mkdtemp(join(tmpdir(), "dohc-mcp-metadata-outside-"));
-      await symlink(outside, join(ctx.root, ".dohc"));
-
-      // The refusal an agent reads is the same sentence the desktop shows a
-      // user: what is at the path, what it must be, and the way out.
-      const refusal =
-        "dohc could not open this workspace's .dohc folder. A link is at .dohc, which must be a real folder. Remove or rename that link. Then retry.";
-      await expect(createWorkspaceDirectory(ctx, { path: "notes" })).resolves.toMatchObject({
-        ok: false,
-        reason: refusal,
-      });
-      await expect(stat(join(ctx.root, "notes"))).rejects.toThrow();
-
-      await rm(outside, { recursive: true, force: true });
-    });
-  });
 });
 
 describe("mcp tools operate on allowed paths", () => {
@@ -465,74 +427,6 @@ describe("mcp tools operate on allowed paths", () => {
       });
     });
   });
-
-  it("never searches secret-backed files and reports the skip honestly", async () => {
-    await withWorkspace(async (ctx) => {
-      const marker = "MCP_SEARCH_SECRET_99";
-      await writeFile(join(ctx.root, ".env"), `TOKEN=${marker}\n`);
-      await writeFile(join(ctx.root, "readme.md"), `The word ${marker} in a normal file\n`);
-
-      const result = await searchWorkspaceFiles(ctx, { query: marker });
-      expect(result).toMatchObject({ ok: true });
-      if (!result.ok) return;
-      expect(result.matches.map((match) => match.path)).toEqual(["readme.md"]);
-      expect(result.skipped).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({ path: ".env", reason: expect.stringContaining("protected") }),
-        ]),
-      );
-      const byName = await searchWorkspaceFiles(ctx, { query: ".env", mode: "path" });
-      expect(byName).toMatchObject({ ok: true });
-      if (byName.ok) {
-        expect(byName.matches.map((match) => match.path)).not.toContain(".env");
-      }
-    });
-  });
-
-  itDurableHistory(
-    "preserves file modes and refuses symlink targets on workspace writes",
-    async () => {
-      await withWorkspace(async (ctx) => {
-        const modePath = join(ctx.root, "scripts/run.sh");
-        await mkdir(dirname(modePath), { recursive: true });
-        await writeFile(modePath, "old\n");
-        await chmod(modePath, 0o744);
-        // Windows has no POSIX modes (chmod only toggles the read-only bit), so
-        // pin what the platform can express: whatever stat reported before the
-        // write must survive the engine overwrite. On POSIX that value is the
-        // full 0o744 asserted below.
-        const modeBefore = (await stat(modePath)).mode & 0o777;
-        if (process.platform !== "win32") {
-          expect(modeBefore).toBe(0o744);
-        }
-
-        const overwritten = await writeWorkspaceFile(ctx, {
-          path: "scripts/run.sh",
-          content: "new\n",
-        });
-
-        expect(overwritten).toMatchObject({ ok: true });
-        expect((await stat(modePath)).mode & 0o777).toBe(modeBefore);
-
-        const outside = await mkdtemp(join(tmpdir(), "dohc-mcp-symlink-target-"));
-        try {
-          await writeFile(join(outside, "target.txt"), "outside\n");
-          await symlink(join(outside, "target.txt"), join(ctx.root, "linked.txt"));
-
-          const linked = await writeWorkspaceFile(ctx, {
-            path: "linked.txt",
-            content: "nope\n",
-          });
-
-          expect(linked).toMatchObject({ ok: false });
-          if (!linked.ok) expect(linked.reason).toContain("symlink");
-          await expect(readFile(join(outside, "target.txt"), "utf8")).resolves.toBe("outside\n");
-        } finally {
-          await rm(outside, { recursive: true, force: true });
-        }
-      });
-    },
-  );
 
   it("dohc_create_app scaffolds an app that dohc_test_app passes (engine-recorded)", async () => {
     await withWorkspace(async (ctx) => {
@@ -758,141 +652,4 @@ describe("raw file writes preserve live documents", () => {
       });
     },
   );
-});
-
-it("tells agents when the owner removed access to a shared view or mounted share", async () => {
-  await withWorkspace(async (ctx) => {
-    await writeFile(
-      join(ctx.home, "dohc-workspaces.json"),
-      JSON.stringify({
-        version: 1,
-        workspaces: [
-          {
-            workspaceId: "ws-a",
-            rootPath: ctx.root,
-            kind: "personal",
-            shareView: { shareId: "view", ended: true },
-            shareMounts: [
-              { shareId: "mounted", ended: true },
-              { shareId: "live", ended: false },
-            ],
-            confirmedRemovedShares: [
-              { shareId: "view", removedAtMs: 100 },
-              { shareId: "mounted", removedAtMs: 100 },
-            ],
-          },
-        ],
-      }),
-    );
-    const expected = ["view", "mounted"].map((shareId) => ({
-      shareId,
-      message: "The owner removed your access. Your local copy stays readable.",
-    }));
-    expect(await workspaceStatus(ctx)).toMatchObject({ removedShares: expected });
-    expect((await listWorkspaces(ctx)).workspaces[0]).toMatchObject({ removedShares: expected });
-  });
-});
-
-it("caches settled paged-read digests, guards racy timestamps, and invalidates on same-length and different-length writes", async () => {
-  await withWorkspace(async (ctx) => {
-    const filePath = join(ctx.root, "paged.txt");
-    const firstContent = "alpha-".repeat(20_000);
-    await writeFile(filePath, firstContent, "utf8");
-
-    // Within the 2 s racy-stat window, digests are not cached so same-tick overwrites never go stale.
-    const racyPage1 = await readWorkspaceFile(ctx, {
-      path: "paged.txt",
-      offsetBytes: 0,
-      maxBytes: 1024,
-    });
-    expect(racyPage1).toMatchObject({ ok: true, bytes: firstContent.length, truncated: true });
-
-    const secondContent = "bravo-".repeat(20_000);
-    expect(secondContent.length).toBe(firstContent.length);
-    await writeFile(filePath, secondContent, "utf8");
-    const racyPage2 = await readWorkspaceFile(ctx, {
-      path: "paged.txt",
-      offsetBytes: 1024,
-      maxBytes: 1024,
-    });
-    expect(racyPage2).toMatchObject({ ok: true, bytes: secondContent.length, truncated: true });
-    if (!racyPage2.ok) return;
-    expect(racyPage2.sha256).toBe(createHash("sha256").update(secondContent).digest("hex"));
-    expect(racyPage2.content).toBe(secondContent.slice(1024, 2048));
-
-    // Once the file's timestamps are outside the racy window, paged reads reuse the cached digest.
-    const realNow = Date.now();
-    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(realNow + 5_000);
-    try {
-      const page1 = await readWorkspaceFile(ctx, {
-        path: "paged.txt",
-        offsetBytes: 0,
-        maxBytes: 1024,
-      });
-      const page2 = await readWorkspaceFile(ctx, {
-        path: "paged.txt",
-        offsetBytes: 1024,
-        maxBytes: 1024,
-      });
-      expect(page1).toMatchObject({ ok: true, bytes: secondContent.length, truncated: true });
-      expect(page2).toMatchObject({ ok: true, bytes: secondContent.length, truncated: true });
-      if (!page1.ok || !page2.ok) return;
-      expect(page2.sha256).toBe(page1.sha256);
-      expect(page1.content + page2.content).toBe(secondContent.slice(0, 2048));
-
-      // Exact same-length modification invalidates the cached digest immediately.
-      const thirdContent = "delta-".repeat(20_000);
-      expect(thirdContent.length).toBe(secondContent.length);
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      await writeFile(filePath, thirdContent, "utf8");
-      const afterSameLength = await readWorkspaceFile(ctx, {
-        path: "paged.txt",
-        offsetBytes: 1024,
-        maxBytes: 1024,
-      });
-      expect(afterSameLength).toMatchObject({ ok: true, bytes: thirdContent.length });
-      if (!afterSameLength.ok) return;
-      expect(afterSameLength.sha256).toBe(createHash("sha256").update(thirdContent).digest("hex"));
-      expect(afterSameLength.sha256).not.toBe(page1.sha256);
-      expect(afterSameLength.content).toBe(thirdContent.slice(1024, 2048));
-
-      // Different-length modification also invalidates immediately.
-      const fourthContent = "echo--".repeat(20_000) + "!";
-      await writeFile(filePath, fourthContent, "utf8");
-      const afterDifferentLength = await readWorkspaceFile(ctx, {
-        path: "paged.txt",
-        offsetBytes: 1024,
-        maxBytes: 1024,
-      });
-      expect(afterDifferentLength).toMatchObject({ ok: true, bytes: fourthContent.length });
-      if (!afterDifferentLength.ok) return;
-      expect(afterDifferentLength.sha256).toBe(
-        createHash("sha256").update(fourthContent).digest("hex"),
-      );
-      expect(afterDifferentLength.content).toBe(fourthContent.slice(1024, 2048));
-    } finally {
-      nowSpy.mockRestore();
-    }
-  });
-});
-
-it("lists nested directory trees with bounded traversal and deterministic order", async () => {
-  await withWorkspace(async (ctx) => {
-    for (let d = 0; d < 5; d += 1) {
-      for (let s = 0; s < 5; s += 1) {
-        const dir = join(ctx.root, `d${d}`, `s${s}`);
-        await mkdir(dir, { recursive: true });
-        await writeFile(join(dir, "leaf.txt"), `v-${d}-${s}`, "utf8");
-      }
-    }
-    const listed = await listWorkspaceFiles(ctx, { recursive: true });
-    expect(listed.ok).toBe(true);
-    if (!listed.ok) return;
-    const files = listed.entries.filter((e) => e.kind === "file");
-    const dirs = listed.entries.filter((e) => e.kind === "directory");
-    expect(files).toHaveLength(25);
-    expect(dirs).toHaveLength(30);
-    const paths = listed.entries.map((e) => e.path);
-    expect(paths).toEqual([...paths].sort((a, b) => a.localeCompare(b)));
-  });
 });

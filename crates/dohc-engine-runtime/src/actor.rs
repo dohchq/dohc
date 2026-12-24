@@ -651,6 +651,7 @@ impl WorkspaceActor {
         // before the store's files can be replaced. A request waiting on it
         // fails as unavailable.
         self.released_tails.close();
+        self.pulls.close();
         // So do held proofs, and no reader starts opening once this begins.
         // One left running past the bound closes its reader at its next
         // check; the writer still closes, and close then fails.

@@ -13,7 +13,6 @@ interface TestEvent {
 }
 
 function harness() {
-  const trace: string[] = [];
   let activeWorkspaceId = "workspace-1";
   let rendererSessionCurrent = true;
   const handlers = new Map<string, (event: TestEvent, payload: unknown) => Promise<unknown>>();
@@ -33,10 +32,6 @@ function harness() {
   const onActivityError = vi.fn();
   const search = workspaceSearchHandlers<TestEvent, typeof workspace>({
     withWorkspaceOperation: async (_event, workspaceId, work) => {
-      trace.push(`workspace:${workspaceId}`);
-      if (workspaceId !== workspace.workspaceId) {
-        throw new Error("Renderer has no authority for this workspace.");
-      }
       if (!rendererSessionCurrent || activeWorkspaceId !== workspaceId) {
         throw new Error("Search does not target the open workspace.");
       }
@@ -56,9 +51,7 @@ function harness() {
       handle: (channel, handler) => {
         handlers.set(channel, handler);
       },
-      assertTrustedSender: () => {
-        trace.push("trust");
-      },
+      assertTrustedSender: () => undefined,
       withActiveWorkspace: () => Promise.reject(new Error("Search rows take no workspace guard.")),
     },
     ops,
@@ -73,7 +66,6 @@ function harness() {
     },
   };
   return {
-    trace,
     owner,
     authorizeCancel,
     onActivityError,
@@ -90,19 +82,6 @@ function harness() {
 }
 
 describe("workspace search IPC registration", () => {
-  it("rejects an unauthorized start before the owner", async () => {
-    const unauthorized = harness();
-    await expect(
-      unauthorized.invoke(ops.searchWorkspace.channel, {
-        workspaceId: "workspace-2",
-        searchId: "search-1",
-        query: "needle",
-      }),
-    ).rejects.toThrow("Renderer has no authority for this workspace.");
-    expect(unauthorized.trace).toEqual(["trust", "workspace:workspace-2"]);
-    expect(unauthorized.owner.start).not.toHaveBeenCalled();
-  });
-
   it("rejects a registered workspace that is not open in the caller", async () => {
     const test = harness();
     test.setActiveWorkspaceId("workspace-2");

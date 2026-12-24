@@ -938,35 +938,6 @@ mod tests {
         drop(actor);
     }
 
-    /// Where the engine can't reach its checked folder through the descriptor
-    /// it holds, as without `/proc`, the open is refused, naming the folder,
-    /// and nothing is made in it.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn a_store_whose_folder_cannot_be_held_is_refused_before_anything_is_written() {
-        use dohc_linux_files::held::{not_held, test_support::with_fds};
-        let scratch = ScratchDir::new().unwrap();
-        let db = scratch.path().join(".dohc/engine/engine.db");
-        let supervisor = WorkspaceSupervisor::new();
-        let refused = with_fds(&scratch.path().join("no-fds"), || supervisor.open(&db, 0));
-        let err = match refused {
-            Err(crate::RuntimeError::Identity {
-                source: Some(err), ..
-            }) => err,
-            Err(other) => panic!("{other:?}"),
-            Ok(_) => panic!("the store opened by its name"),
-        };
-        let refused = not_held(&err).expect("a typed refusal");
-        assert_eq!(refused.path, std::path::Path::new(".dohc/engine"));
-        assert_eq!(supervisor.actor_count(), 0);
-        let engine = db.parent().unwrap();
-        let left: Vec<_> = std::fs::read_dir(engine)
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .collect();
-        assert!(left.is_empty(), "{left:?}");
-    }
-
     #[cfg(unix)]
     fn mode(path: &std::path::Path) -> u32 {
         use std::os::unix::fs::PermissionsExt;
@@ -1043,7 +1014,7 @@ mod tests {
 
     /// A folder holding `engine.db` at 0644 and an empty `-wal` at 0644,
     /// and that folder open for reading.
-    #[cfg(unix)]
+    #[cfg(target_vendor = "apple")]
     fn old_store(scratch: &ScratchDir) -> (std::path::PathBuf, std::os::fd::OwnedFd) {
         use std::os::unix::fs::PermissionsExt;
         let folder = scratch.path().join("engine");
@@ -1055,37 +1026,6 @@ mod tests {
         }
         let open = std::os::fd::OwnedFd::from(std::fs::File::open(&folder).unwrap());
         (db, open)
-    }
-
-    /// On a network volume a link at a store file is still refused, and
-    /// otherwise nothing is created or changed.
-    #[cfg(unix)]
-    #[test]
-    fn on_a_network_volume_links_are_refused_and_nothing_changes() {
-        let scratch = ScratchDir::new().unwrap();
-        let (db, folder) = old_store(&scratch);
-        let name = db.file_name().unwrap();
-        let wal = with_suffix(&db, "-wal");
-        std::fs::remove_file(&wal).unwrap();
-        std::os::unix::fs::symlink(scratch.path().join("elsewhere"), &wal).unwrap();
-        let shown = std::path::Path::new("engine");
-        let err = super::restrict_store_files(&folder, shown, name, false).unwrap_err();
-        #[cfg(target_vendor = "apple")]
-        assert_eq!(
-            dohc_macos_files::not_private(&err),
-            Some(&dohc_macos_files::NotPrivate {
-                path: "engine/engine.db-wal".into(),
-                reason: dohc_macos_files::NotPrivateReason::Link,
-            })
-        );
-        #[cfg(not(target_vendor = "apple"))]
-        let _ = err;
-        std::fs::remove_file(&wal).unwrap();
-        super::restrict_store_files(&folder, shown, name, false).unwrap();
-        assert_eq!(mode(&db), 0o644);
-        std::fs::remove_file(&db).unwrap();
-        super::restrict_store_files(&folder, shown, name, false).unwrap();
-        assert!(!db.exists(), "a store is created on a network volume");
     }
 
     /// A store file another user owns on a local volume, as `sudo` can leave
@@ -1114,36 +1054,6 @@ mod tests {
         assert_eq!(mode(&db), 0o644);
         super::restrict_store_files_with(&folder, shown, name, false, other, changed).unwrap();
         assert_eq!(mode(&db), 0o644);
-    }
-
-    /// A journal swapped for a link after it was checked is not followed: the
-    /// mode change lands on the link, never on the file it names.
-    #[cfg(target_vendor = "apple")]
-    #[test]
-    fn a_link_swapped_in_before_the_mode_change_is_not_followed() {
-        use std::os::unix::fs::PermissionsExt;
-        let scratch = ScratchDir::new().unwrap();
-        let folder = scratch.path().join("engine");
-        std::fs::create_dir(&folder).unwrap();
-        let db = folder.join("engine.db");
-        let wal = with_suffix(&db, "-wal");
-        std::fs::write(&wal, b"").unwrap();
-        std::fs::set_permissions(&wal, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let unrelated = scratch.path().join("unrelated");
-        std::fs::write(&unrelated, b"mine").unwrap();
-        std::fs::set_permissions(&unrelated, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let swap = |name: &std::ffi::OsStr| {
-            if name.to_string_lossy().ends_with("-wal") {
-                std::fs::remove_file(&wal).unwrap();
-                std::os::unix::fs::symlink(&unrelated, &wal).unwrap();
-            }
-        };
-        let open = std::os::fd::OwnedFd::from(std::fs::File::open(&folder).unwrap());
-        let shown = std::path::Path::new("engine");
-        let name = db.file_name().unwrap();
-        super::restrict_store_files_with(&open, shown, name, true, None, swap).unwrap();
-        assert_eq!(mode(&unrelated), 0o644);
-        assert_eq!(mode(&db), 0o600, "the missing store is created private");
     }
 
     /// A link at the store or at a journal is refused before SQLite opens

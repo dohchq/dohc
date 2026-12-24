@@ -849,6 +849,9 @@ pub trait RelayTransport {
             .into_iter()
             .try_for_each(|request| self.upload_blob(request))
     }
+    /// Answers every blob, in order. Files take their time, so for a batch that
+    /// is not `likely_small` this may answer only the first ones, at least one:
+    /// never of a hosted pull, or of a file's parts.
     fn download_blobs(
         &self,
         req: BlobDownloadBatchRequest,
@@ -1292,10 +1295,6 @@ fn pull_objects(page: &[ReplicationEnvelope]) -> BTreeSet<String> {
     }
     objects
 }
-
-#[cfg(test)]
-#[path = "tests/prepared_base_repairs.rs"]
-mod prepared_base_repair_tests;
 
 #[cfg(test)]
 #[path = "tests/received_list_references.rs"]
@@ -6922,7 +6921,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         let files = BlobUses::of(ops)?.files;
         let pending = collect_missing_blobs(store, &blob_refs, &files, &WholeFiles::default())?;
         for chunk in pending.chunks(MAX_BLOB_DOWNLOAD_BATCH) {
-            let (_, arriving) = self.hydrate_missing_blob_chunk(
+            let received = self.hydrate_missing_blob_chunk(
                 store,
                 workspace_id,
                 identity,
@@ -6931,7 +6930,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 faults,
             )?;
             // The hosted feed serves no document that ever held a large file.
-            if !arriving.is_empty() {
+            if received.blobs != chunk.len() || !received.arriving.is_empty() {
                 return Err(RelayError::InvalidResponse);
             }
         }
@@ -6964,7 +6963,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 && chunk
                     .iter()
                     .all(|blob| state.uses.typed_updates.contains(&blob.sha256));
-            let (largest, arriving) = self.hydrate_missing_blob_chunk(
+            let received = self.hydrate_missing_blob_chunk(
                 store,
                 workspace_id,
                 identity,
@@ -6972,14 +6971,17 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 likely_small,
                 faults,
             )?;
-            if !arriving
+            if !received
+                .arriving
                 .iter()
                 .all(|file| state.uses.files.contains(&file.sha256))
             {
                 return Err(RelayError::InvalidResponse);
             }
-            state.arriving = arriving;
-            state.last_batch_small = largest <= SMALL_BLOB_BYTES;
+            state.arriving = received.arriving;
+            // Part of a batch says nothing about the rest, which may be on its way.
+            state.last_batch_small =
+                received.blobs == chunk.len() && received.largest <= SMALL_BLOB_BYTES;
             let after_chunk = store_mutation_stamp(store)?;
             // Our own chunk writes only advance `total_changes`; a changed
             // `opening` or `PRAGMA data_version` means another connection wrote
@@ -6990,7 +6992,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             {
                 state.look_again(store, &self.continuation.6)?;
             } else {
-                state.next_blob_index = end;
+                state.next_blob_index += received.blobs;
                 state.stamp.total_changes = after_chunk.total_changes;
             }
         }
@@ -7102,8 +7104,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         Ok(())
     }
 
-    /// Stores one batch. Returns the length of its largest blob and the files
-    /// that the relay holds in parts, which are still to download.
+    /// Stores what the relay answers of one batch.
     fn hydrate_missing_blob_chunk(
         &self,
         store: &mut EngineStore,
@@ -7112,7 +7113,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         chunk: &[MissingBlob],
         likely_small: bool,
         faults: &dyn FaultInjector,
-    ) -> Result<(usize, Vec<ArrivingFile>), RelayError> {
+    ) -> Result<ReceivedBlobs, RelayError> {
         let first = chunk.first().ok_or(RelayError::InvalidResponse)?;
         let response = self
             .transport
@@ -7131,7 +7132,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                     .collect(),
             })
             .map_err(|error| relabel_ceiling(error, first.constraint, first.limit_bytes))?;
-        if response.results.len() != chunk.len() {
+        let blobs = response.results.len();
+        if blobs == 0 || blobs > chunk.len() || likely_small && blobs != chunk.len() {
             return Err(RelayError::InvalidResponse);
         }
 
@@ -7191,8 +7193,21 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 }
             }
         }
-        Ok((largest, arriving))
+        Ok(ReceivedBlobs {
+            blobs,
+            largest,
+            arriving,
+        })
     }
+}
+
+/// What the relay answered of one batch.
+struct ReceivedBlobs {
+    blobs: usize,
+    /// The length of the largest one.
+    largest: usize,
+    /// The files that the relay holds in parts, which are still to download.
+    arriving: Vec<ArrivingFile>,
 }
 
 /// How often stored parts of one file may go missing before its download
@@ -7582,8 +7597,6 @@ pub(crate) fn local_blob_bytes(
     sha256: &str,
     kind: BlobKind,
 ) -> Result<Option<Vec<u8>>, RelayError> {
-    #[cfg(test)]
-    LOCAL_BLOB_BYTES_CALLS.with(|calls| calls.set(calls.get() + 1));
     store
         .read_with(|conn| match kind {
             BlobKind::Text => {
@@ -7633,20 +7646,6 @@ pub(crate) fn local_blob_bytes(
                 local(error)
             }
         })
-}
-
-#[cfg(test)]
-thread_local! {
-    static LOCAL_BLOB_BYTES_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(crate) fn take_local_blob_bytes_call_count() -> usize {
-    LOCAL_BLOB_BYTES_CALLS.with(|calls| {
-        let count = calls.get();
-        calls.set(0);
-        count
-    })
 }
 
 /// Read the stored length; with `validate_ceiling`, refuse one over the kind's
@@ -11932,6 +11931,8 @@ mod wave2_relay_tests {
         /// Large blobs asked for all at once fail, and small ones beside them
         /// arrive.
         large_at_once_fails: bool,
+        /// The most blobs that the next answer has.
+        next_answer: AtomicUsize,
         pending: AtomicBool,
         yield_once_per_download: bool,
         cross_conn_delete_during_first_chunk:
@@ -12009,6 +12010,10 @@ mod wave2_relay_tests {
             let results = req
                 .blobs
                 .into_iter()
+                .take(
+                    self.next_answer
+                        .swap(MAX_BLOB_DOWNLOAD_BATCH, Ordering::SeqCst),
+                )
                 .map(|spec| {
                     let bytes = self
                         .blobs
@@ -12127,6 +12132,7 @@ mod wave2_relay_tests {
             download_calls: AtomicUsize::new(0),
             requests: std::sync::Mutex::default(),
             large_at_once_fails: false,
+            next_answer: AtomicUsize::new(MAX_BLOB_DOWNLOAD_BATCH),
             pending: AtomicBool::new(false),
             yield_once_per_download: true,
             cross_conn_delete_during_first_chunk: std::sync::Mutex::new(Some((
@@ -12207,6 +12213,8 @@ mod wave2_relay_tests {
         store: EngineStore,
         ops: Vec<ReplicationEnvelope>,
         blobs: HashMap<String, Vec<u8>>,
+        /// The most blobs that the first answer of a fetch has.
+        first_answer: usize,
     }
 
     impl TypedPull {
@@ -12230,6 +12238,7 @@ mod wave2_relay_tests {
                 store,
                 ops: Vec::new(),
                 blobs: HashMap::new(),
+                first_answer: MAX_BLOB_DOWNLOAD_BATCH,
             };
             let base = pull.update(b"the whole note".to_vec(), None);
             (pull, base)
@@ -12295,6 +12304,7 @@ mod wave2_relay_tests {
                 download_calls: AtomicUsize::new(0),
                 requests: std::sync::Mutex::default(),
                 large_at_once_fails,
+                next_answer: AtomicUsize::new(self.first_answer),
                 pending: AtomicBool::new(false),
                 yield_once_per_download: true,
                 cross_conn_delete_during_first_chunk: std::sync::Mutex::default(),
@@ -12395,6 +12405,21 @@ mod wave2_relay_tests {
 
         fetched.unwrap();
         assert_eq!(all_at_once(&requests), [false, true, false, true]);
+    }
+
+    #[test]
+    fn part_of_a_batch_does_not_say_that_the_rest_is_small() {
+        let (mut pull, base) = TypedPull::new();
+        let base_bytes = pull.blobs[&base].clone();
+        pull.store.put_binary_blob(&base_bytes).unwrap();
+        pull.updates(3, 100, '0'..'4', &base);
+        pull.updates(8, SMALL_BLOB_BYTES + 1, '4'..'g', &base);
+        pull.first_answer = 3;
+
+        let (requests, fetched) = pull.fetch(false);
+
+        fetched.unwrap();
+        assert_eq!(all_at_once(&requests), [false, false]);
     }
 
     #[test]

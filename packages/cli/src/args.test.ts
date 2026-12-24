@@ -855,6 +855,86 @@ it("needs a preview's token to trash or keep an ended share's copy, and prints w
     expect(text).toContain(part);
 });
 
+it("names a private copy only outside its folder, and prints what needs a decision", () => {
+  expect(parseCliArguments(["copy", "create", "checkout"], {})).toMatchObject({
+    verb: "privateCopyCreate",
+    name: "checkout",
+  });
+  expect(parseCliArguments(["copy", "create", "checkout"], {})).not.toHaveProperty("empty");
+  expect(parseCliArguments(["copy", "create", "checkout", "--empty"], {})).toMatchObject({
+    empty: true,
+  });
+  expect(() => parseCliArguments(["copy", "create"], {})).toThrow("requires a name");
+  for (const [action, verb] of [
+    ["update", "privateCopyUpdate"],
+    ["review", "privateCopyReview"],
+    ["merge", "privateCopyMerge"],
+    ["finish", "privateCopyFinish"],
+  ] as const) {
+    expect(parseCliArguments(["copy", action], {})).not.toHaveProperty("name");
+    expect(parseCliArguments(["copy", action, "checkout"], {})).toMatchObject({
+      verb,
+      name: "checkout",
+    });
+    expect(() => parseCliArguments(["copy", action, "checkout", "extra"], {})).toThrow();
+  }
+  expect(parseCliArguments(["copy", "finish", "--discard"], {})).toMatchObject({ discard: true });
+  expect(parseCliArguments(["copy", "resolve", "a.md", "--keep", "workspace"], {})).toMatchObject({
+    ...{ verb: "privateCopyResolve", file: "a.md", keep: "workspace" },
+  });
+  for (const args of [["a.md"], ["a.md", "--keep", "both"], ["--keep", "copy"]])
+    expect(() => parseCliArguments(["copy", "resolve", ...args], {})).toThrow("copy resolve");
+
+  const review = renderCliResult("privateCopyReview", {
+    ...{ ok: true, name: "checkout", workspace: "Shop" },
+    ...{ folder: "/copies/checkout", workspaceFolder: "/files/Shop" },
+    changes: [
+      { path: "b.md", from: "a.md", change: "moved", edited: true },
+      { path: "c.md", change: "edited" },
+    ],
+    ...{ changesTotal: 5, conflicts: ["d.md"], notMerged: [".env"], mergeStopped: true },
+  } as const);
+  for (const part of [
+    "The last merge stopped partway.",
+    "checkout changed 5 files since its last update:\n  moved and edited a.md to b.md\n  edited c.md\n  and 3 more",
+    "1 file changed in both. The copy keeps its own until you choose:\n  d.md",
+    "A merge leaves these behind:\n  .env",
+    "/copies/checkout",
+    "/files/Shop",
+  ])
+    expect(review).toContain(part);
+  const noRecords = { records: [], recordsLeftOut: [] };
+  expect(
+    renderCliResult("privateCopyUpdate", {
+      ...{ ok: true, name: "checkout", updated: 0, conflicts: ["d.md"], notUpdated: ["big.csv"] },
+      ...noRecords,
+    } as const),
+  ).toMatch(
+    /^checkout already has the workspace's other changes\.\n1 file changed in both\.[^]*the ones it has:\n  big\.csv$/u,
+  );
+  expect(
+    renderCliResult("privateCopyUpdate", {
+      ...{ ok: true, name: "checkout", updated: 0, conflicts: [], notUpdated: ["big.csv"] },
+      ...noRecords,
+    } as const),
+  ).toMatch(/^checkout already has the workspace's other changes\.\n/u);
+  const created = renderCliResult("privateCopyCreate", {
+    ...{ ok: true, name: "checkout", workspace: "Shop", folder: "/copies/checkout", files: 2 },
+    ...{ leftOut: [], leftOutTotal: 0 },
+    records: [{ name: "Orders", file: "/copies/checkout/records.sqlite", savedAtMs: 0 }],
+    recordsLeftOut: [{ name: "Stock", reason: "It is archived." }],
+  } as const);
+  expect(created).toContain(
+    "Records in the copy, each a SQLite database:\n  Orders, as of 1970-01-01T00:00:00.000Z: /copies/checkout/records.sqlite\nRecords that didn't come:\n  Stock: It is archived.",
+  );
+  expect(
+    renderCliResult("privateCopyMerge", {
+      ...{ ok: true, name: "checkout", workspace: "Shop" },
+      ...{ changes: [], changesTotal: 0, notMerged: [".env"] },
+    } as const),
+  ).toBe("Shop already has every other change in checkout.\nThe merge left these behind:\n  .env");
+});
+
 it("names the change that lists older ones", () => {
   expect(parseCliArguments(["history", "list", "--before", "change-1"])).toMatchObject({
     verb: "moments",

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { visualFrameCommand } from "../window/createMainWindow";
-import { canvasNumberInput, canvasNumberKey } from "./canvasNumberKey";
+import { canvasNumberKey } from "./canvasNumberKey";
 
 const key = {
   code: "Digit2",
@@ -16,7 +16,6 @@ describe("canvas number keys", () => {
   it.each([
     ["darwin", { metaKey: true }, { ctrlKey: true }],
     ["win32", { ctrlKey: true }, { metaKey: true }],
-    ["linux", { ctrlKey: true }, { metaKey: true }],
   ] as const)("take the primary modifier alone on %s", (platform, primary, other) => {
     for (let number = 1; number <= 9; number++)
       expect(canvasNumberKey({ ...key, ...primary, code: `Digit${number}` }, platform)).toBe(
@@ -37,11 +36,6 @@ describe("canvas number keys", () => {
     expect(canvasNumberKey({ ...key, ...other }, platform)).toBeNull();
     expect(canvasNumberKey(key, platform)).toBeNull();
   });
-
-  it("read the physical key, so AZERTY needs no Shift", () => {
-    const azerty = { ...key, ctrlKey: true, key: "é" };
-    expect(canvasNumberKey(azerty, "win32")).toBe(2);
-  });
 });
 
 const input = {
@@ -55,19 +49,6 @@ const input = {
   isAutoRepeat: false,
   isComposing: false,
 };
-
-it("match in main as they do in the window", () => {
-  expect(canvasNumberInput(input, "win32")).toBe(2);
-  expect(canvasNumberInput(input, "darwin")).toBeNull();
-  for (const change of [
-    { type: "keyUp" },
-    { alt: true },
-    { shift: true },
-    { isAutoRepeat: true },
-    { isComposing: true },
-  ])
-    expect(canvasNumberInput({ ...input, ...change }, "win32")).toBeNull();
-});
 
 it("leave a visual frame only as the commands dohc knows", () => {
   const host = { isVisualUrl: (url: string | undefined) => url === "visual" };

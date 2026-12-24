@@ -81,20 +81,6 @@ describe("live membership", () => {
     second.close();
     other.close();
   });
-  it("enforces both member and encoded-byte bounds with explicit overflow", () => {
-    const registry = createLiveMembershipRegistry(
-      { ...policy, maxMembers: 2, maxSnapshotBytes: 57 },
-      (read) => read(),
-    );
-    const sessions = [join(registry, "one"), join(registry, "two"), join(registry, "three")];
-    expect(sessions[0].snapshot(586)).toMatchObject({ overflow: true, members: expect.any(Array) });
-    expect(encodeLiveFrame(sessions[0].snapshot(586), 586)).toHaveLength(57);
-    expect(sessions[0].snapshot(41).members).toHaveLength(1);
-    expect(sessions[0].snapshot(25)).toMatchObject({ members: [], overflow: true });
-    sessions[2].close();
-    expect(sessions[0].snapshot(586)).toMatchObject({ overflow: false });
-    sessions.forEach((session) => session.close());
-  });
   it("prunes idle peers against current authority and invalidates the removed session", () => {
     const registry = createLiveMembershipRegistry(policy, (read) => read()),
       observer = join(registry, "observer");

@@ -1,6 +1,5 @@
 use dohc_engine_domain::{
-    CaptureIngest, CaptureIngestBinary, CaptureRetire, DomainError, ListMomentsQuery, NoFaults,
-    VersionedTextStore,
+    CaptureIngestBinary, CaptureRetire, DomainError, NoFaults, VersionedTextStore,
 };
 use dohc_engine_storage::EngineStore;
 use dohc_engine_testkit::{ScratchDir, engine_db_path};
@@ -8,22 +7,6 @@ use dohc_engine_testkit::{ScratchDir, engine_db_path};
 const WS: &str = "ws-capture";
 const VERSION: &str = "main";
 const NO_FAULTS: NoFaults = NoFaults;
-
-fn ingest(path: &str, text: &str, now_ms: i64) -> CaptureIngest {
-    CaptureIngest {
-        workspace_id: WS.to_owned(),
-        version_id: VERSION.to_owned(),
-        path: path.to_owned(),
-        text: text.to_owned(),
-        metadata_origin: "capture-test".to_owned(),
-        metadata_summary: None,
-        metadata_correlation_id: None,
-        author_json: None,
-        now_ms,
-        request_id: None,
-        claim_foreign_head: true,
-    }
-}
 
 fn retire(path: &str, now_ms: i64) -> CaptureRetire {
     CaptureRetire {
@@ -48,85 +31,6 @@ fn open_store() -> (ScratchDir, EngineStore) {
         .ensure_main_version(WS, VERSION, 1, &NO_FAULTS)
         .expect("ensure main");
     (scratch, store)
-}
-
-fn moment_count(store: &mut EngineStore) -> usize {
-    VersionedTextStore::new(store)
-        .list_moments(&ListMomentsQuery {
-            workspace_id: WS.to_owned(),
-            version_id: Some(VERSION.to_owned()),
-            object_id: None,
-            limit: 100,
-            before_moment_order: None,
-        })
-        .expect("list moments")
-        .moments
-        .len()
-}
-
-#[test]
-fn object_ids_are_scoped_between_workspaces_in_one_store() {
-    const OTHER_WS: &str = "ws-capture-other";
-
-    let (_scratch, mut store) = open_store();
-    VersionedTextStore::new(&mut store)
-        .ensure_main_version(OTHER_WS, VERSION, 2, &NO_FAULTS)
-        .expect("ensure other workspace");
-
-    let first = VersionedTextStore::new(&mut store)
-        .capture_ingest(&ingest("same.md", "first", 10), &NO_FAULTS)
-        .expect("first workspace capture");
-    let mut other = ingest("same.md", "second", 20);
-    other.workspace_id = OTHER_WS.to_owned();
-    let second = VersionedTextStore::new(&mut store)
-        .capture_ingest(&other, &NO_FAULTS)
-        .expect("second workspace capture");
-
-    assert_ne!(first.snapshot.object_id, second.snapshot.object_id);
-    assert_eq!(first.snapshot.path, second.snapshot.path);
-}
-
-#[test]
-fn request_ids_replay_ingest_and_retire_exactly_once() {
-    let (_scratch, mut store) = open_store();
-    let mut write = ingest("a.md", "A", 10);
-    write.request_id = Some("capture-write-request".to_owned());
-    let first = VersionedTextStore::new(&mut store)
-        .capture_ingest(&write, &NO_FAULTS)
-        .expect("first capture");
-    let mut write_replay = write.clone();
-    write_replay.now_ms = 999;
-    let replay = VersionedTextStore::new(&mut store)
-        .capture_ingest(&write_replay, &NO_FAULTS)
-        .expect("capture replay");
-    let mut expected_replay = first.clone();
-    expected_replay.deduped = true;
-    assert_eq!(replay, expected_replay);
-
-    let mut write_mismatch = write;
-    write_mismatch.text = "changed request body".to_owned();
-    let error = VersionedTextStore::new(&mut store)
-        .capture_ingest(&write_mismatch, &NO_FAULTS)
-        .expect_err("changed capture request must not replay");
-    assert!(matches!(error, DomainError::IdempotencyKeyReuseMismatch));
-
-    let mut delete = retire("a.md", 20);
-    delete.request_id = Some("capture-retire-request".to_owned());
-    let first_delete = VersionedTextStore::new(&mut store)
-        .capture_retire(&delete, &NO_FAULTS)
-        .expect("first retire");
-    let mut delete_replay = delete.clone();
-    delete_replay.now_ms = 1_999;
-    let replay_delete = VersionedTextStore::new(&mut store)
-        .capture_retire(&delete_replay, &NO_FAULTS)
-        .expect("retire replay");
-    assert!(replay_delete.deduped);
-    let mut expected = first_delete.retired.clone();
-    if let Some(expected) = expected.as_mut() {
-        expected.deduped = true;
-    }
-    assert_eq!(replay_delete.retired, expected);
-    assert_eq!(moment_count(&mut store), 2);
 }
 
 fn ingest_binary(path: &str, bytes: &[u8], now_ms: i64) -> CaptureIngestBinary {

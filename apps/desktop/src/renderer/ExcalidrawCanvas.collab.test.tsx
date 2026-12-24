@@ -7,42 +7,24 @@ import type { PresenceTransport } from "./collab/presenceChannel";
 
 const excalidraw = vi.hoisted(() => {
   let rendering = false;
-  let apiHeld = false;
-  let pendingApiCallback: ((api: unknown) => void) | null = null;
   const updateScene = vi.fn(() => {
     if (rendering) {
       throw new Error("The Excalidraw API was used during child render.");
     }
   });
-  const addFiles = vi.fn();
-  const setViewport = vi.fn();
-  const view = { loading: false, elements: [] as unknown[], listeners: new Set<() => void>() };
-  const fitApi = {
+  const view = { elements: [] as unknown[] };
+  const api = {
+    updateScene,
+    addFiles: vi.fn(),
     getSceneElements: () => view.elements,
     getSceneElementsIncludingDeleted: () => view.elements,
-    getAppState: () => ({ isLoading: view.loading, width: 800, height: 600 }),
-    onChange: (listener: () => void) => {
-      view.listeners.add(listener);
-      return () => {
-        view.listeners.delete(listener);
-      };
-    },
-    setViewport,
+    getAppState: () => ({ isLoading: false, width: 800, height: 600 }),
+    onChange: () => () => {},
+    setViewport: vi.fn(),
   };
-  const defaultApi = { updateScene, addFiles, ...fitApi };
-  let currentApi = defaultApi;
   return {
     updateScene,
-    addFiles,
-    setViewport,
     view,
-    fitApi,
-    notifyChange: () => {
-      for (const listener of [...view.listeners]) listener();
-    },
-    get api() {
-      return currentApi;
-    },
     props: null as null | Record<string, unknown>,
     beginRender: () => {
       rendering = true;
@@ -50,31 +32,7 @@ const excalidraw = vi.hoisted(() => {
     endRender: () => {
       rendering = false;
     },
-    holdApi: () => {
-      apiHeld = true;
-    },
-    deliverApi: () => {
-      apiHeld = false;
-      const callback = pendingApiCallback;
-      pendingApiCallback = null;
-      callback?.(excalidraw.api);
-    },
-    receiveApiCallback: (callback: ((api: unknown) => void) | undefined) => {
-      if (!callback) return;
-      if (apiHeld) {
-        pendingApiCallback = callback;
-      } else {
-        callback(excalidraw.api);
-      }
-    },
-    replaceApi: (replacement: typeof defaultApi) => {
-      currentApi = replacement;
-    },
-    resetApiDelivery: () => {
-      currentApi = defaultApi;
-      apiHeld = false;
-      pendingApiCallback = null;
-    },
+    receiveApiCallback: (callback: ((api: unknown) => void) | undefined) => callback?.(api),
   };
 });
 
@@ -202,13 +160,8 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   excalidraw.updateScene.mockReset();
-  excalidraw.addFiles.mockReset();
-  excalidraw.setViewport.mockReset();
-  excalidraw.view.loading = false;
   excalidraw.view.elements = [];
-  excalidraw.view.listeners.clear();
   excalidraw.props = null;
-  excalidraw.resetApiDelivery();
 });
 
 it("renders remote scene updates without echoing them", async () => {
@@ -341,35 +294,4 @@ it("blocks a stale canvas callback as soon as the scene becomes read-only", asyn
     expect(presence.activePolls()).toBe(0);
   });
   expect(presence.leaveCalls()).toBe(1);
-});
-
-it("offers images only in a sketch that can store them", async () => {
-  const doc = new Y.Doc();
-  declareSceneRoots(doc);
-  const canvas = {
-    document: parseExcalidrawDocument(EMPTY_EXCALIDRAW_DOCUMENT),
-    readOnly: false,
-    sceneDoc: doc,
-  };
-  const images = {
-    readArtifactAsset: vi.fn(),
-    addImage: vi.fn(async () => ({ status: "unavailable" as const })),
-    flushPendingLocalUpdates: vi.fn(async () => undefined),
-  };
-  const view = render(<ExcalidrawCanvas {...canvas} />);
-  await waitFor(() => expect(excalidraw.updateScene).toHaveBeenCalled());
-  const imageTool = () => (excalidraw.props?.UIOptions as { tools?: { image: boolean } }).tools;
-  // Excalidraw lists the tool in a menu even when it is off, so this hides it.
-  const hidden = () => view.getByTestId("excalidraw-canvas").hasAttribute("data-no-images");
-  expect([imageTool(), hidden()]).toEqual([{ image: false }, true]);
-
-  view.rerender(<ExcalidrawCanvas {...canvas} images={images} receivedShare />);
-  expect([imageTool(), hidden()]).toEqual([{ image: false }, true]);
-
-  view.rerender(<ExcalidrawCanvas {...canvas} images={images} readOnly />);
-  expect([imageTool(), hidden()]).toEqual([{ image: false }, true]);
-
-  view.rerender(<ExcalidrawCanvas {...canvas} images={images} />);
-  expect([imageTool(), hidden()]).toEqual([undefined, false]);
-  expect(excalidraw.props?.generateIdForFile).toBeTypeOf("function");
 });

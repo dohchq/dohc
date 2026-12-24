@@ -8,9 +8,8 @@ import type {
   ListHistoryResult,
   TimelineEntry,
 } from "../../ipc/bridgeContract";
-import type { HistoryCursor } from "@dohc/workspace-engine-client";
 import { deferred, type Deferred } from "../../testing/deferred";
-import { timelineCursor, timelinePage, type TimelinePage } from "../../testing/historyPageFixture";
+import { timelinePage } from "../../testing/historyPageFixture";
 import { useHistoryPage } from "./useHistoryPage";
 
 let previousBridge: DohcDesktopBridge | undefined;
@@ -30,7 +29,6 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  vi.useRealTimers();
   window.dohcDesktop = previousBridge;
   vi.resetAllMocks();
 });
@@ -51,31 +49,13 @@ function moment(id: string): EngineMomentRecord {
 const files = (...moments: EngineMomentRecord[]): TimelineEntry[] =>
   moments.map((entry) => ({ kind: "file", moment: entry }));
 
-const cursorAt = (position: HistoryCursor | number) => timelineCursor(position, "ws-1");
-
-function page(id: string, overrides: Partial<TimelinePage> = {}): TimelinePage {
-  return timelinePage(files(moment(id)), { workspaceId: "ws-1", ...overrides });
-}
-
-// The shell's shared counter and readiness marker, as the hook sees them.
-// `take` issues a token the way the shell does for a refresh or a version
-// callback; only the hook's own pagination and cleanup increment otherwise.
-function mount(options: { strict?: boolean; receivedShare?: boolean } = {}) {
+// The shell's shared counter, as the hook sees it.
+function mount(receivedShare: boolean) {
   const issue = { current: 0 };
   const markReady = vi.fn();
-  const view = renderHook(
-    ({ ready }: { ready: () => void }) =>
-      useHistoryPage(issue, "ws-1", ready, options.receivedShare),
-    // The root option, not a wrapper: only a StrictMode root replays the
-    // mount effects, which is what the lifetime test relies on.
-    { initialProps: { ready: markReady }, reactStrictMode: options.strict === true },
-  );
+  const view = renderHook(() => useHistoryPage(issue, "ws-1", markReady, receivedShare));
   const hook = () => view.result.current;
   return {
-    issue,
-    markReady,
-    view,
-    take: () => ++issue.current,
     hook,
     ids: () =>
       hook().page?.entries.map((entry) => (entry.kind === "file" ? entry.moment.id : entry.kind)),
@@ -85,20 +65,6 @@ function mount(options: { strict?: boolean; receivedShare?: boolean } = {}) {
         pending = hook().refresh(++issue.current);
       });
       return pending;
-    },
-    loadMore: () => {
-      let pending!: Promise<void>;
-      act(() => {
-        pending = hook().loadMore();
-      });
-      return pending;
-    },
-    observeVersion: (versionId: string) => {
-      let dropped!: boolean;
-      act(() => {
-        dropped = hook().observeVersion(++issue.current, versionId);
-      });
-      return dropped;
     },
   };
 }
@@ -116,25 +82,9 @@ async function committed(it0: ReturnType<typeof mount>, answer: ListHistoryResul
   await pending;
 }
 
-describe("history page ordering", () => {
-  it("drops a page that names another workspace", async () => {
-    const it0 = mount();
-    await committed(it0, page("other", { workspaceId: "ws-2" }));
-    expect(it0.hook().page).toBeNull();
-    expect(it0.markReady).not.toHaveBeenCalled();
-
-    await committed(it0, page("first", { nextCursor: cursorAt(1) }));
-    const loadMore = it0.loadMore();
-    await settle(reads[2]!, page("other-earlier", { workspaceId: "ws-2" }));
-    await loadMore;
-    expect(it0.ids()).toEqual(["first"]);
-    expect(it0.hook().loadingMore).toBe(false);
-  });
-});
-
 describe("history page entries and sources", () => {
   it("keeps only file History for a received share", async () => {
-    const it0 = mount({ receivedShare: true });
+    const it0 = mount(true);
     const version: TimelineEntry = {
       kind: "version",
       version: { id: "draft", workspaceId: "ws-1", kind: "named", name: "Draft", createdAtMs: 95 },

@@ -72,4 +72,4 @@ Changing the descriptor, schema, or backend requires a new approval and an updat
 Collection reads return `{ rows: [{ id, version, values }], nextCursor }`, with values keyed by field ID.
 They support bounded SQL pagination, search, sorting, and field filters. Recovery secrets are absent from these reads and field metadata.
 
-The tests for this example are `examples.test.ts` and `dataset-examples.test.ts` in `packages/app-backend-runtime/src`.
+The test for this example is `dataset-examples.test.ts` in `packages/app-backend-runtime/src`.

@@ -2595,7 +2595,12 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
     },
     history(
       context: Context,
-      raw: DatasetScope & { beforeRevision?: number; limit?: number; metadataOnly?: boolean },
+      raw: DatasetScope & {
+        beforeRevision?: number;
+        limit?: number;
+        metadataOnly?: boolean;
+        tables?: boolean;
+      },
     ) {
       const key = scope(raw),
         limit = raw.limit ?? 50;
@@ -2617,7 +2622,15 @@ export function createDatasetHost<Context>(options: DatasetHostOptions<Context>)
           .get(key.workspaceId, key.datasetId);
         if (!head) throw new DatasetHostError("conflict", "Collection history is unavailable.");
         const before = raw.beforeRevision ?? Number.MAX_SAFE_INTEGER;
-        const page = readDatasetHistory(db, key, approved, before, limit, raw.metadataOnly);
+        const page = readDatasetHistory(
+          db,
+          key,
+          approved,
+          before,
+          limit,
+          raw.metadataOnly,
+          raw.tables,
+        );
         const name = raw.metadataOnly
           ? historyStatement(
               db,

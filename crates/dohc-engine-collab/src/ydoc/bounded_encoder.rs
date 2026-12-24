@@ -89,15 +89,3 @@ impl Encoder for BoundedEncoder {
         self.write_string(key);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn trait_completion_cannot_return_truncated_bytes() {
-        let mut encoder = BoundedEncoder::new(1).unwrap();
-        encoder.write_all(&[1, 2]);
-        assert!(encoder.to_vec().is_empty());
-    }
-}

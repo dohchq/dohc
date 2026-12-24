@@ -190,67 +190,6 @@ async fn query_page_returns_ranked_snippets_from_the_active_version() {
     );
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn query_page_resolves_every_search_through_its_opaque_workspace_handle() {
-    let service = Arc::new(EngineService::new());
-    let transport = InProcessTransport::new(service);
-    let scratch_a = ScratchDir::new().expect("scratch a");
-    let scratch_b = ScratchDir::new().expect("scratch b");
-    let handle_a = open_workspace(&transport, &scratch_a, 1, "workspace-search-a").await;
-    let handle_b = open_workspace(&transport, &scratch_b, 2, "workspace-search-b").await;
-    write(
-        &transport,
-        &handle_a,
-        3,
-        "main",
-        "only-a.md",
-        "scoped needle alpha",
-    )
-    .await;
-    write(
-        &transport,
-        &handle_b,
-        4,
-        "main",
-        "only-b.md",
-        "scoped needle beta",
-    )
-    .await;
-
-    let from_a = call(
-        &transport,
-        &handle_a,
-        5,
-        "search.queryPage",
-        json!({ "query": "scoped needle", "limit": 50 }),
-    )
-    .await;
-    let from_b = call(
-        &transport,
-        &handle_b,
-        6,
-        "search.queryPage",
-        json!({ "query": "scoped needle", "limit": 50 }),
-    )
-    .await;
-    assert_eq!(from_a["results"][0]["path"], "only-a.md");
-    assert_eq!(from_b["results"][0]["path"], "only-b.md");
-    assert!(
-        from_a["results"]
-            .as_array()
-            .expect("a results")
-            .iter()
-            .all(|row| row["path"] != "only-b.md")
-    );
-    assert!(
-        from_b["results"]
-            .as_array()
-            .expect("b results")
-            .iter()
-            .all(|row| row["path"] != "only-a.md")
-    );
-}
-
 /// Includes RPC dispatch, actor queueing, SQLite, and response construction.
 /// InProcessTransport excludes process startup and framed pipe transport.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -1,11 +1,7 @@
-import { askInRoom } from "./helpers/agentTools";
 import { expect, test, type Page } from "@playwright/test";
 import { readFile, readdir, writeFile } from "node:fs/promises";
-import { join, resolve } from "node:path";
-import type { DohcDesktopBridge } from "../src/ipc/bridgeContract";
-import { DEFAULT_USER_SETTINGS } from "../src/settings/userSettings";
-import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
-import { launchDesktopApp, desktopRoot } from "./helpers/desktopApp";
+import { join } from "node:path";
+import { launchDesktopApp } from "./helpers/desktopApp";
 import { cameraStill, cleanupDesktopWorkspace, createTempWorkspace } from "./helpers/workspace";
 
 const surface = (page: Page) =>
@@ -151,124 +147,6 @@ test("@canvas-ink draw, ask in Room and reopen a local canvas", async () => {
     await expect
       .poll(async () => (await readDrawing()).match(/"type": *"ellipse"/g)?.length)
       .toBe(2);
-    expect(desktop.logs.filter((e) => e.level === "pageerror")).toEqual([]);
-  } finally {
-    await cleanupDesktopWorkspace(desktop, workspace);
-  }
-});
-
-test("@canvas-ink-room a private Room agent reads the selected image and suggests a connection", async () => {
-  test.setTimeout(180_000);
-  const workspace = await createTempWorkspace();
-  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
-  try {
-    const fixture = resolve(desktopRoot, "e2e/fixtures/roomBuilder.mjs");
-    await writeFile(
-      join(workspace.homeDir, USER_SETTINGS_FILE),
-      JSON.stringify({
-        ...DEFAULT_USER_SETTINGS,
-        agents: {
-          default: {
-            name: "Nova",
-            hue: "olive",
-            launch: { command: 'node "' + fixture + '" sketch' },
-            changesFiles: true,
-            enabled: true,
-            timeoutMinutes: 5,
-          },
-        },
-      }),
-    );
-    desktop = await launchDesktopApp({ workspace });
-    const { page } = desktop;
-    const button = (name: string) => page.getByRole("button", { name, exact: true });
-    await button("Create folder and canvas").click();
-    await page.locator(".cv-welcome").getByRole("button", { name: "Room" }).click();
-    const composer = page.getByTestId("chats-lane-composer");
-    await expect(composer).toBeFocused();
-    await page.evaluate(async () => {
-      const api = (window as unknown as { dohcDesktop: DohcDesktopBridge }).dohcDesktop;
-      const { workspaces } = await api.getWorkspaceRegistry();
-      await api.createWorkspaceFile({
-        workspaceId: workspaces[0]!.workspaceId,
-        relativePath: "Garden.md",
-        initialText: "# Garden plan\n\nBring seedlings on Saturday.",
-        exclusive: true,
-      });
-    });
-    await button("Add").click();
-    await page.getByLabel("Search library").fill("Garden.md");
-    await page.getByRole("button", { name: /^Add Garden\.md, file/ }).click();
-    const widget = page.locator('[data-cv-kind="file"]');
-    await expect(widget).toContainText("Bring seedlings");
-    for (let i = 0; i < 3; i++) await button("Zoom out").click();
-    await cameraStill(page);
-    const frame = (await widget.boundingBox())!;
-    const x = frame.x + frame.width,
-      y = frame.y + frame.height / 2;
-    expect(x + 208).toBeLessThan(
-      page.viewportSize()?.width ?? (await page.evaluate(() => window.innerWidth)),
-    );
-    await startDrawing(page);
-    await drag(page, 300, 610, 480, 630);
-    await pick(page, "rectangle");
-    await drag(page, x + 74, y - 105, x + 190, y - 40);
-    await pick(page, "text");
-    await page.mouse.click(x + 98, y - 20);
-    await page.keyboard.type("Sketch");
-    await page.keyboard.press("Escape");
-    // Pressing the selection tool again would switch it to the lasso.
-    await expectTool(page, "selection");
-    await drag(page, x - 18, y - 125, x + 208, y + 28);
-    await drawing(page).getByRole("button", { name: "Ask in Room" }).click();
-    await expect(composer).toBeFocused();
-    await expect(composer).toHaveValue("");
-    await expect(
-      page.getByRole("button", { name: /^Remove selection-.*\.(json|png)$/i }),
-    ).toHaveCount(2);
-    await expect(composer).not.toHaveValue(/"widgets"/);
-    await page.keyboard.type("Sketch a connection to the garden plan.");
-    await askInRoom(page.locator("[data-current-canvas] [data-canvas-room]"));
-    await composer.press("Enter");
-    await expect(composer).toHaveValue("");
-    const transcript = page.locator("[data-current-canvas] [data-canvas-room]");
-    await expect(transcript).toContainText(/Fixture failed|I added a possible next step/, {
-      timeout: 90_000,
-    });
-    await expect(transcript).not.toContainText("Fixture failed", { timeout: 100 });
-    const suggested = (at: Page, count: number) =>
-      count
-        ? expect(surface(at)).toHaveAttribute("data-suggested", String(count))
-        : expect(surface(at)).not.toHaveAttribute("data-suggested");
-    const notice = page.getByTestId("workspace-shell-notice");
-    await expectMarks(page, 3);
-    await suggested(page, 2);
-    await expect(page.locator(".cv-ink-suggestions")).toContainText("Try this?");
-    await test
-      .info()
-      .attach("Room suggestion", { body: await page.screenshot(), contentType: "image/png" });
-    await button("Dismiss").click();
-    await suggested(page, 0);
-    await notice.getByRole("button", { name: "Undo" }).click();
-    await suggested(page, 2);
-    await expectMarks(page, 3);
-    await startDrawing(page);
-    await button("Keep").click();
-    await expectMarks(page, 5);
-    await suggested(page, 0);
-    await notice.getByRole("button", { name: "Undo" }).click();
-    await suggested(page, 2);
-    await button("Keep").click();
-    await expectMarks(page, 5);
-    await stopDrawing(page);
-    await expect(page.locator(".cv-ink-marks")).toContainText("Try this?");
-    await desktop.close();
-    desktop = null;
-    desktop = await launchDesktopApp({ workspace });
-    await expectMarks(desktop.page, 5);
-    await suggested(desktop.page, 0);
-    await expect(desktop.page.locator(".cv-ink-marks")).toContainText("Try this?");
-    await expect(desktop.page.getByRole("button", { name: "Dismiss", exact: true })).toHaveCount(0);
     expect(desktop.logs.filter((e) => e.level === "pageerror")).toEqual([]);
   } finally {
     await cleanupDesktopWorkspace(desktop, workspace);

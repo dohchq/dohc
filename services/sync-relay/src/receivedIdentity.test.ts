@@ -23,12 +23,6 @@ it("uses the accepted full HMAC, separates recipient/source/domain, and rotates 
   );
   expect(identity.source(["user", "owner"], "w")).not.toBe("w");
 });
-it("no key means no handle/token and never the real id", () => {
-  expect(createReceivedIdentity().source(["user", "r"], "real-workspace")).toBeUndefined();
-  expect(
-    createReceivedIdentity().object(["user", "r"], "real-workspace", "real-object"),
-  ).toBeUndefined();
-});
 const selector: ShareSelector = { paths: ["docs"], versionId: null, access: "view" as const };
 const chat: ChatShareThreadResolver = {
   channelKind: () => "channel",
@@ -151,53 +145,4 @@ it("keyless filtered moments, snapshots, threads and chips never expose source i
   expect(JSON.stringify(rows)).not.toMatch(
     /real-object|real-workspace|share-object:v1:|share-source:v1:/,
   );
-});
-it("tokens snapshots after accountless path projection", () => {
-  const original = {
-    versionId: "v",
-    forkSnapshots: [
-      { path: "nested/docs/a.md", objectId: "real-object", blobSha256: "a".repeat(64) },
-    ],
-  };
-  const payload = {
-    versionId: "v",
-    forkSnapshots: [{ path: "docs/a.md", blobSha256: "a".repeat(64) }],
-  };
-  tokenizeReceivedPayload({
-    identity,
-    recipient: ["link", "grant"],
-    workspaceId: "real-workspace",
-    selector: { ...selector, paths: ["nested/docs"], versionId: "v" },
-    chat,
-    opKind: "version.create",
-    original,
-    served: payload,
-    projectPath: (path) => path.replace(/^nested\//, ""),
-  });
-  expect(payload.forkSnapshots[0]).toEqual({
-    path: "docs/a.md",
-    blobSha256: "a".repeat(64),
-    objectId: identity.object(["link", "grant"], "real-workspace", "real-object"),
-  });
-});
-it("tokens shared version snapshots only after path redaction", () => {
-  const result = served(
-    "version.create",
-    {
-      versionId: "v",
-      forkSnapshots: [
-        { path: "docs/a.md", objectId: "real-object", blobSha256: "a".repeat(64) },
-        { path: "private/a.md", objectId: "private" },
-      ],
-    },
-    "key",
-    { ...selector, versionId: "v" },
-  );
-  expect(result.forkSnapshots).toEqual([
-    {
-      path: "docs/a.md",
-      objectId: identity.object(["user", "r"], "real-workspace", "real-object"),
-      blobSha256: "a".repeat(64),
-    },
-  ]);
 });

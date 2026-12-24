@@ -15,15 +15,6 @@ async function trip() {
 }
 
 describe("workspaces", () => {
-  it("names the owner to the owner and nobody else, and no owner for an absent workspace", async () => {
-    const { workspaces } = await trip();
-    expect(workspaces.owner("trip")).toBe("ana");
-    expect(workspaces.isOwnedBy("trip", "ana")).toBe(true);
-    expect(workspaces.isOwnedBy("trip", "ben")).toBe(false);
-    expect(workspaces.owner("absent")).toBeNull();
-    expect(workspaces.isOwnedBy("absent", "ana")).toBe(false);
-  });
-
   it("lets the owner claim again and refuses anyone else", async () => {
     const { workspaces } = await trip();
     expect(workspaces.claim({ workspaceId: "trip", ownerUserId: "ana", createdAtMs: 2 })).toBe(

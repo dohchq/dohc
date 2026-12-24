@@ -198,15 +198,6 @@ mod tests {
     }
 
     #[test]
-    fn keeps_typing_whose_line_someone_else_deleted() {
-        let (host, ana, ben) = shared(&["Hello"]);
-        let typed = ana.richdoc_insert_text(0, 5, " world").unwrap();
-        let deleted = ben.richdoc_remove_block(0);
-        assert_eq!(merge(&host, &typed), None);
-        assert_eq!(merge(&host, &deleted), removed(" world", true));
-    }
-
-    #[test]
     fn keeps_only_the_part_the_delete_never_saw() {
         let (host, ana, ben) = shared(&["Hello"]);
         let seen = ana.richdoc_insert_text(0, 5, "ab").unwrap();

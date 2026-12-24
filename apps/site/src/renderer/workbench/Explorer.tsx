@@ -91,8 +91,8 @@ import type {
   ExplorerMenuSurface,
   MoveWorkspacePathResult,
   SitePackageInfo,
-  WorkspaceFileEntry,
 } from "../../../../desktop/src/ipc/bridgeContract";
+import type { DemoFile } from "../../demoFile";
 import { bridge } from "../../../../desktop/src/renderer/bridge";
 import type { DraftFlush } from "../../../../desktop/src/renderer/useAutosavedTextDraft";
 import { planDrop, type DragSource } from "./file-tree-dnd";
@@ -180,7 +180,7 @@ export interface ExplorerProps {
   onUnpin?: (pin: string) => void;
   // Whether the workspace's first listing has landed.
   listed: boolean;
-  files: WorkspaceFileEntry[];
+  files: DemoFile[];
   folders: string[];
   // The request of the listing `files` and `folders` came from.
   listingRequest: number;
@@ -296,7 +296,7 @@ type EditingState =
   | { mode: "rename"; path: string; isFolder: boolean };
 
 export type VisibleRow = FlatRow & {
-  kind: WorkspaceFileEntry["kind"] | null;
+  kind: DemoFile["kind"] | null;
   positionInSet: number;
   setSize: number;
   // The page's `icon` frontmatter emoji, shown in place of the file glyph.
@@ -1112,7 +1112,7 @@ export const Explorer = memo(function Explorer(props: ExplorerProps) {
   }, [props.files, props.folders, unsettled, newPageFolders]);
 
   const fileByPath = useMemo(() => {
-    const map = new Map<string, WorkspaceFileEntry>();
+    const map = new Map<string, DemoFile>();
     for (const file of projected.files) map.set(file.path, file);
     return map;
   }, [projected.files]);

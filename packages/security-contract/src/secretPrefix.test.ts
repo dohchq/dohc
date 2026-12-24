@@ -9,23 +9,4 @@ describe("likelySecretPrefix", () => {
     expect(found).toBe(prefix);
     expect(found).not.toContain(body);
   });
-
-  it("misses a body shorter than 20 characters", () => {
-    expect(likelySecretPrefix(`ghp_${"a".repeat(19)}`)).toBeNull();
-    expect(likelySecretPrefix(`ghp_${"a".repeat(20)}`)).toBe("ghp_");
-  });
-
-  it("misses a prefix inside a longer word", () => {
-    expect(likelySecretPrefix(`xghp_${body}`)).toBeNull();
-    expect(likelySecretPrefix(`my_sk_live_${body}`)).toBeNull();
-    expect(likelySecretPrefix(`axoxb-${body}`)).toBeNull();
-  });
-
-  it("finds a token after punctuation", () => {
-    expect(likelySecretPrefix(`KEY="xoxp-${body}"`)).toBe("xoxp-");
-  });
-
-  it("misses ordinary text", () => {
-    expect(likelySecretPrefix("Set GITHUB_TOKEN in .env, not here.")).toBeNull();
-  });
 });

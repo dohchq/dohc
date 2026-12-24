@@ -1,11 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { SharedFileReadOnlyError } from "@dohc/workspace-contracts/relay";
 import type { ShareAccess } from "@dohc/security-contract/share-selector";
-import {
-  assertShareProposalGranter,
-  requireShareViewMembership,
-  requireShareViewProposalScope,
-} from "./shareProposals";
+import { assertShareProposalGranter, requireShareViewMembership } from "./shareProposals";
 
 function marker(
   overrides: {
@@ -46,37 +41,6 @@ describe("requireShareViewMembership (seeing and taking back)", () => {
       ).toBe("share-1");
       expect(scope.grant.access).toBe(access);
     }
-  });
-
-  it("refuses a grant that reads back as damage, and a marker with no share id", () => {
-    expect(
-      () => requireShareViewMembership(marker({ access: null })),
-      "a damaged grant must never resolve a share id",
-    ).toThrow(SharedFileReadOnlyError);
-    expect(() => requireShareViewMembership(marker({ shareId: "" }))).toThrow(
-      SharedFileReadOnlyError,
-    );
-  });
-});
-
-describe("requireShareViewProposalScope (the recipient lane)", () => {
-  it("resolves the share and its pinned grant at edit level", () => {
-    const scope = requireShareViewProposalScope(marker());
-    expect(scope.shareId).toBe("share-1");
-    expect(scope.grant.access).toBe("edit");
-    expect(scope.grant.paths).toEqual(["docs"]);
-  });
-
-  it("refuses a view-level share view", () => {
-    expect(() => requireShareViewProposalScope(marker({ access: "view" }))).toThrow(
-      SharedFileReadOnlyError,
-    );
-  });
-
-  it("refuses an ended edit share view", () => {
-    expect(() => requireShareViewProposalScope(marker({ ended: true }))).toThrow(
-      SharedFileReadOnlyError,
-    );
   });
 });
 

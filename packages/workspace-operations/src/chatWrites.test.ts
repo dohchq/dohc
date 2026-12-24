@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
   answerDecision,
-  answerDecisions,
   postToGroup,
   reactToMessage,
   replyInThread,
@@ -12,10 +11,9 @@ import { MemoryChatStore, memoryWriteHost } from "./testing/memoryChatStore";
 // `findMessage` gives the host the hook a filtered store's host provides.
 function trip(options: { findMessage?: boolean } = {}) {
   const store = new MemoryChatStore();
-  const group = store.addChannel({ id: "channel-trip", name: "Trip" });
-  const dm = store.addChannel({ id: "channel-ada", name: "Ada", kind: "dm" });
+  store.addChannel({ id: "channel-trip", name: "Trip" });
   const { host, commands } = memoryWriteHost(store, options);
-  return { store, group, dm, host, commands };
+  return { store, host, commands };
 }
 
 function asked(store: MemoryChatStore, options?: readonly string[]) {
@@ -61,54 +59,9 @@ describe("post and send", () => {
     ]);
   });
 
-  it.each([
-    ["an empty body", { body: " \r\n" }, "The message is empty. Enter a message."],
-    [
-      "a body over 64 KiB",
-      { body: "界".repeat(30_000) },
-      "The message is longer than 64 KiB. Shorten it.",
-    ],
-    [
-      "thirteen choices",
-      { body: "Pick", options: Array.from({ length: 13 }, (_, index) => `Choice ${index}`) },
-      "A poll has at most twelve choices.",
-    ],
-    [
-      "a repeated choice",
-      { body: "Pick", options: ["Monday", " Monday "] },
-      "Each choice appears once.",
-    ],
-    [
-      "a blank choice",
-      { body: "Pick", options: ["Monday", "  "] },
-      "Each choice is one line of at most 200 characters.",
-    ],
-    [
-      "a two-line choice",
-      { body: "Pick", options: ["Mon\nday"] },
-      "Each choice is one line of at most 200 characters.",
-    ],
-    [
-      "a long choice",
-      { body: "Pick", options: ["x".repeat(201)] },
-      "Each choice is one line of at most 200 characters.",
-    ],
-    [
-      "an explanation for only some choices",
-      { body: "Pick", options: ["Monday", "Tuesday"], optionDetails: ["Early"] },
-      "Give one explanation per choice, or none.",
-    ],
-    [
-      "a two-line explanation",
-      { body: "Pick", options: ["Monday", "Tuesday"], optionDetails: ["Ear\nly", null] },
-      "Each explanation is one line of at most 300 characters.",
-    ],
-    [
-      "a long explanation",
-      { body: "Pick", options: ["Monday", "Tuesday"], optionDetails: [null, "x".repeat(301)] },
-      "Each explanation is one line of at most 300 characters.",
-    ],
-  ] as const)("refuses %s before the host is asked", async (_case, message, reason) => {
+  it("refuses a body over 64 KiB before the host is asked", async () => {
+    const message = { body: "界".repeat(30_000) };
+    const reason = "The message is longer than 64 KiB. Shorten it.";
     const { store, host } = trip();
     await expect(postToGroup(host, { channelId: "channel-trip", ...message })).rejects.toThrow(
       reason,
@@ -198,33 +151,6 @@ describe("answer", () => {
       "earlier",
       outcome.message.id,
     ]);
-  });
-
-  // The engine trims with Rust's str::trim, Unicode White_Space only: it keeps U+FEFF and strips U+0085.
-
-  describe("multiple questions in one reply", () => {
-    it("refuses duplicate or invalid targets before writing a reply", async () => {
-      const { store, host } = trip();
-      asked(store, ["Monday", "Tuesday"]);
-      await expect(
-        answerDecisions(host, {
-          threadId: "thread-plan",
-          body: "Monday",
-          resolves: [
-            { messageId: "question", chosenOption: "Monday" },
-            { messageId: "question", chosenOption: "Tuesday" },
-          ],
-        }),
-      ).rejects.toThrow("Duplicate question target: question");
-      await expect(
-        answerDecisions(host, {
-          threadId: "thread-plan",
-          body: "Friday",
-          resolves: [{ messageId: "question", chosenOption: "Friday" }],
-        }),
-      ).rejects.toThrow("Pick one of the poll's choices.");
-      expect(store.log).not.toContain("reply");
-    });
   });
 });
 

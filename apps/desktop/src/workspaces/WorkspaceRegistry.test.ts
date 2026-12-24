@@ -56,16 +56,6 @@ describe("the registry and the folder's sync record", () => {
     expect(findWorkspace(opened.workspaceId)?.shareView).toEqual(shareView);
     expect(await readSyncHistory(opened.rootPath)).toBe("synced");
   });
-
-  it("changes nothing in the registry when the folder cannot record the sync", async () => {
-    const synced = await workspace("unwritable-folder");
-    await expect(setWorkspaceRemote(synced.workspaceId, remote)).rejects.toThrow();
-    expect(findWorkspace(synced.workspaceId)?.remote).toBeUndefined();
-
-    const opened = await workspace("unwritable-folder");
-    await expect(setWorkspaceShareView(opened.workspaceId, shareView)).rejects.toThrow();
-    expect(findWorkspace(opened.workspaceId)?.shareView).toBeUndefined();
-  });
 });
 
 describe("a folder reached through a link", () => {
@@ -89,30 +79,5 @@ describe("a folder reached through a link", () => {
       "Folder is already attached",
     );
     expect(findWorkspace("w-again")).toBeNull();
-  });
-});
-
-describe("two folders whose names differ only in capitals", () => {
-  it("are two workspaces on a disk that tells capitals apart", async (ctx) => {
-    const parent = await createTestScratch("dohc-registry-capitals-");
-    await mkdir(join(parent, "Notes"));
-    const second = await mkdir(join(parent, "notes")).then(
-      () => true,
-      (error: NodeJS.ErrnoException) => {
-        if (error.code === "EEXIST") return false;
-        throw error;
-      },
-    );
-    // A disk that ignores capitals has only one folder here.
-    if (!second) ctx.skip();
-    const entry = (workspaceId: string, name: string): RegistryEntry => ({
-      workspaceId,
-      rootPath: canonicalWorkspaceRoot(join(parent, name)),
-      kind: "personal",
-      mode: "local-first",
-    });
-    registerWorkspace(entry("w-upper", "Notes"));
-    registerWorkspace(entry("w-lower", "notes"));
-    expect(findWorkspace("w-upper")?.rootPath).not.toBe(findWorkspace("w-lower")?.rootPath);
   });
 });

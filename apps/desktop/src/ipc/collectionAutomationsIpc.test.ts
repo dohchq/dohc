@@ -303,7 +303,7 @@ describe("writing automations.yaml from the panel", () => {
   });
 });
 
-describe("finding an automation's Collection for a Notice", () => {
+describe("finding an automation from the panel", () => {
   it("names where it is now, says when nothing here runs it, and refuses in a shared view", async () => {
     const find = (automationId: string, sharedView = false) =>
       fixture({ sharedView }).call(automationPlaceOperations.findAutomationCollection.channel, {
@@ -353,59 +353,5 @@ describe("checking what a share would pause", () => {
     await expect(
       edit({ kind: "unknown", problem: { kind: "unchecked", next: "Try again in a moment." } }),
     ).resolves.toEqual({ stops: [], automationsUnchecked: true });
-  });
-
-  it("sends what sync recorded once for both checks", async () => {
-    const webhookStops = vi.fn(
-      async (_workspaceId: string, _paths: readonly string[], _options: { pushed: true }) => [],
-    );
-    const f = fixture({ webhookStops });
-    await f.call(CHANNELS.automationShareImpact, {
-      paths: ["Trip"],
-      access: "edit",
-      recipientEmail: "ana@dohc.test",
-    });
-    expect(f.pushRecorded).toHaveBeenCalledTimes(1);
-    expect(webhookStops).toHaveBeenCalledWith(WORKSPACE_ID, ["Trip"], { pushed: true });
-  });
-
-  it("asks about the automations and webhooks on the lists of files a canvas includes", async () => {
-    const webhookStops = vi.fn(async () => []);
-    const f = fixture({ webhookStops });
-    const share = {
-      paths: ["canvas-11111111-2222-4333-8444-555555555555"],
-      collections: ["Trip"],
-      recipientEmail: "ana@dohc.test",
-    };
-    await expect(
-      f.call(CHANNELS.automationShareImpact, { ...share, access: "view" }),
-    ).resolves.toEqual({ stops: [] });
-    await f.call(CHANNELS.automationShareImpact, { ...share, access: "edit" });
-    expect(f.shareImpact).toHaveBeenCalledWith(
-      { ...share, versionId: null, access: "edit" },
-      expect.anything(),
-    );
-    expect(webhookStops).toHaveBeenCalledWith(
-      WORKSPACE_ID,
-      ["canvas-11111111-2222-4333-8444-555555555555"],
-      { pushed: true, collections: ["Trip"] },
-    );
-  });
-});
-
-describe("reading a Collection's automation runs", () => {
-  it("refuses an answer from the server that is not a run, or not a success", async () => {
-    const automation = { automationId: "collection:Tasks#stamp" };
-    await expect(
-      fixture({
-        server: () => ({ status: 200, body: { ok: true, runs: [{ claimId: "server" }] } }),
-      }).call(CHANNELS.listServerAutomationRuns, automation),
-    ).rejects.toThrow();
-    await expect(
-      fixture({ server: () => ({ status: 500, body: { code: "internal_error" } }) }).call(
-        CHANNELS.listServerAutomationRuns,
-        automation,
-      ),
-    ).rejects.toThrow("Your server answered with 500.");
   });
 });

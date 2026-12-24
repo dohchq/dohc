@@ -12,7 +12,11 @@ type Operations = Awaited<ReturnType<Dependencies["requireEngineCapture"]>>["cap
 type ActionOperations = Operations &
   Pick<
     WorkspaceEngineCapture,
-    "finishVersionSwitch" | "mergeVersionIntoMain" | "updateVersionFromMain" | "setVersionArchived"
+    | "finishVersionSwitch"
+    | "mergeVersionIntoMain"
+    | "updateVersionFromMain"
+    | "setVersionArchived"
+    | "writeApprovedFiles"
   >;
 
 const workspaceId = "workspace";
@@ -121,6 +125,7 @@ function harness(onRefusalsChanged?: Dependencies["onRefusalsChanged"]) {
     setVersionArchived: vi
       .fn<ActionOperations["setVersionArchived"]>()
       .mockResolvedValue(undefined),
+    writeApprovedFiles: vi.fn<ActionOperations["writeApprovedFiles"]>().mockResolvedValue({}),
     listOpenConflictsPage: vi.fn<Operations["listOpenConflictsPage"]>(async () => {
       steps.push("conflicts");
       return conflictPage;

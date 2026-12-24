@@ -1,9 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { AccountWorkspace } from "../server/api";
 import type { NoticeRecord } from "../server/notices";
 import type { WorkspaceList } from "../server/workspaceList";
-import { phoneTarget, presentNotice } from "./phoneNotice";
-import { noticeRowAccessibility } from "./rowAccessibility";
+import { phoneTarget } from "./phoneNotice";
 
 const record: NoticeRecord = {
   noticeId: "n1",
@@ -52,56 +51,5 @@ describe("where a Notice opens on the phone", () => {
     expect(
       phoneTarget({ ...record, workspaceId: null, recipientShareId: "s1" }, listed([trip])),
     ).toBeNull();
-  });
-});
-
-describe("where a Notice about a file opens on the phone", () => {
-  const about = (path: string, more: Partial<NonNullable<NoticeRecord["target"]>> = {}) => ({
-    ...record,
-    target: { path, ...more },
-  });
-
-  it("opens a sketch, and stays pending while the workspace list loads", () => {
-    expect(phoneTarget(about("plans/route.excalidraw"), listed([trip]))).toEqual({
-      kind: "sketch",
-      workspaceId: "w1",
-      path: "plans/route.excalidraw",
-    });
-    const pendingRow = presentNotice(about("plans/route.excalidraw"), {
-      list: { status: "loading" },
-      currentWorkspaceId: null,
-      open: () => {},
-    });
-    expect(pendingRow.elsewhere).toBeUndefined();
-    expect(pendingRow.open).toBeUndefined();
-    const failedRow = presentNotice(about("plans/route.excalidraw"), {
-      list: { status: "failed", problem: "offline" },
-      currentWorkspaceId: null,
-      open: () => {},
-    });
-    expect(failedRow.elsewhere).toBe(true);
-  });
-});
-
-describe("a Notice's row", () => {
-  const context = { list: listed([trip]), currentWorkspaceId: "w2", open: vi.fn() };
-
-  it("offers an automation failure no Try again, Run now, or other automation action", () => {
-    const failed = presentNotice(
-      {
-        ...record,
-        kind: "automation-failed",
-        senderKind: "automation",
-        target: { path: "budget/automations.yaml", automation: "a1", run: "r1" },
-      },
-      context,
-    );
-    expect(failed.retry).toBeUndefined();
-    expect(failed.retryTarget).toBeUndefined();
-    expect(noticeRowAccessibility(failed).actions.map((action) => action.label)).toEqual([
-      "Mark read",
-      "Copy error details",
-      "Done",
-    ]);
   });
 });

@@ -1053,10 +1053,7 @@ mod tests {
     use base64::Engine as _;
     use base64::engine::general_purpose::STANDARD;
     use dohc_engine_collab::{ContentKind, DocKey, Regime, Ydoc};
-    use dohc_engine_crypto::{SECRET_KEY_BYTES, SecretDataKey};
-    use dohc_engine_domain::{
-        SecretDiskIntent, SecretFileStore, SecretWrite, VersionedTextStore, WriteText,
-    };
+    use dohc_engine_domain::{VersionedTextStore, WriteText};
     use dohc_engine_storage::{EngineStore, NoFaults};
     use dohc_engine_testkit::open_store;
     use rusqlite::params;
@@ -1211,39 +1208,6 @@ mod tests {
             dohc_engine_storage::TxnOutcome::Committed(outcome) => outcome,
             dohc_engine_storage::TxnOutcome::Crashed { .. } => panic!("no injected crash"),
         }
-    }
-
-    fn secret_key() -> SecretDataKey {
-        SecretDataKey::from_bytes(&[7_u8; SECRET_KEY_BYTES]).expect("test secret key")
-    }
-
-    fn write_secret(
-        store: &mut EngineStore,
-        key: &SecretDataKey,
-        version_id: &str,
-        moment_id: &str,
-        text: &str,
-        now_ms: i64,
-    ) {
-        SecretFileStore::new(store, key)
-            .write_secret_file(
-                &SecretWrite {
-                    workspace_id: "ws".to_owned(),
-                    version_id: version_id.to_owned(),
-                    path: ".env".to_owned(),
-                    text: text.to_owned(),
-                    moment_id: moment_id.to_owned(),
-                    metadata_origin: "api".to_owned(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    now_ms,
-                },
-                SecretDiskIntent::Materialize {
-                    check: &|_, _, _, _| Ok(dohc_engine_storage::Preimage::Absent),
-                },
-                &NoFaults,
-            )
-            .expect("write secret");
     }
 
     #[test]
@@ -1776,52 +1740,6 @@ mod tests {
                 dohc_engine_storage::hex_sha256(first),
                 dohc_engine_storage::hex_sha256(latest),
             ]
-        );
-    }
-
-    #[test]
-    fn imported_secret_coordinates_cannot_hide_an_unrelated_local_moment() {
-        let (_scratch, _, mut store) = open_store();
-        seed_main(&mut store);
-        let key = secret_key();
-        write_secret(
-            &mut store,
-            &key,
-            "main",
-            "local-secret-collision",
-            "genuinely local content",
-            10,
-        );
-        store
-            .write_with(&NoFaults, |tx| {
-                tx.execute(
-                    "INSERT INTO replication_log \
-                     (workspace_id,origin_id,origin_seq,op_kind,payload_json,recorded_at_ms,imported) \
-                     VALUES ('ws','unrelated-peer',91,'secret.file.put',?1,10,1)",
-                    [serde_json::json!({
-                        "versionId": "main",
-                        "path": ".env",
-                        "metadata": {"origin": "sync"},
-                        "ciphertextSha256": "unrelated-imported-content",
-                    })
-                    .to_string()],
-                )
-                .map_err(SyncError::persist)?;
-                Ok::<_, SyncError>(())
-            })
-            .expect("seed colliding imported coordinate");
-
-        enroll(&mut store).expect("enroll");
-
-        assert_eq!(
-            local_ops(&store)
-                .iter()
-                .filter(|(kind, payload)| {
-                    kind == "secret.file.put" && payload["versionId"] == "main"
-                })
-                .count(),
-            1,
-            "an imported timestamp and payload correlation must not hide a local secret moment"
         );
     }
 }

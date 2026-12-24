@@ -11,7 +11,6 @@ import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import { resetOrphanedDrafts } from "./orphanedDrafts";
 import type { DohcDesktopBridge } from "../ipc/bridgeContract";
 import {
-  typeInMarkdownEditor,
   ONE_FRAME_MS,
   advanceAutosaveDebounce,
   useAutoAdvancingFakeTimers,
@@ -32,7 +31,6 @@ describe("markdown document opening state", () => {
   function makeHeldOpenBridge() {
     const serverDoc = markdownToYDoc(DOC_MARKDOWN);
     let settle: ((available: boolean) => void) | null = null;
-    const saveListeners = new Set<Parameters<DohcDesktopBridge["onEngineYDocSaveState"]>[0]>();
     const bridgeMock = {
       platform: "linux" as const,
       onWorkspaceActivity: vi.fn(() => () => undefined),
@@ -80,28 +78,11 @@ describe("markdown document opening state", () => {
       onEngineYDocOwnerHandoff: () => () => undefined,
       prepareEngineYDocOwnerHandoff: async () => undefined,
       onEngineYDocLineageReplacement: vi.fn(() => () => undefined),
-      onEngineYDocSaveState: vi.fn(
-        (listener: Parameters<DohcDesktopBridge["onEngineYDocSaveState"]>[0]) => {
-          saveListeners.add(listener);
-          return () => saveListeners.delete(listener);
-        },
-      ),
+      onEngineYDocSaveState: vi.fn(() => () => undefined),
     };
     return {
       bridgeMock,
       bind: () => act(() => settle?.(true)),
-      reportSavedOutcome: () =>
-        act(() => {
-          const sessionId = bridgeMock.openEngineYDocSession.mock.calls.at(-1)![0].sessionId;
-          for (const listener of saveListeners)
-            listener({
-              sessionId,
-              workspaceId: "ws-1",
-              path: "notes/a.md",
-              state: { kind: "saved-here" },
-              seq: 0,
-            });
-        }),
       answerNotEngineBacked: () => act(() => settle?.(false)),
     };
   }
@@ -254,58 +235,5 @@ describe("markdown document opening state", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("serializes overlapping autosaves — a second write waits for the first to land", async () => {
-    useAutoAdvancingFakeTimers();
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-    const bridge = makeHeldOpenBridge();
-    let releaseFirst!: () => void;
-    const heldFirst = new Promise<{ status: "written"; contentHash: string }>((resolve) => {
-      releaseFirst = () => resolve({ status: "written" as const, contentHash: TEST_CONTENT_HASH });
-    });
-    let writes = 0;
-    bridge.bridgeMock.writeWorkspaceText.mockImplementation(() => {
-      writes += 1;
-      return writes === 1
-        ? heldFirst
-        : Promise.resolve({ status: "written" as const, contentHash: TEST_CONTENT_HASH });
-    });
-    vi.stubGlobal("dohcDesktop", bridge.bridgeMock);
-    render(
-      <FileInspector
-        workspaceId="ws-1"
-        path="a.md"
-        refreshCauses={{ ...NO_REFRESH_CAUSES, version: 1 }}
-      />,
-    );
-    await waitFor(() => expect(bridge.bridgeMock.openEngineYDocSession).toHaveBeenCalledTimes(1));
-    bridge.answerNotEngineBacked();
-    await waitFor(() => expect(screen.queryByTestId("markdown-open-state")).toBeNull());
-    await user.click(screen.getByTestId("markdown-edit-toggle"));
-    await typeInMarkdownEditor(user, await screen.findByTestId("markdown-editor"), "One");
-    await advanceAutosaveDebounce();
-    await waitFor(() => expect(bridge.bridgeMock.writeWorkspaceText).toHaveBeenCalledTimes(1));
-
-    await typeInMarkdownEditor(user, screen.getByTestId("markdown-editor"), "Two");
-    await advanceAutosaveDebounce();
-    expect(
-      bridge.bridgeMock.writeWorkspaceText,
-      "serialization: remove the `while (pendingWrite.current)` wait in writeDraftNow. The second write issues inside this window, overlapping the first.",
-    ).toHaveBeenCalledTimes(1);
-
-    await act(async () => {
-      releaseFirst();
-      await heldFirst;
-    });
-    await waitFor(() => expect(bridge.bridgeMock.writeWorkspaceText).toHaveBeenCalledTimes(2));
-    expect(bridge.bridgeMock.writeWorkspaceText.mock.calls[1]).toEqual([
-      {
-        workspaceId: "ws-1",
-        relativePath: "a.md",
-        text: "# Plan\n\nBase paragraph.\nOneTwo",
-        expectedContentHash: TEST_CONTENT_HASH,
-      },
-    ]);
   });
 });

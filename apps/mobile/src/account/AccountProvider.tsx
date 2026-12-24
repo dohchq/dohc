@@ -50,10 +50,11 @@ import {
 import { createOpenQuestions, type OpenQuestionStore } from "../server/openQuestions";
 import { createOpenWorkspace, type OpenWorkspaceState } from "../server/openWorkspace";
 import { createOutbox, type Outbox, type OutboxState } from "../server/outbox";
-import { pendingSignOuts } from "../server/pushRegistration";
+import { pendingSignOuts, readGeneration } from "../server/pushRegistration";
 import { createAlerts, type Alerts } from "../push/alerts";
-import { clearAlertsAtSignOut, nativeAlerts } from "../push/nativeAlerts";
+import { clearAlertsAtSignOut, nativeAlerts, pushDevices } from "../push/nativeAlerts";
 import { useAlertReplies } from "../push/nativeReplies";
+import { createTappedReplies, type TappedReplies } from "../push/tappedReplies";
 import { cacheScope, createReadCache, views, type WorkspaceData } from "../server/workspaceData";
 import { pageTimings } from "../pages/pageTimings";
 import {
@@ -101,12 +102,14 @@ export interface AccountStores {
   readonly collections: WorkspaceCollections | null;
   /** Pages edited live, which end with their sign-in and workspace, as a running app does. */
   readonly livePages: ScopedEnds;
-  /** The sign-in's alerts on an iPhone, or null. */
+  /** The sign-in's alerts on this phone, or null. */
   readonly alerts: Alerts | null;
   readonly workspaceList: WorkspaceListStore | null;
   readonly cacheRows: CacheRows;
   /** The composers' unsent text, in kept.db; Sign out deletes it. */
   readonly drafts: DraftStore;
+  /** The unsent replies whose alerts were tapped, until their words are in those drafts. */
+  readonly tappedReplies: TappedReplies;
   /** Capture forms a session's end took down, in memory; Sign out clears them. */
   readonly unsentCaptures: UnsentCaptures;
   /** Each sketch's unsaved changes, in kept.db; Sign out deletes them. */
@@ -178,6 +181,9 @@ export function AccountProvider({ children }: { children: ReactNode }) {
   const [cache] = useState(() => createReadCache(cacheRows, pictureFiles));
   const [outbox] = useState(() => createOutbox({ store: kept }));
   const [drafts] = useState(() => createDraftStore({ store: kept, held: outbox.holding }));
+  const [tappedReplies] = useState(() =>
+    createTappedReplies({ outbox, drafts, generation: (of) => readGeneration(kept, of) }),
+  );
   const [unsentCaptures] = useState(createUnsentCaptures);
   const [sketchDrafts] = useState(() =>
     createSketchDrafts({ store: kept, held: outbox.holding, hasRoom: keptHasRoom }),
@@ -415,6 +421,14 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     [signIn, data, wakes, questions, notices, outbox],
   );
   useEffect(() => agents?.start(), [agents]);
+  useEffect(() => {
+    if (!agents) return;
+    // At once, not once the screens have heard: Android can hold their renders until the app is back.
+    const subscription = AppState.addEventListener("change", (next) =>
+      next === "active" ? agents.resume() : agents.pause(),
+    );
+    return () => subscription.remove();
+  }, [agents]);
   // The list covers only the workspaces that show, so a change to them reads it again.
   const showing =
     workspaces.status === "ready"
@@ -426,12 +440,12 @@ export function AccountProvider({ children }: { children: ReactNode }) {
 
   const alerts = useMemo(
     () =>
-      signIn && Platform.OS === "ios"
+      signIn
         ? createAlerts({
             signIn,
             store: kept,
             native: nativeAlerts,
-            environment: __DEV__ ? "sandbox" : "production",
+            devices: pushDevices,
             onWorkspaceMissing: () => list?.reload(),
           })
         : null,
@@ -456,8 +470,8 @@ export function AccountProvider({ children }: { children: ReactNode }) {
       alerts.stop();
     };
   }, [alerts]);
-  useEffect(() => (Platform.OS === "ios" ? clearAlertsAtSignOut(account) : undefined), [account]);
-  useAlertReplies(account, signIn, alerts, outbox);
+  useEffect(() => clearAlertsAtSignOut(account), [account]);
+  useAlertReplies(account, signIn, alerts, outbox, tappedReplies);
 
   // The actions keep one identity for the provider's life, so a screen that takes them doesn't render again with each
   // change here. Each reads the stores of the sign-in on screen, as the render it came from would; a stopped store
@@ -507,6 +521,7 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     workspaceList: list,
     cacheRows,
     drafts,
+    tappedReplies,
     unsentCaptures,
     sketchDrafts,
     pageDrafts,

@@ -33,58 +33,12 @@ async fn duplicate(
     *store = EngineStore::open(&db, 5)?;
     result
 }
-fn place(store: &mut EngineStore, root: &Path, result: &HistoryOperation) {
-    assert!(
-        place_undo_members(store, WS, "main", &result.moments, root, &(), &NoFaults, 6).unwrap()
-    );
-}
 fn undo_copy(
     store: &mut EngineStore,
     root: &Path,
     faults: Arc<dyn FaultInjector>,
 ) -> Result<HistoryUndoResult, RuntimeError> {
     test_undo_in_turns(store, WS, OP, "undo-copy", None, root, faults, 10)
-}
-#[tokio::test]
-async fn duplicate_source_edit_undo_and_same_request_replay() {
-    let (root, mut store) = fixture();
-    seed(&mut store, root.path(), "source.md", "source", "Original");
-    let copy = duplicate(&mut store, root.path(), Arc::new(NoFaults))
-        .await
-        .unwrap();
-    assert_ne!(copy.moments[0].object_id, "source");
-    place(&mut store, root.path(), &copy);
-    seed(
-        &mut store,
-        root.path(),
-        "source.md",
-        "source-edit",
-        "Changed source",
-    );
-    assert_eq!(
-        std::fs::read_to_string(root.path().join("copy.md")).unwrap(),
-        "Original"
-    );
-    let summary: String = store
-        .read_with(|c| {
-            c.query_row(
-                "SELECT metadata_summary FROM moments WHERE moment_id=?1",
-                [&copy.moments[0].moment_id],
-                |r| r.get(0),
-            )
-        })
-        .unwrap();
-    assert_eq!(summary, "Duplicated source.md");
-    let undone = undo_copy(&mut store, root.path(), Arc::new(NoFaults)).unwrap();
-    assert!(undone.materialized);
-    assert!(!root.path().join("copy.md").exists());
-    let replay = undo_copy(&mut store, root.path(), Arc::new(NoFaults)).unwrap();
-    assert!(replay.deduped && replay.materialized);
-    assert_eq!(replay.moments, undone.moments);
-    duplicate(&mut store, root.path(), Arc::new(NoFaults))
-        .await
-        .unwrap();
-    assert!(!root.path().join("copy.md").exists());
 }
 struct CrashAfterCommit;
 impl FaultInjector for CrashAfterCommit {

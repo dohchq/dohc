@@ -126,27 +126,50 @@ const LINEAGE = "sample";
  * has opened live.
  */
 export const samplePageOps: SampleOps = (name, args) =>
-  name !== "openPage"
-    ? undefined
-    : args.path === LIVE_PAGE
-      ? {
-          status: "ready",
-          objectId: OBJECT_ID,
-          lineageClaimId: LINEAGE,
-          ticket: "sample",
-          editorLimits: LIMITS,
-        }
-      : { status: "refused", reason: "live-document-without-lineage" };
+  name === "pagePeople"
+    ? { ok: true, people: [], more: 0 }
+    : name !== "openPage"
+      ? undefined
+      : args.path === LIVE_PAGE
+        ? {
+            status: "ready",
+            objectId: OBJECT_ID,
+            lineageClaimId: LINEAGE,
+            ticket: "sample",
+            editorLimits: LIMITS,
+          }
+        : { status: "refused", reason: "live-document-without-lineage" };
+
+/** Who has the packing list open: one more person at each read, so a test can tell how often it was read. */
+export function createSamplePeople(): SampleOps {
+  const people = ["Sam", "Maya", null, "Lee", "Ana"].map((name) => ({ name }));
+  let reads = 0;
+  return (name, args) =>
+    name === "pagePeople" && args.objectId === OBJECT_ID
+      ? { ok: true, people: people.slice(0, ++reads), more: 0 }
+      : undefined;
+}
 
 const hex = (bytes: ArrayBuffer) =>
   [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 
 /**
+ * An edit made elsewhere while the page is open. An edit made here brings it in sooner, so a test's typing is always
+ * under way when it comes.
+ */
+const ELSEWHERE = {
+  after: "the flat has a washer",
+  text: " and a dryer",
+  ms: 60_000,
+  soonMs: 2_000,
+};
+
+/**
  * The relay's side of the packing list's live connections, as the server's would take them: it welcomes the page,
  * grants it credit again for each frame it takes, sends the document the page lacks, and applies and acknowledges each
- * edit. The document and its edits outlive each connection.
+ * edit. The document and its edits outlive each connection. With `arrivals`, an edit also comes in from elsewhere.
  */
-export function createSampleRelay(workspaceId: string): OpenSocket {
+export function createSampleRelay(workspaceId: string, arrivals = false): OpenSocket {
   const doc = new Y.Doc();
   Y.applyUpdate(doc, fromBase64(PACKING_DOC));
   const binding: LiveObjectBinding = {
@@ -164,17 +187,80 @@ export function createSampleRelay(workspaceId: string): OpenSocket {
   const chunkBytes = policy.receive.maxFrameBytes - LIVE_FRAME_HEADER_BYTES - 16;
   let cursor = 0;
 
+  /** The update that puts `text` after `after` in the page, as another editor's typing would. */
+  function editElsewhere(after: string, text: string): Uint8Array | null {
+    const sequence = doc.getText("sequence");
+    const before = Y.encodeStateVector(doc);
+    let at = 0;
+    for (const { insert } of sequence.toDelta() as { insert: unknown }[]) {
+      const found = typeof insert === "string" ? insert.indexOf(after) : -1;
+      if (found >= 0) {
+        sequence.insert(at + found + after.length, text);
+        return Y.encodeStateAsUpdate(doc, before);
+      }
+      at += typeof insert === "string" ? insert.length : 1;
+    }
+    return null;
+  }
+
   return () => {
     const session = createLiveFrameSession("server", policy);
     const waiting: LiveFrame[] = [];
     let granted = { bytes: policy.maxQueuedBytes, frames: policy.maxQueuedFrames };
     let work = Promise.resolve();
+    let transferId = 0;
+    let arriving: ReturnType<typeof setTimeout> | undefined;
     const socket = new RelaySocket(
       (bytes) => {
         work = work.then(() => take(bytes)).catch(() => socket.end());
       },
-      () => session.close(),
+      () => {
+        clearTimeout(arriving);
+        session.close();
+      },
     );
+
+    let arrived = !arrivals;
+    function arriveIn(ms: number) {
+      clearTimeout(arriving);
+      if (arrived) return;
+      arriving = setTimeout(() => {
+        arrived = true;
+        work = work
+          .then(async () => {
+            const update = editElsewhere(ELSEWHERE.after, ELSEWHERE.text);
+            if (!update) return;
+            cursor += 1;
+            await transfer({ purpose: "applied-update", journalCursor: cursor }, update);
+            flush();
+          })
+          .catch(() => socket.end());
+      }, ms);
+    }
+
+    async function transfer(
+      begin:
+        | { purpose: "initial-sync"; appliedThroughJournalCursor: number }
+        | { purpose: "applied-update"; journalCursor: number },
+      bytes: Uint8Array,
+    ) {
+      const id = ++transferId;
+      const digest = hex(await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>));
+      waiting.push({
+        kind: "begin",
+        transferId: id,
+        totalBytes: bytes.length,
+        digest,
+        ...begin,
+      } as LiveFrameBegin);
+      for (let offset = 0; offset < bytes.length; offset += chunkBytes)
+        waiting.push({
+          kind: "chunk",
+          transferId: id,
+          offset,
+          bytes: bytes.subarray(offset, offset + chunkBytes),
+        });
+    }
 
     // Frames wait here for the page's credit, and go out in order.
     function flush() {
@@ -225,25 +311,12 @@ export function createSampleRelay(workspaceId: string): OpenSocket {
           },
           policy.receive,
         );
-        const digest = hex(await crypto.subtle.digest("SHA-256", sync as Uint8Array<ArrayBuffer>));
-        waiting.push({
-          kind: "begin",
-          purpose: "initial-sync",
-          transferId: 1,
-          totalBytes: sync.length,
-          digest,
-          appliedThroughJournalCursor: cursor,
-        });
-        for (let offset = 0; offset < sync.length; offset += chunkBytes)
-          waiting.push({
-            kind: "chunk",
-            transferId: 1,
-            offset,
-            bytes: sync.subarray(offset, offset + chunkBytes),
-          });
+        await transfer({ purpose: "initial-sync", appliedThroughJournalCursor: cursor }, sync);
+        arriveIn(ELSEWHERE.ms);
       } else if (begin.purpose === "submit-update") {
         Y.applyUpdate(doc, content);
         cursor += 1;
+        arriveIn(ELSEWHERE.soonMs);
         waiting.push({
           kind: "result",
           result: "success",

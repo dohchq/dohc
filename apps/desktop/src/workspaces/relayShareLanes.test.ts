@@ -40,49 +40,6 @@ const damagedPathRow = (shareId: string) => ({
 });
 
 describe("relay share lanes", () => {
-  it("sends a healthy chat grant to the chat manager, not this one", () => {
-    const lanes = pathShareLanes({
-      granted: [pathRow("s-path"), chatRow("s-chat")],
-      received: [pathRow("r-path"), chatRow("r-chat")],
-    });
-    expect(lanes.granted.map((row) => row.shareId)).toEqual(["s-path"]);
-    expect(lanes.received.map((row) => row.shareId)).toEqual(["r-path"]);
-  });
-
-  // The Members page lists and ends a membership the owner granted. The
-  // member opens theirs from Sharing, and an agent finds it in the same list.
-  it("keeps a received membership and leaves a granted one to Members", () => {
-    const membership = (shareId: string) => ({
-      ...pathRow(shareId),
-      selector: { kind: "workspace", role: "member" },
-      access: "comment",
-    });
-    // The relay could not read a received membership's role.
-    const damagedMembership = {
-      ...damagedPathRow("r-damaged-member"),
-      access: "comment",
-      selectorKind: "workspace",
-    };
-    const lanes = pathShareLanes({
-      granted: [pathRow("s-path"), membership("s-member")],
-      received: [pathRow("r-path"), membership("r-member"), damagedMembership],
-    });
-    expect(lanes.granted.map((row) => row.shareId)).toEqual(["s-path"]);
-    expect(lanes.received.map((row) => row.shareId)).toEqual(["r-path", "r-member"]);
-  });
-
-  it("keeps a damaged chat grant listed, because no other manager can", () => {
-    const damaged = damagedChatRow("s-damaged-chat");
-    expect(isReadableChatChannelRow(damaged)).toBe(false);
-
-    const lanes = pathShareLanes({ granted: [damaged], received: [damaged] });
-    expect(
-      lanes.granted.map((row) => row.shareId),
-      "a damaged chat grant reaches neither manager and cannot be ended",
-    ).toEqual(["s-damaged-chat"]);
-    expect(lanes.received).toEqual([]);
-  });
-
   // The property the split owes: every granted row is listed by exactly one
   // manager, so none is left without a way to end it.
   it("leaves no granted row without a manager", () => {

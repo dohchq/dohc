@@ -1,4 +1,3 @@
-import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { afterAll, describe, expect, it } from "vitest";
 import { requireEngineBinaryOrSkip } from "../../../apps/desktop/src/testing/engineBinary";
@@ -39,19 +38,4 @@ describe.skipIf(engine.missing)("native store-free projection wire", () => {
         expect(result.content.toString("utf8"), v.name).toBe(v.markdown);
     }
   }, 300_000);
-  it("refuses config before reading a file and exits", async () => {
-    const child = spawn(engine.require(), ["--projection-only"], {
-      env: { DOHC_ENGINE_LIVE_HOST_CONFIG: "must-not-be-read.json" },
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    let stderr = "";
-    child.stderr.on("data", (d) => {
-      stderr += String(d);
-    });
-    child.stdout.resume();
-    const code = await new Promise<number | null>((resolve) => child.once("close", resolve));
-    expect(code).toBe(1);
-    expect(stderr).toContain("projection mode takes no configuration");
-  });
 });

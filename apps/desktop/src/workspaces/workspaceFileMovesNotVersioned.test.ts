@@ -5,8 +5,6 @@ import { expect, it, vi } from "vitest";
 import { createTestScratch } from "./testTemp";
 import {
   deleteWorkspacePathByHand,
-  moveWorkspacePathByHand,
-  NotVersionedError,
   prepareDeleteWorkspacePathAs,
   prepareMoveWorkspacePathAs,
 } from "./workspaceFileMoves";
@@ -54,20 +52,6 @@ async function workspace(untracked: string[] | null) {
     capture.changePathsAs.mock.calls.length + capture.beginFileRename.mock.calls.length > 0;
   return { rootPath, capture, operation, options, asked, reachedCapture };
 }
-
-it("refuses the app's rename of a file the version does not track, naming it", async () => {
-  const f = await workspace(["Media/clip.mp4"]);
-  const moving = moveWorkspacePathByHand(
-    f.operation,
-    { fromPath: "Media/clip.mp4", toPath: "Media/renamed.mp4" },
-    person,
-    f.options,
-  );
-  await expect(moving).rejects.toBeInstanceOf(NotVersionedError);
-  await expect(moving).rejects.toMatchObject({ paths: ["Media/clip.mp4"] });
-  expect(f.reachedCapture()).toBe(false);
-  expect(existsSync(join(f.rootPath, "Media/clip.mp4"))).toBe(true);
-});
 
 it("refuses the app's delete until it is confirmed", async () => {
   const f = await workspace(["Media/clip.mp4"]);

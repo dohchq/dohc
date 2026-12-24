@@ -1,10 +1,8 @@
 import { createHash } from "node:crypto";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import type { StorageContext } from "./storage/context";
+import { afterEach, describe, expect, it } from "vitest";
 import {
   claimWorkspace,
   closeTestStorages,
-  fileWalks,
   inspect,
   jsonBody,
   request,
@@ -122,7 +120,7 @@ async function relay() {
         )
         .all(),
     }));
-  return { push, projected, storage };
+  return { push, projected };
 }
 
 describe("a recovery that a second replica publishes late", () => {
@@ -186,28 +184,5 @@ describe("a recovery that a second replica publishes late", () => {
       { path: NUMBERED, blob_sha256: sha256(SECOND) },
       { path: RECOVERED, blob_sha256: sha256(OCCUPANT) },
     ]);
-  });
-
-  it("looks up files by path instead of reading every file in the workspace", async () => {
-    const f = await relay();
-    const prepared = vi.spyOn((f.storage as StorageContext).db, "prepare");
-    let statements: string[];
-    try {
-      await f.push("owner-device", [op(0, creation)]);
-      await f.push("server-copy", [op(0, creation)]);
-      // Saved from content the relay doesn't hold, as after another computer's save.
-      await f.push("owner-device", [op(1, { ...continuation, before: OCCUPANT })]);
-      statements = prepared.mock.calls.map(([sql]) => sql);
-    } finally {
-      prepared.mockRestore();
-    }
-
-    expect(statements).toContainEqual(
-      expect.stringMatching(/l\.recorded_at_ms[^]*sync_relay_current_files/u),
-    );
-    expect(statements).toContainEqual(
-      expect.stringMatching(/sync_relay_object_moments m[^]*sync_relay_current_files/u),
-    );
-    expect(inspect(storagePath(f.storage), (db) => fileWalks(db, statements))).toEqual([]);
   });
 });

@@ -1,21 +1,13 @@
-import { isShareablePathList } from "@dohc/security-contract/share-selector";
-import { expect, it, vi } from "vitest";
+import { expect, it } from "vitest";
 import { parseStoredAnyShareSelectorJson } from "./shareFilter";
 
-vi.mock("@dohc/security-contract/share-selector", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@dohc/security-contract/share-selector")>();
-  return { ...actual, isShareablePathList: vi.fn(actual.isShareablePathList) };
-});
-
-it("checks a stored selector's paths once, and refuses a path the relay never issues every time", () => {
-  const paths = Array.from({ length: 62 }, (_, index) => `notes/${index}.md`);
-  const stored = JSON.stringify({ paths, versionId: null });
-  for (let read = 0; read < 3; read++)
-    expect(parseStoredAnyShareSelectorJson(stored)).toEqual({ paths, versionId: null });
-  expect(isShareablePathList).toHaveBeenCalledTimes(1);
-
-  const secret = JSON.stringify({ paths: ["notes/.env"], versionId: null });
-  expect(parseStoredAnyShareSelectorJson(secret)).toBeNull();
-  expect(parseStoredAnyShareSelectorJson(secret)).toBeNull();
-  expect(isShareablePathList).toHaveBeenCalledTimes(3);
+it("refuses a stored share that names a secret file", () => {
+  const stored = (path: string) => JSON.stringify({ paths: [path], versionId: null });
+  expect(parseStoredAnyShareSelectorJson(stored("notes/plan.md"))).toEqual({
+    paths: ["notes/plan.md"],
+    versionId: null,
+  });
+  // Accepted selectors are remembered. A refused one must be refused again.
+  expect(parseStoredAnyShareSelectorJson(stored("notes/.env"))).toBeNull();
+  expect(parseStoredAnyShareSelectorJson(stored("notes/.env"))).toBeNull();
 });

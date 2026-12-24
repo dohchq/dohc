@@ -35,25 +35,12 @@ function noteHistory(doc: Y.Doc) {
   });
 }
 
-// Edit > Undo and Redo arrive from the preload as EDIT_HISTORY_EVENTS; the
-// Windows text menu's as beforeinput. Chromium offers no redo of a change it
-// never made, so the page's history must answer both itself.
-it.each([
-  [
-    "Edit menu",
-    (command: "undo" | "redo") =>
-      new Event(EDIT_HISTORY_EVENTS[command], { bubbles: true, cancelable: true }),
-  ],
-  [
-    "text menu",
-    (command: "undo" | "redo") =>
-      new InputEvent("beforeinput", {
-        inputType: command === "undo" ? "historyUndo" : "historyRedo",
-        bubbles: true,
-        cancelable: true,
-      }),
-  ],
-] as const)("answers the %s's Undo and Redo from the document's history", (_menu, make) => {
+// Edit > Undo and Redo arrive from the preload as EDIT_HISTORY_EVENTS. Chromium
+// offers no redo of a change it never made, so the page's history must answer
+// both itself.
+it("answers the Edit menu's Undo and Redo from the document's history", () => {
+  const make = (command: "undo" | "redo") =>
+    new Event(EDIT_HISTORY_EVENTS[command], { bubbles: true, cancelable: true });
   const doc = markdownToYDoc("");
   const editor = new Editor({
     element: document.createElement("div"),

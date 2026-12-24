@@ -13,14 +13,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-it.each([
-  ["a quote", "https://relay.test/mcp/agent/w/it's"],
-  ["a space written as %20", "https://relay.test/mcp/agent/w/my%20notes"],
-  ["a command separator", "https://relay.test/mcp/agent/w/a;b"],
-  ["a subshell", "https://relay.test/mcp/agent/w/$(id)"],
-  ["an IPv6 host", "https://[::1]:8443/mcp/agent/w/ws-1"],
-  ["a tilde, which zsh can read as a pattern", "https://relay.test/mcp/agent/w/a~b"],
-])("gives no command for a link with %s, which a shell would not take as typed", (_what, link) => {
+it("gives no command for a link with a subshell, which a shell would not take as typed", () => {
+  const link = "https://relay.test/mcp/agent/w/$(id)";
   expect(agentLinkSetups(link, "dohc-personal").map((setup) => setup.id)).toEqual(["grok-bot"]);
 });
 

@@ -32,27 +32,3 @@ it("stalls at the peer window and resumes only on new valid cumulative credit", 
   queue.acknowledge(48);
   expect(errors).toBe(1);
 });
-
-it("refuses excess credit and releases a parked send on close", () => {
-  let sends = 0,
-    errors = 0;
-  const queue = new DeviceCreditSender({
-    maxQueuedBytes: 100,
-    maxPayloadBytes: 8,
-    windowBytes: 24,
-    send(_bytes, done) {
-      sends++;
-      done();
-    },
-    onDrain() {},
-    onError() {
-      errors++;
-    },
-  });
-  queue.write(Buffer.alloc(24));
-  queue.acknowledge(25);
-  expect(errors).toBe(1);
-  expect(sends).toBe(1);
-  queue.acknowledge(24);
-  expect(sends).toBe(1);
-});

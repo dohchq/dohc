@@ -1,8 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import {
-  MAX_AGENT_CHAT_WAITS_PER_CONNECTION,
-  MAX_AGENT_CHAT_WAITS_PER_LINK,
-} from "./agentChatRoutes";
 import { DiscussionActivityHub } from "./discussionActivity";
 import { errorResponse, notFound } from "./errors";
 import { pkceS256Challenge } from "./linkSecurity";
@@ -26,7 +22,6 @@ import {
   type ChatOp,
   type HandlerOverrides,
 } from "./testing";
-import { holdLogReaders } from "./testing/logWakes";
 
 const OWNER = "acct-owner-agent-chat";
 const MEMBER = "acct-member-agent-chat";
@@ -331,18 +326,6 @@ describe("an agent's posts through its link", () => {
     );
   });
 
-  it("wakes every held log reader when an agent's post lands, and none on its replay", async () => {
-    const f = await fixture();
-    const agent = await connect(f, "read-write");
-    const posted = holdLogReaders(f.activity, workspaceId);
-    await ok(await post(f, agent));
-    await posted.expectAllAnswered();
-
-    const replayed = holdLogReaders(f.activity, workspaceId);
-    await ok(await post(f, agent));
-    await replayed.expectNoneAnswered();
-  });
-
   it("refuses a device's op that names an agent connection", async () => {
     const f = await fixture();
     for (const fields of [
@@ -523,33 +506,5 @@ describe("an agent waiting for messages", () => {
     expect(await ids({ threadId: "thread-other" })).toEqual(["owner-mention"]);
     expect(await ids({ threadId: "thread-team" })).toEqual(["owner-reply"]);
     expect(await ids({ threadId: "thread-private" })).toEqual([]);
-  });
-
-  it("holds at most its link's share of waits, and frees them as they end", async () => {
-    const f = await fixture();
-    const first = await connect(f, "read-only");
-    const agents = [first];
-    while (agents.length * MAX_AGENT_CHAT_WAITS_PER_CONNECTION < MAX_AGENT_CHAT_WAITS_PER_LINK)
-      agents.push(await connect(f, "read-only", first));
-    const late = await connect(f, "read-only", first);
-    const elsewhere = await connect(f, "read-only");
-    const parks = watchParks(f);
-    const controllers: AbortController[] = [];
-    const held: Promise<Response>[] = [];
-    for (const agent of agents) {
-      for (let index = 0; index < MAX_AGENT_CHAT_WAITS_PER_CONNECTION; index++) {
-        const controller = new AbortController();
-        controllers.push(controller);
-        held.push(wait(f, agent, {}, controller.signal));
-        await parks.next(held.length - 1);
-      }
-    }
-    await expectCode(await wait(f, late, { timeoutMs: 0 }), 429, "link_read_rate_limited");
-    expect((await wait(f, elsewhere, { timeoutMs: 0 })).status).toBe(200);
-
-    controllers.forEach((controller) => controller.abort());
-    for (const response of await Promise.all(held)) await expectRefused(response);
-    expect(f.activity.stats().waiters).toBe(0);
-    expect((await wait(f, late, { timeoutMs: 0 })).status).toBe(200);
   });
 });

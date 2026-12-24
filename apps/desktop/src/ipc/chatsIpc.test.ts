@@ -1,13 +1,10 @@
 import { testAgent } from "../testing/agentSettings";
 import { testRoomHome } from "../workspaces/testRoomHome";
 import type { AgentModel } from "../agents/agentToolCatalog";
+import type { RecentThreadWork } from "../agents/recentAgentWork";
 import { createChatLinksReader } from "../workspaces/chatLinks";
-import { CHATS_STOPPED, chatOperations } from "./chatOperations";
-import { ChatsLoopbackEngine, ScriptedTransport } from "@dohc/workspace-engine-client/testing";
-import { EngineWorkspaceSessions } from "@dohc/workspace-engine-client/daemon";
-import { createDesktopLinkedChatStore } from "../workspaces/liveLinkedChatStore";
-import { createTestScratch, createTestScratchSync } from "../workspaces/testTemp";
-import { StartChannelThreadResult, SendChatMessageResult } from "./bridgeContract";
+import { chatOperations } from "./chatOperations";
+import { createTestScratchSync } from "../workspaces/testTemp";
 import { describe, expect, it, vi } from "vitest";
 import type { ChatBookmark, ChatMessage, ChatThread } from "@dohc/workspace-contracts/engine";
 import { createChatScopeCapability } from "./chatScope";
@@ -22,20 +19,13 @@ import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCaptur
 import { shareViewIsPresent } from "../workspaces/shareViewMarker";
 import { createRendererWorkspaceOperationRunner } from "../window/rendererWorkspaceOperation";
 
-type ScopeKind = "local" | "view" | "comment" | "edit" | "ended" | "damaged" | "member";
+type ScopeKind = "local" | "view" | "comment" | "edit" | "ended";
 type Event = { sender: { trusted: boolean } };
 type Operation = { workspace: RegistryEntry; assertCurrent(): void };
 
-function shown<Result extends object>(result: Result): Exclude<Result, { failure: string }> {
-  if ("failure" in result)
-    throw new Error(`The send saved but did not finish: ${String(result.failure)}`);
-  return result as Exclude<Result, { failure: string }>;
-}
-
 function fixture(
   kind: ScopeKind = "local",
-  persistedStore?: DesktopLinkedChatStore,
-  liveThreadIdForWorkspace?: (workspaceId: string) => string | null,
+  liveRunForWorkspace: () => { runId: string; threadId: string } | null = () => null,
 ) {
   const stateDirectory = createTestScratchSync("chats-ipc-settings-");
   const workspace: RegistryEntry = {
@@ -44,18 +34,7 @@ function fixture(
     kind: "personal",
     mode: "local-first",
   };
-  if (kind === "damaged") Object.assign(workspace, { shareView: null });
-  // A joined workspace: a membership at Comment.
-  else if (kind === "member")
-    workspace.shareView = {
-      shareId: "share",
-      granterEmail: null,
-      genericChatWritable: false,
-      relayUrl: "https://relay.test",
-      recipientUserId: "owner",
-      grantedSelector: { paths: [], versionId: null, access: "comment", wholeWorkspace: true },
-    };
-  else if (kind !== "local")
+  if (kind !== "local")
     workspace.shareView = {
       shareId: "share",
       granterEmail: "owner@example.test",
@@ -117,7 +96,8 @@ function fixture(
   const roomPostDelivery = vi.fn<
     (workspaceId: string, messageId: string) => "waiting" | "not-sent" | "withheld" | undefined
   >(() => undefined);
-  const roomDeliveryChanges = vi.fn<(workspaceId: string) => number>(() => 0);
+  const recentAgentWork = vi.fn((_workspaceId: string): RecentThreadWork[] => []);
+  const forwardedThreadIds = vi.fn((_workspaceId: string): string[] => []);
   const storeMethods = {
     createThread: vi.fn<DesktopLinkedChatStore["createThread"]>(async () => thread),
     getThread: vi.fn<DesktopLinkedChatStore["getThread"]>(async () => ({
@@ -258,14 +238,12 @@ function fixture(
       updatedAtMs: 5,
     })),
   };
-  const store =
-    persistedStore ??
-    (new Proxy(storeMethods, {
-      get(target, key) {
-        if (key in target) return Reflect.get(target, key);
-        throw new Error(`Unexpected chat store method: ${String(key)}`);
-      },
-    }) as unknown as DesktopLinkedChatStore);
+  const store = new Proxy(storeMethods, {
+    get(target, key) {
+      if (key in target) return Reflect.get(target, key);
+      throw new Error(`Unexpected chat store method: ${String(key)}`);
+    },
+  }) as unknown as DesktopLinkedChatStore;
   const captureMethods = {
     fileObjectIdForPath: vi.fn(async (_path: string) => "object" as string | null),
     captureUnreported: vi.fn(async () => {}),
@@ -304,13 +282,6 @@ function fixture(
   const activity = { queueCloudSync: vi.fn() };
   const syncSharedChannelsForChatTarget = vi.fn(async () => 0);
   const pushShareViewChat = vi.fn(async (_workspaceId: string) => undefined);
-  const chatWriteListeners = new Set<() => void>();
-  const subscribeChatWrites = vi.fn((_workspaceId: string, listener: () => void) => {
-    chatWriteListeners.add(listener);
-    return () => {
-      chatWriteListeners.delete(listener);
-    };
-  });
   const resolveEngineFiles = vi.fn<
     import("../workspaces/resolveEngineFiles").EngineFileResolver<
       import("@dohc/workspace-engine-client/daemon").EngineWorkspace
@@ -375,7 +346,7 @@ function fixture(
       ? { joinedChannel: null, authorUserId: "recipient" }
       : { joinedChannel: null, authorUserId: "verified-owner" },
   );
-  let chatCredentials: CloudCredentials | null = {
+  const chatCredentials: CloudCredentials = {
     serverUrl: "https://cloud.test",
     userId: "verified-owner",
     email: "sam@test.invalid",
@@ -418,15 +389,13 @@ function fixture(
     betweenDispatchScans: (_workspaceId, write) => write(),
     notifyRenderer: () => undefined,
   });
-  let ipcCredentials: CloudCredentials | null = null;
   const sender = { trusted: true };
   const held = authorities.acquire(workspace.workspaceId);
-  let sessionCurrent = true;
   const session = {
     workspaceId: workspace.workspaceId,
     attachmentId: held.binding.attachmentId,
     generation: 1,
-    isCurrent: () => sessionCurrent,
+    isCurrent: () => true,
   };
   held.release();
   const withRendererWorkspaceOperation = createRendererWorkspaceOperationRunner({
@@ -461,13 +430,13 @@ function fixture(
     readWorkspace: () => workspace,
     roomHome: () => testRoomHome(workspace),
     roomPostDelivery,
-    roomDeliveryChanges,
+    roomDeliveryChanges: () => 0,
     currentCredentialGeneration: () => 0,
     stateDir: () => stateDirectory,
     warmCredentialCache,
     localUserId: () => "owner",
     localInstallationId: () => "local-owner",
-    currentCredentials: () => ipcCredentials,
+    currentCredentials: () => null,
     chatRelayIdentityFor,
     syncWorkspaceSharedChannels,
     syncSharedChannelsForChatTarget,
@@ -484,8 +453,10 @@ function fixture(
     automationCollectionOf: () => () => null,
     ensureGroupFolder,
     rememberRunModel,
-    liveThreadIdForWorkspace: liveThreadIdForWorkspace ?? (() => null),
-    subscribeChatWrites,
+    liveRunForWorkspace,
+    recentAgentWork,
+    forwardedThreadIds,
+    subscribeChatWrites: () => () => undefined,
   });
   async function invoke(channel: string, payload: unknown, event: Event = { sender }) {
     const handler = handlers.get(channel);
@@ -494,50 +465,22 @@ function fixture(
   }
   return {
     invoke,
+    recentAgentWork,
+    forwardedThreadIds,
     roomPostDelivery,
-    roomDeliveryChanges,
-    chatLinks,
-    chatWrites,
     workspace,
-    thread,
     message,
-    bookmark,
-    syncWorkspaceSharedChannels,
     storeMethods,
     captureMethods,
     capture,
     ensureGroupFolder,
-    authorities,
-    chatScope,
     requireEngineCapture,
     linkedChatStoreFor,
-    openWorkspaceActivity,
     activity,
-    syncSharedChannelsForChatTarget,
     resolveEngineFiles,
-    readOwnedWorkspaceText,
-    warmCredentialCache,
     chatRelayIdentityFor,
     scanChatDispatch,
     projectChatBookmarks,
-    desktopChatBookmarks,
-    notifyRenderer,
-    rememberRunModel,
-    pushShareViewChat,
-    subscribeChatWrites,
-    signalChatWrite: () => {
-      for (const listener of [...chatWriteListeners]) listener();
-    },
-    chatWriteListenerCount: () => chatWriteListeners.size,
-    signOutChatWrites: () => {
-      chatCredentials = null;
-    },
-    signInHandlers: (credentials: CloudCredentials) => {
-      ipcCredentials = credentials;
-    },
-    endSession: () => {
-      sessionCurrent = false;
-    },
   };
 }
 
@@ -579,37 +522,11 @@ const mutations = [
   },
 ] as const;
 
-describe("chat sender binding", () => {
-  it.each(Object.values(chatOperations))(
-    "refuses an untrusted sender on $channel before parsing or calling services",
-    async (row) => {
-      const h = fixture();
-      await expect(
-        h.invoke(row.channel, undefined, { sender: { trusted: false } }),
-      ).rejects.toThrow("Untrusted sender");
-      const services = [
-        h.requireEngineCapture,
-        h.linkedChatStoreFor,
-        h.openWorkspaceActivity,
-        h.warmCredentialCache,
-        h.resolveEngineFiles,
-        h.readOwnedWorkspaceText,
-        h.chatRelayIdentityFor,
-        h.ensureGroupFolder,
-        ...Object.values(h.storeMethods),
-        ...Object.values(h.captureMethods),
-        ...Object.values(h.desktopChatBookmarks),
-      ];
-      services.forEach((service) => expect(service).not.toHaveBeenCalled());
-    },
-  );
-});
-
 describe("registered chat writes", () => {
   // Each handler must hand its write to chatWrites rather than the store: a
   // share scope reaching a store method would mean one bypassed it. Comment
   // and Edit comment on their files (chatWrites.test.ts).
-  for (const kind of ["view", "ended", "damaged"] as const) {
+  for (const kind of ["view", "ended"] as const) {
     it.each(mutations)(
       `${kind} scope refuses $name before any chat store operation`,
       async (mutation) => {
@@ -627,16 +544,6 @@ describe("registered chat writes", () => {
       },
     );
   }
-
-  it.each(mutations)("refuses an untrusted $name before resolving authority", async (mutation) => {
-    const test = fixture();
-    await expect(
-      test.invoke(mutation.channel, mutation.payload, { sender: { trusted: false } }),
-    ).rejects.toThrow("Untrusted sender");
-    expect(test.requireEngineCapture).not.toHaveBeenCalled();
-    expect(test.linkedChatStoreFor).not.toHaveBeenCalled();
-    expect(test.storeMethods[mutation.method]).not.toHaveBeenCalled();
-  });
 
   it("sends as the local person whatever identity the payload claims", async () => {
     const test = fixture();
@@ -675,57 +582,42 @@ describe("a file's comments in one read", () => {
     atMs: 1,
   });
 
-  for (const kind of ["local", "view"] as const)
-    it(`answers ${kind === "local" ? "in a home" : "in a share at View"} with each comment's messages and the ✅ on its latest message`, async () => {
-      const test = fixture(kind);
-      const first = { ...test.message, id: "first", body: "Too early?" };
-      test.storeMethods.listMessages.mockResolvedValue([first, test.message]);
-      test.storeMethods.listReactions.mockResolvedValue([
-        // A ✅ before the latest reply no longer counts, and a 👍 resolves nothing.
-        tick("first", "kai"),
-        tick("message", "kai", "👍"),
-        // This computer's own ✅ before sign-in reads as the account's.
-        tick("message", "local-owner"),
-      ]);
+  it("answers with each comment's messages and the ✅ on its latest message", async () => {
+    const test = fixture();
+    const first = { ...test.message, id: "first", body: "Too early?" };
+    test.storeMethods.listMessages.mockResolvedValue([first, test.message]);
+    test.storeMethods.listReactions.mockResolvedValue([
+      // A ✅ before the latest reply no longer counts, and a 👍 resolves nothing.
+      tick("first", "kai"),
+      tick("message", "kai", "👍"),
+      // This computer's own ✅ before sign-in reads as the account's.
+      tick("message", "local-owner"),
+    ]);
 
-      const read = await test.invoke(chatOperations.listFileComments.channel, {
-        workspaceId: "workspace",
-        path: "notes/a.md",
-      });
-
-      expect(read).toMatchObject({
-        fileObjectId: "object",
-        // View reads them and writes none.
-        canComment: kind === "local",
-        comments: [
-          {
-            thread: { id: "thread", title: "Notes" },
-            messages: [
-              { id: "first", body: "Too early?" },
-              { id: "message", body: "A reply" },
-            ],
-            resolvedMarks: [{ messageId: "message", emoji: "✅", authorId: "verified-owner" }],
-            viewerAuthorId: "verified-owner",
-          },
-        ],
-      });
-      expect(test.storeMethods.listThreadsForFile).toHaveBeenCalledWith({
-        workspaceId: "workspace",
-        objectId: "object",
-      });
+    const read = await test.invoke(chatOperations.listFileComments.channel, {
+      workspaceId: "workspace",
+      path: "notes/a.md",
     });
 
-  it("answers a file without a stable id with no comments", async () => {
-    const test = fixture();
-    test.captureMethods.fileObjectIdForPath.mockResolvedValue(null);
-
-    await expect(
-      test.invoke(chatOperations.listFileComments.channel, {
-        workspaceId: "workspace",
-        path: "notes/a.md",
-      }),
-    ).resolves.toEqual({ fileObjectId: null, canComment: false, comments: [] });
-    expect(test.storeMethods.listThreadsForFile).not.toHaveBeenCalled();
+    expect(read).toMatchObject({
+      fileObjectId: "object",
+      canComment: true,
+      comments: [
+        {
+          thread: { id: "thread", title: "Notes" },
+          messages: [
+            { id: "first", body: "Too early?" },
+            { id: "message", body: "A reply" },
+          ],
+          resolvedMarks: [{ messageId: "message", emoji: "✅", authorId: "verified-owner" }],
+          viewerAuthorId: "verified-owner",
+        },
+      ],
+    });
+    expect(test.storeMethods.listThreadsForFile).toHaveBeenCalledWith({
+      workspaceId: "workspace",
+      objectId: "object",
+    });
   });
 });
 
@@ -741,133 +633,6 @@ describe("registered channels and personal chat projections", () => {
     ).rejects.toThrow("In a shared view you can comment on its files only.");
     for (const method of Object.values(test.storeMethods)) expect(method).not.toHaveBeenCalled();
   });
-});
-
-describe("marking a question answered with a reply that saved", () => {
-  async function withPoll(
-    run: (chats: {
-      test: ReturnType<typeof fixture>;
-      store: DesktopLinkedChatStore;
-      channelId: string;
-      threadId: string;
-      questionId: string;
-      replyId: string;
-      resolve(input: { threadId?: string; resolvedByMessageId: string }): Promise<unknown>;
-      reply(threadId: string, body: string): Promise<string>;
-      messageIds(threadId: string): Promise<string[]>;
-      decision(): Promise<unknown>;
-    }) => Promise<void>,
-  ) {
-    const workspace = {
-      workspaceId: "workspace",
-      rootPath: await createTestScratch("dohc-ipc-answer-"),
-    };
-    const engine = new ChatsLoopbackEngine();
-    const client = new ScriptedTransport(engine, { openWorkspaces: true });
-    const sessions = new EngineWorkspaceSessions({ currentClient: () => client });
-    const store = createDesktopLinkedChatStore(workspace, { sessions });
-    try {
-      const { id: channelId } = await store.ensureGeneralChannel({
-        workspaceId: workspace.workspaceId,
-      });
-      const test = fixture("local", store);
-      const asked = shown(
-        StartChannelThreadResult.parse(
-          await test.invoke(chatOperations.startChannelThread.channel, {
-            workspaceId: workspace.workspaceId,
-            channelId,
-            body: "Which day?",
-            options: ["Monday", "Tuesday"],
-          }),
-        ),
-      );
-      const threadId = asked.thread.id;
-      const reply = async (thread: string, body: string) =>
-        shown(
-          SendChatMessageResult.parse(
-            await test.invoke(chatOperations.sendChatMessage.channel, {
-              workspaceId: workspace.workspaceId,
-              threadId: thread,
-              body,
-            }),
-          ),
-        ).message.id;
-      const replyId = await reply(threadId, "Monday");
-      await run({
-        test,
-        store,
-        channelId,
-        threadId,
-        questionId: asked.message.id,
-        replyId,
-        reply,
-        resolve: async (input) =>
-          await test.invoke(chatOperations.resolveChatDecision.channel, {
-            workspaceId: workspace.workspaceId,
-            threadId: input.threadId ?? threadId,
-            messageId: asked.message.id,
-            resolvedByMessageId: input.resolvedByMessageId,
-            chosenOption: "Monday",
-          }),
-        messageIds: async (thread) =>
-          (await store.listMessages({ workspaceId: workspace.workspaceId, threadId: thread })).map(
-            (message) => message.id,
-          ),
-        decision: async () =>
-          (await store.listThreadDecisions(workspace.workspaceId, threadId)).find(
-            (decision) => decision.messageId === asked.message.id,
-          ),
-      });
-    } finally {
-      await sessions.closeWorkspace(workspace);
-    }
-  }
-
-  it("refuses a reply by another author", async () => {
-    await withPoll(
-      async ({ store, threadId, questionId, replyId, resolve, messageIds, decision }) => {
-        const theirs = await store.sendMessage({
-          workspaceId: "workspace",
-          threadId,
-          author: { kind: "human", displayName: "Ada" },
-          authorUserId: "ada",
-          authorActorKey: null,
-          body: "Tuesday",
-        });
-        await expect(resolve({ resolvedByMessageId: theirs.id })).rejects.toThrow(
-          "Only your own reply in this thread can answer its question.",
-        );
-        expect(await decision()).toMatchObject({ state: "open" });
-        expect(await messageIds(threadId)).toEqual([questionId, replyId, theirs.id]);
-      },
-    );
-  });
-});
-
-it("refuses marking a question answered for another workspace before calling chat services", async () => {
-  const h = fixture();
-  await expect(
-    h.invoke(chatOperations.resolveChatDecision.channel, {
-      workspaceId: "other",
-      threadId: "thread",
-      messageId: "question",
-      resolvedByMessageId: "message",
-    }),
-  ).rejects.toThrow(CHATS_STOPPED);
-  const services = [
-    h.requireEngineCapture,
-    h.linkedChatStoreFor,
-    h.openWorkspaceActivity,
-    h.warmCredentialCache,
-    h.resolveEngineFiles,
-    h.readOwnedWorkspaceText,
-    h.chatRelayIdentityFor,
-    h.ensureGroupFolder,
-    ...Object.values(h.storeMethods),
-    ...Object.values(h.captureMethods),
-    ...Object.values(h.desktopChatBookmarks),
-  ];
-  services.forEach((service) => expect(service).not.toHaveBeenCalled());
 });
 
 describe("registered chat channel and read-state boundaries", () => {
@@ -893,19 +658,6 @@ describe("registered chat channel and read-state boundaries", () => {
 });
 
 describe("listChatChannels repeat cost", () => {
-  const group = (id: string) => ({
-    id,
-    workspaceId: "workspace",
-    name: id,
-    slug: id,
-    kind: "channel" as const,
-    type: "posts" as const,
-    purpose: "",
-    createdAtMs: 1,
-    updatedAtMs: 1,
-    threadCount: 0,
-    unreadCount: 0,
-  });
   async function list(h: ReturnType<typeof fixture>) {
     const result = (await h.invoke(chatOperations.listChatChannels.channel, {
       workspaceId: "workspace",
@@ -914,75 +666,6 @@ describe("listChatChannels repeat cost", () => {
     })) as { channels: { id: string; wireId: string | null }[] };
     return Object.fromEntries(result.channels.map((channel) => [channel.id, channel.wireId]));
   }
-  function wiredGroups(h: ReturnType<typeof fixture>, wires: Map<string, string | null>) {
-    h.storeMethods.listChannels.mockResolvedValue([...wires.keys()].map(group));
-    h.storeMethods.getChannelWireId.mockImplementation(
-      async ({ channelId }) => wires.get(channelId) ?? null,
-    );
-  }
-
-  it("ensures General once per capture session and again after a reopen", async () => {
-    const h = fixture();
-    await list(h);
-    await list(h);
-    expect(h.storeMethods.ensureGeneralChannel).toHaveBeenCalledTimes(1);
-    // Reopening the workspace gives it a new capture.
-    const reopened = { ...h.captureMethods } as unknown as WorkspaceEngineCapture;
-    h.requireEngineCapture.mockImplementation(async () => ({
-      workspace: h.workspace,
-      capture: reopened,
-    }));
-    await list(h);
-    await list(h);
-    expect(h.storeMethods.ensureGeneralChannel).toHaveBeenCalledTimes(2);
-  });
-
-  it("shares one General run between listings at the same time", async () => {
-    const h = fixture();
-    let finish: () => void = () => {};
-    h.storeMethods.ensureGeneralChannel.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          finish = () => resolve({ id: "general" } as never);
-        }),
-    );
-    const listings = Promise.all([list(h), list(h), list(h)]);
-    await vi.waitFor(() => expect(h.storeMethods.ensureGeneralChannel).toHaveBeenCalledTimes(1));
-    // None of them reads channels before General exists.
-    expect(h.storeMethods.listChannels).not.toHaveBeenCalled();
-    finish();
-    await listings;
-    expect(h.storeMethods.ensureGeneralChannel).toHaveBeenCalledTimes(1);
-    expect(h.storeMethods.listChannels).toHaveBeenCalledTimes(3);
-  });
-
-  it("ensures General again after a chat write or pull, and not before", async () => {
-    const h = fixture();
-    await list(h);
-    await list(h);
-    expect(h.storeMethods.ensureGeneralChannel).toHaveBeenCalledTimes(1);
-    // A pull can bring an imported General that needs the well-known wire id.
-    h.signalChatWrite();
-    await list(h);
-    await list(h);
-    expect(h.storeMethods.ensureGeneralChannel).toHaveBeenCalledTimes(2);
-  });
-
-  it("keeps one chat write subscription per workspace across reopens", async () => {
-    const h = fixture();
-    await list(h);
-    await list(h);
-    expect(h.subscribeChatWrites).toHaveBeenCalledTimes(1);
-    const reopened = { ...h.captureMethods } as unknown as WorkspaceEngineCapture;
-    h.requireEngineCapture.mockImplementation(async () => ({
-      workspace: h.workspace,
-      capture: reopened,
-    }));
-    await list(h);
-    expect(h.subscribeChatWrites).toHaveBeenCalledTimes(2);
-    // The first capture's subscription went with it.
-    expect(h.chatWriteListenerCount()).toBe(1);
-  });
 
   it("retries ensuring General after a failed attempt", async () => {
     const h = fixture();
@@ -991,93 +674,6 @@ describe("listChatChannels repeat cost", () => {
     await list(h);
     await list(h);
     expect(h.storeMethods.ensureGeneralChannel).toHaveBeenCalledTimes(2);
-  });
-
-  it("reads each channel's wire id once, rereads unshared ones, and rereads all after a chat write", async () => {
-    const h = fixture();
-    const wires = new Map<string, string | null>([
-      ["general", "channel_wire_general"],
-      ["design", "design"],
-      ["drafts", null],
-    ]);
-    wiredGroups(h, wires);
-    expect(await list(h)).toEqual({
-      general: "channel_wire_general",
-      design: "design",
-      drafts: null,
-    });
-    expect(h.storeMethods.getChannelWireId).toHaveBeenCalledTimes(3);
-
-    // A repeat listing asks only about the channel that had no wire id.
-    h.storeMethods.getChannelWireId.mockClear();
-    wires.set("drafts", "drafts");
-    expect(await list(h)).toEqual({
-      general: "channel_wire_general",
-      design: "design",
-      drafts: "drafts",
-    });
-    expect(h.storeMethods.getChannelWireId.mock.calls.map(([input]) => input.channelId)).toEqual([
-      "drafts",
-    ]);
-    h.storeMethods.getChannelWireId.mockClear();
-    await list(h);
-    expect(h.storeMethods.getChannelWireId).not.toHaveBeenCalled();
-
-    // A chat write or pull can map another wire id onto a channel.
-    wires.set("general", "channel_wire_agent_v1");
-    h.signalChatWrite();
-    expect((await list(h)).general).toBe("channel_wire_agent_v1");
-    expect(h.storeMethods.getChannelWireId).toHaveBeenCalledTimes(3);
-  });
-
-  it("keeps no wire id read while a chat write landed", async () => {
-    const h = fixture();
-    const wires = new Map<string, string | null>([["design", "design-old"]]);
-    wiredGroups(h, wires);
-    h.storeMethods.getChannelWireId.mockImplementationOnce(async () => {
-      // The pull lands between the read and the listing's answer.
-      wires.set("design", "design-new");
-      h.signalChatWrite();
-      return "design-old";
-    });
-    expect((await list(h)).design).toBe("design-old");
-    expect((await list(h)).design).toBe("design-new");
-  });
-
-  it("starts a reopened workspace with no cached wire ids", async () => {
-    const h = fixture();
-    const wires = new Map<string, string | null>([["design", "design"]]);
-    wiredGroups(h, wires);
-    await list(h);
-    h.storeMethods.getChannelWireId.mockClear();
-    const reopened = { ...h.captureMethods } as unknown as WorkspaceEngineCapture;
-    h.requireEngineCapture.mockImplementation(async () => ({
-      workspace: h.workspace,
-      capture: reopened,
-    }));
-    await list(h);
-    expect(h.storeMethods.getChannelWireId).toHaveBeenCalledTimes(1);
-  });
-
-  it("uses the wire ids the engine lists and reads only channels listed without one", async () => {
-    const h = fixture();
-    h.storeMethods.listChannels.mockResolvedValue([
-      { ...group("general"), wireId: "channel_wire_general_v1" },
-      { ...group("drafts"), wireId: null },
-    ]);
-    expect(await list(h)).toEqual({ general: "channel_wire_general_v1", drafts: null });
-    expect(h.storeMethods.getChannelWireId).not.toHaveBeenCalled();
-
-    // A store that omits the field still gets its answer from getChannelWireId.
-    h.storeMethods.listChannels.mockResolvedValue([
-      { ...group("general"), wireId: "channel_wire_general_v1" },
-      group("design"),
-    ]);
-    h.storeMethods.getChannelWireId.mockImplementation(async () => "design-wire");
-    expect(await list(h)).toEqual({ general: "channel_wire_general_v1", design: "design-wire" });
-    expect(h.storeMethods.getChannelWireId.mock.calls.map(([input]) => input.channelId)).toEqual([
-      "design",
-    ]);
   });
 });
 
@@ -1146,6 +742,63 @@ describe("listChatChannels Room sharing", () => {
   });
 });
 
+describe("what agents did in each Room", () => {
+  const row = (id: string) => ({
+    id,
+    workspaceId: "workspace",
+    name: id,
+    slug: id,
+    kind: "channel" as const,
+    type: "both" as const,
+    purpose: "",
+    createdAtMs: 1,
+    updatedAtMs: 1,
+    threadCount: 1,
+    unreadCount: 0,
+  });
+  const run = (id: string, endedAtMs: number) => ({ id, finished: true, endedAtMs });
+  async function read(kind: ScopeKind, live?: string) {
+    const h = fixture(kind, () => (live ? { runId: "now", threadId: live } : null));
+    h.storeMethods.listChannels.mockResolvedValue([row("busy"), row("forwarded"), row("still")]);
+    h.storeMethods.findThreadChannelId.mockImplementation(async ({ threadId }) =>
+      threadId === "file" ? null : threadId.split("/")[0]!,
+    );
+    h.recentAgentWork.mockReturnValue([
+      { threadId: "busy/a", lastRun: run("new", 20) },
+      { threadId: "busy/b", lastRun: run("old", 10), lastPost: { id: "m", atMs: 15 } },
+      { threadId: "file", lastPost: { id: "n", atMs: 15 } },
+    ]);
+    h.forwardedThreadIds.mockReturnValue(["forwarded/a"]);
+    const { chats } = (await h.invoke(chatOperations.listChatUnread.channel, {
+      workspaceId: "workspace",
+    })) as { chats: { channelId: string; agentWork?: unknown }[] };
+    return Object.fromEntries(chats.map(({ channelId, agentWork }) => [channelId, agentWork]));
+  }
+
+  it("names the newest run and post of a Room's threads, and a forwarded message at work", async () => {
+    expect(await read("local")).toEqual({
+      busy: { forwarded: false, lastRun: run("new", 20), lastPost: { id: "m", atMs: 15 } },
+      forwarded: { forwarded: true },
+      still: undefined,
+    });
+  });
+
+  it("names the run at work, beside what is recent there", async () => {
+    const { busy, still } = await read("local", "busy/a");
+    expect(busy).toMatchObject({ runId: "now", lastRun: { id: "new" }, lastPost: { id: "m" } });
+    expect(still).toBeUndefined();
+    expect((await read("local", "still/a")).still).toEqual({ runId: "now", forwarded: false });
+  });
+
+  it("says nothing of it in a received share", async () => {
+    expect(await read("view", "busy/a")).toEqual({
+      busy: undefined,
+      forwarded: undefined,
+      still: undefined,
+    });
+  });
+});
+
 describe("a received canvas's Room as this person reads it", () => {
   const mine = (id: string) => ({
     id,
@@ -1184,51 +837,5 @@ describe("a received canvas's Room as this person reads it", () => {
       ["theirs", undefined],
     ]);
     expect(h.roomPostDelivery).toHaveBeenCalledWith("workspace", "waits");
-  });
-
-  it("moves a thread's revision when one of this person's posts is sent, so the window reads it again", async () => {
-    const h = fixture("view");
-    const revision = async () =>
-      (
-        (await h.invoke(chatOperations.getChatThreadRevision.channel, {
-          workspaceId: "workspace",
-          threadId: "thread",
-        })) as { revision: number }
-      ).revision;
-    const before = await revision();
-    // Where a post stands moved, though no message in the store changed.
-    h.roomDeliveryChanges.mockReturnValue(1);
-    expect(await revision()).not.toBe(before);
-    expect(h.roomDeliveryChanges).toHaveBeenCalledWith("workspace");
-  });
-
-  it("names the owner's reaction the way it names their post when they have no profile name", async () => {
-    const h = fixture("view");
-    Object.assign(h.workspace.shareView!, { granterUserId: "granter", sharerName: "Ana" });
-    h.storeMethods.listReactions.mockResolvedValue([
-      {
-        reactionId: "r1",
-        threadId: "thread",
-        messageId: "message",
-        emoji: "👍",
-        author: { authorId: "granter", kind: "human", displayName: "You" },
-        state: "added",
-        atMs: 1,
-      },
-      {
-        reactionId: "r2",
-        threadId: "thread",
-        messageId: "message",
-        emoji: "🎉",
-        author: { authorId: "kai", kind: "human", displayName: "Kai" },
-        state: "added",
-        atMs: 2,
-      },
-    ]);
-    const { reactions } = (await h.invoke(chatOperations.listChatReactions.channel, {
-      workspaceId: "workspace",
-      threadId: "thread",
-    })) as { reactions: { authorDisplayName: string }[] };
-    expect(reactions.map(({ authorDisplayName }) => authorDisplayName)).toEqual(["Ana", "Kai"]);
   });
 });

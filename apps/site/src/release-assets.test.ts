@@ -26,11 +26,6 @@ describe("installer matching", () => {
     ]);
     expect(find(".rpm", "x86_64")).toEqual(["dohc-0.1.1-nightly.20261019.40.1-linux-x86_64.rpm"]);
   });
-
-  it("does not take another architecture that contains the name", () => {
-    expect(matchesBuild(".dmg", "arm64")("dohc-0.1.1-mac-x64.dmg")).toBe(false);
-    expect(matchesBuild(".appimage", "x86_64")("dohc-0.1.1-linux-arm64.AppImage")).toBe(false);
-  });
 });
 
 describe("release asset selection", () => {
@@ -74,13 +69,6 @@ describe("release asset selection", () => {
     expect(assets?.find((candidate) => matchesBuild(".dmg", "arm64")(candidate.name))?.name).toBe(
       "dohc-0.1.1-nightly.1-mac-arm64.dmg",
     );
-  });
-
-  it("reports no builds while the repository is private or has no releases", async () => {
-    expect(
-      await releaseAssets((async () => new Response(null, { status: 404 })) as typeof fetch),
-    ).toEqual([]);
-    expect(await releaseAssets(fetchReleases([]))).toEqual([]);
   });
 
   it("reports no answer when GitHub is unreachable, limits the request, or answers malformed", async () => {

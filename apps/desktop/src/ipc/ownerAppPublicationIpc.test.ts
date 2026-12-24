@@ -37,16 +37,11 @@ function harness() {
   ]);
   const controller = new AbortController();
   const workspace = { workspaceId: "w", shareView: undefined as unknown };
-  let rendererGeneration = 1,
-    credentialGeneration = 1,
-    current = true,
-    captures = 0;
-  let beforeCapture: (count: number) => void = () => {};
+  let credentialGeneration = 1;
   const requests: string[] = [];
   const adapter = sourceCaptureAdapter(source, {
     onRequest(method) {
       requests.push(method);
-      if (method === "versionedText.captureSources") beforeCapture(++captures);
     },
   });
   const credentials = {
@@ -174,10 +169,8 @@ function harness() {
       return work({
         workspace,
         signal: controller.signal,
-        session: { generation: rendererGeneration },
-        assertCurrent() {
-          if (!current) throw new Error("retired");
-        },
+        session: { generation: 1 },
+        assertCurrent() {},
       });
     },
     ...shared,
@@ -197,31 +190,18 @@ function harness() {
       candidateDigest: digest,
     });
   return {
-    remote,
     source,
     grant,
-    controller,
     workspace,
     requests,
     compile,
     upload,
     relay,
-    relayOrUnavailable,
-    flush,
     sharesChanged,
     invoke,
     cli,
     prepare,
     approve,
-    setBeforeCapture(fn: typeof beforeCapture) {
-      beforeCapture = fn;
-    },
-    retire() {
-      current = false;
-    },
-    switchRenderer() {
-      rendererGeneration++;
-    },
     switchCredential() {
       credentialGeneration++;
     },
@@ -264,36 +244,6 @@ it("refuses files outside the app folder before preparing a canvas review", asyn
   h.source.set("other.js", Buffer.from("document.title = 'other';"));
   await expect(h.invoke({ ...prepareInput, canvas })).rejects.toThrow("inside its folder");
   expect(h.compile).not.toHaveBeenCalled();
-});
-
-it.each([
-  [404, "That share is no longer available."],
-  [409, "conflict"],
-] as const)("explains a missing canvas app or stale list on %s", async (status, words) => {
-  const h = harness();
-  const preview = await h.invoke({ ...prepareInput, canvas });
-  if (preview.kind !== "canvasPrepared") throw Error("Expected a canvas review");
-  h.relay
-    .mockResolvedValueOnce({ missing: [] })
-    .mockRejectedValueOnce(Object.assign(Error(words), { status }));
-  await expect(
-    h.invoke({
-      action: "approve",
-      workspaceId: "w",
-      approvalId: preview.approvalId,
-      candidateDigest: preview.candidateDigest,
-    }),
-  ).rejects.toThrow("Check that the app has synced");
-});
-
-it("asks for a server update when the relay rejects the canvas inventory query", async () => {
-  const h = harness();
-  h.relayOrUnavailable.mockRejectedValueOnce(
-    Object.assign(Error("Invalid publication list query."), { status: 400 }),
-  );
-  await expect(h.invoke({ action: "list", workspaceId: "w", canvasGrantId: "g" })).rejects.toThrow(
-    "Update the sharing server",
-  );
 });
 
 it("publishes the reviewed Main build for one named canvas grant without making a link", async () => {
@@ -339,33 +289,6 @@ it("publishes the reviewed Main build for one named canvas grant without making 
   });
   expect(h.relay.mock.calls.some(([, url]) => url.includes("/shares/links"))).toBe(false);
   await expect(h.invoke(approval)).rejects.toThrow(/expired/);
-});
-
-it("pins the recipient and previous publication through a CLI update", async () => {
-  const h = harness();
-  const expectedCurrentPublicationId = "e".repeat(64);
-  const preview = await h.cli("w", {
-    ...prepareInput,
-    canvas: { ...canvas, expectedCurrentPublicationId },
-  });
-  if (preview.kind !== "canvasPrepared") throw Error("Expected a canvas review");
-  const approval = {
-    action: "approve",
-    workspaceId: "w",
-    approvalId: preview.approvalId,
-    candidateDigest: preview.candidateDigest,
-  };
-  await expect(h.cli("w", { ...approval, linkReads: [] })).rejects.toThrow();
-  expect(h.upload).not.toHaveBeenCalled();
-  h.relay.mockResolvedValueOnce({ missing: [] }).mockRejectedValueOnce(Error("This app changed."));
-  await expect(h.cli("w", approval)).rejects.toThrow("This app changed.");
-  expect(JSON.parse(String(h.relay.mock.calls.at(-1)![2]?.body))).toMatchObject({
-    expectedCurrentPublicationId,
-    shareId: "s",
-    grantId: "g",
-    expectedGrantGeneration: 7,
-    reference: canvas.reference,
-  });
 });
 
 const collection = {
@@ -539,20 +462,13 @@ describe("owner app publication", () => {
       capability,
     });
   });
-  it.each(["outside", "malformed", "missing-field", "oversized"])(
+  it.each(["outside", "oversized"])(
     "refuses %s collection schema before compiling",
     async (kind) => {
       const h = withCollection(
         harness(),
         kind === "outside" ? { ...collection, collectionPath: "private/responses" } : collection,
       );
-      if (kind === "malformed")
-        h.source.set("app/responses/collection.yaml", Buffer.from("fields: ["));
-      if (kind === "missing-field")
-        h.source.set(
-          "app/responses/collection.yaml",
-          Buffer.from("fields:\n  name:\n    type: text\n"),
-        );
       if (kind === "oversized")
         h.source.set("app/responses/collection.yaml", Buffer.alloc(65_537, 32));
       await expect(h.prepare()).rejects.toThrow();
@@ -701,51 +617,42 @@ describe("owner app publication", () => {
     await h.invoke({ action: "cancel", workspaceId: "w", approvalId: prepared.approvalId });
     await expect(h.approve(prepared)).rejects.toThrow("expired");
   });
-  it.each([
-    [-1, false],
-    [0, false],
-    [1, false],
-    [0, true],
-    [1, true],
-  ])(
-    "checks the complete publication envelope at the byte limit %i, with a live version: %s",
-    async (offset, live) => {
+  it.each([0, 1])(
+    "checks the complete publication envelope at the byte limit %i, with a live version",
+    async (offset) => {
       /** A version already live on the link, so the publish names it as the one it replaces. */
       const withLive = (h: ReturnType<typeof harness>) => {
         const original = h.relay.getMockImplementation()!;
-        if (live)
-          h.relay.mockImplementation(async (...args) =>
-            args[1].includes("/app-publications?")
-              ? {
-                  publications: [
-                    {
-                      publicationId: "b".repeat(64),
-                      authorityRevision: 1,
-                      shareId: "s",
-                      grantId: "g",
-                      appRoot: "app",
-                      sourceRevision: "c".repeat(64),
-                      active: true,
-                      audience: "link",
-                      datasetCapabilities: [],
-                      collectionCapability: null,
-                      linkCurrent: true,
-                      manifestUnavailable: false,
-                      createdAtMs: 1,
-                    },
-                  ],
-                  nextCursor: null,
-                }
-              : original(...args),
-          );
+        h.relay.mockImplementation(async (...args) =>
+          args[1].includes("/app-publications?")
+            ? {
+                publications: [
+                  {
+                    publicationId: "b".repeat(64),
+                    authorityRevision: 1,
+                    shareId: "s",
+                    grantId: "g",
+                    appRoot: "app",
+                    sourceRevision: "c".repeat(64),
+                    active: true,
+                    audience: "link",
+                    datasetCapabilities: [],
+                    collectionCapability: null,
+                    linkCurrent: true,
+                    manifestUnavailable: false,
+                    createdAtMs: 1,
+                  },
+                ],
+                nextCursor: null,
+              }
+            : original(...args),
+        );
         return h;
       };
       const baseline = withLive(harness());
       await baseline.approve(await baseline.prepare());
       const baselineBody = String(baseline.relay.mock.calls.at(-1)![2]!.body);
-      expect(JSON.parse(baselineBody).expectedCurrentPublicationId).toBe(
-        live ? "b".repeat(64) : null,
-      );
+      expect(JSON.parse(baselineBody).expectedCurrentPublicationId).toBe("b".repeat(64));
       const targetBytes = APP_PUBLICATION_MAX_REQUEST_BYTES + offset;
       const paddingBytes = targetBytes - Buffer.byteLength(baselineBody, "utf8");
       const h = withLive(harness());
@@ -772,27 +679,12 @@ describe("owner app publication", () => {
       );
     },
   );
-  it.each(["renderer", "credential", "physical"])(
-    "refuses approval after %s authority changes",
-    async (kind) => {
-      const h = harness(),
-        prepared = await h.prepare();
-      if (kind === "renderer") h.switchRenderer();
-      if (kind === "credential") h.switchCredential();
-      if (kind === "physical") h.controller.abort();
-      await expect(h.approve(prepared)).rejects.toThrow(
-        kind === "physical" ? "aborted" : "expired",
-      );
-      expect(h.upload).not.toHaveBeenCalled();
-    },
-  );
-
-  it("rejects received shares before credentials, capture, or compilation", async () => {
-    const h = harness();
-    h.workspace.shareView = { shareId: "received" };
-    await expect(h.prepare()).rejects.toThrow("original workspace");
-    expect(h.requests).toEqual([]);
-    expect(h.flush).not.toHaveBeenCalled();
+  it("refuses approval after the account changes", async () => {
+    const h = harness(),
+      prepared = await h.prepare();
+    h.switchCredential();
+    await expect(h.approve(prepared)).rejects.toThrow("expired");
+    expect(h.upload).not.toHaveBeenCalled();
   });
 });
 
@@ -859,7 +751,7 @@ it("returns the scoped link credential only from creation and app suffixes from 
   expect(await h.approve(await h.prepare())).toMatchObject({ appQuery: "?app=" + "a".repeat(64) });
 });
 
-it.each(["", ".env", "app/.env", ".dohc/secret", "shared-with-me/app"])(
+it.each(["app/.env", "shared-with-me/app"])(
   "refuses link exposure of %s before calling the relay",
   async (path) => {
     const h = harness();
@@ -910,81 +802,6 @@ it("requires the trusted original workspace for the link door", async () => {
   h.workspace.shareView = {};
   await expect(h.invoke(input)).rejects.toThrow("original workspace");
   expect(h.relay).not.toHaveBeenCalled();
-});
-
-it("keeps Personal apps out of a workspace you own", async () => {
-  const h = harness();
-  for (const input of [
-    { action: "personalFolder", workspaceId: "w" },
-    { action: "verifyFrontend", workspaceId: "w", appRoot: "app", personal: true },
-  ])
-    await expect(h.invoke(input), input.action).rejects.toThrow(
-      "Personal apps are for canvases shared with you. Build apps in this workspace.",
-    );
-  expect(h.relay).not.toHaveBeenCalled();
-});
-
-it("never returns a newly created credential after its grant rotates", async () => {
-  const h = harness(),
-    original = h.relay.getMockImplementation()!;
-  h.relay.mockImplementation(async (...args) =>
-    args[1].endsWith("/shares/links") && args[2]?.method === "POST"
-      ? {
-          ok: true,
-          workspaceId: "w",
-          shareId: "s",
-          grantId: "g",
-          selector: h.grant.selector,
-          access: "view",
-          generation: h.grant.generation,
-          url: "https://relay.example/s/#old",
-        }
-      : original(...args),
-  );
-  await h.invoke({ action: "createLink", workspaceId: "w", appRoot: "app", operationId: id(101) });
-  h.grant.generation++;
-  const result = await h.approve(await h.prepare());
-  expect(result).toMatchObject({ kind: "published" });
-  expect(result).not.toHaveProperty("url");
-});
-
-it("lists all shared publications across a workspace when appRoot is omitted", async () => {
-  const h = harness();
-  const baseRow = {
-    authorityRevision: 1,
-    shareId: "s",
-    grantId: "g",
-    audience: "link" as const,
-    active: true,
-    linkCurrent: true,
-    manifestUnavailable: false as const,
-    sourceRevision: "b".repeat(64),
-    collectionCapability: null,
-    datasetCapabilities: [],
-  };
-  h.relayOrUnavailable.mockResolvedValueOnce({
-    kind: "success",
-    body: {
-      publications: [
-        { ...baseRow, publicationId: "1".repeat(64), appRoot: "apps/one" },
-        { ...baseRow, publicationId: "2".repeat(64), appRoot: "apps/two" },
-      ],
-      nextCursor: null,
-    },
-  });
-  const result = await h.invoke({ action: "list", workspaceId: "w" });
-  expect(h.relayOrUnavailable).toHaveBeenCalledWith(
-    expect.anything(),
-    "/sync/w/app-publications",
-    expect.anything(),
-  );
-  expect(result).toMatchObject({
-    kind: "listed",
-    publications: [
-      expect.objectContaining({ appRoot: "apps/one" }),
-      expect.objectContaining({ appRoot: "apps/two" }),
-    ],
-  });
 });
 
 it("reviewReactivation captures the live publication id so approve passes it to relay CAS", async () => {

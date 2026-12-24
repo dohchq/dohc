@@ -7,6 +7,7 @@ import { CanvasThreadLink, type canvasThreadOperations } from "../ipc/bridgeCont
 import type { OperationHandlers } from "../ipc/operationTable";
 import { T3CodeError } from "./t3Code";
 import type { T3CodeConnection } from "./t3CodeConnection";
+import { createThreadWork } from "./threadWork";
 
 type Scope = { workspaceId: string; canvasId: string };
 type Target = Scope & { linkId: string; childId?: string };
@@ -31,6 +32,8 @@ export function createCanvasThreads(deps: {
     | "startThread"
     | "thread"
     | "children"
+    | "activity"
+    | "look"
     | "conversation"
     | "question"
     | "answer"
@@ -43,6 +46,7 @@ export function createCanvasThreads(deps: {
   changed(): void;
 }) {
   const t3 = deps.connection;
+  const threadWork = createThreadWork(t3);
   let queue = Promise.resolve();
   const removed = new Map<string, { row: LocalLink; until: number }>();
   async function load() {
@@ -114,6 +118,25 @@ export function createCanvasThreads(deps: {
       const rows = await load();
       if (!(await owns(scope, operation))) return null;
       return rows.filter((row) => here(scope, row)).map(placement);
+    },
+    async readCanvasThreadWork({ workspaceId, fresh }, { operation }) {
+      const owns = async () => {
+        operation.assertCurrent();
+        const owner = await deps.owns(workspaceId);
+        operation.assertCurrent();
+        return owner;
+      };
+      if (!(await owns())) return [];
+      const rows = await load();
+      const mine = rows.filter((row) => row.workspaceId === workspaceId);
+      if (!mine.length) return [];
+      const threads = (of: LocalLink[]) => [...new Set(of.map((row) => row.threadId))].sort();
+      const work = await threadWork.read(threads(mine), threads(rows), fresh);
+      if (!(await owns())) return [];
+      return mine.map(({ id, threadId }) => ({
+        linkId: id,
+        ...(work.get(threadId) ?? { working: false, runIds: [] }),
+      }));
     },
     async linkCanvasThread({ source, bounds, ...scope }, { operation }) {
       await check(scope, operation);
@@ -188,9 +211,10 @@ export function createCanvasThreads(deps: {
         const page = await t3.children(parent.thread.projectId, link.threadId, operation.signal);
         if (target.childId && !page.children.some((c) => c.id === target.childId))
           throw new Error("Return to the main thread to see current children.");
-        const { thread, messages } = target.childId
+        const child = target.childId
           ? await t3.conversation(target.childId, operation.signal)
-          : parent;
+          : null;
+        const { thread, messages } = child ?? parent;
         // A private prompt can pause an active run without increasing the question count.
         const state =
           thread.activeRunId ||
@@ -213,6 +237,7 @@ export function createCanvasThreads(deps: {
           questionId,
           waiting,
           messages,
+          finishedAtMs: { main: parent.finishedAtMs, child: child?.finishedAtMs ?? [] },
         };
       } catch (error) {
         if (

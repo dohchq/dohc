@@ -125,6 +125,8 @@ export const accountWords = {
   alertsDetail: "Mentions, direct messages, replies, and agent answers.",
   alertsUnavailable: (server: string) =>
     `${server} isn't set up to send alerts. Contact its administrator.`,
+  alertsNeedPlayServices: "Alerts on this phone need Google Play services.",
+  alertsNotRegistered: "Google did not register this phone for alerts. Try again.",
   alertsDenied: "dohc can't show alerts. Allow them in Settings.",
   alertsNotSaved: "dohc could not change alerts on this phone.",
   alertsAllow: "Allow alerts",
@@ -163,6 +165,11 @@ export const accountWords = {
   alertsShowPreviews: "Show message previews",
   alertsPreviewsOn: "Includes sender, chat, and message text in alerts sent through Apple Push.",
   alertsPreviewsOff: "Keeps sender, chat, and message text out of Apple Push and the lock screen.",
+  // The choice covers every phone on the account, and only Apple could read an iPhone's.
+  alertsPreviewsOnAndroid:
+    "Includes sender, chat, and message text. Google can't read it. Apple Push can, in alerts to your iPhones.",
+  alertsPreviewsOffAndroid:
+    "Keeps sender, chat, and message text off the lock screen, and out of Apple Push on your iPhones.",
   alertsSound: "Sound",
   alertsWorkspacesDetail: "Turn off a workspace to mute its alerts while keeping it on this phone.",
   alertsWorkspaceLabel: (workspace: string) => `Alerts for ${workspace}`,

@@ -512,6 +512,33 @@ describe("WorkspaceNotices", () => {
     expect(row.textContent).toContain("Signed-in devices");
   });
 
+  it("says a sign-in may still be active when Disconnect couldn't read which one it removed", async () => {
+    const user = userEvent.setup();
+    render(<Owner syncStatus={SYNCED} />);
+    act(() => signInNotEnded?.(null));
+    const row = await within(await openNotices(user)).findByText(/may still be active/);
+    expect(row.textContent).toContain("Signed-in devices");
+    expect(row.textContent).toContain("reset your password to sign out every device.");
+    expect(row.textContent).not.toMatch(/undefined|null/);
+  });
+
+  it.each([
+    [
+      "a very long address",
+      { serverUrl: `https://${"a".repeat(500)}.test`, email: "sam@example.test" },
+    ],
+    [
+      "a line break in it",
+      { serverUrl: "https://files.example.test", email: "sam\n@example.test" },
+    ],
+  ])("says all of it without naming a sign-in that has %s", async (_name, session) => {
+    const user = userEvent.setup();
+    render(<Owner syncStatus={SYNCED} />);
+    act(() => signInNotEnded?.(session));
+    const row = await within(await openNotices(user)).findByText(/may still be active/);
+    expect(row.textContent).toContain("reset your password to sign out every device.");
+  });
+
   it("says so on a screen with no workspace shell, such as an unfinished download", async () => {
     const user = userEvent.setup();
     render(

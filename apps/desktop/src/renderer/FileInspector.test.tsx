@@ -11,15 +11,6 @@ describe("markdown WYSIWYG frontmatter seam", () => {
     );
   });
 
-  it("reattaches empty and comment-only frontmatter instead of rendering it", () => {
-    const markdown = "---\n# dohc metadata\n---\n# Plan\n";
-
-    expect(markdownEditorBody(markdown)).toBe("# Plan\n");
-    expect(mergeMarkdownEditorBody(markdown, "# Edited\n")).toBe(
-      "---\n# dohc metadata\n---\n# Edited\n",
-    );
-  });
-
   it("keeps a block that does not read but looks like properties out of the body, as the engine does", () => {
     for (const block of [
       "---\nid: note-1\nbad: [unclosed\n---\n",

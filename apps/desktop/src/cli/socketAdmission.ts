@@ -37,7 +37,7 @@ import { isInside } from "../security/pathContainment";
 import { isReceivedListRequest } from "@dohc/cli/dataset";
 import { isPersonalAppRequest } from "@dohc/cli/app-publication";
 import { DatasetSchemaChangeError } from "../workspaces/datasetSchemaChanges";
-import { deepestRoot, pathUnderRoot } from "../workspaces/workspaceRootIdentity";
+import { folderAround, pathUnderRoot } from "../workspaces/workspaceRootIdentity";
 import type { AgentRunSlot } from "../agents/activeAgentRun";
 import { admitWriter } from "./socketWriter";
 import { roomRunReads } from "../workspaces/roomReads";
@@ -83,20 +83,7 @@ export async function resolveCliWorkspace(
   cwd: string,
   workspaces: readonly CliRegistryWorkspace[],
 ): Promise<CliRegistryWorkspace | null> {
-  // Needs the native realpath: the folder's real name, as the system reports it.
-  const absoluteCwd = await realpath(resolve(cwd)).catch(() => null);
-  if (absoluteCwd === null) return null;
-  const roots = (
-    await Promise.all(
-      workspaces.map(async (workspace) => {
-        const root = await realpath(resolve(workspace.rootPath)).catch(() => null);
-        return root === null ? [] : [{ entry: workspace, path: root }];
-      }),
-    )
-  ).flat();
-  // The deepest root among the cwd's folders, matched on disk when Linux
-  // keeps another spelling of a folder that ignores capitals.
-  return (await deepestRoot(absoluteCwd, roots))?.entry ?? null;
+  return folderAround(cwd, workspaces);
 }
 
 // Answers a verb gives both from a received share's folder and when its
@@ -132,6 +119,20 @@ export function isEndedCopyRequest(request: CliRequest): request is EndedCopyReq
   return (ENDED_COPY_VERBS as readonly string[]).includes(request.verb);
 }
 
+const PRIVATE_COPY_VERBS = [
+  "privateCopyCreate",
+  "privateCopyList",
+  "privateCopyUpdate",
+  "privateCopyReview",
+  "privateCopyResolve",
+  "privateCopyMerge",
+  "privateCopyFinish",
+] as const;
+export type PrivateCopyRequest = Extract<CliRequest, { verb: (typeof PRIVATE_COPY_VERBS)[number] }>;
+export function isPrivateCopyRequest(request: CliRequest): request is PrivateCopyRequest {
+  return (PRIVATE_COPY_VERBS as readonly string[]).includes(request.verb);
+}
+
 type DeclaredRequest = Extract<CliRequest, { verb: DeclaredVerb }>;
 function isDeclaredRequest(request: CliRequest): request is DeclaredRequest {
   return isDeclaredVerb(request.verb);
@@ -140,11 +141,13 @@ function isDeclaredRequest(request: CliRequest): request is DeclaredRequest {
 type DeviceRequest =
   | UpdateRequest
   | EndedCopyRequest
+  | PrivateCopyRequest
   | Extract<CliRequest, { verb: "accountDeletePreview" | "accountDelete" | "workspaceStatus" }>;
 function isDeviceRequest(request: CliRequest): request is DeviceRequest {
   return (
     isUpdateRequest(request) ||
     isEndedCopyRequest(request) ||
+    isPrivateCopyRequest(request) ||
     request.verb === "accountDeletePreview" ||
     request.verb === "accountDelete" ||
     request.verb === "workspaceStatus"

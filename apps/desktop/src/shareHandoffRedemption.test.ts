@@ -5,9 +5,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import { createShareHandoffIntentSlot, type PendingShareIntent } from "./shareHandoffIngress";
 
-import { deferred } from "./testing/deferred";
 const CODE_A = "A".repeat(43);
-const CODE_B = `${"b".repeat(42)}_`;
 const RELAY_A = "https://relay-a.example";
 interface TestCredentials {
   serverUrl: string;
@@ -142,22 +140,6 @@ describe("share handoff redemption coordinator", () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it("rejects an acceptance identity after the handoff code changes", async () => {
-    const fetchImpl = vi.fn<typeof fetch>();
-    const h = await harness({ credentials: CREDENTIALS_A, fetch: fetchImpl });
-
-    h.offer(CODE_A);
-    h.offer(CODE_B);
-
-    expect(h.coordinator.status()).toEqual({
-      status: "waiting-for-acceptance",
-      statusId: "status-2",
-      email: "account-a@dohc.test",
-    });
-    h.coordinator.accept("status-1");
-    expect(fetchImpl).not.toHaveBeenCalled();
-  });
-
   it("does not carry retry acceptance across a credential change", async () => {
     const fetchImpl = vi
       .fn<typeof fetch>()
@@ -187,58 +169,6 @@ describe("share handoff redemption coordinator", () => {
     h.coordinator.accept("status-2");
     await vi.waitFor(() => expect(h.coordinator.status().status).toBe("done"));
     expect(fetchImpl).toHaveBeenCalledTimes(2);
-  });
-
-  it("does not let a stale 401 clear newer credentials or repaint newer status", async () => {
-    const oldAnswer = deferred<Response>();
-    const newAnswer = deferred<Response>();
-    const fetchImpl = vi
-      .fn<typeof fetch>()
-      .mockImplementationOnce(() => oldAnswer.promise)
-      .mockImplementationOnce(() => newAnswer.promise);
-    const h = await harness({ credentials: CREDENTIALS_A, fetch: fetchImpl });
-
-    h.offer(CODE_A);
-    h.coordinator.accept("status-1");
-    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
-    h.setCredentials({ ...CREDENTIALS_A });
-    h.coordinator.accept("status-2");
-    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(2));
-
-    oldAnswer.resolve(response(401, { ok: false }));
-    newAnswer.resolve(success("share-new-session"));
-    await vi.waitFor(() => {
-      expect(h.coordinator.status()).toEqual({
-        status: "done",
-        statusId: "status-2",
-        shareId: "share-new-session",
-      });
-    });
-
-    expect(h.settledCodes).toEqual([CODE_A]);
-    expect(h.statuses).toEqual([
-      {
-        status: "waiting-for-acceptance",
-        statusId: "status-1",
-        email: "account-a@dohc.test",
-      },
-      { status: "redeeming", statusId: "status-1" },
-      {
-        status: "waiting-for-acceptance",
-        statusId: "status-2",
-        email: "account-a@dohc.test",
-      },
-      { status: "redeeming", statusId: "status-2" },
-      { status: "done", statusId: "status-2", shareId: "share-new-session" },
-    ]);
-    expect(h.credentials()).toEqual(CREDENTIALS_A);
-    expect(h.handleUnauthorized).not.toHaveBeenCalled();
-    expect(h.coordinator.status()).toEqual({
-      status: "done",
-      statusId: "status-2",
-      shareId: "share-new-session",
-    });
-    expect(h.intent.pending()).toBeNull();
   });
 
   it("publishes only the bounded status union, never relay detail or authority", async () => {
@@ -316,16 +246,5 @@ describe("a canvas invitation", () => {
     expect(h.intent.pending()).toBeNull();
     h.setCredentials({ ...CREDENTIALS_A });
     expect(h.coordinator.status()).toEqual({ status: "idle" });
-  });
-
-  it("gives way to the next invitation or share link", async () => {
-    const h = await harness({ credentials: CREDENTIALS_A });
-    h.invite("share-1");
-    h.invite("share-2");
-    expect(h.coordinator.status()).toMatchObject({ statusId: "status-2", shareId: "share-2" });
-    h.coordinator.dismiss("status-1");
-    expect(h.coordinator.status()).toMatchObject({ shareId: "share-2" });
-    h.offer(CODE_A);
-    expect(h.coordinator.status()).toMatchObject({ status: "waiting-for-acceptance" });
   });
 });

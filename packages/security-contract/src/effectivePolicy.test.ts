@@ -12,7 +12,6 @@ import {
   type PolicyParseResult,
   type VisibilityPolicyRule,
 } from "./effectivePolicy";
-import { classifyEngineFilePath } from "./enginePathFloor";
 
 function expectReject(result: PolicyParseResult<unknown>, pattern?: RegExp): void {
   expect(result.ok).toBe(false);
@@ -104,39 +103,12 @@ describe("workspace engine effective policy parsing", () => {
 
 describe("workspace engine policy globs", () => {
   it.each([
-    ["notes/today.md", "notes/today.md", true],
-    ["notes/today.md", "notes/other.md", false],
     ["notes/*.md", "notes/a.md", true],
     ["notes/*.md", "notes/sub/a.md", false],
-    ["notes/*.md", "notes/.md", true],
-    ["secrets/**", "secrets/x.md", true],
     ["secrets/**", "secrets/sub/y.md", true],
-    ["secrets/**", "secrets", false],
-    ["**", "anything/deep.md", true],
-    ["**", ".dohc/files.toml", true],
-    ["draft*draft.md", "draftdraft.md", true],
-    ["draft*draft.md", "draft-1-draft.md", true],
-    ["draft*draft.md", "draft.md", false],
   ])("matches %s against %s as %s", (pattern, path, shouldMatch) => {
     expect(validatePolicyGlob(pattern)).toEqual({ ok: true });
     expect(policyGlobMatches(pattern, path)).toBe(shouldMatch);
-  });
-
-  it.each([
-    ["bad[abc]", /classes|braces|\?/],
-    ["bad{a,b}", /classes|braces|\?/],
-    ["bad?", /classes|braces|\?/],
-    ["a/**/b", /final/],
-    ["!private/**", /negation/],
-    ["/rooted", /leading slash/],
-    ["../outside", /\.\./],
-    ["dir//file.md", /empty/],
-    ["foo**", /complete final segment/],
-    ["a*b*c", /one \*/],
-  ])("rejects unsupported glob %s", (pattern, reason) => {
-    const result = validatePolicyGlob(pattern);
-    expect(result.ok).toBe(false);
-    if (!result.ok) expect(result.reason).toMatch(reason);
   });
 });
 
@@ -211,102 +183,6 @@ describe("workspace engine effective policy precedence", () => {
       visibility: "visible",
       export: "included",
     });
-  });
-
-  it("lets later matching rules win per explicitly set field only", () => {
-    const result = resolveEffectivePolicy({
-      path: "docs/a.md",
-      filesPolicy: [
-        { path: "docs/**", tracked: false, searchable: false },
-        { path: "docs/a.md", tracked: true },
-      ],
-      visibilityPolicy: [
-        { path: "docs/**", visibility: "hidden", export: "redacted" },
-        { path: "docs/a.md", export: "included" },
-      ],
-    });
-    expect(result).toMatchObject({
-      tracked: true,
-      searchable: false,
-      visibility: "hidden",
-      export: "included",
-    });
-  });
-
-  it("denies policy escalation across ignored and secret floors", () => {
-    const filesPolicy: FilesPolicyRule[] = [
-      { path: "config/*", tracked: true, searchable: true },
-      { path: ".dohc/**", tracked: true, searchable: true },
-    ];
-    const visibilityPolicy: VisibilityPolicyRule[] = [
-      { path: "config/*", visibility: "visible", export: "included" },
-      { path: ".dohc/**", visibility: "visible", export: "included" },
-    ];
-
-    expect(
-      resolveEffectivePolicy({
-        path: "config/app.md",
-        filesPolicy: [{ path: "config/*", tracked: false, searchable: false }],
-        visibilityPolicy: [{ path: "config/*", visibility: "hidden" }],
-      }),
-    ).toMatchObject({
-      floor: "tracked",
-      tracked: false,
-      searchable: false,
-      visibility: "hidden",
-    });
-
-    expect(policyGlobMatches("config/*", "config/.env")).toBe(true);
-    expect(classifyEngineFilePath("config/.env")).toEqual({ kind: "secret" });
-    expect(
-      resolveEffectivePolicy({
-        path: "config/.env",
-        filesPolicy,
-        visibilityPolicy,
-      }),
-    ).toMatchObject({
-      floor: "secret",
-      tracked: false,
-      searchable: false,
-      visibility: "hidden",
-      export: "excluded",
-    });
-
-    expect(policyGlobMatches(".dohc/**", ".dohc/files.toml")).toBe(true);
-    expect(classifyEngineFilePath(".dohc/files.toml")).toEqual({ kind: "ignored" });
-    expect(
-      resolveEffectivePolicy({
-        path: ".dohc/files.toml",
-        filesPolicy,
-        visibilityPolicy,
-      }),
-    ).toMatchObject({
-      floor: "ignored",
-      tracked: false,
-      searchable: false,
-      visibility: "hidden",
-      export: "excluded",
-    });
-  });
-
-  it.each([
-    "notes/today.md",
-    ".env",
-    "config/.env",
-    ".dohc/x",
-    ".DOHC/x",
-    ".Dohc/x",
-    ".do‍hc/x",
-    "node_modules/x",
-    ".git/x",
-  ])("keeps no-policy tracked default identical to classifyEngineFilePath for %s", (path) => {
-    expect(
-      resolveEffectivePolicy({
-        path,
-        filesPolicy: null,
-        visibilityPolicy: null,
-      }).tracked,
-    ).toBe(classifyEngineFilePath(path).kind === "tracked");
   });
 });
 

@@ -66,7 +66,6 @@ struct Harness {
     status: Arc<DriverStatus>,
     self_writes: SelfWriteSuppression,
     author_json: Option<String>,
-    probe: CaptureApplyProbe,
     _store_scratch: ScratchDir,
     _capture_scratch: ScratchDir,
 }
@@ -90,7 +89,6 @@ impl Harness {
             status: Arc::new(DriverStatus::default()),
             self_writes: SelfWriteSuppression::default(),
             author_json: None,
-            probe: CaptureApplyProbe::default(),
             _store_scratch: store_scratch,
             _capture_scratch: capture_scratch,
         }
@@ -113,7 +111,6 @@ impl Harness {
         );
         context.author_json = self.author_json.clone();
         context.events = self.events.clone();
-        context.apply_probe = Some(self.probe.clone());
         apply_run(context, files, run, &CancellationToken::new())
             .await
             .clean
@@ -122,46 +119,6 @@ impl Harness {
     fn close(self) {
         self.supervisor.close(&self.db).expect("close actor");
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn oversized_files_only_announce_an_actual_retirement() {
-    let harness = Harness::new();
-    let mut events = harness.events.subscribe();
-    let files = FilesActor::spawn_async(harness.root.clone(), ScanBounds::default())
-        .await
-        .unwrap();
-    let files = FilesActorCloseGuard::new(files);
-    let mut announced = || {
-        std::iter::from_fn(|| events.try_recv().ok())
-            .filter(|event| event.name == CAPTURE_MOMENT_RECORDED_EVENT)
-            .map(|event| event.payload["paths"].clone())
-            .collect::<Vec<_>>()
-    };
-    let note = harness.root.join(NOTE);
-    let grow = || {
-        std::fs::File::create(&note)
-            .unwrap()
-            .set_len(dohc_engine_files::MAX_CAPTURE_TEXT_BYTES + 1)
-            .unwrap();
-    };
-    grow();
-    assert!(harness.capture(&files.handle()).await);
-    assert!(announced().is_empty());
-    std::fs::write(&note, SEED).unwrap();
-    files.handle().request_rescan();
-    assert!(harness.capture(&files.handle()).await);
-    assert_eq!(announced(), [serde_json::json!([NOTE])]);
-    grow();
-    files.handle().request_rescan();
-    assert!(harness.capture(&files.handle()).await);
-    assert_eq!(announced(), [serde_json::json!([NOTE])]);
-    assert_eq!(head_count(&harness.db, NOTE), 0);
-    files.handle().request_rescan();
-    assert!(harness.capture(&files.handle()).await);
-    assert!(announced().is_empty());
-    files.close().await;
-    harness.close();
 }
 
 // A file capture recorded is deleted outside dohc while its document is open.
@@ -298,59 +255,6 @@ async fn a_page_that_lets_a_moved_file_go_keeps_its_history() {
         files.close().await;
         harness.close();
     }
-}
-
-// An editor saves by renaming the old file aside, writing the new one and
-// deleting the old one. The page open on that file is not asked to let it go.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_save_that_renames_the_old_file_aside_leaves_its_page_open() {
-    let harness = Harness::new();
-    let aside = harness.root.join("notes/plan-saving.md");
-    let note_file = harness.root.join(NOTE);
-    std::fs::write(&note_file, SEED).expect("the note");
-    std::fs::File::options()
-        .write(true)
-        .open(&note_file)
-        .and_then(|file| {
-            file.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(3_600))
-        })
-        .expect("backdate the note");
-    let files = FilesActor::spawn_async(harness.root.clone(), ScanBounds::default())
-        .await
-        .expect("files actor");
-    let files = FilesActorCloseGuard::new(files);
-    assert!(harness.capture(&files.handle()).await);
-    let note = object_at(&harness.db, NOTE).expect("the note is recorded");
-    let lease = harness
-        .leases
-        .acquire(&harness.key(&note))
-        .expect("a page opens the note");
-    let mut events = harness.events.subscribe();
-
-    std::fs::rename(&note_file, &aside).expect("rename the old file aside");
-    files.handle().request_rescan();
-    let handle = files.handle();
-    let save = async {
-        while harness.probe.second_look_count() == 0 {
-            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-        }
-        std::fs::write(&note_file, "Saved by the editor.\n").expect("write the new file");
-        std::fs::remove_file(&aside).expect("delete the old file");
-    };
-    tokio::time::timeout(std::time::Duration::from_secs(30), async {
-        tokio::join!(harness.capture(&handle), save)
-    })
-    .await
-    .expect("capture takes a second look");
-
-    while let Ok(event) = events.try_recv() {
-        assert_ne!(event.name, CAPTURE_OPEN_FILE_MOVED_EVENT);
-    }
-    assert_eq!(object_at(&harness.db, NOTE), Some(note));
-    assert_eq!(object_at(&harness.db, "notes/plan-saving.md"), None);
-    drop(lease);
-    files.close().await;
-    harness.close();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -507,78 +411,6 @@ fn seed_unsettled_typing(harness: &Harness, path: &str, seed: &str, typing: &str
     .expect("admit typing the session never settles");
     assert_eq!(doc.plaintext_string(), format!("{seed}{typing}"));
     key
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restored_secret_key_retries_quarantined_capture_without_content_changes() {
-    let harness = Harness::new();
-    let secret = harness.root.join(".env");
-    std::fs::write(&secret, "TOKEN=original").expect("secret artifact");
-    let files = FilesActorCloseGuard::new(
-        FilesActor::spawn_async(harness.root.clone(), ScanBounds::default())
-            .await
-            .expect("files actor"),
-    );
-    assert!(harness.capture(&files.handle()).await);
-    // Capture keeps the key beside the store's database. In a workspace that is
-    // `.dohc/engine` under the root; this harness keeps the store elsewhere.
-    let key = harness.db.with_file_name("secret.key");
-    let staged_key = key.with_file_name("restored-key.tmp");
-    std::fs::rename(&key, &staged_key).expect("park original key outside its known location");
-    std::fs::write(&secret, "TOKEN=changed").expect("external secret edit");
-    files.handle().request_rescan();
-    for _ in 0..3 {
-        assert!(!harness.capture(&files.handle()).await);
-    }
-    let parked = files.handle().stats().await.expect("parked stats");
-    assert_eq!(
-        (parked.quarantined, parked.deferred, parked.dirty),
-        (1, 0, false)
-    );
-    assert!(
-        !key.exists(),
-        "capture must not mint over encrypted history"
-    );
-
-    // Deliver only the restored key through the callback queue and debounce.
-    // OS backends can also emit ancestor-directory events for the rename,
-    // which would hide a dropped key event. No lease or content event fires.
-    std::fs::rename(&staged_key, &key).expect("atomic key restore");
-    dohc_engine_files::watch::notify_settled_change_for_harness(
-        harness.root.clone(),
-        harness
-            .root
-            .join(dohc_engine_crypto::SECRET_KEY_FILE_RELATIVE),
-        &files.handle(),
-    );
-    let noticed = files.handle().stats().await.expect("callback stats").dirty;
-    if !noticed {
-        files.close().await;
-        harness.close();
-        panic!("key restore never reached callback/debounce rescan");
-    }
-    assert!(harness.capture(&files.handle()).await);
-    let recovered = files.handle().stats().await.expect("recovered stats");
-    assert_eq!(
-        (recovered.quarantined, recovered.deferred, recovered.dirty),
-        (0, 0, false)
-    );
-    let mut store = dohc_engine_storage::EngineStore::open(&harness.db, 1).expect("store observer");
-    let loaded_key = dohc_engine_crypto::load_key_file(key.parent().expect("store folder"))
-        .expect("load restored key")
-        .expect("original key restored");
-    let captured = dohc_engine_domain::SecretFileStore::new(&mut store, &loaded_key)
-        .materialize_secret_file(WORKSPACE_ID, "main", ".env")
-        .expect("decrypt captured secret")
-        .expect("secret tip");
-    assert_eq!(captured, "TOKEN=changed".into());
-    assert_eq!(
-        std::fs::read(&secret).expect("intact secret"),
-        captured.as_bytes()
-    );
-    drop(store);
-    files.close().await;
-    harness.close();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

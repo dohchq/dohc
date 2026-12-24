@@ -24,7 +24,7 @@ function memoryStore(): CloudLoginStore & {
       return box.saved;
     },
     async loadAccount() {
-      return box.saved && { serverUrl: box.saved.serverUrl, email: box.saved.email };
+      return box.saved;
     },
     async save(credentials: CloudCredentials) {
       box.saved = credentials;

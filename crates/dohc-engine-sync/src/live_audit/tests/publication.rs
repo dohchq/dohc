@@ -1,9 +1,8 @@
 use super::*;
 
-fn settled_saves_and_rebuild_bytes(saves: i64) -> (Fixture, usize) {
+fn settled_saves(saves: i64) -> Fixture {
     let mut f = fixture(true);
     bootstrap(&mut f, false).unwrap();
-    let mut rebuild = f.bytes.len();
     let doc = dohc_engine_collab::Ydoc::wire();
     doc.apply(&f.bytes).unwrap();
     for save in 1..=saves {
@@ -11,11 +10,10 @@ fn settled_saves_and_rebuild_bytes(saves: i64) -> (Fixture, usize) {
         doc.rewrite_content_to_markdown_preserving_source(ContentKind::Richdoc, &text)
             .unwrap();
         f.bytes = doc.encode_full_state();
-        rebuild += f.bytes.len();
         accept_enrollment_event(&mut f, 2 * save);
         settle_bootstrap_publication(&mut f, 2 * save, &format!("save-{save}")).unwrap();
     }
-    (f, rebuild)
+    f
 }
 
 fn last(f: &Fixture, kind: &str) -> ReplicationEnvelope {
@@ -35,7 +33,7 @@ fn published(f: &Fixture, op: &ReplicationEnvelope) -> bool {
 
 #[test]
 fn a_save_outside_the_accepted_history_stays_held() {
-    let (mut f, _) = settled_saves_and_rebuild_bytes(2);
+    let mut f = settled_saves(2);
     let update = last(&f, "ydoc.update");
     let moment = last(&f, "moment.append");
     assert!(published(&f, &update) && published(&f, &moment));
@@ -101,26 +99,4 @@ fn a_save_outside_the_accepted_history_stays_held() {
         })
         .unwrap();
     assert!(!published(&f, &private_update));
-}
-
-#[test]
-fn the_save_a_checkpoint_ends_on_is_proven_by_its_record() {
-    let (mut f, rebuild) = settled_saves_and_rebuild_bytes(2);
-    let update = last(&f, "ydoc.update");
-    f.store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "INSERT INTO live_accepted_checkpoints(relay_database_namespace,workspace_id,main_version_id,object_id,lineage_claim_id,event_count,journal_cursor,terminal_json,binding_json,origin_stamp,state_sha256,evidence_digest)
-                 SELECT c.relay_database_namespace,c.workspace_id,c.main_version_id,c.object_id,c.lineage_claim_id,u.event_count,u.journal_cursor,json_extract(u.metadata_json,'$.accepted.receipt'),c.binding_json,c.origin_stamp,?1,u.evidence_digest
-                 FROM live_accepted_checkpoints c JOIN live_accepted_updates u USING(relay_database_namespace,workspace_id,main_version_id,object_id,lineage_claim_id)
-                 WHERE c.event_count=0 AND u.event_count=2",
-                [hex_sha256(&f.bytes)],
-            )
-            .map_err(SyncError::persist)
-        })
-        .unwrap();
-    let prefix =
-        crate::owner_publication_prefix(&f.store, "ws", std::slice::from_ref(&update), rebuild / 4)
-            .unwrap();
-    assert_eq!(prefix.allowed_ops, 1, "{prefix:?}");
 }

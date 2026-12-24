@@ -12,13 +12,11 @@ import {
 } from "../../../../packages/app-backend-runtime/src/migration";
 import { DEFAULT_LIMITS } from "../../../../packages/app-backend-runtime/src/protocol";
 import {
-  CRATE_OPEN,
   ISLAND_BOOKKEEPING,
   collectionKey,
   createIslandUpdate,
   formatWorld,
   islandFileHash,
-  mergeWorld,
   planIslandUpdate,
   workshopIslandUpdateRefusal,
   type IslandRelease,
@@ -44,19 +42,6 @@ async function islandFiles(root: string) {
   }
   return files;
 }
-
-describe("the release record", () => {
-  it("has a migration from exactly each release whose next one changes the schema", async () => {
-    const all = releases();
-    const expected = all
-      .slice(0, -1)
-      .filter(
-        (release, index) => release.files["schema.sql"] !== all[index + 1]!.files["schema.sql"],
-      )
-      .map((release) => `${release.id}.sql`);
-    expect((await readdir(join(EXAMPLE_ROOT, "migrations"))).toSorted()).toEqual(expected);
-  });
-});
 
 // operations.js on a real SQLite ledger, the way the host runs it.
 function operations(db: DatabaseSync, source: string) {
@@ -150,21 +135,6 @@ describe("upgrading a shipped island's Collection", () => {
   });
 });
 
-describe("world.json", () => {
-  it("keeps the player's words, takes the release's changes to the rest, and adds new words", () => {
-    const base = { words: { plank: { floats: true }, stone: { heavy: true }, gone: { a: 1 } } };
-    const mine = {
-      words: { plank: { floats: false }, stone: { heavy: true }, gone: { a: 1 }, kite: { b: 2 } },
-    };
-    const next = {
-      words: { plank: { floats: true, burns: true }, stone: { heavy: false }, lens: { c: 3 } },
-    };
-    expect(mergeWorld(base, mine, next)).toEqual({
-      words: { plank: { floats: false }, stone: { heavy: false }, lens: { c: 3 }, kite: { b: 2 } },
-    });
-  });
-});
-
 const bytes = (value: string) => Buffer.from(value);
 const release = (id: number, files: Record<string, string>, world: object): IslandRelease => ({
   id,
@@ -196,11 +166,11 @@ const FILES_2 = {
 const RELEASES = [release(1, FILES_1, WORLD_1), release(2, FILES_2, WORLD_2)];
 const map = (files: Record<string, string>) =>
   new Map(Object.entries(files).map(([path, value]) => [path, bytes(value)]));
-const plan = (installed: Record<string, string>, approved = "collection-1") =>
+const plan = (installed: Record<string, string>) =>
   planIslandUpdate({
     releases: RELEASES,
     migrations: new Map([[1, "ALTER;"]]),
-    approved,
+    approved: "collection-1",
     installed: map(installed),
     shipped: map(FILES_2),
   });
@@ -243,12 +213,7 @@ describe("applying an update", () => {
   afterEach(async () => {
     for (const root of roots.splice(0)) await rm(root, { recursive: true, force: true });
   });
-  async function setup({
-    record = RELEASES,
-    approved = "collection-1",
-    shipped = FILES_2,
-    installed = { ...FILES_1, "world.json": formatWorld({ words: { plank: { floats: false } } }) },
-  } = {}) {
+  async function setup() {
     const root = await mkdtemp(join(tmpdir(), "island-update-"));
     roots.push(root);
     const example = join(root, "example");
@@ -260,16 +225,19 @@ describe("applying an update", () => {
       }
     };
     const rules = { definitionSha256: "x", schemaSha256: "y", operationsSha256: "z" };
-    // The Collection the workspace runs is the one the record calls `approved`.
-    const releases = record.map((entry) =>
-      entry.collection === approved ? { ...entry, collection: collectionKey(rules) } : entry,
+    // The workspace runs release 1's Collection.
+    const releases = RELEASES.map((entry) =>
+      entry.collection === "collection-1" ? { ...entry, collection: collectionKey(rules) } : entry,
     );
     await put(example, {
-      ...shipped,
+      ...FILES_2,
       "releases.json": JSON.stringify({ releases }),
       "migrations/1.sql": "ALTER;",
     });
-    await put(join(workspace, "workshop-island"), installed);
+    await put(join(workspace, "workshop-island"), {
+      ...FILES_1,
+      "world.json": formatWorld({ words: { plank: { floats: false } } }),
+    });
     const deps = {
       exampleRoot: example,
       approvedCollection: vi.fn(async (): Promise<typeof rules | null> => rules),
@@ -304,15 +272,6 @@ describe("applying an update", () => {
     expect(stage).toHaveBeenCalledWith({
       "workshop-island/dataset.json": "workshop-island/migrations/update-to-2.sql",
     });
-  });
-
-  it("refuses while a crate is open when the update changes world.json", async () => {
-    const { update, deps, stage, operation } = await setup();
-    deps.crateOpen.mockResolvedValue(true);
-    expect(await update(operation, false, stage)).toMatchObject({ refusal: CRATE_OPEN });
-    await expect(update(operation, true, stage)).rejects.toThrow(CRATE_OPEN);
-    expect(deps.write).not.toHaveBeenCalled();
-    expect(stage).not.toHaveBeenCalled();
   });
 });
 

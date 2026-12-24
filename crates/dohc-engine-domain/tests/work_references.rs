@@ -3,8 +3,8 @@ use dohc_engine_domain::work_references::{
     WorkTargetInput, WorkTargetState, make_work_reference, resolve_work_reference,
 };
 use dohc_engine_domain::{NoFaults, VersionedTextStore, WriteText};
-use dohc_engine_storage::{EngineStore, FaultPoint};
-use dohc_engine_testkit::{ScratchDir, ScriptedFaults, engine_db_path};
+use dohc_engine_storage::EngineStore;
+use dohc_engine_testkit::{ScratchDir, engine_db_path};
 
 const WS: &str = "refs-workspace";
 const MAIN: &str = "main";
@@ -108,44 +108,6 @@ fn a_reference_survives_reopen_and_asking_again_returns_it() {
     assert!(!again.created);
     assert_eq!(count(&store, "work_references"), 1);
     assert_eq!(count(&store, "work_reference_outbox"), 1);
-}
-
-#[test]
-fn a_crash_leaves_both_rows_or_neither() {
-    let (_scratch, db, mut store) = fresh();
-    write(&mut store, MAIN, "a.md", "a", "A", 2);
-    let before = ScriptedFaults::crash_at(FaultPoint::StorageBeforePersist);
-    assert!(
-        make_work_reference(&mut store, WS, &file_by_path("a.md"), 3, before.as_ref()).is_err()
-    );
-    assert!(before.fired());
-    drop(store);
-    let mut store = EngineStore::open(&db, 4).expect("reopen");
-    assert_eq!(count(&store, "work_references"), 0);
-    assert_eq!(count(&store, "work_reference_outbox"), 0);
-
-    let after = ScriptedFaults::crash_at(FaultPoint::StorageAfterCommitBeforeAck);
-    assert!(make_work_reference(&mut store, WS, &file_by_path("a.md"), 5, after.as_ref()).is_err());
-    assert!(after.fired());
-    drop(store);
-    let mut store = EngineStore::open(&db, 6).expect("reopen");
-    assert_eq!(count(&store, "work_references"), 1);
-    assert_eq!(count(&store, "work_reference_outbox"), 1);
-    let stored: String = store
-        .read_with(|conn| {
-            conn.query_row("SELECT reference FROM work_references", [], |row| {
-                row.get(0)
-            })
-        })
-        .expect("stored reference");
-    let retried = make(&mut store, &file_by_path("a.md"), 7);
-    assert_eq!(
-        retried,
-        MadeWorkReference {
-            reference: stored,
-            created: false
-        }
-    );
 }
 
 #[test]

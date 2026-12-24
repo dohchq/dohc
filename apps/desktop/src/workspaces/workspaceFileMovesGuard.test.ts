@@ -9,22 +9,6 @@ import { withExclusiveWorkspaceOperation } from "./workspaceAssets";
 import { LiveFolderError, LivePageOwnedError } from "./workspaceEngineCapture";
 import { moveWorkspacePathByHand, prepareMoveWorkspacePathAs } from "./workspaceFileMoves";
 
-const fsCalls = vi.hoisted(() => ({ count: 0 }));
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const actual = await importOriginal<Record<string, unknown>>();
-  return Object.fromEntries(
-    Object.entries(actual).map(([name, value]) => [
-      name,
-      name !== "default" && typeof value === "function"
-        ? (...args: unknown[]) => {
-            fsCalls.count += 1;
-            return (value as (...args: unknown[]) => unknown)(...args);
-          }
-        : value,
-    ]),
-  );
-});
-
 const person = { kind: "human" as const, humanId: "local:installation" };
 
 async function workspace(files: string[]) {
@@ -64,35 +48,7 @@ async function workspace(files: string[]) {
   return { rootPath, order, gate, beforeMove, capture, operation, lockIsFree };
 }
 
-it.each([
-  {
-    route: "app rename of a page",
-    from: "Notes/Page.md",
-    to: "Notes/Renamed.md",
-    expected: "Notes/Page.md",
-  },
-  { route: "app move of a folder", from: "Notes", to: "Archive", expected: "Notes" },
-])(
-  "the $route waits for the guard before the lock and the capture",
-  async ({ from, to, expected }) => {
-    const f = await workspace(["Notes/Page.md", "Plans/Other.md"]);
-    const moving = moveWorkspacePathByHand(f.operation, { fromPath: from, toPath: to }, person, {
-      capture: f.capture,
-      requestId: "request",
-      trashItem: async () => undefined,
-      markDeleted: () => undefined,
-      beforeMove: f.beforeMove,
-    }).catch(() => undefined);
-    await vi.waitFor(() => expect(f.order).toContain(`before ${expected}`));
-    await f.lockIsFree();
-    f.gate.resolve();
-    await moving;
-    expect(f.order).toEqual([`before ${expected}`, "lock free", "released", "capture"]);
-  },
-);
-
 type MoveFixture = Awaited<ReturnType<typeof workspace>>;
-type Guarded = { beforeMove?(storedSpelling: () => Promise<string>): Promise<void> };
 const base = (f: MoveFixture) => ({
   capture: f.capture,
   requestId: "request",
@@ -100,80 +56,72 @@ const base = (f: MoveFixture) => ({
   markDeleted: () => undefined,
 });
 
-it.each([
-  {
-    route: "app",
-    move: (f: MoveFixture, options: Guarded, from: string, to: string) =>
-      moveWorkspacePathByHand(f.operation, { fromPath: from, toPath: to }, person, {
+it("the app move of a folder waits for the guard before the lock and the capture", async () => {
+  const f = await workspace(["Notes/Page.md"]);
+  const moving = moveWorkspacePathByHand(
+    f.operation,
+    { fromPath: "Notes", toPath: "Archive" },
+    person,
+    { ...base(f), beforeMove: f.beforeMove },
+  ).catch(() => undefined);
+  await vi.waitFor(() => expect(f.order).toContain("before Notes"));
+  await f.lockIsFree();
+  f.gate.resolve();
+  await moving;
+  expect(f.order).toEqual(["before Notes", "lock free", "released", "capture"]);
+});
+
+it("an agent move of a folder or page live here catches nothing up and is refused; other moves still catch up", async () => {
+  const folderRefusal = new LiveFolderError("refused for a page live here");
+  const pageRefusal = new LivePageOwnedError("refused for a page this computer owns live");
+  for (const { from, to, check, folder } of [
+    { from: "Notes", to: "Archive", check: folderRefusal, folder: true },
+    { from: "Notes", to: "Archive", check: null, folder: true },
+    { from: "Notes", to: "Archive", check: new Error("engine read failed"), folder: true },
+    { from: "Notes/Page.md", to: "Notes/Renamed.md", check: pageRefusal, folder: false },
+    { from: "Notes/Page.md", to: "Notes/Renamed.md", check: null, folder: false },
+  ]) {
+    const f = await workspace(["Notes/Page.md"]);
+    const checkFolderMove = vi.fn(async () => {
+      if (check && folder) throw check;
+    });
+    const checkPageMove = vi.fn(async () => {
+      if (check && !folder) throw check;
+    });
+    const ownerCatchUp = vi.fn(async () => true);
+    const guard = createMoveAcceptedEditsGuard({
+      liveDocuments: () => [{ path: "Notes/Page.md", objectId: "page" }],
+      offline: () => false,
+      ownerCatchUp,
+      relayCatchUp: async () => undefined,
+    });
+    Object.assign(f.capture, { checkFolderMove, checkPageMove });
+    const outcome = await prepareMoveWorkspacePathAs(
+      f.operation,
+      { fromPath: from, toPath: to },
+      { kind: "agent", agentId: "dohc-mcp", onBehalfOf: person.humanId },
+      {
         ...base(f),
-        ...options,
-      }),
-  },
-  {
-    route: "agent",
-    move: async (f: MoveFixture, options: Guarded, from: string, to: string) =>
-      (
-        await prepareMoveWorkspacePathAs(
-          f.operation,
-          { fromPath: from, toPath: to },
-          { kind: "agent", agentId: "dohc-mcp", onBehalfOf: person.humanId },
-          { ...base(f), ...options },
-        )
-      )(),
-  },
-])(
-  "an $route move of a folder or page live here catches nothing up and is refused; other moves still catch up",
-  async ({ route, move }) => {
-    const folderRefusal = new LiveFolderError("refused for a page live here");
-    const pageRefusal = new LivePageOwnedError("refused for a page this computer owns live");
-    for (const { from, to, check, folder } of [
-      { from: "Notes", to: "Archive", check: folderRefusal, folder: true },
-      { from: "Notes", to: "Archive", check: null, folder: true },
-      { from: "Notes", to: "Archive", check: new Error("engine read failed"), folder: true },
-      { from: "Notes/Page.md", to: "Notes/Renamed.md", check: pageRefusal, folder: false },
-      { from: "Notes/Page.md", to: "Notes/Renamed.md", check: null, folder: false },
-    ]) {
-      const f = await workspace(["Notes/Page.md"]);
-      const checkFolderMove = vi.fn(async () => {
-        if (check && folder) throw check;
-      });
-      const checkPageMove = vi.fn(async () => {
-        if (check && !folder) throw check;
-      });
-      const ownerCatchUp = vi.fn(async () => true);
-      const guard = createMoveAcceptedEditsGuard({
-        liveDocuments: () => [{ path: "Notes/Page.md", objectId: "page" }],
-        offline: () => false,
-        ownerCatchUp,
-        relayCatchUp: async () => undefined,
-      });
-      Object.assign(f.capture, { checkFolderMove, checkPageMove });
-      const outcome = await move(
-        f,
-        { beforeMove: (storedSpelling) => guard.beforeMove("workspace", storedSpelling) },
-        from,
-        to,
-      ).then(
-        (result) => result,
-        (error: unknown) => error,
-      );
-      expect(checkFolderMove.mock.calls).toEqual(folder ? [[from]] : []);
-      expect(checkPageMove.mock.calls).toEqual(folder ? [] : [[from]]);
-      const refusal = folder ? folderRefusal : pageRefusal,
-        refused = check === refusal;
-      expect(ownerCatchUp.mock.calls).toEqual(
-        refused ? [] : [["workspace", ["page"], expect.any(AbortSignal)]],
-      );
-      expect(f.order).toEqual(refused ? [] : ["capture"]);
-      if (refused && route === "app") expect(outcome).toBe(refusal);
-      else if (refused) expect(outcome).toEqual({ ok: false, path: from, reason: refusal.message });
-      else expect(outcome).not.toBe(refusal);
-      const captured = [
-        ...f.capture.changePathsAs.mock.invocationCallOrder,
-        ...f.capture.beginFileRename.mock.invocationCallOrder,
-      ];
-      if (!refused) expect(ownerCatchUp.mock.invocationCallOrder[0]).toBeLessThan(captured[0]!);
-      expect(existsSync(join(f.rootPath, "Notes/Page.md"))).toBe(true);
-    }
-  },
-);
+        beforeMove: (storedSpelling) => guard.beforeMove("workspace", storedSpelling),
+      },
+    )
+      .then((finish) => finish())
+      .catch((error: unknown) => error);
+    expect(checkFolderMove.mock.calls).toEqual(folder ? [[from]] : []);
+    expect(checkPageMove.mock.calls).toEqual(folder ? [] : [[from]]);
+    const refusal = folder ? folderRefusal : pageRefusal,
+      refused = check === refusal;
+    expect(ownerCatchUp.mock.calls).toEqual(
+      refused ? [] : [["workspace", ["page"], expect.any(AbortSignal)]],
+    );
+    expect(f.order).toEqual(refused ? [] : ["capture"]);
+    if (refused) expect(outcome).toEqual({ ok: false, path: from, reason: refusal.message });
+    else expect(outcome).not.toBe(refusal);
+    const captured = [
+      ...f.capture.changePathsAs.mock.invocationCallOrder,
+      ...f.capture.beginFileRename.mock.invocationCallOrder,
+    ];
+    if (!refused) expect(ownerCatchUp.mock.invocationCallOrder[0]).toBeLessThan(captured[0]!);
+    expect(existsSync(join(f.rootPath, "Notes/Page.md"))).toBe(true);
+  }
+});

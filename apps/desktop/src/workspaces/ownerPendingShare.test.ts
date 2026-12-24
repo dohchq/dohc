@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createOwnerPendingShare, listOwnerPendingSharePaths } from "./ownerPendingShare";
+import { listOwnerPendingSharePaths } from "./ownerPendingShare";
 
 const draft = (
   objectId: string,
@@ -50,40 +50,5 @@ describe("listOwnerPendingSharePaths", () => {
       { after: null, limit: 64, pendingOnly: true },
       { after: cursor("frozen"), limit: 64, pendingOnly: true },
     ]);
-  });
-});
-
-describe("createOwnerPendingShare", () => {
-  it("answers lookups from its last read, and reads only when asked to refresh", async () => {
-    const read = vi.fn(async () => ["plan.md"]),
-      onChange = vi.fn();
-    const pending = createOwnerPendingShare({ read, onChange });
-    expect(pending.paths("workspace")).toEqual([]);
-    pending.refresh("workspace");
-    await vi.waitFor(() => expect(onChange).toHaveBeenCalledExactlyOnceWith("workspace"));
-    for (let lookup = 0; lookup < 5; lookup++)
-      expect(pending.paths("workspace")).toEqual(["plan.md"]);
-    expect(pending.paths("other")).toEqual([]);
-    expect(read).toHaveBeenCalledTimes(1);
-  });
-
-  it("keeps the last answer when a read fails", async () => {
-    const read = vi
-      .fn()
-      .mockResolvedValueOnce(["plan.md"])
-      .mockRejectedValueOnce(new Error("engine restarting"))
-      .mockResolvedValueOnce([]);
-    const onChange = vi.fn(),
-      error = vi.spyOn(console, "error").mockImplementation(() => undefined);
-    const pending = createOwnerPendingShare({ read, onChange });
-    pending.refresh("workspace");
-    await vi.waitFor(() => expect(pending.paths("workspace")).toEqual(["plan.md"]));
-    pending.refresh("workspace");
-    await vi.waitFor(() => expect(error).toHaveBeenCalled());
-    expect(pending.paths("workspace")).toEqual(["plan.md"]);
-    pending.refresh("workspace");
-    await vi.waitFor(() => expect(pending.paths("workspace")).toEqual([]));
-    expect(onChange).toHaveBeenCalledTimes(2);
-    error.mockRestore();
   });
 });

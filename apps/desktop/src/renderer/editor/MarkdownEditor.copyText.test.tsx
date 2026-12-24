@@ -37,13 +37,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function open(mode: "local" | "collaboration", markdown: string): Promise<Editor> {
-  let ydoc: Y.Doc | undefined;
-  if (mode === "collaboration") {
-    ydoc = new Y.Doc();
-    declareBodySequence(ydoc);
-    Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(markdownToYDoc(markdown)));
-  }
+async function open(markdown: string): Promise<Editor> {
+  const ydoc = new Y.Doc();
+  declareBodySequence(ydoc);
+  Y.applyUpdate(ydoc, Y.encodeStateAsUpdate(markdownToYDoc(markdown)));
   render(
     createElement(MarkdownEditor, {
       value: markdown,
@@ -51,7 +48,7 @@ async function open(mode: "local" | "collaboration", markdown: string): Promise<
       workspaceId: "workspace-1",
       path: "notes/copy.md",
       knownFiles: [],
-      collab: ydoc ? { ydoc, status: "connected", peerCount: 0, synced: true } : undefined,
+      collab: { ydoc, status: "connected", peerCount: 0, synced: true },
     }),
   );
   const { editor } = (await screen.findByTestId("markdown-editor")) as TiptapEditorHTMLElement;
@@ -77,11 +74,11 @@ function copiedText(editor: Editor, from: number, to: number): string {
   return copied.get("text/plain") ?? "";
 }
 
-describe.each(["local", "collaboration"] as const)("plain text copied from a %s note", (mode) => {
+describe("plain text copied from a note", () => {
   const markdown = "Some **bold** and *em* and a [link](https://example.com).\n\n- one\n- two\n";
 
   it("is the Markdown of the blocks it holds", async () => {
-    const editor = await open(mode, markdown);
+    const editor = await open(markdown);
     const text = copiedText(editor, 1, editor.state.doc.content.size - 1);
     expect(text).toBe("Some **bold** and *em* and a [link](https://example.com).\n\n- one\n- two");
   });

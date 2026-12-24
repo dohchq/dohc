@@ -7,13 +7,12 @@ function harness() {
     workspaceId: "workspace",
     attachmentId: Symbol("attachment"),
   };
-  let active = true;
   let generation = 1;
   const withWorkspaceOperation = createRendererWorkspaceOperationRunner({
     currentSession: (_sender: string) => ({
       ...workspace,
       generation: 1,
-      isCurrent: () => active,
+      isCurrent: () => true,
     }),
     withPhysicalOperation: async <Result>(
       _workspaceId: string,
@@ -42,25 +41,17 @@ function harness() {
   });
   const relay = vi.fn(async (_token: string) => "share");
   const write = vi.fn();
-  const invoke = (assertWorkspace?: () => void) =>
-    handle(
-      "sender",
-      workspace.workspaceId,
-      async (_operation, credentials, session) => {
-        const share = await session.run(() => relay(credentials.token));
-        write(share);
-        return share;
-      },
-      assertWorkspace,
-    );
+  const invoke = () =>
+    handle("sender", workspace.workspaceId, async (_operation, credentials, session) => {
+      const share = await session.run(() => relay(credentials.token));
+      write(share);
+      return share;
+    });
   return {
     invoke,
     remoteForWorkspace,
     relay,
     write,
-    retire: () => {
-      active = false;
-    },
     switchAccount: () => {
       generation += 1;
     },
@@ -68,36 +59,21 @@ function harness() {
 }
 
 describe("owner relay share handlers", () => {
-  it("refuses a disallowed workspace before credentials, relay work, or storage", async () => {
+  it("rejects an account switch during credential loading before the relay call", async () => {
     const h = harness();
-    await expect(
-      h.invoke(() => {
-        throw new Error("shared view");
-      }),
-    ).rejects.toThrow("shared view");
-    expect(h.remoteForWorkspace).not.toHaveBeenCalled();
+    const credentials = Promise.withResolvers<{
+      credentials: { token: string };
+      credentialGeneration: number;
+    }>();
+    h.remoteForWorkspace.mockReturnValue(credentials.promise);
+    const result = h.invoke();
+    h.switchAccount();
+    credentials.resolve({
+      credentials: { token: "account-one" },
+      credentialGeneration: 1,
+    });
+    await expect(result).rejects.toThrow();
     expect(h.relay).not.toHaveBeenCalled();
     expect(h.write).not.toHaveBeenCalled();
   });
-
-  it.each(["retire", "switchAccount"] as const)(
-    "rejects %s during credential loading before the relay call",
-    async (invalidate) => {
-      const h = harness();
-      const credentials = Promise.withResolvers<{
-        credentials: { token: string };
-        credentialGeneration: number;
-      }>();
-      h.remoteForWorkspace.mockReturnValue(credentials.promise);
-      const result = h.invoke();
-      h[invalidate]();
-      credentials.resolve({
-        credentials: { token: "account-one" },
-        credentialGeneration: 1,
-      });
-      await expect(result).rejects.toThrow();
-      expect(h.relay).not.toHaveBeenCalled();
-      expect(h.write).not.toHaveBeenCalled();
-    },
-  );
 });

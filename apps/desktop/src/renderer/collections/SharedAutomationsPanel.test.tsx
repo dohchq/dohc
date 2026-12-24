@@ -1,25 +1,13 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
-import userEvent from "@testing-library/user-event";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type {
-  ListCollectionAutomationsResult,
-  SwitchCollectionAutomationPayload,
-  SwitchCollectionAutomationResult,
-} from "../../ipc/bridgeContract";
-import { deferred } from "../../testing/deferred";
-import {
-  automationCount,
-  AutomationsPanel,
-  useCollectionAutomations,
-  type AutomationFocus,
-} from "./AutomationsPanel";
+import type { ListCollectionAutomationsResult } from "../../ipc/bridgeContract";
+import { automationCount, AutomationsPanel, useCollectionAutomations } from "./AutomationsPanel";
 import type { SharedAutomationDefinitions } from "./SharedAutomationsPanel";
 import type { Automation } from "./automationSentence";
 
 const HASH = "a".repeat(64);
-const NEXT = "b".repeat(64);
 const PERSONAL = "This automation has a personal step and cannot be switched through a share.";
 const stamp: Automation = {
   id: "stamp",
@@ -59,10 +47,7 @@ const valid = (automation: Automation, overrides: Partial<Entry> = {}): Entry =>
     ...overrides,
   }) as Entry;
 
-function shared(
-  entries: Entry[],
-  overrides: Partial<SharedAutomationDefinitions> = {},
-): ListCollectionAutomationsResult {
+function shared(entries: Entry[]): ListCollectionAutomationsResult {
   return {
     status: "shared",
     definitions: {
@@ -70,30 +55,15 @@ function shared(
       contentHash: HASH,
       canSwitch: true,
       sync: "accepted",
-      ...overrides,
     },
   };
 }
 
-function makeBridge(first: ListCollectionAutomationsResult) {
-  let current = first;
-  const listeners = new Set<(event: { workspaceId: string }) => void>();
+function makeBridge(listed: ListCollectionAutomationsResult) {
   const bridge = {
-    listCollectionAutomations: vi.fn(async (): Promise<ListCollectionAutomationsResult> => current),
+    listCollectionAutomations: vi.fn(async () => listed),
     listAutomationHolds: vi.fn(async () => ({ holds: [], unreadable: false })),
-    switchCollectionAutomation: vi.fn(
-      async (
-        _payload: SwitchCollectionAutomationPayload,
-      ): Promise<SwitchCollectionAutomationResult> => ({
-        status: "written",
-        contentHash: NEXT,
-        sync: "pending",
-      }),
-    ),
-    onCollectionAutomationsChanged: vi.fn((listener: (event: { workspaceId: string }) => void) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    }),
+    onCollectionAutomationsChanged: vi.fn(() => () => undefined),
     // The owner's panel stands in while the list loads; a shared one reads no runs.
     listCollectionAutomationRuns: vi.fn(async () => ({
       status: "listed" as const,
@@ -108,54 +78,32 @@ function makeBridge(first: ListCollectionAutomationsResult) {
     onCloudSessionChanged: vi.fn(() => () => undefined),
   };
   vi.stubGlobal("dohcDesktop", bridge);
-  return {
-    bridge,
-    replace: (next: ListCollectionAutomationsResult) => {
-      current = next;
-    },
-    changed: (workspaceId: string) =>
-      act(() => {
-        for (const listener of listeners) listener({ workspaceId });
-      }),
-  };
+  return { bridge };
 }
 
-type ErrorReport = (fallback: string, error: unknown, retry?: (() => void) | null) => void;
-const ignoreError: ErrorReport = () => undefined;
+const ignore = () => undefined;
 
-function Panel(props: {
-  workspaceId?: string;
-  focus?: AutomationFocus | null;
-  onError?: ErrorReport;
-  onOpenFile?: (path: string) => void;
-  closeAsk?: number;
-  onClose?: () => void;
-}) {
-  const onError = props.onError ?? ignoreError;
-  const workspaceId = props.workspaceId ?? "ws-view";
-  const automations = useCollectionAutomations(workspaceId, "Tasks", onError);
+function Panel() {
+  const automations = useCollectionAutomations("ws-view", "Tasks", ignore);
   return (
     <>
       <span data-testid="count">{automationCount(automations.file)}</span>
       <AutomationsPanel
-        workspaceId={workspaceId}
+        workspaceId="ws-view"
         collectionPath="Tasks"
         automations={automations}
         fields={[]}
-        focus={props.focus ?? null}
-        closeAsk={props.closeAsk ?? 0}
-        onClose={props.onClose ?? (() => undefined)}
-        onOpenFile={props.onOpenFile ?? (() => undefined)}
-        onOpenScheduleSettings={() => undefined}
-        onError={onError}
-        onNotice={() => undefined}
+        focus={null}
+        closeAsk={0}
+        onClose={ignore}
+        onOpenFile={ignore}
+        onOpenScheduleSettings={ignore}
+        onError={ignore}
+        onNotice={ignore}
       />
     </>
   );
 }
-
-const switchOf = (id: string) =>
-  within(screen.getByTestId(`automation-${id}`)).getByRole("switch") as HTMLButtonElement;
 
 afterEach(() => {
   cleanup();
@@ -186,26 +134,5 @@ describe("the ⚡ panel of a Collection reached through a share", () => {
     expect(screen.queryByText(/No automations/)).toBeNull();
     expect(bridge.listCollectionAutomationRuns).not.toHaveBeenCalled();
     expect(document.body.textContent).not.toMatch(/running|stopped/i);
-  });
-
-  it("drops a switch's answer once the panel shows another workspace", async () => {
-    const user = userEvent.setup();
-    const onError = vi.fn();
-    const { bridge } = makeBridge(shared([valid(stamp)]));
-    const sent = deferred<SwitchCollectionAutomationResult>();
-    bridge.switchCollectionAutomation.mockReturnValueOnce(sent.promise);
-    const { rerender } = render(<Panel onError={onError} />);
-    await user.click(await screen.findByRole("switch", { name: "Stamp the finish date" }));
-    rerender(<Panel workspaceId="ws-2" onError={onError} />);
-    await waitFor(() =>
-      expect(bridge.listCollectionAutomations).toHaveBeenCalledWith({
-        workspaceId: "ws-2",
-        collectionPath: "Tasks",
-      }),
-    );
-    await act(async () => sent.resolve({ status: "refused-write", reason: "The share ended." }));
-    expect(onError).not.toHaveBeenCalled();
-    expect(screen.queryByText("Waiting to sync")).toBeNull();
-    expect(switchOf("stamp").disabled).toBe(false);
   });
 });

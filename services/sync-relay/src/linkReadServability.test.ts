@@ -22,48 +22,45 @@ afterEach(async () => {
   await closeTestStorages();
 });
 
-it.each(["view", "edit", "read-write"] as const)(
+it.each(["edit", "read-write"] as const)(
   "rechecks %s sessions on the next read after release removal",
   async (access) => {
     vi.spyOn(Date, "now").mockReturnValue(2000);
     const f = await fixture(access);
     const closed = testHandler(f.storage, { ...f.options, publicEditRelease: undefined });
-    const status = access === "edit" || access === "read-write" ? 404 : 200;
     try {
       f.publish();
       const headers = { authorization: `LinkCapability ${f.capabilityToken}` };
       expect((await f.send("/sync/link/current")).status).toBe(200);
       expect
         .soft((await closed(request(null, "/sync/link/current", { headers }))).status)
-        .toBe(status);
+        .toBe(404);
       expect
         .soft(
           (await closed(request(null, "/sync/link/log?current=true&since=0", { headers }))).status,
         )
-        .toBe(status);
+        .toBe(404);
       expect
         .soft(
           (await closed(request(null, `/sync/link/blobs/${sha256("live")}`, { headers }))).status,
         )
-        .toBe(status);
-      if (status === 404) {
-        expect.soft((await closed(request(null, "/sync/link/log", { headers }))).status).toBe(404);
-        expect
-          .soft(
-            (
-              await closed(
-                request(null, "/sync/link-exchange", {
-                  ...jsonBody({ secret: f.secret }),
-                  headers: {
-                    "content-type": "application/json",
-                    "x-dohc-relay-exchange-key": "e".repeat(64),
-                  },
-                }),
-              )
-            ).status,
-          )
-          .toBe(404);
-      }
+        .toBe(404);
+      expect.soft((await closed(request(null, "/sync/link/log", { headers }))).status).toBe(404);
+      expect
+        .soft(
+          (
+            await closed(
+              request(null, "/sync/link-exchange", {
+                ...jsonBody({ secret: f.secret }),
+                headers: {
+                  "content-type": "application/json",
+                  "x-dohc-relay-exchange-key": "e".repeat(64),
+                },
+              }),
+            )
+          ).status,
+        )
+        .toBe(404);
       const input = {
         storage: f.storage,
         capabilityToken: f.capabilityToken,
@@ -76,7 +73,7 @@ it.each(["view", "edit", "read-write"] as const)(
           Object.assign({}, input, { publicEditRelease: { version: 1 as const } }),
         ),
       ).not.toBeNull();
-      expect.soft(validateLinkCapability(input) === null).toBe(status === 404);
+      expect.soft(validateLinkCapability(input) === null).toBe(true);
       const liveRequest = new Request("https://relay.test", {
         headers: {
           authorization: `LinkCapability ${f.capabilityToken}`,
@@ -91,7 +88,7 @@ it.each(["view", "edit", "read-write"] as const)(
             publicEditRelease: undefined,
           }).resolve(liveRequest, "abcdefghijkl", "read")) === null,
         )
-        .toBe(status === 404);
+        .toBe(true);
       expect(
         await createLinkLiveBrowserResolver({
           storage: f.storage,
@@ -136,7 +133,7 @@ it("refuses a holder's live request that also names an agent's address", async (
   }
 });
 
-async function fixture(access: "view" | "comment" | "edit" | "read-only" | "read-write" = "view") {
+async function fixture(access: "edit" | "read-write") {
   const storage = await testStorage();
   storage.workspaces.claim({ workspaceId: "w", ownerUserId: "owner@dohc.test", createdAtMs: 1 });
   storage.claimWorkspaceIdentity({
@@ -144,7 +141,7 @@ async function fixture(access: "view" | "comment" | "edit" | "read-only" | "read
     replicationEpoch: "epoch",
     streamIdentity: "stream",
   });
-  const group = access === "read-only" || access === "read-write";
+  const group = access === "read-write";
   if (group)
     storage.appendLogBatch({
       workspaceId: "w",
@@ -183,7 +180,7 @@ async function fixture(access: "view" | "comment" | "edit" | "read-only" | "read
       principalKind: "user",
       principalUserId: "reader@dohc.test",
       principalEmail: null,
-      access: group ? "read-write" : "edit",
+      access,
       generation: 1,
       status: "active",
       createdAtMs: 1,

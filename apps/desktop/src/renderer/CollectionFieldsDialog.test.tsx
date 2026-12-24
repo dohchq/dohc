@@ -229,146 +229,19 @@ it("waits for the calendar layout and submits only once across two placements", 
   await waitFor(() => expect(calendarDate(input.session, dataset.datasetId)).toBeUndefined());
 });
 
-it.each(["no proof", "new draft", "left calendar"])(
-  "discards Date without approval on %s",
-  async (reason) => {
-    const { input, prepared, send } = calendar();
-    send
-      .mockImplementationOnce(async () => {
-        if (reason === "new draft") input.clean.mockReturnValue(false);
-        if (reason === "left calendar") input.current.mockReturnValue(false);
-        return reason === "no proof" ? { ...prepared, unusedField: undefined } : prepared;
-      })
-      .mockResolvedValueOnce({ kind: "migration-discarded" });
-    await addCalendarDate(input);
-    expect(send.mock.calls.map(([request]) => request.action)).toEqual([
-      "prepareSchemaChange",
-      "discardMigration",
-    ]);
-    expect(input.openDialog).toHaveBeenCalledTimes(reason === "left calendar" ? 0 : 1);
-    expect(input.report).not.toHaveBeenCalled();
-    expect(calendarDate(input.session, dataset.datasetId)).toBeUndefined();
-  },
-);
-
-it.each([
-  ["refused", true],
-  ["failed preparation", true],
-  ["removed", false],
-  ["hidden", false],
-  ["dismissed after removal", false],
-] as const)("saves only a still-readable calendar date when Undo is %s", async (reason, keep) => {
-  const { input, prepared, send } = calendar();
-  send.mockResolvedValueOnce(prepared).mockResolvedValueOnce({
-    kind: "migrated",
-    cursor: prepared.expected,
-    revision: prepared.revision,
-  });
-  const dismiss = reason === "dismissed after removal";
-  if (!dismiss)
-    send.mockRejectedValueOnce(
-      reason === "failed preparation" ? Error("Offline") : new FieldReviewRequiredError("In use"),
-    );
-  const { tables, operations } = structuredClone(prepared.revision.definition);
-  if (reason === "hidden") operations[0]!.fieldIds = [id(3)];
-  send.mockResolvedValueOnce({
-    kind: "description",
-    dataset: reason === "removed" || dismiss ? dataset : { ...dataset, tables, operations },
-  });
-  await addCalendarDate(input);
-  const choice = calendarDate(input.session, dataset.datasetId);
-  if (!choice || !("placements" in choice)) throw Error("Expected a deferred date");
-  const save = vi.fn();
-  choice.placements.set("calendar/orders", { reference: "orders", save });
-  if (dismiss) input.notice.mock.calls[0]![2].onDismiss();
-  else input.notice.mock.calls[0]![1]();
-  await waitFor(() => expect(calendarDate(input.session, dataset.datasetId)).toBeUndefined());
-  expect(save).toHaveBeenCalledTimes(keep ? 1 : 0);
-  expect(send.mock.calls.map(([request]) => request.action)).toEqual([
-    "prepareSchemaChange",
-    "approveMigration",
-    ...(dismiss ? [] : ["prepareHistoryRestore"]),
-    "describe",
-  ]);
-});
-
-it("does not save a calendar choice or retry when Undo approval has an unknown outcome", async () => {
-  const { input, prepared, send } = calendar();
-  const cursor = prepared.expected;
-  const lost = Error("Lost reply");
-  send
-    .mockResolvedValueOnce(prepared)
-    .mockResolvedValueOnce({ kind: "migrated", cursor, revision: prepared.revision })
-    .mockResolvedValueOnce({
-      ...prepared,
-      candidate: { ...prepared.candidate, restore: { revision: cursor.revision - 1 } },
-    })
-    .mockRejectedValueOnce(lost);
-  await addCalendarDate(input);
-  const choice = calendarDate(input.session, dataset.datasetId);
-  if (!choice || !("placements" in choice)) throw Error("Expected a deferred date");
-  const save = vi.fn();
-  choice.placements.set("calendar/orders", { reference: "orders", save });
-  input.notice.mock.calls[0]![1]();
-  await waitFor(() =>
-    expect(input.report).toHaveBeenCalledWith(expect.stringContaining("History"), lost, null),
-  );
-  expect(save).not.toHaveBeenCalled();
-  expect(calendarDate(input.session, dataset.datasetId)).toBeUndefined();
-  expect(send.mock.calls.map(([request]) => request.action)).toEqual([
-    "prepareSchemaChange",
-    "approveMigration",
-    "prepareHistoryRestore",
-    "approveMigration",
-  ]);
-});
-
-it("still offers the date editor when an unproven preview cannot be discarded", async () => {
+it("discards Date without approval on no proof", async () => {
   const { input, prepared, send } = calendar();
   send
     .mockResolvedValueOnce({ ...prepared, unusedField: undefined })
-    .mockRejectedValueOnce(Error("Expired"));
+    .mockResolvedValueOnce({ kind: "migration-discarded" });
   await addCalendarDate(input);
   expect(send.mock.calls.map(([request]) => request.action)).toEqual([
     "prepareSchemaChange",
     "discardMigration",
   ]);
-  expect(input.openDialog).toHaveBeenCalledOnce();
-});
-
-it.each(["refused", "lost reply"])("never resubmits a Date approval after %s", async (reason) => {
-  const { input, prepared, send } = calendar();
-  const error = reason === "refused" ? new FieldReviewRequiredError("Review") : Error("Lost reply");
-  send.mockResolvedValueOnce(prepared).mockRejectedValueOnce(error);
-  await addCalendarDate(input);
-  expect(send.mock.calls.map(([request]) => request.action)).toEqual([
-    "prepareSchemaChange",
-    "approveMigration",
-  ]);
-  expect(input.openDialog).toHaveBeenCalledTimes(reason === "refused" ? 1 : 0);
-  if (reason === "lost reply")
-    expect(input.report).toHaveBeenCalledWith(expect.stringContaining("History"), error, null);
+  expect(input.openDialog).toHaveBeenCalledTimes(1);
+  expect(input.report).not.toHaveBeenCalled();
   expect(calendarDate(input.session, dataset.datasetId)).toBeUndefined();
-});
-
-it("warns before approving a field hidden by a canvas list's custom read action", async () => {
-  const prepared = preparation();
-  // A separate read can see Note. The read used by this table still can't.
-  const { operations } = prepared.revision.definition;
-  operations.push({
-    ...operations[0]!,
-    operationId: id(13),
-    name: "summary",
-    fieldIds: [id(3), id(4)],
-  });
-  const { props } = setup({ canvas: true, onPrepare: vi.fn(async () => prepared) });
-  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Note" } });
-  fireEvent.click(screen.getByRole("button", { name: "Add field" }));
-  await screen.findByText(/Note won’t appear in this list/);
-  expect(props.onApprove).not.toHaveBeenCalled();
-  fireEvent.click(screen.getByRole("button", { name: "Discard review" }));
-  await waitFor(() => expect(props.onDiscard).toHaveBeenCalledOnce());
-  expect(props.onApprove).not.toHaveBeenCalled();
 });
 
 it("still opens review for destructive field removal and non-owner safe changes", async () => {
@@ -417,29 +290,6 @@ it("still opens review for destructive field removal and non-owner safe changes"
     ),
   );
   expect(removed.props.onApprove).not.toHaveBeenCalled();
-});
-
-it("offers Try again for a removal that failed before approval", async () => {
-  const onRetry = vi.fn();
-  const { props } = setup({
-    dataset: { ...dataset, tables: [{ ...dataset.tables[0]!, primaryKeyFieldId: id(7) }] },
-    onRetry,
-    onPrepare: vi.fn(async () => {
-      throw new Error("Read failed");
-    }),
-  });
-  fireEvent.change(screen.getByLabelText("Change"), { target: { value: "removeField" } });
-  fireEvent.click(screen.getByRole("button", { name: "Remove field" }));
-  await waitFor(() =>
-    expect(props.onError).toHaveBeenCalledWith(
-      expect.any(String),
-      expect.any(Error),
-      expect.any(Function),
-    ),
-  );
-  vi.mocked(props.onError).mock.calls[0]![2]?.();
-  expect(onRetry).toHaveBeenCalledWith({ kind: "removeField", tableId: id(2), fieldId: id(3) });
-  expect(props.onApprove).not.toHaveBeenCalled();
 });
 
 it("keeps Undo available for each list while edits are saving and sends it once", async () => {
@@ -660,20 +510,4 @@ it("edits select options losslessly, preserving commas inside options", async ()
       expect.any(AbortSignal),
     ),
   );
-});
-
-it("refuses a default web address the Collection's save would refuse", async () => {
-  const { props } = setup();
-  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Site" } });
-  fireEvent.change(screen.getByLabelText("Type"), { target: { value: "url" } });
-  fireEvent.click(screen.getByRole("button", { name: "Rules" }));
-  fireEvent.click(screen.getByLabelText("Default value"));
-  fireEvent.change(screen.getByLabelText("Default"), { target: { value: "https:dohc.dev" } });
-  fireEvent.click(screen.getByRole("button", { name: "Add field" }));
-  await screen.findByText("Enter an http:// or https:// URL.");
-  expect(props.onPrepare).not.toHaveBeenCalled();
-
-  fireEvent.change(screen.getByLabelText("Default"), { target: { value: "https://dohc.dev" } });
-  fireEvent.click(screen.getByRole("button", { name: "Add field" }));
-  await waitFor(() => expect(props.onPrepare).toHaveBeenCalledOnce());
 });

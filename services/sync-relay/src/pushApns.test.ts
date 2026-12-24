@@ -534,6 +534,68 @@ it("counts a decision only in the thread that holds the question", async () => {
   ]);
 });
 
+it("counts a decision that reached the log before its question", async () => {
+  const f = await relay();
+  const [message, open] = asks("question");
+  f.append("w-owner", [open!, message!], "owner-agent");
+  f.say("alice", "owner", "later", "team-thread", "@Kim lunch?");
+  const from = Date.now();
+  const sender = f.sender();
+  while (await sender.runOnce());
+  await sender.close();
+  expect(f.rows().map((row) => [row.message_id, row.state])).toEqual([
+    ["question", "sent"],
+    ["later", "sent"],
+  ]);
+  const expiration = Number(f.apple.requests[0]!.headers["apns-expiration"]);
+  expect(expiration).toBeGreaterThanOrEqual(Math.floor(from / 1000) + 15 * 60 - 1);
+});
+
+it("lets a newer message replace a question the owner's automation asked", async () => {
+  const f = await relay();
+  const question = asks("question");
+  question[0]!.payload = { ...question[0]!.payload, authorKind: "automation" };
+  f.append("w-owner", question, "owner-agent");
+  f.say("alice", "owner", "later", "team-thread", "@Kim lunch?");
+  expect(f.rows().map((row) => [row.message_id, row.state])).toEqual([
+    ["question", "dropped"],
+    ["later", "pending"],
+  ]);
+});
+
+it("offers Reply only in the alert of the owner's own agent's open text question, with its words shown", async () => {
+  const f = await relay();
+  const category = async (messageId: string) => {
+    const sender = f.sender();
+    while (await sender.runOnce());
+    await sender.close();
+    const sent = JSON.parse(f.apple.requests.at(-1)!.body) as {
+      aps: { category?: string };
+      messageId: string;
+    };
+    expect(sent.messageId).toBe(messageId);
+    return sent.aps.category;
+  };
+  f.append("w-owner", asks("text"), "owner-agent");
+  expect(await category("text")).toBe("dohc.question");
+  const [message, open] = asks("poll");
+  open!.payload = { ...open!.payload, options: ["Tuesday", "Friday"] };
+  f.append("w-owner", [message!, open!], "owner-agent");
+  expect(await category("poll")).toBeUndefined();
+  f.append("w-owner", asks("hers", "alice"), "alice-agent");
+  expect(await category("hers")).toBeUndefined();
+  f.agent("owner", "said", "agent-thread");
+  expect(await category("said")).toBeUndefined();
+  f.storage.updatePushNotificationPreferences({
+    userId: "owner",
+    sessionId: "owner-phone",
+    patch: { showPreviews: false },
+    nowMs: Date.now(),
+  });
+  f.append("w-owner", asks("hidden"), "owner-agent");
+  expect(await category("hidden")).toBeUndefined();
+});
+
 it.each(["answered", "open"])(
   "sends no alert for an %s question from before a restore",
   async (state) => {

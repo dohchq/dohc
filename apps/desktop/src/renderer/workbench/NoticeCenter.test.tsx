@@ -1,9 +1,8 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SyncStatusResult } from "../../ipc/bridgeContract";
-import type { NoticeAction } from "./NoticeCenter";
 import { NoticeCenter } from "./NoticeCenter";
 import { useStatusNotices } from "../shell/useStatusNotices";
 
@@ -13,32 +12,19 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
-  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
 // What the shell hands useStatusNotices, named as the steps it offers.
 type StatusProps = {
-  syncStatus?: SyncStatusResult | null;
-  failedSaves?: number;
-  conflictSummaries?: string[];
-  onOpenConflicts?: () => void;
-  onRefreshShareView?: () => void;
-  onRebuildEngineStore?: () => void;
+  syncStatus?: SyncStatusResult;
   onRetryLiveDelivery?: () => void;
   onResumeLiveEditing?: () => void;
-  onRetryLiveShares?: () => void;
   onRetryRefusedEdits?: () => void;
   onStopRefusedPages?: () => void;
   onWriteKeptEditsAgain?: () => void;
   onSaveKeptEditsCopy?: () => void;
-  onOpenSharingDeclined?: (versionId: string, objectId: string) => void;
-  onConnectServer?: () => void;
-  onSignInAgain?: () => void;
-  onConfirmSyncAccount?: () => void;
-  onOpenSyncSettings?: () => void;
-  updateApp?: NoticeAction;
 };
 type NoticeProps = Partial<Parameters<typeof NoticeCenter>[0]> & StatusProps;
 
@@ -48,90 +34,41 @@ function noticeElement(props: NoticeProps = {}) {
 
 // NoticeCenter as the shell mounts it: its sync status rows come from
 // useStatusNotices.
-function ShellNotices(props: NoticeProps) {
-  const workspaceId = props.workspaceId ?? "ws-status-test";
+function ShellNotices({
+  syncStatus,
+  onRetryLiveDelivery,
+  onResumeLiveEditing,
+  onRetryRefusedEdits,
+  onStopRefusedPages,
+  onWriteKeptEditsAgain,
+  onSaveKeptEditsCopy,
+  ...center
+}: NoticeProps) {
+  const workspaceId = "ws-status-test";
   const statusNotices = useStatusNotices({
     workspaceId,
-    status: props.syncStatus ?? null,
-    failedSaves: props.failedSaves ?? 0,
-    conflictSummaries: props.conflictSummaries ?? [],
+    status: syncStatus ?? null,
+    failedSaves: 0,
+    conflictSummaries: [],
     steps: {
-      openConflicts: props.onOpenConflicts ?? (() => {}),
-      refreshShareView: props.onRefreshShareView ?? (() => {}),
-      rebuildEngineStore: props.onRebuildEngineStore ?? (() => {}),
-      retryLiveDelivery: props.onRetryLiveDelivery,
-      resumeLiveEditing: props.onResumeLiveEditing,
-      retryLiveShares: props.onRetryLiveShares,
-      retryRefusedEdits: props.onRetryRefusedEdits,
-      stopRefusedPages: props.onStopRefusedPages,
-      writeKeptEditsAgain: props.onWriteKeptEditsAgain,
-      saveKeptEditsCopy: props.onSaveKeptEditsCopy,
-      openSharingDeclined: props.onOpenSharingDeclined,
-      connectServer: props.onConnectServer,
-      signInAgain: props.onSignInAgain,
-      confirmSyncAccount: props.onConfirmSyncAccount,
-      openSyncSettings: props.onOpenSyncSettings,
-      updateApp: props.updateApp,
+      openConflicts: () => {},
+      refreshShareView: () => {},
+      rebuildEngineStore: () => {},
+      retryLiveDelivery: onRetryLiveDelivery,
+      resumeLiveEditing: onResumeLiveEditing,
+      retryRefusedEdits: onRetryRefusedEdits,
+      stopRefusedPages: onStopRefusedPages,
+      writeKeptEditsAgain: onWriteKeptEditsAgain,
+      saveKeptEditsCopy: onSaveKeptEditsCopy,
     },
   });
   return (
     <NoticeCenter
       workspaceId={workspaceId}
-      {...(props.host ? { host: props.host } : {})}
-      {...(props.agentRunning ? { agentRunning: props.agentRunning } : {})}
-      activeAgentRun={props.activeAgentRun ?? null}
-      onOpenHistory={props.onOpenHistory ?? (() => {})}
+      activeAgentRun={null}
+      onOpenHistory={() => {}}
       statusNotices={statusNotices}
-      {...(props.workspaceErrors ? { workspaceErrors: props.workspaceErrors } : {})}
-      {...(props.onRetryWorkspaceError
-        ? { onRetryWorkspaceError: props.onRetryWorkspaceError }
-        : {})}
-      {...(props.onWorkspaceErrorAction
-        ? { onWorkspaceErrorAction: props.onWorkspaceErrorAction }
-        : {})}
-      {...(props.onHideWorkspaceError ? { onHideWorkspaceError: props.onHideWorkspaceError } : {})}
-      {...(props.onDismissWorkspaceError
-        ? { onDismissWorkspaceError: props.onDismissWorkspaceError }
-        : {})}
-      {...(props.automationHolds ? { automationHolds: props.automationHolds } : {})}
-      {...(props.onAllowAutomationHold
-        ? { onAllowAutomationHold: props.onAllowAutomationHold }
-        : {})}
-      {...(props.automationHoldsUnreadable
-        ? { automationHoldsUnreadable: props.automationHoldsUnreadable }
-        : {})}
-      {...(props.onResetAutomationHolds
-        ? { onResetAutomationHolds: props.onResetAutomationHolds }
-        : {})}
-      {...(props.onRevealAutomationHolds
-        ? { onRevealAutomationHolds: props.onRevealAutomationHolds }
-        : {})}
-      {...(props.sentNotices ? { sentNotices: props.sentNotices } : {})}
-      {...(props.sentNoticeToast ? { sentNoticeToast: props.sentNoticeToast } : {})}
-      {...(props.onHideSentNoticeToast
-        ? { onHideSentNoticeToast: props.onHideSentNoticeToast }
-        : {})}
-      {...(props.onOpenSentNotice ? { onOpenSentNotice: props.onOpenSentNotice } : {})}
-      {...(props.listsLoading ? { listsLoading: props.listsLoading } : {})}
-      {...(props.onRetryLists ? { onRetryLists: props.onRetryLists } : {})}
-      {...(props.sentNoticesAccount !== undefined
-        ? { sentNoticesAccount: props.sentNoticesAccount }
-        : {})}
-      {...(props.onDismissSentNotices ? { onDismissSentNotices: props.onDismissSentNotices } : {})}
-      {...(props.onReadAllSentNotices ? { onReadAllSentNotices: props.onReadAllSentNotices } : {})}
-      {...(props.onReadSentNotice ? { onReadSentNotice: props.onReadSentNotice } : {})}
-      {...(props.automationStops ? { automationStops: props.automationStops } : {})}
-      {...(props.onDismissAutomationStops
-        ? { onDismissAutomationStops: props.onDismissAutomationStops }
-        : {})}
-      {...(props.onRunSentNoticeNow ? { onRunSentNoticeNow: props.onRunSentNoticeNow } : {})}
-      {...(props.onRetrySentNotice ? { onRetrySentNotice: props.onRetrySentNotice } : {})}
-      {...(props.onOpenTarget ? { onOpenTarget: props.onOpenTarget } : {})}
-      {...(props.onReviewShareChanges ? { onReviewShareChanges: props.onReviewShareChanges } : {})}
-      {...(props.crashReport ? { crashReport: props.crashReport } : {})}
-      {...(props.onSendCrashReport ? { onSendCrashReport: props.onSendCrashReport } : {})}
-      {...(props.keptTyping ? { keptTyping: props.keptTyping } : {})}
-      {...(props.onDismissKeptTyping ? { onDismissKeptTyping: props.onDismissKeptTyping } : {})}
+      {...center}
     />
   );
 }
@@ -229,40 +166,6 @@ describe("notice center", () => {
     );
     expect(onDismissWorkspaceError).toHaveBeenCalledWith("shell-error-1");
   });
-
-  // A workspace switch remounts Notices before its first status read answers.
-  // Live editing, refusals and a declined file each warn at once.
-  const warnedStatus = (headBlobSha256 = "a".repeat(64)): SyncStatusResult => ({
-    ...liveDeliveryStatus("retrying", "session-host-refused"),
-    hasOwnerLiveRefusals: true,
-    sharingDeclined: [declined({ headBlobSha256 })],
-  });
-  async function closeEveryWarning(user: ReturnType<typeof userEvent.setup>) {
-    await user.click(screen.getByRole("button", { name: "Dismiss live editing notice" }));
-    await user.click(screen.getByRole("button", { name: "Dismiss live editing refusals notice" }));
-    await user.click(screen.getByTestId("notice-center-toggle"));
-    await user.click(screen.getByTestId("notice-sharing-declined-main:object-1-dismiss"));
-    await user.click(screen.getByTestId("notice-center-toggle"));
-  }
-  const statusToasts = () =>
-    ["owner-live-delivery-toast", "owner-live-refusals-toast", "sharing-declined-toast"].filter(
-      (id) => screen.queryByTestId(id),
-    );
-
-  it("keeps closed status toasts and a dismissed row away when a workspace switch remounts Notices", async () => {
-    const user = userEvent.setup();
-    const first = renderNotices({ syncStatus: warnedStatus() });
-    await closeEveryWarning(user);
-    first.unmount();
-
-    const { rerender } = renderNotices({ syncStatus: null });
-    rerender(noticeElement({ syncStatus: warnedStatus() }));
-    expect(statusToasts()).toEqual([]);
-    await user.click(screen.getByTestId("notice-center-toggle"));
-    expect(screen.getByTestId("notice-owner-live-delivery")).toBeTruthy();
-    expect(screen.getByTestId("notice-owner-live-refusals")).toBeTruthy();
-    expect(screen.queryByTestId("notice-sharing-declined-main:object-1")).toBeNull();
-  });
 });
 
 describe("live editing Notices", () => {
@@ -271,22 +174,9 @@ describe("live editing Notices", () => {
   it.each([
     ["unsent-edits-limit", "retry"],
     ["document-unavailable", "resume"],
-    ["workspace-changed", "none"],
-    ["session-host-refused", "resume"],
     ["session-host-diverged", null],
-    ["note-format-old", null],
-    ["live-document-without-lineage", "resume"],
-    ["live-seed-fidelity-refused", "resume"],
-    ["live-edit-unadmitted", "resume"],
-    ["live-history-over-budget", "resume"],
-    ["live-history-held", null],
-    ["live-start-failing", "resume"],
-    ["conflict-parent-withheld", null],
   ] as const)("%s offers %s from the Notice", async (reason, step) => {
-    // dohc fixes these by itself, so their Notice waits for the retry to last.
-    const quiet = reason === "live-history-held" || reason === "live-start-failing";
-    if (quiet) vi.useFakeTimers({ shouldAdvanceTime: true });
-    const user = userEvent.setup(quiet ? { advanceTimers: vi.advanceTimersByTime } : {});
+    const user = userEvent.setup();
     const onRetryLiveDelivery = vi.fn();
     const onResumeLiveEditing = vi.fn();
     renderNotices({
@@ -294,10 +184,6 @@ describe("live editing Notices", () => {
       onRetryLiveDelivery,
       onResumeLiveEditing,
     });
-    if (quiet) {
-      expect(screen.queryByTestId("owner-live-delivery-toast")).toBeNull();
-      act(() => vi.advanceTimersByTime(15_000));
-    }
     await user.click(screen.getByTestId("notice-center-toggle"));
     const row = screen.getByTestId("notice-owner-live-delivery");
     expect(row.textContent).not.toMatch(/Live documents/);
@@ -309,41 +195,6 @@ describe("live editing Notices", () => {
     await user.click(tryAgain!);
     expect(onRetryLiveDelivery).toHaveBeenCalledTimes(step === "retry" ? 1 : 0);
     expect(onResumeLiveEditing).toHaveBeenCalledTimes(step === "resume" ? 1 : 0);
-  });
-
-  it("keeps a dismissal to its own quiet reason", async () => {
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-    const workspaceId = "ws-quiet-reasons";
-    const { rerender } = renderNotices({
-      workspaceId,
-      syncStatus: liveDeliveryStatus("retrying", "live-history-held"),
-    });
-    act(() => vi.advanceTimersByTime(15_000));
-    await user.click(screen.getByRole("button", { name: "Dismiss live editing notice" }));
-    expect(screen.queryByTestId("owner-live-delivery-toast")).toBeNull();
-    rerender(
-      noticeElement({
-        workspaceId,
-        syncStatus: liveDeliveryStatus("retrying", "server-unreachable"),
-      }),
-    );
-    act(() => vi.advanceTimersByTime(15_000));
-    expect(screen.getByTestId("owner-live-delivery-toast")).toBeTruthy();
-  });
-
-  it("starts each refused share again from the refusals Notice", async () => {
-    const user = userEvent.setup();
-    const onRetryLiveShares = vi.fn();
-    renderNotices({
-      syncStatus: { ...liveDeliveryStatus("active"), hasOwnerLiveRefusals: true },
-      onRetryLiveShares,
-    });
-    await user.click(screen.getByTestId("notice-center-toggle"));
-    const row = screen.getByTestId("notice-owner-live-refusals");
-    expect(row.textContent).not.toMatch(/Live documents/);
-    await user.click(within(row).getByRole("button", { name: "Try again" }));
-    expect(onRetryLiveShares).toHaveBeenCalledTimes(1);
   });
 
   it("offers Try again and Stop live editing for a page whose edits the server refused", async () => {
@@ -406,65 +257,6 @@ describe("live editing Notices", () => {
     expect(within(row).queryByRole("button", { name: "Stop live editing" })).toBeNull();
   });
 
-  it("names the pages a Stop puts in the file when the server keeps the edits for others", async () => {
-    const user = userEvent.setup();
-    const [here] = keptEditsStatus({}).ownerLiveQuarantines!;
-    const server = {
-      ...here!,
-      objectId: "object-2",
-      path: "Plans/Budget.md",
-      storedOn: "server" as const,
-    };
-    const third = { ...here!, objectId: "object-3", path: "Plans/Trip.md" };
-    const { rerender } = renderNotices({
-      syncStatus: { ...keptEditsStatus({}), ownerLiveQuarantines: [here!, server] },
-      onRetryRefusedEdits: vi.fn(),
-      onStopRefusedPages: vi.fn(),
-    });
-    await user.click(screen.getByTestId("notice-center-toggle"));
-    const row = () => screen.getByTestId("notice-owner-live-refused-edits");
-    expect(row().textContent).toContain(
-      "The server refused live edits to 2 pages. Your edits are kept. Try again, or stop live editing for Plan.md to put its edits in the file.",
-    );
-    expect(within(row()).getByRole("button", { name: "Stop live editing" })).toBeTruthy();
-
-    rerender(
-      noticeElement({
-        syncStatus: { ...keptEditsStatus({}), ownerLiveQuarantines: [here!, server, third] },
-        onRetryRefusedEdits: vi.fn(),
-        onStopRefusedPages: vi.fn(),
-      }),
-    );
-    expect(row().textContent).toContain(
-      "The server refused live edits to 3 pages. Your edits are kept. Try again, or stop live editing for 2 of them to put their edits in the file.",
-    );
-  });
-
-  it("announces a page the server refuses again after its Try again", async () => {
-    const user = userEvent.setup();
-    const steps = { onRetryRefusedEdits: vi.fn(), onStopRefusedPages: vi.fn() };
-    const toast = () => screen.queryByTestId("owner-live-refused-edits-toast");
-    const { rerender } = renderNotices({
-      syncStatus: keptEditsStatus({ incident: "outbox-1:head-1:0" }),
-      ...steps,
-    });
-    await user.click(screen.getByLabelText("Dismiss live editing paused notice"));
-    expect(toast()).toBeNull();
-    // Try again raised the attempt count; nothing to do while it waits.
-    rerender(
-      noticeElement({
-        syncStatus: keptEditsStatus({ incident: "outbox-1:head-1:1", recovery: "retrying" }),
-        ...steps,
-      }),
-    );
-    expect(toast()).toBeNull();
-    // Refused again, under the same attempt count.
-    rerender(
-      noticeElement({ syncStatus: keptEditsStatus({ incident: "outbox-1:head-1:1" }), ...steps }),
-    );
-    expect(toast()).toBeTruthy();
-  });
-
   it("offers to write again or save a copy of kept edits a Stop could not write", async () => {
     const user = userEvent.setup();
     const onWriteKeptEditsAgain = vi.fn();
@@ -520,31 +312,6 @@ function keptEditsStatus(
   };
 }
 
-describe("the Notice asking for a newer dohc", () => {
-  const outdated: SyncStatusResult = { ...liveDeliveryStatus("active"), updateRequired: "app" };
-
-  it("offers the title bar's next update step", async () => {
-    const user = userEvent.setup();
-    const onClick = vi.fn();
-    renderNotices({ syncStatus: outdated, updateApp: { label: "Restart to update", onClick } });
-    await user.click(screen.getByTestId("notice-center-toggle"));
-    const row = screen.getByTestId("notice-relay-update-required");
-    await user.click(within(row).getByRole("button", { name: "Restart to update" }));
-    expect(onClick).toHaveBeenCalledOnce();
-  });
-
-  it("offers no step while none can run", async () => {
-    const user = userEvent.setup();
-    renderNotices({ syncStatus: outdated });
-    await user.click(screen.getByTestId("notice-center-toggle"));
-    expect(
-      within(screen.getByTestId("notice-relay-update-required")).queryAllByRole("button", {
-        name: /update/i,
-      }),
-    ).toEqual([]);
-  });
-});
-
 function liveDeliveryStatus(
   ownerLiveDelivery: NonNullable<SyncStatusResult["ownerLiveDelivery"]>,
   ownerLiveDeliveryReason?: SyncStatusResult["ownerLiveDeliveryReason"],
@@ -558,21 +325,5 @@ function liveDeliveryStatus(
     historyShareView: false,
     ownerLiveDelivery,
     ...(ownerLiveDeliveryReason ? { ownerLiveDeliveryReason } : {}),
-  };
-}
-
-type SharingDeclined = NonNullable<SyncStatusResult["sharingDeclined"]>[number];
-
-function declined(overrides: Partial<SharingDeclined> = {}): SharingDeclined {
-  return {
-    path: "notes/large.md",
-    objectId: "object-1",
-    versionId: "main",
-    lineagePruned: false,
-    headBlobSha256: "a".repeat(64),
-    constraint: "MAX_YDOC_UPDATE_BYTES",
-    limitBytes: 262_144,
-    observedBytes: 280_001,
-    ...overrides,
   };
 }

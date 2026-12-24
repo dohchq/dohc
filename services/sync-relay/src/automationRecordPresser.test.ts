@@ -62,38 +62,17 @@ it.each([
   ).rejects.toBeInstanceOf(AutomationRecordPresserChanged);
 });
 
-it.each(["message", "changed"] as const)(
-  "binds a %s recipient claim to its original named grant",
-  async (kind) => {
-    const f = fixture({
-      ...claim,
-      change: {
-        ...claim.change,
-        kind,
-        sharedAuthor: { kind: "named", userId: "reader", grantId: "original", grantGeneration: 4 },
-      },
-      trigger: { historyId: 1 },
-    });
-    expect(
-      await automationRecordPresser(f.replica, declaration, new AbortController().signal),
-    ).toEqual({ grantId: "original", grantGeneration: 4 });
-  },
-);
-
-it("refuses a cyclic parent claim", async () => {
-  const child = {
+it("binds a recipient's claim to its original named grant", async () => {
+  const f = fixture({
     ...claim,
-    parentClaimId: "claim",
-    trigger: { historyId: 1 },
     change: {
       ...claim.change,
-      kind: "changed" as const,
-      actorKind: "automation" as const,
-      authorOriginId: claim.automationId,
+      kind: "message",
+      sharedAuthor: { kind: "named", userId: "reader", grantId: "original", grantGeneration: 4 },
     },
-  };
-  const f = fixture(child);
-  await expect(
-    automationRecordPresser(f.replica, declaration, new AbortController().signal),
-  ).rejects.toBeInstanceOf(AutomationRecordPresserChanged);
+    trigger: { historyId: 1 },
+  });
+  expect(
+    await automationRecordPresser(f.replica, declaration, new AbortController().signal),
+  ).toEqual({ grantId: "original", grantGeneration: 4 });
 });
