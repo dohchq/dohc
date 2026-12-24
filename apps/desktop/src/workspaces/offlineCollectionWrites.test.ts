@@ -175,6 +175,8 @@ describe("the list changes kept on this computer", () => {
     const full = `at most ${main.MAX_LET_GO} finished list changes until it closes, and it has ${main.MAX_LET_GO}`;
     expect(() => main.letGoOf([keyOf(1)])).toThrow(full);
     expect(() => main.wasLetGo(keyOf(1))).toThrow(full);
+    const { NothingSent } = await import("../ipc/changeAccount");
+    expect(() => main.wasLetGo(keyOf(1))).toThrow(NothingSent);
     main.letGoOf(["0"]);
     expect(main.wasLetGo("0")).toBe(true);
     const { notKept, gone } = await store.save("t", put(sent(1)));

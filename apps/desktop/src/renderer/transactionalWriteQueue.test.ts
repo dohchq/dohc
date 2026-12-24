@@ -175,6 +175,7 @@ describe("the order changes go in", () => {
       Object.assign(new Error(words), {
         code: "operation_refused",
         refusal: { code: "offline", message: words },
+        nothingSent: true,
       }),
     );
     await vi.waitFor(() => expect(queue.size).toBe(0));
@@ -203,6 +204,7 @@ describe("the order changes go in", () => {
       Object.assign(new Error(words), {
         code: "operation_refused",
         refusal: { code: "offline", message: words },
+        nothingSent: true,
       }),
     );
     await vi.waitFor(() => expect(state(page, 1, name)).toBe("unconfirmed"));

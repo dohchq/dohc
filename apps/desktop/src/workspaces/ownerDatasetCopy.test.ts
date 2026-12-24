@@ -6,6 +6,7 @@ import { fixture, limits } from "../../../../services/sync-relay/src/datasetTest
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { parseDatasetDescription, type DatasetDefinition } from "@dohc/security-contract/dataset";
 import type { DatasetReplicaSource } from "@dohc/app-backend-runtime/replica";
+import { NothingSent } from "../ipc/changeAccount";
 import type { OwnerDatasetData } from "./remoteDataset";
 import { createOwnerDatasetCopy } from "./ownerDatasetCopy";
 import { DatasetCopyOfflineError, DatasetCopyRefusedError } from "./remoteDatasetReplica";
@@ -259,8 +260,11 @@ it("persists real owner reads across restart, catches up, refuses offline writes
     });
     await expect(
       copy.data(remote, source, signal).invoke({ ...read, operationId: id(5) }),
-    ).rejects.toThrow(
-      "dohc did not save this change. This Collection is read-only until relay is reachable.",
+    ).rejects.toSatisfy(
+      (error) =>
+        error instanceof NothingSent &&
+        error.message ===
+          "dohc did not save this change. This Collection is read-only until relay is reachable.",
     );
     expect(sent).toHaveBeenCalledOnce();
     offline = false;

@@ -15,6 +15,7 @@ import { onServer, reachingServer, type OwnerDatasetData } from "../workspaces/r
 import type { NamedDatasetData } from "../workspaces/namedDataset";
 import { DatasetResult, type DatasetPlace } from "@dohc/cli/dataset";
 import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
+import { LET_GO, NothingSent } from "./changeAccount";
 import { PersistentRuntimeError } from "@dohc/app-backend-runtime/persistent";
 
 const datasetId = "00000000-0000-4000-8000-000000000001";
@@ -911,6 +912,28 @@ describe("a change and the account it was made in", () => {
     for (const send of [f.invoke, f.invokeMany, f.upload]) expect(send).not.toHaveBeenCalled();
   });
 
+  it("marks only its own answers as ones that sent nothing, whatever code a list refuses with", async () => {
+    expect(await home("ben").handler("window", { ...change, account: "ana" })).toHaveProperty(
+      "nothingSent",
+      true,
+    );
+    const refusing = (error: Error) => async () =>
+      ({ invoke: vi.fn(async () => Promise.reject(error)) }) as unknown as OwnerDatasetData;
+    const refusal = { code: "let_go", message: "Not today.", nothingSent: true };
+    expect(
+      await home("ana", refusing(new AppBackendRuntimeError(refusal))).handler("window", {
+        ...change,
+        account: "ana",
+      }),
+    ).toEqual({ kind: "refused", code: "let_go", message: "Not today." });
+    expect(
+      await home("ana", refusing(new NothingSent(LET_GO))).handler("window", {
+        ...change,
+        account: "ana",
+      }),
+    ).toEqual({ kind: "refused", ...LET_GO, nothingSent: true });
+  });
+
   it("sends nothing made while signed out to a list on a server", async () => {
     const f = home(null);
     expect(await f.handler("window", { ...change, account: null })).toMatchObject({
@@ -951,6 +974,7 @@ describe("a change and the account it was made in", () => {
     expect(await f.handler("window", { ...change, account: "ana" })).toMatchObject({
       kind: "refused",
       code: "other_account",
+      nothingSent: true,
     });
     // Still signed in, the failure is its own.
     const offline = home("ana", () =>
@@ -973,7 +997,7 @@ describe("a change and the account it was made in", () => {
       );
       expect(
         await f.handler("window", { ...change, account: "ana", onlyHere: true }),
-      ).toMatchObject({ kind: "refused", code: "moved" });
+      ).toMatchObject({ kind: "refused", code: "moved", nothingSent: true });
     },
   );
 

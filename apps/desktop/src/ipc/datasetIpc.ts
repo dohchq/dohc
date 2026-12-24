@@ -47,11 +47,7 @@ import {
   datasetOwnerOnlyError,
   FieldReviewRequiredError,
 } from "./errorWords";
-import {
-  AppBackendRuntimeError,
-  isAppBackendRuntimeError,
-  type AppOperationRefusal,
-} from "@dohc/app-backend-runtime";
+import { isAppBackendRuntimeError, type AppOperationRefusal } from "@dohc/app-backend-runtime";
 import { datasetRevisionsCompatibleWithSources } from "@dohc/app-backend-runtime/dataset-host";
 import {
   failedBeforeServer,
@@ -91,7 +87,7 @@ import type { LocalAppRow } from "../workspaces/localAppStore";
 import { intakeAppId, intakeLocalCompatibilityRefusal } from "../workspaces/localIntakes";
 import { APP_PUBLICATION_LIMITS } from "../workspaces/ownerAppPublication";
 import { MAIN_ONLY_SCHEMA_CHANGES } from "../workspaces/localPreviewStore";
-import { MOVED, notTheirs, OTHER_ACCOUNT } from "./changeAccount";
+import { MOVED, NothingSent, notTheirs, OTHER_ACCOUNT } from "./changeAccount";
 import { collectionHistoryAuthors, type CollectionHistoryNames } from "./collectionHistoryAuthors";
 import {
   assertSourcePathsNotHeld,
@@ -302,13 +298,16 @@ export function createDatasetHandler<
     const isNotTheirs = () =>
       notTheirs({ account, onlyHere }, dependencies.signedInAccount?.() ?? null);
     const assertTheirs = () => {
-      if (isNotTheirs()) throw new AppBackendRuntimeError(OTHER_ACCOUNT);
+      if (isNotTheirs()) throw new NothingSent(OTHER_ACCOUNT);
     };
-    const refusalOf = (error: unknown): AppOperationRefusal | null => {
-      if (isAppBackendRuntimeError(error)) return error.refusal;
+    const refusalOf = (error: unknown): (AppOperationRefusal & { nothingSent?: true }) | null => {
+      if (isAppBackendRuntimeError(error)) {
+        const { code, message } = error.refusal;
+        return { code, message, ...(error instanceof NothingSent && { nothingSent: true }) };
+      }
       if (!failedBeforeServer(error)) return null;
-      if (onlyHere) return MOVED;
-      return isNotTheirs() ? OTHER_ACCOUNT : null;
+      if (onlyHere) return { ...MOVED, nothingSent: true };
+      return isNotTheirs() ? { ...OTHER_ACCOUNT, nothingSent: true } : null;
     };
     let formFailure: ((error: unknown) => CreationPartial) | undefined;
     let formPartial: CreationPartial | undefined;

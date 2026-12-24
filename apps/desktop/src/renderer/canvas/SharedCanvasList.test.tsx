@@ -248,9 +248,11 @@ it("stays as it is while the session is out, and sends its changes for the accou
     kind: "refused",
     code: "other_account",
     message: "Sign in again to save this.",
+    nothingSent: true,
   });
   await expect(page.props!.invoke(change, new AbortController().signal)).rejects.toMatchObject({
     refusal: { code: "other_account" },
+    nothingSent: true,
   });
   expect(backend.dataset).toHaveBeenLastCalledWith({ ...change, action: "invoke", account: "A" });
   expect(operations()).toEqual([id(4), id(5)]);

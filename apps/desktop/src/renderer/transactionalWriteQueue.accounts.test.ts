@@ -16,6 +16,7 @@ import {
   valuesOf,
   windowOn,
   type Computer,
+  turnedAway,
 } from "../testing/listWindow";
 import { makerOf } from "./canvas/ownWrites";
 import type { SeenWidget } from "./canvas/seen";
@@ -193,7 +194,7 @@ const states: Record<string, State> = {
     on: ["on this computer"],
     before: async (opened) => {
       await sentRow(opened);
-      opened.sent[0]!.answer.reject(refused("moved"));
+      opened.sent[0]!.answer.reject(turnedAway("moved"));
       await vi.waitFor(() => expect(opened.describe).toHaveBeenCalled());
     },
     back: () => [["waiting", "Lisbon"]],
@@ -202,7 +203,7 @@ const states: Record<string, State> = {
   "sent, and then its list had moved": {
     on: ["on this computer"],
     before: sentRow,
-    after: ({ sent }) => sent[0]!.answer.reject(refused("moved")),
+    after: ({ sent }) => sent[0]!.answer.reject(turnedAway("moved")),
     back: () => [["waiting", "Lisbon"]],
     counted: () => 1,
   },
@@ -332,7 +333,7 @@ describe("what was typed while nobody was signed in", () => {
 
   it("goes with the first account to sign in when its list had moved", async () => {
     const { opened } = await outside();
-    opened.sent[0]!.answer.reject(refused("moved"));
+    opened.sent[0]!.answer.reject(turnedAway("moved"));
     await vi.waitFor(() => expect(opened.describe).toHaveBeenCalled());
     await become("A");
     const pc = computer(),
@@ -427,7 +428,7 @@ describe("a list on this computer", () => {
     a.queue.enqueue(create("Lisbon"));
     a.queue.enqueue(create("Porto"));
     await become("B");
-    a.sent[0]!.answer.reject(refused("moved"));
+    a.sent[0]!.answer.reject(turnedAway("moved"));
     await tick();
     expect(a.sent).toHaveLength(1);
     expect(parkedWork()).toHaveLength(2);
@@ -520,7 +521,7 @@ describe("while an account's session has run out", () => {
     const a = windowOn(computer());
     a.queue.enqueue(create("Lisbon"));
     await vi.waitFor(() => expect(a.sent).toHaveLength(1));
-    a.sent[0]!.answer.reject(refused("other_account"));
+    a.sent[0]!.answer.reject(turnedAway("other_account"));
     await tick();
     expect(a.sent).toHaveLength(1);
     expect(waitingWords(a)).toEqual(["Sign in again to save this"]);
@@ -745,7 +746,7 @@ describe("a change typed while the session is out, once its account is back and 
     await vi.waitFor(() => expect(a.sent).toHaveLength(1));
     await stay("A", { expired: true });
     a.queue.enqueue(create("Lisbon"), a.page);
-    a.sent[0]!.answer.reject(refused("offline"));
+    a.sent[0]!.answer.reject(turnedAway("offline"));
     await tick();
     // Main names no epoch for a change it has not heard of.
     a.checkChanges.mockImplementation((async (keys: string[]) => ({
@@ -786,7 +787,7 @@ it.each(["fails", "hangs"])(
     const a = windowOn(pc, {
       onError,
       invoke: (async (request: { idempotencyKey: string; input: unknown }) => {
-        if (pc.removed.has(request.idempotencyKey)) throw refused("let_go");
+        if (pc.removed.has(request.idempotencyKey)) throw turnedAway("let_go");
         ran.push(request.input);
         return first.promise;
       }) as never,
@@ -812,7 +813,7 @@ it("a late word that main had no session finds the account back, and goes again"
   expect(a.sent).toHaveLength(1);
   await stay("A", { expired: true });
   await stay("A");
-  a.sent[0]!.answer.reject(refused("other_account"));
+  a.sent[0]!.answer.reject(turnedAway("other_account"));
   await vi.waitFor(() => expect(a.sent).toHaveLength(2));
   expect(a.sent[1]!.request).toEqual(a.sent[0]!.request);
 });

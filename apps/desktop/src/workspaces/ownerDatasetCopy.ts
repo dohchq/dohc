@@ -9,7 +9,7 @@ import {
   traceSuccess,
   type DatasetReplicaSource,
 } from "@dohc/app-backend-runtime/replica";
-import { AppBackendRuntimeError, type JsonValue } from "@dohc/app-backend-runtime";
+import type { JsonValue } from "@dohc/app-backend-runtime";
 import type { DatasetCursor, JournalExportRecord } from "@dohc/app-backend-runtime/journal";
 import {
   describeApprovedDataset,
@@ -25,6 +25,7 @@ import { join, resolve } from "node:path";
 import { z } from "zod";
 import type { DatasetCatchUp, OwnerDatasetData } from "./remoteDataset";
 import { DatasetCopyOfflineError, DatasetCopyRefusedError } from "./remoteDatasetReplica";
+import { NothingSent } from "../ipc/changeAccount";
 import { CollectionServerUnreachableError } from "../ipc/errorWords";
 import {
   pendingOfflineWriteKeysInFolder,
@@ -72,25 +73,11 @@ const NEVER_SENT = new Set([
   "ENETUNREACH",
   "EHOSTUNREACH",
 ]);
-/** A change made while the server is out of reach: refused here, so nothing ran and nothing waits to be sent. */
-const offline = (host: string) =>
-  new AppBackendRuntimeError({
+/** A change this computer can't send now: refused here, so nothing ran and nothing waits to be sent. */
+const notSaved = (until: string) =>
+  new NothingSent({
     code: "offline",
-    message: `dohc did not save this change. This Collection is read-only until ${host} is reachable.`,
-  });
-/** A change made while this computer can't bring its copy up to date, refused the same way. */
-const copyNotUpdated = () =>
-  new AppBackendRuntimeError({
-    code: "offline",
-    message:
-      "dohc did not save this change. This Collection is read-only until dohc can update its copy on this device.",
-  });
-/** A change made with no one signed in, refused the same way. */
-const signedOutChange = () =>
-  new AppBackendRuntimeError({
-    code: "offline",
-    message:
-      "dohc did not save this change. This Collection is read-only until you connect your server.",
+    message: `dohc did not save this change. This Collection is read-only until ${until}.`,
   });
 /** A signed-out read of what this computer did not keep, refused as any read that needs a session. */
 const signInFirst = () => new Error("Sign in to your server first.");
@@ -296,7 +283,13 @@ export async function createOwnerDatasetCopy(
       `dohc could not reach ${host} for this Collection. Check your connection, then try again.`,
     );
   const refused = () =>
-    signedOut ? signedOutChange() : notUpdated() ? copyNotUpdated() : offline(host);
+    notSaved(
+      signedOut
+        ? "you connect your server"
+        : notUpdated()
+          ? "dohc can update its copy on this device"
+          : `${host} is reachable`,
+    );
   const markerPath = join(options.directory, "archived.json");
   const binding = createHash("sha256")
     .update(JSON.stringify([options.scope, options.ownerKey, new URL(options.origin).origin]))
@@ -939,7 +932,7 @@ export async function createOwnerDatasetCopy(
             writes.record(options.scope, traceFailure(opName, "owner", started, error));
             if (neverSent(error)) {
               unreachableNow();
-              throw offline(host);
+              throw notSaved(`${host} is reachable`);
             }
             if (error instanceof TypeError) {
               // The server may have taken it; the copy shows it once the server answers.

@@ -1,4 +1,7 @@
-import type { AppOperationRefusal } from "@dohc/app-backend-runtime";
+import { AppBackendRuntimeError, type AppOperationRefusal } from "@dohc/app-backend-runtime";
+
+/** Main turned a request away and sent nothing. A Collection's own rules can refuse with any code, so only this kind says so. */
+export class NothingSent extends AppBackendRuntimeError {}
 
 // What a change's page hears when nothing ran, so it keeps the change as it was.
 export const OTHER_ACCOUNT: AppOperationRefusal = {

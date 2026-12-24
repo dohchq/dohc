@@ -439,4 +439,16 @@ describe("runDesktopDataset", () => {
       }),
     ).toEqual({ kind: "description", dataset });
   });
+
+  it("gives a refusal without whether dohc sent anything, which only the window reads", async () => {
+    const request = DatasetRequest.parse({ ...pinned, action: "file", fileId: "f".repeat(32) }),
+      refusal = { kind: "refused", code: "offline", message: "dohc did not save this change." };
+    expect(
+      await runDesktopDataset(request, async () => {
+        const answer = DesktopDatasetResult.parse({ ...refusal, nothingSent: true });
+        expect(answer).toHaveProperty("nothingSent", true);
+        return answer;
+      }),
+    ).toEqual(refusal);
+  });
 });

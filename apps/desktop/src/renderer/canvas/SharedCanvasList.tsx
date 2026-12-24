@@ -246,6 +246,7 @@ export function SharedCanvasList(props: Props) {
       throw Object.assign(new Error(result.message), {
         code: "operation_refused",
         refusal: { code: result.code, message: result.message },
+        nothingSent: result.nothingSent,
       });
     if (result.kind !== "invoked") throw Error("dohc could not confirm the Collection action.");
     if (result.copy && shown !== undefined && shown === descriptions.current)

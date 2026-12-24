@@ -16,6 +16,7 @@ import {
   windowOn,
   type Computer,
   type Sent,
+  turnedAway,
 } from "../testing/listWindow";
 import { makerOf } from "./canvas/ownWrites";
 import type { SeenWidget } from "./canvas/seen";
@@ -707,7 +708,7 @@ describe("a change goes at most once", () => {
       opened.queue.retry(id);
       await tick();
       if (told) opened.page.sync({ ...opened, offline: true });
-      else opened.sent[1]!.answer.reject(refused("offline"));
+      else opened.sent[1]!.answer.reject(turnedAway("offline"));
       await vi.waitFor(() =>
         expect(seen(opened.queue).filter(([, value]) => value === "Lisbon")).toEqual([
           ["unconfirmed", "Lisbon"],
@@ -797,7 +798,7 @@ describe("a change goes at most once", () => {
     await vi.waitFor(() => expect(seen(opened.queue)).toEqual([["unconfirmed", "Lisbon"]]));
     opened.queue.enqueue(create("Porto"));
     await vi.waitFor(() => expect(opened.sent).toHaveLength(2));
-    opened.sent[1]!.answer.reject(refused("offline"));
+    opened.sent[1]!.answer.reject(turnedAway("offline"));
     await vi.waitFor(() => expect(seen(opened.queue)).toContainEqual(["waiting", "Porto"]));
     opened.queue.retry(id);
     await vi.waitFor(() => expect(opened.sent).toHaveLength(3));
@@ -892,7 +893,7 @@ describe("a Collection that moves to a server while its page is open", () => {
     opened.queue.enqueue(create("Lisbon"));
     expect(opened.sent).toHaveLength(1);
     const key = opened.sent[0]!.request.idempotencyKey;
-    opened.sent[0]!.answer.reject(refused("moved", "This Collection is on relay.test now."));
+    opened.sent[0]!.answer.reject(turnedAway("moved", "This Collection is on relay.test now."));
     await vi.waitFor(() => expect(opened.describe).toHaveBeenCalled());
     expect(opened.sent).toHaveLength(1);
     expect(opened.queue.attention()).toHaveLength(1);

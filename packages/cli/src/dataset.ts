@@ -1184,6 +1184,13 @@ const descriptionResult = z
     copy: DatasetCopyStatus.optional(),
   })
   .strict();
+const refusedResult = z
+  .object({
+    kind: z.literal("refused"),
+    code: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
+    message: z.string().max(1024),
+  })
+  .strict();
 export const DatasetResult = z.discriminatedUnion("kind", [
   DatasetApproval.extend({ kind: z.literal("approval") }).strict(),
   z.object({ kind: z.literal("invoke-cancel-requested"), outcome: z.literal("unknown") }).strict(),
@@ -1276,13 +1283,7 @@ export const DatasetResult = z.discriminatedUnion("kind", [
     kind: z.literal("invoked-many"),
     place: DatasetPlace.optional(),
   }).strict(),
-  z
-    .object({
-      kind: z.literal("refused"),
-      code: z.string().regex(/^[a-z][a-z0-9_]{0,63}$/),
-      message: z.string().max(1024),
-    })
-    .strict(),
+  refusedResult,
   z.object({ kind: z.literal("uploaded"), file, replayed: z.boolean() }).strict(),
   fileResult,
   z.object({ kind: z.literal("discarded") }).strict(),
@@ -1304,13 +1305,22 @@ export const DesktopDatasetResult = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("file"), file, bytes: rawBytes }).strict(),
   descriptionResult.extend({ place: DatasetPlace.optional() }).strict(),
   migrationResult,
+  // `nothingSent`: dohc turned the request away itself. A Collection's rules can refuse with any code.
+  refusedResult.extend({ nothingSent: z.literal(true).optional() }).strict(),
   ...DatasetResult.options.filter(
     (
       option,
     ): option is Exclude<
       (typeof DatasetResult.options)[number],
-      typeof fileResult | typeof descriptionResult | typeof cliMigrationResult
-    > => option !== fileResult && option !== descriptionResult && option !== cliMigrationResult,
+      | typeof fileResult
+      | typeof descriptionResult
+      | typeof cliMigrationResult
+      | typeof refusedResult
+    > =>
+      option !== fileResult &&
+      option !== descriptionResult &&
+      option !== cliMigrationResult &&
+      option !== refusedResult,
   ),
 ]);
 export type DesktopDatasetResult = z.infer<typeof DesktopDatasetResult>;
@@ -1331,6 +1341,10 @@ export async function runDesktopDataset(
     // Only the window reads where the Collection is. This answer stays as earlier versions read it.
     const { place: _, ...described } = result;
     return DatasetResult.parse(described);
+  }
+  if (result.kind === "refused") {
+    const { nothingSent: _, ...refusal } = result;
+    return DatasetResult.parse(refusal);
   }
   return DatasetResult.parse(
     result.kind === "file"

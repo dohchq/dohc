@@ -206,13 +206,14 @@ export function listMain(place: "here" | "server", rules = listRules()) {
       };
     }
     // A page hears of a refused file or import as an error.
-    const no = (code: string, message = code) => {
+    const no = (code: string, message = code, own?: { nothingSent: true }) => {
       if (sends) throw new Error(message);
-      return { kind: "refused", code, message: code };
+      return { kind: "refused", code, message: code, ...own };
     };
-    if (asked.onlyHere && main.place === "server") return no(MOVED.code, MOVED.message);
+    const own = { nothingSent: true } as const;
+    if (asked.onlyHere && main.place === "server") return no(MOVED.code, MOVED.message, own);
     if (notTheirs(asked, main.signed() ? now.account : null))
-      return no(OTHER_ACCOUNT.code, OTHER_ACCOUNT.message);
+      return no(OTHER_ACCOUNT.code, OTHER_ACCOUNT.message, own);
     const refused = main.refuse?.(asked);
     if (refused) return no(refused);
     const again = main.ran.findIndex(

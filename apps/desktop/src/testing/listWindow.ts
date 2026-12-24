@@ -49,6 +49,9 @@ export const refused = (code: string, words = code) =>
     code: "operation_refused",
     refusal: { code, message: words },
   });
+/** Main's own answer that it sent nothing. The rules of a Collection can refuse with the same code, as `refused` does. */
+export const turnedAway = (code: string, words = code) =>
+  Object.assign(refused(code, words), { nothingSent: true });
 export type Sent = { request: TransactionalInvoke; answer: Deferred<{ result: AppBackendJson }> };
 
 /** One computer, whose file outlives the window. */
@@ -72,6 +75,11 @@ export function computer() {
     /** What each save waits for before it reaches the file. */
     hold: (by?: () => Promise<unknown>) => (saving = by),
     refuse: (by: typeof notKept) => (notKept = by),
+    /** Main remembers as many settled changes as it can. It takes no more of them, and keeps and sends nothing new. */
+    fill() {
+      notKept = () => "full";
+      letGoOfListChanges.mockRejectedValue(new Error("full"));
+    },
     async save({
       put,
       remove,

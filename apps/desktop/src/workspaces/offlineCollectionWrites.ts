@@ -3,9 +3,8 @@ import { randomUUID } from "node:crypto";
 import { readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { z } from "zod";
-import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { atomicReplaceFile, renameWithRetry } from "../atomicReplaceFile";
-import { tooManyLetGo } from "../ipc/changeAccount";
+import { NothingSent, tooManyLetGo } from "../ipc/changeAccount";
 import {
   KeptOfflineWriteSchema,
   MAX_OFFLINE_WRITES_BYTES,
@@ -174,7 +173,7 @@ const removed = new Set<string>();
 export function wasLetGo(key: string): boolean {
   if (removed.has(key)) return true;
   if (removed.size < MAX_LET_GO) return false;
-  throw new AppBackendRuntimeError(tooManyLetGo(removed.size, MAX_LET_GO));
+  throw new NothingSent(tooManyLetGo(removed.size, MAX_LET_GO));
 }
 /** Nothing sends or saves these again from this computer, whichever window has them. */
 export function letGoOf(keys: readonly string[]): void {

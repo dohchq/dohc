@@ -1250,7 +1250,12 @@ export class WriteQueue {
           risk(write.id, what, waits ?? NOT_SAVED, {
             settling,
             safe,
-            discardable: write.offlineQueued === true && write.state === "queued" && !settling,
+            // One with a request may have run, and waits for its answer. Its page offers no Discard either.
+            discardable:
+              write.offlineQueued === true &&
+              write.state === "queued" &&
+              !write.request &&
+              !settling,
           }),
         ];
       }),
@@ -1985,11 +1990,13 @@ export class WriteQueue {
       "code" in cause &&
       cause.code === "operation_refused";
     const code = refused ? refusalCode(cause) : undefined,
-      offline = code === "offline";
-    if (code === "let_go") {
+      // Main says of its own answers that it sent nothing. The Collection's rules can use the same codes.
+      turnedAway = refused && "nothingSent" in cause && cause.nothingSent === true ? code : null,
+      offline = turnedAway === "offline";
+    if (turnedAway === "let_go") {
       // Another window let go of it, and nothing ran.
       letGoElsewhere([write.key]);
-    } else if (code === "moved") {
+    } else if (turnedAway === "moved") {
       // The Collection moved to a server since its page read it, and nothing ran. The page reads it there, and the change goes once this computer keeps it.
       this.unsend(flight, write);
       if (write.doubted) write.state = "unconfirmed";
@@ -1997,11 +2004,14 @@ export class WriteQueue {
       for (const page of this.pages) page.host?.describe();
       // With no page open, only the person can have one read it.
       if (!open) this.remind(true);
-    } else if (code === "other_account") {
+    } else if (turnedAway === "other_account") {
       // Main had no session of this change's account, and nothing ran. When it has said since that there is one, the change goes on.
       this.unsend(flight, write);
       this.turnedAway = flight.session === this.sessions;
       this.sessionOut();
+    } else if (turnedAway === "let_go_full") {
+      // Main can't say whether another window let go of it until dohc restarts, and an earlier try may have run.
+      this.cannotConfirm(write, cause);
     } else if (offline && !write.doubted) {
       if (rules.allowOfflineQueue) {
         // The connection never opened, so the server ran nothing. Keep this write and all later unsent ones queued until reconnect.

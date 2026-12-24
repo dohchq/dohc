@@ -1,3 +1,4 @@
+import { LET_GO, NothingSent } from "../ipc/changeAccount";
 import { describe, expect, it, vi } from "vitest";
 import { AppBackendRuntimeError } from "@dohc/app-backend-runtime";
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
@@ -163,7 +164,8 @@ describe("remote Collection authority", () => {
       letGoOf([discarded.idempotencyKey]);
       return f.data;
     }, f.data.list);
-    await expect(home.invoke(discarded)).rejects.toMatchObject({ refusal: { code: "let_go" } });
+    await expect(home.invoke(discarded)).rejects.toEqual(new NothingSent(LET_GO));
+    await expect(home.invoke(discarded)).rejects.toBeInstanceOf(NothingSent);
     expect(f.relay).not.toHaveBeenCalled();
     await home.invoke(invocation);
     expect(f.relay).toHaveBeenCalledOnce();
@@ -374,9 +376,11 @@ it("tells a page the Collection is on a server, and refuses a change the page wo
     place: { kind: "server", host: "relay.example" },
   });
   const invokes = () => f.relay.mock.calls.filter(([, path]) => path.endsWith("/invoke"));
-  await expect(
-    data.invoke({ ...invocation, signal: f.controller.signal, onlyHere: true }),
-  ).rejects.toMatchObject({ code: "operation_refused", refusal: { code: "moved" } });
+  const refused = await data
+    .invoke({ ...invocation, signal: f.controller.signal, onlyHere: true })
+    .catch((error: unknown) => error);
+  expect(refused).toMatchObject({ code: "operation_refused", refusal: { code: "moved" } });
+  expect(refused).toBeInstanceOf(NothingSent);
   expect(invokes()).toHaveLength(0);
   await data.invoke({ ...invocation, signal: f.controller.signal });
   expect(invokes()).toHaveLength(1);

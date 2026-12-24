@@ -21,6 +21,7 @@ import {
   valuesOf,
   windowOn,
   type Computer,
+  turnedAway,
 } from "../testing/listWindow";
 import { accountReports, resetAccountNoticesForTests, type ListReports } from "./accountNotices";
 import {
@@ -796,7 +797,7 @@ it("asks for a removal, and no save, while main says the open list has no sessio
   const { a, pc, slowly, keys } = await opened(["Lisbon"]);
   a.queue.enqueue(create("Porto"));
   await pass();
-  a.sent.at(-1)!.answer.reject(refused("other_account"));
+  a.sent.at(-1)!.answer.reject(turnedAway("other_account"));
   await pass();
   const file = slowly();
   discard(a.queue, "Lisbon");
@@ -939,6 +940,99 @@ describe("a discard reaches main and the file whatever else is refused with it",
   });
 });
 
+describe("once main remembers as many settled changes as it can", () => {
+  const full = () => turnedAway("let_go_full", "Close dohc and open it again to go on.");
+  /** What dohc says of a change that is still to be confirmed, and never that the Collection refused it. */
+  const held = (a: { queue: WriteQueue; dropped: { mock: { calls: unknown[][] } } }) => [
+    a.queue.attention().map(({ kind }) => kind),
+    a.dropped.mock.calls,
+    tableChangesAtRisk().map(({ label }) => label),
+  ];
+  it("a change it turns away stays, in the file and for the person", async () => {
+    const { a, pc } = await opened([], { offline: true });
+    a.queue.enqueue(create("Lisbon"));
+    a.queue.enqueue({ ...edit("Porto", 2), kind: "delete", operationId: "delete", values: {} });
+    await pass();
+    const keys = [...pc.disk.keys()];
+    expect(keys).toHaveLength(2);
+    pc.fill();
+    a.page.sync({ ...a, offline: false });
+    await pass();
+    a.sent[0]!.answer.reject(full());
+    await pass();
+    a.sent[1]?.answer.reject(full());
+    await pass();
+    expect([...pc.disk.keys()]).toEqual(keys);
+    expect(held(a)).toEqual([
+      ["unconfirmed", "unconfirmed"],
+      [],
+      ["New record in People", expect.stringContaining("Deletion of")],
+    ]);
+  });
+
+  it("a change it never kept is warned about when quitting", async () => {
+    const { a, pc } = await opened();
+    pc.fill();
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    a.sent[0]!.answer.reject(full());
+    await pass();
+    expect(pc.disk.size).toBe(0);
+    expect(held(a)).toEqual([["unconfirmed"], [], ["New record in People"]]);
+  });
+
+  it("a change that may have run keeps its request, for a try after a restart", async () => {
+    const { a, pc, keys } = await opened(["Lisbon"]);
+    pc.fill();
+    a.queue.retry(
+      a.queue.attention().flatMap((item) => ("write" in item ? [item.write.id] : []))[0]!,
+    );
+    await pass();
+    a.sent[1]!.answer.reject(full());
+    await pass();
+    // Before a try dohc asks main again whether the file has it, and main can't say now, so quitting warns.
+    expect(held(a)).toEqual([["unconfirmed"], [], ["New record in People"]]);
+    expect(pc.entries()).toEqual([
+      expect.objectContaining({ key: keys.Lisbon, sentRequest: expect.anything() }),
+    ]);
+  });
+});
+
+it.each(["let_go", "let_go_full", "moved", "other_account", "offline"])(
+  "hands a change back when the rules of its Collection refuse it with %s, as with any code",
+  async (code) => {
+    const { a, all } = await opened();
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    a.sent[0]!.answer.reject(refused(code, "Not today."));
+    await pass();
+    expect(seen(a.queue)).toEqual([["record", "Lisbon", false]]);
+    expect(all()).toEqual([expect.stringContaining("refused")]);
+  },
+);
+
+it("offers no Discard when quitting for a change that goes again after its answer was lost", async () => {
+  const { a, pc } = await opened([], { offline: true });
+  pc.refuse(() => "full");
+  a.queue.enqueue(create("Lisbon"));
+  await pass();
+  a.page.sync({ ...a, offline: false });
+  await pass();
+  a.sent[0]!.answer.reject(new Error("lost"));
+  await pass();
+  await turn(stay("A", { expired: true }));
+  a.queue.retry(
+    a.queue.attention().flatMap((item) => ("write" in item ? [item.write.id] : []))[0]!,
+  );
+  await pass();
+  const row = tableChangesAtRisk().find(({ label }) => label === "New record in People")!;
+  row.discard?.();
+  // Discard is for a change that then never goes.
+  await turn(stay("A"));
+  await pass();
+  expect([row.discard === undefined, a.sent.length]).toEqual([true, 2]);
+});
+
 it("says nothing of A's once signed out again, though a copy was open before A came back", async () => {
   const { a, slowly, copy, keys } = await opened(["Lisbon"]);
   await turn(stay("A", { expired: true }));
@@ -1049,7 +1143,7 @@ it("doesn't say it can't keep a change the person let go of in a copy", async ()
 describe("a change another list lets go of while its request is out", () => {
   it.each([
     ["no answer", () => new Error("lost")],
-    ["main had no session", () => refused("other_account")],
+    ["main had no session", () => turnedAway("other_account")],
     ["the server refused it", () => refused("invalid_value")],
   ])("goes quietly: %s", async (_, why) => {
     const { a, pc, copy, slowly, all } = await opened();
@@ -1764,7 +1858,7 @@ describe("the warning says what is so, whoever can act on it", () => {
     expect([words(), marks.at(-1)]).toEqual([[], "pending"]);
     // The newer form has no room either, and goes. Then there is room for the earlier one, so for this one too.
     await full();
-    a.sent[0]!.answer.reject(refused("offline"));
+    a.sent[0]!.answer.reject(turnedAway("offline"));
     await pass();
     a.page.sync({ ...a, offline: true });
     a.page.sync({ ...a, offline: false });
@@ -1785,7 +1879,7 @@ describe("the warning says what is so, whoever can act on it", () => {
       const [save] = file.puts("Lisbon"),
         { key } = save!.change.put[0]!;
       await save!.answers({ notKept: [{ key, reason: "full" }], gone: [] });
-      a.sent[0]!.answer.reject(refused("offline"));
+      a.sent[0]!.answer.reject(turnedAway("offline"));
       await pass();
       a.page.sync({ ...a, offline: true });
       await pass();
@@ -1859,7 +1953,7 @@ describe("the warning says what is so, whoever can act on it", () => {
       discard(a.queue, "Paris");
       await pass();
       const [removal] = file.removals(keys.Paris!);
-      a.sent.at(-1)!.answer.reject(refused("offline"));
+      a.sent.at(-1)!.answer.reject(turnedAway("offline"));
       await pass();
       a.page.sync({ ...a, offline: true });
       await pass();
@@ -1896,7 +1990,7 @@ describe("the warning says what is so, whoever can act on it", () => {
     await (
       await noRoom(a, file)
     )();
-    a.sent[0]!.answer.reject(refused("offline"));
+    a.sent[0]!.answer.reject(turnedAway("offline"));
     await pass();
     a.page.sync({ ...a, offline: true });
     await pass();
@@ -1917,7 +2011,7 @@ describe("the warning says what is so, whoever can act on it", () => {
     await (
       await noRoom(a, file)
     )();
-    a.sent[0]!.answer.reject(refused("offline"));
+    a.sent[0]!.answer.reject(turnedAway("offline"));
     await pass();
     a.page.sync({ ...a, offline: true });
     a.page.sync({ ...a, offline: false });
@@ -1935,7 +2029,7 @@ describe("the warning says what is so, whoever can act on it", () => {
     a.queue.enqueue(create("Lisbon"));
     await pass();
     const file = slowly();
-    a.sent[0]!.answer.reject(refused("offline"));
+    a.sent[0]!.answer.reject(turnedAway("offline"));
     await pass();
     a.page.sync({ ...a, offline: true });
     await pass();
@@ -2090,7 +2184,7 @@ describe("the warning says what is so, whoever can act on it", () => {
     await file.puts("Lisbon")[0]!.fails();
     expect([words(), marks.at(-1)]).toEqual([[notKept], "attention"]);
     // The change is once more what the file has.
-    a.sent[0]!.answer.reject(refused("offline"));
+    a.sent[0]!.answer.reject(turnedAway("offline"));
     await pass();
     expect([words(), marks.at(-1)]).toEqual([[], tableDelivery("w")]);
     expect(marks.at(-1)).not.toBe("attention");
