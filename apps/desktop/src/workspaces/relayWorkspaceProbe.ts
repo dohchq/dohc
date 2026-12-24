@@ -37,6 +37,13 @@ export const gatewayErrors = (label: string, signal: AbortSignal) =>
     ]),
   );
 
+/** Whether nothing answered a request to the relay, or nothing in time, or a gateway answered for it. */
+export const relayIsAway = (error: unknown) =>
+  // A fetch that never reached the server rejects with a TypeError.
+  error instanceof TypeError ||
+  (error instanceof Error &&
+    (error.name === "TimeoutError" || ("away" in error && error.away === true)));
+
 export async function probeRelayWorkspace(input: {
   workspaceId: WorkspaceId;
   relay: SyncRelayConnection;
@@ -78,8 +85,7 @@ export async function assertServerKeepsWorkspace(
     await probe(options.signal ? AbortSignal.any([options.signal, deadline]) : deadline);
   } catch (error) {
     if (options.signal?.aborted) throw error;
-    // A fetch that never reached the server rejects with a TypeError.
-    if (deadline.aborted || error instanceof TypeError) throw new RelayUnreachableError();
+    if (deadline.aborted || relayIsAway(error)) throw new RelayUnreachableError();
     throw error;
   }
 }

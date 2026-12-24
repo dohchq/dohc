@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RelayBusyError, RelayLimitReachedError } from "./engineRelayClient";
 import { createRelaySyncEngine, type RelaySyncOperations } from "./relaySyncEngine";
 import { createRelayLogWait, type RelayLogChange } from "./relayLogWait";
+import { assertServerKeepsWorkspace, probeRelayWorkspace } from "./relayWorkspaceProbe";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
 import { join } from "node:path";
 import type { RosterAnswer } from "@dohc/automation-executor/roster-listing";
@@ -1263,10 +1264,44 @@ describe("relaySyncEngine", () => {
       await sync.stop();
     });
 
-    const answering = (response: () => Promise<Response>) =>
+    it("knows a gateway's answer while it claims the workspace again", async () => {
+      const sync = await start();
+      pushMock.mockRejectedValue(new RelayIdentityMissingError());
+      claimMock.mockImplementation(() =>
+        assertServerKeepsWorkspace((signal) =>
+          probeRelayWorkspace({
+            workspaceId: "ws",
+            relay: {
+              baseUrl: "http://relay.test",
+              token: "token",
+              fetch: async () => new Response(null, { status: 503 }),
+            },
+            signal,
+          }),
+        ),
+      );
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(sync.snapshot().syncFailure?.cause).toBe("server-unreachable");
+      await sync.stop();
+    });
+
+    // The server knew the workspace before it went away, so the held read itself gets the answer.
+    const answering = (held: () => Promise<Response>) =>
       createRelayLogWait({
         workspaceId: "ws",
-        relay: { baseUrl: "http://relay.test", token: "token", fetch: response as typeof fetch },
+        relay: {
+          baseUrl: "http://relay.test",
+          token: "token",
+          fetch: (async (url: string) =>
+            url.includes("/bootstrap")
+              ? Response.json({
+                  ok: true,
+                  hasContent: true,
+                  replicationEpoch: null,
+                  streamIdentity: null,
+                })
+              : held()) as unknown as typeof fetch,
+        },
       });
     it.each([
       ["nothing answers", answering(() => Promise.reject(new TypeError("fetch failed"))), 20],

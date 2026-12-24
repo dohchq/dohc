@@ -22,6 +22,7 @@ import { RelayBusyError, RelayLimitReachedError } from "./engineRelayClient";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
 import { pushWithIdentity } from "./pushWithIdentity";
 import { startRelayWatch } from "./relayWatch";
+import { relayIsAway } from "./relayWorkspaceProbe";
 import type { RelayLogChange } from "./relayLogWait";
 
 export interface RelaySyncOperations {
@@ -189,13 +190,6 @@ const DRAIN_EMPTY_PASS_LIMIT = 8;
 // failure still gets the longer waits.
 const MAX_UNREACHABLE_WAIT_MS = 30_000;
 
-// How a held read rejects when nothing answers, when nothing answers in time,
-// and when a gateway answers for a server that is away.
-const neverReachedServer = (error: unknown) =>
-  error instanceof TypeError ||
-  (error instanceof Error &&
-    (error.name === "TimeoutError" || ("away" in error && error.away === true)));
-
 type PushOutcome = { ran?: boolean; hasMore: boolean; sent?: number; held?: number };
 
 // While another computer listens, the first edit uploads at once and steady
@@ -316,7 +310,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       },
       initialDelayMs: initialBackoffMs,
       maxDelayMs: maxBackoffMs,
-      longestAfter: (error) => longestWait(neverReachedServer(error)),
+      longestAfter: (error) => longestWait(relayIsAway(error)),
       watched: setWatched,
       changed: (since) => {
         // The pass that pulls this change restarts the wait.
