@@ -790,6 +790,8 @@ See the [open question tests](../../services/sync-relay/src/openQuestions.test.t
 
 An iPhone can send a reply typed in an alert, without opening dohc. iOS asks for the phone to be
 unlocked first, and the saved sign-in stays readable only while it is. The alert authorizes nothing.
+The relay offers Reply only in an alert that shows the words of an open question without choices, asked
+by the account's own agent. That mark only shows the field.
 The phone sends the reply only when the alert names its current sign-in's registration, and fresh
 reads show that the account still shows that workspace on its phone and that the exact message is
 still an open text question the account's own agent asks, which this phone hasn't answered. It then
