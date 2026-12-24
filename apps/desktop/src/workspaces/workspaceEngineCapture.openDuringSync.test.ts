@@ -1,6 +1,6 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { VERSIONED_METHOD } from "@dohc/workspace-engine-client";
+import { VERSIONED_METHOD, YdocOpenTimedOutError } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
@@ -35,8 +35,8 @@ async function home() {
   const events: string[] = [];
   const opened = new Map<string, string>();
   const heldOpens = new Map<string, Promise<void>>();
-  // Paths whose next open fails, and engine methods that fail until removed.
-  const failsOnce = new Set<string>();
+  // How a path's next open fails, and engine methods that fail until removed.
+  const failsOnce = new Map<string, Error>();
   const refused = new Set<string>();
   const heldReads = new Map<string, Promise<void>>();
   let check: PromiseWithResolvers<void> | null = null;
@@ -66,7 +66,9 @@ async function home() {
       events.push(`opening ${options.path}`);
       opened.set(options.path, options.versionId);
       await heldOpens.get(options.path);
-      if (failsOnce.delete(options.path)) throw new Error("the engine is busy");
+      const failure = failsOnce.get(options.path);
+      failsOnce.delete(options.path);
+      if (failure) throw failure;
       const doc = new Y.Doc();
       return {
         doc,
@@ -193,7 +195,7 @@ it("keeps a note waiting for the check while its last session is unfinished", as
 it("opens a note in its turn when opening it during the check fails", async () => {
   const { capture, events, failsOnce, open, sync, checking, endCheck } = await home();
   try {
-    failsOnce.add("other.md");
+    failsOnce.set("other.md", new Error("the engine is busy"));
     const synced = sync();
     await checking();
     const other = open("other.md");
@@ -203,6 +205,27 @@ it("opens a note in its turn when opening it during the check fails", async () =
     endCheck();
     await Promise.all([synced, other]);
     expect(events.slice(2)).toEqual(["commit", "opening other.md", "opened other.md"]);
+  } finally {
+    endCheck();
+    await capture.stop();
+  }
+});
+
+it("says the engine may hold a note when its early open got no reply and its turn is called off", async () => {
+  const { capture, events, failsOnce, open, sync, checking, endCheck } = await home();
+  const noReply = new YdocOpenTimedOutError("other.md", 5_000, new Error("no reply"));
+  try {
+    failsOnce.set("other.md", noReply);
+    const synced = sync();
+    await checking();
+    const other = open("other.md").catch((error: unknown) => error);
+    await vi.waitFor(() => expect(events).toContain("opening other.md"));
+    await settle();
+    const copying = capture.holdLiveSessionsForCopy();
+    endCheck();
+    expect(await other).toBe(noReply);
+    await synced;
+    (await copying)();
   } finally {
     endCheck();
     await capture.stop();

@@ -2775,7 +2775,13 @@ export function createWorkspaceEngineCapture(
     if (!sync) return enqueueResult("open ydoc session", open);
     return new Promise<T>((resolve, reject) => {
       let early: Promise<T> | null = null;
-      enqueueResult("open ydoc session", () => early ?? open()).then(resolve, reject);
+      let mayBeHeld: unknown = null;
+      const openInTurn = () =>
+        early ??
+        open().catch((error: unknown) => {
+          throw mayBeHeld ?? error;
+        });
+      enqueueResult("open ydoc session", openInTurn).then(resolve, reject);
       syncAhead = sync;
       const openEarly = async () => {
         if (!sync.checking || sync.checking.has(path)) return;
@@ -2783,7 +2789,13 @@ export function createWorkspaceEngineCapture(
         sync.waiting.delete(openEarly);
         early = open();
         // What refuses it now may be gone by its turn, so it opens again then.
-        await early.then(resolve, () => (early = null));
+        await early.then(resolve, (error: unknown) => {
+          early = null;
+          // The engine may still hold the note, which keeps it read-only unless
+          // the second open succeeds.
+          if (isEngineWorkspaceOpenRefusedError(error) || isYDocSessionUnreleasedError(error))
+            mayBeHeld = error;
+        });
       };
       sync.waiting.add(openEarly);
       if (sync.checking) sync.opening = sync.opening.then(openEarly);
