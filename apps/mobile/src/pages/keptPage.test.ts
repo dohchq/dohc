@@ -375,6 +375,15 @@ it.each<[string, (doc: Y.Doc) => void, (doc: Y.Doc) => void]>([
       lines(doc)[4]!.setAttribute("path", ["0", "2", "listTheirs", "3"]);
     },
   ],
+  [
+    "to move an item under one someone deleted since",
+    (doc) => {
+      doc.getMap("containers").set("listMine", "bulletList");
+      lines(doc)[4]!.setAttribute("path", ["0", "2", "listMine", "3"]);
+      put(doc, "Passports", " Mine");
+    },
+    (doc) => cut(doc, "\nA light jacket for the evenings by the river"),
+  ],
 ])("shows an edit made %s, and leaves the page alone", async (_, mine, theirs) => {
   const page = await open();
   page.line.up = false;
