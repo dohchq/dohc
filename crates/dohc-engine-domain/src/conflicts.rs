@@ -886,6 +886,8 @@ impl VersionedTextStore<'_> {
                     &conflict.target_version_id,
                     object_id,
                 )?
+                // One that waited for its name can be new here.
+                && !is_large_file(tx, &conflict.workspace_id, object_id)?
             {
                 return Err(DomainError::SyncedDeletionRevivalRefused);
             }

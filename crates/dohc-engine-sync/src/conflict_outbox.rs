@@ -45,7 +45,7 @@ pub(crate) fn pending_conflict_bundle_cuts_in_tx(
 /// so an immediate journal failure rolls the whole reviewed resolution back.
 ///
 /// A conflict with a large file on any side stays local, since the bundle
-/// carries every side. Its effects on other files are sent as plain moments.
+/// carries every side. What it left is sent as plain changes.
 pub(crate) fn persist_local_conflict_resolve_v1_in_tx(
     tx: &Transaction<'_>,
     built: &BuiltConflictResolveV1,
@@ -65,14 +65,32 @@ pub(crate) fn persist_local_conflict_resolve_v1_in_tx(
         },
     )?;
     let payload = &validated.payload;
+    let mut large = std::collections::BTreeSet::new();
     for head in [&payload.current, &payload.incoming, &payload.result] {
-        let Some(head) = head.present() else { continue };
-        if !dohc_engine_storage::is_large_file(tx, &payload.workspace_id, &head.object_id)? {
-            continue;
+        if let Some(head) = head.present()
+            && dohc_engine_storage::is_large_file(tx, &payload.workspace_id, &head.object_id)?
+        {
+            large.insert(&head.object_id);
         }
+    }
+    if !large.is_empty() {
         if crate::workspace_replicates_with_relay_in_tx(tx, &payload.workspace_id)? {
             for effect in &payload.effects {
                 crate::journal_moment_append_in_tx(tx, &payload.workspace_id, &effect.moment_id)?;
+            }
+            // Keeping the file that is here changes nothing here, but the
+            // other computers still have the question.
+            let file = |object_id: &str| crate::LargeFile {
+                workspace_id: payload.workspace_id.clone(),
+                version_id: payload.target_version_id.clone(),
+                object_id: object_id.to_owned(),
+            };
+            // The file that lost the name goes first, or the other is refused it.
+            if let Some(incoming) = payload.incoming.present() {
+                crate::large_file_send::send_loss_of_name_in_tx(tx, &file(&incoming.object_id))?;
+            }
+            for object_id in large {
+                crate::large_file_send::send_in_tx(tx, &file(object_id), None)?;
             }
         }
         return Ok(());

@@ -1,6 +1,8 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use dohc_engine_domain::{SecretMomentRecord, VersionRecord};
+
+use crate::large_file_send::LargeFile;
 use dohc_engine_storage::{StorageError, hex_sha256};
 use rusqlite::{OptionalExtension, Transaction, params};
 
@@ -283,8 +285,8 @@ impl PortableBefore {
 
 /// Project one committed domain moment into the relay-visible log.
 /// A checked delete stays local until its pending publication job is removed.
-/// A tracked large file's moments always stay local: the relay takes no blob
-/// that large, and one it refuses would stop every later change.
+/// A tracked large file's own moments stay local. What is sent of it is what
+/// changed since, once a relay has the content.
 ///
 /// The caller must check [`crate::workspace_replicates_with_relay_in_tx`]
 /// before this function because the local journal requires a sync identity.
@@ -304,11 +306,13 @@ pub fn journal_moment_append_in_tx(
             |row| row.get(0),
         )
         .map_err(SyncError::corrupt)?;
-    if recovery
-        || moment_is_of_large_file_in_tx(tx, workspace_id, moment_id)?
-        || checked_delete_is_pending_in_tx(tx, workspace_id, moment_id)?
-    {
+    if recovery || checked_delete_is_pending_in_tx(tx, workspace_id, moment_id)? {
         return Ok(());
+    }
+    if let Some(file) = large_file_of_moment_in_tx(tx, workspace_id, moment_id)? {
+        // Moves and deletes go at once, so that a name is free elsewhere before
+        // another file takes it here.
+        return crate::large_file_send::send_in_tx(tx, &file, None).map(drop);
     }
     let (payload, recorded_at_ms) =
         published_moment_append_payload_in_tx(tx, workspace_id, moment_id)?;
@@ -322,31 +326,56 @@ pub fn journal_moment_append_in_tx(
     mark_export_in_tx(tx, workspace_id, coordinate, payload, recorded_at_ms)
 }
 
-fn moment_is_of_large_file_in_tx(
+fn large_file_of_moment_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
     moment_id: &str,
-) -> Result<bool, SyncError> {
+) -> Result<Option<LargeFile>, SyncError> {
     if !dohc_engine_storage::has_large_file_tables(tx)? {
-        return Ok(false);
+        return Ok(None);
     }
-    let object_id: Option<String> = tx
+    let file = tx
         .query_row(
-            "SELECT object_id FROM moments WHERE workspace_id=?1 AND moment_id=?2",
+            "SELECT version_id,object_id FROM moments WHERE workspace_id=?1 AND moment_id=?2",
             [workspace_id, moment_id],
-            |row| row.get(0),
+            |row| {
+                Ok(LargeFile {
+                    workspace_id: workspace_id.to_owned(),
+                    version_id: row.get(0)?,
+                    object_id: row.get(1)?,
+                })
+            },
         )
         .optional()
         .map_err(SyncError::corrupt)?;
-    Ok(match object_id {
-        Some(object_id) => dohc_engine_storage::is_large_file(tx, workspace_id, &object_id)?,
-        None => false,
+    Ok(match file {
+        Some(file) if dohc_engine_storage::is_large_file(tx, workspace_id, &file.object_id)? => {
+            Some(file)
+        }
+        _ => None,
     })
 }
 
-/// The fork point other devices get for a version. They never receive a large
-/// file's moments, so a fork made after one starts from the last moment before
-/// it that they do receive.
+/// Journal a `moment.append` that was built from what is sent and what is here.
+pub(crate) fn journal_built_moment_in_tx(
+    tx: &Transaction<'_>,
+    workspace_id: &str,
+    payload: serde_json::Value,
+    recorded_at_ms: i64,
+) -> Result<(), SyncError> {
+    let coordinate = crate::journal_local_op_coordinate_in_tx(
+        tx,
+        workspace_id,
+        "moment.append",
+        &payload,
+        recorded_at_ms,
+    )?;
+    mark_export_in_tx(tx, workspace_id, coordinate, payload, recorded_at_ms)
+}
+
+/// The fork point other devices get for a version. They receive few of a large
+/// file's moments, so a fork made after another one starts from the last
+/// moment before it that they do receive.
 fn sent_fork_moment_in_tx(
     tx: &Transaction<'_>,
     workspace_id: &str,
@@ -355,7 +384,9 @@ fn sent_fork_moment_in_tx(
     let Some(moment_id) = fork_moment_id else {
         return Ok(None);
     };
-    if !moment_is_of_large_file_in_tx(tx, workspace_id, moment_id)? {
+    if large_file_of_moment_in_tx(tx, workspace_id, moment_id)?.is_none()
+        || crate::large_file_send::is_sent(tx, workspace_id, moment_id)?
+    {
         return Ok(Some(moment_id.to_owned()));
     }
     tx.query_row(
@@ -366,8 +397,11 @@ fn sent_fork_moment_in_tx(
              WHERE f.workspace_id=?1 AND f.moment_id=?2 \
                AND COALESCE(m.sync_record_only,0)=0 AND ",
             dohc_engine_domain::exclude_capture_recovery_sql!("m"),
-            " AND NOT EXISTS (SELECT 1 FROM large_files l \
+            " AND (NOT EXISTS (SELECT 1 FROM large_files l \
                  WHERE l.workspace_id=m.workspace_id AND l.object_id=m.object_id) \
+               OR EXISTS (SELECT 1 FROM replication_log r WHERE r.workspace_id=m.workspace_id \
+                 AND r.op_kind='moment.append' AND r.apply_disposition='applied' \
+                 AND json_extract(r.payload_json,'$.momentId')=m.moment_id)) \
              ORDER BY m.moment_order DESC LIMIT 1"
         ),
         [workspace_id, moment_id],
@@ -735,11 +769,12 @@ fn moment_payload_in_tx(
     Ok((payload, row.recorded_at_ms))
 }
 
-/// Project one committed named-version fork into the relay-visible log.
-pub fn journal_version_create_in_tx(
+/// The files a version began with, as `version.create` rows.
+fn fork_rows_in_tx(
     tx: &Transaction<'_>,
-    record: &VersionRecord,
-) -> Result<(), SyncError> {
+    workspace_id: &str,
+    version_id: &str,
+) -> Result<Vec<serde_json::Value>, SyncError> {
     let mut statement = tx
         .prepare(
             "SELECT s.object_id, o.created_at_ms, s.path, s.content_kind, \
@@ -751,8 +786,8 @@ pub fn journal_version_create_in_tx(
              WHERE s.workspace_id=?1 AND s.version_id=?2 ORDER BY s.path",
         )
         .map_err(SyncError::corrupt)?;
-    let mut fork_snapshots = statement
-        .query_map(params![record.workspace_id, record.version_id], |row| {
+    statement
+        .query_map(params![workspace_id, version_id], |row| {
             Ok(serde_json::json!({
                 "objectId": row.get::<_, String>(0)?,
                 "objectCreatedAtMs": row.get::<_, i64>(1)?,
@@ -770,24 +805,16 @@ pub fn journal_version_create_in_tx(
         })
         .map_err(SyncError::corrupt)?
         .collect::<Result<Vec<_>, _>>()
-        .map_err(SyncError::corrupt)?;
-    // A head an older build captured at a path the floor now ignores (an old
-    // `.DS_Store`) stays local; a receiver would skip it anyway.
-    fork_snapshots.retain(|row| {
-        !row["path"]
-            .as_str()
-            .is_some_and(crate::path_policy::floor_ignores)
-    });
-    // A large file stays local in every version.
-    let large = dohc_engine_storage::large_file_ids(tx, &record.workspace_id)?;
-    fork_snapshots.retain(|row| {
-        !row["objectId"]
-            .as_str()
-            .is_some_and(|object_id| large.contains(object_id))
-    });
+        .map_err(SyncError::corrupt)
+}
+
+fn version_header_in_tx(
+    tx: &Transaction<'_>,
+    record: &VersionRecord,
+) -> Result<serde_json::Value, SyncError> {
     let fork_moment_id =
         sent_fork_moment_in_tx(tx, &record.workspace_id, record.fork_moment_id.as_deref())?;
-    let header = serde_json::json!({
+    Ok(serde_json::json!({
         "versionId": record.version_id,
         "name": record.name,
         "kind": record.kind.as_str(),
@@ -795,7 +822,68 @@ pub fn journal_version_create_in_tx(
         "forkMomentId": fork_moment_id,
         "createdAtMs": record.created_at_ms,
         "forkSnapshots": [],
+    }))
+}
+
+/// Say that a version began with a large file whose content no relay had when
+/// the version was sent.
+pub(crate) fn journal_late_fork_row_in_tx(
+    tx: &Transaction<'_>,
+    file: &LargeFile,
+    as_sent: impl FnOnce(&mut serde_json::Value),
+) -> Result<(), SyncError> {
+    let record = dohc_engine_domain::store::get_version(tx, &file.workspace_id, &file.version_id)
+        .map_err(crate::conflict_resolve_v1::map_local_domain_error)?
+        .ok_or(SyncError::CoordinateDiverged)?;
+    let mut row = fork_rows_in_tx(tx, &file.workspace_id, &file.version_id)?
+        .into_iter()
+        .find(|row| row["objectId"] == file.object_id.as_str())
+        .ok_or(SyncError::CoordinateDiverged)?;
+    as_sent(&mut row);
+    let mut payload = version_header_in_tx(tx, &record)?;
+    payload["forkSnapshots"] = serde_json::json!([row]);
+    journal_local_op_in_tx(
+        tx,
+        &file.workspace_id,
+        "version.create",
+        &payload,
+        record.created_at_ms,
+    )
+    .map(drop)
+}
+
+/// Project one committed named-version fork into the relay-visible log.
+pub fn journal_version_create_in_tx(
+    tx: &Transaction<'_>,
+    record: &VersionRecord,
+) -> Result<(), SyncError> {
+    let mut fork_snapshots = fork_rows_in_tx(tx, &record.workspace_id, &record.version_id)?;
+    // A head an older build captured at a path the floor now ignores (an old
+    // `.DS_Store`) stays local; a receiver would skip it anyway.
+    fork_snapshots.retain(|row| {
+        !row["path"]
+            .as_str()
+            .is_some_and(crate::path_policy::floor_ignores)
     });
+    // A large file whose content no relay has yet follows once one does.
+    let large = dohc_engine_storage::large_file_ids(tx, &record.workspace_id)?;
+    let mut sent = Vec::with_capacity(fork_snapshots.len());
+    for mut row in fork_snapshots {
+        let object_id = row["objectId"].as_str().unwrap_or_default().to_owned();
+        if large.contains(&object_id) {
+            let file = LargeFile {
+                workspace_id: record.workspace_id.clone(),
+                version_id: record.version_id.clone(),
+                object_id,
+            };
+            if !crate::large_file_send::fork_row_with_version(tx, &file, &mut row)? {
+                continue;
+            }
+        }
+        sent.push(row);
+    }
+    let fork_snapshots = sent;
+    let header = version_header_in_tx(tx, record)?;
     // One op per packed group: a bigger fork costs more ops, never a refusal.
     // A pull boundary can expose the version before its later groups arrive.
     // Local writes in that window win path collisions; the shipped fork base

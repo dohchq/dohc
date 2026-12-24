@@ -520,6 +520,55 @@ pub fn drop_unused_file_parts(tx: &Transaction<'_>) -> Result<(), StorageError> 
     .map_err(StorageError::persist)
 }
 
+/// The digests of the parts of a stored file, in order, also for content that
+/// is stored whole. `None` when it is not stored.
+pub fn file_part_digests(
+    conn: &Connection,
+    sha256: &str,
+) -> Result<Option<Vec<String>>, StorageError> {
+    if !is_stored_in_parts(conn, sha256)? {
+        let bytes = crate::get_binary_blob(conn, sha256)?;
+        return Ok(bytes.map(|bytes| bytes.chunks(FILE_PART_BYTES).map(hex_sha256).collect()));
+    }
+    conn.prepare_cached(
+        "SELECT part_sha256 FROM file_part_order WHERE file_sha256 = ?1 ORDER BY ordinal",
+    )
+    .and_then(|mut select| {
+        select
+            .query_map([sha256], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()
+    })
+    .map(Some)
+    .map_err(StorageError::corrupt)
+}
+
+/// The part of the file `sha256` at `position`, which hashes to `part_sha256`.
+/// Anything else is [`StorageError::BlobIntegrity`].
+pub fn read_file_part(
+    conn: &Connection,
+    sha256: &str,
+    position: usize,
+    part_sha256: &str,
+) -> Result<Vec<u8>, StorageError> {
+    let sql = if is_stored_in_parts(conn, sha256)? {
+        "SELECT p.bytes FROM file_part_order o JOIN file_parts p ON p.sha256 = o.part_sha256 \
+         WHERE o.file_sha256 = ?1 AND o.ordinal = ?2"
+    } else {
+        "SELECT substr(bytes, ?2 * 1048576 + 1, 1048576) FROM binary_blobs WHERE sha256 = ?1"
+    };
+    conn.prepare_cached(sql)
+        .and_then(|mut select| {
+            select
+                .query_row(rusqlite::params![sha256, position as i64], |row| {
+                    row.get::<_, Vec<u8>>(0)
+                })
+                .optional()
+        })
+        .map_err(StorageError::corrupt)?
+        .filter(|bytes| hex_sha256(bytes) == part_sha256)
+        .ok_or_else(|| damaged(sha256))
+}
+
 /// Write the content stored under `sha256` to `out` and return its length, or
 /// `None` when there is none. Parts are read one at a time, inline content
 /// whole. The digest is known only after the last byte, so on an error the

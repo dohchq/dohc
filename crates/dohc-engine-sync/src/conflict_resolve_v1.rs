@@ -5246,7 +5246,7 @@ fn local_replicated_moment_origin(origin: &str) -> Result<&str, SyncError> {
     }
 }
 
-fn map_local_domain_error(error: dohc_engine_domain::DomainError) -> SyncError {
+pub(crate) fn map_local_domain_error(error: dohc_engine_domain::DomainError) -> SyncError {
     match error {
         dohc_engine_domain::DomainError::Storage(storage) => SyncError::Storage(storage),
         other => SyncError::Storage(StorageError::corrupt_public(other)),

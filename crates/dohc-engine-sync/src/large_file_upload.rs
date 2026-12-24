@@ -1,0 +1,421 @@
+//! Bringing large files to a relay, before the changes that name them.
+
+use std::collections::{BTreeSet, VecDeque};
+use std::time::{Duration, Instant};
+
+use dohc_engine_storage::{EngineStore, FaultInjector, TxnOutcome};
+
+use crate::hydration::BlobKind;
+use crate::large_file_send::{LargeFile, Next, goes_in_parts, large_files, next, send_in_tx};
+use crate::moment_apply::large_files::{show_file_here_in_tx, waits_for_an_answer};
+use crate::relay::{PushWorkspaceProgress, local, local_blob_bytes, push_identity};
+use crate::{
+    BlobHaveRequest, BlobUploadRequest, FileParts, FileUploadRequest, MAX_BLOB_UPLOAD_BATCH,
+    RelayError, RelaySyncClient, RelayTransport, ReplicationEnvelope, SyncError, SyncIdentity,
+};
+
+/// How long one call goes on starting uploads. The next one goes on from the
+/// parts the relay has by then.
+const SEND_BUDGET: Duration = Duration::from_secs(5);
+/// How often a relay may still ask for parts that it was sent.
+const MAX_ASKS: u8 = 3;
+
+/// Content the relay has, as far as this pass knows.
+#[derive(Default)]
+pub(crate) struct RelayContent {
+    pub(crate) blobs: BTreeSet<String>,
+    file: Option<FileUpload>,
+}
+
+/// A file on its way to the relay.
+struct FileUpload {
+    sha256: String,
+    parts: FileParts,
+    /// What the relay still asked for. `None` before it is asked, and again
+    /// once all of that was sent.
+    missing: Option<Vec<String>>,
+    asks: u8,
+    batch: usize,
+    sent_at: Option<Instant>,
+}
+
+/// One pass over a workspace's large files.
+#[derive(Default)]
+pub(crate) struct LargeFilePass {
+    files: VecDeque<LargeFile>,
+    /// Content that was uploaded for the first of `files`.
+    uploaded: Option<String>,
+    sent: LargeFilesSent,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LargeFilesSent {
+    /// There are new changes to push.
+    pub has_changes: bool,
+    /// Files whose content the relay did not take.
+    pub refused: Vec<LargeFileRefusal>,
+    /// Another call has more to send.
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LargeFileRefusal {
+    pub file: LargeFile,
+    pub sha256: String,
+    pub error: RelayError,
+}
+
+/// A file can change here while its home does not sync. A question about it
+/// can't be answered until it shows that.
+fn show_files_in_questions(
+    store: &mut EngineStore,
+    faults: &dyn FaultInjector,
+    files: &[LargeFile],
+) -> Result<(), RelayError> {
+    let asked = store
+        .read_with(|conn| {
+            let mut asked = Vec::new();
+            for file in files {
+                if waits_for_an_answer(conn, &file.workspace_id, &file.version_id, &file.object_id)?
+                {
+                    asked.push(file);
+                }
+            }
+            Ok::<_, SyncError>(asked)
+        })
+        .map_err(local)?;
+    if asked.is_empty() {
+        return Ok(());
+    }
+    let shown = store.write_with(faults, |tx| {
+        asked.iter().try_for_each(|file| {
+            show_file_here_in_tx(tx, &file.workspace_id, &file.version_id, &file.object_id)
+        })
+    });
+    match shown.map_err(local)? {
+        TxnOutcome::Committed(()) => Ok(()),
+        TxnOutcome::Crashed { .. } => Err(local(SyncError::FaultCrash)),
+    }
+}
+
+/// Whether a refusal is about one file, so that the others can still go.
+fn is_about_one_file(error: &RelayError) -> bool {
+    matches!(
+        error,
+        RelayError::QuotaExceeded
+            | RelayError::PayloadTooLarge
+            | RelayError::BadRequest
+            | RelayError::BlobInvalid
+    )
+}
+
+impl<T: RelayTransport> RelaySyncClient<T> {
+    /// Upload what changed in large files, and put those changes in the log
+    /// for the next push. Files already here when this first runs are sent as
+    /// they are now.
+    pub fn send_large_files(
+        &self,
+        store: &mut EngineStore,
+        workspace_id: &str,
+        faults: &dyn FaultInjector,
+        progress: &mut PushWorkspaceProgress,
+    ) -> Result<LargeFilesSent, RelayError> {
+        let identity = push_identity(store, workspace_id)?;
+        progress.is_for(&identity);
+        let started = progress.started;
+        if progress.large_files.is_none() {
+            let files = store
+                .read_with(|conn| {
+                    if crate::hosted::is_hosted(conn, workspace_id)?
+                        || !crate::workspace_replicates_with_relay(conn, workspace_id)?
+                    {
+                        return Ok(Vec::new());
+                    }
+                    large_files(conn, workspace_id)
+                })
+                .map_err(local)?;
+            show_files_in_questions(store, faults, &files)?;
+            progress.large_files = Some(LargeFilePass {
+                files: files.into(),
+                ..LargeFilePass::default()
+            });
+        }
+        let content = &mut progress.relay_content;
+        let pass = progress
+            .large_files
+            .as_mut()
+            .ok_or(RelayError::InvalidResponse)?;
+        while let Some(file) = pass.files.front().cloned() {
+            let todo = store
+                .read_with(|conn| next(conn, &file, pass.uploaded.as_deref()))
+                .map_err(local)?;
+            match todo {
+                Next::Nothing => {
+                    pass.files.pop_front();
+                    pass.uploaded = None;
+                }
+                Next::Upload(sha256) => {
+                    match self.upload_content(store, &identity, &file, &sha256, started, content) {
+                        Ok(true) => pass.uploaded = Some(sha256),
+                        Ok(false) => {
+                            pass.sent.has_more = true;
+                            return Ok(pass.sent.clone());
+                        }
+                        Err(error) if is_about_one_file(&error) => {
+                            content.file = None;
+                            pass.sent.refused.push(LargeFileRefusal {
+                                file,
+                                sha256,
+                                error,
+                            });
+                            pass.files.pop_front();
+                            pass.uploaded = None;
+                        }
+                        Err(error) => return Err(error),
+                    }
+                }
+                Next::Begin(_) | Next::Change(_) => {
+                    let sent = store
+                        .write_with(faults, |tx| send_in_tx(tx, &file, pass.uploaded.as_deref()));
+                    match sent.map_err(local)? {
+                        TxnOutcome::Committed(_) => {}
+                        TxnOutcome::Crashed { .. } => return Err(local(SyncError::FaultCrash)),
+                    }
+                    pass.sent.has_changes = true;
+                }
+            }
+        }
+        Ok(pass.sent.clone())
+    }
+
+    /// Returns whether the relay has all of it now, or time ran out first.
+    fn upload_content(
+        &self,
+        store: &EngineStore,
+        identity: &SyncIdentity,
+        file: &LargeFile,
+        sha256: &str,
+        started: Instant,
+        content: &mut RelayContent,
+    ) -> Result<bool, RelayError> {
+        let length = store
+            .read_with(|conn| crate::large_file_send::stored_length(conn, sha256))
+            .map_err(local)?
+            .and_then(|length| u64::try_from(length).ok())
+            .ok_or(RelayError::BlobInvalid)?;
+        if goes_in_parts(length) {
+            return self.upload_file_parts(store, identity, file, sha256, Some(started), content);
+        }
+        if content.blobs.contains(sha256) {
+            return Ok(true);
+        }
+        if started.elapsed() >= SEND_BUDGET {
+            return Ok(false);
+        }
+        let asked = [sha256.to_owned()];
+        let response = self.transport().blobs_have(BlobHaveRequest {
+            workspace_id: identity.workspace_id.clone(),
+            replication_epoch: identity.replication_epoch.clone(),
+            stream_identity: identity.stream_identity.clone(),
+            sha256s: asked.to_vec(),
+        })?;
+        if !response.validated_missing(&asked)?.is_empty() {
+            let bytes = local_blob_bytes(store, sha256, BlobKind::Binary)?
+                .ok_or(RelayError::BlobInvalid)?;
+            self.transport()
+                .upload_blobs(vec![part_upload(identity, sha256, bytes)])?;
+        }
+        content.blobs.insert(sha256.to_owned());
+        Ok(true)
+    }
+
+    /// Upload a file past the ordinary limit, starting nothing new once the
+    /// budget from `started` is used up. Returns whether the relay has it all.
+    pub(crate) fn upload_file_parts(
+        &self,
+        store: &EngineStore,
+        identity: &SyncIdentity,
+        file: &LargeFile,
+        sha256: &str,
+        started: Option<Instant>,
+        content: &mut RelayContent,
+    ) -> Result<bool, RelayError> {
+        let RelayContent { blobs, file: slot } = content;
+        if slot.as_ref().is_none_or(|upload| upload.sha256 != sha256) {
+            *slot = Some(FileUpload::read(store, sha256)?);
+        }
+        let upload = slot.as_mut().ok_or(RelayError::InvalidResponse)?;
+        loop {
+            if let Some(sent_at) = upload.sent_at.take() {
+                // A slow connection sends fewer parts at a time, because a
+                // batch that is cut off is lost whole.
+                upload.batch = match sent_at.elapsed().as_secs() {
+                    0 => (upload.batch * 2).min(MAX_BLOB_UPLOAD_BATCH),
+                    1..4 => upload.batch,
+                    _ => (upload.batch / 2).max(1),
+                };
+            }
+            let Some(missing) = &upload.missing else {
+                let response = self.transport().upload_file(FileUploadRequest {
+                    workspace_id: identity.workspace_id.clone(),
+                    replication_epoch: identity.replication_epoch.clone(),
+                    stream_identity: identity.stream_identity.clone(),
+                    version_id: file.version_id.clone(),
+                    object_id: file.object_id.clone(),
+                    sha256: sha256.to_owned(),
+                    parts: upload.parts.clone(),
+                })?;
+                if response.missing.is_empty() {
+                    *slot = None;
+                    return Ok(true);
+                }
+                upload.asks += 1;
+                if upload.asks > MAX_ASKS
+                    || !response
+                        .missing
+                        .iter()
+                        .all(|part| upload.parts.part_sha256s.contains(part))
+                {
+                    return Err(RelayError::InvalidResponse);
+                }
+                // It can have lost a part since it took it.
+                for part in &response.missing {
+                    blobs.remove(part);
+                }
+                upload.missing = Some(response.missing);
+                continue;
+            };
+            let batch = missing
+                .iter()
+                .filter(|part| !blobs.contains(*part))
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .take(upload.batch)
+                .cloned()
+                .collect::<Vec<_>>();
+            if batch.is_empty() {
+                upload.missing = None;
+                continue;
+            }
+            if started.is_some_and(|started| started.elapsed() >= SEND_BUDGET) {
+                return Ok(false);
+            }
+            let uploads = batch
+                .iter()
+                .map(|part| {
+                    let bytes = upload.part(store, part)?;
+                    Ok(part_upload(identity, part, bytes))
+                })
+                .collect::<Result<Vec<_>, RelayError>>()?;
+            upload.sent_at = Some(Instant::now());
+            self.transport().upload_blobs(uploads)?;
+            blobs.extend(batch);
+        }
+    }
+}
+
+fn part_upload(identity: &SyncIdentity, sha256: &str, bytes: Vec<u8>) -> BlobUploadRequest {
+    BlobUploadRequest {
+        workspace_id: identity.workspace_id.clone(),
+        replication_epoch: identity.replication_epoch.clone(),
+        stream_identity: identity.stream_identity.clone(),
+        sha256: sha256.to_owned(),
+        bytes,
+    }
+}
+
+fn read_error(error: dohc_engine_storage::StorageError) -> RelayError {
+    match error {
+        dohc_engine_storage::StorageError::BlobIntegrity { .. } => RelayError::BlobInvalid,
+        error => local(error.into()),
+    }
+}
+
+impl FileUpload {
+    fn read(store: &EngineStore, sha256: &str) -> Result<Self, RelayError> {
+        let part_sha256s = store
+            .read_with(|conn| dohc_engine_storage::file_part_digests(conn, sha256))
+            .map_err(read_error)?
+            .ok_or(RelayError::BlobInvalid)?;
+        let byte_length = store
+            .read_with(|conn| crate::large_file_send::stored_length(conn, sha256))
+            .map_err(local)?
+            .and_then(|length| u64::try_from(length).ok())
+            .ok_or(RelayError::BlobInvalid)?;
+        Ok(Self {
+            sha256: sha256.to_owned(),
+            parts: FileParts {
+                byte_length,
+                part_sha256s,
+            },
+            missing: None,
+            asks: 0,
+            batch: 1,
+            sent_at: None,
+        })
+    }
+
+    fn part(&self, store: &EngineStore, part_sha256: &str) -> Result<Vec<u8>, RelayError> {
+        let position = self
+            .parts
+            .part_sha256s
+            .iter()
+            .position(|part| part == part_sha256)
+            .ok_or(RelayError::InvalidResponse)?;
+        store
+            .read_with(|conn| {
+                dohc_engine_storage::read_file_part(conn, &self.sha256, position, part_sha256)
+            })
+            .map_err(read_error)
+    }
+}
+
+/// The first large file in `ops` whose content is missing at the relay and
+/// goes there in parts.
+pub(crate) fn file_in_parts(
+    store: &EngineStore,
+    workspace_id: &str,
+    ops: &[ReplicationEnvelope],
+    missing: &BTreeSet<String>,
+) -> Result<Option<(LargeFile, String)>, RelayError> {
+    if missing.is_empty() {
+        return Ok(None);
+    }
+    store
+        .read_with(|conn| {
+            for op in ops {
+                let rows = match op.op_kind.as_str() {
+                    "moment.append" => std::slice::from_ref(&op.payload),
+                    "version.create" => op.payload["forkSnapshots"]
+                        .as_array()
+                        .map_or(&[][..], Vec::as_slice),
+                    _ => continue,
+                };
+                for row in rows {
+                    let (Some(version_id), Some(object_id), Some(sha256)) = (
+                        op.payload["versionId"].as_str(),
+                        row["objectId"].as_str(),
+                        row["payloadAfterBlobSha256"]
+                            .as_str()
+                            .or_else(|| row["blobSha256"].as_str()),
+                    ) else {
+                        continue;
+                    };
+                    let length = crate::large_file_send::stored_length(conn, sha256)?;
+                    if missing.contains(sha256)
+                        && length.is_some_and(|length| goes_in_parts(length.max(0) as u64))
+                        && dohc_engine_storage::is_large_file(conn, workspace_id, object_id)?
+                    {
+                        let file = LargeFile {
+                            workspace_id: workspace_id.to_owned(),
+                            version_id: version_id.to_owned(),
+                            object_id: object_id.to_owned(),
+                        };
+                        return Ok(Some((file, sha256.to_owned())));
+                    }
+                }
+            }
+            Ok(None)
+        })
+        .map_err(local)
+}

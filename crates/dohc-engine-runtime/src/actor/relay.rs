@@ -5,13 +5,13 @@ use dohc_engine_storage::{EngineStore, NoFaults, TxnOutcome};
 use dohc_engine_sync::{
     BlobDownloadBatchRequest, BlobDownloadBatchResponse, BlobDownloadResponse, BlobHaveRequest,
     BlobHaveResponse, BlobUploadRequest, ClaimRequest, ClaimResponse, DirectWritePushOutcome,
-    EpochRequest, EpochResponse, HostedCursor, HostedPassOutcome, HostedPullRequest,
-    HostedPullResponse, KeyEnvelopeDownloadRequest, KeyEnvelopeDownloadResponse,
-    KeyEnvelopeRequest, KeyEnvelopeResponse, LogCoordinateRequest, LogCoordinateResponse,
-    MAX_BASE_REPAIR_LOOKUPS, MAX_BLOB_DOWNLOAD_BATCH, ProbeRequest, ProbeResponse, PullRequest,
-    PullResponse, PushRequest, PushResponse, PushWorkspaceProgress, RecoverResponse, RelayCursor,
-    RelayError, RelaySyncClient, RelayTransport, SeedClaimRequest, SeedClaimResult,
-    ShareBlobRequest, ShareBlobUploadRequest, ShareCollectionWriteRequest,
+    EpochRequest, EpochResponse, FileUploadRequest, FileUploadResponse, HostedCursor,
+    HostedPassOutcome, HostedPullRequest, HostedPullResponse, KeyEnvelopeDownloadRequest,
+    KeyEnvelopeDownloadResponse, KeyEnvelopeRequest, KeyEnvelopeResponse, LogCoordinateRequest,
+    LogCoordinateResponse, MAX_BASE_REPAIR_LOOKUPS, MAX_BLOB_DOWNLOAD_BATCH, ProbeRequest,
+    ProbeResponse, PullRequest, PullResponse, PushRequest, PushResponse, PushWorkspaceProgress,
+    RecoverResponse, RelayCursor, RelayError, RelaySyncClient, RelayTransport, SeedClaimRequest,
+    SeedClaimResult, ShareBlobRequest, ShareBlobUploadRequest, ShareCollectionWriteRequest,
     ShareCollectionWriteResponse, ShareCursor, ShareLogPushRequest, ShareProposalSubmitOutcome,
     ShareProposalSubmitRequest, ShareProposalSubmitResponse, ShareViewPullOutcome,
     ShareViewRequest, ShareViewResponse, SharedChannelPullOutcome, SharedChannelPushOutcome,
@@ -332,6 +332,7 @@ enum RelayIoRequest {
     BlobsHave(BlobHaveRequest),
     UploadBlob(BlobUploadRequest),
     UploadBlobs(Vec<BlobUploadRequest>),
+    UploadFile(FileUploadRequest),
     DownloadBlobs(BlobDownloadBatchRequest),
     /// One file of such a batch, for as long as it keeps arriving.
     DownloadFile(BlobDownloadBatchRequest),
@@ -379,6 +380,7 @@ enum RelayIoResponse {
     RotateEpoch(EpochResponse),
     BlobsHave(BlobHaveResponse),
     UploadBlob,
+    UploadFile(FileUploadResponse),
     DownloadBlobs(BlobDownloadBatchResponse),
     UploadKeyEnvelope(KeyEnvelopeResponse),
     DownloadKeyEnvelope(KeyEnvelopeDownloadResponse),
@@ -478,6 +480,7 @@ impl DeferredRelayTransport {
                         | RelayIoRequest::PushHosted(_)
                         | RelayIoRequest::ShareLogPush(_)
                         | RelayIoRequest::DownloadBlobs(_)
+                        | RelayIoRequest::UploadFile(_)
                         | RelayIoRequest::UploadKeyEnvelope(_)
                         | RelayIoRequest::DownloadKeyEnvelope(_)
                         | RelayIoRequest::ShareBlobs(_)
@@ -804,6 +807,14 @@ impl RelayTransport for DeferredRelayTransport {
         BlobsHave,
         BlobHaveResponse,
         BlobsHave
+    );
+
+    relay_transport_method!(
+        upload_file,
+        FileUploadRequest,
+        UploadFile,
+        FileUploadResponse,
+        UploadFile
     );
 
     fn upload_blobs(&self, mut requests: Vec<BlobUploadRequest>) -> Result<(), RelayError> {
@@ -2076,6 +2087,9 @@ fn execute_blocking_request<T: RelayTransport + ?Sized>(
         RelayIoRequest::UploadBlobs(requests) => transport
             .upload_blobs(requests)
             .map(|()| RelayIoResponse::UploadBlob),
+        RelayIoRequest::UploadFile(request) => transport
+            .upload_file(request)
+            .map(RelayIoResponse::UploadFile),
         RelayIoRequest::UploadBlob(request) => transport
             .upload_blob(request)
             .map(|()| RelayIoResponse::UploadBlob),

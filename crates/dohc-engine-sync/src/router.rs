@@ -30,6 +30,7 @@ pub(crate) fn redelivered_materialization_changes(
         "moment.append" => {
             crate::moment_apply::redelivered_materialization_changes(store, envelope)
         }
+        "version.create" => crate::moment_apply::stored_materialization_changes(store, envelope),
         "ydoc.update" => crate::ydoc_apply::redelivered_materialization_changes(store, envelope),
         "conflict.resolve" => {
             crate::conflict_apply::redelivered_materialization_changes(store, envelope)
@@ -313,9 +314,10 @@ pub(crate) fn apply_replication_envelope_in_batch(
         OwnedRoute::Workspace => plain(crate::version_apply::apply_workspace_envelope(
             store, envelope, faults,
         )),
-        OwnedRoute::Version => plain(crate::version_apply::apply_version_envelope(
-            store, envelope, faults,
-        )),
+        OwnedRoute::Version => map_applied(
+            crate::version_apply::apply_version_envelope(store, envelope, faults),
+            routed_files,
+        ),
         OwnedRoute::Moment => map_applied(
             {
                 let tails = cache.released_tails(store);
@@ -329,12 +331,7 @@ pub(crate) fn apply_replication_envelope_in_batch(
                     crate::NoteCheck::setting_aside_in_pass(cache),
                 )
             },
-            |moment| RoutedApply {
-                conflicts_opened: moment.conflicts_opened,
-                materialization_changes: moment.materialization_changes,
-                record_facts: moment.record_facts.into_iter().collect(),
-                ..RoutedApply::default()
-            },
+            routed_files,
         ),
         OwnedRoute::RelayRefused => plain(crate::apply_envelope_with(
             store,
@@ -357,6 +354,15 @@ pub(crate) fn apply_replication_envelope_in_batch(
         cache.clear();
     }
     result
+}
+
+fn routed_files(files: crate::MomentApplyResult) -> RoutedApply {
+    RoutedApply {
+        conflicts_opened: files.conflicts_opened,
+        materialization_changes: files.materialization_changes,
+        record_facts: files.record_facts.into_iter().collect(),
+        ..RoutedApply::default()
+    }
 }
 
 fn plain(

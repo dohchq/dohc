@@ -25,6 +25,7 @@ mod openhold_measurement;
 
 #[cfg(test)]
 mod held_claim_tests;
+pub(crate) mod large_files;
 pub(crate) mod open_artifacts;
 pub(crate) mod pending;
 
@@ -69,6 +70,9 @@ pub(crate) struct MomentAppendPayload {
     before_updated_at_ms: Option<i64>,
     before_latest_moment_id: Option<String>,
     before_metadata: Option<Metadata>,
+    /// The other side of the question about a large file this change answers.
+    #[serde(default)]
+    answers_moment_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -744,7 +748,8 @@ fn apply_moment_append(
             &envelope.workspace_id,
             &creation,
             payload.before_blob_sha256.as_deref(),
-        )? {
+        )? || large_files::is_own_change_in_tx(tx, &envelope.workspace_id, payload)?
+        {
             return Ok(MomentApplyResult {
                 conflicts_opened: 0,
                 materialization_changes: Vec::new(),
@@ -789,9 +794,20 @@ fn apply_moment_append(
         path_occupant.filter(|snapshot| snapshot.object_id != payload.object_id);
 
     let origin_saw_absent = matches!(payload.before_present.as_str(), "absent" | "null");
-    let recorded_preimage = local.as_ref().map_or(Ok(false), |snapshot| {
-        recorded_preimage_matches(tx, &envelope.workspace_id, payload, snapshot)
-    })?;
+    let recorded_preimage = match local.as_ref() {
+        Some(snapshot) => {
+            recorded_preimage_matches(tx, &envelope.workspace_id, payload, snapshot)?
+                || large_files::starts_from_the_same_file(
+                    tx,
+                    &envelope.workspace_id,
+                    payload,
+                    snapshot,
+                )?
+        }
+        None => false,
+    };
+    let answers_question = conflicting_occupant.is_none()
+        && large_files::take_answer_in_tx(tx, &envelope.workspace_id, payload, local.as_ref())?;
     let equivalent_preimage = !origin_saw_absent
         && local.as_ref().is_some_and(|snapshot| {
             Some(snapshot.latest_moment_id.as_str()) != payload.before_latest_moment_id.as_deref()
@@ -805,7 +821,9 @@ fn apply_moment_append(
                 || equivalent_preimage
                 || recorded_preimage
         }) && conflicting_occupant.is_none()
-    };
+            && !large_files::has_another_successor(tx, &envelope.workspace_id, payload)?
+    } || answers_question
+        && (local.is_some() || payload.operation != "delete");
     let after_kind = ContentKind::from_wire(payload.payload_after_content_kind.as_deref());
     let after_text = if after_kind == ContentKind::Text {
         Some(require_blob_text(tx, &payload.payload_after_blob_sha256)?)
@@ -872,6 +890,7 @@ fn apply_moment_append(
 
     if mode.ordinary()
         && payload.operation == "write"
+        && !answers_question
         && conflicting_occupant.is_none()
         && !is_bound_owner(
             tx,
@@ -1215,7 +1234,10 @@ fn apply_moment_append(
 
     if head_fast_forward || content_fast_forward {
         let active = is_active_version(tx, &envelope.workspace_id, &payload.version_id)?;
-        let adopted_before = if recorded_preimage
+        let adopted_before = if answers_question && local.is_none() {
+            MomentBefore::Absent
+        } else if recorded_preimage
+            || answers_question
             || equivalent_preimage
             || (content_fast_forward && !head_fast_forward)
         {
@@ -1270,10 +1292,16 @@ fn apply_moment_append(
                 &payload.version_id,
                 &payload.object_id,
             )?;
+            large_files::show_file_here_in_tx(
+                tx,
+                &envelope.workspace_id,
+                &payload.version_id,
+                &payload.object_id,
+            )?;
             let materialization_changes = active
                 .then(|| MomentMaterializationChange {
                     version_id: payload.version_id.clone(),
-                    path: payload.path.clone(),
+                    path: alias_path.to_owned(),
                     operation: "delete",
                     content_kind: after_kind.as_str(),
                 })
@@ -1289,7 +1317,7 @@ fn apply_moment_append(
             });
         }
 
-        if payload.operation == "rename" {
+        if payload.operation == "rename" || answers_question {
             let before_path = local.as_ref().map_or_else(
                 || payload.payload_before_path.as_deref(),
                 |snapshot| Some(snapshot.path.as_str()),
@@ -1331,6 +1359,12 @@ fn apply_moment_append(
                 .unwrap_or(require_binary_blob(tx, &payload.payload_after_blob_sha256)?),
         };
         upsert_snapshot(tx, &envelope.workspace_id, payload, after_kind, byte_length)?;
+        large_files::show_file_here_in_tx(
+            tx,
+            &envelope.workspace_id,
+            &payload.version_id,
+            &payload.object_id,
+        )?;
         if mode.ordinary() {
             show_this_name_in_tx(
                 tx,
@@ -1540,8 +1574,15 @@ fn apply_moment_append(
         )?;
         let mut materialization_changes = Vec::new();
         if active {
-            if payload.operation == "rename"
-                && let Some(before_path) = payload.payload_before_path.as_deref()
+            // An answer can start from the side that is not the file here.
+            let before_path = if answers_question {
+                local.as_ref().map(|snapshot| snapshot.path.as_str())
+            } else if payload.operation == "rename" {
+                payload.payload_before_path.as_deref()
+            } else {
+                None
+            };
+            if let Some(before_path) = before_path
                 && before_path != payload.payload_after_path
             {
                 materialization_changes.push(MomentMaterializationChange {
@@ -1632,6 +1673,7 @@ fn apply_moment_append(
         Some((local_root.as_deref(), Some(payload.moment_id.as_str()))),
     );
     let base = before_conflict_side(payload);
+    let followed = large_files::incoming_side_it_follows(tx, &envelope.workspace_id, payload)?;
     let mut opened = open_or_coalesce(
         tx,
         &envelope.workspace_id,
@@ -1639,7 +1681,7 @@ fn apply_moment_append(
             version_id: &payload.version_id,
             anchor: CoalesceAnchor::SameObject {
                 diverging_object_id: &payload.object_id,
-                incoming_branch_base: base_moment_id,
+                incoming_branch_base: followed.as_deref(),
             },
             conflict_id: &conflict_id,
             path: &current.path,
@@ -1689,6 +1731,12 @@ fn apply_moment_append(
             },
         )?;
     }
+    large_files::show_file_here_in_tx(
+        tx,
+        &envelope.workspace_id,
+        &payload.version_id,
+        &payload.object_id,
+    )?;
     Ok(MomentApplyResult {
         conflicts_opened: opened,
         materialization_changes: Vec::new(),
@@ -2970,6 +3018,7 @@ fn validate_every_path_field(payload: &MomentAppendPayload) -> Result<(), SyncEr
         before_updated_at_ms: _,
         before_latest_moment_id: _,
         before_metadata: _,
+        answers_moment_id: _,
         conflict_id: _,
         conflict_effect_index: _,
     } = payload;

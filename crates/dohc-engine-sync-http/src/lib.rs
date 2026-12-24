@@ -13,12 +13,12 @@ use std::time::Duration;
 use dohc_engine_sync::{
     BlobDownloadBatchRequest, BlobDownloadBatchResponse, BlobDownloadResponse, BlobHaveRequest,
     BlobHaveResponse, BlobUploadRequest, ClaimRequest, ClaimResponse, EpochRequest, EpochResponse,
-    FileParts, HostedPullRequest, HostedPullResponse, HostedScope, HostedScopeDocument,
-    KeyEnvelopeDownloadRequest, KeyEnvelopeDownloadResponse, KeyEnvelopeRequest,
-    KeyEnvelopeResponse, LogCoordinateRequest, LogCoordinateResponse, MAX_BLOB_DOWNLOAD_BATCH,
-    MAX_INGEST_BLOB_BYTES, MAX_PAYLOAD_JSON_BYTES, MAX_PULL_OPS, MAX_SHARE_BLOB_BATCH,
-    ObservedBytes, ProbeRequest, ProbeResponse, PullRequest, PullResponse, PushRequest,
-    PushResponse, RelayError, RelayTransport, ReplicationEnvelope, SMALL_BLOB_BYTES,
+    FileParts, FileUploadRequest, FileUploadResponse, HostedPullRequest, HostedPullResponse,
+    HostedScope, HostedScopeDocument, KeyEnvelopeDownloadRequest, KeyEnvelopeDownloadResponse,
+    KeyEnvelopeRequest, KeyEnvelopeResponse, LogCoordinateRequest, LogCoordinateResponse,
+    MAX_BLOB_DOWNLOAD_BATCH, MAX_INGEST_BLOB_BYTES, MAX_PAYLOAD_JSON_BYTES, MAX_PULL_OPS,
+    MAX_SHARE_BLOB_BATCH, ObservedBytes, ProbeRequest, ProbeResponse, PullRequest, PullResponse,
+    PushRequest, PushResponse, RelayError, RelayTransport, ReplicationEnvelope, SMALL_BLOB_BYTES,
     SeedClaimRequest, SeedClaimResult, ShareBlobRequest, ShareBlobUploadRequest,
     ShareCollectionWriteRequest, ShareCollectionWriteResponse, ShareLogPushRequest,
     ShareProposalChange, ShareProposalSubmitRequest, ShareProposalSubmitResponse,
@@ -1378,6 +1378,38 @@ impl RelayTransport for HttpRelayTransport {
         self.put_blob(&url, &req.bytes, RequestContext::Blob)
     }
 
+    fn upload_file(&self, req: FileUploadRequest) -> Result<FileUploadResponse, RelayError> {
+        let url = self.workspace_url(
+            &req.workspace_id,
+            &format!("/files/{}", encode_segment(&req.sha256)),
+            &req.replication_epoch,
+            &req.stream_identity,
+            &[],
+        )?;
+        let body = WireFileUploadRequest {
+            object_id: &req.object_id,
+            version_id: &req.version_id,
+            byte_length: req.parts.byte_length,
+            part_sha256s: &req.parts.part_sha256s,
+        };
+        let wire: WireBlobHaveResponse = self
+            .json(
+                self.agent
+                    .put(&url)
+                    .header("authorization", &self.authorization())
+                    .send_json(body),
+                RequestContext::Workspace,
+            )
+            .map_err(|error| match error {
+                // How a relay without them answers, before it reads any content.
+                RelayError::WorkspaceUnavailable => RelayError::LargeFilesUnsupported,
+                error => error,
+            })?;
+        Ok(FileUploadResponse {
+            missing: wire.missing,
+        })
+    }
+
     fn upload_blobs(&self, mut requests: Vec<BlobUploadRequest>) -> Result<(), RelayError> {
         if requests.is_empty() || requests.len() > dohc_engine_sync::MAX_BLOB_UPLOAD_BATCH {
             return Err(RelayError::InvalidResponse);
@@ -2296,6 +2328,15 @@ struct WireBlobHaveRequest<'a> {
     replication_epoch: &'a str,
     stream_identity: &'a str,
     sha256s: &'a [String],
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WireFileUploadRequest<'a> {
+    object_id: &'a str,
+    version_id: &'a str,
+    byte_length: u64,
+    part_sha256s: &'a [String],
 }
 
 #[derive(Deserialize)]

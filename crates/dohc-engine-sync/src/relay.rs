@@ -269,6 +269,25 @@ pub struct BlobUploadRequest {
     pub bytes: Vec<u8>,
 }
 
+/// A file for a relay to put together from its parts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileUploadRequest {
+    pub workspace_id: String,
+    pub replication_epoch: String,
+    pub stream_identity: String,
+    pub version_id: String,
+    pub object_id: String,
+    pub sha256: String,
+    pub parts: FileParts,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileUploadResponse {
+    /// The parts to upload before asking again. The relay has the file once
+    /// there are none.
+    pub missing: Vec<String>,
+}
+
 pub const MAX_BLOB_DOWNLOAD_BATCH: usize = 8;
 /// A typed update is a few bytes unless someone pastes. A larger one is read
 /// as any other blob is.
@@ -848,6 +867,11 @@ pub trait RelayTransport {
         requests
             .into_iter()
             .try_for_each(|request| self.upload_blob(request))
+    }
+    /// Store a file past the ordinary limit from parts that were uploaded as
+    /// blobs.
+    fn upload_file(&self, _req: FileUploadRequest) -> Result<FileUploadResponse, RelayError> {
+        Err(RelayError::LargeFilesUnsupported)
     }
     /// Answers every blob, in order. Files take their time, so for a batch that
     /// is not `likely_small` this may answer only the first ones, at least one:
@@ -1629,10 +1653,11 @@ pub struct PushWorkspaceProgress {
     seed_claims: Option<(Vec<crate::SeedClaim>, bool)>,
     reference_probe: Option<Vec<WorkReferenceMapping>>,
     registered_references: BTreeSet<String>,
-    started: std::time::Instant,
+    pub(crate) started: std::time::Instant,
     acknowledged: usize,
-    confirmed_identity: Option<crate::SyncIdentity>,
-    confirmed_blobs: BTreeSet<String>,
+    pub(crate) confirmed_identity: Option<crate::SyncIdentity>,
+    pub(crate) relay_content: crate::large_file_upload::RelayContent,
+    pub(crate) large_files: Option<crate::large_file_upload::LargeFilePass>,
     page: Option<PreparedPushPage>,
     batch_size: usize,
     /// Refusals in answers already read, which no later run reads again.
@@ -1641,7 +1666,56 @@ pub struct PushWorkspaceProgress {
     writer_cache_reset_required: bool,
 }
 
+/// The identity that may write to the relay as this workspace.
+pub(crate) fn push_identity(
+    store: &EngineStore,
+    workspace_id: &str,
+) -> Result<crate::SyncIdentity, RelayError> {
+    if store.is_passive() {
+        return Err(local(SyncError::InvalidInput {
+            reason: "passive store cannot write to the relay",
+        }));
+    }
+    let identity = read_sync_identity(store, workspace_id)
+        .map_err(local)?
+        .ok_or(RelayError::IdentityRequired)?;
+    let claim_state: Option<String> = store
+        .read_with(|conn| {
+            conn.query_row(
+                "SELECT claim_state FROM sync_identity WHERE workspace_id=?1",
+                [workspace_id],
+                |row| row.get(0),
+            )
+            .map_err(SyncError::corrupt)
+        })
+        .map_err(local)?;
+    let Some(state) = claim_state else {
+        return Ok(identity);
+    };
+    if state == "pending" {
+        return Err(RelayError::IdentityRequired);
+    }
+    let (_, refusal) = CLAIM_REFUSALS
+        .iter()
+        .find(|(code, _)| *code == state)
+        .ok_or(RelayError::InvalidResponse)?;
+    Err(RelayError::ClaimRefused(Box::new(refusal.clone())))
+}
+
 impl PushWorkspaceProgress {
+    /// Forget what another identity's relay has.
+    pub(crate) fn is_for(&mut self, identity: &crate::SyncIdentity) {
+        let is_same = self.confirmed_identity.as_ref().is_some_and(|confirmed| {
+            confirmed.workspace_id == identity.workspace_id
+                && confirmed.replication_epoch == identity.replication_epoch
+                && confirmed.stream_identity == identity.stream_identity
+        });
+        if !is_same {
+            self.relay_content = Default::default();
+            self.confirmed_identity = Some(identity.clone());
+        }
+    }
+
     /// Record validated successful responses from this push's transport only.
     pub fn confirm_blob_presence(
         &mut self,
@@ -1657,7 +1731,7 @@ impl PushWorkspaceProgress {
         }) {
             return false;
         }
-        self.confirmed_blobs.extend(sha256s);
+        self.relay_content.blobs.extend(sha256s);
         true
     }
 
@@ -1677,7 +1751,8 @@ impl Default for PushWorkspaceProgress {
             started: std::time::Instant::now(),
             acknowledged: 0,
             confirmed_identity: None,
-            confirmed_blobs: BTreeSet::new(),
+            relay_content: Default::default(),
+            large_files: None,
             page: None,
             batch_size: crate::MAX_PUSH_OPS_PER_BATCH,
             refusals: Vec::new(),
@@ -2536,46 +2611,8 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         max_read_bytes: usize,
         progress: &mut PushWorkspaceProgress,
     ) -> Result<SyncPassOutcome, RelayError> {
-        if store.is_passive() {
-            return Err(local(SyncError::InvalidInput {
-                reason: "passive store cannot write to the relay",
-            }));
-        }
-        let identity = read_sync_identity(store, workspace_id)
-            .map_err(local)?
-            .ok_or(RelayError::IdentityRequired)?;
-        let claim_state: Option<String> = store
-            .read_with(|conn| {
-                conn.query_row(
-                    "SELECT claim_state FROM sync_identity WHERE workspace_id=?1",
-                    [workspace_id],
-                    |row| row.get(0),
-                )
-                .map_err(SyncError::corrupt)
-            })
-            .map_err(local)?;
-        if let Some(state) = claim_state {
-            if state == "pending" {
-                return Err(RelayError::IdentityRequired);
-            }
-            let (_, refusal) = CLAIM_REFUSALS
-                .iter()
-                .find(|(code, _)| *code == state)
-                .ok_or(RelayError::InvalidResponse)?;
-            return Err(RelayError::ClaimRefused(Box::new(refusal.clone())));
-        }
-        if !progress
-            .confirmed_identity
-            .as_ref()
-            .is_some_and(|confirmed| {
-                confirmed.workspace_id == identity.workspace_id
-                    && confirmed.replication_epoch == identity.replication_epoch
-                    && confirmed.stream_identity == identity.stream_identity
-            })
-        {
-            progress.confirmed_blobs.clear();
-            progress.confirmed_identity = Some(identity.clone());
-        }
+        let identity = push_identity(store, workspace_id)?;
+        progress.is_for(&identity);
         // A hosted replica holds the owner's documents, not its own: it
         // enrolls nothing and only sends what its live sessions journal.
         let hosted = store
@@ -2770,7 +2807,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                         page.inventory = page
                             .blob_refs
                             .keys()
-                            .filter(|sha| !progress.confirmed_blobs.contains(*sha))
+                            .filter(|sha| !progress.relay_content.blobs.contains(*sha))
                             .cloned()
                             .collect::<Vec<_>>()
                             .chunks(crate::MAX_BLOB_HAVE_BATCH)
@@ -2789,7 +2826,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                             &identity,
                             page,
                             progress.started,
-                            &mut progress.confirmed_blobs,
+                            &mut progress.relay_content,
                         )?
                         .min(progress.batch_size),
                 };
@@ -6826,7 +6863,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
         identity: &crate::SyncIdentity,
         page: &mut PreparedPushPage,
         started: std::time::Instant,
-        confirmed: &mut BTreeSet<String>,
+        content: &mut crate::large_file_upload::RelayContent,
     ) -> Result<usize, RelayError> {
         let ops = &page.ops[..page.prefix.allowed_ops];
         let missing = &mut page.missing;
@@ -6838,11 +6875,13 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 sha256s: chunk.clone(),
             })?;
             let returned = response.validated_missing(chunk)?;
-            confirmed.extend(chunk.iter().filter(|sha| !returned.contains(sha)).cloned());
+            content
+                .blobs
+                .extend(chunk.iter().filter(|sha| !returned.contains(sha)).cloned());
             missing.extend(response.missing);
             page.inventory.pop_front();
         }
-        missing.retain(|sha| !confirmed.contains(sha));
+        missing.retain(|sha| !content.blobs.contains(sha));
         while page.uploaded_ops < ops.len() {
             if page.uploaded_ops > 0 && started.elapsed() >= PUSH_PRE_APPEND_BUDGET {
                 break;
@@ -6853,9 +6892,20 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 MAX_BLOB_UPLOAD_BATCH
             };
             let end = (page.uploaded_ops + width).min(ops.len());
+            let batch = &ops[page.uploaded_ops..end];
+            // The relay lost a large file since it was published, or it is
+            // another relay.
+            if let Some((file, sha256)) =
+                crate::large_file_upload::file_in_parts(store, workspace_id, batch, missing)?
+            {
+                self.upload_file_parts(store, identity, &file, &sha256, None, content)?;
+                missing.remove(&sha256);
+                content.blobs.insert(sha256);
+                continue;
+            }
             let mut uploads = Vec::new();
             let mut upload_bytes = 0;
-            'blobs: for sha256 in collect_blob_refs(&ops[page.uploaded_ops..end])?.keys() {
+            'blobs: for sha256 in collect_blob_refs(batch)?.keys() {
                 if !missing.contains(sha256) {
                     continue;
                 }
@@ -6900,7 +6950,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 self.transport.upload_blobs(uploads)?;
                 for sha in uploaded {
                     missing.remove(&sha);
-                    confirmed.insert(sha);
+                    content.blobs.insert(sha);
                 }
                 continue;
             }
@@ -7220,7 +7270,7 @@ pub(crate) fn now_ms() -> i64 {
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
 }
 
-fn stored<T>(outcome: Result<TxnOutcome<T>, StorageError>) -> Result<T, RelayError> {
+pub(crate) fn stored<T>(outcome: Result<TxnOutcome<T>, StorageError>) -> Result<T, RelayError> {
     match outcome {
         Ok(TxnOutcome::Committed(value)) => Ok(value),
         Ok(TxnOutcome::Crashed { .. }) => Err(RelayError::Local("injected-crash".to_owned())),
@@ -9243,6 +9293,7 @@ fn relay_may_hold_push(error: &RelayError) -> bool {
         | RelayError::BadRequest
         | RelayError::Conflict
         | RelayError::WorkspaceUnavailable
+        | RelayError::LargeFilesUnsupported
         | RelayError::BlobMissing
         | RelayError::BlobReferenceMissing
         | RelayError::BlobInvalid
@@ -11480,7 +11531,7 @@ fn validate_identity_request(workspace: &str, epoch: &str, stream: &str) -> Resu
 // The busy store keeps its type across this boundary. Both funnels answer it
 // the same way, so a relay operation refused for contention reaches the wire
 // as the retryable class no matter which taxonomy it came through.
-fn local(error: SyncError) -> RelayError {
+pub(crate) fn local(error: SyncError) -> RelayError {
     match error {
         SyncError::Storage(StorageError::FileLocked) => RelayError::StoreBusy,
         SyncError::ValidationPending(pending) => RelayError::ValidationPending(pending),

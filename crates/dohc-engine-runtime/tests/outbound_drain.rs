@@ -332,7 +332,7 @@ fn apply_logged_op(peer: &mut EngineStore, workspace_id: &str, op: &LoggedOp) {
             assert!(matches!(
                 apply_version_envelope(peer, &envelope, &NoFaults).expect("apply version envelope"),
                 ApplyOutcome {
-                    primary: ApplyDisposition::Applied(()),
+                    primary: ApplyDisposition::Applied(_),
                     refusals: ref outcome_refusals,
                     sharing_declined: ref outcome_sharing_declined,
                 } if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()

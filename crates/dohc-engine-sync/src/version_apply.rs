@@ -5,7 +5,10 @@ use dohc_engine_storage::{EngineStore, FaultInjector};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::Deserialize;
 
-use crate::moment_apply::REPLICATED_SNAPSHOT_ORIGIN;
+use crate::moment_apply::{
+    ConflictSide, ContentKind, Metadata, MomentApplyResult, MomentMaterializationChange,
+    REPLICATED_SNAPSHOT_ORIGIN, is_active_version, large_files, record_materialization_changes,
+};
 use crate::{ApplyOutcome, ReplicationEnvelope, SyncError, apply_envelope_with};
 
 #[derive(Deserialize)]
@@ -31,6 +34,10 @@ struct ForkSnapshot {
     updated_at_ms: i64,
     latest_moment_id: String,
     metadata: SnapshotMetadata,
+    /// The version has moved on from this file. It is only what a merge
+    /// compares with.
+    #[serde(default)]
+    fork_base_only: bool,
 }
 
 #[derive(Deserialize)]
@@ -56,7 +63,7 @@ pub fn apply_version_envelope(
     store: &mut EngineStore,
     envelope: &ReplicationEnvelope,
     faults: &dyn FaultInjector,
-) -> Result<ApplyOutcome<()>, SyncError> {
+) -> Result<ApplyOutcome<MomentApplyResult>, SyncError> {
     if envelope.op_kind != "version.create" {
         return Err(SyncError::UnsupportedOperation);
     }
@@ -93,7 +100,10 @@ fn apply_workspace_init(tx: &Transaction<'_>, op: &ReplicationEnvelope) -> Resul
     Ok(())
 }
 
-fn apply_version_create(tx: &Transaction<'_>, op: &ReplicationEnvelope) -> Result<(), SyncError> {
+fn apply_version_create(
+    tx: &Transaction<'_>,
+    op: &ReplicationEnvelope,
+) -> Result<MomentApplyResult, SyncError> {
     let has_valid_fork_snapshots = op
         .payload
         .as_object()
@@ -165,10 +175,19 @@ fn apply_version_create(tx: &Transaction<'_>, op: &ReplicationEnvelope) -> Resul
     let mut fork_snapshots = payload.fork_snapshots;
     fork_snapshots.retain(|snapshot| !crate::path_policy::floor_ignores(&snapshot.path));
     validate_shipped_snapshots(&fork_snapshots)?;
+    let mut applied = MomentApplyResult::default();
     for snapshot in fork_snapshots {
-        insert_shipped_snapshot(tx, op, &payload.version_id, payload.created_at_ms, snapshot)?;
+        insert_shipped_snapshot(
+            tx,
+            op,
+            &payload.version_id,
+            payload.created_at_ms,
+            snapshot,
+            &mut applied,
+        )?;
     }
-    Ok(())
+    record_materialization_changes(tx, op, &applied.materialization_changes)?;
+    Ok(applied)
 }
 
 /// Gate shipped fork snapshots through the same floor the local plaintext
@@ -232,6 +251,7 @@ fn insert_shipped_snapshot(
     version_id: &str,
     version_created_at_ms: i64,
     snapshot: ForkSnapshot,
+    applied: &mut MomentApplyResult,
 ) -> Result<(), SyncError> {
     crate::model::bounded(
         &snapshot.object_id,
@@ -240,7 +260,11 @@ fn insert_shipped_snapshot(
     let is_binary = snapshot.content_kind.as_deref().unwrap_or("text") == "binary";
     let blob_exists: bool = if is_binary {
         tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM binary_blobs WHERE sha256=?1)",
+            concat!(
+                "SELECT EXISTS(SELECT 1 FROM binary_blobs WHERE sha256=?1 AND byte_length=",
+                dohc_engine_storage::stored_binary_length_sql!("binary_blobs"),
+                ")"
+            ),
             [&snapshot.blob_sha256],
             |row| row.get(0),
         )
@@ -268,6 +292,9 @@ fn insert_shipped_snapshot(
         ],
     )
     .map_err(SyncError::persist)?;
+    // Ordinary rows can come in several ops, and keep the rule they have.
+    let mut is_head = !snapshot.fork_base_only;
+    let mut large = false;
     if is_binary {
         crate::moment_apply::track_received_large_file(
             tx,
@@ -276,6 +303,10 @@ fn insert_shipped_snapshot(
             &snapshot.blob_sha256,
             Some(&snapshot.path),
         )?;
+        large = dohc_engine_storage::is_large_file(tx, &op.workspace_id, &snapshot.object_id)?;
+    }
+    if is_head && large {
+        is_head = begins_late_with(tx, op, version_id, &snapshot, applied)?;
     }
     let (content_kind, text_sha, binary_sha) = if is_binary {
         ("binary", None, Some(snapshot.blob_sha256.as_str()))
@@ -286,6 +317,9 @@ fn insert_shipped_snapshot(
         ("snapshots", REPLICATED_SNAPSHOT_ORIGIN),
         ("fork_base_snapshots", snapshot.metadata.origin.as_str()),
     ] {
+        if table == "snapshots" && !is_head {
+            continue;
+        }
         let sql = format!(
             "INSERT OR IGNORE INTO {table} \
              (workspace_id,version_id,object_id,path,blob_sha256,updated_at_ms,latest_moment_id,metadata_origin,metadata_summary,metadata_correlation_id,content_kind,binary_sha256) \
@@ -310,6 +344,9 @@ fn insert_shipped_snapshot(
         )
         .map_err(SyncError::persist)?;
     }
+    if !is_head {
+        return Ok(());
+    }
     tx.execute(
         "INSERT OR IGNORE INTO path_aliases (workspace_id,version_id,path,object_id) \
          VALUES (?1,?2,?3,?4)",
@@ -322,4 +359,91 @@ fn insert_shipped_snapshot(
     )
     .map_err(SyncError::persist)?;
     Ok(())
+}
+
+/// Whether a large file a version began with becomes that version's file here.
+/// It arrives once a relay has all of it, which can be long after the version.
+///
+/// Whatever happened to the file in the version since comes after it, a delete
+/// too. If another file has the name by now, the person decides.
+fn begins_late_with(
+    tx: &Transaction<'_>,
+    op: &ReplicationEnvelope,
+    version_id: &str,
+    snapshot: &ForkSnapshot,
+    applied: &mut MomentApplyResult,
+) -> Result<bool, SyncError> {
+    let moved_on: bool = tx
+        .prepare_cached(
+            "SELECT EXISTS(SELECT 1 FROM moments \
+               WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3) \
+             OR EXISTS(SELECT 1 FROM snapshots \
+               WHERE workspace_id=?1 AND version_id=?2 AND object_id=?3)",
+        )
+        .and_then(|mut select| {
+            select.query_row(
+                params![op.workspace_id, version_id, snapshot.object_id],
+                |row| row.get(0),
+            )
+        })
+        .map_err(SyncError::corrupt)?;
+    if moved_on {
+        return Ok(false);
+    }
+    let held_by: Option<String> = tx
+        .prepare_cached(
+            "SELECT path,object_id FROM path_aliases WHERE workspace_id=?1 AND version_id=?2",
+        )
+        .and_then(|mut select| {
+            select
+                .query_map(params![op.workspace_id, version_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get(1)?))
+                })?
+                .find_map(|row| match row {
+                    Ok((path, object_id)) => {
+                        (dohc_engine_files::path_is_held(&path, &snapshot.path)
+                            || dohc_engine_files::path_is_held(&snapshot.path, &path))
+                        .then_some(Ok(object_id))
+                    }
+                    Err(error) => Some(Err(error)),
+                })
+                .transpose()
+        })
+        .map_err(SyncError::corrupt)?;
+    if let Some(held_by) = held_by {
+        let incoming = ConflictSide {
+            exists: true,
+            path: snapshot.path.clone(),
+            object_id: Some(snapshot.object_id.clone()),
+            kind: Some(ContentKind::Binary),
+            digest: Some(snapshot.blob_sha256.clone()),
+            updated_at_ms: Some(snapshot.updated_at_ms),
+            latest_moment_id: Some(snapshot.latest_moment_id.clone()),
+            metadata: Some(Metadata {
+                origin: snapshot.metadata.origin.clone(),
+                summary: snapshot.metadata.summary.clone(),
+                correlation_id: snapshot.metadata.correlation_id.clone(),
+            }),
+        };
+        applied.conflicts_opened += large_files::ask_about_name_in_tx(
+            tx,
+            &op.workspace_id,
+            version_id,
+            &held_by,
+            &incoming,
+            op.recorded_at_ms,
+        )?;
+        return Ok(false);
+    }
+    if is_active_version(tx, &op.workspace_id, version_id)? {
+        applied
+            .materialization_changes
+            .push(MomentMaterializationChange {
+                version_id: version_id.to_owned(),
+                path: snapshot.path.clone(),
+                operation: "write",
+                content_kind: ContentKind::Binary.as_str(),
+            });
+    }
+    Ok(true)
 }
