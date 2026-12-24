@@ -24,21 +24,24 @@ const subscribe = (listener: () => void) => (
 /** Whether a sheet is open, so a new screen should wait. */
 export const useSheetOpen = () => useSyncExternalStore(subscribe, () => sheets > 0);
 
-const isCapture = (link: string) => /^dohc:\/\/\/?capture(?:[/?#]|$)/i.test(link);
-
 let launching = false;
-/** Notes the link that started the app. */
-export const launchedWith = (link: string) => {
-  launching = isCapture(link);
-};
 /** Whether the capture form is what the app is starting into, so it has nothing on screen to slide over. */
 export const launchesCapture = () => launching;
+/** Ends that, once the form has shown or gone. */
 export const captureShown = () => {
   launching = false;
 };
 
 /**
  * The link to open, or "" for none. A new screen would close an open sheet on iOS and open behind it on Android, losing
- * what is typed there, so the app icon's capture shortcut brings the app forward to that sheet instead.
+ * what is typed there, so the app icon's capture shortcut brings the app forward to that sheet instead. `initial`: the
+ * link started the app.
  */
-export const routedLink = (link: string): string => (sheets > 0 && isCapture(link) ? "" : link);
+export function routedLink(link: string, initial = false): string {
+  const capture = /^dohc:\/\/\/?capture(?:[/?#]|$)/i.test(link);
+  const routed = sheets > 0 && capture ? "" : link;
+  // The shortcut can post the link that started the app again, so only another link ends the start.
+  if (initial) launching = /^dohc:\/\/\/?capture\/?(?:[?#]|$)/i.test(routed);
+  else if (!capture) launching = false;
+  return routed;
+}
