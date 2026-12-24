@@ -642,6 +642,38 @@ describe("what a person has seen", () => {
     expect(state(page, 1, name)).toBeUndefined();
   });
 
+  it("keeps a refused edit when a saved page at the very version it was sent shows the same value", async () => {
+    const given = host(),
+      { queue, page } = open(given);
+    queue.enqueue({ ...edit(at(1, {}), name, "Bob"), ...seen("Alice") }, page);
+    queue.enqueue({ ...edit(at(1, {}), name, "Alice"), ...seen("Alice") }, page);
+    for (const call of [0, 1]) {
+      await vi.waitFor(() => expect(given.calls.length).toBeGreaterThan(call));
+      given.calls[call]!.answer.reject(stale());
+    }
+    await vi.waitFor(() => expect(state(page, 1, name)).toBe("refused"));
+    page.readShown(page.readStarted(), [at(1, { name: "Alice" })]);
+    expect(state(page, 1, name)).toBe("refused");
+    page.readShown(page.readStarted(), [at(3, { name: "Alice" })]);
+    expect(state(page, 1, name)).toBeUndefined();
+  });
+
+  it("keeps an edit a read held back when a saved page from before that read shows the same value", async () => {
+    const given = host(),
+      { queue, page } = open(given);
+    for (const value of ["Mine", "Other", "Mine"])
+      queue.enqueue({ ...edit(at(1, {}), name, value), ...seen("Alice") }, page);
+    // The first saved, and its receipt gives no version.
+    given.calls[0]!.answer.resolve({ result: null });
+    await vi.waitFor(() => expect(given.read).toHaveBeenCalled());
+    page.readShown(page.readStarted(), [at(3, { name: "Theirs" })]);
+    expect(page.statuses.get("1", "name")).toMatchObject({ state: "refused", value: "Mine" });
+    page.readShown(page.readStarted(), [at(2, { name: "Mine" })]);
+    expect(state(page, 1, name)).toBe("refused");
+    page.readShown(page.readStarted(), [at(4, { name: "Mine" })]);
+    expect(state(page, 1, name)).toBeUndefined();
+  });
+
   it("does not follow a version it had to read over a value the person never saw", async () => {
     const given = host(),
       { queue, page } = open(given);

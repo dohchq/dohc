@@ -281,7 +281,7 @@ type Held = {
   conflict?: true;
   /** The row in Notices that says so. */
   notice?: string;
-  /** The stored value under the cell as the person last saw it, and the version the value was given at. */
+  /** The stored value under the cell as the person last saw it, and the version the value was given at. For a conflict, the first that can hold theirs. */
   seen?: AppBackendJson;
   base?: number;
 };
@@ -1652,7 +1652,8 @@ export class WriteQueue {
       }
     } else if (code === "stale_record" && write.record) {
       this.outcome();
-      this.conflicted(write);
+      // Theirs came after the version the host was sent.
+      this.conflicted(write, (write.sent ?? write.read ?? write.baseVersion) + 1);
     } else if (refused && !offline) {
       this.outcome();
       this.drop(
@@ -1729,17 +1730,17 @@ export class WriteQueue {
           Object.hasOwn(row.values, fieldId) &&
           !this.knows(key, fieldId, row.values[fieldId]!, seen),
       );
-      if (unseen && !write.request) this.conflicted(write);
+      if (unseen && !write.request) this.conflicted(write, row.version);
       else write.read = row.version;
     }
     return { version: row.version, seq, steps: new Map() };
   }
 
-  /** Another change to the record came first, so this one did not save. */
-  private conflicted(write: QueuedWrite): void {
+  /** Another change to the record came first, at `since` or later, so this one did not save. */
+  private conflicted(write: QueuedWrite, since: number): void {
     const deletes = write.kind === "delete",
       reason = deletes ? CHANGED_BEFORE_DELETE : RECORD_CHANGED;
-    this.drop(write, reason, { refused: true, conflict: true });
+    this.drop(write, reason, { refused: true, conflict: since });
     // A later change of theirs took its place, so there is nothing of it to deal with.
     const kept = [...(this.held.get(write.record!.key)?.values() ?? [])].some(
       (held) => held.id === write.id,
@@ -1829,8 +1830,8 @@ export class WriteQueue {
     {
       refused = false,
       ranNothing = refused,
-      conflict = false,
-    }: { refused?: boolean; ranNothing?: boolean; conflict?: boolean } = {},
+      conflict,
+    }: { refused?: boolean; ranNothing?: boolean; conflict?: number } = {},
   ): void {
     const at = this.writes.indexOf(write);
     if (at >= 0) this.writes.splice(at, 1);
@@ -1898,10 +1899,11 @@ export class WriteQueue {
         reason,
         ...doubt,
         ...(refused ? { refused: true as const } : {}),
-        ...(conflict ? { conflict: true as const, notice: this.identity(write) } : {}),
+        ...(conflict !== undefined
+          ? { conflict: true as const, notice: this.identity(write) }
+          : {}),
         ...(seen !== undefined ? { seen } : {}),
-        // A conflict came after the version the host was sent.
-        base: (conflict ? write.sent : undefined) ?? write.read ?? write.baseVersion,
+        base: conflict ?? write.read ?? write.baseVersion,
       });
     }
   }
