@@ -8,29 +8,39 @@ import type { AccountState, SignIn } from "../server/account";
 import { createDraftStore } from "../conversation/drafts";
 import { createServerClient } from "../server/client";
 import { createOutbox } from "../server/outbox";
-import { saveRegistration } from "../server/pushRegistration";
+import { readGeneration, saveRegistration } from "../server/pushRegistration";
 import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
 import { testServer, type Answer } from "../server/testServer";
 import { ownerOf } from "./alertReply";
 import { createAlerts, type Alerts } from "./alerts";
+import { createTappedReplies } from "./tappedReplies";
 
 const world = vi.hoisted(() => ({
   response: null as unknown,
+  cleared: 0,
   router: { navigate: vi.fn(), push: vi.fn() },
   stores: {} as Record<string, unknown>,
-  toasts: [] as { title: string; body?: string; action?: { onPress(): void } }[],
+  toasts: [] as {
+    title: string;
+    body?: string;
+    action?: { onPress(): void };
+    onClose?: () => void;
+  }[],
 }));
 vi.mock("expo-notifications", () => ({
   DEFAULT_ACTION_IDENTIFIER: "default",
   useLastNotificationResponse: () => world.response,
-  clearLastNotificationResponse: () => undefined,
+  clearLastNotificationResponse: () => {
+    world.cleared += 1;
+    world.response = null;
+  },
 }));
 vi.mock("expo-router", () => ({ useRouter: () => world.router }));
 vi.mock("../account/AccountProvider", () => ({ useAccountStores: () => world.stores }));
 vi.mock("../notices/useKeyboardCover", () => ({ useKeyboardCover: () => 0 }));
 vi.mock("../notices/Toast", () => ({
-  Toast: ({ message }: { message: (typeof world.toasts)[number] }) => {
-    world.toasts.push(message);
+  Toast: (props: { message: (typeof world.toasts)[number]; onClose(): void }) => {
+    world.toasts.push({ ...props.message, onClose: props.onClose });
     return null;
   },
 }));
@@ -43,7 +53,12 @@ const NAMED = { generation: 4, workspaceId: "w1", threadId: "t1", messageId: "q1
 const never = () => new Promise<Answer>(() => {});
 
 /** dohc opens from a tap on an unsent reply's alert, on a phone whose registration is 4, and draws. */
-async function openFrom(data: object, server = testServer(), before?: (disk: KeptDisk) => void) {
+async function openFrom(
+  data: object,
+  server = testServer(),
+  before?: (disk: KeptDisk) => void,
+  againMs?: number,
+) {
   const disk = keptDisk();
   const store = disk.launch();
   await saveRegistration(store, OWNER, true, 4);
@@ -77,16 +92,18 @@ async function openFrom(data: object, server = testServer(), before?: (disk: Kep
   });
   before?.(disk);
   world.toasts = [];
+  world.cleared = 0;
   world.router.push.mockClear();
   const account = { state: () => state, subscribe: () => () => undefined };
+  const generation = () => readGeneration(store, OWNER);
+  const tappedReplies = createTappedReplies({ outbox, drafts, generation, againMs });
+  onTestFinished(tappedReplies.follow(account));
   world.stores = {
-    account,
     signIn,
     alerts,
     workspaceList: null,
     chooseWorkspace: vi.fn(),
-    outbox,
-    drafts,
+    tappedReplies,
   };
   const respond = (replyId: string, extra: object) => {
     world.response = {
@@ -109,12 +126,13 @@ async function openFrom(data: object, server = testServer(), before?: (disk: Kep
   const kept = () => disk.sql("SELECT chat_id, text FROM message_drafts");
   /** Lets local reads and writes finish, and no request that waits. */
   const settle = () => act(() => new Promise((resolve) => setTimeout(resolve, 100)));
+  const draw = () => act(async () => root.render(h(AlertTaps, { key: "taps" })));
   const tap = (replyId: string, extra: object) => {
     respond(replyId, extra);
-    return act(async () => root.render(h(AlertTaps, { key: "taps" })));
+    return draw();
   };
   const again = () => act(async () => world.toasts.at(-1)!.action!.onPress());
-  return { disk, alerts, outbox, server, kept, settle, tap, again };
+  return { disk, alerts, outbox, server, kept, settle, draw, tap, again };
 }
 
 it.each<[string, object]>([
@@ -182,13 +200,14 @@ it("asks again whose words an alert shown before dohc ran holds, when the phone'
   expect(f.kept()).toEqual([{ chat_id: "t1", text: "Tuesday" }]);
 });
 
-it("keeps the words by itself once alerts have read the registration it couldn't", async () => {
+it("keeps the words by itself once the registration can be read", async () => {
   const server = testServer();
   server.on("GET", "/sync/push/devices", "offline");
   server.on("GET", "/sync/account/workspaces", "offline");
-  const f = await openFrom({}, server, failRegistration);
+  const f = await openFrom({}, server, failRegistration, 20);
+  await f.settle();
+  expect(world.toasts.at(-1)).toMatchObject({ title: accountWords.savedUnreadable });
   f.disk.failReads = null;
-  await act(() => f.alerts.sync());
   await f.settle();
   expect(f.kept()).toEqual([{ chat_id: "t1", text: "Tuesday" }]);
 });
@@ -231,6 +250,35 @@ it("shows the words, and opens nothing, until they are on disk", async () => {
   await f.settle();
   expect(world.router.push).toHaveBeenCalledOnce();
   expect(f.kept()).toEqual([{ chat_id: "t1", text: "Tuesday" }]);
+});
+
+it("opens nothing by itself after the person closes the word that a reply can't be saved", async () => {
+  const f = await openFrom(
+    { owner: ownerOf(OWNER) },
+    opens(),
+    (disk) => (disk.failCommits = { match: /message_drafts/, lands: false }),
+    20,
+  );
+  await f.settle();
+  await act(async () => world.toasts.at(-1)!.onClose!());
+  expect(world.cleared).toBe(1);
+  f.disk.failCommits = null;
+  await f.draw();
+  await f.settle();
+  expect(f.kept()).toEqual([{ chat_id: "t1", text: "Tuesday" }]);
+  expect(world.router.push).not.toHaveBeenCalled();
+});
+
+it("says it can't save the words while the server hasn't answered about alerts", async () => {
+  const server = testServer();
+  server.on("GET", "/sync/push/devices", never);
+  server.on("GET", "/sync/account/workspaces", never);
+  const f = await openFrom({ owner: ownerOf(OWNER) }, server, (disk) => {
+    disk.failCommits = { match: /message_drafts/, lands: false };
+  });
+  await f.settle();
+  expect(f.alerts.state().status).toBe("loading");
+  expect(world.toasts.at(-1)).toMatchObject({ title: chatWords.replyNotKept, body: "Tuesday" });
 });
 
 it.each<[string, RegExp]>([

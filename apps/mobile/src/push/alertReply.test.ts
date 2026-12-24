@@ -8,6 +8,7 @@ import { keptDisk, type KeptDisk } from "../server/testKeptDisk";
 import { deferred, testServer, type Answer } from "../server/testServer";
 import type { ReplyAlert } from "../../modules/alert-reply";
 import { ownerOf, recoverReply, replyOf, sendAlertReply } from "./alertReply";
+import { createTappedReplies } from "./tappedReplies";
 
 const DATA = { generation: 4, workspaceId: "w1", threadId: "t1", messageId: "q1" };
 const REPLY = { id: "reply-1", text: "Tuesday", data: DATA };
@@ -83,6 +84,8 @@ async function phone(server: Server = serve(), disk: KeptDisk = keptDisk(), left
   return {
     server,
     disk,
+    signIn,
+    state,
     outbox,
     alert,
     shown,
@@ -343,6 +346,56 @@ describe("a reply typed in a question's alert", () => {
     expect(f.alert.says).toBe(replyMaybeSent);
     // An alert whose reply the outbox keeps doesn't hold the words.
     expect(f.shown.at(-1)).not.toHaveProperty("kept");
+  });
+
+  // Whatever fails once, the words outlive dohc closing after the tap: sent, or in the outbox, or in the chat's draft.
+  const commits = (match: RegExp): [string, Partial<KeptDisk>][] => [
+    [`a commit of ${match.source} fails`, { failCommits: { match, lands: false } }],
+    [`a commit of ${match.source} fails but stands`, { failCommits: { match, lands: true } }],
+  ];
+  it.each<[string, Partial<KeptDisk>, "online" | "offline"]>([
+    ...[/RETURNING/, /ON CONFLICT/, /outbox/]
+      .flatMap(commits)
+      .map(([name, fault]) => [name, fault, "online"] as [string, Partial<KeptDisk>, "online"]),
+    ...commits(/message_drafts/).map(
+      ([name, fault]) => [name, fault, "offline"] as [string, Partial<KeptDisk>, "offline"],
+    ),
+    ["the drafts can't be read", { failReads: /message_drafts/ }, "offline"],
+  ])("keeps its words once when %s", async (_, fault, server) => {
+    const f = await phone();
+    if (server === "offline") f.server.on("POST", READ, "offline");
+    Object.assign(f.disk, fault);
+    await f.send();
+    const alert = f.shown.at(-1);
+    const store = f.disk.launch();
+    if (alert && !alert.kept && f.alert.says !== null) {
+      const drafts = createDraftStore({ store, held: () => false });
+      const tapped = createTappedReplies({
+        outbox: f.outbox,
+        drafts,
+        generation: async () => DATA.generation,
+      });
+      const stop = tapped.follow({ state: () => f.state, subscribe: () => () => undefined });
+      const data = { ...DATA, owner: alert.owner, reply: REPLY.text, replyId: REPLY.id };
+      tapped.hold({ content: { data }, trigger: null });
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      // It can be retried, and says so, for as long as the fault lasts.
+      if (tapped.words(REPLY.id, f.signIn) === undefined)
+        expect(tapped.state().unsaved ?? tapped.state().unread).toBeTruthy();
+      f.disk.failCommits = f.disk.failReads = null;
+      tapped.retry();
+      await vi.waitFor(() => expect(tapped.words(REPLY.id, f.signIn)).toBe(REPLY.text));
+      expect(tapped.state()).toEqual({ unread: false, unsaved: null });
+      stop();
+    }
+    f.disk.failCommits = f.disk.failReads = null;
+    f.disk.crash();
+    const kept = f.disk.sql("SELECT text FROM message_drafts").length;
+    const rows = f.disk.sql("SELECT record FROM outbox").length;
+    const sent = f.writes().length;
+    expect({ kept, rows, sent }).toEqual(
+      sent > 0 ? { kept: 0, rows: expect.any(Number), sent: 1 } : { kept: 1, rows: 0, sent: 0 },
+    );
   });
 
   it("comes back only from an alert this phone made, not from one a server sent", () => {

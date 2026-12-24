@@ -20,7 +20,7 @@ import {
   readPushPreferences,
   removePushDevice,
 } from "../server/pushDevices";
-import { readRegistration, saveRegistration } from "../server/pushRegistration";
+import { readGeneration, readRegistration, saveRegistration } from "../server/pushRegistration";
 
 export type Permission = "granted" | "denied" | "undetermined";
 
@@ -387,9 +387,7 @@ export function createAlerts(options: {
     },
     generation: () => generation,
     async savedGeneration() {
-      if (generation !== null) return generation;
-      const row = await readRegistration(store, owner);
-      return row && !row.signingOut ? row.generation : null;
+      return generation ?? readGeneration(store, owner);
     },
     sync,
     retry: () => void change(null),

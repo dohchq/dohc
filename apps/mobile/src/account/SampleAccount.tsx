@@ -100,6 +100,7 @@ const sampleStores = (): AccountStores => ({
   workspaceList: null,
   cacheRows: inert("cache"),
   drafts: createDraftStore(),
+  tappedReplies: inert("replies typed in alerts"),
   unsentCaptures: createUnsentCaptures(),
   sketchDrafts: inert<SketchDrafts>("unsaved sketches", {
     read: () => Promise.resolve(null),

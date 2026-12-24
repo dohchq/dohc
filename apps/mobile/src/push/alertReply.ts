@@ -128,13 +128,14 @@ export interface RecoveredReply {
 
 /**
  * Adds an unsent reply's words to its chat's draft, with any already there. Null when the outbox keeps the reply, which
- * its chat shows, or when another account wrote it. An alert shown before dohc ran names its registration, and this
+ * its chat shows, or when another account wrote it. One the outbox withholds may be in memory alone, after its first
+ * commit failed, so it leaves the outbox once the draft holds its words. An alert shown before dohc ran names its registration, and this
  * rejects, having added nothing, when the phone can't read its own. It asks the server nothing. Each call that resolves
  * adds the words again, so a tap makes one.
  */
 export async function recoverReply(options: {
   readonly signIn: SignIn;
-  readonly outbox: Pick<Outbox, "state">;
+  readonly outbox: Pick<Outbox, "state" | "discard">;
   readonly drafts: Pick<DraftStore, "load" | "epoch" | "edit" | "leave" | "save" | "saved">;
   readonly data: unknown;
   readonly reply: { readonly id: string; readonly text: string };
@@ -143,7 +144,9 @@ export async function recoverReply(options: {
 }): Promise<RecoveredReply | null> {
   const { signIn, outbox, drafts, data, reply, generation } = options;
   if (!isFields(data)) return null;
-  if (outbox.state().records.some((record) => record.operationId === reply.id)) return null;
+  const kept = () => outbox.state().records.find((each) => each.operationId === reply.id);
+  const withheld = () => kept()?.withheld === true && !kept()?.attempted;
+  if (kept() && !withheld()) return null;
   const { owner, workspaceId, threadId } = data;
   const own =
     owner === undefined ? data.generation === (await generation()) : owner === ownerOf(signIn);
@@ -163,7 +166,13 @@ export async function recoverReply(options: {
     async save() {
       if (!drafts.saved(place)) await drafts.load(signIn).catch(() => undefined);
       await drafts.save();
-      return drafts.saved(place);
+      // Someone typing in the same chat's reply meanwhile leaves its row behind once more.
+      if (!drafts.saved(place)) await drafts.save();
+      if (!drafts.saved(place)) return false;
+      // Kept in both places when this fails, which is better than in neither.
+      if (withheld())
+        await outbox.discard({ kind: "record", operationId: reply.id }).catch(() => undefined);
+      return true;
     },
   };
 }
