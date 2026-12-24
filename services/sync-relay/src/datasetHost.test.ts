@@ -1463,18 +1463,21 @@ it.each([
     prepare: (f: Fixture) => leaveFree(f, 6 * 1024 * 1024),
     words:
       "There isn't enough storage to open this Collection. Its owner can permanently delete a Collection they don't need, or ask whoever runs the server for more room.",
+    logged: "quota",
   },
   {
     refused: "the disk that holds the database is nearly full",
     freeBytes: (directory: string) => (isWorkers(directory) ? Infinity : 1024 ** 3),
     words:
       "This Collection can't open because this server is out of room. Whoever runs it needs to free up space.",
+    logged: `has ${1024 ** 3} bytes free`,
   },
   {
     refused: "the disk that holds the workers' files is nearly full",
     freeBytes: (directory: string) => (isWorkers(directory) ? 1024 ** 3 : Infinity),
     words:
       "This Collection can't open because this server is out of room. Whoever runs it needs to free up space.",
+    logged: `has ${1024 ** 3} bytes free`,
   },
   {
     refused: "the server can't read its free room",
@@ -1483,8 +1486,11 @@ it.each([
     },
     words:
       "This Collection can't open because this server could not check how much room it has. Whoever runs it can see why in its log.",
+    logged: "statfs failed for a private path",
   },
 ])("says why a Collection in a full account can't open when $refused", async (row) => {
+  const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  cleanups.push(async () => warn.mockRestore());
   const f = await fullAccount(row.freeBytes && { freeBytes: row.freeBytes });
   row.prepare?.(f);
   const used = usageOf(f);
@@ -1494,6 +1500,12 @@ it.each([
     message: `${row.words} Try again later.`,
     storageFull: row.words,
   });
+  // Whoever runs the server finds the cause in its log. People don't get it.
+  expect(warn).toHaveBeenCalledWith(
+    "dataset_materialization_deferred",
+    scope,
+    expect.stringContaining(row.logged),
+  );
   await expect(f.invoke(owner, id(6), {}, undefined, "second")).rejects.toMatchObject({
     code: "dataset_reopen_wait",
     message: `${row.words} Try again in 5 seconds.`,
