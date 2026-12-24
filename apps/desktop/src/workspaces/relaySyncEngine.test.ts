@@ -825,6 +825,31 @@ describe("relaySyncEngine", () => {
       await sync.stop();
     });
 
+    it("is not synced while a file is on its way, though the push before it left nothing", async () => {
+      const sync = engine({ capture: capture() });
+      pushMock.mockResolvedValueOnce({ ...more, pushed: 7, hasMore: false });
+      await sync.start();
+      const synced = sync.snapshot().lastSyncedAtMs;
+      expect(synced).not.toBeNull();
+      pushMock.mockClear();
+      const last = Promise.withResolvers<typeof more>();
+      pushMock
+        .mockResolvedValueOnce({ ...more, pushed: 0, fileSending: true })
+        .mockReturnValueOnce(last.promise);
+      let drained = false;
+      const draining = sync.drainRecorded().then(() => {
+        drained = true;
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pushMock).toHaveBeenCalledTimes(2);
+      expect(drained).toBe(false);
+      expect(sync.snapshot().pendingChangeCount).toBeGreaterThan(0);
+      last.resolve({ ...more, pushed: 1, hasMore: false });
+      await draining;
+      expect(sync.snapshot().pendingChangeCount).toBe(0);
+      await sync.stop();
+    });
+
     it("drops what a push said has cleared, though a later one in the same pass waits for a file", async () => {
       const operations = mockOperations();
       let filesArrive = false;

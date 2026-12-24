@@ -350,7 +350,6 @@ enum RelayIoRequest {
 }
 
 impl RelayIoRequest {
-    /// Whether the relay may store something once this request is issued.
     /// The files this uploads, if it uploads any.
     fn uploads(&self) -> &[BlobUploadRequest] {
         match self {
@@ -360,6 +359,7 @@ impl RelayIoRequest {
         }
     }
 
+    /// Whether the relay may store something once this request is issued.
     fn changes_relay(&self) -> bool {
         !matches!(
             self,

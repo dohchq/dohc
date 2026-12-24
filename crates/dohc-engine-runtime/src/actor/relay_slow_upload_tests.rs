@@ -364,6 +364,21 @@ async fn a_push_hears_what_refused_an_upload_whichever_files_it_wants() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn two_pushes_that_wait_for_files_both_hear_that_they_failed() {
+    let lane = Lane::default();
+    assert_eq!(lane.send("ab", "epoch").await, None);
+    *lane.refusal.lock().unwrap() = Some(RelayError::ServerBusy);
+    let refused = Some(Err(RelayError::ServerBusy));
+    let both = tokio::join!(lane.send("ab", "epoch"), lane.send("ab", "epoch"));
+    assert_eq!(both, (refused.clone(), refused));
+    assert_eq!(lane.requests(), [answered("ab")]);
+    // One that begins later asks the server what arrived, and goes on.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(lane.send("b", "epoch").await, None);
+    assert_eq!(lane.send("b", "epoch").await, Some(Ok(())));
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_push_ignores_a_refusal_from_long_ago() {
     let lane = Lane::default();
     *lane.refusal.lock().unwrap() = Some(RelayError::ServerBusy);

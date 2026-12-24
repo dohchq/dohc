@@ -443,7 +443,11 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   async function pushOnce() {
     const result = await pushWithIdentity({ push: () => operations.push(), claim });
     if (result.fileSending) return { ...result, ...standing };
-    standing = result;
+    // Only these two. The rest of an answer is about its own push.
+    standing = {
+      ownerAdmissionPending: result.ownerAdmissionPending,
+      sharingDeclined: result.sharingDeclined,
+    };
     const held = result.ownerAdmissionPending.some((pending) => pending.historyHeld);
     const hasMore = result.hasMore && !held;
     uploadedChangeCount = hasMore && result.pushed > 0 ? uploadedChangeCount + result.pushed : 0;

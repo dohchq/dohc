@@ -37,6 +37,10 @@ struct Uploads {
     /// The files that arrived a short time ago, and when. A push that asked the
     /// server before then was told they are missing.
     arrived: Vec<(String, Instant)>,
+    /// The last failure that a push heard, and when it came. Every push that
+    /// began before then hears it. Some of the files may have arrived, which
+    /// only the next push asks the server.
+    failed: Option<(Instant, RelayError)>,
 }
 
 /// The files that the pushes of one store are sending, one request at a time.
@@ -96,6 +100,11 @@ impl FileUploads {
             if missing.is_empty() {
                 return Some(Ok(()));
             }
+            if let Some((at, error)) = &uploads.failed
+                && *at >= began
+            {
+                return Some(Err(error.clone()));
+            }
             // One that was stopped starts over.
             let running = match &mut uploads.running {
                 Some(running) if !running.stopped.is_cancelled() => running,
@@ -117,7 +126,10 @@ impl FileUploads {
                     .extend(sha256s.into_iter().map(|sha256| (sha256, at))),
                 // This push may want other files, but what refused these, such as
                 // an ended sign-in, is for the app to hear. Long after, it is not.
-                Err(error) if at.elapsed() < UNCLAIMED_FOR => return Some(Err(error)),
+                Err(error) if at.elapsed() < UNCLAIMED_FOR => {
+                    uploads.failed = Some((at, error.clone()));
+                    return Some(Err(error));
+                }
                 Err(_) => {}
             }
         }
