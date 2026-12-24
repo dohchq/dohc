@@ -886,7 +886,6 @@ it.each([
   { workers: 2, busy: ["a", "b", "c"], refuse: false },
 ])(
   "gives another account a turn while one keeps $busy on $workers workers busy (refused: $refuse)",
-  workerWait,
   async ({ workers, busy, refuse }) => {
     const f = await fixture({
       maxWorkers: workers,
@@ -1012,6 +1011,38 @@ it("keeps waiting room for other accounts", workerWait, async () => {
   hold.release();
   await first;
   for (const result of await Promise.all(waiting)) expect(result.result).toEqual(expect.any(Array));
+});
+
+it("keeps room for other accounts' large requests", workerWait, async () => {
+  const hold = holdFirstAction();
+  const f = await fixture({
+    maxWorkers: 1,
+    accountOf: ({ workspaceId }) => workspaceId,
+    launch: hold.launch,
+  });
+  f.initialize("b");
+  f.initialize("theirs", "another");
+  const first = f.invoke({ id: "first", value: "saved" });
+  await hold.holding;
+  const cancel = new AbortController();
+  /** Two rows, 1.7 MiB together. */
+  const save = (datasetId: string, workspaceId = f.scope.workspaceId) =>
+    f.invokeMany(
+      ["one", "two"].map((id) => ({ id, value: "x".repeat(890_000) })),
+      { scope: { workspaceId, datasetId }, profile: "bulk", signal: cancel.signal },
+    );
+  const waiting = Array.from({ length: 5 }, () => save("b"));
+  await expect(save("b")).rejects.toMatchObject({
+    code: "queue_full",
+    message:
+      "This account has 8.5 MiB of Collection work waiting. With this request's 1.7 MiB it would pass the 7.5 MiB dohc has left for everyone. Try again in a moment.",
+  });
+  waiting.push(save("theirs", "another"));
+  await new Promise(setImmediate);
+  cancel.abort(new Error("The import stopped."));
+  for (const request of waiting) await expect(request).rejects.toThrow("The import stopped.");
+  hold.release();
+  await first;
 });
 
 it.each(["full hash", "schema"])(

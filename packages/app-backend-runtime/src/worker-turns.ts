@@ -122,8 +122,10 @@ export function createWorkerTurns<User extends WorkerUser>(options: {
       waiting.set(user, ready);
       serve();
     },
-    /** Stops waiting. A worker already given stays given. */
-    leave: (user: User) => void waiting.delete(user),
+    /** Stops waiting, so the next one may be served. A worker already given stays given. */
+    leave(user: User): void {
+      if (waiting.delete(user)) serve();
+    },
     /** Whether a Collection between requests must give its worker to someone waiting. */
     turnOver(user: User): boolean {
       if (!waiting.size) return false;
@@ -145,9 +147,6 @@ export function createWorkerTurns<User extends WorkerUser>(options: {
       };
     },
     /** A Collection's requests ended, so a waiting one may take its worker. */
-    idle(): void {
-      if (waiting.size) serve();
-    },
-    close: () => clearTimeout(timer),
+    idle: serve,
   };
 }

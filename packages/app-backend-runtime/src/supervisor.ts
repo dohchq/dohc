@@ -531,8 +531,8 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   const now = options.nowMs ?? Date.now,
     requestId = orderedRequestIds(now);
   /**
-   * Requests queued in lanes or waiting for a worker share one limit. An account may have no more of them than the
-   * room still left, so one account stops at half and there is always room for another.
+   * Requests queued in lanes or waiting for a worker share one limit. An account with work waiting is refused once
+   * that and its new request pass the room left, so others always have room. One with none waiting may use what is left.
    */
   function refuseWaiting(account: string, bytes: number): void {
     let requests = 0,
@@ -561,7 +561,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       );
     if (ownBytes + bytes > MAX_WAITING_BYTES - waitingBytes)
       throw tooMuchWork(
-        `This account has ${mebibytes(ownBytes)} MiB of Collection work waiting, and dohc keeps its last ${mebibytes(MAX_WAITING_BYTES - waitingBytes)} MiB for others. Try again in a moment.`,
+        `This account has ${mebibytes(ownBytes)} MiB of Collection work waiting. With this request's ${mebibytes(bytes)} MiB it would pass the ${mebibytes(MAX_WAITING_BYTES - waitingBytes)} MiB dohc has left for everyone. Try again in a moment.`,
       );
   }
 
@@ -1083,6 +1083,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       if (reopen.uncachedTail) recordReopenWait(lane.scope);
       // Reusing a recovered worker must not clear its next-reopen wait.
       else if (worker !== previousWorker) reopenWaits.delete(JSON.stringify(lane.scope));
+      // A replacement starts a new turn. A Collection's tables change only with its rules, so it cannot keep doing this.
       if (worker !== previousWorker) worker.readyAt = performance.now();
       return worker;
     } catch (error) {
@@ -2571,7 +2572,6 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     },
     async close(): Promise<void> {
       closed = true;
-      turns.close();
       for (const lane of lanes.values()) {
         lane.lifecycle.abort(
           new Error("dohc closed this workspace's Collections. Open the workspace again."),

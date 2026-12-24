@@ -174,3 +174,15 @@ it("takes the idle worker unused longest from the account that holds the most", 
   p.ask("c1");
   expect([a, b1, b2].map((user) => Boolean(user!.worker))).toEqual([true, true, false]);
 });
+
+it("gives an account its own idle worker once the account ahead of it stops waiting", () => {
+  const p = pool(2);
+  const [a1] = ["a1", "c1"].map(p.ask);
+  p.ask("a2");
+  const b = p.ask("b1");
+  p.goIdle(a1!);
+  expect(a1!.worker).toBeDefined();
+  p.turns.leave(b);
+  p.finishStops();
+  expect(p.given).toEqual(["a1", "c1", "a2"]);
+});
