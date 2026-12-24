@@ -101,4 +101,27 @@ describe("useSyncFailureNotice", () => {
     show(refused(4));
     expect(view.rows()).toEqual([]);
   });
+
+  it("names each file to close, even after the notice before it was dismissed", () => {
+    const view = renderNotice(unreachable(100, 1));
+    const words = (path: string) =>
+      `dohc could not sync this workspace because another program has ${path} open. Close the file there. dohc will keep trying to sync.`;
+    const blockedBy = (path: string, attempts: number) =>
+      view.rerender({
+        failure: { cause: "files-blocked", detail: words(path), sinceMs: 100, attempts },
+      });
+    const dismiss = () =>
+      act(() => {
+        view.result.current.errors.clearSyncFailure();
+        view.result.current.notice.noteDismissed();
+      });
+    dismiss();
+    blockedBy("a.png", 2);
+    expect(view.toasts()).toEqual([expect.objectContaining({ message: words("a.png") })]);
+    dismiss();
+    blockedBy("a.png", 3);
+    expect(view.rows()).toEqual([]);
+    blockedBy("b.png", 4);
+    expect(view.toasts()).toEqual([expect.objectContaining({ message: words("b.png") })]);
+  });
 });

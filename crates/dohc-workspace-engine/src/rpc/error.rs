@@ -480,7 +480,8 @@ fn map_runtime_inner(error: &RuntimeError) -> WireError {
         }
         // The change is saved, but a file it owed wasn't written, such as
         // one changed outside dohc. The caller names the file, not a fault.
-        RuntimeError::ActiveVersionMaterializationIncomplete { .. } => {
+        RuntimeError::ActiveVersionMaterializationIncomplete { .. }
+        | RuntimeError::PageFilesBlocked(_) => {
             return WireError::new(ErrorCode::Internal, error.code());
         }
         // Another held proof holds the workspace; nothing queued, ask again.

@@ -880,7 +880,7 @@ const VersionUnwrittenFilesSchema = mutableStruct({
   count: Schema.Int,
   files: Schema.mutable(Schema.Array(mutableStruct({ path: Schema.String }))),
 });
-const VersionBlockedSchema = mutableStruct({
+export const VersionBlockedSchema = mutableStruct({
   blocked: Schema.mutable(Schema.Array(VersionBlockedFilesSchema)),
 });
 const VersionsCreateNamedResultSchema = Schema.Union([VersionRecordSchema, VersionBlockedSchema]);
