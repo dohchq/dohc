@@ -251,6 +251,82 @@ it("keeps reply drafts separate and does not route them to a top-level agent", a
   expect(chat.calls("sendChatMessage")[0]).not.toHaveProperty("targetAgentId");
 });
 
+it("keeps an unsent answer to a poll across Rooms, and only the person's part of it", async () => {
+  for (const id of ["Shop", "Fair"]) {
+    chat.addThread(`${id}-talk`, id);
+    chat.post(`${id}-talk`, `${id}-size`, "Which size?");
+    chat.ask(`${id}-talk`, `${id}-size`, ["Small box", "Large box"]);
+  }
+  const other = () => screen.queryByTestId<HTMLTextAreaElement>("chats-lane-poll-other-input");
+  const saved = () => JSON.stringify({ ...localStorage });
+  const view = render(room("Shop"));
+  fireEvent.click(await screen.findByTestId("chats-lane-poll-other"));
+  fireEvent.change(other()!, { target: { value: "One of ea" } });
+  view.rerender(room("Fair"));
+  fireEvent.click(await screen.findByRole("button", { name: /Large box/ }));
+  expect(other()).toBeNull();
+
+  view.rerender(room("Shop"));
+  await waitFor(() => expect(other()?.value).toBe("One of ea"));
+  view.rerender(room("Fair"));
+  const send = await screen.findByTestId("chats-lane-poll-send");
+  expect(screen.getByRole("button", { name: /Large box/ }).dataset.chosen).toBe("true");
+  expect(saved()).not.toMatch(/box|size\?/);
+
+  // The send ends after its Room closed.
+  const release = chat.hold("sendChatMessage");
+  fireEvent.click(send);
+  view.rerender(room("Shop"));
+  await waitFor(() => expect(other()?.value).toBe("One of ea"));
+  await act(async () => release());
+  expect(chat.calls("sendChatMessage")).toEqual([
+    expect.objectContaining({
+      body: "Large box",
+      resolves: [{ messageId: "Fair-size", chosenOption: "Large box" }],
+    }),
+  ]);
+  await waitFor(() => expect(saved()).not.toContain("Fair-size"));
+  expect(saved()).toContain("One of ea");
+
+  // Someone else answers the other one.
+  view.rerender(room("Fair"));
+  chat.settle("Shop-talk", "Shop-size", "elsewhere", "Small box");
+  chat.post("Shop-talk", "elsewhere", "Small box");
+  view.rerender(room("Shop"));
+  await screen.findByTestId("chats-lane-decision-resolved");
+  await waitFor(() => expect(saved()).not.toContain("One of ea"));
+});
+
+it("keeps answers to several polls when their Room closes, and clears them once sent", async () => {
+  chat.addThread("shop-talk", "Shop");
+  for (const id of ["size", "colour"]) {
+    chat.post("shop-talk", id, `Which ${id}?`);
+    chat.automate("shop-talk", id, null);
+    chat.ask("shop-talk", id, ["First", "Second"]);
+  }
+  const view = render(room("Shop"));
+  const dock = () => screen.findByTestId("chats-lane-multi-poll");
+  fireEvent.click(within(await dock()).getByRole("button", { name: /Second/ }));
+  fireEvent.click(within(await dock()).getByTestId("chats-lane-multi-poll-other"));
+  fireEvent.change(within(await dock()).getByTestId("chats-lane-multi-poll-note"), {
+    target: { value: "Dark blue" },
+  });
+  view.rerender(room("Fair"));
+  await emptyRoom();
+  view.rerender(room("Shop"));
+  fireEvent.click(within(await dock()).getByTestId("chats-lane-multi-poll-submit"));
+  view.rerender(room("Fair"));
+  await waitFor(() =>
+    expect(chat.calls("sendChatMessage")).toEqual([
+      expect.objectContaining({
+        body: "1. Second\n2. Dark blue",
+        resolves: [{ messageId: "size", chosenOption: "Second" }, { messageId: "colour" }],
+      }),
+    ]),
+  );
+  await waitFor(() => expect(JSON.stringify({ ...localStorage })).not.toContain("Dark blue"));
+});
+
 it("reads a previous conversation without posting or marking it read", async () => {
   chat.addChannel("channel-1", { name: "general", threadCount: 1 });
   chat.addThread("thread-1", "channel-1");

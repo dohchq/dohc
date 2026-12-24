@@ -104,10 +104,11 @@ export function ChatLane(props: {
   // Agent replies are paused on this computer, which holds each request
   // instead of the busy agent.
   dispatchPaused?: boolean;
-  // The unsent message and poll, kept by the Room. The text is a store, so a
-  // keystroke renders only the composer.
+  // The unsent message, poll and answers to polls, kept by the Room. The text
+  // is a store, so a keystroke renders only the composer.
   draft: {
     text: TextDraft;
+    answers: TextDraft;
     poll: ComposerPollDraft | null;
     onPollChange: (poll: ComposerPollDraft | null) => void;
   };
@@ -404,10 +405,8 @@ export function ChatLane(props: {
           },
           input.words,
         );
-        if (saved && current === token.current) {
-          input.onSaved?.();
-          listRef.current?.scrollToEnd();
-        }
+        if (saved) input.onSaved?.();
+        if (saved && current === token.current) listRef.current?.scrollToEnd();
         return saved;
       } finally {
         if (current === token.current) setSending(false);
@@ -592,6 +591,7 @@ export function ChatLane(props: {
   );
   const batch = useBatchPolls({
     resetKey: `${workspaceId}:${channelId}`,
+    answers: props.draft.answers,
     messages: messageDelete.shown(messages),
     decisionsByMessage,
     isExcluded: isExcludedFromBatch,

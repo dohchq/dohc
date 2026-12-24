@@ -25,7 +25,7 @@ const line = (testId: string, words: string) => (
 );
 // A draft that can't be saved on this device still holds while the Room is open.
 const keepQuiet = () => undefined;
-// The composer's text while it takes no post, which no one edits.
+// The composer's text and the answers while a Room takes no post, which no one edits.
 const IDLE = createTextDraft("");
 
 /** The unsent post in a received Room, kept on this device. None at View. */
@@ -64,6 +64,7 @@ export function SharedRoomPanel(props: {
   useEffect(() => void readAgain.current?.(), [room]);
   const scope = scopeOf(viewWorkspaceId, room);
   const draft = useSharedRoomDraft(viewWorkspaceId, room);
+  const answers = useMemo(() => roomDraft(scope + ":answers", keepQuiet), [scope]);
   const [poll, setPoll] = useState<ComposerPollDraft | null>(null);
   const replyDraft = useRoomReplyDraft(scope, keepQuiet);
   const [sending, setSending] = useState(false);
@@ -166,7 +167,12 @@ export function SharedRoomPanel(props: {
         channel={channel.value}
         revision={0}
         mentionCandidates={NO_CANDIDATES}
-        draft={{ text: draft ?? IDLE, poll, onPollChange: setPoll }}
+        draft={{
+          text: draft ?? IDLE,
+          answers: draft ? answers : IDLE,
+          poll,
+          onPollChange: setPoll,
+        }}
         {...(draft ? {} : { readOnly: unchecked ?? READ_ONLY })}
         messageFooter={delivery}
         onAskAgent={askAgent}
