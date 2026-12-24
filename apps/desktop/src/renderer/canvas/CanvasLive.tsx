@@ -422,16 +422,24 @@ function CanvasApp({
   const automatic = view.state.status === "open" && view.state.autoUpdate;
   const launch = view.state.status === "open" ? view.state.launch : undefined;
   const started = useRef<number | undefined>(undefined);
+  // The launch whose automatic live reload has answered, whether it turned on or not.
+  const [answered, setAnswered] = useState<number | undefined>(undefined);
   const { framed, liveReload, toggleLiveReload } = view;
   useEffect(() => {
     if (!automatic || !framed || started.current === launch) return;
     started.current = launch;
-    if (!liveReload) void toggleLiveReload();
+    void (async () => {
+      if (!liveReload) await toggleLiveReload();
+      if (started.current === launch) setAnswered(launch);
+    })();
   }, [automatic, framed, launch, liveReload, toggleLiveReload]);
+  // Live reload keeps its own watch on the source. A check while it starts would scan the whole home for nothing and
+  // hold up the other apps still opening.
+  const reloading = liveReload || (automatic && answered !== launch);
   const source = useReviewStatus(
     workspaceId,
     appRoot,
-    visible && !review && !liveReload && !temporary && view.state.status === "open",
+    visible && !review && !reloading && !temporary && view.state.status === "open",
     versionId,
   );
   const canLiveReload = view.state.status === "open" && view.state.liveReload;
