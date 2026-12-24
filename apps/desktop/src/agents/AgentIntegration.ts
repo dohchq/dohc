@@ -253,13 +253,15 @@ export function createAgentIntegration(options: AgentIntegrationOptions) {
         incarnation,
       };
       await serialize(state, async () => {
-        const runs = await ownRuns(root).catch(async (cause: unknown) => {
-          if (!(cause instanceof DamagedRunHistoryError)) throw cause;
-          // One damaged file must not stop every later run.
-          await renameWithRetry(cause.file.path, `${cause.file.path}.damaged`);
-          state.damagedHistory = `${cause.file.shown}.damaged`;
-          return [];
-        });
+        const runs = await ownRuns(root).catch(
+          async (cause: unknown): Promise<AgentRunRecord[]> => {
+            if (!(cause instanceof DamagedRunHistoryError)) throw cause;
+            // One damaged file must not stop every later run.
+            await renameWithRetry(cause.file.path, `${cause.file.path}.damaged`);
+            state.damagedHistory = `${cause.file.shown}.damaged`;
+            return [];
+          },
+        );
         runs.push(record);
         await saveOwnRuns(root, runs);
       });
