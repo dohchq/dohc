@@ -161,6 +161,9 @@ function runNoticeTitle(what: string, place: RunPlace | null): string {
   return `${what} in ${placeWords(place, NOTICE_TITLE_MAX_CHARS - [...`${what} in ""`].length)}`;
 }
 
+// A notice refuses control characters, which a canvas's title may hold.
+const oneLine = (text: string) => text.replace(/[\s\u0000-\u001f\u007f]+/gu, " ").trim();
+
 const REPLY_EXCERPT_MAX_CHARS = 160;
 const REPLY_EXCERPT_READ_CHARS = 2000;
 // The reply's opening words as one plain line, the body of its notice.
@@ -1292,18 +1295,24 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     channel: ChatChannel,
   ): Promise<RunPlace> {
     const { workspaceId, rootPath } = workspace;
-    const room = await homeRoom(
-      options.roomWorkspace?.(workspaceId) ?? null,
-      { thread: { lane: "chat" }, channel },
-      () =>
-        options.chatStoreFor(workspace).getChannelWireId({ workspaceId, channelId: channel.id }),
-    );
-    const canvas =
-      room && (await readRoomLayout(rootPath, room.folder, room.wireId).catch(() => null));
-    if (canvas) return { title: canvas.layout.title.replace(/\s+/gu, " ") };
-    const id = room?.folder.slice("canvas-".length, "canvas-".length + 12);
-    const name = id ? channel.name.replace(` ${id}`, "") : channel.name;
-    return { group: name.replace(/\s+/gu, " ").trim() };
+    try {
+      const room = await homeRoom(
+        options.roomWorkspace?.(workspaceId) ?? null,
+        { thread: { lane: "chat" }, channel },
+        () =>
+          options.chatStoreFor(workspace).getChannelWireId({ workspaceId, channelId: channel.id }),
+      );
+      const canvas = room && (await readRoomLayout(rootPath, room.folder, room.wireId));
+      const title = canvas && oneLine(canvas.layout.title);
+      if (title) return { title };
+    } catch {
+      // Its name serves.
+    }
+    const id = channel.folderPath?.startsWith("canvas-")
+      ? channel.folderPath.slice("canvas-".length)
+      : "";
+    const ending = [` ${id}`, ` ${id.slice(0, 12)}`].find((each) => channel.name.endsWith(each));
+    return { group: oneLine(ending ? channel.name.slice(0, -ending.length) : channel.name) };
   }
 
   // Where the run answered: a post by its title, a group's conversation by

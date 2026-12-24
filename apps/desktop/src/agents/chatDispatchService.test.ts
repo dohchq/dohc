@@ -46,6 +46,7 @@ import { createShareRosters } from "../automations/shareRoster";
 import type { RosterAnswer } from "@dohc/automation-executor/roster-listing";
 import { createCanvasBuildCheck } from "../workspaces/room";
 import { newCanvas } from "@dohc/workspace-contracts/canvas";
+import { isNoticeLine } from "@dohc/workspace-contracts/relay";
 import {
   APP_QUIT_EXIT_CODE,
   CHAT_DISPATCH_BUDGET_MAX,
@@ -2519,6 +2520,7 @@ describe("chatDispatchService", () => {
       }
       await wake("app");
       await fixture.service.scanWorkspace(WORKSPACE_ID);
+      for (const { title } of fixture.notices) expect(isNoticeLine(title, 120)).toBe(true);
       return [
         ...fixture.notices.map(({ title }) => title),
         ...fixture.dispatchNotices.map(({ notice }) => notice.message),
@@ -2533,15 +2535,20 @@ describe("chatDispatchService", () => {
     it("names a Room's canvas as its tab does", async () => {
       const fixture = await createFixture();
       const { threadId, roomId } = await groupThread(fixture, { name: roomName, folderPath });
-      await writeCanvas(fixture, "Stock", roomId);
-      expect(await noticesFor(fixture, threadId)).toEqual(said('"Stock"'));
+      // A pasted title can hold a control character, which a notice refuses.
+      await writeCanvas(fixture, "Shop\u0002Stock\u007f", roomId);
+      expect(await noticesFor(fixture, threadId)).toEqual(said('"Shop Stock"'));
     });
 
-    it("leaves the canvas's id out when its title can't be read", async () => {
-      const fixture = await createFixture();
-      const { threadId } = await groupThread(fixture, { name: roomName, folderPath });
-      expect(await noticesFor(fixture, threadId)).toEqual(said("#Canvas"));
-    });
+    // A copied workspace can end a Room's name with the whole id.
+    it.each([roomName, `Canvas ${canvasId}`])(
+      "leaves the canvas's id out of %s when its title can't be read",
+      async (name) => {
+        const fixture = await createFixture();
+        const { threadId } = await groupThread(fixture, { name, folderPath });
+        expect(await noticesFor(fixture, threadId)).toEqual(said("#Canvas"));
+      },
+    );
 
     it("keeps a group's own name, also beside a canvas it isn't the Room of", async () => {
       const chat = await createFixture();
