@@ -11,7 +11,7 @@ use dohc_engine_domain::chats::{AgentReader, MarkAccountThreadRead, MarkThreadRe
 
 const THREAD: &str = "thread-imported";
 
-fn post(origin: &str, seq: i64, id: &str, at_ms: i64) -> ReplicationEnvelope {
+pub(super) fn post(origin: &str, seq: i64, id: &str, at_ms: i64) -> ReplicationEnvelope {
     envelope(
         origin,
         seq,
@@ -29,7 +29,12 @@ fn post(origin: &str, seq: i64, id: &str, at_ms: i64) -> ReplicationEnvelope {
 }
 
 /// A read record that names the late messages it covers.
-fn read(origin: &str, seq: i64, up_to: (i64, &str), late: &[&str]) -> ReplicationEnvelope {
+pub(super) fn read(
+    origin: &str,
+    seq: i64,
+    up_to: (i64, &str),
+    late: &[&str],
+) -> ReplicationEnvelope {
     let mut op = thread_read_op(origin, seq, THREAD, up_to.0, up_to.1);
     op.payload["lateMessageIds"] = json!(late);
     op
@@ -118,7 +123,7 @@ fn pull_with(
 }
 
 /// The unread count and the arrival place of the earliest unread message.
-fn unread(engine: &mut EngineStore) -> (i64, i64) {
+pub(super) fn unread(engine: &mut EngineStore) -> (i64, i64) {
     let store = LinkedChatStore::new(engine);
     let count = store
         .list_channels("ws")
@@ -1252,6 +1257,54 @@ fn a_read_that_names_a_message_not_here_yet_waits_for_it() {
         ],
     );
     assert_eq!(unread(&mut engine), (0, 3));
+}
+
+/// It waits for each message it names, in whichever order they arrive.
+#[test]
+fn a_read_that_waits_for_two_late_messages_reads_both() {
+    for order in [["late-1", "late-2"], ["late-2", "late-1"]] {
+        let (_scratch, mut engine) = read_through_newer();
+        apply(
+            &mut engine,
+            [
+                read("my-desktop", 0, (2_000, "newer"), &["late-1", "late-2"]),
+                post("ana-laptop", 0, order[0], 1_000),
+            ],
+        );
+        assert_eq!(unread(&mut engine).0, 0, "{order:?}");
+        apply(&mut engine, [post("ana-laptop", 1, order[1], 1_100)]);
+        assert_eq!(unread(&mut engine).0, 0, "{order:?}");
+    }
+}
+
+pub(super) fn at_relay(relay_seq: i64, mut op: ReplicationEnvelope) -> ReplicationEnvelope {
+    op.relay_seq = Some(relay_seq);
+    op
+}
+
+/// A read that waits for the message it names applies after messages the
+/// relay took later. Whoever made it had not seen those.
+#[test]
+fn a_read_that_waited_for_its_message_leaves_later_arrivals_unread() {
+    let (_scratch, mut engine) = unread_thread();
+    apply(
+        &mut engine,
+        [
+            at_relay(4, post("ana-laptop", 0, "seen", 1_500)),
+            at_relay(6, read("my-laptop", 0, (2_000, "newer"), &[])),
+            at_relay(7, post("cy-laptop", 0, "late", 1_000)),
+        ],
+    );
+    assert_eq!(account_thread_mark(&engine, THREAD), None);
+    apply(
+        &mut engine,
+        [at_relay(5, post("ana-phone", 0, "newer", 2_000))],
+    );
+    assert_eq!(
+        account_thread_mark(&engine, THREAD),
+        Some((2_000, "newer".to_owned()))
+    );
+    assert_eq!(unread(&mut engine).0, 1, "only the later arrival");
 }
 
 #[test]

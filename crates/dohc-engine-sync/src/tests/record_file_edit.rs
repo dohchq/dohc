@@ -1,3 +1,5 @@
+use super::chat::{account_thread_mark, imported_chat_fixture, seed_owner_account};
+use super::late_messages::{at_relay, post, read, unread};
 use super::*;
 use dohc_engine_collab::{
     ContentKind, DocKey, LeaseRegistry, LocalAppend, MarkerCreation, Regime, WriterDocCache, Ydoc,
@@ -776,4 +778,55 @@ fn a_crash_between_a_held_save_and_the_next_file_loses_nothing() {
     );
     assert_eq!(moments(&b, "apollo-splashed"), 1);
     assert_eq!(moments(&b, "packing-saved"), 1);
+}
+
+/// D's read waits with D's Apollo save. The relay took a message with an
+/// earlier time after it, so whoever made the read had not seen that one.
+#[test]
+fn a_read_waiting_on_a_conflict_leaves_a_later_message_unread() {
+    let (planned, flown) = (md(PLANNED), md(FLOWN));
+    let splashed = format!("{flown}\nSplashed down.\n");
+    let (_a_scratch, mut a) = device("device-a");
+    let created = a_creates_apollo(&mut a, &planned);
+    let (_d_scratch, mut d) = device("device-d");
+    hydrate(&mut d, &[SCHEMA, &planned]);
+    for op in &created {
+        deliver(&mut d, op, &NoLiveLeases).expect("D pulls A's record");
+    }
+    let (_b_scratch, _b_path, mut b) = device_b(&created, &planned);
+    seed_owner_account(&mut b, "owner");
+    imported_chat_fixture(&mut b, "peer");
+    b_opens(&mut b, &richdoc(&planned), &planned, &[NOTES]);
+    let flown_op = a_saves(&mut a, RECORD, RECORD_PATH, &flown, "apollo-flown", 30);
+    pull(&mut b, 2, std::slice::from_ref(&flown_op), &[&flown]);
+    let splashed_op = a_saves(
+        &mut d,
+        RECORD,
+        RECORD_PATH,
+        &splashed,
+        "apollo-splashed",
+        50,
+    );
+    let read_seq = splashed_op.origin_seq + 1;
+    // Written offline, so its record is the oldest of the page.
+    let mut late = post("cy-laptop", 0, "late", 1_000);
+    late.recorded_at_ms = 1;
+    let ops = [
+        splashed_op,
+        post("ana-laptop", 0, "seen", 1_500),
+        post("ana-phone", 0, "newer", 2_000),
+        read("device-d", read_seq, (2_000, "newer"), &[]),
+        late,
+    ];
+    let ops: Vec<_> = (4..).zip(ops).map(|(at, op)| at_relay(at, op)).collect();
+    assert!(pull(&mut b, 3, &ops, &[&splashed]), "D's work waits");
+    assert_eq!(account_thread_mark(&b, "thread-imported"), None);
+
+    resolve(&mut b, ResolveConflictKind::KeepCurrent);
+    assert!(!pull(&mut b, 8, &[], &[]), "nothing waits");
+    assert_eq!(
+        account_thread_mark(&b, "thread-imported"),
+        Some((2_000, "newer".to_owned()))
+    );
+    assert_eq!(unread(&mut b).0, 1, "only the later message");
 }

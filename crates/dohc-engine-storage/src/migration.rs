@@ -3909,7 +3909,9 @@ pub(crate) static BASELINE_MIGRATIONS: &[Migration] = &[
     // an earlier time sits behind it. Each such message gets a row for every
     // reader who has not seen it. The table starts empty and every stored mark
     // keeps late messages, so an upgrade changes no count. A mark set by a
-    // record that names no late messages sets keeps_late to 0.
+    // record that names no late messages sets keeps_late to 0. A pulled message
+    // and a parked record keep the relay's place for them, so a mark that
+    // waited here can tell which messages the relay took after it.
     Migration {
         ordinal: 124,
         id: "v2-chat-late-messages",
@@ -3939,6 +3941,10 @@ CREATE INDEX chat_account_thread_read_state_by_thread
     ON chat_account_thread_read_state(workspace_id, thread_id);
 CREATE INDEX chat_agent_read_state_by_thread
     ON chat_agent_read_state(workspace_id, thread_id);
+ALTER TABLE chat_messages
+    ADD COLUMN relay_seq INTEGER CHECK (relay_seq IS NULL OR relay_seq >= 0);
+ALTER TABLE chat_pending_replication
+    ADD COLUMN relay_seq INTEGER CHECK (relay_seq IS NULL OR relay_seq >= 0);
 ";
 
 const V2_HISTORY_REFERENCE_INDEXES_DDL: &str = "\
@@ -6434,7 +6440,7 @@ mod tests {
             ),
             (
                 "v2-chat-late-messages",
-                "3ad923e81bbb8858a1320f8a93e6b82ebb2e543546fb9b01f3bc7efdfb74c0ca",
+                "6162976f1407faf7ec6b0897b6ee651d3ba1c120a4da4728f634ed720cd9a545",
             ),
         ];
         assert_eq!(BASELINE_MIGRATIONS.len(), pinned.len());

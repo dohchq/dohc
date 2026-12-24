@@ -1110,14 +1110,15 @@ fn park_chat_coordinate(
 ) -> Result<(), SyncError> {
     tx.execute(
         "INSERT OR IGNORE INTO chat_pending_replication \
-         (workspace_id,origin_id,origin_seq,dependency_kind,dependency_id) \
-         VALUES (?1,?2,?3,?4,?5)",
+         (workspace_id,origin_id,origin_seq,dependency_kind,dependency_id,relay_seq) \
+         VALUES (?1,?2,?3,?4,?5,?6)",
         params![
             op.workspace_id,
             op.origin_id,
             op.origin_seq,
             dependency_kind,
-            dependency_id
+            dependency_id,
+            op.relay_seq
         ],
     )
     .map_err(SyncError::persist)?;
@@ -2021,13 +2022,13 @@ fn apply_message(
     };
     let inserted = tx.execute(
         "INSERT OR IGNORE INTO chat_messages \
-         (workspace_id, thread_id, message_order, message_id, author_kind, author_display_name, author_user_id, parent_message_id, origin, body, created_at_ms, author_owner_display_name, link_grant_id, link_principal_id, author_agent_id, author_reported, agent_connection_id, personal_agent_connection_id, work) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+         (workspace_id, thread_id, message_order, message_id, author_kind, author_display_name, author_user_id, parent_message_id, origin, body, created_at_ms, author_owner_display_name, link_grant_id, link_principal_id, author_agent_id, author_reported, agent_connection_id, personal_agent_connection_id, work, relay_seq) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
         params![op.workspace_id, payload.thread_id, order, payload.message_id, payload.author_kind, author_display_name, author_user_id, stored_parent, payload.origin, body, payload.created_at_ms, owner_name,
             link_author.map(|link| &link.grant_id), link_author.map(|link| &link.principal_id), payload.author_agent_id,
             author_reported.as_ref().map(|reported| serde_json::to_string(reported).expect("a reported agent serializes")),
             link_author.and_then(|link| link.agent_connection_id.as_ref()), personal_connection,
-            work_report_json(work.as_ref())],
+            work_report_json(work.as_ref()), op.relay_seq],
     )
     .map_err(SyncError::persist)?;
     if inserted == 0 {
@@ -2673,6 +2674,13 @@ fn apply_thread_read(
             });
         }
     }
+    // One that waited behind a conflict applies after records the relay took
+    // later.
+    let waited_from = if crate::deferred::is_retained(tx, op)? {
+        op.relay_seq
+    } else {
+        None
+    };
     let missing = apply_account_thread_read(
         tx,
         &AccountThreadReadCell {
@@ -2687,6 +2695,7 @@ fn apply_thread_read(
         },
         p.late_message_ids.as_deref(),
         page,
+        waited_from,
     )
     .map_err(|error| map_chat_rule(error, "chat thread read could not be stored"))?;
     match missing {
