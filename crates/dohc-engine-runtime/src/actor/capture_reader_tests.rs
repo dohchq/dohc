@@ -585,6 +585,33 @@ fn a_capture_pass_keeps_one_reader_that_sees_later_writes() {
     supervisor.close(&db).unwrap();
 }
 
+#[test]
+fn a_failed_read_costs_a_capture_pass_only_that_note() {
+    let (_scratch, store, _) = fixture(false);
+    let db = store.database_path().to_owned();
+    drop(store);
+    let supervisor = crate::WorkspaceSupervisor::new();
+    let actor = supervisor.open(&db, 3).unwrap().actor;
+    // A temporary table without the real one's columns fails this reader's reads.
+    crate::actor::held_reader_tests::hooks()
+        .lock()
+        .unwrap()
+        .insert(
+            actor.database_path().to_owned(),
+            Box::new(|store| {
+                store
+                    .read_with(|conn| conn.execute_batch("CREATE TEMP TABLE snapshots(broken)"))
+                    .unwrap();
+            }),
+        );
+    let leases = LeaseRegistry::new();
+    let mut pass = CaptureReader::default();
+    let edits = [input("Saved outside")];
+    assert!(prepare_native(&actor, &edits, &leases, &mut pass).is_empty());
+    assert_eq!(prepare_native(&actor, &edits, &leases, &mut pass).len(), 1);
+    supervisor.close(&db).unwrap();
+}
+
 fn round1_batch(
     actor: ActorHandle,
     root: PathBuf,
