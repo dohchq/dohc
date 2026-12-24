@@ -27,7 +27,7 @@ export interface CanvasDraft {
   readonly had: Set<string>;
   /** The revisions set aside that it was given, or changed since, and still has. */
   readonly given: Set<string>;
-  /** The new strokes it was given. Until they're saved, its changes to them are set aside too, not written as its own. */
+  /** The new strokes it was given. Until the server has them, its changes to them are set aside too, not its own. */
   readonly drawn: ReadonlySet<string>;
   /** Whether it had changes of its own at its last write, so having none now is written too. */
   owns: boolean;
@@ -255,7 +255,9 @@ export function createSketchDrafts({
         had.add(revision);
       }
       const changed = pick(draft ?? NONE, (e) => !given.has(serverKey(e)));
-      const isAside = (e: ElementSnapshot) => drawn.has(e.id) && isNew(e, changed);
+      const onServer = saved.get(signIn)?.get(id);
+      const isAside = (e: ElementSnapshot) =>
+        drawn.has(e.id) && isNew(e, changed) && !onServer?.has(e.id);
       const own = pick(changed, (e) => !isAside(e));
       const aside = pick(changed, isAside);
       for (const e of own.elements) had.add(serverKey(e));

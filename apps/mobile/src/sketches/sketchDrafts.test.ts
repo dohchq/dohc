@@ -269,10 +269,10 @@ it("keeps changes to a stroke it was given set aside, so they never replace anot
   room = false;
   drafts.write(me, "home", "sketch", moved(4), lower);
   expect(await home(drafts, me)).toEqual(edit);
-  // Once saved, a change to it is the canvas's own.
-  const saved = { ...moved(5), base: { given: '["given",4,1]' } };
-  drafts.write(me, "home", "sketch", saved, lower);
-  expect(await home(drafts, me)).toEqual(saved);
+  // Once the server has it, a change to it is the canvas's own.
+  drafts.onServer(me, "home", "sketch", [{ ...stroke("given"), version: 4 }]);
+  drafts.write(me, "home", "sketch", moved(5), lower);
+  expect(await home(drafts, me)).toEqual(moved(5));
 });
 
 it("keeps only the canvas's own draft while the phone is almost full", async () => {
