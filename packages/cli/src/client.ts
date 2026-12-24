@@ -214,7 +214,6 @@ async function readToken(path: string): Promise<string> {
 
 // A version change waits up to 30 s for open windows to save before it runs.
 const VERSION_CHANGE_VERBS: ReadonlySet<CliVerb> = new Set([
-  "versionCreate",
   "versionSwitch",
   "versionMerge",
   "versionUpdate",

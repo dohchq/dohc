@@ -28,6 +28,8 @@ export type PrivateCopyCreateInput = z.infer<typeof PrivateCopyCreateInput>;
 export const PrivateCopyListInput = z.object({}).strict();
 
 export const PrivateCopyInput = z.object({ name: CopyName.optional() }).strict();
+/** An MCP server runs in a workspace, never in a copy, so its tools need the name. */
+export const NamedPrivateCopy = z.object({ name: CopyName }).strict();
 export type PrivateCopyInput = z.infer<typeof PrivateCopyInput>;
 
 export const PrivateCopyResolveInput = PrivateCopyInput.extend({

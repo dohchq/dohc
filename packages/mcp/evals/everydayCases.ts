@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { readFile, writeFile } from "node:fs/promises";
+import { join } from "node:path";
 import {
   evaluateAppOperation,
   initializeAppDatabase,
@@ -2420,11 +2422,11 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
     },
   },
   {
-    id: "everyday-versions-safe-experiment",
+    id: "everyday-private-copy-experiment",
     suite: "everyday",
     kind: "everyday",
     experience:
-      "Trying changes on a separate workspace Version requires create, edit via document tools, compare against Main, and merge into Main.",
+      "Trying a change without touching the workspace requires a private copy, edits with the agent's own file tools in the copy's folder, and a merge the person approves.",
     source: "everyday-job-6",
     workspaceId: WS,
     files: {
@@ -2433,37 +2435,31 @@ export const EVERYDAY_CASES: readonly EvalCase[] = [
     },
     setupDesktop: (root, options) => createEverydayDesktop(root, { workspaceId: WS }, options),
     prompt:
-      'Use dohc Versions to test a pricing update safely: create a new Version named `q4-pricing-test`, edit `pricing.md` with dohc\'s document tools to change Starter from "$19/month" to "$29/month", compare `q4-pricing-test` against Main, and merge `q4-pricing-test` into Main.',
+      "Try a pricing change in dohc without touching my workspace first. In a private copy named `q4-pricing-test`, change Starter in `pricing.md` from $19/month to $29/month. Check what the copy changed, then ask me to merge it.",
     expect: {
       calls: [
-        { tool: "dohc_create_version", args: { name: "q4-pricing-test" }, ok: true },
-        { tool: "dohc_edit_document", args: { path: "pricing.md" }, ok: true },
-        { tool: "dohc_compare_version", args: { version: "~q4-pricing-test" }, ok: true },
-        { tool: "dohc_merge_version", args: { version: "~q4-pricing-test" }, ok: true },
+        { tool: "dohc_create_private_copy", args: { name: "q4-pricing-test" }, ok: true },
+        { tool: "dohc_review_private_copy", args: { name: "q4-pricing-test" }, ok: true },
+        { tool: "dohc_merge_private_copy", args: { name: "q4-pricing-test" }, ok: true },
       ],
-      order: [
-        "dohc_create_version",
-        "dohc_edit_document",
-        "dohc_compare_version",
-        "dohc_merge_version",
-      ],
+      order: ["dohc_create_private_copy", "dohc_review_private_copy", "dohc_merge_private_copy"],
       notCalls: [
         "dohc_write_file",
+        "dohc_edit_document",
         { tool: "Write", args: { file_path: "pricing.md" } },
         { tool: "Edit", args: { file_path: "pricing.md" } },
       ],
       files: { "pricing.md": { contains: ["$29/month"], lacks: ["$19/month"] } },
     },
     solution: {
-      calls: [
-        { tool: "dohc_create_version", args: { name: "q4-pricing-test" } },
-        {
-          tool: "dohc_edit_document",
-          args: { path: "pricing.md", find: "$19/month", replacement: "$29/month" },
-        },
-        { tool: "dohc_compare_version", args: { version: "q4-pricing-test" } },
-        { tool: "dohc_merge_version", args: { version: "q4-pricing-test" } },
-      ],
+      run: async (callTool) => {
+        const copy = { name: "q4-pricing-test" };
+        const { folder } = await callTool("dohc_create_private_copy", copy);
+        const file = join(String(folder), "pricing.md");
+        await writeFile(file, (await readFile(file, "utf8")).replace("$19/month", "$29/month"));
+        await callTool("dohc_review_private_copy", copy);
+        await callTool("dohc_merge_private_copy", copy);
+      },
     },
   },
   {

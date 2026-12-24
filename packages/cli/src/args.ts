@@ -53,7 +53,6 @@ import {
   cliWorkspaceIdSchema,
   APP_PUBLICATION_CAPABILITIES,
   APP_RESPONSE_CAPABILITIES,
-  MAX_VERSION_NAME_LENGTH,
   documentAgentNameSchema,
   documentEditTextSchema,
   requestIdSchema,
@@ -246,7 +245,6 @@ type CliCommandBody =
   | { verb: "versionList"; includeArchived?: boolean }
   | { verb: "versionCompare"; version: string; afterPath?: string }
   | { verb: "versionConflicts"; afterConflictId?: string }
-  | { verb: "versionCreate"; name: string }
   | { verb: "versionSwitch" | "versionMerge" | "versionUpdate"; version: string }
   | { verb: "versionArchive"; version: string; restore: boolean }
   | {
@@ -3546,7 +3544,8 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
     verbs: HISTORY_VERBS,
   },
   version: {
-    summary: "Read and change the workspace's versions and their open conflicts.",
+    summary:
+      "Compare, merge and archive the workspace's older versions, and settle conflicts. For new work, use dohc copy.",
     notes: [
       "Versions belong to the owning workspace.",
       "A change first saves the edits open in dohc, or refuses when dohc can't.",
@@ -3605,20 +3604,6 @@ export const CLI_COMMANDS: Readonly<Record<string, CliCommandSpec>> = withDeclar
           noExtraArgs(input.operands, "version conflicts");
           const afterConflictId = lastValue(input, "--after");
           return { verb: "versionConflicts", ...(afterConflictId ? { afterConflictId } : {}) };
-        },
-      },
-      create: {
-        verb: "versionCreate",
-        capabilityId: "version.create",
-        summary: "Create a version from the active one and switch to it.",
-        operands: "<name>",
-        parse: (input) => {
-          const [name, ...extra] = input.operands;
-          if (!name?.trim()) fail("version create requires a name");
-          noExtraArgs(extra, "version create");
-          if (name.trim().length > MAX_VERSION_NAME_LENGTH)
-            fail(`a version name has at most ${MAX_VERSION_NAME_LENGTH} characters`);
-          return { verb: "versionCreate", name: name.trim() };
         },
       },
       switch: {

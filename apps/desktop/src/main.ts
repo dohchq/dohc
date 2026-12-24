@@ -3352,6 +3352,10 @@ const endedCopies = createEndedCopies({
 // approves each merge here.
 const privateCopies = createPrivateCopies({
   file: () => join(stateDir(), "private-copies.json"),
+  workspaceName: (workspaceId) => {
+    const entry = findWorkspace(workspaceId);
+    return entry ? basename(entry.rootPath) : null;
+  },
   workspaceRoots: () => listWorkspaces().map((entry) => entry.rootPath),
   workspace: async (workspaceId) => {
     const entry = findWorkspace(workspaceId);
@@ -3376,7 +3380,7 @@ const privateCopies = createPrivateCopies({
     const active = await read((adapter) => adapter.getActiveVersion({ workspaceId }));
     if (active && active.id !== "main")
       throw new WorkspaceCopyStoppedError(
-        "Private copies work with Main. Run dohc version switch main in the workspace, then try again.",
+        "Private copies work with Main. Switch the workspace to Main, then try again.",
       );
     return {
       workspaceId,

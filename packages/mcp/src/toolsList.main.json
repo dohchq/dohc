@@ -1315,6 +1315,41 @@
   },
   {
     "levels": [
+      "owner"
+    ],
+    "name": "dohc_create_private_copy",
+    "description": "Copy this workspace's files, and its Collections' records as this computer has them now, into a folder of their own, to try a change without touching the workspace. Returns the folder. Work there with your own file tools and dohc-dev: dohc's other tools keep working on the workspace, never on the copy. leftOut and recordsLeftOut list what the copy lacks. Set empty to leave the records out. Owner workspace only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+        },
+        "empty": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": false,
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "levels": [
       "owner",
       "edit"
     ],
@@ -1360,37 +1395,6 @@
     "annotations": {
       "readOnlyHint": false,
       "destructiveHint": false,
-      "idempotentHint": false,
-      "openWorldHint": false
-    }
-  },
-  {
-    "levels": [
-      "owner"
-    ],
-    "name": "dohc_create_version",
-    "description": "Create a version from the active one and switch the workspace folder to it. The new version starts as a copy. Refuses a name another version has. First saves the active version's files and the edits open in dohc. When dohc can tell which file stopped that, the reason names it and says whether the version was made. Owner workspace only.",
-    "inputSchema": {
-      "type": "object",
-      "properties": {
-        "name": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 80
-        }
-      },
-      "required": [
-        "name"
-      ],
-      "additionalProperties": false,
-      "$schema": "http://json-schema.org/draft-07/schema#"
-    },
-    "execution": {
-      "taskSupport": "forbidden"
-    },
-    "annotations": {
-      "readOnlyHint": false,
-      "destructiveHint": true,
       "idempotentHint": false,
       "openWorldHint": false
     }
@@ -4109,6 +4113,41 @@
     "levels": [
       "owner"
     ],
+    "name": "dohc_finish_private_copy",
+    "description": "Move the folder of the private copy called name to the trash. It refuses while the copy has files the workspace doesn't have, or its own Git repository, and lists them. It doesn't look inside node_modules folders. Records changed in the copy don't count, as they never merge. Set discard only when the person said to drop that work. Owner workspace only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+        },
+        "discard": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "levels": [
+      "owner"
+    ],
     "name": "dohc_held_note_change",
     "description": "Review, drop, or undo a held note change. Only a local agent in the owner's workspace may use this. Review names the authors and returns a token. Drop requires that token, saves the waiting text in History, and returns an Undo token. Undo restores the waiting text as held. Neither action rewrites the file or grants conversion consent. Refusals: held-change-stale: Run review again and use its new token for drop. held-change-missing: Read the note again; there is no held change to drop. held-change-conflict: Resolve the conflict before reviewing and dropping again. held-change-undo-stale: Do not retry undo; recover the waiting text from History. held-change-shared-owner: Drop and undo are unavailable for adopted shared notes; leave the held work intact.",
     "inputSchema": {
@@ -5108,6 +5147,28 @@
     "levels": [
       "owner"
     ],
+    "name": "dohc_list_private_copies",
+    "description": "List this workspace's private copies, with each one's folder and state. mergeStopped means a merge wrote only some of its files. Owner workspace only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "levels": [
+      "owner"
+    ],
     "name": "dohc_list_retained_copies",
     "description": "List old file copies dohc keeps on a drive that cannot tell it whether another program still has one open, such as a macFUSE volume. dohc never deletes these itself. `total` counts them all, with their logical size in `bytes`; deleting them may free less disk space. `copies` lists those dohc_delete_retained_copies can delete now, oldest first, with the `revision` each delete must match. Copies changed in the last 30 seconds, copies whose file waits for review, and copies an unfinished save still needs are not listed. `more` is true when more copies remain past this list.",
     "inputSchema": {
@@ -5225,6 +5286,38 @@
       "destructiveHint": false,
       "idempotentHint": true,
       "openWorldHint": false
+    }
+  },
+  {
+    "levels": [
+      "owner"
+    ],
+    "name": "dohc_merge_private_copy",
+    "description": "Ask the person at this computer to merge the private copy called name into the workspace. Only they can approve, in dohc. This call is how you ask, so say what changed and make it without a yes in chat first. It updates the copy first, then waits for their answer. If your client stops waiting, the question stays open, and dohc_review_private_copy lists no changes once the merge is done. Records never merge. Owner workspace only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
     }
   },
   {
@@ -7665,6 +7758,52 @@
     "levels": [
       "owner"
     ],
+    "name": "dohc_resolve_private_copy",
+    "description": "Settle one file that the workspace and the private copy called name both changed. Give file as dohc_update_private_copy lists it. keep copy keeps the copy's file as it is now, so to combine both, edit it there first. keep workspace takes the workspace's. Returns the conflicts that remain. Owner workspace only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "keep": {
+          "type": "string",
+          "enum": [
+            "copy",
+            "workspace"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "file",
+        "keep"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "levels": [
+      "owner"
+    ],
     "name": "dohc_resolve_version_conflict",
     "description": "Resolve an open conflict from dohc_list_version_conflicts. keep current or incoming keeps that side; keep combined with text replaces both. In a merge, current is Main and incoming is the version; in an update, current is the version and incoming is Main; in sync, current is this computer. A binary conflict takes no combined text. Returns the open conflicts that remain. Owner workspace only.",
     "inputSchema": {
@@ -7924,6 +8063,38 @@
       "destructiveHint": true,
       "idempotentHint": false,
       "openWorldHint": false
+    }
+  },
+  {
+    "levels": [
+      "owner"
+    ],
+    "name": "dohc_review_private_copy",
+    "description": "List the files the private copy called name changed since its last update, the conflicts that update left open, and the files a merge leaves behind. Compare folder with workspaceFolder to see each change. It changes no files. A merge updates the copy first, so it can still find a new conflict. When the work is ready, say what changed and call dohc_merge_private_copy. That call asks the person, so don't ask for a yes in chat first. Owner workspace only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "destructiveHint": false,
+      "idempotentHint": true,
+      "openWorldHint": false
+    },
+    "execution": {
+      "taskSupport": "forbidden"
     }
   },
   {
@@ -8845,6 +9016,38 @@
       "destructiveHint": true,
       "idempotentHint": false,
       "openWorldHint": true
+    },
+    "execution": {
+      "taskSupport": "forbidden"
+    }
+  },
+  {
+    "levels": [
+      "owner"
+    ],
+    "name": "dohc_update_private_copy",
+    "description": "Bring the workspace's file changes and current records into the private copy called name. Changes to different lines combine. Where both changed the same lines, the copy keeps its file and conflicts lists it: settle each with dohc_resolve_private_copy. The workspace's records replace the copy's, unless it was made empty. recordsLeftOut lists what didn't come, and the copy keeps the records it had there. Owner workspace only.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "pattern": "^[^\\p{Cc}\\p{Zl}\\p{Zp}]*$"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "additionalProperties": false
+    },
+    "annotations": {
+      "readOnlyHint": false,
+      "destructiveHint": true,
+      "idempotentHint": false,
+      "openWorldHint": false
     },
     "execution": {
       "taskSupport": "forbidden"

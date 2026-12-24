@@ -3666,7 +3666,6 @@ export type PresenceResult = z.infer<typeof PresenceResult>;
 // a Version is a live parallel line of work; Main is the default one. All of
 // these handlers are gated in main on the workspace's engine capture being
 // attached.
-const WORKSPACE_VERSION_NAME_MAX = 80;
 // Conflict and compare sides are the hydrated stored bodies the timeline
 // carries, passed through verbatim, so the bound is the engine's storage
 // contract, not a transport ceiling. A side at that size does arrive:
@@ -3709,18 +3708,6 @@ export const ListWorkspaceVersionsResult = z.object({
   activeVersionId: OPAQUE_ID,
 });
 export type ListWorkspaceVersionsResult = z.infer<typeof ListWorkspaceVersionsResult>;
-
-export const CreateWorkspaceVersionPayload = z.object({
-  workspaceId: WORKSPACE_ID,
-  name: z
-    .string()
-    .min(1)
-    .max(WORKSPACE_VERSION_NAME_MAX)
-    .refine((value) => value.trim() === value && value.length > 0, {
-      message: "version name must not start or end with spaces",
-    }),
-});
-export type CreateWorkspaceVersionPayload = z.infer<typeof CreateWorkspaceVersionPayload>;
 
 export const SwitchWorkspaceVersionPayload = z.object({
   workspaceId: WORKSPACE_ID,
@@ -3948,13 +3935,6 @@ export const workspaceVersionOperations = {
     channel: "desktop:list-workspace-versions",
     reads: true,
     payload: WorkspaceIdPayload,
-    result: ListWorkspaceVersionsResult,
-    ...versionGuard,
-  },
-  createWorkspaceVersion: {
-    capabilityId: "version.create",
-    channel: "desktop:create-workspace-version",
-    payload: CreateWorkspaceVersionPayload,
     result: ListWorkspaceVersionsResult,
     ...versionGuard,
   },

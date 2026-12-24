@@ -11,9 +11,6 @@ export type VersionFilesOutcome =
  * thrown, so no caller takes either for a finished change.
  */
 export class VersionFilesError extends DaemonRefusalError {
-  /** True when a new version was made before files stopped the switch to it. */
-  versionMade = false;
-
   constructor(
     readonly outcome: VersionFilesOutcome,
     // The refusal that named one file, whose code and message this keeps.

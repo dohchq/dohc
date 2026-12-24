@@ -5,9 +5,6 @@ type Files<Kind extends VersionFilesOutcome["kind"]> = Extract<
   { kind: Kind }
 >["files"][number];
 
-/** What was asked for. `created` made the version, then did not switch to it. */
-export type VersionFilesChange = "switch" | "create" | "created";
-
 const MB = 1 << 20;
 
 function sizeOf({ byteLength = 0, limitBytes = 0 }: Files<"blocked">["files"][number]): string {
@@ -26,7 +23,7 @@ function list(names: readonly string[], count: number): string {
 }
 
 /** Why these files stop a change, a detail that explains it, and what clears it. */
-function blockedWords(group: Files<"blocked">, dohc: string) {
+function blockedWords(group: Files<"blocked">) {
   const one = group.count === 1;
   const names = list(
     group.files.map(({ path }) => path),
@@ -41,7 +38,7 @@ function blockedWords(group: Files<"blocked">, dohc: string) {
       };
     case "denied":
       return {
-        why: `${dohc} can't change ${names}`,
+        why: `it can't change ${names}`,
         detail: `${one ? "The" : "Each"} file or its folder is read-only, or dohc doesn't have permission.`,
         fix: `Allow changes to ${them}`,
       };
@@ -56,7 +53,7 @@ function blockedWords(group: Files<"blocked">, dohc: string) {
     }
     case "unsaveable":
       return {
-        why: `${dohc} can't save ${names} in History`,
+        why: `it can't save ${names} in History`,
         detail: `${one ? "It is" : "Each is"} a link, a folder or not text.`,
         fix: `Move ${them} out of the folder`,
       };
@@ -69,7 +66,7 @@ function blockedWords(group: Files<"blocked">, dohc: string) {
       return { why: `${names} ${one ? "was" : "were"} just saved` };
     case "unwritten":
       return {
-        why: `${dohc} couldn't write ${names}`,
+        why: `it couldn't write ${names}`,
         fix: "Check the disk and the folder's access",
       };
   }
@@ -101,47 +98,30 @@ function others<Group extends { count: number }>(groups: readonly Group[]): numb
 }
 
 /**
- * What an agent is told when files stopped a version change, or stayed behind
+ * What an agent is told when files stopped a version switch, or stayed behind
  * after it. Files with other reasons are counted, and named once these are
  * clear. `from` is the version that was active, or null when it was `to`.
  */
 export function versionFilesWords(
   outcome: VersionFilesOutcome,
-  change: VersionFilesChange,
   to: string,
   from: string | null,
 ): string {
   if (outcome.kind === "blocked") {
-    const { why, detail, fix } = blockedWords(
-      outcome.files[0]!,
-      change === "created" ? "dohc" : "it",
-    );
-    const start = {
-      switch: `dohc didn't switch to ${to}`,
-      create: `dohc didn't create ${to}`,
-      created: `Created ${to}, but didn't switch to it`,
-    }[change];
-    const [then, alone] = (
-      {
-        switch: ["switch again", "Switch again"],
-        create: ["create it again", "Create it again"],
-        created: ["switch to it", "Switch to it"],
-      } as const
-    )[change];
+    const { why, detail, fix } = blockedWords(outcome.files[0]!);
     const more = others(outcome.files);
     return [
-      `${start} because ${why}.`,
+      `dohc didn't switch to ${to} because ${why}.`,
       ...(detail ? [detail] : []),
       ...(more > 0 ? [`${more} other ${more === 1 ? "file" : "files"} also stopped it.`] : []),
       ...(from === null ? [] : [`You're still on ${from}.`]),
-      fix ? `${fix}, then ${then}.` : `${alone}.`,
+      fix ? `${fix}, then switch again.` : "Switch again.",
     ].join(" ");
   }
   const group = outcome.files[0]!;
   const more = others(outcome.files);
   const subject = from === null && group.reason !== "new-edit" ? "dohc " : "";
   return [
-    ...(change === "created" ? [`Created ${to}.`] : []),
     `${from === null ? `You're on ${to}` : `dohc switched to ${to}`}, but ${subject}${unwrittenWords(group, to, from)}`,
     ...(more > 0
       ? [`${more} other ${more === 1 ? "file was" : "files were"} also not written.`]

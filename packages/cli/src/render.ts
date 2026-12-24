@@ -1045,15 +1045,6 @@ ${rotated.endpointUrl}`;
       if (!page.ok) return page.reason;
       return [...conflictLines(page), ...keptPageLines(page.keptPages)].join("\n");
     }
-    case "versionCreate": {
-      const created = result as CliResultByVerb["versionCreate"];
-      return created.ok
-        ? [
-            `Created and switched to ${lineSafe(created.version.name)} · ${created.version.id}`,
-            ...keptPageLines(created.keptPages),
-          ].join("\n")
-        : created.reason;
-    }
     case "versionSwitch": {
       const switched = result as CliResultByVerb["versionSwitch"];
       return switched.ok

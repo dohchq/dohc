@@ -213,7 +213,6 @@ export const MCP_TOOL_CAPABILITIES = distinct(
     dohc_list_versions: ["version.list"],
     dohc_compare_version: ["version.compare"],
     dohc_list_version_conflicts: ["version.conflicts.list"],
-    dohc_create_version: ["version.create"],
     dohc_switch_version: ["version.switch"],
     dohc_merge_version: ["version.merge"],
     dohc_update_version: ["version.update"],
@@ -2643,6 +2642,12 @@ const WRITE_TOOL_SHAPES: {
   dohc_apply_automation_change: {
     toSocket: ({ collectionPath, ...change }) => ({ path: collectionPath, ...change }),
   },
+  // The command line can leave the name out inside a copy's folder.
+  dohc_update_private_copy: { toSocket: (input) => input },
+  dohc_review_private_copy: { toSocket: (input) => input },
+  dohc_resolve_private_copy: { toSocket: (input) => input },
+  dohc_merge_private_copy: { toSocket: (input) => input },
+  dohc_finish_private_copy: { toSocket: (input) => input },
 };
 
 // Sends a declared write's tool call as its socket verb, with the run's id
@@ -2726,9 +2731,6 @@ export async function listVersionConflicts(ctx: ToolContext, args: { afterConfli
   return requestCli(ctx, "versionConflicts", args);
 }
 // The versions menu's changes. Each first saves the edits open in dohc.
-export async function createVersion(ctx: ToolContext, args: { name: string }) {
-  return requestCli(ctx, "versionCreate", args);
-}
 export async function switchVersion(ctx: ToolContext, args: { version: string }) {
   return requestCli(ctx, "versionSwitch", args);
 }

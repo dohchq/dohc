@@ -193,7 +193,6 @@ const STATIC_LEGACY_WRITES: Readonly<Record<StaticLegacyVerb, boolean>> = {
   versionList: false,
   versionCompare: false,
   versionConflicts: false,
-  versionCreate: true,
   versionSwitch: true,
   versionMerge: true,
   versionUpdate: true,
