@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { accountWords } from "@dohc/interface-words/account";
 import { deviceName } from "@dohc/interface-words/devices";
 import {
@@ -6,11 +6,14 @@ import {
   parseBrowserAccountDeviceRemoved,
   parseBrowserAccountDevices,
 } from "@dohc/security-contract/account-devices";
-import { DiscardDraft } from "./DiscardDraft";
 import { accountUser, namedRequest } from "./namedRecipient";
 import { LaunchFailure } from "./OpenSharedApp";
 import { CopyMessage } from "./Toast";
 import { ACCOUNT_DEVICE_REMOVE_API, ACCOUNT_DEVICES_API, DEVICES_HASH } from "./workspacesWire";
+
+const DiscardDraft = lazy(() =>
+  import("./DiscardDraft").then((module) => ({ default: module.DiscardDraft })),
+);
 
 const LIST_FAILED = "dohc could not load your signed-in devices. Check your connection.";
 const OTHER_ACCOUNT = "This browser signed in to another account. Reload the page to see it.";
@@ -190,22 +193,24 @@ export function SignedInDevices({
         </>
       )}
       {asking && (
-        <DiscardDraft
-          words={{
-            title: accountWords.removeDeviceTitle(deviceName(asking)),
-            body: [
-              accountWords.removeDeviceBody({
-                kind: asking.kind,
-                when: signedInAt(asking.createdAtMs),
-                server: location.host,
-              }),
-            ],
-            keep: "Cancel",
-            discard: accountWords.removeDevice,
-          }}
-          cancel={() => setAsking(null)}
-          confirm={() => void remove(asking)}
-        />
+        <Suspense fallback={null}>
+          <DiscardDraft
+            words={{
+              title: accountWords.removeDeviceTitle(deviceName(asking)),
+              body: [
+                accountWords.removeDeviceBody({
+                  kind: asking.kind,
+                  when: signedInAt(asking.createdAtMs),
+                  server: location.host,
+                }),
+              ],
+              keep: "Cancel",
+              discard: accountWords.removeDevice,
+            }}
+            cancel={() => setAsking(null)}
+            confirm={() => void remove(asking)}
+          />
+        </Suspense>
       )}
     </section>
   );
