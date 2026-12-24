@@ -18,8 +18,12 @@ import {
   windowOn,
   type Computer,
 } from "../testing/listWindow";
-import { resetAccountNoticesForTests } from "./accountNotices";
-import { admitCollectionChanges, openCollectionChangeShell } from "./collectionChangeShells";
+import { accountReports, resetAccountNoticesForTests, type ListReports } from "./accountNotices";
+import {
+  admitCollectionChanges,
+  collectionChangeShell,
+  openCollectionChangeShell,
+} from "./collectionChangeShells";
 import { hearListAccount, listAccount, parkedWork, resetListAccountForTests } from "./listAccount";
 import {
   resetWriteQueuesForTests,
@@ -53,6 +57,31 @@ const shell = () => {
   admitCollectionChanges("w");
   return told;
 };
+/** The workspace's shell, with the rows its Notices show about this computer's file. */
+const notices = () => {
+  const rows = new Map<string, { words: string; retry: (() => void) | null }>();
+  openCollectionChangeShell("w", {
+    onError: (words, _, retry, identity = words) => void rows.set(identity, { words, retry }),
+    onSettled: (identity) => void rows.delete(identity),
+    onNotice: vi.fn(),
+  });
+  admitCollectionChanges("w");
+  const ofFile = () => [...rows].filter(([, { words }]) => words.includes("this computer"));
+  return {
+    words: () => ofFile().map(([, { words }]) => words),
+    tryAgain() {
+      const [identity, { retry }] = ofFile().at(-1)!;
+      rows.delete(identity);
+      retry!();
+    },
+  };
+};
+/** How a page of the account whose lists are open reports. */
+const pageReports = () =>
+  accountReports(
+    { account: listAccount().account },
+    () => collectionChangeShell("w") as ListReports,
+  );
 const here = {
   onServer: false,
   allowOfflineQueue: false,
@@ -799,6 +828,8 @@ describe("a signed-out copy that closed", () => {
   const failing = async () => {
     throw new Error("EIO");
   };
+  const notRemoved = expect.stringContaining("could not remove settled changes"),
+    notKept = expect.stringContaining("can't keep changes");
   /** A's changes, then the signed-out copy of them, where `Lisbon` is let go of while the disk fails. */
   const letGo = async (
     changes: (a: Opened) => unknown,
@@ -824,6 +855,7 @@ describe("a signed-out copy that closed", () => {
       page = copy.page(),
       host = {
         ...a,
+        ...pageReports(),
         offline: true,
         signedOut: true,
         copyOf: "A",
@@ -831,6 +863,8 @@ describe("a signed-out copy that closed", () => {
         saveChanges: async (change: Parameters<Computer["save"]>[0]) => {
           const { account, expired: out } = listAccount();
           asked.push(out ? null : account);
+          // A queue that never stops asking fails its test here, where it would otherwise hang it.
+          if (asked.length > 50) return new Promise<never>(() => {});
           if (account !== null && account !== "A") throw new Error("other_account");
           return pc.save(change);
         },
@@ -859,11 +893,12 @@ describe("a signed-out copy that closed", () => {
   it.each([false, true])(
     "gives what it still has to remove to its own account, whose list need not open: session run out %s",
     async (expired) => {
+      const { words } = notices();
       const { pc, asked } = await letGo((a) => a.queue.enqueue(create("Lisbon")), { expired });
       expect(tableChangesAtRisk()).toEqual([
         expect.objectContaining({ label: "Settled changes in People" }),
       ]);
-      const { onSettled } = shell();
+      expect(words()).toEqual([notRemoved]);
       await tick();
       asked.length = 0;
       pc.hold();
@@ -873,7 +908,7 @@ describe("a signed-out copy that closed", () => {
       // Once, by the account's own queue. Without one, by a new queue under the copy's rules.
       expect(asked.filter((account) => account === "A")).toHaveLength(expired ? 0 : 1);
       // The notice the copy's page left goes too.
-      expect(onSettled).toHaveBeenCalledWith(`collection-offline-save:${scope}`);
+      expect(words()).toEqual([]);
       expect(tableChangesAtRisk()).toEqual([]);
       expect(tableDelivery("w")).toBeNull();
       const again = await restart(pc);
@@ -931,6 +966,8 @@ describe("a signed-out copy that closed", () => {
   it("asks nothing as another account, and tells it nothing", async () => {
     const { asked, pc } = await letGo((a) => a.queue.enqueue(create("Lisbon")));
     const { onError } = shell();
+    // The shell that opened had it try once more.
+    await tick();
     asked.length = 0;
     await become("B");
     await tick();
@@ -1023,13 +1060,168 @@ describe("a signed-out copy that closed", () => {
   });
 
   it("keeps its warning, and tries again, when a sign-in ends with nobody", async () => {
+    const { words } = notices();
     const { pc } = await letGo((a) => a.queue.enqueue(create("Lisbon")));
     expect(tableChangesAtRisk()).toHaveLength(1);
+    expect(words()).toEqual([notRemoved]);
     pc.hold();
     const said = { account: null, expired: false, relay: null, changes: 1e6 };
     hearListAccount({ ...said, answer: 1e6 }, false);
     await vi.waitFor(() => expect(pc.disk.size).toBe(0));
+    await tick();
     expect(tableChangesAtRisk()).toEqual([]);
+    expect(words()).toEqual([]);
+  });
+
+  it.each([
+    ["B signs in", () => become("B")],
+    ["A signs out", () => become(null)],
+    ["A's session runs out", () => stay("A", { expired: true })],
+  ])("asks nothing more once %s, with A's list closed all along", async (_, change) => {
+    const { pc, asked } = await letGo((a) => a.queue.enqueue(create("Lisbon")));
+    await become("A");
+    await vi.waitFor(() => expect(asked.at(-1)).toBe("A"));
+    asked.length = 0;
+    await change();
+    await tick();
+    expect(asked).toEqual([]);
+    pc.hold();
+    await (listAccount().expired ? stay("A") : become("A"));
+    await vi.waitFor(() => expect(pc.disk.size).toBe(0));
+    expect(tableChangesAtRisk()).toEqual([]);
+  });
+
+  it.each(["as it closes", "after it closed"])(
+    "leaves no warning when the removal works %s, the session still out",
+    async (when) => {
+      const { words, tryAgain } = notices();
+      const { pc, close } = await letGo((a) => a.queue.enqueue(create("Lisbon")), {
+        expired: true,
+        leaves: false,
+      });
+      expect(words()).toEqual([notRemoved]);
+      const gate = deferred<void>();
+      if (when === "as it closes") pc.hold();
+      else {
+        // Try again takes the warning away, and a slow disk brings it back.
+        vi.useFakeTimers();
+        pc.hold(() => gate.promise);
+        tryAgain();
+        await vi.advanceTimersByTimeAsync(2100);
+        vi.useRealTimers();
+        expect(words()).toEqual([notRemoved]);
+      }
+      close();
+      gate.resolve();
+      await vi.waitFor(() => expect(pc.disk.size).toBe(0));
+      await tick();
+      expect(tableChangesAtRisk()).toEqual([]);
+      expect(words()).toEqual([]);
+      await stay("A");
+      expect(words()).toEqual([]);
+    },
+  );
+
+  describe("next to the account's own list, which this computer can't keep a change of", () => {
+    const both = async () => {
+      const { words, tryAgain } = notices();
+      const pc = computer(),
+        a = windowOn(pc, pageReports());
+      a.queue.enqueue(create("Lisbon"));
+      await vi.waitFor(() => expect(a.sent).toHaveLength(1));
+      a.sent[0]!.answer.reject(lost());
+      await tick();
+      await stay("A", { expired: true });
+      const copy = () => {
+        const queue = new WriteQueue(scope, null, true),
+          page = queue.page();
+        page.sync({ ...a, ...pageReports(), offline: true, signedOut: true, copyOf: "A" });
+        const close = page.open();
+        queue.hydrateOfflineWrites(pc.entries());
+        const discard = () => {
+          for (const item of queue.attention())
+            if (item.kind === "unconfirmed") queue.discard(item.write.id);
+        };
+        return { queue, close, discard };
+      };
+      return { pc, a, copy, words, tryAgain };
+    };
+    const notKeeping = async () => {
+      const opened = await both();
+      await stay("A");
+      opened.pc.hold(failing);
+      opened.a.queue.enqueue(create("Porto"));
+      await vi.waitFor(() => expect(opened.words()).toEqual([notKept]));
+      await stay("A", { expired: true });
+      const copy = opened.copy();
+      copy.discard();
+      await tick();
+      expect(opened.words()).toEqual([notKept, notRemoved]);
+      return { ...opened, copy };
+    };
+
+    it("keeps that list's warning while the disk still fails", async () => {
+      const { pc, words, tryAgain, copy } = await notKeeping();
+      copy.close();
+      await stay("A");
+      await tick();
+      expect(words()).toEqual([notKept]);
+      expect(tableChangesAtRisk()).not.toEqual([]);
+      pc.hold();
+      tryAgain();
+      await vi.waitFor(() => expect(pc.entries().map(valuesOf)).toEqual(["Porto"]));
+      await tick();
+      expect(words()).toEqual([]);
+    });
+
+    it("keeps that list's warning when only the copy's removal works", async () => {
+      const { pc, words, copy } = await notKeeping();
+      pc.hold();
+      copy.close();
+      await vi.waitFor(() => expect(pc.disk.size).toBe(0));
+      await tick();
+      expect(words()).toEqual([notKept]);
+      await stay("A");
+      await vi.waitFor(() => expect(pc.entries().map(valuesOf)).toEqual(["Porto"]));
+      await tick();
+      expect(words()).toEqual([]);
+    });
+
+    it("takes back the warnings of two copies once one of them removed the change", async () => {
+      const { pc, copy, words, tryAgain } = await both();
+      const copies = [copy(), copy()];
+      pc.hold(failing);
+      for (const { discard } of copies) discard();
+      await tick();
+      expect(words().length).toBeGreaterThan(0);
+      pc.hold();
+      tryAgain();
+      await vi.waitFor(() => expect(pc.disk.size).toBe(0));
+      await tick();
+      expect(words()).toEqual([]);
+    });
+
+    it("takes back its own list's warning when the copy's slow removal works after all", async () => {
+      const { pc, copy, words } = await both();
+      const { discard, close } = copy(),
+        gate = deferred<void>();
+      let first = true;
+      pc.hold(() => {
+        if (!first) return failing();
+        first = false;
+        return gate.promise;
+      });
+      discard();
+      await tick();
+      close();
+      await stay("A");
+      await vi.waitFor(() => expect(words()).toEqual([notRemoved]));
+      gate.resolve();
+      await vi.waitFor(() => expect(pc.disk.size).toBe(0));
+      await tick();
+      expect(words()).toEqual([]);
+      expect([tableChangesAtRisk(), tableDelivery("w")]).toEqual([[], null]);
+    });
   });
 
   it("can't keep a change away once dohc closed with the disk still failing: the person is asked", async () => {

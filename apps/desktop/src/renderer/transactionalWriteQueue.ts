@@ -404,7 +404,7 @@ export class WriteQueue {
   private readonly writes: QueuedWrite[] = [];
   private flight: Flight | null = null;
   /** The rules changes are checked against and sent under: those of the newest revision a page has given. They stay once every page has closed. */
-  private rules: WriteQueueRules | null = null;
+  private rules: (WriteQueueRules & Partial<Pick<WriteQueueHost, "onSettled">>) | null = null;
   /** The page that gave them, which may always give them again. */
   private rulesFrom: Page | null = null;
   /** The page that made each change, which hears first what became of it. */
@@ -854,7 +854,7 @@ export class WriteQueue {
     return !this.copy && !accountIsOpen(this.account);
   }
   private get onServer(): boolean {
-    return this.moved || this.server;
+    return this.moved || this.server || (!!this.rules && isOnServer(this.rules));
   }
   private get expired(): boolean {
     return this.onServer && (listAccount().expired || this.turnedAway);
@@ -869,7 +869,7 @@ export class WriteQueue {
   park(): void {
     this.takeBackUnhanded();
     this.checking = null;
-    this.fileRead = this.saveReported = false;
+    this.fileRead = false;
     this.reminded = null;
     this.filedIn = this.filed = undefined;
     this.unreadRows.clear();
@@ -1228,7 +1228,7 @@ export class WriteQueue {
     );
   }
   private saveIdentity(): string {
-    return `collection-offline-save:${this.scope}`;
+    return `collection-offline-save:${this.scope}${this.copy ? this.made : ""}`;
   }
   /**
    * A change as this computer keeps it. `uncertain`, except for one that goes by itself: dohc can close
@@ -1391,12 +1391,13 @@ export class WriteQueue {
       this.unfit.delete(key);
     }
     // The signed-out copy and its account's own queue read one file.
-    if (removed.length > 0)
-      for (const other of queues)
-        if (other !== this && other.scope === this.scope) {
-          for (const key of removed) other.asked.delete(key);
-          other.forgetGone(removed);
-        }
+    for (const other of queues)
+      if (other !== this && other.scope === this.scope) {
+        for (const key of removed) other.asked.delete(key);
+        other.forgetGone(removed);
+        other.saveFailed &&= other.unsaved();
+        other.reportSaves(null);
+      }
     this.forgetGone(gone);
     // Saving works again, so what an earlier save lost goes now, with what one that still hangs carries.
     if (failed) {
@@ -1427,7 +1428,7 @@ export class WriteQueue {
     for (const key of this.unfit.keys()) if (!wanted.has(key)) this.unfit.delete(key);
     if (!this.saveFailed && this.slow.size === 0 && this.unfit.size === 0) {
       if (this.saveReported && !this.unsaved()) {
-        this.reports()?.onSettled?.(this.saveIdentity());
+        (this.copy ? this.rules : this.reports())?.onSettled?.(this.saveIdentity());
         this.saveReported = false;
       }
       return;
@@ -2429,13 +2430,12 @@ export class WriteQueue {
   /** Someone signed in, so the signed-out copy goes. Only its file's account may still get a change out of the file. */
   private endCopy(): void {
     queues.delete(this);
-    const wanted = this.wanted(),
-      owed = [...this.asked].filter((key) => !wanted.has(key));
+    const owed = [...this.asked].filter((key) => !this.wanted().has(key));
     this.asked.clear();
+    this.rules?.onSettled?.(this.saveIdentity());
     if (owed.length === 0 || listAccount().account !== this.rules?.copyOf) return;
     const own = writeQueueFor(this.scope);
     own.rules ??= this.rules;
-    own.reports()?.onSettled?.(own.saveIdentity());
     for (const key of owed) own.asked.add(key);
     own.forgetGone(owed);
   }
