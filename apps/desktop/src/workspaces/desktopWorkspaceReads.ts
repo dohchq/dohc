@@ -158,12 +158,11 @@ export function createDesktopWorkspaceReads(dependencies: DesktopWorkspaceReadsD
 
   async function listCanonicalFiles(target: ShareViewFilesTarget, path?: string) {
     const under = path && path !== "." ? path : undefined;
-    const listed = await dependencies.shareViewFiles.list(target, {
-      includeContentIdentity: true,
-      ...(under === undefined ? {} : { under }),
-    });
-    // Engine subtree listings omit a file whose path equals the scope. That
-    // file comes from a lookup, so it has no content identity or icon.
+    const listed = await dependencies.shareViewFiles.list(
+      target,
+      under === undefined ? {} : { under },
+    );
+    // Engine subtree listings omit a file whose path equals the scope.
     if (under !== undefined && listed.files.length === 0) {
       const exact = await dependencies.shareViewFiles.lookup(target, [under]);
       listed.files.push(...exact.files);
@@ -189,10 +188,7 @@ export function createDesktopWorkspaceReads(dependencies: DesktopWorkspaceReadsD
       );
     }
     const mounts = storedShareMounts(workspace);
-    const disk = await (dependencies.listDiskFiles ?? listFiles)(workspace.rootPath, {
-      includeContentIdentity: true,
-      ...scope,
-    });
+    const disk = await (dependencies.listDiskFiles ?? listFiles)(workspace.rootPath, scope);
     if (!shareMountRegistryIsPresent(workspace)) return disk;
     await dependencies.desktopEngine.startup;
     const overlaid = await overlayCanonicalShareMountFiles({

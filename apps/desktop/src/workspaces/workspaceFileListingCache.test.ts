@@ -109,4 +109,36 @@ describe("WorkspaceFileListingCache", () => {
       }),
     ).resolves.toEqual(cachedListing("fresh.md"));
   });
+
+  it("keeps a listing when its files change, and walks again for a file it lacks", async () => {
+    const cache = new WorkspaceFileListingCache();
+    const load = vi.fn(async () => listing("a.md"));
+    const read = () =>
+      cache.list({ workspaceId: "ws-a", attachmentId: ATTACHMENT_A, allowCached: true, load });
+    await read();
+    cache.observe("ws-a", ATTACHMENT_A, [{ kind: "changed", path: "a.md" }]);
+    await expect(read()).resolves.toEqual(cachedListing("a.md"));
+    expect(load).toHaveBeenCalledOnce();
+
+    cache.observe("ws-a", ATTACHMENT_A, [{ kind: "changed", path: "b.md" }]);
+    load.mockResolvedValueOnce(listing("b.md"));
+    await expect(read()).resolves.toEqual(listing("b.md"));
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("walks once more when a file it lacks changed while it walked", async () => {
+    const cache = new WorkspaceFileListingCache();
+    const walking = deferred<WorkspacePathListing>();
+    const load = vi.fn(async () => listing("b.md")).mockReturnValueOnce(walking.promise);
+    const read = cache.list({
+      workspaceId: "ws-a",
+      attachmentId: ATTACHMENT_A,
+      allowCached: true,
+      load,
+    });
+    cache.observe("ws-a", ATTACHMENT_A, [{ kind: "changed", path: "b.md" }]);
+    walking.resolve(listing("a.md"));
+    await expect(read).resolves.toEqual(listing("b.md"));
+    expect(load).toHaveBeenCalledTimes(2);
+  });
 });

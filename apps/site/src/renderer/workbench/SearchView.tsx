@@ -15,10 +15,8 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { fileDisplayName } from "@dohc/workspace-contracts/kinds";
-import type {
-  SearchResultsEventEntry,
-  WorkspaceFileEntry,
-} from "../../../../desktop/src/ipc/bridgeContract";
+import type { SearchResultsEventEntry } from "../../../../desktop/src/ipc/bridgeContract";
+import type { DemoFile } from "../../demoFile";
 import { rendererMarks } from "../../../../desktop/src/performance/rendererMarks";
 import {
   EmptyState,
@@ -255,7 +253,7 @@ function ToggleButton(props: {
 }
 
 export interface SearchNames {
-  files: readonly WorkspaceFileEntry[];
+  files: readonly DemoFile[];
   visibility: GoToListing["visibility"];
   onOpen: (path: string) => void;
 }
@@ -263,7 +261,7 @@ export interface SearchNames {
 function useNameSuggestions(
   query: string | null,
   names: SearchNames | undefined,
-): WorkspaceFileEntry[] {
+): DemoFile[] {
   const { files, visibility } = names ?? {};
   return useMemo(() => {
     if (query === null || !files || visibility?.status !== "ready") return [];
@@ -281,7 +279,7 @@ function useNameSuggestions(
 }
 
 function NameSuggestions(props: {
-  suggestions: readonly WorkspaceFileEntry[];
+  suggestions: readonly DemoFile[];
   selected: number;
   onOpen: (path: string) => void;
 }) {
