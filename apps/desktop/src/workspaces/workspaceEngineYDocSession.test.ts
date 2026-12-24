@@ -26,6 +26,7 @@ import {
 import { workspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sync";
 import { createWorkspaceSyncStop } from "./stopWorkspaceSync";
 import { createRegistryStore } from "./registryStore";
+import { YDocSessionClosedError } from "./restartSafeYDocSession";
 import { createTestScratch } from "./testTemp";
 import { createEngineYDocSessionIpc, DOCUMENT_EDIT_SHARED_WARNING } from "./engineYDocSessionIpc";
 import { CHANNELS } from "../ipc/channels";
@@ -1008,4 +1009,87 @@ it("a quit with the engine unreachable checkpoints each unsaved edit once", asyn
   }
   rebuilt.destroy();
   editor.destroy();
+});
+
+// The window keeps nothing once main accepts an edit, so a session that is
+// letting go must refuse one instead of dropping it.
+async function heldRelease(prepare?: () => Promise<void>) {
+  const session = await capture.openYDocSession({ path: PATH, onRemoteUpdate: () => undefined });
+  const editor = new Y.Doc();
+  Y.applyUpdate(editor, session.initialUpdate);
+  // A refused edit never reaches the editor, so a later one does not build on it.
+  const type = (text: string) => {
+    const edited = new Y.Doc();
+    Y.applyUpdate(edited, Y.encodeStateAsUpdate(editor));
+    typeIntoBody(edited, text);
+    const update = Y.encodeStateAsUpdate(edited, Y.encodeStateVector(editor));
+    session.applyLocalUpdate(update);
+    Y.applyUpdate(editor, update);
+  };
+  await session.settleNow();
+  await prepare?.();
+  requests = [];
+  const releasing = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  beforeClose = async () => {
+    releasing.resolve();
+    await answer.promise;
+  };
+  return { session, type, releasing: releasing.promise, answer };
+}
+
+it.each(["saved", "deleted"] as const)(
+  "refuses an edit that arrives while a %s page is being released",
+  async (file) => {
+    const { session, type, releasing, answer } = await heldRelease(async () => {
+      if (file === "deleted") await rm(join(root, PATH));
+    });
+    const closing = session.close();
+    await releasing;
+    expect(() => type("Too late.")).toThrow(YDocSessionClosedError);
+    answer.resolve();
+    await closing;
+    expect(captureErrors).toEqual([]);
+    expect(methodCount(YDOC_METHOD.recordUpdate)).toBe(0);
+    expect(daemon.leases.size).toBe(0);
+  },
+);
+
+it("records an edit accepted while a close waits its turn, before it releases", async () => {
+  const { session, type, releasing, answer } = await heldRelease();
+  const recording = Promise.withResolvers<void>();
+  const record = Promise.withResolvers<void>();
+  beforeRecordUpdate = async () => {
+    recording.resolve();
+    await record.promise;
+  };
+  type("First.");
+  await recording.promise;
+  const closing = session.close();
+  await new Promise((resolve) => setImmediate(resolve));
+  type("Accepted while the close waits.");
+  record.resolve();
+  await releasing;
+  expect(methodCount(YDOC_METHOD.recordUpdate)).toBe(2);
+  expect(() => type("Too late.")).toThrow(YDocSessionClosedError);
+  answer.resolve();
+  await closing;
+  expect(captureErrors).toEqual([]);
+  expect(await readFile(join(root, PATH), "utf8")).toContain("Accepted while the close waits.");
+});
+
+it("takes edits again once a release fails", async () => {
+  const { session, type, releasing, answer } = await heldRelease();
+  closeRefusal = wireRefusal("ydoc-unsettled-close");
+  const closing = session.close();
+  const failed = expect(closing).rejects.toThrow("ydoc-unsettled-close");
+  await releasing;
+  expect(() => type("Too late.")).toThrow(YDocSessionClosedError);
+  answer.resolve();
+  await failed;
+  closeRefusal = null;
+  type("After the failed release.");
+  await session.settleNow();
+  expect(await readFile(join(root, PATH), "utf8")).toContain("After the failed release.");
+  await session.close();
 });

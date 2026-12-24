@@ -758,6 +758,23 @@ export async function openRestartSafeRustYDocSession(
     return pending;
   };
 
+  // Releases that have started and not failed. The window keeps nothing once
+  // main accepts an edit, so none is accepted while one runs.
+  let releases = 0;
+  // Runs a release at its turn. Edits accepted while it waited go before it,
+  // and a release that fails lets edits in again.
+  const appendRelease = async (release: () => Promise<void>): Promise<void> => {
+    await append(async () => {
+      releases += 1;
+    });
+    try {
+      await append(release);
+    } catch (error) {
+      releases -= 1;
+      throw error;
+    }
+  };
+
   const markDead = (unreleased: EngineYdocProviderSession | null): void => {
     releaseObligation ??= unreleased;
     current = null;
@@ -1804,7 +1821,7 @@ export async function openRestartSafeRustYDocSession(
       );
     },
     applyLocalUpdate(update, onArmed, applyOptions) {
-      if (closed) throw closedError();
+      if (closed || releases > 0) throw closedError();
       if (
         pendingEdits.size + queuedUpdateCount >= YDOC_PENDING_MAX_RECORDS ||
         pendingUpdateBytes() + queuedUpdateBytes + update.byteLength > YDOC_PENDING_MAX_BYTES
@@ -1880,7 +1897,7 @@ export async function openRestartSafeRustYDocSession(
       });
     },
     evict() {
-      return append(async () => {
+      return appendRelease(async () => {
         if (closed) return;
         // No revive, no settle, no release ladder. Evict whichever
         // generation still holds the lease, including a dead wrapper's
@@ -1923,7 +1940,7 @@ export async function openRestartSafeRustYDocSession(
         if (closeOptions?.releaseIf?.() === false)
           throw new Error(`${input.path} changed before its release.`);
       };
-      const closing = append(async () => {
+      const closing = appendRelease(async () => {
         if (closed) return;
         // The quit path closes with a settle and nobody types again, so this
         // is the last chance to persist text the canonical doc has been

@@ -254,7 +254,6 @@ export async function openEngineYdocProviderSession(
   let settleChain: Promise<void> = Promise.resolve();
   let cancelSettle: (() => void) | null = null;
   let localEditError: unknown = null;
-  let closeError: unknown = null;
   // Count every Y.Doc update, including deletion-only edits and resyncs.
   // A state vector alone does not cover deletions. Replacements and pending
   // resyncs also withdraw proof, even when their bytes have not arrived yet.
@@ -520,9 +519,9 @@ export async function openEngineYdocProviderSession(
       if (closed) {
         if (closeComplete)
           return Promise.reject(new Error(`Y.Doc provider session for ${options.path} is closed.`));
+        // Never the close's own refusal: it would read as the engine refusing this edit.
         return Promise.reject(
           localEditError ??
-            closeError ??
             new Error(
               `Y.Doc provider session for ${options.path} is closing and has not released its daemon session.`,
             ),
@@ -665,31 +664,25 @@ export async function openEngineYdocProviderSession(
       }
       await preserveMissingState(preCloseError);
       try {
-        try {
-          await session.close({ settle: false });
-        } catch (error) {
-          // The escalation preserves pending edits through a transient
-          // failure, and it is right for every ordinary teardown. It is
-          // wrong for a caller releasing a session it is about to declare
-          // absent: the daemon refuses the release precisely because the
-          // lineage holds content, and settling it writes the file that
-          // caller is about to say does not exist. `settleOnRefusal: false`
-          // hands the refusal back instead, and the daemon keeps the session
-          // (ydoc_close_inner reinserts it), so the caller still has a live
-          // session to decide about.
-          if (closeOptions?.settleOnRefusal === false || session.ownerDraft) throw error;
-          // Escalate to a settling close after a transient failure so
-          // pending edits are preserved.
-          await session.close({ settle: true });
-        }
-        if (ownsAdapter) adapter.dispose();
-        observedDoc.off("update", noteDocumentChange);
-        closeComplete = true;
-        closeError = null;
+        await session.close({ settle: false });
       } catch (error) {
-        closeError = error;
-        throw error;
+        // The escalation preserves pending edits through a transient
+        // failure, and it is right for every ordinary teardown. It is
+        // wrong for a caller releasing a session it is about to declare
+        // absent: the daemon refuses the release precisely because the
+        // lineage holds content, and settling it writes the file that
+        // caller is about to say does not exist. `settleOnRefusal: false`
+        // hands the refusal back instead, and the daemon keeps the session
+        // (ydoc_close_inner reinserts it), so the caller still has a live
+        // session to decide about.
+        if (closeOptions?.settleOnRefusal === false || session.ownerDraft) throw error;
+        // Escalate to a settling close after a transient failure so
+        // pending edits are preserved.
+        await session.close({ settle: true });
       }
+      if (ownsAdapter) adapter.dispose();
+      observedDoc.off("update", noteDocumentChange);
+      closeComplete = true;
       if (preCloseError !== undefined) {
         throw new YdocReleasedWithSettleFailureError(options.path, preCloseError);
       }
@@ -708,17 +701,11 @@ export async function openEngineYdocProviderSession(
       } catch (error) {
         resendError = error;
       }
-      try {
-        await preserveMissingState(resendError);
-        await session.evict();
-      } catch (error) {
-        closeError = error;
-        throw error;
-      }
+      await preserveMissingState(resendError);
+      await session.evict();
       if (ownsAdapter) adapter.dispose();
       observedDoc.off("update", noteDocumentChange);
       closeComplete = true;
-      closeError = null;
     },
   };
 }

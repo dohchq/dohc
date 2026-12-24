@@ -5540,8 +5540,8 @@ export function createWorkspaceEngineCapture(
         // carrying this update is ARMED, deeper in and later. Merging them
         // would break one or the other.
         applyLocalUpdate: (update, onArmed, applyOptions) => {
+          session.applyLocalUpdate(update, onArmed, applyOptions);
           noteUpdate();
-          return session.applyLocalUpdate(update, onArmed, applyOptions);
         },
         applyDecidedLocalUpdate: (decide, onArmed, applyOptions) => {
           noteUpdate();
