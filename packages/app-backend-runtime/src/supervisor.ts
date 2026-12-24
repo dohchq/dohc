@@ -1074,10 +1074,12 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     const reopen = { admitted: Boolean(previousWorker) };
     try {
       const worker = await reopenAndReplay(lane, input, current.cursor, reopen);
-      // Reusing a recovered worker must not clear its next-reopen wait.
-      if (worker !== previousWorker) reopenWaits.delete(JSON.stringify(lane.scope));
-      // A replacement starts a new turn. A Collection's tables change only with its rules, so it cannot keep doing this.
-      if (worker !== previousWorker) worker.readyAt = performance.now();
+      // A new worker clears earlier failures and starts a new turn. A Collection's tables change only with its rules, so
+      // it cannot keep replacing its worker.
+      if (worker !== previousWorker) {
+        reopenWaits.delete(JSON.stringify(lane.scope));
+        worker.readyAt = performance.now();
+      }
       return worker;
     } catch (error) {
       if (!reopen.admitted || !reopenFailed(lane, input, current.cursor)) throw error;
@@ -1152,7 +1154,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       }
     }
     // Cache a completed replay when capacity allows; its journal remains authoritative. Without a cache the next reopen
-    // repeats this replay, which is short: a longer one had to save above.
+    // repeats this replay, which is bounded: with more left after the interval, it had to save above.
     if (replayedSinceCheckpoint && performance.now() - replayStarted >= replayCacheMs) {
       await maintainMaterialization(lane, "replay-tail", input.signal);
       if (!lane.worker)

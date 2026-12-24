@@ -956,6 +956,7 @@ it(
   // It opens a worker five times.
   { timeout: 5 * DEFAULT_LIMITS.deadlineMs },
   async () => {
+    let refused = 0;
     const f = await fixture({
       maxWorkers: 1,
       accountOf: ({ workspaceId }) => workspaceId,
@@ -965,7 +966,9 @@ it(
       maintenanceStorage: {
         authorize() {},
         account({ scope, bytes }) {
-          if (scope.workspaceId === "workspace" && bytes > 0) throw Error("Storage is full.");
+          if (scope.workspaceId !== "workspace" || bytes <= 0) return;
+          refused++;
+          throw Error("Storage is full.");
         },
       },
     });
@@ -977,7 +980,9 @@ it(
         {},
         { scope: { workspaceId: "another", datasetId: "theirs" }, readOnly: true },
       );
+      const before = refused;
       expect(await f.items()).toEqual([{ id: "one", value: "saved" }]);
+      expect(refused).toBeGreaterThan(before);
     }
   },
 );
