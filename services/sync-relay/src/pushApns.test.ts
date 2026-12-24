@@ -476,6 +476,19 @@ it.each([
   },
 );
 
+it("tries no alert again for a question answered while Apple had it", async () => {
+  const f = await relay();
+  f.append("w-owner", asks("question"), "owner-agent");
+  f.apple.answer(() => {
+    f.append("w-owner", [decides("question", "resolved", 3)], "owner");
+    return { status: 500 };
+  });
+  const sender = f.sender();
+  await sender.runOnce();
+  await sender.close();
+  expect(f.rows().map((row) => [row.state, row.attempts])).toEqual([["dropped", 1]]);
+});
+
 it("alerts for a question with more decisions than it reads as for any other message", async () => {
   const f = await relay();
   f.append("w-owner", asks("question"), "owner-agent");

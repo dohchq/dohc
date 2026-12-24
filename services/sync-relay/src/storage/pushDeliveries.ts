@@ -197,7 +197,8 @@ const answered = (storage: StorageContext, message: PushMessage | null, userId: 
 
 /**
  * Frees the places of the waiting alerts whose questions these decisions, as the log holds them, have answered. Runs
- * inside the append transaction, once per question. One being sent is checked again as it goes.
+ * inside the append transaction, once per question. One being sent is checked again as it goes, and if it must be tried
+ * again.
  */
 export function dropAnsweredPhoneAlerts(
   storage: StorageContext,
@@ -205,7 +206,7 @@ export function dropAnsweredPhoneAlerts(
   decisions: readonly string[],
   nowMs: number,
 ): void {
-  if (!storage.options.apnsConfigured || decisions.length === 0) return;
+  if (decisions.length === 0) return;
   const questions = new Map<string, readonly [string, string]>();
   for (const json of decisions) {
     let decision: { state?: unknown; threadId?: unknown; messageId?: unknown } | null;
@@ -585,8 +586,14 @@ export function finishPushDelivery(
         delivery.deliveryId,
         delivery.leaseToken,
       ).changes;
-    if (finished && outcome === "retry" && delivery.installationId === null)
-      dropRetryBehindNewerPhoneAlert(storage, delivery.deliveryId);
+    if (finished && outcome === "retry" && delivery.installationId === null) {
+      // Answered while Apple had it, so another try would only take one from an alert that says something.
+      if (answered(storage, readPushMessage(storage, delivery.relaySeq), delivery.userId))
+        storage.db
+          .prepare(`UPDATE ${TABLE} SET state = 'dropped' WHERE delivery_id = ?`)
+          .run(delivery.deliveryId);
+      else dropRetryBehindNewerPhoneAlert(storage, delivery.deliveryId);
+    }
   });
 }
 
