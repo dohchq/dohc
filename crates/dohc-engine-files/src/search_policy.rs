@@ -280,17 +280,21 @@ pub fn policy_glob_matches(pattern: &str, path: &str) -> bool {
     })
 }
 
-/// Whether a validated policy glob can match anything in `folder`.
-fn glob_reaches_into(pattern: &str, folder: &str) -> bool {
-    let mut pattern = pattern.split('/');
+/// The rest of a validated policy glob below `folder`, if it can match anything
+/// there.
+fn glob_within<'a>(pattern: &'a str, folder: &str) -> Option<&'a str> {
+    let mut rest = pattern;
     for name in folder.split('/') {
-        match pattern.next() {
-            Some("**") => return true,
-            Some(segment) if segment_matches(segment, name) => {}
-            _ => return false,
+        if rest == "**" {
+            break;
         }
+        let (segment, below) = rest.split_once('/')?;
+        if !segment_matches(segment, name) {
+            return None;
+        }
+        rest = below;
     }
-    pattern.next().is_some()
+    Some(rest)
 }
 
 // ------------------------------------------------------------------ toml parse
@@ -632,15 +636,32 @@ impl SearchPolicySnapshot {
         })
     }
 
-    /// Whether a rule could treat something in `folder` otherwise once the
+    /// Whether the rules could treat something in `folder` otherwise once the
     /// folder is at `renamed`, which is as deep. Rules that can't be read could.
     pub fn tells_apart(&self, folder: &str, renamed: &str) -> bool {
-        let files = self.files_policy.iter().flatten().map(|rule| &rule.path);
-        let visibility = self.visibility_policy.iter().flatten();
-        self.is_degraded()
-            || files
-                .chain(visibility.map(|rule| &rule.path))
-                .any(|glob| glob_reaches_into(glob, folder) != glob_reaches_into(glob, renamed))
+        self.is_degraded() || self.within(folder) != self.within(renamed)
+    }
+
+    /// The rules that can match something in `folder`, with their globs from
+    /// there on.
+    fn within(&self, folder: &str) -> SearchPolicySnapshot {
+        let files = self.files_policy.iter().flatten().filter_map(|rule| {
+            Some(FilesPolicyRule {
+                path: glob_within(&rule.path, folder)?.to_owned(),
+                ..rule.clone()
+            })
+        });
+        let visibility = self.visibility_policy.iter().flatten().filter_map(|rule| {
+            Some(VisibilityPolicyRule {
+                path: glob_within(&rule.path, folder)?.to_owned(),
+                ..rule.clone()
+            })
+        });
+        SearchPolicySnapshot {
+            files_policy: Some(files.collect()),
+            visibility_policy: Some(visibility.collect()),
+            diagnostics: Vec::new(),
+        }
     }
 
     /// Whether FILE search must fail closed (a policy file is broken).
@@ -867,6 +888,18 @@ mod tests {
             }
         }
         assert!(!SearchPolicySnapshot::default().tells_apart("docs", "Docs"));
+        // Rules for both names, which have to say the same.
+        for (other, apart) in [("tracked = false", false), ("searchable = false", true)] {
+            let rules = format!(
+                "[[rule]]\npath = \"docs/private/**\"\ntracked = false\n\
+                 [[rule]]\npath = \"Docs/private/**\"\n{other}\n"
+            );
+            let policy = SearchPolicySnapshot {
+                files_policy: Some(parse_files_policy(&rules).expect("files rules")),
+                ..SearchPolicySnapshot::default()
+            };
+            assert_eq!(policy.tells_apart("docs", "Docs"), apart, "{other}");
+        }
     }
 
     #[test]

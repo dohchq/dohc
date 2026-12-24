@@ -1093,6 +1093,21 @@ async fn a_folder_renamed_outside_dohc_waits_for_an_open_page() {
     there.close().await;
 }
 
+/// Once the page closes, the folder does not wait for its next try.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_page_that_closes_frees_its_folder_at_once() {
+    let home = Home::new().await;
+    if !disk_ignores_case(&home) {
+        return;
+    }
+    fill(&home).await;
+    let page = rename_outside_with_a_page_open(&home, "docs", "Docs").await;
+    close_page(&home, &page, false).await;
+    settled(&home).await;
+    assert_history(&home, "main", &RENAMED);
+    home.close().await;
+}
+
 /// The folder's access rule goes with it. A protected file keeps the entry it
 /// has, once, and stays on disk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1161,14 +1176,18 @@ async fn a_folder_with_a_rule_for_its_files_keeps_its_name() {
         assert_eq!(text(&home, "docs/private/journal.md"), "personal\n");
     }
 
-    // The rule is gone, and nothing else keeps the folder's old name.
-    std::fs::remove_file(home.root().join(".dohc/files.toml")).expect("drop the rule");
-    let mut expected = RENAMED.to_vec();
-    expected.insert(3, "Docs/private/journal.md");
-    wait_for_history(&home, &expected).await;
+    // Once a rule says the same for the new name, nothing keeps the old one.
+    write_file(
+        home.root(),
+        ".dohc/files.toml",
+        b"[[rule]]\npath = \"docs/private/**\"\ntracked = false\n\
+          [[rule]]\npath = \"Docs/private/**\"\ntracked = false\n",
+    );
+    wait_for_history(&home, &RENAMED).await;
     look(&home).await;
-    assert_history(&home, "main", &expected);
-    assert!(ids.iter().all(|id| object_ids(&home, "main").contains(id)));
+    assert_history(&home, "main", &RENAMED);
+    assert_eq!(object_ids(&home, "main"), ids);
+    assert_eq!(text(&home, "Docs/private/journal.md"), "personal\n");
     home.close().await;
 }
 
