@@ -36,15 +36,20 @@ async function openDraftVersion(paths: readonly string[]) {
   const store = workspaceDraftStore(draftStore, workspaceId, () => {});
   const told: string[] = [];
   const disk = { full: false };
-  const opened = await openRealCapture(workspaceId, {
-    settleDebounceMs: 60_000,
-    preserveUnsentState: async (draft) => {
-      if (disk.full) throw Object.assign(new Error("ENOSPC: /private/x"), { code: "ENOSPC" });
-      return store.preserveUnsentState(draft);
+  const opened = await openRealCapture(
+    workspaceId,
+    {
+      settleDebounceMs: 60_000,
+      preserveUnsentState: async (draft) => {
+        if (disk.full) throw Object.assign(new Error("ENOSPC: /private/x"), { code: "ENOSPC" });
+        return store.preserveUnsentState(draft);
+      },
+      discardUnsentState: store.discardUnsentState,
+      onTextKept: (path) => told.push(path),
     },
-    discardUnsentState: store.discardUnsentState,
-    onTextKept: (path) => told.push(path),
-  });
+    undefined,
+    2,
+  );
   const { capture, root } = opened;
   const file = (path: string) => join(root, path);
   try {
@@ -125,9 +130,9 @@ const cases = ["note.md", "Drawing.excalidraw"].flatMap((path) =>
 const switches = async (opened: Opened, what: string) => {
   const switched = opened.capture.switchVersion("main");
   if (!what.startsWith("replaced")) return await switched;
-  return await switched.catch((error: Error) => {
+  return await switched.catch((error: Error & { keptPages?: string[] }) => {
     expect(error.message).toBe("file-write-incomplete");
-    return null;
+    return error;
   });
 };
 
@@ -169,12 +174,12 @@ it.skipIf(engine.missing).each(cases)(
       await change(opened, path);
       page.type(" unsaved");
       const switched = await switches(opened, what);
-      if (switched) expect(switched).toMatchObject({ activeVersionId: "main", keptPages: [path] });
+      expect(switched.keptPages).toEqual([path]);
       expect(opened.told).toEqual([path]);
       const [kept, ...more] = await opened.drafts();
       expect(more).toEqual([]);
       expect(kept).toContain("unsaved");
-      if (!switched) return;
+      if (switched instanceof Error) return;
       expect(await readdir(root)).toEqual([".dohc", path].toSorted());
       expect(await readFile(file(path), "utf8")).not.toContain("saved");
       expect(page.states.at(-1)).not.toBe("error");
@@ -267,7 +272,7 @@ it.skipIf(engine.missing)(
       page.type(" first");
       disk.full = true;
       await expect(capture.switchVersion("main")).rejects.toThrow(
-        "“note.md” was deleted or replaced outside dohc, and dohc couldn't keep its last edits (ENOSPC). Nothing changed. Check this computer's free space and folder access, then try again.",
+        "“note.md” has edits that weren't saved to it, and dohc couldn't keep them (ENOSPC). Nothing changed. Check this computer's free space and folder access, then try again.",
       );
       expect((await capture.listVersions()).activeVersionId).toBe(opened.draft);
       expect(opened.told).toEqual([]);
@@ -294,7 +299,8 @@ it.skipIf(engine.missing)(
       await opened.deleteFile("note.md");
       page.type(" unsaved");
       await opened.capture.switchVersion("main");
-      await opened.crashEngine();
+      opened.killEngine();
+      await opened.stopEngine();
       expect(await opened.drafts()).toEqual(["note.md: base unsaved\n"]);
 
       restarted = await openRealCapture(opened.workspaceId, {}, opened.root);
@@ -305,6 +311,33 @@ it.skipIf(engine.missing)(
       await vi.waitFor(async () => expect(await readdir(opened.root)).toEqual([".dohc"]));
     } finally {
       await restarted?.stop();
+      await opened.stop();
+    }
+  },
+  60_000,
+);
+
+it.skipIf(engine.missing).each(["clean", "unsaved"] as const)(
+  "changes version over an idle %s page after its engine was killed",
+  async (state) => {
+    const opened = await openDraftVersion(["note.md"]);
+    const { capture, file } = opened;
+    try {
+      const page = await opened.openPage("note.md");
+      if (state === "unsaved") {
+        page.type(" unsaved");
+        // Its turn comes once the engine has the edit.
+        await page.session.applyDecidedLocalUpdate(() => null);
+      }
+      opened.killEngine();
+      const { keptPages } = await capture.switchVersion("main");
+      expect(keptPages).toEqual(state === "clean" ? undefined : ["note.md"]);
+      expect(await opened.drafts()).toEqual(state === "clean" ? [] : ["note.md: base unsaved\n"]);
+      expect(await readFile(file("note.md"), "utf8")).toBe("base\n");
+      // The page opens again, so no lease is left behind.
+      await (await opened.openPage("note.md")).session.close();
+      await capture.createVersion("Ideas");
+    } finally {
       await opened.stop();
     }
   },

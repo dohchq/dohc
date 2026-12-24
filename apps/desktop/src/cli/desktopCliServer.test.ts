@@ -27,7 +27,7 @@ import {
 import { historyPageFields } from "../testing/historyPageFixture";
 import { parseCliResult, type CliFileWrite } from "@dohc/cli/protocol";
 import { createTestScratch } from "../workspaces/testTemp";
-import { lstat, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { directDocumentProjection } from "../workspaces/documentProjection";
@@ -1732,6 +1732,7 @@ it("tells the CLI and an agent which file stopped a version change", async () =>
     kind: id === "main" ? ("main" as const) : ("named" as const),
     name,
     createdAtMs: 1,
+    ...(id === "main" ? {} : { forkPoint: { versionId: "main" } }),
   });
   const versions = [version("main", "Main"), version("draft", "Draft")];
   f.capture.listVersions.mockImplementation(async () => ({
@@ -1770,6 +1771,46 @@ it("tells the CLI and an agent which file stopped a version change", async () =>
   const printed = await cli("switch", "Main");
   expect(printed.exitCode).not.toBe(0);
   expect(printed.stdout + printed.stderr).toContain(refused);
+
+  // A change that kept a page's edits and then stopped still says where they are.
+  const keptPages = ["trip/plan.md"];
+  const line =
+    " “trip/plan.md” has edits that weren't saved to it. They are kept in Notices in dohc.";
+  f.capture.switchVersion.mockRejectedValue(Object.assign(open, { keptPages }));
+  expect(await agentSwitch("Main")).toEqual({ ok: false, reason: refused + line });
+  expect((await cli("switch", "Main")).stderr).toContain(line);
+  f.capture.switchVersion.mockRejectedValue(Object.assign(new Error("It broke."), { keptPages }));
+  expect(await agentSwitch("Main")).toEqual({ ok: false, reason: `It broke.${line}` });
+  f.capture.createVersion.mockRejectedValue(
+    Object.assign(new VersionedTextStoreError("version-name-conflict", "taken"), { keptPages }),
+  );
+  expect(JSON.parse((await cli("create", "Ideas", "--json")).stdout).reason).toBe(
+    `Another version is called Ideas. Choose another name.${line}`,
+  );
+  delete (open as { keptPages?: string[] }).keptPages;
+
+  // Neither does it matter that the conflicts can't be shown afterwards.
+  const conflict = { id: "c1", path: "a.md", contentKind: "text" };
+  const side = { ...conflict, text: "x" };
+  f.capture.listOpenConflictsPage.mockResolvedValue({
+    conflicts: [{ ...conflict, base: side, current: side, incoming: side, metadata: {} }],
+    nextAfterConflictId: null,
+  } as never);
+  const breakRules = async () => {
+    await mkdir(join(cwd, ".dohc"), { recursive: true });
+    await writeFile(join(cwd, ".dohc", "files.toml"), "[[");
+    return { keptPages };
+  };
+  f.capture.mergeVersionIntoMain.mockImplementation(breakRules as never);
+  const merged = await cli("merge", "Draft");
+  expect(merged.stderr).toContain("The merge ran, and its conflicts are hidden");
+  expect(merged.stderr).toContain(line);
+  await rm(join(cwd, ".dohc", "files.toml"));
+  f.capture.resolveConflict.mockImplementation(breakRules as never);
+  const resolved = await cli("resolve", "c1", "--keep", "current");
+  expect(resolved.stderr).toContain("Conflicts are hidden");
+  expect(resolved.stderr).toContain(line);
+  await rm(join(cwd, ".dohc", "files.toml"));
 
   // The active version is asked for too: its last switch may owe files.
   f.capture.finishVersionSwitch.mockRejectedValue(left);

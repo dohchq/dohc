@@ -1840,10 +1840,15 @@ fn ydoc_version_unsettled_content_kind_on_store(
                         ))",
                 // A deleted drawing keeps its lineage (`retire_ydoc_lineage_in_tx`).
                 // The fork gets no such file, so nothing in it can be stale.
-                " AND NOT (docs.content_kind = 'scene' AND 'delete' IS ( \
+                " AND NOT (docs.content_kind = 'scene' AND NOT EXISTS ( \
+                         SELECT 1 FROM snapshots AS head \
+                         WHERE head.workspace_id = docs.workspace_id \
+                           AND head.version_id = docs.version_id \
+                           AND head.object_id = docs.object_id \
+                      ) AND 'delete' IS ( \
                          SELECT operation FROM moments \
                          WHERE workspace_id = docs.workspace_id AND version_id = docs.version_id \
-                           AND object_id = docs.object_id AND ",
+                           AND object_id = docs.object_id AND COALESCE(sync_record_only, 0) = 0 AND ",
                 dohc_engine_domain::exclude_capture_recovery_sql!(),
                 " ORDER BY moment_order DESC LIMIT 1))"
             ))

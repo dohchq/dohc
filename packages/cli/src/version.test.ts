@@ -124,20 +124,31 @@ it("updates a version from Main, and archives or restores one", async () => {
   expect(request).not.toHaveBeenCalled();
 });
 
-it("names each page whose last edits a version change kept in Notices", async () => {
+it("names each page whose edits a version change kept in Notices", async () => {
   const kept = { ok: true, version: { id: "draft", name: "Draft" }, keptPages: ["trip/plan.md"] };
   const line =
-    "trip/plan.md was deleted or replaced outside dohc. Its last edits are kept in Notices in dohc.\n";
+    "“trip/plan.md” has edits that weren't saved to it. They are kept in Notices in dohc.\n";
   const page = { conflicts: [], nextAfterConflictId: null };
   const merged = { mergedFileCount: 0, unchangedFileCount: 0, conflictCount: 0, ...page };
-  for (const [argv, answer] of [
-    [["create", "Draft"], kept],
-    [["switch", "Draft"], { ...kept, changedFileCount: 1 }],
-    [["merge", "Draft"], { ...kept, ...merged }],
-    [["update", "Draft"], { ...kept, ...merged, skippedProtectedFileCount: 0 }],
-    [["resolve", "c1", "--keep", "current"], { ok: true, keptPages: kept.keptPages, ...page }],
-  ] as const) {
-    const printed = await executeCli({ argv: ["version", ...argv], request: async () => answer });
-    expect(printed.stdout.endsWith(`\n${line}`), printed.stdout + printed.stderr).toBe(true);
-  }
+  const resolved = { ok: true, keptPages: kept.keptPages, ...page };
+  const print = async (argv: readonly string[], answer: object) =>
+    await executeCli({ argv: ["version", ...argv], request: async () => answer });
+  for (const [argv, answer, first] of [
+    [["create", "Draft"], kept, "Created and switched to Draft · draft\n"],
+    [["switch", "Draft"], { ...kept, changedFileCount: 1 }, "Switched to Draft · 1 file changed\n"],
+    [
+      ["merge", "Draft"],
+      { ...kept, ...merged },
+      "Merged Draft into Main · 0 files merged · 0 conflicts\n",
+    ],
+    [
+      ["update", "Draft"],
+      { ...kept, ...merged, skippedProtectedFileCount: 0 },
+      "Updated Draft from Main · 0 files merged · 0 conflicts\n",
+    ],
+    [["resolve", "c1", "--keep", "current"], resolved, ""],
+  ] as const)
+    expect((await print(argv, answer)).stdout).toBe(first + line);
+  // Only a change can keep a page's edits, so reading the conflicts names none.
+  expect((await print(["conflicts"], resolved)).exitCode).toBe(1);
 });

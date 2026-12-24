@@ -331,8 +331,7 @@ describe("WorkspaceNotices", () => {
     act(() => draftsChanged?.({ workspaceId: HOME_B.workspaceId, kept: "other.md" }));
     act(() => draftsChanged?.({ workspaceId: HOME_A.workspaceId }));
     act(() => draftsChanged?.({ workspaceId: HOME_A.workspaceId, kept: "trip/plan.md" }));
-    const words =
-      "“trip/plan.md” was deleted or replaced outside dohc. Its last edits are kept in Notices.";
+    const words = "“trip/plan.md” has edits that weren't saved to it. They are kept in Notices.";
     expect(await screen.findAllByText(words)).toHaveLength(1);
     expect(screen.queryByText(/other\.md/)).toBeNull();
     const center = await openNotices(user);

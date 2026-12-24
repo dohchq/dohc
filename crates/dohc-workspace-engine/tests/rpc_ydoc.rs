@@ -316,6 +316,30 @@ async fn a_deleted_sketch_with_unsaved_strokes_does_not_stop_a_new_version() {
     .await;
     assert_eq!(refused.message, "ydoc-unsettled-close");
 
+    // A delete that only records what another computer did leaves this drawing here.
+    let db = rusqlite::Connection::open(engine_db_path(&scratch).expect("engine database path"))
+        .expect("open engine database");
+    db.execute_batch(
+        "CREATE TEMP TABLE record_only AS SELECT * FROM moments WHERE path = 'board.excalidraw' \
+             ORDER BY moment_order DESC LIMIT 1; \
+         UPDATE record_only SET moment_order = moment_order + 1000, moment_id = 'record-only', \
+             operation = 'delete', sync_record_only = 1; \
+         INSERT INTO moments SELECT * FROM record_only;",
+    )
+    .expect("record another computer's delete");
+    let refused = call_error(
+        &transport,
+        &handle,
+        8,
+        "versions.createNamed",
+        create.clone(),
+    )
+    .await;
+    assert_eq!(refused.message, "ydoc-unsettled-close");
+    db.execute("DELETE FROM moments WHERE moment_id = 'record-only'", [])
+        .expect("forget it");
+    drop(db);
+
     std::fs::remove_file(scratch.path().join("board.excalidraw")).expect("delete the sketch");
     call(&transport, &handle, 7, "capture.reconcile", json!({})).await;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);

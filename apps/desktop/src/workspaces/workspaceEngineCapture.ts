@@ -338,8 +338,8 @@ export interface WorkspaceVersionsSnapshot {
   activeVersionId: string;
 }
 
-// The open pages whose files were deleted or replaced outside dohc, and whose
-// unsaved text a version change kept in Notices before it went on.
+// The open pages whose unsaved text a version change kept in Notices. A change
+// that a later step refused has them on its error.
 export interface KeptPages {
   keptPages?: string[] | undefined;
 }
@@ -2361,7 +2361,8 @@ export function createWorkspaceEngineCapture(
     changedOutside: () => void;
     // Takes that change into the note, or holds it when the note cannot take it.
     takeOutsideWrite: () => void;
-    // Whether the file is where the document left it, with the text it saved.
+    // Whether a save can reach the file: the engine that opened the document
+    // still runs, and nothing outside dohc has changed or removed the file.
     holdsItsFile: () => Promise<boolean>;
     // Releases the document without a save, its unrecorded text in Notices
     // first. Answers whether there was any.
@@ -3239,31 +3240,40 @@ export function createWorkspaceEngineCapture(
 
   // Closes every open page before a version change. A page on its file saves to
   // it. Any other never stops the change: Notices keeps its unsaved text.
-  async function closePagesForVersionChange(summary: string): Promise<KeptPages> {
-    const keptPages: string[] = [];
+  async function closePagesForVersionChange(summary: string): Promise<void> {
     let released = false;
     for (const entry of [...liveYDocSessions.values()]) {
       if (await entry.holdsItsFile()) {
         try {
-          await liveDocuments.closeSessions([entry.path], summary, {
-            tryEvery: true,
-            failure: blockedByNoteFile,
-          });
+          await liveDocuments.closeSessions([entry.path], summary, { failure: blockedByNoteFile });
           continue;
         } catch (error) {
-          // The file can go after that look, and a dead session has no other way.
-          if (!isConflictStaleTargetCause(error) && entry.status !== "dead-generation") throw error;
+          // The file can go after that look.
+          if (!isConflictStaleTargetCause(error)) throw error;
         }
       }
-      const kept = await entry.releaseKeeping();
       released = true;
-      if (!kept) continue;
+      if (!(await entry.releaseKeeping())) continue;
       keptPages.push(entry.path);
       options.onTextKept?.(entry.path);
     }
     // History takes in what happened to those files before the version moves on.
     if (released) await (await engineStore()).reconcileCapture?.();
-    return keptPages.length > 0 ? { keptPages } : {};
+  }
+
+  // Runs a version change on the capture chain. Its answer, or its refusal,
+  // names the pages whose text it kept.
+  let keptPages: string[] = [];
+  function enqueueVersionChange<T extends object>(context: string, change: () => Promise<T>) {
+    return enqueueResult(context, async (): Promise<T & KeptPages> => {
+      const kept = (keptPages = []);
+      const named = () => (kept.length > 0 ? { keptPages: kept } : {});
+      try {
+        return Object.assign(await change(), named());
+      } catch (error) {
+        throw error instanceof Error ? Object.assign(error, named()) : error;
+      }
+    });
   }
 
   // A version change closes the open notes before the engine checks the
@@ -3381,7 +3391,7 @@ export function createWorkspaceEngineCapture(
       // A merge materializes results into the active
       // folder. Vacate live sessions first so a later settle can't overwrite
       // the merged result / reopen a stale lineage.
-      const kept = await closePagesForVersionChange(
+      await closePagesForVersionChange(
         intoMain ? "Saved latest edits before merging" : "Saved latest edits before updating",
       );
       const versions = await engine.listVersions({ workspaceId, includeArchived: true });
@@ -3592,13 +3602,14 @@ export function createWorkspaceEngineCapture(
         conflictCount,
         replacedProtectedPaths,
         skippedProtectedPaths,
-        ...kept,
       };
     };
-    return enqueueResult(intoMain ? "merge version into Main" : "update version from Main", () =>
-      merge().catch((error: unknown) => {
-        throw mergedFileCount > 0 ? new MergeStoppedPartwayError(error) : error;
-      }),
+    return enqueueVersionChange(
+      intoMain ? "merge version into Main" : "update version from Main",
+      () =>
+        merge().catch((error: unknown) => {
+          throw mergedFileCount > 0 ? new MergeStoppedPartwayError(error) : error;
+        }),
     );
   }
 
@@ -4103,6 +4114,12 @@ export function createWorkspaceEngineCapture(
       // close. The steps run in order, and each one retries the removal of
       // drafts a newer one replaced.
       let currentDraft: string | null = null;
+      const writeDraft = async (reason?: "deleted"): Promise<void> => {
+        const draft = await session.setTextAside(reason);
+        if (draft === null) throw new Error("no draft store");
+        if (currentDraft !== null) obsoleteDrafts.add(currentDraft);
+        currentDraft = draft;
+      };
       let draftSteps: Promise<void> = Promise.resolve();
       const draftStep = (step: () => Promise<void>): void => {
         draftSteps = draftSteps.then(step).then(discardObsoleteDrafts);
@@ -4112,10 +4129,7 @@ export function createWorkspaceEngineCapture(
           if (entry === null || (await absentHeadDiskState(rootPath, input.path)) !== "missing")
             return;
           // A draft the store refused has told the person.
-          const draft = await entry.session.setTextAside().catch(() => null);
-          if (draft === null) return;
-          if (currentDraft !== null) obsoleteDrafts.add(currentDraft);
-          currentDraft = draft;
+          await writeDraft("deleted").catch(() => undefined);
         });
       const retireTextSetAside = (): void =>
         draftStep(async () => {
@@ -5253,23 +5267,34 @@ export function createWorkspaceEngineCapture(
         orphaned: false,
         close: closeEntry,
         holdsItsFile: async () => {
+          if (session.died()) return false;
           const disk = await digestSettledFile(rootPath, input.path);
-          return disk.kind === "sha256"
-            ? lastKnownDiskSha === null || disk.sha256 === lastKnownDiskSha
-            : disk.kind === "unverifiable";
+          if (disk.kind !== "sha256") return disk.kind === "unverifiable";
+          if ([lastKnownDiskSha, takenOutside?.sha].includes(disk.sha256)) return true;
+          // The host of a live page writes its file without a save here.
+          const head = await engine.readTextFile({ workspaceId, versionId, path: input.path });
+          return head?.sha256 === disk.sha256;
         },
         releaseKeeping: async () => {
           await observationResync;
           await Promise.all(liveEntry.recordWriters);
-          const drafts = await session.evict({ keep: true });
+          // In line with the draft a failed save writes, so the newest one stays.
+          const kept = await session.evict(() => {
+            const written = draftSteps.then(() => writeDraft());
+            draftSteps = written.catch(() => undefined).then(discardObsoleteDrafts);
+            return written.catch((error: NodeJS.ErrnoException) => {
+              throw new Error(
+                `“${input.path}” has edits that weren't saved to it, and dohc couldn't keep them (${error.code ?? error.message}). Nothing changed. Check this computer's free space and folder access, then try again.`,
+                { cause: error },
+              );
+            });
+          });
           if (liveYDocSessions.get(input.path) === liveEntry) liveYDocSessions.delete(input.path);
-          // The newest draft stays until the person dismisses it.
-          for (const draft of drafts.slice(0, -1)) obsoleteDrafts.add(draft);
-          retireTextSetAside();
+          if (!kept) retireTextSetAside();
           await draftSteps;
           reportSaveState("changed-on-disk", saveStateTokens, "status");
           input.onReleased?.();
-          return drafts.length > 0;
+          return kept;
         },
         armRemovalSuppression,
         changedOutside: () => {
@@ -7759,7 +7784,7 @@ export function createWorkspaceEngineCapture(
     },
 
     createVersion(name) {
-      return enqueueResult("create version", async () => {
+      return enqueueVersionChange("create version", async () => {
         const engine = await engineStore();
         const fromVersionId = await activeVersionIdOf(engine);
         const runSwitch = <T>(work: () => Promise<T>) =>
@@ -7769,9 +7794,7 @@ export function createWorkspaceEngineCapture(
           // so a session still live on the old version would settle a stale
           // projection into a version it no longer owns. Vacate live sessions
           // first, exactly as switchVersion does.
-          const kept = await closePagesForVersionChange(
-            "Saved latest edits before creating a version",
-          );
+          await closePagesForVersionChange("Saved latest edits before creating a version");
           await prepareVersionCopy(engine, fromVersionId);
           const version = await engine.createNamedVersion({
             workspaceId,
@@ -7794,7 +7817,7 @@ export function createWorkspaceEngineCapture(
             if (error instanceof VersionFilesError) error.versionMade = true;
             throw error;
           }
-          return { ...(await versionsSnapshot(engine, true)), ...kept };
+          return versionsSnapshot(engine, true);
         });
       });
     },
@@ -7809,7 +7832,7 @@ export function createWorkspaceEngineCapture(
     },
 
     switchVersion(versionId) {
-      return enqueueResult("switch version", async () => {
+      return enqueueVersionChange("switch version", async () => {
         const engine = await engineStore();
         const fromVersionId = await activeVersionIdOf(engine);
         if (versionId === fromVersionId) return finishSwitchTo(engine, versionId);
@@ -7830,9 +7853,7 @@ export function createWorkspaceEngineCapture(
           // now-active version (two-canonical / two-lineage corruption). Flush +
           // release every live session first so the switch starts from a quiesced,
           // single-canonical folder. A teardown failure fails the switch.
-          const kept = await closePagesForVersionChange(
-            "Saved latest edits before switching versions",
-          );
+          await closePagesForVersionChange("Saved latest edits before switching versions");
           // The daemon watcher owns the source version. Force it to settle
           // before comparing heads, otherwise both the changed-file count and
           // the version being left can be based on pre-save state.
@@ -7869,7 +7890,7 @@ export function createWorkspaceEngineCapture(
             throw versionRefusalError(error, target?.name) ?? error;
           }
           adoptRecords();
-          return { activeVersionId: versionId, changedFileCount, ...kept };
+          return { activeVersionId: versionId, changedFileCount };
         });
       });
     },
@@ -8231,13 +8252,11 @@ export function createWorkspaceEngineCapture(
     },
 
     resolveConflict(conflictId, resolution, pair) {
-      return enqueueResult("resolve conflict", async () => {
+      return enqueueVersionChange("resolve conflict", async () => {
         const engine = await engineStore();
         // The engine refuses to resolve a file an open document holds, so
         // vacate live sessions first, as a merge does.
-        const kept = await closePagesForVersionChange(
-          "Saved latest edits before resolving a conflict",
-        );
+        await closePagesForVersionChange("Saved latest edits before resolving a conflict");
         await engine.flushCapture?.();
         const result = await engine.resolveTextConflict({
           workspaceId,
@@ -8264,7 +8283,6 @@ export function createWorkspaceEngineCapture(
         return {
           conflict: result.conflict,
           remaining,
-          ...kept,
         };
       });
     },

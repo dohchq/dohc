@@ -112,6 +112,7 @@ import {
   type ChatDecision,
 } from "@dohc/workspace-operations/chat-writes";
 import {
+  keptPageLines,
   CLI_PROTOCOL_VERSION,
   CHAT_WATCH_TIMEOUT_MS,
   MAX_CLI_REQUEST_BYTES,
@@ -574,6 +575,14 @@ export type HistoryPolicyRefusal = {
   unreadable: WorkspacePolicyPath[];
 };
 export type HistoryReadRefusal = { status: "untracked" } | HistoryPolicyRefusal;
+
+// A version change can keep pages' edits and then refuse, or be unable to
+// show the rest. `from` is its answer or its error, which names them.
+function namingKeptPages<R extends { reason: string }>(from: unknown, refusal: R): R {
+  const lines = keptPageLines((from as KeptPages).keptPages);
+  if (lines.length === 0) return refusal;
+  return { ...refusal, reason: [refusal.reason.replace(/\.?$/, "."), ...lines].join(" ") };
+}
 
 function historyPolicyUnreadable(refusal: HistoryPolicyRefusal, hidden = "History is hidden") {
   return {
@@ -3834,10 +3843,10 @@ async function dispatchWorkspace(
               // The menu's name field says the same.
               const refusal = versionNameRefusal(error);
               if (refusal === "taken")
-                return {
+                return namingKeptPages(error, {
                   ok: false as const,
                   reason: `Another version is called ${name}. Choose another name.`,
-                };
+                });
               if (refusal === "invalid")
                 return {
                   ok: false as const,
@@ -3851,9 +3860,12 @@ async function dispatchWorkspace(
                   name,
                   error.outcome.kind === "blocked" && active ? active.name : null,
                 );
-                return { ok: false as const, reason };
+                return namingKeptPages(error, { ok: false as const, reason });
               }
-              return pathFreeFailure(error, `dohc could not create the version ${name}.`);
+              return namingKeptPages(
+                error,
+                pathFreeFailure(error, `dohc could not create the version ${name}.`),
+              );
             }
           }
           case "versionSwitch": {
@@ -3877,7 +3889,7 @@ async function dispatchWorkspace(
                 version.name,
                 active && active.id !== version.id ? active.name : null,
               );
-              return { ok: false as const, reason };
+              return namingKeptPages(error, { ok: false as const, reason });
             }
           }
           case "versionMerge":
@@ -3907,9 +3919,12 @@ async function dispatchWorkspace(
                 : { sourceVersionId: version.id, targetVersionId: "main" },
             );
             if ("status" in page)
-              return historyPolicyUnreadable(
-                page,
-                `The ${update ? "update" : "merge"} ran, and its conflicts are hidden`,
+              return namingKeptPages(
+                summary,
+                historyPolicyUnreadable(
+                  page,
+                  `The ${update ? "update" : "merge"} ran, and its conflicts are hidden`,
+                ),
               );
             return {
               ok: true as const,
@@ -3952,21 +3967,27 @@ async function dispatchWorkspace(
                   "This conflict is between binary files, so it takes no combined text. Keep current or incoming.",
               };
             }
-            const { keptPages } = await versions.resolve(conflictId, resolution);
+            const resolved = await versions.resolve(conflictId, resolution);
             const remaining = await versions.conflicts();
             return "status" in remaining
-              ? historyPolicyUnreadable(remaining, "Conflicts are hidden")
-              : { ok: true as const, ...remaining, keptPages };
+              ? namingKeptPages(
+                  resolved,
+                  historyPolicyUnreadable(remaining, "Conflicts are hidden"),
+                )
+              : { ok: true as const, ...remaining, keptPages: resolved.keptPages };
           }
         }
       } catch (error) {
-        return pathFreeFailure(
+        return namingKeptPages(
           error,
-          request.verb === "versionList" ||
-            request.verb === "versionCompare" ||
-            request.verb === "versionConflicts"
-            ? "dohc could not read the workspace's versions."
-            : "dohc could not change the workspace's versions.",
+          pathFreeFailure(
+            error,
+            request.verb === "versionList" ||
+              request.verb === "versionCompare" ||
+              request.verb === "versionConflicts"
+              ? "dohc could not read the workspace's versions."
+              : "dohc could not change the workspace's versions.",
+          ),
         );
       }
     }

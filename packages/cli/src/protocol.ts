@@ -2128,11 +2128,7 @@ const conflictBinarySchema = z
 // One page of open conflicts: from a merge, or from two computers editing
 // the same file while apart (origin "sync"). A side's text is null when that
 // side has no file or holds binary.
-// Pages open in dohc whose files were deleted or replaced outside it. The
-// change kept their unsaved text in Notices, then went on.
-const keptPages = { keptPages: z.array(z.string().min(1)).optional() };
 const versionConflictsPage = {
-  ...keptPages,
   conflicts: z.array(
     z
       .object({
@@ -2169,6 +2165,15 @@ const versionConflictsResultSchema = z.union([
   historyPolicyUnreadableSchema,
 ]);
 
+// The pages open in dohc whose unsaved edits a version change kept in Notices.
+const keptPages = { keptPages: z.array(z.string().min(1)).optional() };
+/** A line for each of them, which an answer or a refusal ends with. */
+export const keptPageLines = (pages: readonly string[] = []): string[] =>
+  pages.map(
+    (path) =>
+      `“${path.replace(/\s+/g, " ")}” has edits that weren't saved to it. They are kept in Notices in dohc.`,
+  );
+
 const versionNameSchema = z.object({ id: z.string().min(1), name: z.string().min(1) }).strict();
 // The new version, now the active one.
 const versionCreateResultSchema = z.discriminatedUnion("ok", [
@@ -2196,6 +2201,7 @@ const versionMergeSuccessSchema = z
     unchangedFileCount: z.number().int().nonnegative(),
     conflictCount: z.number().int().nonnegative(),
     ...versionConflictsPage,
+    ...keptPages,
   })
   .strict();
 const versionMergeResultSchema = z.union([
@@ -2217,7 +2223,11 @@ const versionArchiveResultSchema = z.discriminatedUnion("ok", [
   rawFailureSchema,
 ]);
 // The open conflicts that remain, as version conflicts lists them.
-const versionResolveResultSchema = versionConflictsResultSchema;
+const versionResolveResultSchema = z.union([
+  z.object({ ok: z.literal(true), ...versionConflictsPage, ...keptPages }).strict(),
+  rawFailureSchema,
+  historyPolicyUnreadableSchema,
+]);
 
 // Files dohc moved aside while it saved, because another program changed
 // them meanwhile. Each waits out of sight until saveKeptCopy moves it to a

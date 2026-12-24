@@ -441,7 +441,7 @@ export function useWorkspaceNotices(props: WorkspaceNoticesProps): WorkspaceNoti
       if (event.workspaceId !== workspaceId) return;
       if (event.kept)
         warnRef.current(
-          `“${event.kept}” was deleted or replaced outside dohc. Its last edits are kept in Notices.`,
+          `“${event.kept}” has edits that weren't saved to it. They are kept in Notices.`,
         );
       recover();
     });

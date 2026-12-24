@@ -2,7 +2,12 @@ import {
   AGENT_RUN_SCAN_MAX_PAGES,
   isReversibleRestoreBatchCorrelationId,
 } from "@dohc/workspace-contracts/agent-run-undo";
-import type { CliGrepContextMessage, CliGrepMatch, CliResultByVerb } from "./protocol";
+import {
+  keptPageLines,
+  type CliGrepContextMessage,
+  type CliGrepMatch,
+  type CliResultByVerb,
+} from "./protocol";
 import { renderAuthorDisplayName } from "./chatIdentity";
 import {
   formatStreamPosition,
@@ -30,15 +35,6 @@ function lineSafe(value: string): string {
 function counted(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
 }
-
-// A line for each page whose unsaved text a version change kept.
-const keptPages = (result: { keptPages?: string[] | undefined }): string =>
-  (result.keptPages ?? [])
-    .map(
-      (path) =>
-        `\n${lineSafe(path)} was deleted or replaced outside dohc. Its last edits are kept in Notices in dohc.`,
-    )
-    .join("");
 
 function conflictLines(
   page: Pick<
@@ -883,20 +879,26 @@ ${rotated.endpointUrl}`;
     }
     case "versionConflicts":
     case "versionResolve": {
-      const page = result as CliResultByVerb["versionConflicts"];
+      const page = result as CliResultByVerb["versionResolve"];
       if (!page.ok) return page.reason;
-      return conflictLines(page).join("\n") + keptPages(page);
+      return [...conflictLines(page), ...keptPageLines(page.keptPages)].join("\n");
     }
     case "versionCreate": {
       const created = result as CliResultByVerb["versionCreate"];
       return created.ok
-        ? `Created and switched to ${lineSafe(created.version.name)} · ${created.version.id}${keptPages(created)}`
+        ? [
+            `Created and switched to ${lineSafe(created.version.name)} · ${created.version.id}`,
+            ...keptPageLines(created.keptPages),
+          ].join("\n")
         : created.reason;
     }
     case "versionSwitch": {
       const switched = result as CliResultByVerb["versionSwitch"];
       return switched.ok
-        ? `Switched to ${lineSafe(switched.version.name)} · ${counted(switched.changedFileCount, "file", "files")} changed${keptPages(switched)}`
+        ? [
+            `Switched to ${lineSafe(switched.version.name)} · ${counted(switched.changedFileCount, "file", "files")} changed`,
+            ...keptPageLines(switched.keptPages),
+          ].join("\n")
         : switched.reason;
     }
     case "versionMerge":
@@ -913,13 +915,12 @@ ${rotated.endpointUrl}`;
               `${counted(outcome.skippedProtectedFileCount, "protected file", "protected files")} changed on both sides kept the version's copy`,
             ]
           : [];
-      return (
-        [
-          `${head} · ${counted(outcome.mergedFileCount, "file", "files")} merged · ${counted(outcome.conflictCount, "conflict", "conflicts")}`,
-          ...skipped,
-          ...conflictLines(outcome),
-        ].join("\n") + keptPages(outcome)
-      );
+      return [
+        `${head} · ${counted(outcome.mergedFileCount, "file", "files")} merged · ${counted(outcome.conflictCount, "conflict", "conflicts")}`,
+        ...skipped,
+        ...conflictLines(outcome),
+        ...keptPageLines(outcome.keptPages),
+      ].join("\n");
     }
     case "versionArchive": {
       const archive = result as CliResultByVerb["versionArchive"];

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import {
+  openEngineYdocProviderSession,
   VERSIONED_METHOD,
   YDOC_METHOD,
   type EngineTransport,
@@ -38,7 +39,7 @@ import { deleteWorkspacePathByHand } from "./workspaceFileMoves";
 import { createLocalChangeAuthor } from "@dohc/workspace-core";
 import { setCollectionRecordFields } from "@dohc/automation-executor/collection-record-edits";
 import { openedLocalState } from "../testing/preparedLocalState";
-import { workspaceDraftStore } from "./liveDraftRecovery";
+import { listLiveDraftRecovery, workspaceDraftStore } from "./liveDraftRecovery";
 import {
   flushTypingCheckpoints,
   readTypingCheckpoints,
@@ -115,6 +116,16 @@ let resyncCount = 0;
 let lostResyncs = new Set<number>();
 // The engine answers nothing: every request fails as a lost connection does.
 let engineDown = false;
+// Sessions whose daemon was killed. A relaunched one answers everything else.
+let lostSessions = new Set<string>();
+const clientChanged = new Set<() => void>();
+let evictRefusal: unknown = null;
+let createRefusal: unknown = null;
+let recordRefusal: unknown = null;
+function killDaemon(): void {
+  lostSessions = new Set(ydoc.activeSessionIds());
+  for (const handler of [...clientChanged]) handler();
+}
 function transportLost(): Error {
   return Object.assign(new Error("The engine client is closed: transport closed."), {
     code: "transport-error",
@@ -153,6 +164,12 @@ function daemonSessions(): EngineWorkspaceSessions {
     },
     async sendRequest(request: Request): Promise<Response> {
       if (root !== fixtureRoot || engineDown) throw transportLost();
+      const sent = request.params as Record<string, JsonValue | undefined>;
+      if (lostSessions.has(String(sent?.sessionId))) throw transportLost();
+      if (request.method === YDOC_METHOD.evict && evictRefusal !== null) throw evictRefusal;
+      if (request.method === YDOC_METHOD.recordUpdate && recordRefusal !== null)
+        throw recordRefusal;
+      if (request.method === "versions.createNamed" && createRefusal !== null) throw createRefusal;
       requests.push(request);
       if (outsideTake && request.method === "ydoc.takeOutsideChange") {
         const text = await readFile(join(fixtureRoot, PATH));
@@ -319,7 +336,13 @@ function daemonSessions(): EngineWorkspaceSessions {
       return await versioned.sendRequest(request);
     },
   };
-  return new EngineWorkspaceSessions({ currentClient: () => client });
+  return new EngineWorkspaceSessions({
+    currentClient: () => client,
+    onClientChanged: (handler) => {
+      clientChanged.add(handler);
+      return () => clientChanged.delete(handler);
+    },
+  });
 }
 
 function seedYdoc(versionId: string, content = INITIAL_MARKDOWN): void {
@@ -393,6 +416,11 @@ beforeEach(async () => {
   resyncCount = 0;
   lostResyncs = new Set();
   engineDown = false;
+  lostSessions = new Set();
+  clientChanged.clear();
+  evictRefusal = null;
+  createRefusal = null;
+  recordRefusal = null;
   const errors: string[] = [];
   captureErrors = errors;
   onCaptureError = (context) => errors.push(context);
@@ -1095,137 +1123,267 @@ it("takes edits again once a release fails", async () => {
   await session.close();
 });
 
-// A page whose file was deleted outside dohc, with a version change on its way.
-// The daemon refuses every save over it. `checkpoints` holds outage typing.
-async function pageDeleted(options: { kept?: true } = {}) {
-  const drafts: string[] = [];
+// An open page with a version change on its way. Drafts go to a real store, as
+// the app keeps them, and so does typing from an outage. Once the file is
+// `gone`, the daemon refuses every save over it.
+async function openPage(settleDebounceMs = 60_000, whileOpening?: (sessionId: string) => void) {
   const told: string[] = [];
-  const checkpoints = join(root, ".checkpoints");
-  const store = workspaceDraftStore(checkpoints, WORKSPACE_ID, () => {});
+  const kept = join(root, ".kept");
+  const store = workspaceDraftStore(kept, WORKSPACE_ID, () => {});
   await capture.stop();
   capture = createWorkspaceEngineCapture({
     workspaceId: WORKSPACE_ID,
     rootPath: root,
     attachmentId: ATTACHMENT_ID,
     rustEngineSessions: sessions,
+    settleDebounceMs,
     onError: onCaptureError,
     writeTypingCheckpoint: store.writeTypingCheckpoint,
     retireTypingCheckpoint: store.retireTypingCheckpoint,
-    preserveUnsentState: async ({ doc }) => {
-      drafts.push(documentMarkdown(Y.encodeStateAsUpdate(doc)));
-      return `draft-${drafts.length}`;
-    },
-    discardUnsentState: async () => undefined,
+    preserveUnsentState: store.preserveUnsentState,
+    discardUnsentState: store.discardUnsentState,
     onTextKept: (path) => told.push(path),
+    ...(whileOpening
+      ? {
+          openRustYDocProviderSession: async (options) => {
+            const provider = await openEngineYdocProviderSession(options);
+            whileOpening(ydoc.activeSessionIds()[0]!);
+            return provider;
+          },
+        }
+      : {}),
   });
   const session = await capture.openYDocSession({ path: PATH, onRemoteUpdate: () => undefined });
-  await session.settleNow();
-  const gone = async () => {
-    await rm(join(root, PATH));
-    settleRefusal = wireRefusal("conflict-stale-target");
+  return {
+    session,
+    told,
+    editor: mirrorEditor(session),
+    gone: async () => {
+      await rm(join(root, PATH));
+      settleRefusal = wireRefusal("conflict-stale-target");
+    },
+    text: () => documentMarkdown(Y.encodeStateAsUpdate(session.doc)),
+    drafts: async () =>
+      (await listLiveDraftRecovery(kept, WORKSPACE_ID)).map((draft) => draft.text),
+    outageTyping: () => readTypingCheckpoints(kept, WORKSPACE_ID),
   };
-  if (!options.kept) await gone();
-  return { session, drafts, told, gone, editor: mirrorEditor(session), checkpoints };
+}
+type OpenPage = Awaited<ReturnType<typeof openPage>>;
+
+function holdNext(arm: (hook: () => Promise<void>) => void) {
+  const reached = Promise.withResolvers<void>();
+  const answer = Promise.withResolvers<void>();
+  arm(async () => {
+    reached.resolve();
+    await answer.promise;
+  });
+  return { reached: reached.promise, answer: () => answer.resolve() };
+}
+
+function editElsewhere(page: Pick<OpenPage, "session">, text: string, sessionId?: string): void {
+  const peer = new Y.Doc();
+  Y.applyUpdate(peer, Y.encodeStateAsUpdate(page.session.doc));
+  const before = Y.encodeStateVector(peer);
+  typeIntoBody(peer, text);
+  const update = Y.encodeStateAsUpdate(peer, before);
+  ydoc.applyRemoteUpdate(sessionId ?? ydoc.activeSessionIds()[0]!, update);
+}
+
+async function expectKept(page: OpenPage, text: string): Promise<void> {
+  await expect(capture.createVersion("Ideas")).resolves.toMatchObject({ keptPages: [PATH] });
+  expect(await page.drafts()).toEqual([expect.stringContaining(text)]);
+  expect(page.told).toEqual([PATH]);
+}
+
+async function expectNothingKept(page: OpenPage): Promise<void> {
+  await expect(capture.createVersion("Ideas")).resolves.not.toHaveProperty("keptPages");
+  expect([await page.drafts(), page.told]).toEqual([[], []]);
 }
 
 it("keeps an edit a save started before, and every edit still queued behind it", async () => {
-  const { session, editor, drafts, told, gone } = await pageDeleted({ kept: true });
-  const recording = Promise.withResolvers<void>();
-  const answer = Promise.withResolvers<void>();
-  beforeRecordUpdate = async () => {
-    recording.resolve();
-    await answer.promise;
-  };
+  const page = await openPage();
+  const recording = holdNext((hook) => (beforeRecordUpdate = hook));
   // The first edit waits on the engine, a save queues behind it, and the
   // second edit behind the save. Main has accepted both.
-  typeIntoBody(editor, "Saved.");
-  await recording.promise;
-  const save = session.settleNow();
-  typeIntoBody(editor, "Queued behind the save.");
-  answer.resolve();
+  typeIntoBody(page.editor, "Saved.");
+  await recording.reached;
+  const save = page.session.settleNow();
+  typeIntoBody(page.editor, "Queued behind the save.");
+  recording.answer();
   await save;
-  await gone();
-  await expect(capture.createVersion("Ideas")).resolves.toMatchObject({ keptPages: [PATH] });
-  expect(drafts.at(-1)).toContain("Queued behind the save.");
-  expect(told).toEqual([PATH]);
+  await page.gone();
+  await expectKept(page, "Queued behind the save.");
   expect(daemon.leases.size).toBe(0);
 });
 
 it("keeps an edit that arrives as the page is released, or refuses it", async () => {
-  const { session, editor, drafts } = await pageDeleted();
-  const saving = Promise.withResolvers<void>();
-  const answer = Promise.withResolvers<void>();
-  beforeSettle = async () => {
-    saving.resolve();
-    await answer.promise;
-  };
-  const save = session.settleNow().catch(() => undefined);
-  await saving.promise;
+  const page = await openPage();
+  await page.gone();
+  const saving = holdNext((hook) => (beforeSettle = hook));
+  const save = page.session.settleNow().catch(() => undefined);
+  await saving.reached;
   const change = capture.createVersion("Ideas");
-  typeIntoBody(editor, "Accepted while the change waits.");
-  answer.resolve();
+  typeIntoBody(page.editor, "Accepted while the change waits.");
+  saving.answer();
   await save;
   await expect(change).resolves.toMatchObject({ keptPages: [PATH] });
-  expect(drafts.at(-1)).toContain("Accepted while the change waits.");
-  expect(() => typeIntoBody(editor, "Too late.")).toThrow(YDocSessionClosedError);
+  expect(await page.drafts()).toEqual([
+    expect.stringContaining("Accepted while the change waits."),
+  ]);
+  expect(() => typeIntoBody(page.editor, "Too late.")).toThrow(YDocSessionClosedError);
 });
 
-it.each(["before", "after"] as const)(
-  "keeps another device's edit that no save recorded, arriving %s the delete",
+// The save's own draft holds the same text, so both are one file.
+it("keeps the only draft when a background save fails during the release", async () => {
+  const page = await openPage(1);
+  await page.gone();
+  const saving = holdNext((hook) => (beforeSettle = hook));
+  typeIntoBody(page.editor, "Typed once.");
+  await saving.reached;
+  const change = expectKept(page, "Typed once.");
+  // The release waits for the save, after the draft is written.
+  await vi.waitFor(async () => expect(await page.drafts()).toHaveLength(1));
+  saving.answer();
+  await change;
+});
+
+it("keeps nothing of an edit a save recorded after the engine was slow to take it", async () => {
+  const page = await openPage(1);
+  const recording = holdNext((hook) => (beforeRecordUpdate = hook));
+  const starts = methodCount(YDOC_METHOD.settle);
+  typeIntoBody(page.editor, "Saved in the end.");
+  await recording.reached;
+  // The save starts, and waits for the edit.
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  recording.answer();
+  await vi.waitFor(() => expect(methodCount(YDOC_METHOD.settle)).toBeGreaterThan(starts));
+  await vi.waitFor(async () =>
+    expect(await readFile(join(root, PATH), "utf8")).toContain("Saved in the end."),
+  );
+  await page.gone();
+  await expectNothingKept(page);
+});
+
+it.each(["before the delete", "after the delete", "while the page opened"] as const)(
+  "keeps another device's edit that no save recorded, arriving %s",
   async (when) => {
-    const { session, drafts, gone } = await pageDeleted({ kept: true });
-    if (when === "after") await gone();
-    const peer = new Y.Doc();
-    Y.applyUpdate(peer, Y.encodeStateAsUpdate(session.doc));
-    const before = Y.encodeStateVector(peer);
-    typeIntoBody(peer, "From another device.");
-    ydoc.applyRemoteUpdate(ydoc.activeSessionIds()[0]!, Y.encodeStateAsUpdate(peer, before));
-    await vi.waitFor(() =>
-      expect(documentMarkdown(Y.encodeStateAsUpdate(session.doc))).toContain("another device"),
+    const page = await openPage(
+      undefined,
+      when === "while the page opened"
+        ? (sessionId) => {
+            const doc = new Y.Doc();
+            typeIntoBody(doc, "From another device.");
+            ydoc.applyRemoteUpdate(sessionId, Y.encodeStateAsUpdate(doc));
+          }
+        : undefined,
     );
-    if (when === "before") await gone();
-    await expect(capture.createVersion("Ideas")).resolves.toMatchObject({ keptPages: [PATH] });
-    expect(drafts.at(-1)).toContain("From another device.");
+    if (when === "after the delete") await page.gone();
+    if (when !== "while the page opened") editElsewhere(page, "From another device.");
+    await vi.waitFor(() => expect(page.text()).toContain("another device"));
+    if (when !== "after the delete") await page.gone();
+    await expectKept(page, "From another device.");
   },
 );
 
+it("keeps what the engine holds under a new history that no save recorded", async () => {
+  claimedLineage = true;
+  const page = await openPage();
+  await page.session.settleNow();
+  const [sessionId] = ydoc.activeSessionIds();
+  killDaemon();
+  editElsewhere(page, "Arrived while the daemon was gone.", sessionId);
+  servedClaim = "another-claim";
+  await page.gone();
+  // The save finds the daemon gone, and opens the document again.
+  await page.session.settleNow().catch(() => undefined);
+  await expectKept(page, "Arrived while the daemon was gone.");
+});
+
 it("keeps nothing for a page whose newest change set a value it already had", async () => {
-  const { session, drafts, told } = await pageDeleted();
-  expect(await session.applyDecidedLocalUpdate(() => null)).toBe(false);
-  await expect(capture.createVersion("Ideas")).resolves.not.toHaveProperty("keptPages");
-  expect([drafts, told]).toEqual([[], []]);
+  const page = await openPage();
+  await page.gone();
+  expect(await page.session.applyDecidedLocalUpdate(() => null)).toBe(false);
+  await expectNothingKept(page);
 });
 
 it("looks again when the file goes just as a version change saves the page", async () => {
-  const { editor, drafts, gone } = await pageDeleted({ kept: true });
-  typeIntoBody(editor, "Typed before the delete.");
-  beforeSettle = gone;
-  await expect(capture.createVersion("Ideas")).resolves.toMatchObject({ keptPages: [PATH] });
-  expect(drafts.at(-1)).toContain("Typed before the delete.");
+  const page = await openPage();
+  typeIntoBody(page.editor, "Typed before the delete.");
+  beforeSettle = page.gone;
+  await expectKept(page, "Typed before the delete.");
 });
 
-it.each(["deleted", "on its file"] as const)(
-  "does not lose the text of a page %s whose session died",
-  async (file) => {
-    const { editor, drafts, checkpoints } = await pageDeleted(
-      file === "deleted" ? {} : { kept: true },
-    );
+// Someone else saves a page that is live on a server, so the engine's head and
+// the file move together without a save here.
+it("leaves a page on its file when the engine wrote that file itself", async () => {
+  const page = await openPage();
+  editElsewhere(page, "Saved by its host.");
+  await vi.waitFor(() => expect(page.text()).toContain("Saved by its host."));
+  const text = page.text();
+  versioned.seedTextFile({ workspace: WORKSPACE_ID, versionId: "main", path: PATH, text });
+  await writeFile(join(root, PATH), text);
+  await expectNothingKept(page);
+  expect(await readFile(join(root, PATH), "utf8")).toBe(text);
+});
+
+it.each(["its file", "a newer file", "no file"] as const)(
+  "keeps the typing of a page whose session died over %s, and writes none of it",
+  async (over) => {
+    const page = await openPage();
+    if (over === "no file") await page.gone();
     engineDown = true;
-    typeIntoBody(editor, "Only in memory.");
+    typeIntoBody(page.editor, "Only in memory.");
     // The edit's own work ends once the session gives up on the engine.
     await vi.waitFor(() => expect(captureErrors).toContain(`Y.Doc local update of ${PATH}`), {
       timeout: 20_000,
     });
     engineDown = false;
-    const made = await capture.createVersion("Ideas");
-    if (file === "deleted") {
-      expect(made.keptPages).toEqual([PATH]);
-      expect(drafts.at(-1)).toContain("Only in memory.");
-    } else {
-      expect(made.keptPages).toBeUndefined();
-      expect(await readFile(join(root, PATH), "utf8")).toContain("Only in memory.");
-    }
+    if (over === "a newer file") await writeFile(join(root, PATH), "v2\n");
+    const before = await readFile(join(root, PATH), "utf8").catch(() => null);
+    await expectKept(page, "Only in memory.");
+    expect(await readFile(join(root, PATH), "utf8").catch(() => null)).toBe(before);
     // Typing left there would be written into this path in the next version.
-    expect(await readTypingCheckpoints(checkpoints, WORKSPACE_ID)).toEqual([]);
+    expect(await page.outageTyping()).toEqual([]);
   },
 );
+
+it.each(["clean", "unsaved"] as const)(
+  "lets go of an idle %s page whose daemon was killed, without opening it again",
+  async (state) => {
+    const page = await openPage();
+    if (state === "unsaved") {
+      typeIntoBody(page.editor, "Recorded, not saved.");
+      // Its turn comes once the engine has the edit.
+      await page.session.applyDecidedLocalUpdate(() => null);
+    }
+    killDaemon();
+    requests = [];
+    if (state === "clean") await expectNothingKept(page);
+    else await expectKept(page, "Recorded, not saved.");
+    expect(methodCount(YDOC_METHOD.open)).toBe(0);
+    expect(methodCount(YDOC_METHOD.settle)).toBe(0);
+  },
+);
+
+it("stops for a live daemon that refuses the release, and keeps the outage typing", async () => {
+  const page = await openPage();
+  await page.gone();
+  evictRefusal = wireRefusal("the lease is held", "INTERNAL");
+  recordRefusal = wireRefusal("the engine broke", "INTERNAL");
+  typeIntoBody(page.editor, "Typed as the engine broke.");
+  await vi.waitFor(async () => expect(await page.outageTyping()).toHaveLength(1));
+  await expect(capture.createVersion("Ideas")).rejects.toThrow("the lease is held");
+  expect(await page.outageTyping()).toHaveLength(1);
+  evictRefusal = null;
+  await expect(capture.createVersion("Ideas")).resolves.toMatchObject({ keptPages: [PATH] });
+  expect(await page.outageTyping()).toEqual([]);
+});
+
+it("names the pages it kept when a later step refuses the change", async () => {
+  const page = await openPage();
+  await page.gone();
+  typeIntoBody(page.editor, "Kept before the refusal.");
+  createRefusal = wireRefusal("version-name-conflict");
+  await expect(capture.createVersion("Ideas")).rejects.toMatchObject({ keptPages: [PATH] });
+  expect(await page.drafts()).toEqual([expect.stringContaining("Kept before the refusal.")]);
+});

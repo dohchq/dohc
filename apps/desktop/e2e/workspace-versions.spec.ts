@@ -263,7 +263,7 @@ test("an agent's switch goes on over a page deleted with unsaved text, and says 
     await expect
       .poll(() => readWorkspaceText(temp.rootPath, path), { timeout: 20_000 })
       .toBe("Main plan\n");
-    const words = `“${path}” was deleted or replaced outside dohc. Its last edits are kept in Notices.`;
+    const words = `“${path}” has edits that weren't saved to it. They are kept in Notices.`;
     await expect(page.getByText(words).first()).toBeVisible();
     await page.screenshot({ path: test.info().outputPath("kept-toast.png") });
 
