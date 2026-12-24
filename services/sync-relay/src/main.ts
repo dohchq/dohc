@@ -1100,7 +1100,7 @@ const pushSender = createPushSender({
   onError: () => console.error("[sync-relay] Push delivery could not finish."),
   onApnsRefused: () =>
     console.error(
-      "[sync-relay] Apple refused the APNs key, team, or topic. Phone alerts wait 20 minutes.",
+      "[sync-relay] Apple refused the APNs key, team, or topic. iPhone alerts wait 20 minutes.",
     ),
 });
 
