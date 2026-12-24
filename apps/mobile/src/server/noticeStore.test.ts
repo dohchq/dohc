@@ -235,6 +235,35 @@ async function reply(
   return server.read();
 }
 
+describe("the account's Notices", () => {
+  it("keeps every agent run apart from the list, dismissed or not", async () => {
+    const { server, store, ids } = setup();
+    const ended = (id: string, createdAtMs: number, thread: string) => ({
+      ...relayRow(id),
+      kind: "agent-run",
+      senderKind: "agent",
+      target: { thread, run: id },
+      createdAtMs,
+    });
+    store.resume();
+    await reply(
+      server,
+      await server.read(),
+      [ended("old", 1, "t-1"), ended("new", 2, "t-1"), ended("other", 1, "t-2")],
+      { replace: true, nextCursor: "5" },
+    );
+    const runs = () => store.state().agentRuns.map((row) => [row.noticeId, row.dismissedAtMs]);
+    expect(runs()).toEqual([
+      ["new", null],
+      ["old", null],
+      ["other", null],
+    ]);
+    await store.mark("new", "dismissed");
+    expect(ids()).not.toContain("new");
+    expect(runs()[0]).toEqual(["new", expect.any(Number)]);
+  });
+});
+
 describe("marks on the account's Notices", () => {
   it("ends restored after Done then Undo, though the dismissal's answer was lost", async () => {
     const { server, timers, store, ids } = setup();

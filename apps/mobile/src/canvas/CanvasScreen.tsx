@@ -7,7 +7,16 @@ import { canvasFolder, inkPath } from "@dohc/workspace-contracts/canvas";
 import { INBOX_SCHEMA_PATH } from "@dohc/workspace-contracts/inbox";
 import { useIsFocused, useRouter } from "expo-router";
 import { SymbolView } from "expo-symbols";
-import { lazy, Suspense, useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import {
   ActivityIndicator,
   Pressable,
@@ -49,6 +58,8 @@ import { useFailureReport, useKeptContentProblem } from "../workspace/useView";
 import { useCanvasSession } from "./CanvasSession";
 import { shownCards, type DrawnCanvas } from "./connected";
 import { canvasRows, gap, selectedCanvas } from "./overview";
+import { RoomWidget } from "./room/RoomWidget";
+import { onScreen, type Extent } from "./sources/changes";
 import { useCanvasSources } from "./sources/useCanvasSources";
 import { useChatsUnread } from "./useChatsUnread";
 import { AddWidget } from "./AddWidget";
@@ -58,9 +69,15 @@ import { useAddWidget } from "./useAddWidget";
 import { useConfirmedTaps } from "./useConfirmedTaps";
 import { useNewCanvas } from "./useNewCanvas";
 import { Widget } from "./Widget";
+import { Settles } from "../Landed";
 import { SpringPressable } from "../SpringPressable";
 
 const Arrange = lazy(() => import("./Arrange"));
+
+/** How long after the canvas last moved to check which changed widgets it shows. */
+const LOOK_MS = 100;
+/** How long a screen or sheet takes to slide off the canvas. A card that settled under it would settle unseen. */
+const UNCOVER_MS = 500;
 
 function Paper() {
   const theme = useTheme();
@@ -83,7 +100,7 @@ function Paper() {
   );
 }
 
-function Menu({ onOpen }: { onOpen(): void }) {
+function Menu({ onOpen, onClose }: { onOpen(): void; onClose(): void }) {
   const theme = useTheme();
   const router = useRouter();
   const { data } = useAccountStores();
@@ -108,6 +125,7 @@ function Menu({ onOpen }: { onOpen(): void }) {
           ]),
     ] as const;
     const index = await choose({ options: items });
+    onClose();
     const route = index === null ? null : items[index];
     if (route && stillHere() && signIn.isCurrent()) router.push(route.href);
   };
@@ -221,13 +239,21 @@ function Overview() {
   // Subscribing opens a cold inventory. Recheck it on every return to the overview.
   const shown = useRef(false);
   useEffect(() => {
-    if (!visible) {
-      setSheet(null);
-      return;
-    }
+    if (!visible) return;
     if (shown.current) void recheck();
     shown.current = true;
   }, [visible, recheck]);
+  // A sheet closes as the canvas leaves the screen, but for one with a web page over it, which would close the page too.
+  const keepsSheet = visible || sources.browsing();
+  useEffect(() => {
+    if (!keepsSheet) setSheet(null);
+  }, [keepsSheet]);
+  const latestSources = useLatest(sources);
+  const sheetOpen = sheet !== null;
+  useEffect(
+    () => (sheetOpen ? () => latestSources.current.sheetClosed() : undefined),
+    [sheetOpen, latestSources],
+  );
   const retry = () => {
     void refresh();
     sources.refresh();
@@ -297,6 +323,59 @@ function Overview() {
   const busy =
     create.saving || widget.saving || choosingWorkspace || workspaces.status === "loading";
   const loading = busy || confirming;
+  // Where the rows of the list on screen are, so a changed widget counts as seen only once it has been there. It starts
+  // over with the list: for another canvas, and on a return from Arrange.
+  const stageKey = drawn?.id ?? selection ?? "empty";
+  const arranging = editing !== null;
+  const place = useMemo(
+    () => ({ rows: new Map<string, Extent>(), y: 0, height: 0 }),
+    [stageKey, arranging],
+  );
+  const [menuOpen, setMenuOpen] = useState(false);
+  const uncovered =
+    visible &&
+    sheet === null &&
+    captureFrom === null &&
+    !arranging &&
+    !menuOpen &&
+    !sources.browsing() &&
+    !busy;
+  const cleared = useRef(false);
+  const look = useLatest(() => {
+    if (!cleared.current || !shownLayout) return;
+    const ids = rows.flatMap((row) => {
+      const at = place.rows.get(row[0]!.id);
+      return at && onScreen(at, place) ? row.map((card) => card.id) : [];
+    });
+    if (ids.length > 0) sources.saw(ids);
+  });
+  // A moment after each commit, scroll or layout, when the rows have said where they are now.
+  const looking = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lookSoon = useCallback(() => {
+    looking.current ??= setTimeout(() => {
+      looking.current = null;
+      look.current();
+    }, LOOK_MS);
+  }, [look]);
+  useEffect(lookSoon);
+  useEffect(() => {
+    if (!uncovered) return;
+    const timer = setTimeout(() => {
+      cleared.current = true;
+      lookSoon();
+    }, UNCOVER_MS);
+    return () => {
+      clearTimeout(timer);
+      cleared.current = false;
+    };
+  }, [uncovered, lookSoon]);
+  useEffect(
+    () => () => {
+      if (looking.current) clearTimeout(looking.current);
+      looking.current = null;
+    },
+    [],
+  );
   const failure = home.status === "error" || selected?.status === "error";
   // A new canvas is named after every other one, so it waits for them all.
   const naming =
@@ -482,12 +561,28 @@ function Overview() {
           </Text>
           {sampleBuild ? null : <ChevronDown size={16} color={theme.muted} />}
         </SpringPressable>
-        <Menu onOpen={taps.cancel} />
+        <Menu
+          onOpen={() => {
+            taps.cancel();
+            setMenuOpen(true);
+          }}
+          onClose={() => setMenuOpen(false)}
+        />
       </View>
       {shownLayout ? strip : null}
       <ScrollView
         ref={stage}
-        key={drawn?.id ?? selection ?? "empty"}
+        key={stageKey}
+        scrollEventThrottle={LOOK_MS}
+        onLayout={({ nativeEvent }) => {
+          place.height = nativeEvent.layout.height;
+          lookSoon();
+        }}
+        onScroll={({ nativeEvent }) => {
+          place.y = nativeEvent.contentOffset.y;
+          place.height = nativeEvent.layoutMeasurement.height;
+          lookSoon();
+        }}
         contentContainerStyle={[styles.stage, side, { paddingBottom: 24 + widget.toastHeight }]}
       >
         {band}
@@ -537,6 +632,8 @@ function Overview() {
               key={row[0]!.id}
               style={styles.row}
               onLayout={({ nativeEvent }) => {
+                place.rows.set(row[0]!.id, nativeEvent.layout);
+                lookSoon();
                 const id = widget.added;
                 if (id && row.some((card) => card.id === id))
                   setReveal({ id, y: nativeEvent.layout.y });
@@ -545,16 +642,29 @@ function Overview() {
               {row.map((card) => {
                 const isRoom = card.reference === "room";
                 const delta = card.bounds.y - Math.min(...row.map((c) => c.bounds.y));
-                const widget = (
-                  <Widget
-                    source={isRoom ? room : sources.source(card.id)}
+                const change = isRoom ? null : sources.change(card.id);
+                const widget = isRoom ? (
+                  <RoomWidget
+                    canvas={canvas}
+                    workspaceId={workspaceId}
+                    instance={instance}
+                    visible={visible}
+                    source={room}
                     sticky={card.sticky}
-                    onPress={() => (isRoom ? taps.tap("room") : open(card.id))}
+                    onPress={() => taps.tap("room")}
+                  />
+                ) : (
+                  <Widget
+                    source={sources.source(card.id)}
+                    sticky={card.sticky}
+                    change={change}
+                    onPress={() => open(card.id)}
                   />
                 );
                 return (
-                  <View
+                  <Settles
                     key={card.id}
+                    landed={change?.landed ?? false}
                     style={{
                       flex:
                         row.length > 1 ? Math.max(0.8, Math.min(1.2, card.bounds.width / 400)) : 1,
@@ -566,7 +676,7 @@ function Overview() {
                     ) : (
                       widget
                     )}
-                  </View>
+                  </Settles>
                 );
               })}
             </View>
@@ -664,8 +774,8 @@ function Overview() {
         </View>
       ) : null}
       {captureFrom === "picker" ||
-      (visible && writable && adding !== null) ||
-      (visible && writable && picker && (loadingId === picker.id || matches(picker, canvas))) ? (
+      (keepsSheet && writable && adding !== null) ||
+      (keepsSheet && writable && picker && (loadingId === picker.id || matches(picker, canvas))) ? (
         <AddWidget
           checking={adding !== null || loadingId === picker?.id}
           captureRow={captureRow}
@@ -680,7 +790,7 @@ function Overview() {
         captureSheet
       ) : (
         <SheetModal
-          open={visible && typeof sheet === "string"}
+          open={keepsSheet && typeof sheet === "string"}
           title={sheet === "canvases" ? words.canvases : words.library}
           closeLabel={documentWords.close}
           onClose={closeSheet}

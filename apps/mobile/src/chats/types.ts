@@ -1,3 +1,4 @@
+import type { AgentState } from "../agents/agentState";
 import type { IdentityHue } from "../theme";
 
 // The chat list as Chats draws it, from the server's reads or the sample.
@@ -20,6 +21,10 @@ export interface ChatRowData {
   readonly initials?: string;
   readonly hue?: string;
   readonly unsent?: boolean;
+  /** What the agents in it are doing. */
+  readonly agentKind?: AgentState["kind"];
+  readonly agentName?: string;
+  readonly agentText?: string;
   /** Other-workspace cached chat row: tapping switches workspace and opens this chat. */
   readonly workspaceId?: string;
 }
@@ -44,5 +49,7 @@ export interface PhoneWorkspace {
   readonly canOpen?: boolean;
   /** Whether the server supports owner file lifecycle writes for this workspace. */
   readonly fileWritesAvailable?: boolean;
+  /** Whether the server lists this workspace's deleted pages. */
+  readonly deletedFilesAvailable?: boolean;
   readonly sections: readonly ChatSection[];
 }

@@ -272,7 +272,9 @@ describe("dataset agent wakes", () => {
           },
         },
       );
-      const published = await f.host.apps.activate(prepared, new AbortController().signal);
+      const published = await f.host.apps.activate(prepared, new AbortController().signal, {
+        window: true,
+      });
       let invocations = 0;
       invokeApp = async () => {
         // Fail a depth reset promptly instead of producing an unbounded chain.

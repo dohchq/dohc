@@ -110,7 +110,7 @@ function SketchScreen({ path, expectedObjectId }: { path: string; expectedObject
   const { data, sketchDrafts } = useAccountStores();
   const signIn = useSignIn();
   const { current: currentWorkspace } = useShownWorkspaces();
-  const lifecycle = useFileLifecycle(currentWorkspace?.name ?? "");
+  const lifecycle = useFileLifecycle(currentWorkspace);
   const showToast = useShowToast();
   const gap = useWorkspaceGap();
   // The web view this screen took, and no other. Each holds one sketch, once.

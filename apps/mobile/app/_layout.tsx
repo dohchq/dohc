@@ -1,5 +1,6 @@
 import { accountWords } from "@dohc/interface-words/account";
 import { appWords } from "@dohc/interface-words/apps";
+import { confirmWords } from "@dohc/interface-words/confirmations";
 import { chatWords, noticesWords } from "@dohc/interface-words/notices";
 import { sharingWords } from "@dohc/interface-words/sharing";
 import { canvasWords, workspaceWords } from "@dohc/interface-words/workspace";
@@ -300,6 +301,10 @@ export default function RootLayout() {
             options={{ title: accountWords.agents, headerShadowVisible: false }}
           />
           <Stack.Screen name="search" options={{ title: workspaceWords.search }} />
+          <Stack.Screen
+            name="deleted-files"
+            options={{ ...utility, title: confirmWords.recentlyDeleted }}
+          />
           <Stack.Screen name="outbox" options={{ title: chatWords.messagesOnPhone }} />
           <Stack.Screen name="app-review" options={{ title: appWords.review }} />
           {/* A record's field, changed in a sheet with Cancel and Save in its header. */}

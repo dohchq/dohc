@@ -88,7 +88,13 @@ async function open(signIn = me) {
     post: (message) => queueMicrotask(() => live?.receive(message)),
     changed: page.changed,
   });
-  live = createPageLive({ client, workspaceId: "sample", path: LIVE_PAGE, post: adapter.receive });
+  live = createPageLive({
+    client,
+    accountId: signIn.userId,
+    workspaceId: "sample",
+    path: LIVE_PAGE,
+    post: adapter.receive,
+  });
   live.subscribe(() => {
     const { objectId } = live.state();
     if (app || !objectId) return;

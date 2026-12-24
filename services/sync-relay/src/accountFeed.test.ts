@@ -167,6 +167,34 @@ describe("whether saves left the file list as it was", () => {
   const paths = (storage: Awaited<ReturnType<typeof relay>>["storage"]) =>
     storage.accountFeedFilePaths("trip").map(({ objectId, path }) => [objectId, path]);
 
+  it("pages through deleted pages only, newest first", async () => {
+    const { storage, save } = await relay();
+    await save(
+      create("a.md", "a"),
+      create("b.MD", "b"),
+      create("photo.png", "photo"),
+      create("back.md", "back"),
+    );
+    for (const [id, path] of [
+      ["a", "a.md"],
+      ["photo", "photo.png"],
+      ["back", "back.md"],
+      ["b", "b.MD"],
+    ] as const)
+      await save(change(id, path, path, "delete"));
+    await save(create("back.md", "back"));
+    const read = (before: number, limit = 1) =>
+      storage.accountDeletedPageRows({ workspaceId: "trip", before, limit });
+    const [newest] = read(Number.MAX_SAFE_INTEGER);
+    expect(newest?.objectId).toBe("b");
+    const [older] = read(newest!.relaySeq);
+    expect(older?.objectId).toBe("a");
+    expect(read(older!.relaySeq)).toEqual([]);
+    expect(storage.accountDeletedPageRows({ workspaceId: "other", before: 1e9, limit: 9 })).toEqual(
+      [],
+    );
+  });
+
   it("says so for new content only, whatever the file", async () => {
     const { save } = await relay();
     await save(create("a.md", "a"), create("Tasks/collection.yaml", "schema"));

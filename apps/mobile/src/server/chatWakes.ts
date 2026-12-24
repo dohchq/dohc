@@ -1,5 +1,7 @@
 import type {
   ChatWakeView,
+  PhoneAgentRun,
+  PhoneAgentRuns,
   PhoneChatWake,
   PhoneMentionCandidate,
 } from "@dohc/workspace-contracts/chat-wakes";
@@ -11,11 +13,15 @@ import { fetchSharedStreamContext, isCursor, type MissingChat } from "./workspac
 // Who a chat or thread can mention, and the wakes of the messages it shows, from the server's context for the phone,
 // the account's wake changes, and Try again on a wake. Every answer is checked by hand against the relay's contract (packages/workspace-contracts/src/chatWakes.ts)
 // before the phone keeps them, as the phone's other reads are: the contract's schemas would bring zod into the app.
-// The wake cursor is decimal text, apart from the workspace
+// chatWakes.test.ts holds these checks to the contract's. The wake cursor is decimal text, apart from the workspace
 // feed's dotted cursor.
 
 const WAKE_ID = /^wake-[0-9a-f]{32}$/u;
 const WAKE_CURSOR = /^(?:0|[1-9]\d{0,15})$/u;
+const RUNNER_ID = /^(?=.{1,64}$)[a-z](?:-?[a-z0-9])*$/u;
+const RUNS_DIGEST = /^[0-9a-f]{32}$/u;
+/** The longest a report of a running agent holds: the contract's `AGENT_RUN_LEASE_MS`. */
+const AGENT_RUN_LEASE_MS = 30_000;
 const CONTROL = /[\u0000-\u001f\u007f]/u;
 const WAKE_STATES: ReadonlySet<string> = new Set([
   "held",
@@ -129,20 +135,56 @@ export function phoneChatContext(result: unknown): {
   return null;
 }
 
+/** One agent running now, as the contract's `PhoneAgentRun` has it, or null. */
+function phoneAgentRun(item: unknown): PhoneAgentRun | null {
+  if (!isFields(item) || Object.keys(item).length !== 6) return null;
+  const { runId, threadId, messageId, agentId, agentName, leaseMs } = item;
+  if (
+    !id(runId) ||
+    !id(threadId) ||
+    !id(messageId) ||
+    typeof agentId !== "string" ||
+    !RUNNER_ID.test(agentId) ||
+    agentId.startsWith("p-") ||
+    !text(agentName, 256) ||
+    !order(leaseMs) ||
+    leaseMs > AGENT_RUN_LEASE_MS
+  )
+    return null;
+  return { runId, threadId, messageId, agentId, agentName, leaseMs };
+}
+
+function phoneAgentRuns(value: unknown): PhoneAgentRuns | null {
+  if (
+    !isFields(value) ||
+    Object.keys(value).length !== 2 ||
+    typeof value.digest !== "string" ||
+    !RUNS_DIGEST.test(value.digest) ||
+    !Array.isArray(value.active)
+  )
+    return null;
+  const active = each(value.active, phoneAgentRun);
+  return active && { digest: value.digest, active };
+}
+
+type RunsAnswer = { readonly runs?: PhoneAgentRuns };
+
 /** A `PhoneWakeChanges` answer, or null. */
 export function phoneWakeChanges(
   body: unknown,
 ):
-  | { readonly cursor: string; readonly replace: true }
-  | { readonly cursor: string; readonly threads: readonly string[] }
+  | ({ readonly cursor: string; readonly replace: true } & RunsAnswer)
+  | ({ readonly cursor: string; readonly threads: readonly string[] } & RunsAnswer)
   | null {
   if (!isFields(body) || body.ok !== true || !isWakeCursor(body.cursor)) return null;
-  if (body.replace === true)
-    return Object.keys(body).length === 3 ? { cursor: body.cursor, replace: true } : null;
-  if (!Array.isArray(body.threads) || body.threads.length > 1_000 || Object.keys(body).length !== 3)
-    return null;
+  const named = Object.hasOwn(body, "runs");
+  const runs = named ? phoneAgentRuns(body.runs) : null;
+  if ((named && !runs) || Object.keys(body).length !== (named ? 4 : 3)) return null;
+  const { cursor } = body;
+  if (body.replace === true) return { cursor, replace: true, ...(runs && { runs }) };
+  if (!Array.isArray(body.threads) || body.threads.length > 1_000) return null;
   const threads = each(body.threads, (thread) => (id(thread) ? thread : null));
-  return threads ? { cursor: body.cursor, threads } : null;
+  return threads && { cursor, threads, ...(runs && { runs }) };
 }
 
 /** A conversation whose wakes the phone reads: a chat's stream, or a thread. */
@@ -247,27 +289,37 @@ export async function readConversationWakes(
 }
 
 /** `replace` when every context must be read again. Otherwise the threads whose wakes changed, which may be none. */
-export type WakeChanges =
+export type WakeChanges = (
   | { readonly cursor: string; readonly replace: true }
-  | { readonly cursor: string; readonly replace: false; readonly threads: readonly string[] };
+  | { readonly cursor: string; readonly replace: false; readonly threads: readonly string[] }
+) & {
+  /** The agents running now, when the read asked. Absent from a server older than this. */
+  readonly runs?: PhoneAgentRuns;
+};
 
-/** Waits up to `holdMs` for a wake change after `since` in the workspace, and answers what changed and the next cursor. */
+/**
+ * Waits up to `holdMs` for a wake change after `since` in the workspace, and answers what changed and the next cursor.
+ * With `runs`, the last answer's digest or empty, it also answers the agents running there, and a change to them ends
+ * the wait. Only such a read may have no `since`, which a server older than runs refuses with a 400.
+ */
 export function readWakeChanges(
   client: ServerClient,
   workspaceId: string,
-  since: string,
-  options: { readonly holdMs: number; readonly signal: AbortSignal },
+  since: string | null,
+  options: { readonly holdMs: number; readonly signal: AbortSignal; readonly runs?: string },
 ): Promise<WakeChanges> {
-  const query = `since=${encodeURIComponent(since)}&hold=${options.holdMs}`;
+  const query = [
+    ...(since === null ? [] : [`since=${encodeURIComponent(since)}`]),
+    `hold=${options.holdMs}`,
+    ...(options.runs === undefined ? [] : [`runs=${options.runs}`]),
+  ].join("&");
   return client.send(
     "GET",
     `/sync/${segment(workspaceId)}/ops/wakeChanges?${query}`,
     (body): WakeChanges | null => {
       const answer = phoneWakeChanges(body);
       if (!answer) return null;
-      return "replace" in answer
-        ? { cursor: answer.cursor, replace: true }
-        : { cursor: answer.cursor, replace: false, threads: answer.threads };
+      return "replace" in answer ? answer : { ...answer, replace: false };
     },
     undefined,
     {

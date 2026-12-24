@@ -68,6 +68,7 @@ import {
 } from "../../../apps/desktop/src/workspaces/sharedChannels";
 import { createShowOnPhone } from "../../../apps/desktop/src/workspaces/showOnPhone";
 import { installWorkspaceDataKey } from "../../../apps/desktop/src/workspaces/workspaceDataKey";
+import { readLocalStateFrom } from "../../../apps/desktop/src/workspaces/workspaceLocalState";
 import { createWorkspaceEngineCapture } from "../../../apps/desktop/src/workspaces/workspaceEngineCapture";
 import { bootstrapJoinedWorkspace } from "../../../apps/desktop/src/workspaces/workspaceJoinEnrollment";
 import {
@@ -628,6 +629,8 @@ async function openDesktop(stack: Awaited<ReturnType<typeof startRealStack>>) {
     { maxRestarts: 0, allowInsecureLoopbackForTests: false },
   );
   cleanup.push(() => desktop.close());
+  // Writers of `.dohc/local` ask the engine's open, as the desktop's do.
+  readLocalStateFrom(desktop.sessions);
   const relay = desktop.relay.bind({ ...desktop.workspace, relay: stack.relayConnection });
   const probe = await probeRelayWorkspace({
     workspaceId: WORKSPACE,
@@ -1201,15 +1204,23 @@ describe.skipIf(engine.missing)(
           { reference: "browser", z: 4 },
         ]);
         const reference = saved.cards[1]!.reference;
-        const resolve = () =>
-          readWorkReferences(
-            client,
-            workspaceId,
-            [reference],
-            new AbortController().signal,
-            "canvas",
-          );
-        expect(await resolve()).toEqual({ [reference]: source });
+        const resolve = async () =>
+          (
+            await readWorkReferences(
+              client,
+              workspaceId,
+              [reference],
+              new AbortController().signal,
+              "canvas",
+            )
+          ).references;
+        // The phone saved this page, so its latest change is the reader's own.
+        const placed = await resolve();
+        expect(placed).toEqual({
+          [reference]: { ...source, change: { id: expect.any(String), by: { kind: "you" } } },
+        });
+        const at = placed[reference];
+        const created = at?.kind === "file" ? at.change?.id : undefined;
         const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
         await relay.pull((apply) => desktopCapture.runRelaySync(apply));
         expect(JSON.parse(await readFile(join(desktopRoot, canvas.path), "utf8"))).toEqual(saved);
@@ -1304,7 +1315,14 @@ describe.skipIf(engine.missing)(
             expectedObjectId: page.objectId,
           }),
         ).toMatchObject({ ok: true });
-        expect(await resolve()).toEqual({ [reference]: { ...source, path: "New.md" } });
+        // A rename is a newer change, and the phone made this one too.
+        expect(await resolve()).toEqual({
+          [reference]: {
+            ...source,
+            path: "New.md",
+            change: { id: expect.not.stringMatching(created!), by: { kind: "you" } },
+          },
+        });
         expect(
           await phone.arrangeCanvas({
             ...edit,
@@ -1648,6 +1666,201 @@ describe.skipIf(engine.missing)(
             }),
         );
         expect(conflictsB.conflicts).toEqual([]);
+      },
+      4 * REAL_DAEMON_DEADLINE_MS,
+    );
+
+    it(
+      "lists deleted pages newest first and restores each from what the server knows, with the computer off",
+      async () => {
+        let signedOut = false;
+        const stack = await startRealStack({ phoneSignedOut: () => signedOut });
+        const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
+        type Row = {
+          path: string;
+          objectId: string;
+          deleteMomentId: string;
+          deletedAtMs: number;
+          blocked?: string;
+        };
+        const deleted = async () =>
+          (
+            await stack.phoneOp<{ ok: true; files: Row[]; nextBefore: number | null }>(
+              "deletedFiles",
+              {},
+            )
+          ).files;
+        const push = async () => {
+          for (let more = true; more;) more = (await relay.push()).hasMore;
+        };
+        const pull = () => relay.pull((apply) => desktopCapture.runRelaySync(apply));
+        const onDesktop = <T>(work: (files: VersionedLiveAdapter) => Promise<T>) =>
+          desktop.sessions.run(desktop.workspace, async ({ client, workspace: handle }) =>
+            work(new VersionedLiveAdapter(client, handle, { workspaceId: WORKSPACE })),
+          );
+        const write = (path: string, text: string) =>
+          onDesktop(async (files) => {
+            const written = await files.writeTextFile({
+              workspaceId: WORKSPACE,
+              versionId: "main",
+              path,
+              text,
+              publish: true,
+              metadata: { origin: "api" },
+            });
+            return written.object.id;
+          });
+        // Off the disk too, as an app delete leaves it: a file still there is captured as a new page.
+        const remove = async (path: string) => {
+          await rm(join(desktopRoot, path), { force: true });
+          await onDesktop((files) =>
+            files.deleteTextFile({
+              workspaceId: WORKSPACE,
+              versionId: "main",
+              path,
+              metadata: { origin: "api" },
+            }),
+          );
+        };
+        const phoneDelete = (path: string, objectId: string) =>
+          stack.phoneOp<{ ok: boolean; deleteMomentId?: string }>("deleteFile", {
+            path,
+            expectedObjectId: objectId,
+            requestId: `del-${objectId}`,
+          });
+        let request = 0;
+        const restore = ({ path, objectId, deleteMomentId }: Row, requestId?: string) =>
+          stack.phoneOp("restoreDeletedFile", {
+            path,
+            objectId,
+            deleteMomentId,
+            requestId: requestId ?? `restore-${(request += 1)}`,
+          });
+        const text = async (path: string) =>
+          (await stack.phoneOp<{ text?: string }>("readText", { path })).text;
+
+        // Deleted on the computer, and only pages are listed.
+        await write("notes/plan.md", "The plan\n");
+        await write("notes/sketch.excalidraw", '{"type":"excalidraw","elements":[]}\n');
+        await push();
+        await remove("notes/plan.md");
+        await remove("notes/sketch.excalidraw");
+        await push();
+        const [plan, ...others] = await deleted();
+        expect(others).toEqual([]);
+        expect(plan).toMatchObject({ path: "notes/plan.md", deletedAtMs: expect.any(Number) });
+        expect(plan).not.toHaveProperty("blocked");
+        expect(await restore(plan!, "restore-plan")).toMatchObject({ ok: true });
+        expect(await text("notes/plan.md")).toContain("The plan");
+        expect(await deleted()).toEqual([]);
+        // A retry of the same restore answers the same, and an old row can't restore twice.
+        expect(await restore(plan!, "restore-plan")).toMatchObject({ ok: true });
+        expect(await restore(plan!)).toMatchObject({ ok: false, refusal: "path-exists" });
+        await pull();
+
+        // The relay's index can keep a name after a settled conflict. No file has it, so it blocks nothing.
+        const kept = await stack.phoneOp<{ objectId: string }>("createPage", {
+          path: "notes/kept.md",
+          requestId: "kept",
+        });
+        stack.storage.db
+          .prepare(
+            "UPDATE sync_relay_current_files SET blob_sha256 = ? WHERE workspace_id = ? AND path = 'notes/kept.md'",
+          )
+          .run("0".repeat(64), WORKSPACE);
+        await phoneDelete("notes/kept.md", kept.objectId);
+        expect(
+          stack.storage.db
+            .prepare("SELECT path FROM sync_relay_current_files WHERE path = 'notes/kept.md'")
+            .all(),
+        ).toHaveLength(1);
+        const keptRow = (await deleted()).find((row) => row.objectId === kept.objectId)!;
+        expect(keptRow).not.toHaveProperty("blocked");
+
+        // Signed out while the restore was reading: nothing is written.
+        const { listTextFileMetadata } = VersionedLiveAdapter.prototype;
+        const reading = vi
+          .spyOn(VersionedLiveAdapter.prototype, "listTextFileMetadata")
+          .mockImplementationOnce(async function (this: VersionedLiveAdapter, input) {
+            signedOut = true;
+            return await listTextFileMetadata.call(this, input);
+          });
+        await expect(restore(keptRow, "restore-kept")).rejects.toThrow();
+        reading.mockRestore();
+        expect(signedOut).toBe(true);
+        signedOut = false;
+        expect((await deleted()).map((row) => row.objectId)).toContain(kept.objectId);
+        expect(await restore(keptRow, "restore-kept")).toMatchObject({ ok: true });
+
+        // Two devices delete one page: the later delete changed nothing here.
+        const twice = await write("notes/twice.md", "Deleted twice\n");
+        await push();
+        await deleted();
+        await remove("notes/twice.md");
+        const phoneFirst = await phoneDelete("notes/twice.md", twice);
+        expect(phoneFirst).toMatchObject({ ok: true });
+        await pull();
+        await push();
+        const both = (await deleted()).find((row) => row.objectId === twice);
+        expect(both).toMatchObject({ path: "notes/twice.md" });
+        expect(both!.deleteMomentId).toBe(phoneFirst.deleteMomentId);
+        expect(await restore(both!)).toMatchObject({ ok: true });
+        expect(await text("notes/twice.md")).toContain("Deleted twice");
+        await pull();
+
+        // A delete that met someone's edit left the page in place, so it isn't listed.
+        const edited = await write("notes/edited.md", "First\n");
+        await push();
+        await deleted();
+        const live = await stack.openPhoneLive("notes/edited.md");
+        await live.editMarkdown("Someone's newer words");
+        await live.waitSettled("Someone's newer words");
+        await live.disconnect();
+        await remove("notes/edited.md");
+        await push().catch(() => undefined);
+        await pull();
+        await push();
+        const listed = (await deleted()).some((row) => row.objectId === edited);
+        expect(listed).toBe((await text("notes/edited.md").catch(() => undefined)) === undefined);
+
+        // The name was used again since. While taken it says so, in any capitals; once free both come back.
+        const first = await write("notes/reused.md", "First page\n");
+        await push();
+        await phoneDelete("notes/reused.md", first);
+        const second = await stack.phoneOp<{ objectId: string }>("createPage", {
+          path: "notes/Reused.md",
+          requestId: "reused-2",
+        });
+        const taken = (await deleted()).find((row) => row.objectId === first)!;
+        expect(taken.blocked).toBe("path-exists");
+        expect(await restore(taken)).toMatchObject({ ok: false, refusal: "path-exists" });
+        await phoneDelete("notes/Reused.md", second.objectId);
+        const free = (await deleted()).filter((row) => /reused/iu.test(row.path));
+        expect(free.map((row) => [row.objectId, row.blocked])).toEqual([
+          [second.objectId, undefined],
+          [first, undefined],
+        ]);
+        expect(await restore(free[1]!)).toMatchObject({ ok: true, objectId: first });
+        expect(await text("notes/reused.md")).toContain("First page");
+
+        // Inside a dataset nothing can be restored here, so nothing is offered.
+        await pull();
+        await write("data/note.md", "In a dataset\n");
+        await push();
+        await remove("data/note.md");
+        await write("data/dataset.json", "{}\n");
+        await push();
+        expect((await deleted()).map((row) => row.path)).not.toContain("data/note.md");
+
+        // Older history from before a stream reset is out of the server's reach, so it isn't offered.
+        stack.storage.db
+          .prepare(
+            "UPDATE sync_relay_workspaces SET epoch_log_floor = (SELECT MAX(relay_seq) FROM sync_relay_log) WHERE workspace_id = ?",
+          )
+          .run(WORKSPACE);
+        expect(
+          stack.storage.accountDeletedPageRows({ workspaceId: WORKSPACE, before: 1e9, limit: 50 }),
+        ).toEqual([]);
       },
       4 * REAL_DAEMON_DEADLINE_MS,
     );

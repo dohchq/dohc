@@ -570,6 +570,38 @@ export function objectMoment(
   return row ? rowToObjectMomentRow(row) : null;
 }
 
+/**
+ * The object's latest moment in main, with the authors its log row records. `admitted` says they are the relay's own
+ * record of who wrote it, not what the row's writer sent.
+ */
+export function latestMainMoment(
+  storage: StorageContext,
+  workspaceId: string,
+  objectId: string,
+): { momentId: string; path: string | null; authors: unknown; admitted: boolean } | null {
+  const row = storage.db
+    .prepare(
+      `SELECT m.moment_id, m.path, COALESCE(l.admitted_author_snapshot_json,
+           CASE WHEN json_valid(l.payload_json) THEN json_extract(l.payload_json, '$.authors') END) AS authors,
+           l.admitted_author_snapshot_json IS NOT NULL AS admitted
+         FROM sync_relay_object_moments m LEFT JOIN sync_relay_log l ON l.relay_seq = m.relay_seq
+         WHERE m.workspace_id = ? AND m.object_id = ? AND m.version_id = 'main'
+         ORDER BY m.relay_seq DESC LIMIT 1`,
+    )
+    .get(workspaceId, objectId);
+  if (!row) return null;
+  let authors: unknown = null;
+  try {
+    authors = typeof row.authors === "string" ? JSON.parse(row.authors) : null;
+  } catch {}
+  return {
+    momentId: String(row.moment_id),
+    path: typeof row.path === "string" ? row.path : null,
+    authors,
+    admitted: row.admitted === 1,
+  };
+}
+
 export function hostedSeedSource(
   storage: Pick<SyncRelayStorage, "objectMoment" | "currentFileBlobSha256">,
   document: { workspaceId: string; objectId: string; path: string },

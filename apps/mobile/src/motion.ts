@@ -11,6 +11,8 @@ export const MOVE_MS = 160;
 
 /** The desktop's settle curve, shared by toasts and landed cues. */
 export const EASE_SETTLE = Easing.bezier(0.2, 0.8, 0.3, 1);
+/** `EASE_SETTLE` for a CSS animation. */
+export const EASE_SETTLE_CSS = cubicBezier(0.2, 0.8, 0.3, 1);
 
 /**
  * A critically damped spring that arrives without overshoot. Reanimated reads `duration` as the perceived duration and

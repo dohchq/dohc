@@ -2,7 +2,7 @@ import { chatWords } from "@dohc/interface-words/notices";
 import { useEffect, useState, type ReactNode } from "react";
 import { View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
-import { sampleCanvasOps } from "../canvas/sample";
+import { changingCanvasOps, sampleCanvasOps } from "../canvas/sample";
 import {
   createSampleOutbox,
   createSampleWakes,
@@ -12,6 +12,7 @@ import {
 import { createDraftStore } from "../conversation/drafts";
 import { createUnsentCaptures } from "../home/unsentCapture";
 import { demoMode } from "../demo";
+import { createAgentStates } from "../agents/agentState";
 import { createSampleNoticeStore, createSampleQuestions } from "../notices/sample";
 import type { PageDrafts } from "../pages/pageDrafts";
 import { SharedText } from "../../modules/capture-shortcut";
@@ -47,14 +48,15 @@ const nothing = () => undefined;
 
 const data = createSampleWorkspace(demoMode);
 
+const canvasOps = demoMode === "canvas-changes" ? changingCanvasOps(Date.now) : sampleCanvasOps;
+
 const signIn: SignIn = {
   origin: sampleScope.origin,
   userId: sampleScope.accountId,
   email: "you@sample.dohc.invalid",
   client: createSampleClient(
     sampleScope.origin,
-    (name, args) =>
-      data.ops(name, args) ?? samplePageOps(name, args) ?? sampleCanvasOps(name, args),
+    (name, args) => data.ops(name, args) ?? samplePageOps(name, args) ?? canvasOps(name, args),
     createSampleRelay(sampleScope.workspaceId),
   ),
   accountName: () => Promise.resolve(chatWords.you),
@@ -81,7 +83,12 @@ const status: AccountStatus = {
   choosingWorkspace: false,
 };
 
-const sampleStores = (sampleOutbox = createSampleOutbox(demoMode)): AccountStores => ({
+const sampleStores = (
+  sampleOutbox = createSampleOutbox(demoMode),
+  notices = createSampleNoticeStore(demoMode),
+  questions = createSampleQuestions(demoMode, sampleOutbox),
+  wakes = createSampleWakes(demoMode),
+): AccountStores => ({
   account: inert("account"),
   signIn,
   // A read never shows the sample outbox's messages, so there's nothing to hand off.
@@ -90,9 +97,17 @@ const sampleStores = (sampleOutbox = createSampleOutbox(demoMode)): AccountStore
   captureQueue: createCaptureQueue({ store: createKeptDatabase() }),
   sharedText: createSharedText(SharedText),
   data,
-  notices: createSampleNoticeStore(demoMode),
-  questions: createSampleQuestions(demoMode, sampleOutbox),
-  wakes: createSampleWakes(demoMode),
+  notices,
+  questions,
+  wakes,
+  agents: createAgentStates({
+    workspaceId: sampleScope.workspaceId,
+    scope: sampleScope,
+    wakes,
+    questions,
+    notices,
+    outbox: sampleOutbox,
+  }),
   runner: inert("app runner"),
   apps: null,
   collections: null,
@@ -127,6 +142,7 @@ const sampleStores = (sampleOutbox = createSampleOutbox(demoMode)): AccountStore
 
 export function SampleAccount({ children }: { children: ReactNode }) {
   const [stores] = useState(() => sampleStores());
+  useEffect(() => stores.agents?.start(), [stores]);
   const { captureQueue, sharedText } = stores;
   useEffect(() => {
     const account = { state: () => status.state, subscribe: () => nothing };
