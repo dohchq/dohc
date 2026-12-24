@@ -14,6 +14,7 @@ function answer(r) {
   if (r.method === 'check-markdown-witness') {
     const keys = Object.keys(r).sort();
     if (JSON.stringify(keys) !== JSON.stringify(['id', 'method', 'projectionSha256', 'source', 'sourceSha256'].sort())) process.exit(20);
+    if (mode.startsWith('witness-crash-until-') && Date.now() < Number(mode.slice(20))) return process.exit(17);
     if (mode === 'witness-over-cap') {
       const header = frame(1, 0, Buffer.alloc(0)); header.writeUInt32LE(65537, 8);
       return process.stdout.write(header);

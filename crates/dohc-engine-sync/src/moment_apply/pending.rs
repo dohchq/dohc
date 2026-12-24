@@ -266,7 +266,7 @@ fn settle(
             envelope,
             &payload,
             search_policy,
-            MomentApplyMode::Ordinary(tails, None),
+            MomentApplyMode::Ordinary(tails, NoteCheck::reporting(None)),
             false,
             None,
             None,

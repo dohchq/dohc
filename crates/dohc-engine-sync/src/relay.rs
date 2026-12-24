@@ -3795,17 +3795,29 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             Some(relay_namespace),
             faults,
             leases,
-        )? {
-            Applying::Done(pass) => *pass,
-            Applying::Suspended(pending) => {
+        ) {
+            Ok(Applying::Done(pass)) => *pass,
+            Ok(Applying::Suspended(pending)) => {
                 self.continuation
                     .keep(workspace_id, Fetched::Hosted(fetch), progress);
                 return Err(RelayError::ValidationPending(pending));
             }
-            Applying::Checking(check) => {
+            Ok(Applying::Checking(check)) => {
                 self.continuation
                     .keep(workspace_id, Fetched::Hosted(fetch), progress);
                 return Err(self.local(check));
+            }
+            Err(error) => {
+                if self
+                    .pending_preparation
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .is_some()
+                {
+                    self.continuation
+                        .keep(workspace_id, Fetched::Hosted(fetch), progress);
+                }
+                return Err(error);
             }
         };
         let HostedFetch {
@@ -4347,6 +4359,7 @@ impl<T: RelayTransport> RelaySyncClient<T> {
             archived_protected: Vec::new(),
             unadmitted_bases,
             reader: Default::default(),
+            check_failed: false,
         }
     }
 
@@ -4361,6 +4374,40 @@ impl<T: RelayTransport> RelaySyncClient<T> {
     /// configuration names one.
     #[allow(clippy::too_many_arguments)]
     fn apply_pulled(
+        &self,
+        store: &mut EngineStore,
+        cache: &mut dohc_engine_collab::WriterDocCache,
+        workspace_id: &str,
+        identity: &crate::SyncIdentity,
+        queued: &[ReplicationEnvelope],
+        ordered: &[ReplicationEnvelope],
+        progress: &mut ApplyProgress,
+        relay_namespace: Option<&str>,
+        faults: &dyn FaultInjector,
+        leases: &dyn crate::LeaseProbe,
+    ) -> Result<Applying, RelayError> {
+        cache.pass_check_failed = Some(progress.check_failed.into());
+        let applying = self.apply_pulled_ops(
+            store,
+            cache,
+            workspace_id,
+            identity,
+            queued,
+            ordered,
+            progress,
+            relay_namespace,
+            faults,
+            leases,
+        );
+        progress.check_failed = cache
+            .pass_check_failed
+            .take()
+            .is_some_and(|failed| failed.get());
+        applying
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn apply_pulled_ops(
         &self,
         store: &mut EngineStore,
         cache: &mut dohc_engine_collab::WriterDocCache,
@@ -4408,6 +4455,11 @@ impl<T: RelayTransport> RelaySyncClient<T> {
                 return Ok(Applying::Checking(check));
             }
             p.recovering = false;
+            if p.reader.failed()
+                && let Some(failed) = &cache.pass_check_failed
+            {
+                failed.set(true);
+            }
         }
         while !p.rounds_done {
             while let Some(&index) = p.round.get(p.next) {
@@ -7917,6 +7969,8 @@ struct ApplyProgress {
     unadmitted_bases: crate::ydoc_apply::UnadmittedBases,
     /// What the pass's recoveries learned from the reader.
     reader: crate::moment_apply::open_artifacts::ReaderWait,
+    /// Whether the reader failed a check of a note this pass applied.
+    check_failed: bool,
 }
 
 enum Applying {
