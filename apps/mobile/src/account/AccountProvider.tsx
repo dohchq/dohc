@@ -1,4 +1,5 @@
 import { accountWords } from "@dohc/interface-words/account";
+import { signInUserAgent } from "@dohc/interface-words/devices";
 import { fetch } from "expo/fetch";
 import { StatusBar } from "expo-status-bar";
 import {
@@ -179,6 +180,14 @@ export function AccountProvider({ children }: { children: ReactNode }) {
     createAccount({
       store: secureSignInStore,
       fetch,
+      userAgent: signInUserAgent(
+        "dohc-phone",
+        Platform.OS === "android"
+          ? "Android"
+          : Platform.OS === "ios" && Platform.isPad
+            ? "iPad"
+            : "iPhone",
+      ),
       onSignOut: teardown.signOut(async (leave, ending) => {
         clearBinaryFileCache();
         await captureQueue.holdForSignOut();

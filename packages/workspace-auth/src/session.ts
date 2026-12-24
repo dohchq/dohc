@@ -132,6 +132,8 @@ export interface AccountSessionSummary {
   createdAtMs: number;
   /** The client's user agent when it signed in; null when it sent none. */
   userAgent: string | null;
+  /** What signed in, as the server recorded it. Null when the row's kind is not one the server issues. */
+  clientKind: SessionKind | null;
 }
 
 export interface AccountSessions {
@@ -167,13 +169,21 @@ export interface StoredAccountSession {
   clientKind: SessionKind | null;
 }
 
+const storedKind = (kind: string): SessionKind | null =>
+  kind === "phone" || kind === "desktop" || kind === "browser" ? kind : null;
+
 // Reads Better Auth's session table directly, because its own list returns every session's token.
 export function createPostgresAccountSessions(pool: Pool, turns?: SignInTurns): AccountSessions {
   return {
     async list(userId) {
       const read = () =>
-        pool.query<{ id: string; createdAt: Date; userAgent: string | null }>(
-          'select "id", "createdAt", "userAgent" from "session" where "userId" = $1 and "expiresAt" > now() order by "createdAt" desc, "id"',
+        pool.query<{
+          id: string;
+          createdAt: Date;
+          userAgent: string | null;
+          clientKind: string;
+        }>(
+          'select "id", "createdAt", "userAgent", "clientKind" from "session" where "userId" = $1 and "expiresAt" > now() order by "createdAt" desc, "id"',
           [userId],
         );
       const result = await (turns ? turns.read(read) : read());
@@ -181,6 +191,7 @@ export function createPostgresAccountSessions(pool: Pool, turns?: SignInTurns): 
         sessionId: row.id,
         createdAtMs: row.createdAt.getTime(),
         userAgent: row.userAgent || null,
+        clientKind: storedKind(row.clientKind),
       }));
     },
     async revoke({ userId, callerSessionId, sessionId }) {
@@ -218,12 +229,7 @@ export function createPostgresAccountSessions(pool: Pool, turns?: SignInTurns): 
           {
             userId: row.userId,
             expiresAtMs: row.expiresAt.getTime(),
-            clientKind:
-              row.clientKind === "phone" ||
-              row.clientKind === "desktop" ||
-              row.clientKind === "browser"
-                ? row.clientKind
-                : null,
+            clientKind: storedKind(row.clientKind),
           },
         ]),
       );

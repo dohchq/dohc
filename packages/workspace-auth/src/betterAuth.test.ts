@@ -593,12 +593,13 @@ describeWithPostgres("an account's sessions", () => {
     const phone = await signIn(email, "dohc-mobile/1");
     const listed = await createPostgresAccountSessions(pool).list(user.id);
     expect(listed.map((session) => Object.keys(session).sort())).toEqual([
-      ["createdAtMs", "sessionId", "userAgent"],
-      ["createdAtMs", "sessionId", "userAgent"],
+      ["clientKind", "createdAtMs", "sessionId", "userAgent"],
+      ["clientKind", "createdAtMs", "sessionId", "userAgent"],
     ]);
     expect(new Set(listed.map((session) => session.userAgent))).toEqual(
       new Set(["dohc-desktop/1", "dohc-mobile/1"]),
     );
+    expect(listed.map((session) => session.clientKind)).toEqual(["browser", "browser"]);
     expect(JSON.stringify(listed)).not.toContain(desktop.token);
     expect(JSON.stringify(listed)).not.toContain(phone.token);
   });

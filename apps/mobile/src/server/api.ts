@@ -1,3 +1,4 @@
+import type { SignInKind } from "@dohc/interface-words/devices";
 import { isAgentHue, type AgentHue } from "@dohc/workspace-contracts/agent-hues";
 import type { z } from "zod";
 import { ServerError, type ServerClient } from "./client";
@@ -176,6 +177,8 @@ export interface AccountSession {
   readonly createdAtMs: number;
   /** What the device reported when it signed in, or null when it reported nothing. */
   readonly client: string | null;
+  /** What signed in, or null from a server that doesn't say. */
+  readonly kind: SignInKind | null;
   /** The session this request was made with. */
   readonly current: boolean;
 }
@@ -193,6 +196,10 @@ export function listSessions(client: ServerClient): Promise<AccountSession[]> {
             sessionId: item.sessionId,
             createdAtMs: item.createdAtMs,
             client: item.client,
+            kind:
+              item.kind === "phone" || item.kind === "desktop" || item.kind === "browser"
+                ? item.kind
+                : null,
             current: item.current,
           }
         : null,

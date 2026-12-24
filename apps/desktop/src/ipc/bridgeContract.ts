@@ -4735,6 +4735,36 @@ export const CloudAccountUsageResult = z.discriminatedUnion("status", [
 ]);
 export type CloudAccountUsageResult = z.infer<typeof CloudAccountUsageResult>;
 
+// One of the account's sign-ins, as its server lists it. It never carries a token.
+export const AccountDevice = z.object({
+  sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u),
+  createdAtMs: z.number().int().nonnegative(),
+  client: z.string().max(1024).nullable(),
+  // Null from a server older than this field.
+  kind: z.enum(["phone", "desktop", "browser"]).nullable().catch(null),
+  current: z.boolean(),
+});
+export type AccountDevice = z.infer<typeof AccountDevice>;
+
+// Both requests name the account the window shows, so an answer or a removal never crosses to another one.
+export const AccountDevicesRequest = z.object({ sessionKey: z.string().min(1) }).strict();
+export type AccountDevicesRequest = z.infer<typeof AccountDevicesRequest>;
+export const AccountDevicesResult = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("signed-out") }),
+  z.object({ status: z.literal("unavailable") }),
+  z.object({ status: z.literal("available"), devices: z.array(AccountDevice) }),
+]);
+export type AccountDevicesResult = z.infer<typeof AccountDevicesResult>;
+
+export const AccountDeviceRemoveRequest = AccountDevicesRequest.extend({
+  sessionId: AccountDevice.shape.sessionId,
+}).strict();
+export type AccountDeviceRemoveRequest = z.infer<typeof AccountDeviceRemoveRequest>;
+export const AccountDeviceRemoveResult = z.object({
+  status: z.enum(["removed", "not-removed", "signed-out"]),
+});
+export type AccountDeviceRemoveResult = z.infer<typeof AccountDeviceRemoveResult>;
+
 // Set while the handoff is a canvas invitation rather than a share link.
 const CanvasInvitationHandoff = z
   .object({
@@ -9892,6 +9922,23 @@ export const serverAccountOperations = {
     channel: "desktop:cloud-account-usage",
     payload: z.object({}).strict(),
     result: CloudAccountUsageResult,
+    guard: "trusted-sender",
+  },
+  // Where the account is signed in, and ending one of those sign-ins.
+  listAccountDevices: {
+    capabilityId: "account.devices.list",
+    scope: "device",
+    channel: "desktop:list-account-devices",
+    payload: AccountDevicesRequest,
+    result: AccountDevicesResult,
+    guard: "trusted-sender",
+  },
+  removeAccountDevice: {
+    capabilityId: "account.devices.remove",
+    scope: "device",
+    channel: "desktop:remove-account-device",
+    payload: AccountDeviceRemoveRequest,
+    result: AccountDeviceRemoveResult,
     guard: "trusted-sender",
   },
   // Homes this account owns on its server that this computer hasn't opened.

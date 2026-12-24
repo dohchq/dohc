@@ -179,7 +179,7 @@ function SettingsScreen() {
       <SettingsGroup title={accountWords.access} inset={58}>
         <SettingsLinkRow
           icon={Smartphone}
-          title={accountWords.sessions}
+          title={accountWords.signedInDevices}
           onPress={() => router.push("/settings-sessions")}
         />
         <SettingsLinkRow
