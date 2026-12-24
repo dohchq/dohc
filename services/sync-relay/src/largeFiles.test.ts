@@ -107,6 +107,46 @@ async function synced(options: OpenSyncRelayStorageOptions = {}) {
   return f;
 }
 
+/** A version that names `content` and then a small file at one path, and its share with each access. */
+async function versionWithTwoFilesAtOneName(
+  h: Awaited<ReturnType<typeof home>>["h"],
+  now: Awaited<ReturnType<typeof home>>["now"],
+  sent: string,
+  objectId: string | undefined,
+  content: string,
+) {
+  for (const small of ["note", "cut"]) await putBlob(h, OWNER, HOME, small);
+  const row = (objectId: string | undefined, blobSha256: string) => ({
+    path: "docs/clip.mov",
+    objectId,
+    blobSha256,
+    contentKind: "binary",
+    updatedAtMs: 1,
+    latestMomentId: `${objectId}-0`,
+    metadata: {},
+  });
+  const first = row(objectId, content);
+  const rows = [{ ...first, path: undefined }, first];
+  const second = row("note", sha256Hex("note"));
+  const version = { versionId: "copy", name: "Copy", kind: "named", createdAtMs: 1 };
+  const begins = sent === "same" ? [[...rows, second]] : [rows, [second]];
+  for (const [originSeq, forkSnapshots] of begins.entries()) {
+    const op = { ...logOp("version.create", { ...version, forkSnapshots }), originSeq };
+    const response = await now.append([op], "origin-b");
+    expect(response.status, await response.clone().text()).toBe(200);
+  }
+  const shares = new Map<string, string>();
+  for (const access of ["view", "edit"]) {
+    const recipient = { recipientUserId: `copy-${access}`, versionId: "copy" };
+    shares.set(
+      access,
+      await createShare(h, OWNER, HOME, { ...recipient, paths: ["docs"], access }),
+    );
+  }
+  return (access: "view" | "edit", path: string) =>
+    h(request(`copy-${access}`, `/sync/shares/${shares.get(access)}${path}`));
+}
+
 /** What `docs` holds now without its large files, as a share shows it. */
 function smallFiles(storage: Awaited<ReturnType<typeof testStorage>>) {
   const { db } = storage as unknown as { db: SqliteDb };
@@ -768,54 +808,38 @@ describe("access", () => {
   );
 
   it.each([
-    ["same", "with", "is"],
-    ["later", "with", "is"],
-    ["same", "without", "is"],
-    ["later", "without", "is"],
-    ["same", "with", "was"],
-    ["later", "with", "was"],
+    ["same", "is large", "video", file.sha256],
+    ["later", "is large", "video", file.sha256],
+    ["same", "is large, without its id", undefined, file.sha256],
+    ["later", "is large, without its id", undefined, file.sha256],
+    ["same", "was large", "video", sha256Hex("cut")],
+    ["later", "was large", "video", sha256Hex("cut")],
+    ["same", "was never large", "clip", sha256Hex("cut")],
+    ["later", "was never large", "clip", sha256Hex("cut")],
   ])(
-    "shares no other file that a version names where one is or was large (%s operation, %s its id, %s)",
-    async (sent, id, large) => {
+    "shares no second file that a version names where it has one (%s operation, the first %s)",
+    async (sent, _, objectId, content) => {
       const { h, now } = await synced();
-      for (const small of ["note", "cut"]) await putBlob(h, OWNER, HOME, small);
-      const row = (objectId: string | undefined, blobSha256: string) => ({
-        path: "docs/clip.mov",
-        objectId,
-        blobSha256,
-        contentKind: "binary",
-        updatedAtMs: 1,
-        latestMomentId: `${objectId}-0`,
-        metadata: {},
-      });
-      const content = large === "is" ? file.sha256 : sha256Hex("cut");
-      const film = row(id === "with" ? "video" : undefined, content);
-      const note = row("note", sha256Hex("note"));
-      const rows = [{ ...film, path: undefined }, film];
-      const version = { versionId: "copy", name: "Copy", kind: "named", createdAtMs: 1 };
-      const begins = sent === "same" ? [[...rows, note]] : [rows, [note]];
-      for (const [originSeq, forkSnapshots] of begins.entries()) {
-        const op = { ...logOp("version.create", { ...version, forkSnapshots }), originSeq };
-        const response = await now.append([op], "origin-b");
-        expect(response.status, await response.clone().text()).toBe(200);
-      }
-      for (const access of ["view", "edit"]) {
-        const share = await createShare(h, OWNER, HOME, {
-          recipientUserId: `copy-${access}`,
-          paths: ["docs"],
-          access,
-          versionId: "copy",
-        });
-        const get = (path: string) => h(request(`copy-${access}`, `/sync/shares/${share}${path}`));
-        const { ops } = await json(await get("/log?since=0"));
-        const shown = filesFromLog(ops as RelayOp[]).map(({ path }) => path);
-        expect(shown).toEqual(large === "is" ? [] : ["docs/clip.mov"]);
+      const get = await versionWithTwoFilesAtOneName(h, now, sent, objectId, content);
+      const isLarge = content === file.sha256;
+      for (const access of ["view", "edit"] as const) {
+        const { ops } = await json(await get(access, "/log?since=0"));
+        const shown = filesFromLog(ops as RelayOp[]).map(({ blobSha256 }) => blobSha256);
+        expect(shown).toEqual(isLarge ? [] : [content]);
         expect(JSON.stringify(ops)).not.toContain(sha256Hex("note"));
-        expect((await get(`/blobs/${sha256Hex("note")}`)).status).toBe(404);
-        expect((await get(`/blobs/${sha256Hex("cut")}`)).status).toBe(large === "is" ? 404 : 200);
+        expect((await get(access, `/blobs/${sha256Hex("note")}`)).status).toBe(404);
+        expect((await get(access, `/blobs/${content}`)).status).toBe(isLarge ? 404 : 200);
       }
     },
   );
+
+  it("leaves nothing out of a version in a home without large files", async () => {
+    const { h, now } = await home();
+    const content = sha256Hex("cut");
+    const get = await versionWithTwoFilesAtOneName(h, now, "later", "clip", content);
+    const { ops } = await json(await get("edit", "/log?since=0"));
+    expect(JSON.stringify(ops)).toContain(sha256Hex("note"));
+  });
 
   it("goes on sharing a version's small file after the file became large elsewhere", async () => {
     const { h, storage, write } = await shared();
