@@ -411,6 +411,20 @@ describe("a file the owner moves into a canvas before sharing it", () => {
       await h.stays("part-of", menuBack);
     });
 
+    it("doesn't make the folder it came from again once that is deleted or a file", async () => {
+      const h = await home(`${folder}/Menu.md`);
+      h.sharesNow.mockImplementationOnce(async () => {
+        await rm(join(h.rootPath, "Trips"), { recursive: true });
+        return shares();
+      });
+      expect(await h.move(menuBack)).toEqual({ stays: "changed" });
+      await h.stays("changed", menuBack);
+      expect(h.has("Trips")).toBe(false);
+      await h.write("Trips", "Now a file.");
+      await h.stays("changed", menuBack);
+      expect(h.has(`${folder}/Menu.md`)).toBe(true);
+    });
+
     it("leaves another canvas's sketch in any letter case, and moves an ordinary one", async () => {
       const sketch = `${canvasFolder(OTHER)}/drawing-${OTHER}.EXCALIDRAW`;
       await (await home(sketch)).stays("other-sketch");
@@ -510,10 +524,13 @@ describe("a file the owner moves into a canvas before sharing it", () => {
 
     it("is as old as the question, however long the server took", async () => {
       const h = await home();
-      h.sharesNow.mockImplementationOnce(async () => {
+      const slow = async () => {
         later(6_000);
         return shares();
-      });
+      };
+      h.sharesNow.mockImplementationOnce(slow);
+      expect(await h.check()).toBe("unchecked");
+      h.sharesNow.mockImplementationOnce(slow);
       expect(await h.move()).toEqual({ stays: "unchecked" });
       expect(h.has("Trips/Menu.md")).toBe(true);
     });

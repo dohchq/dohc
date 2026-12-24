@@ -1,5 +1,5 @@
 import { lstat, readdir, readFile } from "node:fs/promises";
-import { basename, join, posix } from "node:path";
+import { basename, dirname, join, posix } from "node:path";
 import type { RosterListing } from "@dohc/automation-executor/roster-listing";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { prepareVisibilityPolicy } from "@dohc/security-contract/visibility-policy";
@@ -114,14 +114,15 @@ function serverSays(
   listing: RosterListing | null,
   canvasId: string,
 ): (file: CanvasFile, place: Place) => CanvasFileStay | null {
+  if (!listing || listing.grants === null) return () => "unchecked";
+  const folders = listing.canvasListFolders;
   let index: ReturnType<typeof grantedIndex>;
   try {
-    index = grantedIndex(listing!);
+    index = grantedIndex(listing);
   } catch {
-    // No answer, or a share dohc can't read, which could be anyone's.
+    // A share dohc can't read could be anyone's.
     return () => "unchecked";
   }
-  const folders = (listing as { canvasListFolders?: readonly string[] }).canvasListFolders;
   // By the selectors alone, so a share of a path that holds nothing counts.
   const opens = (path: string) => index.forPath({ versionId: null, path }).length > 0;
   const canvasOpens = opens(marker(canvasId));
@@ -190,6 +191,9 @@ export function createCanvasFileMoves<Event, W extends Workspace>(dependencies: 
       label: "Move destination",
       access: "entry",
     });
+    // A folder deleted since isn't made again.
+    const parent = await lstat(dirname(target.resolvedAbsolute)).catch(() => null);
+    if (!parent?.isDirectory()) return "changed";
     if (await lstat(target.resolvedAbsolute).catch(absentAsNull)) return "name-taken";
     // As the disk spells them, which is how a share names them.
     const place = await prepareWorkspaceMove(rootPath, path, spelled);
@@ -233,6 +237,14 @@ export function createCanvasFileMoves<Event, W extends Workspace>(dependencies: 
     );
   }
 
+  /** What the server says now. An answer that took too long says nothing. */
+  async function askServer(workspaceId: string, canvasId: string) {
+    const askedAtMs = performance.now();
+    const fresh = () => performance.now() - askedAtMs <= ANSWER_GOOD_FOR_MS;
+    const listing = await dependencies.sharesNow(workspaceId).catch(() => null);
+    return { says: serverSays(fresh() ? listing : null, canvasId), fresh };
+  }
+
   const stops = new Map<string, () => void>();
   return {
     /** For each file, null when it can move now, or why it stays. */
@@ -242,13 +254,8 @@ export function createCanvasFileMoves<Event, W extends Workspace>(dependencies: 
     ): Promise<(CanvasFileStay | null)[]> {
       const found = await places(workspace, canvasId, files);
       if (found.every((place) => typeof place === "string")) return found;
-      const answer = serverSays(
-        await dependencies.sharesNow(workspace.workspaceId).catch(() => null),
-        canvasId,
-      );
-      return found.map((place, n) =>
-        typeof place === "string" ? place : answer(files[n]!, place),
-      );
+      const { says } = await askServer(workspace.workspaceId, canvasId);
+      return found.map((place, n) => (typeof place === "string" ? place : says(files[n]!, place)));
     },
 
     async move(
@@ -258,7 +265,7 @@ export function createCanvasFileMoves<Event, W extends Workspace>(dependencies: 
       const { workspaceId, canvasId, moveId, file } = input;
       let why: CanvasFileStay | null = null;
       let stopped = false;
-      let cleared: (Place & { askedAtMs: number }) | null = null;
+      let cleared: (Place & { fresh: () => boolean }) | null = null;
       // The move carries an error only as words, so the reason stays here.
       const refuse = (reason: CanvasFileStay | null) => {
         why = stopped ? "stopped" : reason;
@@ -286,18 +293,16 @@ export function createCanvasFileMoves<Event, W extends Workspace>(dependencies: 
               before: async (workspace) => {
                 const now = await place(workspace as W);
                 await saved(true);
-                const askedAtMs = performance.now();
-                const listing = await dependencies.sharesNow(workspaceId).catch(() => null);
-                refuse(serverSays(listing, canvasId)(file, now));
-                cleared = { ...now, askedAtMs };
+                const { says, fresh } = await askServer(workspaceId, canvasId);
+                refuse(says(file, now));
+                cleared = { ...now, fresh };
               },
               admit: async (workspace) => {
                 await saved(false);
                 const now = await place(workspace as W);
                 // The answer is about these paths, and only while it is new. Its age comes last.
                 if (now.from !== cleared?.from || now.to !== cleared.to) refuse("changed");
-                const age = performance.now() - cleared!.askedAtMs;
-                refuse(age > ANSWER_GOOD_FOR_MS ? "unchecked" : null);
+                refuse(cleared!.fresh() ? null : "unchecked");
               },
             },
           ),
