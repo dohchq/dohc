@@ -18,6 +18,8 @@ const on = (generation: number) => ({
 function fakeNative(initial: Permission = "undetermined") {
   let permission = initial;
   let token = TOKEN;
+  let fetches = 0;
+  let asking: Promise<void> = Promise.resolve();
   const asked: Permission[] = [];
   const tokenListeners = new Set<(token: string) => void>();
   const announce = () => {
@@ -27,11 +29,13 @@ function fakeNative(initial: Permission = "undetermined") {
     permission: async () => permission,
     ask: async () => {
       asked.push(permission);
+      await asking;
       if (permission === "undetermined") permission = "granted";
       return permission;
     },
     // As expo-notifications on iOS: each fetch registers again, and the registration announces the token.
     token: async () => {
+      fetches += 1;
       announce();
       return token;
     },
@@ -43,6 +47,9 @@ function fakeNative(initial: Permission = "undetermined") {
   return {
     native,
     asked,
+    fetches: () => fetches,
+    holdAsk: (until: Promise<void>) => (asking = until),
+    deny: () => (permission = "denied"),
     newToken(next: string) {
       token = next;
       announce();
@@ -50,11 +57,24 @@ function fakeNative(initial: Permission = "undetermined") {
   };
 }
 
-function setup(options: { disk?: KeptDisk; permission?: Permission } = {}) {
+function setup(
+  options: {
+    disk?: KeptDisk;
+    permission?: Permission;
+    tokenError?: Error;
+    onWorkspaceMissing?: () => void;
+  } = {},
+) {
   const server = testServer();
   const disk = options.disk ?? keptDisk();
   const store = disk.launch();
   const device = fakeNative(options.permission);
+  if (options.tokenError) {
+    const err = options.tokenError;
+    device.native.token = async () => {
+      throw err;
+    };
+  }
   let current = true;
   const signIn: SignIn = {
     origin: OWNER.origin,
@@ -74,6 +94,7 @@ function setup(options: { disk?: KeptDisk; permission?: Permission } = {}) {
     store,
     native: device.native,
     environment: "production",
+    onWorkspaceMissing: options.onWorkspaceMissing,
   });
   const end = () => (current = false);
   return { server, disk, store, device, alerts, end };
@@ -136,6 +157,20 @@ describe("alerts", () => {
     expect(await readRegistration(store, OWNER)).toMatchObject({ alerts: false, generation: null });
   });
 
+  it("show when the system denies them, and remove the binding until it allows them", async () => {
+    const { server, store, device, alerts } = setup({ permission: "granted" });
+    await saveRegistration(store, OWNER, true, 4);
+    device.deny();
+    server.on("GET", PATH, on(4));
+    server.on("DELETE", PATH, off);
+    alerts.sync();
+    expect(await ready(alerts)).toMatchObject({ on: false, denied: true });
+    expect(server.paths().filter((p) => p.endsWith(PATH))).toEqual([
+      `GET ${PATH}`,
+      `DELETE ${PATH}`,
+    ]);
+  });
+
   it("bind again only when the token, the generation or the server's binding changed", async () => {
     const { server, device, store, alerts } = setup({ permission: "granted" });
     await saveRegistration(store, OWNER, true, 1);
@@ -171,6 +206,20 @@ describe("alerts", () => {
       token: "cd".repeat(32),
       environment: "production",
     });
+  });
+
+  it("save nothing once the sign-in ends during the prompt", async () => {
+    const { server, store, device, alerts, end } = setup();
+    server.on("GET", PATH, off);
+    await alerts.sync();
+    const prompt = deferred<void>();
+    device.holdAsk(prompt.promise);
+    alerts.turnOn();
+    await vi.waitFor(() => expect(device.asked).toHaveLength(1));
+    end();
+    prompt.resolve();
+    await store.transaction(async () => undefined);
+    expect(await readRegistration(store, OWNER)).toBeNull();
   });
 });
 
