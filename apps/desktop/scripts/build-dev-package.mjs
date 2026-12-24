@@ -74,7 +74,13 @@ export async function buildDevPackage({
   for (const [name, asset] of builtins.files)
     await writeFile(join(destination, "builtins", name), asset.bytes);
   // npm leaves a nested node_modules out of a package, so its manifest lists these instead.
-  for (const extra of ["node_modules", "manifest.json", "automation-worker.mjs"])
+  // main.mjs holds the Collection compiler, and nothing here runs automations.
+  for (const extra of [
+    "node_modules",
+    "manifest.json",
+    "automation-worker.mjs",
+    "dataset-compiler.mjs",
+  ])
     await rm(join(destination, "runtime", extra), { recursive: true, force: true });
 
   const { metafile } = await esbuild.build({

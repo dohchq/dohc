@@ -1,4 +1,14 @@
-import { cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, writeFile } from "node:fs/promises";
+import {
+  cp,
+  mkdir,
+  mkdtemp,
+  readFile,
+  readdir,
+  realpath,
+  rm,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -87,7 +97,7 @@ it("checks an app, runs its operations in order, and removes its records", async
   expect(await readdir(temporary)).toEqual([]);
   // The check only read the app.
   expect((await readdir(root)).sort()).toEqual(["personal-control-tower", "temporary"]);
-}, 60_000);
+}, 120_000); // The first build also bundles the app kit.
 
 it("fails a check whose operation fails, and says what the code threw", async () => {
   await edit("expenses/operations.js", "SELECT id, spent_on", "SELECT id, spent_no");
@@ -146,6 +156,84 @@ it("rebuilds on save at the same link, and starts empty only when the tables cha
   expect(await readdir(temporary)).toEqual([]);
 }, 90_000);
 
+it("notices a folder that was replaced, and says when a save changes nothing", async () => {
+  const dev = start("personal-control-tower", "--json", "--call", "expenses.listExpenses");
+  await dev.next("ready");
+  await rm(join(app, "expenses"), { recursive: true });
+  expect(await dev.next("failed")).toMatchObject({
+    message: expect.stringContaining("personal-control-tower/expenses/dataset.json does not exist"),
+  });
+  await cp(join(EXAMPLE, "expenses"), join(app, "expenses"), { recursive: true });
+  await dev.next("rebuilt");
+  await edit("expenses/operations.js", "LIMIT 200", "LIMIT 100");
+  await dev.next("rebuilt");
+
+  await writeFile(join(app, "notes.md"), "Not part of the app.");
+  await dev.next("unchanged");
+
+  await rm(app, { recursive: true, maxRetries: 10, retryDelay: 100 });
+  await dev.next("failed");
+  await cp(EXAMPLE, app, { recursive: true });
+  await dev.next("rebuilt");
+  await edit("index.tsx", 'title="Control Tower"', 'title="After the folder came back"');
+  await dev.next("rebuilt");
+}, 90_000);
+
+it("removes both stores when it stops while a table change runs the operations again", async () => {
+  const twice = ["--call", "expenses.listExpenses", "--call", "expenses.listExpenses"];
+  const dev = start("personal-control-tower", "--json", ...twice);
+  await dev.next("ready");
+  await edit("expenses/schema.sql", "merchant TEXT NOT NULL", "merchant TEXT NOT NULL UNIQUE");
+  await dev.next("call");
+  dev.stop.abort();
+  expect(await dev.done).toBe(0);
+  expect(await readdir(temporary)).toEqual([]);
+}, 60_000);
+
+it("never passes a check that was stopped", async () => {
+  const twice = ["--call", "expenses.listExpenses", "--call", "expenses.listExpenses"];
+  const check = start("personal-control-tower", "--check", "--json", ...twice);
+  await check.next("call");
+  check.stop.abort();
+  expect(await check.done).toBe(130);
+  expect(await readdir(temporary)).toEqual([]);
+}, 60_000);
+
+it("runs nothing from files that changed while it read them", async () => {
+  const check = start("personal-control-tower", "--check", "--call", "expenses.listExpenses");
+  let saves = 0,
+    checking = true;
+  void check.done.then(() => (checking = false));
+  while (checking) await utimes(join(app, "index.tsx"), ++saves, saves);
+  expect(await check.done).toBe(1);
+  expect(check.lines[0]).toBe(
+    "Not built: A file changed while dohc-dev was reading the app. Run it again.",
+  );
+  expect(check.lines).toHaveLength(2);
+}, 60_000);
+
+it("refuses an app that calls outside services instead of half running it", async () => {
+  const manifest = JSON.parse(await readFile(join(app, "app.publish.json"), "utf8"));
+  await writeFile(
+    join(app, "app.publish.json"),
+    JSON.stringify({
+      ...manifest,
+      external: {
+        fetchRate: {
+          method: "GET",
+          url: "https://api.example.com/v1/rates",
+          secret: { name: "FX_API_KEY", header: "Authorization", prefix: "Bearer " },
+        },
+      },
+    }),
+  );
+  const check = start("personal-control-tower", "--check");
+  expect(await check.done).toBe(1);
+  expect(check.lines[0]).toBe(
+    "Not built: personal-control-tower calls outside services, which dohc-dev can't do. Open this app in dohc.",
+  );
+}, 60_000);
+
 it("stops before building when the port it was given is taken", async () => {
   const other = createServer().listen(0, "127.0.0.1");
   await new Promise((listening) => other.once("listening", listening));
@@ -184,8 +272,9 @@ it("refuses to let an app with a secret key in it reach the internet", async () 
 
 it.each([
   [["one", "two"], "Choose one app folder, not 2."],
-  [["--port", "70000"], '--port needs a number from 1 to 65535, not "70000".'],
-  [["--check", "--port", "80"], "--check opens no link, so it takes no --port."],
+  [["--port", "70000"], '--port needs a number from 1024 to 65535, not "70000".'],
+  [["--port", "80"], '--port needs a number from 1024 to 65535, not "80".'],
+  [["--check", "--port", "4400"], "--check opens no link, so it takes no --port."],
   [["--call", "=1"], "--call needs an operation's name, for example --call listItems."],
   [["--chekc"], "Unknown option '--chekc'."],
 ])("explains what is wrong with %j", (argv, message) => {

@@ -1,14 +1,8 @@
-import { stat } from "node:fs/promises";
-import { resolve } from "node:path";
+import { realpath, stat } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import {
-  checkApp,
-  DEV_DEFAULT_PORT,
-  devFolders,
-  watchApp,
-  type DevCall,
-  type DevEvent,
-} from "./devRunner";
+import { isInside } from "../security/pathContainment";
+import { checkApp, DEV_DEFAULT_PORT, watchApp, type DevCall, type DevEvent } from "./devRunner";
 
 export const DEV_HELP = `Usage: dohc-dev [app folder] [options]
 
@@ -25,7 +19,7 @@ The app folder needs an app.publish.json. Without a folder, dohc-dev uses this o
                          order. With several Collections, use alias.name.
   --check                Build once, load the page, run each --call, then exit.
                          Exits 1 if anything failed. It does not run the page's code.
-  --port <number>        Default: ${DEV_DEFAULT_PORT}, or a free port if that is in use.
+  --port <number>        From 1024. Default: ${DEV_DEFAULT_PORT}, or a free port if that is in use.
   --allow-network        Let the page reach the internet, as an approved app can.
   --json                 Print one JSON object per line.
   --help                 Show this help.
@@ -59,11 +53,9 @@ export function parseDevArgs(argv: readonly string[]) {
   const { values, positionals } = parsed;
   if (positionals.length > 1)
     throw new DevUsageError(`Choose one app folder, not ${positionals.length}.`);
-  if (values.port !== undefined && !/^\d{1,5}$/.test(values.port))
-    throw new DevUsageError(`--port needs a number from 1 to 65535, not "${values.port}".`);
   const port = values.port === undefined ? undefined : Number(values.port);
-  if (port !== undefined && (port < 1 || port > 65_535))
-    throw new DevUsageError(`--port needs a number from 1 to 65535, not "${values.port}".`);
+  if (port !== undefined && !(Number.isInteger(port) && port >= 1024 && port <= 65_535))
+    throw new DevUsageError(`--port needs a number from 1024 to 65535, not "${values.port}".`);
   if (values.check && port !== undefined)
     throw new DevUsageError("--check opens no link, so it takes no --port.");
   const calls = (values.call ?? []).map((text): DevCall => {
@@ -105,6 +97,8 @@ export function describeDevEvent(event: DevEvent): string {
       return event.emptied
         ? `Rebuilt in ${seconds(event.ms)}. The tables changed, so the Collections started empty.`
         : `Rebuilt in ${seconds(event.ms)}.`;
+    case "unchanged":
+      return "Saved. Nothing in the app changed.";
     case "failed":
       return plain(
         event.running
@@ -112,9 +106,11 @@ export function describeDevEvent(event: DevEvent): string {
           : `Not built: ${event.message}`,
       );
     case "call":
-      return event.ok
-        ? `${event.operation}: ${JSON.stringify(event.result)}`
-        : plain(`${event.operation} failed: ${event.message}`);
+      return plain(
+        event.ok
+          ? `${event.operation}: ${JSON.stringify(event.result)}`
+          : `${event.operation} failed: ${event.message}`,
+      );
     case "refused":
       return plain(`The page called ${event.operation}, which failed: ${event.message}`);
     case "crashed":
@@ -126,6 +122,25 @@ export function describeDevEvent(event: DevEvent): string {
         ? `Checked in ${seconds(event.ms)}: the app builds and its page loads. The page's code was not run.`
         : `Check failed after ${seconds(event.ms)}.`;
   }
+}
+
+/** The app's folder and the folder its paths start at: the one above it, unless --root names another. */
+async function devFolders(cwd: string, args: { folder: string; root?: string }) {
+  const real = async (name: string) => {
+    const path = resolve(cwd, name);
+    if (!(await stat(path).catch(() => null))?.isDirectory())
+      throw new DevUsageError(`There is no folder at ${name}.`);
+    return realpath(path);
+  };
+  const folder = await real(args.folder);
+  const root = args.root === undefined ? dirname(folder) : await real(args.root);
+  if (folder === root)
+    throw new DevUsageError(`The app folder must be a folder inside ${root}, not ${root} itself.`);
+  if (!isInside(root, folder))
+    throw new DevUsageError(
+      `${folder} is not inside ${root}. Choose a --root that holds the app folder.`,
+    );
+  return { folder, root };
 }
 
 /** Runs the command and returns its exit code. */
@@ -150,19 +165,8 @@ export async function runDevCommand(
       io.print(DEV_HELP);
       return 0;
     }
-    const folder = resolve(io.cwd, args.folder);
-    for (const [path, name] of [
-      [folder, args.folder],
-      ...(args.root === undefined ? [] : [[resolve(io.cwd, args.root), args.root] as const]),
-    ] as const)
-      if (!(await stat(path).catch(() => null))?.isDirectory())
-        throw new DevUsageError(`There is no folder at ${name}.`);
-    const folders = await devFolders(
-      folder,
-      args.root === undefined ? undefined : resolve(io.cwd, args.root),
-    );
     const options = {
-      ...folders,
+      ...(await devFolders(io.cwd, args)),
       calls: args.calls,
       allowNetwork: args.allowNetwork,
       runtime: io.runtime,
@@ -174,7 +178,8 @@ export async function runDevCommand(
     await watchApp({ ...options, port: args.port });
     return 0;
   } catch (error) {
-    if (io.signal.aborted) return 0;
+    // Stopping ends a run. It cuts a check short, and a check that did not finish did not pass.
+    if (io.signal.aborted) return argv.includes("--check") ? 130 : 0;
     fail(error instanceof Error ? error.message : String(error));
     if (error instanceof DevUsageError && !json)
       io.printError("Run dohc-dev --help for the options.");

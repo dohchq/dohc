@@ -53,6 +53,8 @@ it("notices a file added to the app folder, and one that was missing", async () 
     "app/index.tsx",
     "app/parts/row.tsx",
   ]);
+  // A log that grows in the app folder starts no build. Nothing read the file.
+  await appendFile(join(root, "app", "parts", "row.tsx"), "more");
   expect(await listed.changed()).toBe(false);
   await writeFile(join(root, "app", "parts", "cell.tsx"), "cell");
   expect(await listed.changed()).toBe(true);
@@ -95,7 +97,16 @@ it("refuses to read through a link", async () => {
   await expect(capture(sources(), "app/linked/secret.ts")).rejects.toThrow(
     "app/linked/secret.ts is a link. dohc-dev reads only real files. Copy the file there.",
   );
-  await expect(list(sources(), "app")).rejects.toThrow("app/linked is a link.");
+  const listed = sources();
+  await expect(list(listed, "app")).rejects.toThrow("app/linked is a link.");
+
+  // A real folder in a link's place starts the next build, so the folder that holds the link is watched.
+  await symlink(outside, join(root, "shared"), "junction");
+  await mkdir(join(outside, "stock"));
+  const shared = sources();
+  await expect(capture(shared, "shared/stock/dataset.json")).rejects.toThrow("is a link.");
+  expect(await shared.folders()).toContain(root);
+  expect(await shared.folders()).not.toContain(join(root, "shared", "stock"));
 });
 
 it("says how large the app is when it is too large", async () => {
@@ -103,4 +114,15 @@ it("says how large the app is when it is too large", async () => {
   await expect(capture(sources(), "app/index.tsx")).rejects.toThrow(
     "app/index.tsx is 101 bytes. The limit is 100 bytes.",
   );
+});
+
+it("keeps watching an app folder with too many files, and notices when some leave", async () => {
+  const build = createDevSources({ root, appRoot: "app", maxFiles: 2 });
+  await expect(list(build, "app")).rejects.toThrow(
+    "app has more than 2 files. dohc-dev reads an app folder of up to 2 files.",
+  );
+  expect(await build.folders()).toContain(join(root, "app"));
+  expect(await build.changed()).toBe(false);
+  await rm(join(root, "app", "parts"), { recursive: true });
+  expect(await build.changed()).toBe(true);
 });

@@ -1,14 +1,13 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { watch, type FSWatcher } from "node:fs";
-import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, join, relative } from "node:path";
+import { join, relative } from "node:path";
 import { diagnosticOf } from "@dohc/app-backend-runtime";
 import { compileDatasetOperations } from "@dohc/app-backend-runtime/dataset-compiler";
 import { JournalError } from "@dohc/app-backend-runtime/journal";
 import type { StagedAppSummary } from "@dohc/cli/app-publication";
 import { compileClosedApp } from "../workspaces/closedAppCompiler";
-import { isInside } from "../security/pathContainment";
 import { createLocalAppLaunchHost, type LocalAppLaunchSession } from "../workspaces/localAppLaunch";
 import { createLocalDatasetHost } from "../workspaces/localDatasetHost";
 import { createLocalStagedApps, DatasetSchemaChangedError } from "../workspaces/localStagedApps";
@@ -23,6 +22,8 @@ export interface DevCall {
 export type DevEvent =
   | { event: "ready"; url: string; operations: string[]; ms: number }
   | { event: "rebuilt"; ms: number; emptied?: true }
+  /** A save that changed nothing the app is built from. */
+  | { event: "unchanged" }
   | { event: "failed"; message: string; running: boolean }
   | { event: "call"; operation: string; ok: true; result: unknown }
   | { event: "call"; operation: string; ok: false; message: string }
@@ -45,8 +46,8 @@ export interface DevAppOptions {
 
 export const DEV_DEFAULT_PORT = 4400;
 const SETTLE_MS = 60;
-/** The port asked for belongs to another program, before the app ever ran. */
-export class DevPortInUseError extends Error {}
+/** Nothing the person saves in the app folder fixes this, so waiting for a save is no use. */
+class DevStoppedError extends Error {}
 const list = new Intl.ListFormat("en");
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 /** The page only hears that an operation failed. Its owner also hears what the code threw. */
@@ -66,7 +67,7 @@ const openStores = {
 };
 
 type DevStore = Awaited<ReturnType<typeof openStore>>;
-/** A private, temporary home for the app's records. Closing it removes it. */
+/** A private, temporary home for the app's records. Closing it removes it, or says what is left. */
 async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
   const { report, runtime, allowNetwork } = options;
   const workspaceId = randomUUID();
@@ -82,7 +83,11 @@ async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
         await step().catch((error: unknown) => {
           failure ??= { error };
         });
-      if (failure) throw failure.error;
+      if (failure)
+        report({
+          event: "warning",
+          message: `Could not clean up ${workspaceRoot}: ${messageOf(failure.error)}`,
+        });
     })());
   try {
     await mkdir(join(workspaceRoot, ".dohc", "local"), { recursive: true, mode: 0o700 });
@@ -165,7 +170,7 @@ async function openStore(options: DevAppOptions, lifetime: AbortSignal) {
     closing.push(() => launcher.close());
     return { apps: host.apps, staged, launcher, close };
   } catch (error) {
-    await close().catch(() => {});
+    await close();
     throw error;
   }
 }
@@ -186,13 +191,16 @@ function limits(summary: StagedAppSummary, allowNetwork: boolean) {
     throw new Error(
       `${summary.appRoot} uses a Document Collection, which keeps its records in Markdown files. dohc-dev runs apps with Data Collections. Open this app in dohc.`,
     );
+  if (summary.external)
+    throw new Error(
+      `${summary.appRoot} calls outside services, which dohc-dev can't do. Open this app in dohc.`,
+    );
   const secret = summary.likelySecrets[0];
   if (secret && allowNetwork)
     throw new Error(
       `${secret.path} seems to contain a secret key (${secret.prefix}…), and --allow-network lets the app send it anywhere. Remove the key, or run without --allow-network.`,
     );
   const without = [
-    ...(summary.external ? ["calls to outside services"] : []),
     ...(summary.workSummary ? ["the work summary"] : []),
     ...(summary.agent ? ["messages to your agent"] : []),
     ...(summary.signIn ? ["sign-in"] : []),
@@ -225,6 +233,9 @@ function createDevApp(options: DevAppOptions) {
       warned.add(message);
       report({ event: "warning", message });
     }
+    // Files read on both sides of a save fit no version of the app.
+    if (await sources.stale())
+      throw new Error("A file changed while dohc-dev was reading the app. Run it again.");
     const { publicationId, authorityRevision } = await store.staged.approve({
       stageId: summary.stageId,
       reviewDigest: summary.reviewDigest,
@@ -349,83 +360,77 @@ export async function watchApp(options: DevAppOptions & { port?: number }): Prom
       });
     session = await launch(link.port).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== "EADDRINUSE" && error.code !== "EACCES") throw error;
-      if (last || options.port !== undefined)
-        throw new DevPortInUseError(
-          `Port ${link.port} is in use. Stop what uses it, or choose another with --port.`,
-          { cause: error },
-        );
-      return launch(0);
+      if (!last && options.port === undefined) return launch(0);
+      throw new (last ? Error : DevStoppedError)(
+        `Port ${link.port} is in use. Stop what uses it, or choose another with --port.`,
+        { cause: error },
+      );
     });
     link.port = Number(new URL(session.url).port);
   }
 
   async function build(sources: DevSources) {
-    const started = performance.now();
-    store ??= await app.openStore();
-    let on = store,
-      built: DevBuild;
+    const started = performance.now(),
+      before = store;
+    let on = before ?? (await app.openStore());
     try {
-      built = await app.build(on, sources);
-    } catch (error) {
-      if (!(error instanceof DatasetSchemaChangedError)) throw error;
-      // New tables start empty: the old records have nowhere to go without a migration.
-      on = await app.openStore();
-      try {
-        built = await app.build(on, sources);
-      } catch (error) {
-        await on.close();
-        throw error;
-      }
+      const built = await app.build(on, sources).catch(async (error: unknown) => {
+        if (!(error instanceof DatasetSchemaChangedError)) throw error;
+        // New tables start empty: the old records have nowhere to go without a migration.
+        on = await app.openStore();
+        return app.build(on, sources);
+      });
+      const emptied = before !== undefined && on !== before;
+      if (
+        !emptied &&
+        !failed &&
+        built.unchanged &&
+        built.sourceRevision === last?.sourceRevision &&
+        session?.isAlive()
+      )
+        return report({ event: "unchanged" });
+      if (!last || emptied) await app.runCalls(on, built);
+      await open(on, built);
+      const ms = Math.round(performance.now() - started);
+      if (last) report({ event: "rebuilt", ms, ...(emptied ? { emptied } : {}) });
+      else
+        report({ event: "ready", url: session!.url, operations: [...built.operations.keys()], ms });
+      store = on;
+      last = built;
+      failed = false;
+    } finally {
+      // The store this build replaced, or the one it opened and never got to use.
+      for (const unused of new Set([before, on])) if (unused !== store) await unused?.close();
     }
-    const emptied = on !== store;
-    if (
-      last &&
-      !emptied &&
-      !failed &&
-      built.unchanged &&
-      built.sourceRevision === last.sourceRevision &&
-      session?.isAlive()
-    )
-      return;
-    if (!last || emptied) await app.runCalls(on, built);
-    const old = store;
-    store = on;
-    await open(on, built);
-    const first = !last;
-    last = built;
-    failed = false;
-    const ms = Math.round(performance.now() - started);
-    if (first)
-      report({ event: "ready", url: session!.url, operations: [...built.operations.keys()], ms });
-    else report({ event: "rebuilt", ms, ...(emptied ? { emptied } : {}) });
-    if (emptied) await old.close();
   }
 
-  const watchers = new Map<string, FSWatcher>();
+  const watchers = new Map<string, { watcher: FSWatcher; inode: bigint }>();
   let wake = Promise.withResolvers<void>();
   const woken = () => wake.resolve();
   signal.addEventListener("abort", woken, { once: true });
-  function watchFolders(folders: readonly string[]) {
-    for (const [folder, watcher] of watchers) {
-      if (folders.includes(folder)) continue;
-      watcher.close();
-      watchers.delete(folder);
-    }
+  function unwatch(folder: string) {
+    watchers.get(folder)?.watcher.close();
+    watchers.delete(folder);
+  }
+  async function watchFolders(folders: readonly string[]) {
+    for (const folder of watchers.keys()) if (!folders.includes(folder)) unwatch(folder);
     for (const folder of folders) {
-      if (watchers.has(folder)) continue;
+      const inode = (await lstat(folder, { bigint: true }).catch(() => null))?.ino;
+      // On Linux a watcher stays with the folder it opened, also after another takes its name.
+      if (watchers.has(folder) && watchers.get(folder)!.inode !== inode) unwatch(folder);
+      if (inode === undefined || watchers.has(folder)) continue;
       try {
         const watcher = watch(folder, woken);
         // A folder that went away. The one above it reports that, and the next look drops this one.
         watcher.on("error", () => {
-          watcher.close();
-          watchers.delete(folder);
+          if (watchers.get(folder)?.watcher === watcher) unwatch(folder);
           woken();
         });
-        watchers.set(folder, watcher);
+        watchers.set(folder, { watcher, inode });
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
-        throw new Error(
-          `dohc-dev can't watch ${folder} for changes: ${messageOf(error)}. Start it again.`,
+        throw new DevStoppedError(
+          `dohc-dev can't watch ${folder} for changes: ${messageOf(error)}`,
           { cause: error },
         );
       }
@@ -436,50 +441,32 @@ export async function watchApp(options: DevAppOptions & { port?: number }): Prom
     let sources: DevSources | undefined;
     while (!signal.aborted) {
       wake = Promise.withResolvers<void>();
-      try {
-        if (!sources || (await sources.changed())) {
-          sources = app.sources();
-          try {
-            await build(sources);
-          } catch (error) {
-            signal.throwIfAborted();
-            // A save landed during the build. What it says now decides.
-            if (await sources.changed()) continue;
-            throw error;
-          } finally {
-            if (!signal.aborted) watchFolders(await sources.folders());
-          }
-          // A save between the build's reads and the first look at its folders woke nobody.
-          if (await sources.changed()) continue;
-        } else watchFolders(await sources.folders());
-      } catch (error) {
-        if (signal.aborted) break;
-        if (error instanceof DevPortInUseError && !last) throw error;
-        failed = true;
-        report({ event: "failed", message: messageOf(error), running: !!session?.isAlive() });
+      let failure: { error: unknown } | undefined;
+      if (!sources || (await sources.changed())) {
+        sources = app.sources();
+        await build(sources).catch((error: unknown) => {
+          failure = { error };
+        });
       }
       if (signal.aborted) break;
-      await wake.promise;
+      if (failure?.error instanceof DevStoppedError) throw failure.error;
+      await watchFolders(await sources.folders());
+      // A save the watchers were too late for. What the files say now decides, also about a failure.
+      if (!(await sources.changed())) {
+        if (failure) {
+          failed = true;
+          const message = messageOf(failure.error);
+          report({ event: "failed", message, running: !!session?.isAlive() });
+        }
+        await wake.promise;
+      }
       // An editor writes a file in steps. Waiting for the last one saves a build of half a file.
       await new Promise((resolve) => setTimeout(resolve, SETTLE_MS));
     }
   } finally {
     signal.removeEventListener("abort", woken);
-    for (const watcher of watchers.values()) watcher.close();
+    for (const { watcher } of watchers.values()) watcher.close();
     await session?.stop();
     await store?.close();
   }
-}
-
-/** The app's folder and the folder its paths start at: the one above it, unless `root` names another. */
-export async function devFolders(folder: string, root?: string) {
-  const app = await realpath(folder);
-  const from = root === undefined ? dirname(app) : await realpath(root);
-  if (app === from || !isInside(from, app))
-    throw new Error(
-      app === from
-        ? `The app folder must be a folder inside ${from}, not ${from} itself.`
-        : `${app} is not inside ${from}. Choose a --root that holds the app folder.`,
-    );
-  return { folder: app, root: from };
 }

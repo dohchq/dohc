@@ -1,7 +1,7 @@
 import { isUtf8 } from "node:buffer";
 import { createHash, randomUUID } from "node:crypto";
 import { lstat, readFile, readdir } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { isShareablePath } from "@dohc/security-contract/share-selector";
 import { isSharedWithMePath } from "@dohc/workspace-core";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
@@ -12,13 +12,15 @@ type SourceAdapter = Pick<
   "captureSourceMetadata" | "hydrateCapturedSources" | "listTextFileMetadata" | "workspace"
 >;
 
-/** What one build read. A build reads each file once, so all of it comes from the same save. */
+/** What one build read. A build reads each file once. */
 export interface DevSources {
   adapter: SourceAdapter;
+  /** Whether a file was saved after this build looked at it, so the build may hold files from both sides of a save. */
+  stale(): Promise<boolean>;
+  /** Whether the next build would read something else: a file this one looked at, or a file added or removed. */
+  changed(): Promise<boolean>;
   /** The folders whose files decide the next build. */
   folders(): Promise<string[]>;
-  /** Whether a file this build read, or the app folder's list of files, is different now. */
-  changed(): Promise<boolean>;
 }
 
 const MAX_FILES = 5_000;
@@ -29,14 +31,18 @@ const MISSING = "missing",
   LINK = "link";
 
 /** Reads an app's files straight from `root`, for a build without the workspace engine. Follows no links. */
-export function createDevSources(input: { root: string; appRoot: string }): DevSources {
-  const { root, appRoot } = input;
+export function createDevSources(input: {
+  root: string;
+  appRoot: string;
+  maxFiles?: number;
+}): DevSources {
+  const { root, appRoot, maxFiles = MAX_FILES } = input;
   const at = (path: string) => join(root, ...path.split("/"));
   const manifestPath = `${appRoot}/app.publish.json`;
   // The first look at a file is the one that counts: a save after it is a change, even if a later read saw it.
   const seen = new Map<string, string>();
   const files = new Map<string, Promise<{ bytes: Uint8Array; sha256: string }>>();
-  let listed = false;
+  let listed: string | undefined;
 
   async function stampOf(path: string): Promise<{ stamp: string; size: number }> {
     const parts = path.split("/");
@@ -49,8 +55,8 @@ export function createDevSources(input: { root: string; appRoot: string }): DevS
             ? { stamp: `${stats.ino}:${stats.size}:${stats.mtimeNs}`, size: Number(stats.size) }
             : { stamp: MISSING, size: 0 };
       } catch (error) {
-        if (!missing(error)) throw error;
-        return { stamp: MISSING, size: 0 };
+        // Reading a file that is there but can't be looked at says why.
+        return { stamp: missing(error) ? MISSING : "unreadable", size: 0 };
       }
     }
     return { stamp: MISSING, size: 0 };
@@ -82,42 +88,60 @@ export function createDevSources(input: { root: string; appRoot: string }): DevS
     return file;
   }
 
+  /** The names in the app folder. `problem` says why they are not all of them, which only a build needs. */
   async function walk() {
-    const found = new Map<string, { stamp: string; size: number }>(),
+    const names: string[] = [],
       folders = [at(appRoot)];
+    let link: string | undefined, problem: Error | undefined;
     const visit = async (folder: string): Promise<void> => {
       const entries = await readdir(at(folder), { withFileTypes: true }).catch((error: unknown) => {
-        if (missing(error)) return [];
-        throw error;
+        if (!missing(error)) problem ??= error as Error;
+        return [];
       });
       for (const entry of entries) {
+        if (names.length > maxFiles) return;
         const path = `${folder}/${entry.name}`;
         if (entry.name.startsWith(".") || !isShareablePath(path) || isSharedWithMePath(path))
           continue;
         if (entry.isDirectory()) {
           folders.push(at(path));
           await visit(path);
-          continue;
-        }
-        const { stamp, size } = await stampOf(path);
-        if (stamp !== MISSING) found.set(path, { stamp, size });
-        if (found.size > MAX_FILES)
-          throw new Error(
-            `${appRoot} has more than ${MAX_FILES} files. dohc-dev reads an app folder of up to ${MAX_FILES} files. Move what the app does not use out of it.`,
-          );
+        } else if (entry.isFile()) names.push(path);
+        else if (entry.isSymbolicLink()) link ??= path;
       }
     };
     await visit(appRoot);
-    return { found, folders };
+    if (names.length > maxFiles)
+      problem = new Error(
+        `${appRoot} has more than ${maxFiles} files. dohc-dev reads an app folder of up to ${maxFiles} files. Move what the app does not use out of it.`,
+      );
+    else if (link !== undefined)
+      problem ??= new Error(
+        `${link} is a link. dohc-dev reads only real files. Copy the file there, or move the link out of ${appRoot}.`,
+      );
+    names.sort();
+    return { names, folders, problem, key: JSON.stringify([names, link]) };
+  }
+
+  /** The last real folder on the way to `path`. What is missing after it, or a link there, changes in it. */
+  async function folderAbove(path: string) {
+    let folder = root;
+    for (const part of path.split("/").slice(0, -1)) {
+      const next = join(folder, part);
+      if (!(await lstat(next).catch(() => null))?.isDirectory()) break;
+      folder = next;
+    }
+    return folder;
   }
 
   const inApp = (path: string) => path.startsWith(`${appRoot}/`);
-  const entry = (path: string, sha256: string, byteLength: number) => ({
+  // Preparation uses the names, and the digest of each dataset.json.
+  const entry = async (path: string) => ({
     path,
     objectId: path,
     contentKind: "text" as const,
-    sha256,
-    byteLength,
+    sha256: isDatasetDescriptor(path) ? (await read(path)).sha256 : "",
+    byteLength: null,
     binarySha256: null,
     updatedAtMs: 0,
     latestMomentId: "",
@@ -131,34 +155,11 @@ export function createDevSources(input: { root: string; appRoot: string }): DevS
       async listTextFileMetadata({ under }) {
         // Only Collection addresses ask about the whole workspace, after the build read each one it names.
         if (under === undefined)
-          return Promise.all(
-            [...files]
-              .filter(([path]) => isDatasetDescriptor(path))
-              .map(async ([path, file]) => {
-                const { bytes, sha256 } = await file;
-                return entry(path, sha256, bytes.byteLength);
-              }),
-          );
-        const { found } = await walk();
-        listed = true;
-        for (const [path, { stamp }] of found) if (!seen.has(path)) seen.set(path, stamp);
-        const link = [...found].find(([, { stamp }]) => stamp === LINK);
-        if (link)
-          throw new Error(
-            `${link[0]} is a link. dohc-dev reads only real files. Copy the file there, or move the link out of ${appRoot}.`,
-          );
-        return Promise.all(
-          [...found]
-            .sort(([a], [b]) => (a < b ? -1 : 1))
-            .map(async ([path, { size }]) =>
-              // Preparation compares only this file's digest between two listings.
-              entry(
-                path,
-                path === `${appRoot}/dataset.json` ? (await read(path)).sha256 : "",
-                size,
-              ),
-            ),
-        );
+          return Promise.all([...files.keys()].filter(isDatasetDescriptor).map(entry));
+        const { names, problem, key } = await walk();
+        listed ??= key;
+        if (problem) throw problem;
+        return Promise.all(names.map(entry));
       },
       async captureSourceMetadata({ workspaceId, versionId, paths, bounds }) {
         const sorted = [...new Set(paths)].sort();
@@ -204,26 +205,16 @@ export function createDevSources(input: { root: string; appRoot: string }): DevS
       },
     },
     async folders() {
-      const { folders } = await walk();
-      const outside = new Set<string>();
-      for (const path of seen.keys()) {
-        if (inApp(path)) continue;
-        // A folder that is not there yet appears in the nearest one that is.
-        for (let folder = dirname(at(path)); folder.startsWith(root); folder = dirname(folder)) {
-          const there = await lstat(folder).catch(() => null);
-          if (!there?.isDirectory()) continue;
-          outside.add(folder);
-          break;
-        }
-      }
-      return [...new Set([...folders, ...outside])];
+      // The folder that holds the app says when the app's own folder is replaced.
+      const above = [appRoot, ...[...seen.keys()].filter((path) => !inApp(path))].map(folderAbove);
+      return [...new Set([...(await walk()).folders, ...(await Promise.all(above))])];
+    },
+    async stale() {
+      for (const [path, stamp] of seen) if ((await stampOf(path)).stamp !== stamp) return true;
+      return false;
     },
     async changed() {
-      const found = listed ? (await walk()).found : null;
-      for (const path of found?.keys() ?? []) if (!seen.has(path)) return true;
-      for (const [path, stamp] of seen)
-        if ((found?.get(path) ?? (await stampOf(path))).stamp !== stamp) return true;
-      return false;
+      return (listed !== undefined && (await walk()).key !== listed) || (await this.stale());
     },
   };
 }
