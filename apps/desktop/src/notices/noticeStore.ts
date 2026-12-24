@@ -157,7 +157,12 @@ const kindValues = Object.keys(NOTICE_KINDS) as [NoticeKind, ...NoticeKind[]];
 const postableKindValues = kindValues.filter(
   (kind): kind is PostableNoticeKind => NOTICE_KINDS[kind].recipients !== "relay",
 ) as [PostableNoticeKind, ...PostableNoticeKind[]];
-const RunResult = z.custom<AgentRunResult>((value) => agentRunResult(value) !== null);
+// A saved result from a newer dohc can name an outcome this one doesn't know. It
+// drops alone: refusing it would set the whole account file aside.
+const RunResult = z
+  .unknown()
+  .transform((value) => agentRunResult(value) ?? undefined)
+  .optional();
 // The relay's rules, checked before a notice is kept anywhere.
 const NoticeContent = z.object({
   noticeId: z
@@ -171,7 +176,7 @@ const NoticeContent = z.object({
   title: z.string().refine((value) => isNoticeLine(value, NOTICE_TITLE_MAX_CHARS)),
   body: z.string().refine(isNoticeBody),
   target: z.custom<NoticeTarget>(isNoticeTarget),
-  runResult: RunResult.optional(),
+  runResult: RunResult,
 });
 type NoticeContent = z.infer<typeof NoticeContent>;
 
@@ -188,7 +193,7 @@ const PostRequest = z
     title: z.string(),
     body: z.string(),
     target: NoticeTargetShape,
-    runResult: RunResult.optional(),
+    runResult: RunResult,
     originInstallId: z.string().min(1),
   })
   .and(Reach);

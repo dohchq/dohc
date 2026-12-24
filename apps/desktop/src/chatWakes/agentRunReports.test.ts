@@ -31,7 +31,7 @@ const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 function computer() {
   const puts: Array<{ workspaceId: string; report: AgentRunReport; signal: AbortSignal }> = [];
-  const state = { current: true, signedIn: true, synced: ["trip"], scope: "ana" };
+  const state = { current: true, signedIn: true, synced: ["trip"] };
   const unauthorized = vi.fn();
   const log = vi.fn();
   let answer: () => Promise<void> = async () => {};
@@ -39,7 +39,7 @@ function computer() {
     session: () =>
       state.signedIn
         ? ({
-            account: { scope: state.scope, userId: "ana", installId: "mac" },
+            account: { scope: "ana", userId: "ana", installId: "mac" },
             relay: { baseUrl: "https://relay.test", token: "secret" },
             isCurrent: () => state.current,
             unauthorized,
@@ -92,11 +92,15 @@ it("lets the next report take the place of one still in flight, even when it isn
   state.synced = [];
   reports.report({ ...run, runId: "run-2" });
   expect(puts.map((put) => put.signal.aborted)).toEqual([true, true]);
+  state.synced = ["trip"];
+  const cancel = reports.report({ ...run, runId: "run-3" });
+  cancel();
+  expect(puts.at(-1)!.signal.aborted).toBe(true);
   await settle();
   expect(log).not.toHaveBeenCalled();
 });
 
-it("stays quiet with a server that has no such route, and ends a sign-in the server refused", async () => {
+it("stays quiet with a server that has no such route, logs a failure once a run, and ends a refused sign-in", async () => {
   const older: string[] = [];
   const client = createChatWakeClient({
     relay: {
@@ -108,7 +112,7 @@ it("stays quiet with a server that has no such route, and ends a sign-in the ser
       },
     },
   });
-  const { reports, puts, state, answers, unauthorized, log } = computer();
+  const { reports, puts, answers, unauthorized, log } = computer();
   answers(() =>
     client.reportRun("trip", { installId: "mac", ...sent }, new AbortController().signal),
   );
@@ -117,14 +121,9 @@ it("stays quiet with a server that has no such route, and ends a sign-in the ser
     expect(older).toEqual(["PUT https://relay.test/sync/workspaces/trip/runs"]),
   );
   await settle();
+  // A server updated during the run hears the next one.
   reports.report(run);
-  expect(puts, "not asked again for this run").toHaveLength(1);
-  // The next run asks again, and so does another account.
-  reports.report({ ...run, runId: "run-2" });
-  await settle();
-  state.scope = "ben";
-  reports.report({ ...run, runId: "run-2" });
-  expect(puts).toHaveLength(3);
+  expect(puts).toHaveLength(2);
   await settle();
   expect(log).not.toHaveBeenCalled();
 
@@ -142,9 +141,11 @@ it("stays quiet with a server that has no such route, and ends a sign-in the ser
   answers(async () => {
     throw new Error("offline");
   });
-  reports.report({ ...run, runId: "run-3" });
-  await settle();
-  expect(log).toHaveBeenCalledTimes(1);
+  for (const runId of ["run-3", "run-3", "run-4"]) {
+    reports.report({ ...run, runId });
+    await settle();
+  }
+  expect(log).toHaveBeenCalledTimes(2);
 });
 
 it("shows on the relay what this computer declared and reported, by the names both use", async () => {

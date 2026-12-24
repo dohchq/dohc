@@ -32,7 +32,7 @@ type RunStorage = Pick<SyncRelayStorage, "agentRunEnded" | "declaredRunnerName">
 export function createActiveRuns(options: {
   storage: RunStorage;
   nowMs(): number;
-  /** A run started, ended, or lapsed. Not called when one is only renewed. */
+  /** What a read answers may have changed: a report, an end, a lapse, or a computer's agents. */
   changed(accountId: string): void;
 }) {
   const { storage, nowMs, changed } = options;
@@ -88,7 +88,15 @@ export function createActiveRuns(options: {
       run.lapse.unref();
       places.set(place, run);
       accounts.set(accountId, places);
-      if (!current || held.runId !== run.runId) changed(accountId);
+      // A renewal too: the run's thread may have reached the log since the last one. A read answers only if its digest moved.
+      changed(accountId);
+    },
+
+    /** The computer declared its agents again: a run of one it no longer has is dropped until it reports it again. */
+    declared(accountId: string, workspaceId: string, installId: string): void {
+      const run = accounts.get(accountId)?.get(placeOf({ workspaceId, installId }));
+      if (run && storage.declaredRunnerName(run) === null) remove(run);
+      changed(accountId);
     },
 
     /** The account's runs in the workspace whose thread `shows`, with a digest of that set, apart from its leases. */
@@ -107,13 +115,25 @@ export function createActiveRuns(options: {
           if (agentName === null) return [];
           const { runId, threadId, messageId, agentId } = run;
           return [
-            { runId, threadId, messageId, agentId, agentName, leaseMs: run.expiresAtMs - now },
+            {
+              runId,
+              threadId,
+              messageId,
+              agentId,
+              agentName,
+              leaseMs: Math.min(run.expiresAtMs - now, AGENT_RUN_LEASE_MS),
+            },
           ];
         })
         .sort((a, b) => (a.runId < b.runId ? -1 : a.runId > b.runId ? 1 : 0));
       const named = active.map(({ leaseMs: _leaseMs, ...run }) => run);
       const digest = createHash("sha256").update(JSON.stringify(named)).digest("hex").slice(0, 32);
       return { digest, active };
+    },
+
+    deleteAccount(accountId: string): void {
+      for (const run of accounts.get(accountId)?.values() ?? []) clearTimeout(run.lapse);
+      accounts.delete(accountId);
     },
 
     close(): void {

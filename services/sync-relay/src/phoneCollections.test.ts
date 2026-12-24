@@ -385,7 +385,7 @@ async function phone(keys = KEYS.slice(0, 2)) {
     limiter: new TokenBucketLimiter(1_000, 1_000, 4_096),
     feedWaits: createAccountFeedWaits(storage, hub),
     wakeWaits: createChatWakeWaits(storage, hub),
-    runs: { read: () => ({ digest: "", active: [] }) },
+    runs: { read: () => ({ digest: "0".repeat(32), active: [] }) },
     phoneCollections: createPhoneCollections({ storage, host: reading }),
   });
   async function opRaw(operation: string, args: unknown, as = "owner:phone-1:phone") {

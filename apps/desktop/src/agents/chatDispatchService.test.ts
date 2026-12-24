@@ -147,6 +147,7 @@ interface FixtureOptions {
   // Each post of a run notice takes the next error, if any, and fails.
   noticeFailures?: Error[];
   syncPaused?: boolean;
+  reportRunFails?: boolean;
   // Each record of an owed notice takes the next error, if any, and fails.
   owedAddFailures?: Error[];
 }
@@ -174,6 +175,7 @@ interface Fixture {
   syncWorkspaces: ChatDispatchWorkspace[];
   presence: ChatDispatchPresenceInput[];
   runReports: ReportedRun[];
+  cancelledReports: string[];
   attributions: Array<{
     workspaceId: string;
     run: { agentId: string; agentRunId: string; depth: number } | null;
@@ -519,6 +521,7 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
   const syncWorkspaces: ChatDispatchWorkspace[] = [];
   const presence: ChatDispatchPresenceInput[] = [];
   const runReports: ReportedRun[] = [];
+  const cancelledReports: string[] = [];
   const attributions: Fixture["attributions"] = [];
   const errors: unknown[] = [];
   const dispatchNotices: Fixture["dispatchNotices"] = [];
@@ -621,7 +624,8 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     },
     reportRun: (run) => {
       runReports.push(run);
-      throw new Error("a report never holds a run back");
+      if (options.reportRunFails) throw new Error("no report");
+      return () => cancelledReports.push(run.runId);
     },
     ...(options.hasPendingRunMessageLink
       ? {
@@ -697,6 +701,7 @@ async function createFixture(options: FixtureOptions = {}): Promise<Fixture> {
     syncWorkspaces,
     presence,
     runReports,
+    cancelledReports,
     attributions,
     errors,
     dispatchNotices,
@@ -1986,6 +1991,11 @@ describe("chatDispatchService", () => {
       }),
     );
     expect(fixture.spawnCalls).toEqual([]);
+    await vi.waitFor(() =>
+      expect(fixture.notices.map((notice) => notice.runResult)).toEqual([
+        { outcome: "not-started", askedBy: "automation" },
+      ]),
+    );
   });
 
   it("keeps an exited live claim recoverable until daemon completion is durable", async () => {
@@ -2513,6 +2523,50 @@ describe("chatDispatchService", () => {
     expect(fixture.notices.map((notice) => notice.runResult)).toEqual([
       { outcome: "stopped", askedBy: "owner" },
     ]);
+    expect(fixture.cancelledReports).toEqual([]);
+    fixture.spawnCalls[0]!.process.emitExit(143);
+    await vi.waitFor(() => expect(fixture.cancelledReports).toEqual([run.runId]));
+  });
+
+  it("says a run finished only for a reply in the thread it was asked in", async () => {
+    // Reporting that fails never holds a run back.
+    const fixture = await createFixture({ reportRunFails: true });
+    const outcomeOf = async (repliesIn: "its thread" | "another" | "both" | "none") => {
+      const asked = await createAgentThread(fixture, {
+        body: `Plan the trip, reply in ${repliesIn}.`,
+        authorUserId: "user_local",
+      });
+      await fixture.service.scanWorkspace(WORKSPACE_ID);
+      await vi.waitFor(async () =>
+        expect((await fixture.dispatch.openRuns(WORKSPACE_ID))[0]?.run.threadId).toBe(
+          asked.threadId,
+        ),
+      );
+      const { run } = (await fixture.dispatch.openRuns(WORKSPACE_ID))[0]!;
+      let here: string | undefined;
+      if (repliesIn === "its thread" || repliesIn === "both")
+        here = await linkAgentReply(fixture, asked.threadId, run.runId);
+      if (repliesIn === "another" || repliesIn === "both")
+        await linkAgentReply(fixture, elsewhere.threadId, run.runId, "Commented elsewhere.");
+      const before = fixture.notices.length;
+      fixture.spawnCalls.at(-1)!.process.emitExit(0);
+      await vi.waitFor(() => expect(fixture.notices).toHaveLength(before + 1));
+      const { runResult, target } = fixture.notices.at(-1)!;
+      return { runResult, ownReply: here !== undefined && target?.message === here };
+    };
+    await activate(fixture);
+    const elsewhere = await createAgentThread(fixture, {
+      body: "Another conversation.",
+      actor: "agent",
+    });
+    const finished = { outcome: "finished", askedBy: "owner" };
+    expect(await outcomeOf("its thread")).toEqual({ runResult: finished, ownReply: true });
+    expect(await outcomeOf("both")).toEqual({ runResult: finished, ownReply: true });
+    expect(await outcomeOf("another")).toEqual({ runResult: undefined, ownReply: false });
+    expect(await outcomeOf("none")).toEqual({
+      runResult: { outcome: "no-reply", askedBy: "owner" },
+      ownReply: false,
+    });
   });
 
   it("fails an interrupted startup run without running its request again", async () => {

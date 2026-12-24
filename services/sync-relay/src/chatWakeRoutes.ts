@@ -293,7 +293,7 @@ export function createChatWakeRoutes(options: {
   storage: SyncRelayStorage;
   resolveAccountSession: ResolveAccountSession;
   waits: ChatWakeWaits;
-  runs: Pick<ActiveRuns, "report">;
+  runs: Pick<ActiveRuns, "report" | "declared">;
   nowMs(): number;
   /** Keyed by sign-in. */
   limiter: TokenBucketLimiter;
@@ -372,6 +372,7 @@ export function createChatWakeRoutes(options: {
         })
       )
         throw notFound();
+      options.runs.declared(accountId, route.workspaceId, declared.installId);
       return jsonResponse({
         ok: true,
         workspaceId: route.workspaceId,
@@ -381,6 +382,8 @@ export function createChatWakeRoutes(options: {
     }
 
     if (route.route === "chat-runs") {
+      // Only a computer runs agents, never a browser's sign-in sent as a Bearer. The resolver refuses a phone's.
+      if (caller.clientKind !== "desktop") throw notFound();
       if (!storage.workspaces.isOwnedBy(route.workspaceId, accountId)) throw notFound();
       const report = parseRunReport(await readBody(request));
       await same();

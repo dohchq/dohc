@@ -282,8 +282,12 @@ export type PhoneAgentRuns = z.infer<typeof PhoneAgentRuns>;
  * never names.
  *
  * `runs`, the last answer's digest or empty for the first read, asks for the running agents too, and ends the wait when
- * they differ from it. A read with `runs` may leave out `since`, which then starts at the head. Without `runs` the
- * answer has none, which earlier phones need; an earlier relay ignores `runs` and answers none.
+ * they differ from it. Only a phone's sign-in may ask. Such a read may leave out `since`, which then starts at the head.
+ * An earlier relay ignores `runs` beside a `since` and answers none, but refuses a read without `since` with a 400.
+ * Without `runs` the answer has none, which earlier phones need.
+ *
+ * A renewed lease doesn't end the wait, so a phone showing a run asks again before the shortest `leaseMs` it was given
+ * runs out, rather than holding the full time.
  */
 export const PhoneWakeChanges = z.union([
   z.strictObject({

@@ -53,7 +53,7 @@ async function relay() {
       userId: match[1]!,
       sessionId: match[2]!,
       expiresAtMs: Number.MAX_SAFE_INTEGER,
-      clientKind: "desktop",
+      clientKind: match[2] === "phone" ? "phone" : match[2] === "browser" ? "browser" : "desktop",
     } satisfies AccountSession;
   };
   const hub = new DiscussionActivityHub();
@@ -152,6 +152,7 @@ async function relay() {
   return {
     storage,
     hub,
+    thread,
     call,
     declare,
     run,
@@ -237,7 +238,7 @@ it("ends a run with its Notice for good, and never lets an earlier run replace a
 });
 
 it("answers a run only to its account's phone, for a declared agent in a thread that phone shows", async () => {
-  const { storage, call, declare, run, report, read, running, signOut } = await relay();
+  const { storage, call, run, report, read, running, signOut } = await relay();
   const missing = await denialBytes(await call("PUT", "/sync/workspaces/nowhere/runs", run()));
   for (const [path, as] of [
     ["/sync/workspaces/trip/runs", "ben:mac"],
@@ -254,8 +255,20 @@ it("answers a run only to its account's phone, for a declared agent in a thread 
     run({ messageId: undefined }),
   ])
     expect((await call("PUT", "/sync/workspaces/trip/runs", body)).status).toBe(400);
-  expect((await call("GET", "/sync/trip/ops/wakeChanges?runs=x")).status).toBe(400);
-  expect((await call("GET", "/sync/trip/ops/wakeChanges")).status).toBe(400);
+  // Its own browser runs no agent, and only its phone reads them; a computer still reads wakes.
+  expect(
+    await denialBytes(await call("PUT", "/sync/workspaces/trip/runs", run(), "ana:browser")),
+  ).toBe(missing);
+  const asPhone = (query: string) =>
+    call("GET", `/sync/trip/ops/wakeChanges${query}`, undefined, "ana:phone");
+  expect((await asPhone("?runs=x")).status).toBe(400);
+  expect((await asPhone("")).status).toBe(400);
+  for (const as of ["ana:mac", "ana:browser"]) {
+    const other = (query: string) =>
+      call("GET", `/sync/trip/ops/wakeChanges?${query}`, undefined, as);
+    expect((await other("since=0&runs=")).status).toBe(404);
+    expect((await other("since=0")).status).toBe(200);
+  }
 
   const empty = (await read()).runs!;
   await report({ agentId: "ghost" });
@@ -277,14 +290,44 @@ it("answers a run only to its account's phone, for a declared agent in a thread 
     (await call("GET", "/sync/trip/ops/wakeChanges?runs=", undefined, "ben:phone")).status,
   ).toBe(404);
   storage.setShowOnPhone({ userId: "ana", workspaceId: "diary", showOnPhone: false });
-  expect((await call("GET", "/sync/diary/ops/wakeChanges?runs=")).status).toBe(404);
-  // The computer stops declaring the agent, as when sync pauses there.
-  await declare("mac", {});
-  expect((await read()).runs).toEqual(empty);
+  expect(
+    (await call("GET", "/sync/diary/ops/wakeChanges?runs=", undefined, "ana:phone")).status,
+  ).toBe(404);
   signOut("phone");
   expect(
     (await call("GET", "/sync/trip/ops/wakeChanges?runs=", undefined, "ana:phone")).status,
   ).toBe(401);
+});
+
+it("tells a waiting read when a run's thread arrives, or its computer stops declaring the agent", async () => {
+  const { report, declare, read, hold, thread, running, hub } = await relay();
+  const empty = (await read()).runs!;
+  const waiting = await hold(empty.digest);
+  // A new conversation's run can be reported before its thread syncs. A hidden one's stays unseen.
+  await report({ threadId: "thread-new" });
+  await report({ installId: "laptop", threadId: "thread-secret" });
+  await turn();
+  expect([waiting.done(), hub.stats().waiters]).toEqual([false, 1]);
+  thread("trip", "thread-new");
+  await report({ threadId: "thread-new" });
+  const { runs } = await waiting.answer;
+  expect(runs!.active).toMatchObject([{ runId: "run-1", threadId: "thread-new" }]);
+
+  const renamed = await hold(runs!.digest);
+  await declare("mac", { nova: "Nova Prime" });
+  const named = (await renamed.answer).runs!;
+  expect(named.active).toMatchObject([{ agentName: "Nova Prime" }]);
+  // As when sync pauses there. Declaring the agent again brings no old run back.
+  const paused = await hold(named.digest);
+  await declare("mac", {});
+  expect((await paused.answer).runs).toEqual(empty);
+  await declare("mac", { nova: "Nova" });
+  expect(await running()).toEqual([]);
+
+  // A server clock set back gives no lease the phone would refuse.
+  await report({ threadId: "thread-new" });
+  vi.setSystemTime(Date.now() - 5_000);
+  expect((await read()).runs!.active[0]!.leaseMs).toBe(AGENT_RUN_LEASE_MS);
 });
 
 it("keeps how a run ended with its Notice, and drops a result it doesn't know rather than the Notice", async () => {

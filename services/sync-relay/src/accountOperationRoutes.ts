@@ -389,13 +389,16 @@ export function createAccountOperationRoute(options: {
     if (wakeFeed) {
       const url = new URL(request.url);
       const hold = url.searchParams.get("hold");
+      // Only the account's phone reads which agents run. Its other sign-ins read wakes as before.
+      const runs = url.searchParams.get("runs");
+      if (runs !== null && caller.clientKind !== "phone") throw notFound();
       // It checks access last, then judges the threads it answers, with nothing awaited between.
       const answer = await readWakeChanges(storage, options.wakeWaits, options.runs, {
         workspaceId: route.workspaceId,
         accountId: caller.userId,
         sessionId: caller.sessionId,
         since: url.searchParams.get("since"),
-        runs: url.searchParams.get("runs"),
+        runs,
         holdMs: hold === null ? 0 : parseLogHold(hold),
         signal: request.signal,
         authorize,

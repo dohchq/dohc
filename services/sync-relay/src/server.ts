@@ -2390,6 +2390,7 @@ export function createSyncRelayHandler({
     endPhoneAppLaunches: (scope: PhoneAppLaunchScope) => phoneApps.end(scope),
     deleteAccount(userId: string, workspaceIds: readonly string[], shareIds: readonly string[]) {
       // Held reads check the fenced account now.
+      activeRuns.deleteAccount(userId);
       wakeAccountWaits(userId);
       ownerListeners.deleteAccount(userId);
       personalAgents.deleteAccount(userId);

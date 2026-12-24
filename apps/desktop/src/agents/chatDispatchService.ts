@@ -329,7 +329,8 @@ interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
   runSlotOccupied?(workspace: ChatDispatchWorkspace): boolean;
   publishPresence?(input: ChatDispatchPresenceInput): Promise<void>;
   // Tells the owner's server the run is going now. Called at its start and
-  // on each presence heartbeat until it ends; nothing waits for it.
+  // on each presence heartbeat until it ends; nothing waits for it. What it
+  // returns calls off a report still on its way.
   reportRun?(run: {
     workspaceId: string;
     agentId: string;
@@ -337,7 +338,7 @@ interface ChatDispatchServiceOptions extends ChatRunnerProcessOptions {
     threadId: string;
     messageId: string;
     startedAtMs: number;
-  }): void;
+  }): () => void;
   requeueFailedTrigger?(input: {
     workspaceId: string;
     attachmentId?: symbol;
@@ -402,6 +403,7 @@ interface LiveRun {
   timeoutMinutes: number;
   timeout: ReturnType<typeof setTimeout>;
   presenceHeartbeat: ReturnType<typeof setInterval> | null;
+  cancelReport: (() => void) | null;
   killEscalation: ReturnType<typeof setTimeout> | null;
   releaseWorkspace: (() => Promise<void>) | null;
   finalized: boolean;
@@ -724,6 +726,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
   function finishPresence(live: LiveRun): void {
     if (live.presenceHeartbeat) clearInterval(live.presenceHeartbeat);
     live.presenceHeartbeat = null;
+    live.cancelReport?.();
     const base = {
       workspaceId: live.workspace.workspaceId,
       ...(live.workspace.attachmentId ? { attachmentId: live.workspace.attachmentId } : {}),
@@ -1035,6 +1038,9 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         const saved = savedRunOutcome(run);
         let outcome: RunOutcome;
         let reply: string | undefined;
+        // A run can also post elsewhere, as on a file. Only a message in the
+        // thread it was asked in says it replied there.
+        let repliedHere = false;
         if (saved !== "exited") {
           outcome = saved;
         } else if (run.failureHandled) {
@@ -1046,11 +1052,13 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         } else {
           const linked = await dispatch.listRunMessages(workspaceId, runId, durableDispatchRequest);
           outcome = linked.length === 0 ? "no-reply" : "finished";
-          reply = linked.at(-1);
+          const here = await replyInThread(workspace, run, linked);
+          repliedHere = here !== undefined;
+          reply = here ?? linked.at(-1);
           // After a restart, no in-memory check is left to mark it failed.
           if (outcome === "no-reply") await markRunFailureHandled(workspace, run);
         }
-        await noticeRun(workspace, run, outcome, reply);
+        await noticeRun(workspace, run, outcome, reply, repliedHere);
       }
       await notices.owed.remove(workspaceId, runId);
     } catch (error) {
@@ -1085,7 +1093,8 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
     workspace: ChatDispatchWorkspace,
     run: AgentRunRecord,
     outcome: RunOutcome,
-    reply?: string,
+    reply: string | undefined,
+    repliedHere: boolean,
   ): Promise<void> {
     if (!options.runNotices) return;
     const { workspaceId } = workspace;
@@ -1123,11 +1132,33 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         run: run.runId,
         ...(reply !== undefined ? { message: reply } : {}),
       },
-      runResult: { outcome, ...(await askerOf(workspace, run)) },
+      ...(outcome === "finished" && !repliedHere
+        ? {}
+        : { runResult: { outcome, ...(await askerOf(workspace, run)) } }),
       // While sync is paused, a run's notice and its reply's words stay on
       // this computer.
       ...(options.runNotices.syncing(workspaceId) ? {} : { onlyHere: true as const }),
     });
+  }
+
+  // One of the run's messages in the thread it was asked in, or nothing when
+  // it has none there or they can't be read.
+  async function replyInThread(
+    workspace: ChatDispatchWorkspace,
+    run: AgentRunRecord,
+    messageIds: readonly string[],
+  ): Promise<string | undefined> {
+    const { workspaceId } = workspace;
+    const store = options.chatStoreFor(workspace);
+    try {
+      for (const messageId of [...messageIds].reverse()) {
+        const { threadId } = await store.getMessage({ workspaceId, messageId });
+        if (threadId === run.threadId) return messageId;
+      }
+    } catch (error) {
+      reportError(error);
+    }
+    return undefined;
   }
 
   // Who asked for a run, by the message that started it. Of people's messages,
@@ -1518,6 +1549,7 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         timeoutMinutes: agent.timeoutMinutes,
         timeout,
         presenceHeartbeat: null,
+        cancelReport: null,
         killEscalation: null,
         releaseWorkspace,
         finalized: false,
@@ -1556,14 +1588,15 @@ export function createChatDispatchService(options: ChatDispatchServiceOptions) {
         // From here its Notice says how it went. Its end can still take a while to save.
         if (!live.finalized) {
           try {
-            options.reportRun?.({
-              workspaceId,
-              agentId: agent.id,
-              runId: claim.run.runId,
-              threadId: claim.run.threadId,
-              messageId: claim.run.triggerMessageId,
-              startedAtMs: claim.run.startedAtMs,
-            });
+            live.cancelReport =
+              options.reportRun?.({
+                workspaceId,
+                agentId: agent.id,
+                runId: claim.run.runId,
+                threadId: claim.run.threadId,
+                messageId: claim.run.triggerMessageId,
+                startedAtMs: claim.run.startedAtMs,
+              }) ?? null;
           } catch (error) {
             reportError(error);
           }

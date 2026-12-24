@@ -25,18 +25,16 @@ export type AgentRunInput = Omit<AgentRunReport, "installId"> & { workspaceId: s
 export function createAgentRunReports(deps: AgentRunReportsDeps) {
   // Each workspace's report in flight. The next one takes its place.
   const sending = new Map<string, AbortController>();
-  // The run each workspace's server had no route or no place for, as an older server has none.
-  const unknown = new Map<string, { account: string; runId: string }>();
+  // The last run a failure was logged for. Offline, each of its reports fails.
+  let logged: string | null = null;
 
   return {
-    report({ workspaceId, ...run }: AgentRunInput): void {
+    /** Sends one report, and answers what calls it off, for a run that ends without a Notice. */
+    report({ workspaceId, ...run }: AgentRunInput): () => void {
       sending.get(workspaceId)?.abort();
       sending.delete(workspaceId);
       const session = deps.session();
-      if (!session?.isCurrent() || !deps.workspaces(session).includes(workspaceId)) return;
-      const missing = unknown.get(workspaceId);
-      if (missing?.account === session.account.scope && missing.runId === run.runId) return;
-      unknown.delete(workspaceId);
+      if (!session?.isCurrent() || !deps.workspaces(session).includes(workspaceId)) return () => {};
       const abort = new AbortController();
       sending.set(workspaceId, abort);
       void deps
@@ -44,14 +42,17 @@ export function createAgentRunReports(deps: AgentRunReportsDeps) {
         .reportRun(workspaceId, { installId: session.account.installId, ...run }, abort.signal)
         .catch((error: unknown) => {
           if (abort.signal.aborted) return;
-          if (error instanceof ChatWakeMissingError)
-            unknown.set(workspaceId, { account: session.account.scope, runId: run.runId });
-          else if (error instanceof RelayUnauthorizedError) session.unauthorized();
-          else if (!(error instanceof ChatWakeBusyError)) deps.log(error);
+          if (error instanceof RelayUnauthorizedError) return session.unauthorized();
+          // An older server has no such route, and a busy one hears the next report.
+          if (error instanceof ChatWakeMissingError || error instanceof ChatWakeBusyError) return;
+          if (logged === run.runId) return;
+          logged = run.runId;
+          deps.log(error);
         })
         .finally(() => {
           if (sending.get(workspaceId) === abort) sending.delete(workspaceId);
         });
+      return () => abort.abort();
     },
   };
 }
