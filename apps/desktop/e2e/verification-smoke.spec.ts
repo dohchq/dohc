@@ -119,6 +119,54 @@ test("@verification-smoke a canvas can start a list and note without losing its 
   }
 });
 
+test("@verification-smoke a first canvas starts a note, a new table starts its first record, and every folder opens", async () => {
+  const workspace = await createTempWorkspace();
+  const folders = Array.from({ length: 14 }, (_, i) => `Folder ${String(i + 10)}`);
+  await writeWorkspaceFiles(
+    workspace,
+    folders.map((folder) => ({ path: `${folder}/About.md`, contents: `# ${folder}\n` })),
+  );
+  const desktop = await launchDesktopApp({ workspace });
+  try {
+    const { page } = desktop;
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await button("Open an existing folder").click();
+    await button("New canvas").click();
+    await page
+      .locator("[data-current-canvas] .cv-welcome")
+      .getByRole("button", { name: "Note", exact: true })
+      .click();
+    const note = page.getByTestId("markdown-editor");
+    await expect(note).toBeFocused();
+    await page.keyboard.type("Pack the tent");
+    await expect(note).toContainText("Pack the tent");
+
+    await button("Add").hover();
+    await button("Table").click();
+    await button("New table").click();
+    await page.getByRole("textbox", { name: "Name", exact: true }).fill("Packing");
+    await page.keyboard.press("Enter");
+    const table = page.getByRole("article", { name: "Packing", exact: true });
+    await expect(table.locator("[data-cell-editor] input")).toBeFocused();
+    await page.keyboard.type("Rain jacket");
+    await page.keyboard.press("Enter");
+    await expect(table).toContainText("Rain jacket");
+    await page.keyboard.press("Escape");
+
+    await button("Add").click();
+    await button("Files").click();
+    // Rows that overlap would send this press to the row below.
+    for (const folder of [folders[0]!, folders.at(-1)!]) {
+      await page.getByRole("button", { name: folder }).first().click();
+      await expect(page.getByRole("button", { name: /About\.md/ }).first()).toBeVisible();
+      await page.getByRole("button", { name: "Back", exact: true }).first().click();
+    }
+    expect(desktop.logs.filter((entry) => entry.level === "pageerror")).toEqual([]);
+  } finally {
+    await cleanupDesktopWorkspace(desktop, workspace);
+  }
+});
+
 test("@verification-smoke New canvas opens Room on demand and keeps each conversation separate", async () => {
   test.setTimeout(120_000);
   const workspace = await createTempWorkspace();
