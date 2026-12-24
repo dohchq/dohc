@@ -359,6 +359,14 @@ async function askToConnect(pc: Computer, browserPage: Page) {
 }
 async function signUp(page: Page, account: { email: string; password: string }) {
   const before = server.mail.length;
+  // Said after a failure: the page itself shows only that it did not move on.
+  const asked: string[] = [];
+  const path = (url: string) => new URL(url).pathname;
+  page.on("request", (sent) => asked.push(`${sent.method()} ${path(sent.url())} sent`));
+  page.on("response", (answer) => asked.push(`${path(answer.url())} ${answer.status()}`));
+  page.on("requestfailed", (sent) =>
+    asked.push(`${path(sent.url())} failed: ${sent.failure()?.errorText}`),
+  );
   await page.getByRole("link", { name: /create (an )?account|sign up/i }).click();
   await expect(page).toHaveURL(/\/account\/sign-up/);
   // The form does nothing until the page's script has loaded.
@@ -369,7 +377,19 @@ async function signUp(page: Page, account: { email: string; password: string }) 
   await page.getByLabel(/^email$/i).fill(account.email);
   await page.getByLabel(/^password$/i).fill(account.password);
   await page.getByRole("button", { name: /create account|sign up/i }).click();
-  await expect(page).toHaveURL(/\/account\/verify-email\?next=/);
+  await expect(page)
+    .toHaveURL(/\/account\/verify-email\?next=/)
+    .catch(async (error: unknown) => {
+      const status = await page
+        .locator("#status")
+        .textContent({ timeout: 2_000 })
+        .catch(() => "");
+      say(
+        `sign-up stayed on ${path(page.url())}, which says "${status}". Mail: ${server.mail.length - before}`,
+      );
+      say(`Chrome: ${asked.join(", ")}`);
+      throw error;
+    });
   await expect.poll(() => server.mail.length).toBeGreaterThan(before);
   await page.goto(mailLinks(server.mail[before]!).find((link) => link.includes("verify-email"))!);
   await page.getByRole("link", { name: "Continue connecting your device" }).click();
