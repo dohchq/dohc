@@ -22,7 +22,6 @@ import {
 const agent = (temp: TempWorkspace, ...args: string[]) =>
   runDohcCli(temp, ["version", ...args, "--json"]);
 const onDisk = (temp: TempWorkspace, path: string) => readFile(join(temp.rootPath, path), "utf8");
-const page10MB = "A file over 10 MB";
 
 async function typeAtEnd(page: Page, widget: Locator, line: string, text: string) {
   await widget.getByText(line, { exact: true }).click();
@@ -91,18 +90,16 @@ test("@canvas-cutover-home a canvas shows the open version's work and goes back 
     await expect(names.filter({ hasText: "Mara" })).toHaveCount(1);
     await page.screenshot({ path: shot("3-main-again") });
 
-    // Added on Main after the version was made.
+    // The version keeps its own arrangement, so a page placed on Main since isn't in it.
     await writeWorkspaceFiles(temp, [{ path: "Tickets.md", contents: "Two seats\n" }]);
     const tickets = await placeCanvasFile(page, "Tickets.md");
     await expect(tickets).toContainText("Two seats");
 
     await agent(temp, "switch", "Cheaper trip");
     await expect(plan).toContainText("Dinner at eight, picnic");
-    // Work that is not in the open version says so, without the 10 MB sentence.
-    const missing = canvasWidget(page, "Unavailable");
-    await expect(missing).toContainText("Not in the version “Cheaper trip”.");
-    await expect(missing).not.toContainText(page10MB);
-    await page.screenshot({ path: shot("4-missing") });
+    await expect(tickets).toHaveCount(0);
+    await expect(canvasWidget(page, "Unavailable")).toHaveCount(0);
+    await page.screenshot({ path: shot("4-version-again") });
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }
