@@ -836,13 +836,14 @@ export function createDohcMcpServer(ctx: ToolContext): McpServer {
     "dohc_list_changes",
     {
       description:
-        "List workspace history, newest first: workspace-engine moments (the recorder for this workspace). Each entry carries path/operation/versionId. Pass path, relative to the MCP server folder, to list only that file's changes across its renames, or pass pathPrefix, relative to the workspace root, to list changes inside a folder or App.",
+        "List workspace history, newest first: workspace-engine moments (the recorder for this workspace). Each entry carries path/operation/versionId. Pass path, relative to the MCP server folder, to list only that file's changes across its renames, or pass pathPrefix, relative to the workspace root, to list changes inside a folder or App. When hasMore is true, older changes were left out: call again with the same arguments and before set to the last entry's id, until hasMore is false. To ask later what is new, pass the first answer's cursorMs as sinceMs.",
       inputSchema: {
         sinceMs: z.number().int().nonnegative().optional(),
         limit: z.number().int().positive().max(500).optional(),
         includeFiles: z.boolean().optional(),
         path: z.string().min(1).max(4096).optional(),
         pathPrefix: z.string().min(1).max(4096).optional(),
+        before: z.string().min(1).max(500).optional(),
       },
       annotations: READ,
     },

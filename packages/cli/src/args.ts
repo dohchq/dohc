@@ -235,7 +235,7 @@ type CliCommandBody =
       regex: boolean;
     }
   | { verb: "export"; scope: ExportScope; outDir: string }
-  | { verb: "moments"; path?: string; pathPrefix?: string; limit: number }
+  | { verb: "moments"; path?: string; pathPrefix?: string; before?: string; limit: number }
   | { verb: "historyOperation"; operationId: string; cursor?: string }
   | { verb: "versionList"; includeArchived?: boolean }
   | { verb: "versionCompare"; version: string; afterPath?: string }
@@ -1575,6 +1575,11 @@ const HISTORY_VERBS = {
         value: "count",
         text: "List at most this many changes. The default is 50, the most 500.",
       },
+      {
+        name: "--before",
+        value: "change",
+        text: "List the changes older than this one, by its ID.",
+      },
     ],
     notes: [
       "With a path, list that file's own changes, across its renames. With --path-prefix, list changes inside that folder or App. Each line starts with the change's ID.",
@@ -1589,11 +1594,14 @@ const HISTORY_VERBS = {
       if (pathPrefix !== undefined && !pathPrefix.trim()) {
         fail("--path-prefix must not be empty");
       }
+      const before = lastValue(input, "--before");
+      if (before !== undefined && !before.trim()) fail("--before must not be empty");
       const limit = lastValue(input, "--limit");
       const count = limit === undefined ? 50 : integerFlag(limit, "--limit", { allowZero: false });
       if (count > 500) fail("--limit accepts at most 500");
       return {
         verb: "moments",
+        ...(before !== undefined ? { before } : {}),
         ...(path ? { path } : {}),
         ...(pathPrefix !== undefined ? { pathPrefix } : {}),
         limit: count,

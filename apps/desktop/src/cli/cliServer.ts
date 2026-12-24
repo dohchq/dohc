@@ -58,6 +58,7 @@ import {
   withRoomLayout,
   type RoomBuild,
 } from "./canvas";
+import type { ChangeList } from "./listChanges";
 import { shareCanvas } from "./shareCanvas";
 import type { RoomRunReads } from "../workspaces/roomReads";
 import { agentDeletesOwn, type RoomWorkspace } from "../workspaces/room";
@@ -731,7 +732,9 @@ export interface CliWorkspaceContext extends CliRegistryWorkspace {
     limit: number;
     objectId?: string;
     pathPrefix?: string;
-  }): Promise<VersionedTextMomentSummary[] | HistoryPolicyRefusal>;
+    sinceMs?: number;
+    before?: string;
+  }): Promise<ChangeList | { status: "before-unavailable" } | HistoryPolicyRefusal>;
   // A refusal says why History hides a change, never its path or contents:
   // its rules no longer track a file it touched, or dohc can't read them.
   readMoment(momentId: string): Promise<VersionedTextMoment | HistoryReadRefusal | null>;
@@ -3140,27 +3143,30 @@ async function dispatchWorkspace(
         }
         pathPrefix = normalized;
       }
-      const moments = await context.listMoments({
+      const listed = await context.listMoments({
         limit: LIST_MOMENTS_HARD_LIMIT,
         ...(objectId ? { objectId } : {}),
         ...(pathPrefix ? { pathPrefix } : {}),
+        ...(sinceMs !== undefined ? { sinceMs } : {}),
+        ...(request.args.before !== undefined ? { before: request.args.before } : {}),
       });
-      // An empty list would say this workspace has no History.
-      if (!Array.isArray(moments)) return historyPolicyUnreadable(moments);
-      const selectedMoments =
-        sinceMs === undefined ? moments : moments.filter((moment) => moment.recordedAtMs > sinceMs);
-      const merged = selectedMoments
-        .map((moment) => rawMomentSummary(moment, includeFiles))
-        .sort(
-          (left, right) =>
-            right.recordedAtMs - left.recordedAtMs || left.id.localeCompare(right.id),
-        );
-      const selected = merged.slice(0, limit);
+      if ("status" in listed) {
+        if (listed.status === "before-unavailable")
+          throw new CliCommandError(
+            "This list can't continue from the change in before. List the changes again without it.",
+          );
+        // An empty list would say this workspace has no History.
+        return historyPolicyUnreadable(listed);
+      }
+      const selected = listed.changes
+        .slice(0, limit)
+        .map((moment) => rawMomentSummary(moment, includeFiles));
       return {
         changes: selected,
         count: selected.length,
-        totalAvailable: merged.length,
-        hasMore: merged.length > selected.length,
+        // At least this many. The list stops counting once it knows there are more.
+        totalAvailable: listed.changes.length + (listed.more ? 1 : 0),
+        hasMore: listed.more || listed.changes.length > selected.length,
         cursorMs: selected.reduce((max, entry) => Math.max(max, entry.recordedAtMs), sinceMs ?? 0),
       };
     }
