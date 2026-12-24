@@ -11,8 +11,12 @@ import type { AppBackendAuth } from "./appBackendAuthority";
 import { type AppPublicationCandidate } from "@dohc/security-contract/app-publication";
 import { disableAppPublication } from "./storage/publications";
 import type { PublicEditRelease } from "@dohc/security-contract";
-import { createRelayDatasetHost, type RelayDatasetHost } from "./datasetHost";
-import { ACCOUNT_STORAGE_BYTES_SQL } from "./storage/accountPlans";
+import {
+  createRelayDatasetHost,
+  type RelayDatasetHost,
+  type RelayDatasetHostOptions,
+} from "./datasetHost";
+import { ACCOUNT_STORAGE_BYTES_SQL, writeAccountPlan } from "./storage/accountPlans";
 import { workspaceUsageBytes } from "./storage/workspaces";
 import {
   fenceAccount,
@@ -105,6 +109,7 @@ async function fixture(
   prepared = { revision, schemaSql, operationSource },
   publicEditRelease?: PublicEditRelease,
   maxWorkers?: number,
+  overrides?: Partial<RelayDatasetHostOptions>,
 ) {
   const { revision, schemaSql, operationSource } = prepared;
   const base = appFixture(),
@@ -125,6 +130,7 @@ async function fixture(
       onShutdownError(error) {
         shutdownErrors.push(error);
       },
+      ...overrides,
     });
   host = await create();
   cleanups.push(async () => {
@@ -1366,3 +1372,86 @@ it("holds room for two full copies while a field change waits for approval, and 
   });
   await vi.waitFor(() => expect(usageOf(f)).toBe(keptBytes(f)), 10_000);
 }, 60_000);
+
+/** Leaves `free` bytes under the owner's storage limit. */
+const leaveAccountFree = (f: Fixture, free: number) =>
+  writeAccountPlan(f.storage, "owner", {
+    planName: "Small",
+    storageQuotaBytes: accountBytes(f) + free,
+    maxWorkspaces: null,
+    maxPublications: null,
+    updatedAtMs: 1,
+  });
+
+/** A Collection with three changes no copy holds yet, in an account with no storage left. */
+async function fullAccount(overrides?: Partial<RelayDatasetHostOptions>) {
+  // Every replayed change with more left to replay needs a saved copy.
+  const f = await fixture(true, undefined, undefined, undefined, {
+    replayCacheMs: 0,
+    freeBytes: () => Infinity,
+    ...overrides,
+  });
+  await f.activate();
+  for (const name of ["Ana", "Ben", "Cy"])
+    await f.invoke(owner, id(5), { name }, undefined, `add-${name}`);
+  await f.host.close();
+  leaveAccountFree(f, 0);
+  return f;
+}
+
+it("opens a Collection whose changes need a saved copy when its account has no storage left", async () => {
+  const f = await fullAccount();
+  const full = accountBytes(f);
+  for (let turn = 0; turn < 2; turn++) {
+    await f.reopen();
+    const read = await f.invoke(owner, id(6), {}, undefined, `read-${turn}`);
+    expect(read.result).toHaveLength(3);
+    // The Collection's first copy and one newer one, however often it opens.
+    expect(f.storage.db.prepare("SELECT 1 FROM dohc_dataset_checkpoints").all()).toHaveLength(2);
+    expect(usageOf(f)).toBe(keptBytes(f));
+  }
+  expect(accountBytes(f)).toBeGreaterThan(full);
+  await expect(f.invoke(owner, id(5), { name: "One more" }, undefined, "more")).rejects.toThrow(
+    "This workspace has reached its storage limit.",
+  );
+});
+
+it.each([
+  {
+    refused: "the workspace is close to its limit",
+    prepare: (f: Fixture) => leaveFree(f, 6 * 1024 * 1024),
+    words:
+      "This Collection can't open because this workspace has reached its storage limit. Its owner needs to free up space.",
+  },
+  {
+    refused: "the server's disk is nearly full",
+    freeBytes: () => 1024 ** 3,
+    words:
+      "This Collection can't open because this server is out of room. Whoever runs it needs to free up space.",
+  },
+  {
+    refused: "the server can't read its free room",
+    freeBytes() {
+      throw new Error("statfs failed for a private path");
+    },
+    words:
+      "This Collection can't open because this server could not check how much room it has. Whoever runs it can see why in its log.",
+  },
+])("says why a Collection in a full account can't open when $refused", async (row) => {
+  const f = await fullAccount(row.freeBytes && { freeBytes: row.freeBytes });
+  row.prepare?.(f);
+  const used = usageOf(f);
+  await f.reopen();
+  await expect(f.invoke(owner, id(6), {}, undefined, "first")).rejects.toMatchObject({
+    code: "replay_not_saved",
+    message: `${row.words} Try again later.`,
+    storageFull: row.words,
+  });
+  await expect(f.invoke(owner, id(6), {}, undefined, "second")).rejects.toMatchObject({
+    code: "dataset_reopen_wait",
+    message: `${row.words} Try again in 5 seconds.`,
+    storageFull: row.words,
+  });
+  expect(usageOf(f)).toBe(used);
+  expect(usageOf(f)).toBe(keptBytes(f));
+});

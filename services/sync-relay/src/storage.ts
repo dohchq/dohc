@@ -426,6 +426,7 @@ export function openSyncRelayStorage(
       {
         pushConfigured: options.pushConfigured ?? false,
         apnsConfigured: options.apnsConfigured ?? false,
+        directory: dirname(resolved),
         workspaceQuotaBytes,
         accountLimits: options.accountLimits ?? UNLIMITED_ACCOUNT,
         blobGraceMs,
@@ -575,7 +576,7 @@ class SqliteSyncRelayStorage implements SyncRelayStorage {
 
   constructor(
     readonly db: SqliteDb,
-    readonly options: Required<Omit<OpenSyncRelayStorageOptions, "liveTickets" | "opened">>,
+    readonly options: import("./storage/context").StorageContext["options"],
     private readonly liveTickets: LiveTicketStoragePolicy | undefined,
     private readonly owner: RelayWriteOwner,
   ) {

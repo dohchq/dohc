@@ -264,7 +264,13 @@ export interface DatasetSupervisorOptions {
   /** Host-lifetime maintenance authority and quota, independent of any request credential. */
   maintenanceStorage?: {
     authorize(): void;
-    account(allocation: Readonly<CheckpointStageAllocation>): unknown;
+    /**
+     * `needed` marks a copy that a reopen cannot continue without. A host may let it past a limit that refuses new
+     * content. Throw `DatasetStorageFullError` when storage is full, so callers learn why.
+     */
+    account(
+      allocation: Readonly<CheckpointStageAllocation> & { readonly needed?: boolean },
+    ): unknown;
   };
 }
 type Worker = {
@@ -305,21 +311,29 @@ type Lane = {
 const digest = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const REOPEN_WAIT_MS = 5_000;
 /**
- * Collections saving a checkpoint at once, however many workers run. Each save reserves its Collection's whole size
- * limit, 128 MiB by default, so more could fill a desktop home's 1 GiB and push out saved app versions.
+ * Collections saving a checkpoint at once, however many workers run. Each save holds room for two copies of its
+ * Collection, up to 128 MiB each by default, so more could fill a desktop home's 1 GiB and push out saved app versions.
  */
 const MAX_CHECKPOINT_SAVES = 4;
 /** A dataset whose reopen ran out of time or CPU refuses to reopen until its wait ends. */
 export class DatasetReopenWaitError extends Error {
   readonly code = "dataset_reopen_wait";
-  constructor(readonly retryAfterMs: number) {
+  constructor(
+    readonly retryAfterMs: number,
+    /** Set when full storage is the reason: the host's words for it, which callers may see. */
+    readonly storageFull?: string,
+  ) {
     const unit = retryAfterMs >= 60_000 ? "minute" : "second";
     const count = Math.ceil(retryAfterMs / (unit === "minute" ? 60_000 : 1000));
     super(
-      `This Collection is waiting to reopen. Try again in ${count} ${unit}${count === 1 ? "" : "s"}.`,
+      `${storageFull ?? "This Collection is waiting to reopen."} Try again in ${count} ${unit}${count === 1 ? "" : "s"}.`,
     );
     this.name = "DatasetReopenWaitError";
   }
+}
+/** The host has no room for a Collection's copy. Callers see the message, so the host keeps paths and sizes out of it. */
+export class DatasetStorageFullError extends Error {
+  override readonly name = "DatasetStorageFullError";
 }
 const WORKER_FAILURES = new Set([
   "worker_budget",
@@ -332,6 +346,16 @@ const WORKER_FAILURES = new Set([
   "queue_full",
   "queue_deadline",
 ]);
+async function fileBytes(path: string, optional = false): Promise<number> {
+  try {
+    const info = await lstat(path);
+    if (!info.isFile()) throw new Error("A Collection's working file is not a regular file.");
+    return info.size;
+  } catch (error) {
+    if (optional && (error as NodeJS.ErrnoException).code === "ENOENT") return 0;
+    throw error;
+  }
+}
 const waitedTooLong = () =>
   new PersistentRuntimeError(
     "queue_deadline",
@@ -353,7 +377,7 @@ const inactive = () =>
  */
 export function isDatasetWorkerFailure(
   error: unknown,
-): error is Error & { code: string; retryAfterMs?: number } {
+): error is Error & { code: string; retryAfterMs?: number; storageFull?: string } {
   const code = (error as { code?: unknown } | undefined)?.code,
     retryAfterMs = (error as { retryAfterMs?: unknown } | undefined)?.retryAfterMs;
   return (
@@ -485,8 +509,11 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
   const candidateCleanup = new Set<Promise<void>>();
   // A failed reopen would repeat the same work, so each doubles the wait before the next one.
   // The count starts over once the longest wait has passed since the last wait ended.
-  const reopenWaits = new Map<string, { failures: number; untilMs: number }>();
-  function recordReopenWait(scope: DatasetScope): number {
+  const reopenWaits = new Map<
+    string,
+    { failures: number; untilMs: number; storageFull?: string }
+  >();
+  function recordReopenWait(scope: DatasetScope, storageFull?: string): number {
     if (!reopenWaitCapMs) return 0;
     const key = JSON.stringify(scope),
       previous = reopenWaits.get(key),
@@ -494,11 +521,14 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     const failures =
       previous && at - previous.untilMs < reopenWaitCapMs ? previous.failures + 1 : 1;
     const retryAfterMs = Math.min(REOPEN_WAIT_MS * 2 ** (failures - 1), reopenWaitCapMs);
-    reopenWaits.set(key, { failures, untilMs: at + retryAfterMs });
+    reopenWaits.set(key, { failures, untilMs: at + retryAfterMs, storageFull });
     return retryAfterMs;
   }
   function reopenFailure(scope: DatasetScope, error: unknown): unknown {
-    const retryAfterMs = recordReopenWait(scope);
+    const retryAfterMs = recordReopenWait(
+      scope,
+      error instanceof PersistentRuntimeError ? error.storageFull : undefined,
+    );
     if (!retryAfterMs) return error;
     // A storage or validation error can name host paths, so callers get a plain one.
     const failure =
@@ -584,18 +614,27 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     signal?: AbortSignal,
   ): Promise<void> {
     const afterCostlyReplay = reason !== "ordinary";
-    const storage = options.maintenanceStorage,
+    const needed = reason === "replay-checkpoint";
+    const storage = options.maintenanceStorage && {
+        ...options.maintenanceStorage,
+        account: (allocation: Readonly<CheckpointStageAllocation>) =>
+          options.maintenanceStorage!.account({ ...allocation, needed }),
+      },
       worker = lane.worker;
     const key = JSON.stringify(lane.scope);
     if (!storage || !worker || closed) return;
-    const notSaved = (cause?: unknown) =>
-      Object.assign(
+    const notSaved = (cause?: unknown) => {
+      const storageFull = cause instanceof DatasetStorageFullError ? cause.message : undefined;
+      return Object.assign(
         new PersistentRuntimeError(
           "replay_not_saved",
-          "dohc could not save this Collection's records. Try again.",
+          storageFull
+            ? `${storageFull} Try again later.`
+            : "dohc could not save this Collection's records. Try again.",
         ),
-        { cause },
+        { cause, storageFull },
       );
+    };
     const full = () => maintenance.size >= Math.min(maxWorkers, MAX_CHECKPOINT_SAVES);
     if (afterCostlyReplay) {
       await maintenance.get(key)?.done;
@@ -615,7 +654,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
       stop.throwIfAborted();
     }
     if (blockedMaintenance.has(key) || maintenance.has(key) || full()) {
-      if (reason === "replay-checkpoint") throw notSaved();
+      if (needed) throw notSaved();
       return;
     }
     const expected = { ...worker.cursor },
@@ -658,11 +697,18 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         )
           return;
         lane.nextMaterializationRevision = expected.revision + materializationEvents;
-        // Account the physical snapshot before SQLite creates it, including its overlap with chunk staging.
+        // Account the physical snapshot before SQLite creates it, including its overlap with chunk staging. Nothing
+        // writes until it is captured, and every page it can hold is in one of these files.
+        const reservedBytes = Math.min(
+          (await fileBytes(join(worker.directory, "app.sqlite"))) +
+            (await fileBytes(join(worker.directory, "app.sqlite-wal"), true)),
+          current.capacityBytes,
+        );
+        authorize();
         reservations.push(
           options.journal.stageCheckpoint({
             scope: lane.scope,
-            expectedBytes: current.capacityBytes,
+            expectedBytes: reservedBytes,
             sha256: digest(`materialization-reservation-${randomUUID()}`),
             authorize,
             account: storage.account,
@@ -679,12 +725,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
         )
           throw new Error("The Collection changed while dohc saved its records.");
         const info = await lstat(path);
-        if (
-          !info.isFile() ||
-          info.isSymbolicLink() ||
-          info.size < 100 ||
-          info.size > current.capacityBytes
-        )
+        if (!info.isFile() || info.isSymbolicLink() || info.size < 100 || info.size > reservedBytes)
           throw new Error("This Collection's records are larger than the space reserved for them.");
         // The immutable snapshot owns its cursor and directory. Later operations can use the worker.
         captured = true;
@@ -780,7 +821,7 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     // captured. Admitted replay maintenance waits until its cache is installed.
     if (!afterCostlyReplay) return captureReady;
     await done;
-    if (failure !== undefined && reason === "replay-checkpoint") throw notSaved(failure);
+    if (failure !== undefined && needed) throw notSaved(failure);
   }
   async function cancelMaintenance(scope: DatasetScope): Promise<void> {
     const task = maintenance.get(JSON.stringify(scope));
@@ -945,7 +986,8 @@ export async function createDatasetSupervisor(options: DatasetSupervisorOptions)
     reopen: { admitted: boolean },
   ): Promise<Worker> {
     const wait = reopenWaits.get(JSON.stringify(lane.scope));
-    if (wait && now() < wait.untilMs) throw new DatasetReopenWaitError(wait.untilMs - now());
+    if (wait && now() < wait.untilMs)
+      throw new DatasetReopenWaitError(wait.untilMs - now(), wait.storageFull);
     // Before admission, so a host that refuses the folder says why, and the
     // refusal is not counted as a failed reopen.
     const owner = await owned();
