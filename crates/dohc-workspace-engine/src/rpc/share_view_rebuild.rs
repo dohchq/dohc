@@ -345,7 +345,7 @@ async fn files_on_disk(
 ) -> Result<
     (
         HashMap<String, String>,
-        Option<Vec<dohc_engine_runtime::search::FilesPolicyRule>>,
+        dohc_engine_runtime::search::SearchPolicySnapshot,
     ),
     Halt,
 > {
@@ -356,7 +356,6 @@ async fn files_on_disk(
             path: ".dohc/files.toml".to_owned(),
         });
     }
-    let policy = policy.files_policy;
     let scan_root = root.to_path_buf();
     let prior = seed.clone();
     let scanned = tokio::task::spawn_blocking(move || {
@@ -375,7 +374,7 @@ async fn files_on_disk(
         .failed
         .iter()
         .map(|entry| entry.path.as_str())
-        .filter(|path| !unread_path_excluded(root, &policy, path))
+        .filter(|path| !unread_path_excluded(root, &policy.files_policy, path))
         .min()
     {
         return Err(Halt::At {
@@ -857,12 +856,12 @@ impl EngineService {
         }
         // A file neither store holds is the member's, which the old store
         // never recorded because the copy closed first. A file
-        // `.dohc/files.toml` keeps out of dohc is never sent, so it stays.
-        disk.extend(
-            scanned
-                .into_iter()
-                .filter(|(path, _)| !crate::capture_driver::policy_excludes(&policy, path)),
-        );
+        // `.dohc/files.toml` keeps out of dohc is never sent, so it stays. One
+        // whose twin a store holds isn't new, so only its own path decides.
+        disk.extend(scanned.into_iter().filter(|(path, _)| {
+            !crate::capture_driver::policy_excludes(&policy.files_policy, path)
+                && (twins.contains(path) || policy.admits_new_file(path))
+        }));
         let held = open
             .actor
             .rebuild_held_blobs(disk.values().cloned().collect())

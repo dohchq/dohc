@@ -158,6 +158,7 @@ import { isCanvasLayoutPath } from "../canvasFolder";
 import {
   historyMomentPathsAdmitted,
   historyPathAdmission,
+  policyAdmitsNewPath,
   readWorkspaceEnginePolicy,
   type WorkspaceEnginePolicySnapshot,
 } from "./workspaceEnginePolicyFile";
@@ -2865,6 +2866,36 @@ export function createWorkspaceEngineCapture(
     return policy;
   }
 
+  async function historyHasPath(
+    engine: Pick<CaptureVersionedTextStore, "resolveFiles">,
+    versionId: string,
+    path: string,
+  ): Promise<boolean> {
+    const { results } = await engine.resolveFiles({ workspaceId, versionId, targets: [{ path }] });
+    return results[0]?.status === "found";
+  }
+
+  // Whether History may record a write or a move to `path`: it holds a file
+  // there, or the rules let dohc start to keep one.
+  async function historyTakes(
+    engine: Pick<CaptureVersionedTextStore, "resolveFiles">,
+    versionId: string,
+    policy: WorkspaceEnginePolicySnapshot,
+    path: string,
+    from?: string,
+  ): Promise<boolean> {
+    return (
+      policyAdmitsNewPath(policy, path, from) || (await historyHasPath(engine, versionId, path))
+    );
+  }
+
+  async function assertHistoryTakes(...input: Parameters<typeof historyTakes>): Promise<void> {
+    if (await historyTakes(...input)) return;
+    throw new EngineWritePolicyError(
+      `History cannot record ${input[3]}, because files.toml leaves it out.`,
+    );
+  }
+
   async function deleteIfTracked(
     engine: Pick<VersionedTextStore, "readTextFile" | "deleteTextFile">,
     versionId: string,
@@ -5456,12 +5487,21 @@ export function createWorkspaceEngineCapture(
             throw new YDocSessionUnreleasedError(input.path, releaseError);
           }
         };
-        if (disk === "content") {
+        if (disk !== "missing") {
+          // A file on disk that the rules leave out opens in the plain editor.
+          const policy = await readPolicyForTask();
+          const tracked = policyTracksPath(input.path, policy);
+          const leftOut = !policyAdmitsNewPath(policy, input.path);
           const captureWillReachPath =
+            disk === "content" &&
             lineage === "existing" &&
-            policyTracksPath(input.path, await readPolicyForTask()) &&
+            tracked &&
             (await readDiskTextState(rootPath, input.path)).kind !== "untracked-content";
-          if (lineage === "absent" || captureWillReachPath) {
+          if (
+            (leftOut && (tracked || lineage === "absent")) ||
+            (disk === "content" && lineage === "absent") ||
+            captureWillReachPath
+          ) {
             await releaseOrRefuse();
             throw new YDocUncapturedArtifactError(input.path);
           }
@@ -6012,6 +6052,12 @@ export function createWorkspaceEngineCapture(
           correlationId,
         };
         if (disk.kind === "text" || disk.kind === "binary") {
+          if (!(await historyTakes(engine, activeVersionId, policy, path))) {
+            return {
+              kind: "refused",
+              error: new RestorePolicyRefusalError({ reason: "path-not-admitted" }),
+            };
+          }
           await writeIfChanged(engine, activeVersionId, path, disk, saveMetadata);
         } else {
           try {
@@ -7277,7 +7323,8 @@ export function createWorkspaceEngineCapture(
             throw new CaptureNotReadyError(error);
           }
         };
-        await beforeSend(async () => assertEngineWritablePath(path, await readPolicyForTask()));
+        const policy = await beforeSend(readPolicyForTask);
+        await beforeSend(async () => assertEngineWritablePath(path, policy));
         if (writeOptions.signal?.aborted) {
           throw new Error("The write was cancelled.");
         }
@@ -7301,6 +7348,7 @@ export function createWorkspaceEngineCapture(
             if (head?.sha256 !== expected)
               throw new Error(`History has not taken in ${path} as it is on disk yet.`);
           }
+          await assertHistoryTakes(engine, versionId, policy, path);
           return versionId;
         });
         const metadata: ActorNeutralWriteMetadata = {
@@ -7467,6 +7515,13 @@ export function createWorkspaceEngineCapture(
               summary,
             });
             const policy = await readPolicyForTask();
+            // Paths of History's files that this change moved or deleted. History
+            // takes the file that comes to one, or back to it.
+            const vacated = new Set<string>();
+            const assertTakes = async (path: string, from?: string) => {
+              if (!vacated.has(path))
+                await assertHistoryTakes(engine, versionId, policy, path, from);
+            };
             const result = {
               value: await work({
                 policy,
@@ -7510,6 +7565,7 @@ export function createWorkspaceEngineCapture(
                   )) {
                     const disk = single ?? (await readable(file));
                     if (disk.kind === "untracked-content") continue;
+                    if (!(await historyTakes(engine, versionId, policy, file))) continue;
                     if (
                       disk.kind === "binary" &&
                       disk.byteLength > MAX_ENGINE_CAPTURE_BINARY_BYTES
@@ -7605,16 +7661,10 @@ export function createWorkspaceEngineCapture(
                     return null;
                   return { path };
                 },
-                hasPath: async (path) => {
-                  const resolved = await engine.resolveFiles({
-                    workspaceId,
-                    versionId,
-                    targets: [{ path }],
-                  });
-                  return resolved.results[0]?.status === "found";
-                },
+                hasPath: (path) => historyHasPath(engine, versionId, path),
                 duplicateFile: async (fromPath, toPath) => {
                   assertEngineWritablePath(toPath, policy);
+                  await assertHistoryTakes(engine, versionId, policy, toPath);
                   const duplicate = engine.duplicateFileUnderHold;
                   if (!duplicate) throw new Error("Restart dohc before duplicating this file.");
                   return duplicateWithRecovery(toPath, () =>
@@ -7628,6 +7678,7 @@ export function createWorkspaceEngineCapture(
                 },
                 moveFile: async (fromPath, toPath) => {
                   assertEngineWritablePath(toPath, policy);
+                  await assertTakes(toPath, fromPath);
                   const outcome = await moveFileUnderHold.call(engine, {
                     holdId,
                     fromPath,
@@ -7643,6 +7694,7 @@ export function createWorkspaceEngineCapture(
                 },
                 rename: async (fromPath, toPath) => {
                   assertEngineWritablePath(toPath, policy);
+                  await assertTakes(toPath, fromPath);
                   await engine.renameTextFile({
                     workspaceId,
                     versionId,
@@ -7652,19 +7704,21 @@ export function createWorkspaceEngineCapture(
                     metadata: authoredMetadata(`Renamed ${fromPath} to ${toPath}`),
                     author: authored.author,
                   });
+                  vacated.add(fromPath);
                 },
-                delete: async (path) =>
-                  (
-                    await engine.deleteTextFile({
-                      workspaceId,
-                      versionId,
-                      path,
-                      onlyIfAbsentOnDisk: true,
-                      captureHoldId: holdId,
-                      metadata: authoredMetadata(`Deleted ${pathBasename(path)}`),
-                      author: authored.author,
-                    })
-                  ).moment.id,
+                delete: async (path) => {
+                  const { moment } = await engine.deleteTextFile({
+                    workspaceId,
+                    versionId,
+                    path,
+                    onlyIfAbsentOnDisk: true,
+                    captureHoldId: holdId,
+                    metadata: authoredMetadata(`Deleted ${pathBasename(path)}`),
+                    author: authored.author,
+                  });
+                  vacated.add(path);
+                  return moment.id;
+                },
                 undoDelete: (path, momentId) =>
                   engine.rollbackTextFileMutation({
                     workspaceId,
@@ -7724,6 +7778,7 @@ export function createWorkspaceEngineCapture(
           });
           // A link or another spelling leads somewhere else.
           if (real.relative !== path) return false;
+          if (!(await historyTakes(engine, versionId, policy, path))) return false;
           const disk = await readDiskTextState(rootPath, path);
           if (disk.kind !== "text" && disk.kind !== "binary") return false;
           // Each file is its own row, as a file the window creates is.
@@ -8904,6 +8959,7 @@ export function createWorkspaceEngineCapture(
         assertEngineWritablePath(path, policy);
         const engine = await engineStore();
         const versionId = await activeVersionIdOf(engine);
+        await assertHistoryTakes(engine, versionId, policy, path);
         let current = await engine.readTextFile({ workspaceId, versionId, path });
         if (current?.contentKind === "binary") {
           throw new Error(`Generated Markdown cannot replace a binary file: ${path}`);
@@ -9032,6 +9088,7 @@ export function createWorkspaceEngineCapture(
         assertEngineWritablePath(toPath, policy);
         const engine = await engineStore();
         const versionId = await activeVersionIdOf(engine);
+        await assertHistoryTakes(engine, versionId, policy, toPath, fromPath);
         let source = await engine.readTextFile({ workspaceId, versionId, path: fromPath });
         let destination = await engine.readTextFile({ workspaceId, versionId, path: toPath });
 
@@ -9055,6 +9112,7 @@ export function createWorkspaceEngineCapture(
               recoverDisk.text,
               input.recoverExistingText,
             );
+            await assertHistoryTakes(engine, versionId, policy, recoverPath);
             await writeIfChanged(engine, versionId, recoverPath, recoverDisk, {
               origin: "local-file",
               summary: `Recovered generated ${pathBasename(recoverPath)}`,
@@ -9302,6 +9360,12 @@ export function createWorkspaceEngineCapture(
           }
           const toCheck = validateUserWritePath(toPath);
           if (!toCheck.ok || toCheck.normalized !== toPath) {
+            return finishWithoutRollback;
+          }
+          if (
+            !(await historyTakes(engine, versionId, policy, fromPath)) ||
+            !(await historyTakes(engine, versionId, policy, toPath, fromPath))
+          ) {
             return finishWithoutRollback;
           }
           const disk = await readDiskTextState(rootPath, fromPath);

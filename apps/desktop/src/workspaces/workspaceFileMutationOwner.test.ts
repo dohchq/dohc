@@ -27,6 +27,7 @@ import { readWorkspaceText, withExclusiveWorkspaceOperation } from "./workspaceA
 import {
   AuthoredTextChangedError,
   CaptureNotReadyError,
+  EngineWritePolicyError,
   createWorkspaceEngineCapture,
   type WorkspaceEngineCapture,
 } from "./workspaceEngineCapture";
@@ -768,11 +769,14 @@ describe("a person's own file writes", () => {
       Reflect.deleteProperty(test.workspace, field);
     }
     expect(capture.writeAuthoredFile).not.toHaveBeenCalled();
-    capture.writeAuthoredFile.mockRejectedValueOnce(
+    for (const refusal of [
       new CaptureNotReadyError(new Error("Updating")),
-    );
-    await expect(test.owner.writeText(trustedEvent, input)).rejects.toThrow("History");
-    expect(await readFile(path, "utf8")).toBe("first");
+      new EngineWritePolicyError("files.toml leaves it out."),
+    ]) {
+      capture.writeAuthoredFile.mockRejectedValueOnce(refusal);
+      await expect(test.owner.writeText(trustedEvent, input)).rejects.toThrow("History");
+      expect(await readFile(path, "utf8")).toBe("first");
+    }
     await expect(test.owner.writeText(trustedEvent, input)).resolves.toMatchObject({
       status: "written",
     });

@@ -445,6 +445,15 @@ describe("a file the owner moves into a canvas before sharing it", () => {
       await large.stays("too-large");
     });
 
+    it.skipIf(process.platform === "linux").each([
+      [".dohc/visibility.toml", 'visibility = "hidden"'],
+      [".dohc/files.toml", "tracked = false"],
+    ])("stays when %s keeps its folder out under another spelling", async (file, line) => {
+      const h = await home();
+      await h.write(file, `[[rule]]\npath = "trips/**"\n${line}\n`);
+      await h.stays("kept-out");
+    });
+
     it("stays when the canvas has a file of that name, and overwrites nothing", async () => {
       const h = await home();
       await h.write(`${folder}/Menu.md`, "The canvas's own.");
