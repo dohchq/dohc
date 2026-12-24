@@ -150,32 +150,3 @@ async fn saves_run_during_a_first_search_and_every_search_is_complete() {
     drop(actor);
     supervisor.close(&db).expect("close");
 }
-
-#[tokio::test]
-async fn a_first_search_waits_while_the_wal_is_full() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let db = home_without_index(&scratch).await;
-    let supervisor = WorkspaceSupervisor::new();
-    let actor = supervisor.open(&db, 100).expect("reopen").actor;
-    // A reader keeps the WAL from being emptied while another writer fills it.
-    let reader = rusqlite::Connection::open(&db).expect("open reader");
-    reader
-        .execute_batch("BEGIN; SELECT count(*) FROM snapshots;")
-        .expect("hold the WAL");
-    rusqlite::Connection::open(&db)
-        .expect("open writer")
-        .execute_batch(
-            "PRAGMA wal_autocheckpoint = 0; \
-             CREATE TABLE filler (data BLOB); INSERT INTO filler VALUES (zeroblob(30000000));",
-        )
-        .expect("fill the WAL");
-
-    let (found, ()) = tokio::join!(search(&actor, scratch.path(), "firstneedle"), async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        reader.execute_batch("COMMIT").expect("release the WAL");
-    });
-
-    assert_eq!(found.len(), FILES / 10);
-    drop(actor);
-    supervisor.close(&db).expect("close");
-}

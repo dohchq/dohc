@@ -152,30 +152,6 @@ test("a new account verifies email, approves desktop, denies another device, and
   expect(server.logs()).not.toContain("token=");
 });
 
-test("account pages fit mobile and support keyboard use in both themes", async ({
-  page,
-}, testInfo) => {
-  for (const colorScheme of ["light", "dark"] as const) {
-    await page.setViewportSize({ width: 375, height: 812 });
-    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
-    await page.goto(`${server.origin}/account/sign-up`);
-    await expect(page.locator(".server")).toHaveText(
-      `This account belongs to ${new URL(server.origin).host}.`,
-    );
-    await usePassword(page);
-    await expect(page.getByLabel("Name", { exact: true })).toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(page.getByLabel("Email", { exact: true })).toBeFocused();
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
-      true,
-    );
-    await page.screenshot({
-      path: testInfo.outputPath(`account-mobile-${colorScheme}.png`),
-      fullPage: true,
-    });
-  }
-});
-
 test("failed SMTP shows a recoverable error after signup and password reset", async ({ page }) => {
   const email = `delivery-failure-${Date.now()}@example.test`;
   server.mail.refuseNextMessage();

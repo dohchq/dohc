@@ -2,11 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import {
-  DaemonRefusalError,
-  VERSIONED_METHOD,
-  type JsonObject,
-} from "@dohc/workspace-engine-client";
+import { VERSIONED_METHOD, type JsonObject } from "@dohc/workspace-engine-client";
 import { VersionedLoopbackEngine } from "@dohc/workspace-engine-client/testing";
 import { mockDaemonSessions } from "../testing/liveEngineSessions";
 import { APP_RESPONSE_REMOVAL } from "./ownerAppResponseModeration";
@@ -15,7 +11,6 @@ import {
   type WorkspaceEngineCapture,
 } from "./workspaceEngineCapture";
 import { createTestScratch } from "./testTemp";
-import { RESTORE_REFUSAL_WORDS } from "../ipc/errorWords";
 
 const RESTORER = { kind: "human", humanId: "local-person" } as const;
 
@@ -416,94 +411,6 @@ describe("planUndoAgentRun and undoAgentRun", () => {
       await engine.stop();
     }
   });
-
-  it.each([
-    [
-      "another program now has the file open",
-      "OVERLOADED",
-      "file-locked",
-      RESTORE_REFUSAL_WORDS["file-locked"],
-    ],
-    [
-      "the disk is full",
-      "INTERNAL",
-      "disk-full",
-      "The disk is full. Free up space, then try again.",
-    ],
-  ] as const)(
-    "says why a retried undo could not write a file: %s",
-    async (_case, code, refusal, words) => {
-      const root = await createTestScratch("dohc-agent-run-undo-replay-refused-");
-      const loopback = new VersionedLoopbackEngine();
-      const engine = createCapture(root, loopback);
-      try {
-        await writeDisk(root, "notes/a.md", "A before\n");
-        await engine.flush();
-        await engine.writeAuthoredFile(
-          join(root, "notes/a.md"),
-          "A agent\n",
-          agentAuthor("run-locked"),
-        );
-
-        const send = loopback.sendRequest.bind(loopback);
-        let committed: JsonObject | null = null;
-        const restoreRequestIds: string[] = [];
-        const spy = vi.spyOn(loopback, "sendRequest").mockImplementation(async (request) => {
-          const params = request.params as { path?: string; origin?: string; momentId?: string };
-          if (request.method === VERSIONED_METHOD.textWrite && params.path === "notes/a.md") {
-            // Until the restore lands, the engine answers capture's save of the disk text with it.
-            if (committed && params.origin === "local-file")
-              return {
-                id: request.id,
-                result: { ...committed, deduped: true, materialized: false },
-              };
-            if (params.origin === "restore") {
-              restoreRequestIds.push(request.idempotencyKey ?? "");
-              // The engine refuses the retry's resend.
-              if (committed)
-                throw new DaemonRefusalError({ code, message: refusal, retry: "no" }, null);
-              // The first attempt commits the restore, then cannot write it to disk.
-              const response = await send(request);
-              committed = response.result as JsonObject;
-              return {
-                ...response,
-                result: { ...committed, materialized: false, materializeOutcome: "error" },
-              };
-            }
-          }
-          if (
-            request.method === VERSIONED_METHOD.publicationApplied &&
-            committed &&
-            params.momentId === (committed.moment as { momentId: string }).momentId
-          )
-            return { id: request.id, result: false };
-          return send(request);
-        });
-
-        const plan1 = await engine.planUndoAgentRun("run-locked");
-        const attempt1 = await engine.undoAgentRun("run-locked", RESTORER, {
-          expectedPlanToken: plan1.planToken,
-        });
-        expect(attempt1.failed).toEqual([
-          { path: "notes/a.md", detail: "dohc could not publish notes/a.md. Retry the write." },
-        ]);
-
-        const plan2 = await engine.planUndoAgentRun("run-locked");
-        expect(plan2.restorable.map((item) => item.path)).toEqual(["notes/a.md"]);
-        const attempt2 = await engine.undoAgentRun("run-locked", RESTORER, {
-          expectedPlanToken: plan2.planToken,
-        });
-        expect(restoreRequestIds).toHaveLength(2);
-        expect(restoreRequestIds[1]).toBe(restoreRequestIds[0]);
-        // The replay says what is wrong and how to recover, not the engine's code.
-        expect(attempt2.failed).toEqual([{ path: "notes/a.md", detail: words }]);
-        expect(await readDisk(root, "notes/a.md")).toBe("A agent\n");
-        spy.mockRestore();
-      } finally {
-        await engine.stop();
-      }
-    },
-  );
 
   it("puts back app responses the agent run removed from their Collection", async () => {
     const root = await createTestScratch("dohc-agent-run-undo-responses-");

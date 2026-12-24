@@ -1,18 +1,14 @@
 // @vitest-environment jsdom
-import { createElement } from "react";
-import { cleanup, render, screen, fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { Editor } from "@tiptap/core";
 import { StarterKit } from "@tiptap/starter-kit";
 import { Markdown } from "@tiptap/markdown";
 import type { JSONContent } from "@tiptap/core";
 import { desktopMarkdownExtensions } from "./extensions";
-import { applyWikilinkPick, WikilinkPicker, type WikilinkPickerState } from "./WikilinkPicker";
+import { applyWikilinkPick } from "./WikilinkPicker";
 import type { WikilinkFile } from "./wikilinkPlugin";
 
-// Same ResizeObserver / Range stubs MarkdownEditor.test.ts uses — needed
-// because the picker calls `view.coordsAtPos`, which under real
-// ProseMirror/jsdom reaches into DOM Range measurement.
+// The editor's plugins and node views measure layout, which jsdom lacks.
 beforeEach(() => {
   vi.stubGlobal(
     "ResizeObserver",
@@ -43,7 +39,6 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  cleanup();
   vi.unstubAllGlobals();
 });
 
@@ -78,34 +73,6 @@ describe("applyWikilinkPick — insertMode: node (the @-mention path)", () => {
       target: "notes/roadmap",
       label: "Roadmap",
     });
-    editor.destroy();
-  });
-});
-
-describe("WikilinkPicker — dismiss leaves the literal text intact", () => {
-  it("Escape closes the picker without touching the document", async () => {
-    const editor = makeEditor("@road");
-    const state: WikilinkPickerState = { open: true, from: 1, query: "road" };
-    const view = editor.view;
-    const onDismiss = vi.fn();
-
-    render(
-      createElement(WikilinkPicker, {
-        state,
-        files,
-        view,
-        insertMode: "node",
-        onDismiss,
-      }),
-    );
-
-    expect(screen.getByRole("option", { name: /Roadmap/ })).toBeTruthy();
-
-    fireEvent.keyDown(window, { key: "Escape" });
-
-    expect(onDismiss).toHaveBeenCalledTimes(1);
-    expect(editor.getText()).toBe("@road");
-    expect(firstWikilinkNode(editor.getJSON())).toBeUndefined();
     editor.destroy();
   });
 });

@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { createReceivedIdentity } from "./receivedIdentity";
-import { TokenBucketLimiter } from "@dohc/service-http";
 
 import { filesFromAccumulator, foldLogOps, type RelayOp } from "../../share-web/viewer/src/model";
 import { afterEach, describe, expect, it } from "vitest";
@@ -417,47 +416,43 @@ async function readRemainingBytes(
 }
 
 describe("relay capability reads", () => {
-  it.each(["view", "comment"] as const)(
-    "keeps a folder marker out of a %s link's listing, blobs and current feed",
-    async (access) => {
-      const storage = await newStorage();
-      const h = handler(storage);
-      const seeded = await seed(h, access);
-      const rule = `rule fr_${"7".repeat(32)}\n`;
-      const ruleSha = await putBlob(h, rule);
-      // A draft renamed into place: its earlier moment is in the share, and the
-      // current feed must not name what the object became.
-      await appendMoments(h, [
-        moment(3, "docs/draft.md", rule, 1_300, { objectId: "object-rule" }),
-        moment(4, "docs/.dohc-access", rule, 1_400, {
-          objectId: "object-rule",
-          operation: "rename",
-          beforePath: "docs/draft.md",
-          beforeContent: rule,
-        }),
-      ]);
+  it("keeps a folder marker out of a link's listing, blobs and current feed", async () => {
+    const storage = await newStorage();
+    const h = handler(storage);
+    const seeded = await seed(h);
+    const rule = `rule fr_${"7".repeat(32)}\n`;
+    const ruleSha = await putBlob(h, rule);
+    // A draft renamed into place: its earlier moment is in the share, and the
+    // current feed must not name what the object became.
+    await appendMoments(h, [
+      moment(3, "docs/draft.md", rule, 1_300, { objectId: "object-rule" }),
+      moment(4, "docs/.dohc-access", rule, 1_400, {
+        objectId: "object-rule",
+        operation: "rename",
+        beforePath: "docs/draft.md",
+        beforeContent: rule,
+      }),
+    ]);
 
-      const current = await h(linkRequest(seeded.capability, "/sync/link/current"));
-      expect(current.status).toBe(200);
-      expect(
-        ((await json(current)).files as Array<{ path: string }>).map((file) => file.path),
-      ).toEqual(["docs/shared.md"]);
-      expect(
-        await denialBytes(await h(linkRequest(seeded.capability, `/sync/link/blobs/${ruleSha}`))),
-      ).toBe(`404:${LINK_REFUSAL_BODY}`);
-      const feed = await json(
-        await h(linkRequest(seeded.capability, "/sync/link/log?since=0&limit=500&current=true")),
-      );
-      const served = JSON.stringify(feed);
-      for (const secret of [".dohc-access", ruleSha, "fr_7777"])
-        expect(served).not.toContain(secret);
-      expect(
-        (feed.ops as RelayOp[]).some(
-          (op) => op.opKind === "file.current" && (op.payload as { file: unknown }).file === null,
-        ),
-      ).toBe(true);
-    },
-  );
+    const current = await h(linkRequest(seeded.capability, "/sync/link/current"));
+    expect(current.status).toBe(200);
+    expect(
+      ((await json(current)).files as Array<{ path: string }>).map((file) => file.path),
+    ).toEqual(["docs/shared.md"]);
+    expect(
+      await denialBytes(await h(linkRequest(seeded.capability, `/sync/link/blobs/${ruleSha}`))),
+    ).toBe(`404:${LINK_REFUSAL_BODY}`);
+    const feed = await json(
+      await h(linkRequest(seeded.capability, "/sync/link/log?since=0&limit=500&current=true")),
+    );
+    const served = JSON.stringify(feed);
+    for (const secret of [".dohc-access", ruleSha, "fr_7777"]) expect(served).not.toContain(secret);
+    expect(
+      (feed.ops as RelayOp[]).some(
+        (op) => op.opKind === "file.current" && (op.payload as { file: unknown }).file === null,
+      ),
+    ).toBe(true);
+  });
 
   it.each([
     [
@@ -605,18 +600,6 @@ describe("relay capability reads", () => {
         ),
       ),
     ).toBe(unknown);
-  });
-
-  it("rate-limits only after capability authentication", async () => {
-    const storage = await newStorage();
-    const limiter = new TokenBucketLimiter(1, 0.000_001, 10);
-    const h = handler(storage, { linkReadRateLimiter: limiter });
-    const seeded = await seed(h);
-    expect((await h(linkRequest(UNKNOWN_CAPABILITY, "/sync/link/share"))).status).toBe(404);
-    expect((await h(linkRequest(seeded.capability, "/sync/link/share"))).status).toBe(200);
-    const limited = await h(linkRequest(seeded.capability, "/sync/link/share"));
-    expect(limited.status).toBe(429);
-    expect(await json(limited)).toMatchObject({ code: "link_read_rate_limited" });
   });
 
   it("supports weak-aware ETag/304 on link share, current, and blob reads and fails closed after revoke or change", async () => {

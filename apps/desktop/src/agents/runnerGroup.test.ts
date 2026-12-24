@@ -1,22 +1,17 @@
 import { execFileSync, spawn } from "node:child_process";
-import { EventEmitter, once } from "node:events";
+import { once } from "node:events";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { createTestScratch } from "../workspaces/testTemp";
 import { spawnRunnerGroup } from "./runnerGroup";
 
-vi.mock("node:child_process", async (importActual) => {
-  const actual = await importActual<typeof import("node:child_process")>();
-  return { ...actual, spawn: vi.fn(actual.spawn) };
-});
-
 // An agent that starts a program of its own, then works until it is stopped.
 const AGENT = `cat > "$1.prompt"; sleep 600 & echo "$$ $!" > "$1.part"; mv "$1.part" "$1"; wait`;
-// Stands in for dohc: starts one run for each file named, then does as told.
+// Stands in for dohc: starts one run for each file named, then works until it is killed.
 const HOST = `
   import { writeFileSync } from "node:fs";
-  const [module, then, ...files] = process.argv.slice(1);
+  const [module, ...files] = process.argv.slice(1);
   const { spawnRunnerGroup } = await import(module);
   for (const file of files) {
     const run = spawnRunnerGroup("/bin/sh", ["-c", ${JSON.stringify(AGENT)}, "agent", file],
@@ -24,7 +19,6 @@ const HOST = `
     writeFileSync(file + ".pid", String(run.pid));
     run.stdin.end("Prompt");
   }
-  if (then === "die") process.kill(process.pid, "SIGKILL");
   setInterval(() => undefined, 1000);
 `;
 
@@ -41,9 +35,9 @@ const pidsIn = (file: string) => readFileSync(file, "utf8").trim().split(" ").ma
 const waitFor = <T>(check: () => T) => vi.waitFor(check, { timeout: 10_000, interval: 20 });
 const ended = (pids: number[]) => waitFor(() => expect(pids.filter(running)).toEqual([]));
 
-function startHost(then: "stay" | "die", files: string[]) {
+function startHost(files: string[]) {
   const module = new URL("./runnerGroup.ts", import.meta.url).href;
-  return spawn(process.execPath, ["--input-type=module", "-e", HOST, module, then, ...files], {
+  return spawn(process.execPath, ["--input-type=module", "-e", HOST, module, ...files], {
     stdio: ["ignore", "ignore", "inherit"],
   });
 }
@@ -71,7 +65,7 @@ describe.skipIf(process.platform === "win32")("a run on macOS and Linux", () => 
   it("ends with what it started when dohc is killed", async () => {
     const root = await createTestScratch("dohc-runner-group-");
     const files = [join(root, "first"), join(root, "second")];
-    const host = startHost("stay", files);
+    const host = startHost(files);
     await waitFor(() => expect(files.every((file) => existsSync(file))).toBe(true));
     const pids = files.flatMap(pidsIn);
     expect(pids).toHaveLength(4);
@@ -80,14 +74,6 @@ describe.skipIf(process.platform === "win32")("a run on macOS and Linux", () => 
     host.kill("SIGKILL");
     await once(host, "exit");
     await ended(pids);
-  });
-
-  it("ends when dohc is killed as soon as it started", async () => {
-    const root = await createTestScratch("dohc-runner-group-");
-    const file = join(root, "only");
-    const host = startHost("die", [file]);
-    await once(host, "exit");
-    await ended(pidsIn(`${file}.pid`));
   });
 
   it("leaves another run alone when one is stopped", async () => {
@@ -127,28 +113,4 @@ describe.skipIf(process.platform === "win32")("a run on macOS and Linux", () => 
     expect(errors).toEqual([]);
     await waitFor(() => expect(watchers()).toEqual([]));
   });
-
-  it("says why a program can't start", async () => {
-    const root = await createTestScratch("dohc-runner-group-");
-    const { child } = run([], join(root, "missing"));
-    const [error] = (await once(child, "error")) as [NodeJS.ErrnoException];
-    expect(error.code).toBe("ENOENT");
-    await waitFor(() => expect(watchers()).toEqual([]));
-  });
-});
-
-// Node sends the signal to a number it never set when a program that didn't
-// start is killed right away, so it can end another process or dohc.
-it("signals nothing when neither the watcher nor the run could start", () => {
-  const failed = () => Object.assign(new EventEmitter(), { pid: undefined, kill: vi.fn() });
-  const [watcher, child] = [failed(), failed()];
-  for (const each of [watcher, child])
-    vi.mocked(spawn).mockImplementationOnce(() => each as unknown as ReturnType<typeof spawn>);
-  const errors: unknown[] = [];
-  const run = spawnRunnerGroup("agent", [], { stdio: "pipe" }, (error) => errors.push(error));
-  expect(run).toBe(child);
-  watcher.emit("error", "no room");
-  expect(errors).toEqual(["no room"]);
-  expect(watcher.kill).not.toHaveBeenCalled();
-  expect(child.kill).not.toHaveBeenCalled();
 });

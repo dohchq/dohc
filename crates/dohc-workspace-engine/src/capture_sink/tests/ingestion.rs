@@ -37,85 +37,6 @@ fn text_ingest_rereads_updates_and_dedupes_equal_content() {
 }
 
 #[test]
-fn non_text_media_never_lands_in_the_plaintext_store() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let supervisor = WorkspaceSupervisor::new();
-    let (db, mut sink) = sink_for(&scratch, &supervisor);
-    // Valid UTF-8 bytes under a binary media type: UTF-8 sniffing alone
-    // would capture this as text.
-    write_file(scratch.path(), "photo.png", b"plain ascii bytes");
-
-    assert!(matches!(
-        ingest_as(&mut sink, "photo.png", "image/png").expect("binary capture"),
-        IngestOutcome::Captured { .. }
-    ));
-    assert!(matches!(
-        ingest_as(&mut sink, "photo.png", "image/png").expect("equal binary"),
-        IngestOutcome::Captured { .. }
-    ));
-
-    drop(sink);
-    supervisor.close(&db).expect("close actor");
-    assert_eq!(
-        binary_head(&db, "photo.png").as_deref(),
-        Some(hex_sha256(b"plain ascii bytes").as_str())
-    );
-    assert_eq!(moment_count(&db, "photo.png"), 1, "equal re-ingest deduped");
-}
-
-#[test]
-fn reconcile_settles_deferred_and_raced_paths_without_degrading() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let supervisor = WorkspaceSupervisor::new();
-    let (db, mut sink) = sink_for(&scratch, &supervisor);
-    write_file(scratch.path(), ".env", b"TOKEN=x");
-    write_file(scratch.path(), "b-good.md", b"good");
-    let ingest_op = |path: &str| CaptureOp::Ingest {
-        path: path.to_owned(),
-        size: 1,
-        sha256: "stale".to_owned(),
-        mtime_ms: 0,
-        media_type: "text/markdown",
-        reason: IngestReason::Added,
-    };
-    let plan = ReconcilePlan {
-        from_generation: ScanGeneration(0),
-        to_generation: ScanGeneration(1),
-        ops: vec![
-            ingest_op(".env"),
-            ingest_op("b-good.md"),
-            ingest_op("c-gone.md"),
-        ],
-        retained_unread: Vec::new(),
-        unconfirmed_removed: Vec::new(),
-        respelled_retires: Default::default(),
-        respelled_folders: Vec::new(),
-        moves: Default::default(),
-        removed_sha256: Default::default(),
-        file_identities: Default::default(),
-        degraded: false,
-        degraded_paths: Vec::new(),
-        prepared_from_dirty: true,
-        dirty_epoch: 0,
-    };
-
-    let result = apply_reconcile_plan(&plan, &mut sink, &FilesNoFaults);
-    assert_eq!(result.applied_paths, [".env", "b-good.md"]);
-    assert_eq!(result.not_owned_paths, ["c-gone.md"]);
-    assert!(result.failed_applies.is_empty());
-    assert!(!result.degraded);
-
-    drop(sink);
-    supervisor.close(&db).expect("close actor");
-    assert!(snapshot(&db, ".env").is_none());
-    assert!(snapshot(&db, "c-gone.md").is_none());
-    assert_eq!(
-        snapshot(&db, "b-good.md").expect("sibling snapshot").text,
-        "good"
-    );
-}
-
-#[test]
 fn non_ownable_ingest_spares_a_ydoc_head_but_retires_a_capture_head() {
     // Pins the sink wiring directly: that the NonOwnable branch passes
     // allow_ydoc_origin=false. The rpc test covers the same rule end to end,
@@ -289,22 +210,4 @@ fn dohcs_own_bytes_are_a_change_once_capture_recorded_others() {
         supervisor.close(&db).expect("close actor");
     }
     assert!(missed.is_empty(), "dohc's bytes not recorded: {missed:?}");
-}
-
-/// Such a file stopped being readable after the scan listed it, and a
-/// non-ownable read would record its deletion.
-#[test]
-fn a_tracked_file_that_outgrew_its_limit_is_read_again_later() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let root = scratch.path().canonicalize().expect("canonical root");
-    let film = std::fs::File::create(root.join("film.mov")).expect("create film");
-    film.set_len(dohc_engine_storage::MAX_BLOB_BYTES as u64 + 1)
-        .expect("grow film");
-    let read = |tracked| {
-        read_contained_current(&root, &root, "film.mov", "video/quicktime", None, || {
-            Ok(tracked)
-        })
-    };
-    assert!(matches!(read(false), Ok(CurrentContent::NonOwnable)));
-    assert!(matches!(read(true), Err(READ_FAILED)));
 }

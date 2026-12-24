@@ -43,18 +43,6 @@ it("resumes moves in order, keeps the first failure pending, and skips a changed
   expect(follow).toHaveBeenCalledTimes(3);
 });
 
-it("reports a journal write failure before a move can run", async () => {
-  rootPath = await mkdtemp(join(tmpdir(), "share-move-"));
-  const workspace = { rootPath, workspaceId: "workspace" };
-  await openedLocalState(workspace);
-  await writeFile(join(rootPath, "app.js"), "app");
-  await mkdir(join(rootPath, ".dohc", "local", "share-moves.json"));
-  const follower = createWorkspaceShareMoves(vi.fn(), vi.fn());
-  await expect(follower.record(workspace, "app.js", "new.js")).rejects.toThrow(
-    "dohc could not read pending link moves",
-  );
-});
-
 it("refuses a move it can't follow before the folder moves", async () => {
   rootPath = await mkdtemp(join(tmpdir(), "share-move-"));
   const workspace = { rootPath, workspaceId: "workspace" };

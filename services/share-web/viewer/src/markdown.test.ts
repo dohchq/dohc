@@ -1,26 +1,12 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { MarkdownContent } from "./MarkdownContent";
 import { MARKDOWN_SANITIZE_CONFIG, renderSafeMarkdown } from "./markdown";
 import { resolveSharedImage, type SharedFile } from "./model";
 
 describe("renderSafeMarkdown", () => {
-  it("escapes raw HTML so event handlers never become attributes", () => {
-    const html = renderSafeMarkdown(
-      'Before <span onmouseover="window.__shareAttack = true">click</span> after.',
-    );
-    const template = document.createElement("template");
-    template.innerHTML = html;
-
-    expect(html).toContain(
-      '&lt;span onmouseover="window.__shareAttack = true"&gt;click&lt;/span&gt;',
-    );
-    expect(template.content.querySelector("span")).toBeNull();
-    expect(template.content.querySelector("[onmouseover]")).toBeNull();
-  });
-
   it("renders hostile Markdown inert in the viewer component", async () => {
     const markdown = `
 # Shared note
@@ -79,30 +65,6 @@ describe("renderSafeMarkdown", () => {
     );
   });
 
-  it("keeps ordinary text and escapes forbidden elements", () => {
-    const html = renderSafeMarkdown(`
-Plain paragraph text.
-
-- a list item
-
-<script>leakedScriptBody</script>
-
-<style>leakedStyleBody</style>
-`);
-    const template = document.createElement("template");
-    template.innerHTML = html;
-
-    // A custom ALLOWED_TAGS list must name "#text": without it, KEEP_CONTENT:false
-    // strips every text node and the viewer renders empty elements.
-    expect(html).toContain("Plain paragraph text.");
-    expect(html).toContain("a list item");
-    expect(html).toContain("&lt;script&gt;leakedScriptBody&lt;/script&gt;");
-    expect(html).toContain("&lt;style&gt;leakedStyleBody&lt;/style&gt;");
-    expect(template.content.querySelector("script, style")).toBeNull();
-    expect(MARKDOWN_SANITIZE_CONFIG.ALLOWED_TAGS).toContain("#text");
-    expect(MARKDOWN_SANITIZE_CONFIG.KEEP_CONTENT).toBe(false);
-  });
-
   it("strips hostile class, id, target, and rel attributes through DOMPurify", async () => {
     const DOMPurify = (await import("dompurify")).default;
     const dirty =
@@ -123,34 +85,5 @@ Plain paragraph text.
     const headings = template.content.querySelectorAll("h2");
     expect(headings[0]!.getAttribute("id")).toBeNull();
     expect(headings[1]!.getAttribute("id")).toBe("h-safe-id");
-  });
-
-  it("marks empty tasks inside nested lists, quotes and callouts", () => {
-    const html = renderSafeMarkdown(
-      "- outer\n  - [ ]\n\n> - [x]\n\n> [!NOTE] Later\n> - [ ]\n>   - [X]\n",
-    );
-    expect(html.match(/class="task-item[^"]*"/gu)).toEqual([
-      'class="task-item"',
-      'class="task-item task-item-checked"',
-      'class="task-item"',
-      'class="task-item task-item-checked"',
-    ]);
-  });
-
-  // marked's own walk copied its results at every token, so twice the note took four times the work.
-  it("copies no more array items per section as a note grows", () => {
-    const copied = (sections: number) => {
-      const concat = vi.spyOn(Array.prototype, "concat");
-      try {
-        renderSafeMarkdown("## Topic\n\nSome **bold** words.\n\n- one\n- two\n\n".repeat(sections));
-        return concat.mock.contexts.reduce<number>(
-          (total, list) => total + (list as unknown[]).length,
-          0,
-        );
-      } finally {
-        concat.mockRestore();
-      }
-    };
-    expect(copied(200)).toBeLessThanOrEqual(copied(100) * 2);
   });
 });

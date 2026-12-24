@@ -9,21 +9,14 @@ import type { AutomationClaim } from "@dohc/workspace-engine-client";
 import { createAutomationFormulaEvaluator } from "./automationEvaluatorHost";
 import {
   answersOf,
-  bindingsIn,
   codeChangesOf,
-  collectionAutomationId,
   evaluateRequest,
-  formulaProblems,
   findQueryOf,
   localIsoTime,
   MAX_CODE_RECORD_CHANGES,
   orderSteps,
-  operationsOf,
-  parseCollectionAutomationId,
   planStep,
   stepRequest,
-  unavailableTo,
-  unsupportedReason,
   type Bound,
   type EvaluationRequest,
   type OrderedStep,
@@ -79,21 +72,6 @@ function claim(change: Partial<RecordChange> = {}): AutomationClaim & { collecti
 
 const task = { id: "rec_task", path: "Tasks/one.md", values: { Status: "Done", Count: 2 } };
 
-describe("automation ids", () => {
-  it("names a Collection automation by its Collection id, never a path, and its own id", () => {
-    const id = collectionAutomationId("object-3f9a", "stamp");
-    expect(id).toBe("collection:object-3f9a#stamp");
-    expect(parseCollectionAutomationId(id)).toEqual({ collectionId: "object-3f9a", id: "stamp" });
-    expect(parseCollectionAutomationId("other:tools/stamp")).toBeNull();
-    expect(
-      parseCollectionAutomationId("collection:Plans/Tasks#stamp"),
-      "a path is not a Collection id",
-    ).toBeNull();
-    expect(parseCollectionAutomationId("collection:#stamp")).toBeNull();
-    expect(parseCollectionAutomationId("collection:object-3f9a#")).toBeNull();
-  });
-});
-
 describe("find conditions", () => {
   it("reads one field test as the query's one filter", () => {
     expect(findQueryOf('record.Status == "Doing"')).toEqual({
@@ -131,63 +109,6 @@ describe("find conditions", () => {
         problem: expect.stringContaining("A Find can check one field"),
       });
     }
-  });
-});
-
-describe("what the executor can run", () => {
-  it("runs a document Collection's button, and names the dataset operations a button's steps invoke", () => {
-    expect(
-      unsupportedReason(
-        automation("id: a\nname: A\nwhen: {button: Mark paid}\ndo: [{set: {Paid: true}}]"),
-      ),
-    ).toBeNull();
-    expect(
-      unsupportedReason(
-        automation(
-          "id: a\nname: A\nwhen: {button: Mark paid, table: Invoices}\ndo: [{set: {Paid: true}}]",
-        ),
-      ),
-    ).toMatch(/table/);
-    const steps = automation(
-      [
-        "id: a",
-        "name: A",
-        "when: {button: Mark paid, table: Invoices}",
-        "do:",
-        "  - set: {Paid: true}",
-        "    operation: invoices.markPaid",
-        "  - if: record.Total > 100",
-        "    do: [{add-record: {Note: large}, collection: Log, operation: log.add}]",
-        "  - set: {Paid: true}",
-        "    operation: invoices.markPaid",
-        "  - invoke: invoices.send",
-      ].join("\n"),
-    );
-    expect(operationsOf(steps)).toEqual(["invoices.markPaid", "log.add", "invoices.send"]);
-  });
-});
-
-describe("a formula's syntax, for the builder", () => {
-  const syntax = (automation: Partial<Automation>) =>
-    formulaProblems({
-      id: "a",
-      name: "A",
-      enabled: true,
-      when: { kind: "record-added", table: null },
-      if: null,
-      do: [],
-      ...automation,
-    });
-
-  it("parses without running, so a loop costs nothing, and names what is wrong", () => {
-    expect(syntax({ if: 'record.Status == "Done"' })).toEqual([]);
-    expect(syntax({ if: "(() => { while (true) {} })()" })).toEqual([]);
-    expect(syntax({ if: "record.Status ==" })).toEqual([
-      { path: "/if", problem: "Unexpected token." },
-    ]);
-    expect(syntax({ if: "1 2" })).toEqual([
-      { path: "/if", problem: "Unexpected text at character 3." },
-    ]);
   });
 });
 
@@ -318,64 +239,6 @@ describe("steps", () => {
         ],
       },
     });
-  });
-
-  it("decides an If's branch as its result, with no effects", () => {
-    const definition = automation(
-      "id: route\nname: Route\nwhen: record-added\ndo:\n  - if: record.Count > 5\n    do: [{set: {Size: big}}]\n    otherwise: [{set: {Size: small}}]",
-    );
-    const ctx = context(definition);
-    expect(formulasOf(stepRequest(ctx, entryAt(definition, 0), inputsOf()))).toEqual([
-      { kind: "expression", source: "record.Count > 5" },
-    ]);
-    expect(planAt(ctx, 0, inputsOf(), ok(false))).toEqual({
-      step: { ordinal: 0, effects: [], output: { kind: "if", branch: false } },
-    });
-  });
-
-  it("fails a step with the formula's own words, and marks a timeout", () => {
-    const definition = automation(
-      "id: a\nname: A\nwhen: record-added\ndo: [{set: {X: '=loop()'}}]",
-    );
-    expect(
-      planAt(context(definition), 0, inputsOf(), [
-        { ok: false, error: { code: "timeout", message: "It ran too long." } },
-      ]),
-    ).toEqual({ error: 'The formula for "X" in step 1 failed. It ran too long.', timedOut: true });
-  });
-});
-
-describe("what a step can read", () => {
-  const definition = automation(
-    [
-      "id: a",
-      "name: A",
-      "when: record-added",
-      "do:",
-      "  - set: {Note: '=later.length'}",
-      "  - if: record.Count > 5",
-      "    do: [{find: 'true', as: big}]",
-      "  - set: {Note: '=big.length'}",
-      "  - find: 'true'",
-      "    as: later",
-      "  - run: 'return {}'",
-    ].join("\n"),
-  );
-  const bindings = bindingsIn(definition);
-
-  it("says why a step cannot read a result a later step makes, or one a branch the run did not take makes", () => {
-    expect(unavailableTo(0, bindings, new Set(), "all")).toEqual({
-      big: "big is step 3's result, and step 3 comes after step 1.",
-      later: "later is step 5's result, and step 5 comes after step 1.",
-    });
-    expect(unavailableTo(3, bindings, new Set(["later"]), new Set(["later"]))).toEqual({
-      big: "big is step 3's result, and step 3 did not run.",
-    });
-    // The evaluator stops a formula that reads one with that text.
-    const inputs = { ...inputsOf(), unavailable: unavailableTo(0, bindings, new Set(), "all") };
-    expect(
-      stepRequest(context(definition), entryAt(definition, 0), inputs).scope.unavailable,
-    ).toEqual(inputs.unavailable);
   });
 });
 

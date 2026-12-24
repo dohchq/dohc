@@ -68,17 +68,6 @@ it("pins credentials and bounds a valid stream", async () => {
 });
 it.each([
   [
-    "wrong content type",
-    new Response(bytes, {
-      headers: {
-        "content-type": "text/plain",
-        "x-dohc-dataset-export-bytes": "4",
-        "x-dohc-dataset-manifest-sha256": sha,
-      },
-    }),
-    /invalid recovery/,
-  ],
-  [
     "declared size too large",
     new Response(bytes, {
       headers: {

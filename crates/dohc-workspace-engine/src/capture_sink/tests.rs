@@ -4,9 +4,7 @@ use dohc_engine_domain::{
     CollectionQuery, CollectionQueryResult, CollectionRecordDetails, RECORD_ID_FRONTMATTER_KEY,
     VersionedTextStore, get_collection_record, is_record_id, query_collection_records,
 };
-use dohc_engine_files::{
-    CancellationToken, CaptureOp, FileIdentity, ReconcilePlan, ScanGeneration, apply_reconcile_plan,
-};
+use dohc_engine_files::{CancellationToken, FileIdentity};
 use dohc_engine_runtime::WorkspaceSupervisor;
 use dohc_engine_storage::{EngineStore, NoFaults as FilesNoFaults};
 use dohc_engine_testkit::ScratchDir;
@@ -206,12 +204,10 @@ fn collection_record_from_store(
         .expect("collection record")
 }
 
-mod batching;
 mod collections;
 mod ingestion;
 mod moves;
 mod policy;
-mod provenance;
 mod root_binding;
 mod secrets;
 

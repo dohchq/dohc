@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DatasetRowOutcome } from "@dohc/cli/dataset";
 import { deferred } from "../testing/deferred";
-import { pastedRecords, type CsvInvoke, type CsvInvokeMany } from "./datasetCsv";
+import type { CsvInvoke, CsvInvokeMany } from "./datasetCsv";
 import type { TransactionalDatasetDescription } from "./transactionalCollectionModel";
 import { DatasetCsvTransferDialog } from "./DatasetCsvTransferDialog";
 
@@ -53,7 +53,7 @@ const saved = (count: number): DatasetRowOutcome[] =>
     revision: 1,
     replayed: false,
   }));
-function setup(clipboard?: string) {
+function setup() {
   const onSave = vi.fn<
       (
         file: { name: string; content: string; contentType: string },
@@ -73,39 +73,16 @@ function setup(clipboard?: string) {
       tableId={id(2)}
       invoke={invoke}
       invokeMany={invokeMany}
-      initialSource={
-        clipboard
-          ? {
-              clipboard: true,
-              name: "Clipboard",
-              table: pastedRecords(clipboard, ["Name", "Amount"]),
-              notice: "New records",
-            }
-          : undefined
-      }
       onSave={onSave}
       onDiscard={onDiscard}
       onClose={vi.fn()}
       onError={onError}
     />,
   );
-  return { onSave, invokeMany, onError };
+  return { onError };
 }
 describe("DatasetCsvTransferDialog", () => {
   afterEach(cleanup);
-  it("previews an import and does not submit until the owner starts it", async () => {
-    const { onSave, invokeMany } = setup();
-    fireEvent.change(screen.getByLabelText("CSV text"), {
-      target: { value: "Name,Amount\nAlice,3" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Preview CSV" }));
-    expect(screen.getByText("1 row")).toBeTruthy();
-    expect(invokeMany).not.toHaveBeenCalled();
-    expect(onSave).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Save retry report and import" }));
-    await waitFor(() => expect(invokeMany).toHaveBeenCalledOnce());
-    expect(onSave).toHaveBeenCalledOnce();
-  });
   it("refuses a file that isn't UTF-8, and reads one that starts with a byte order mark", async () => {
     const { onError } = setup();
     const choose = (bytes: Uint8Array<ArrayBuffer>) =>

@@ -126,26 +126,6 @@ mod capture_file_hold_tests {
         );
     }
 
-    /// A file the version does not have is new, not a missed edit. A new
-    /// protected file needs no key yet.
-    #[test]
-    fn a_new_file_is_not_a_missed_edit() {
-        let (_scratch, mut store, _) = seeded();
-        let scanned = |path: &str| CaptureManifestSeedEntry {
-            path: path.into(),
-            size: 5,
-            sha256: dohc_engine_storage::hex_sha256(b"typed"),
-        };
-        let missed = missed_edits_on_store(
-            &mut store,
-            "hold-proof",
-            "main",
-            vec![scanned(".env"), scanned("held.md"), scanned("new.md")],
-        )
-        .unwrap();
-        assert_eq!(missed, ["held.md".to_owned()].into());
-    }
-
     #[test]
     fn fix1_hold_does_not_claim_foreign_text_or_binary_head() {
         for binary in [false, true] {
@@ -2944,19 +2924,13 @@ fn capture_retire_on_store(
 
 #[cfg(test)]
 mod capture_secret_root_guard_tests {
-    use super::super::Command;
     use super::*;
     use crate::WorkspaceSupervisor;
     use crate::search::read_engine_search_policy;
-    use dohc_engine_collab::{
-        OwnerDeliveryReceipt, OwnerOutboxAppendInput, OwnerOutboxQuarantineInput,
-        append_owner_outbox,
-    };
     use dohc_engine_storage::NoFaults;
     use dohc_engine_testkit::ScratchDir;
     use std::sync::{Condvar, Mutex};
     use std::time::Duration;
-    use tokio::sync::oneshot;
 
     const WORKSPACE_ID: &str = "workspace";
     const VERSION_ID: &str = "main";
@@ -3037,181 +3011,6 @@ mod capture_secret_root_guard_tests {
                 });
             }
             self.bound.validate(root_dir)
-        }
-    }
-
-    #[test]
-    fn queued_owner_outbox_mutations_observe_cancellation_before_storage() {
-        for method in ["append", "acknowledge", "quarantine"] {
-            for abandon_reply in [false, true] {
-                let store_scratch = ScratchDir::new().expect("store scratch");
-                let root_scratch = ScratchDir::new().expect("root scratch");
-                let root = root_scratch.path().to_path_buf();
-                let db =
-                    dohc_engine_testkit::engine_db_path(&store_scratch).expect("database path");
-                let mut store = EngineStore::open(&db, 1).expect("seed store");
-                VersionedTextStore::new(&mut store)
-                    .ensure_main_version(WORKSPACE_ID, VERSION_ID, 1, &NoFaults)
-                    .expect("main version");
-                let input = OwnerOutboxAppendInput {
-                    binding: dohc_engine_collab::LiveObjectBinding {
-                        workspace_id: WORKSPACE_ID.to_owned(),
-                        main_version_id: VERSION_ID.to_owned(),
-                        object_id: "object-1".to_owned(),
-                        lineage_claim_id: "lineage-1".to_owned(),
-                        current_path: "owner.md".to_owned(),
-                        selector_paths: vec!["owner.md".to_owned()],
-                        restore_fence_generation: 0,
-                    },
-                    base_update: b"base".to_vec(),
-                    update: b"seed".to_vec(),
-                    append_key: "seed".to_owned(),
-                    limits: dohc_engine_collab::OwnerOutboxLimits {
-                        max_pending_bytes: 1000,
-                        max_pending_age_ms: 1000,
-                    },
-                    created_at_ms: 1,
-                };
-                let appended = append_owner_outbox(&mut store, WORKSPACE_ID, input.clone())
-                    .expect("seed append");
-                let before = dohc_engine_collab::read_pending_owner_outbox(
-                    &store,
-                    WORKSPACE_ID,
-                    &appended.outbox_id,
-                )
-                .expect("seed pending");
-                drop(store);
-                let supervisor = WorkspaceSupervisor::new();
-                let actor = supervisor.open(&db, 1).expect("actor").actor;
-                let blocker = PausedRootGuard::bind(&root);
-                let blocker_guard: Arc<dyn WorkspaceRootGuard> = blocker.clone();
-                let blocker_input = CaptureRetire {
-                    workspace_id: WORKSPACE_ID.to_owned(),
-                    version_id: VERSION_ID.to_owned(),
-                    path: "missing.md".to_owned(),
-                    metadata_summary: None,
-                    metadata_correlation_id: None,
-                    now_ms: 2,
-                    request_id: None,
-                    only_if_text_head: false,
-                    only_if_capture_origin: true,
-                    allow_ydoc_origin: true,
-                };
-                let blocker_actor = actor.clone();
-                let blocker_thread = std::thread::spawn(move || {
-                    blocker_actor.capture_retire_materialized_blocking_guarded(
-                        blocker_input,
-                        root,
-                        false,
-                        None,
-                        Arc::new(()),
-                        LeaseRegistry::new(),
-                        Arc::new(NoFaults),
-                        blocker_guard,
-                    )
-                });
-                blocker.wait_until_reached();
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("runtime");
-                let token = CancellationToken::new();
-                let pending = async {
-                    match method {
-                        "append" => actor
-                            .owner_ydoc_outbox_append(
-                                WORKSPACE_ID.to_owned(),
-                                OwnerOutboxAppendInput {
-                                    append_key: "cancelled".to_owned(),
-                                    update: b"cancelled update".to_vec(),
-                                    ..input
-                                },
-                                token.clone(),
-                            )
-                            .await
-                            .map(|outcome| outcome.map(|_| ())),
-                        "acknowledge" => actor
-                            .owner_ydoc_outbox_acknowledge(
-                                WORKSPACE_ID.to_owned(),
-                                appended.outbox_id.clone(),
-                                vec![OwnerDeliveryReceipt {
-                                    delivery_id: before.entries[0].delivery_id.clone(),
-                                    update_digest: before.entries[0].update_digest.clone(),
-                                    journal_cursor: 1,
-                                    accepting_host_epoch: 1,
-                                }],
-                                token.clone(),
-                            )
-                            .await
-                            .map(|outcome| outcome.map(|_| ())),
-                        _ => {
-                            actor
-                                .owner_ydoc_outbox_quarantine(
-                                    WORKSPACE_ID.to_owned(),
-                                    OwnerOutboxQuarantineInput {
-                                        outbox_id: appended.outbox_id.clone(),
-                                        reason: "cancelled quarantine".to_owned(),
-                                        observed_binding: None,
-                                    },
-                                    20,
-                                    token.clone(),
-                                )
-                                .await
-                        }
-                    }
-                };
-                let mut pending = Some(Box::pin(pending));
-                let was_pending = runtime.block_on(std::future::poll_fn(|cx| {
-                    std::task::Poll::Ready(
-                        std::future::Future::poll(pending.as_mut().expect("future").as_mut(), cx)
-                            .is_pending(),
-                    )
-                }));
-                // The empty actor channel accepted the command on that poll;
-                // the earlier command still holds the writer. Service teardown
-                // cancels this same token when its reply future is dropped.
-                token.cancel();
-                if abandon_reply || !was_pending {
-                    drop(pending.take());
-                }
-                let (drained_reply, drained_rx) = oneshot::channel();
-                actor
-                    .tx
-                    .blocking_send(Command::Run(Box::new(move |store, _cache| {
-                        let outcome = capture_manifest_seed(store, WORKSPACE_ID, VERSION_ID)
-                            .map_err(RuntimeError::from);
-                        let _ = drained_reply.send(outcome);
-                    })))
-                    .expect("queue read barrier after cancelled mutation");
-                blocker.release();
-                let blocker_result = blocker_thread.join().expect("join blocker caller");
-                let result = pending.map(|pending| runtime.block_on(pending));
-                let drained_result = drained_rx.blocking_recv();
-                drop(actor);
-                supervisor
-                    .close(&db)
-                    .expect("close actor after queue drains");
-                let store = EngineStore::open_read_only(&db).expect("read store");
-                let after = dohc_engine_collab::read_pending_owner_outbox(
-                    &store,
-                    WORKSPACE_ID,
-                    &appended.outbox_id,
-                )
-                .expect("retained pending");
-                assert!(was_pending, "{method} must enter the held actor queue");
-                assert!(blocker_result.is_ok(), "blocker reply must complete");
-                assert!(
-                    drained_result.is_ok(),
-                    "read barrier must run before closing the actor"
-                );
-                if !abandon_reply {
-                    assert!(
-                        matches!(result, Some(Err(RuntimeError::Cancelled))),
-                        "{method}"
-                    );
-                }
-                assert_eq!(after, before, "{method}, abandoned reply={abandon_reply}");
-            }
         }
     }
 

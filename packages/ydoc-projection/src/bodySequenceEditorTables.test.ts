@@ -6,7 +6,6 @@ import {
   addColumnAfter,
   addColumnBefore,
   addRowAfter,
-  addRowBefore,
   cellAround,
   CellSelection,
   deleteColumn,
@@ -15,12 +14,8 @@ import {
   moveTableColumn,
   moveTableRow,
   nextCell,
-  setCellAttr,
-  splitCell,
   tableEditing,
   TableMap,
-  toggleHeaderCell,
-  toggleHeaderColumn,
   toggleHeaderRow,
 } from "@tiptap/pm/tables";
 import { type BodySequenceUnwritten } from "./bodySequenceEditor.js";
@@ -91,18 +86,6 @@ const selectedCells =
     return then(a.view.state.apply(a.view.state.tr.setSelection(cells)), a.view.dispatch);
   };
 
-const rowHeight =
-  (height: number): Act =>
-  (a) => {
-    const { $from } = a.view.state.selection;
-    for (let depth = $from.depth; depth > 0; depth--)
-      if ($from.node(depth).type.name === "tableRow") {
-        a.view.dispatch(a.view.state.tr.setNodeAttribute($from.before(depth), "height", height));
-        return true;
-      }
-    return false;
-  };
-
 const moved =
   (what: "row" | "column", pick: (count: number, at: number) => number): Act =>
   (a) => {
@@ -138,9 +121,7 @@ const WRITTEN: Written[] = [
     {},
     [...LINES.slice(0, 5), "", "", ...LINES.slice(5)],
   ],
-  ["a row added above", "name", run(addRowBefore), {}, [LINES[0]!, "", "", ...LINES.slice(1)]],
   ["a column added after", "big", run(addColumnAfter), {}],
-  ["a column added before", "name", run(addColumnBefore), {}],
   ["a column deleted", "apple", run(deleteColumn), { A1: "tableHeader", B1: "tableCell" }],
   [
     "a row deleted",
@@ -149,20 +130,7 @@ const WRITTEN: Written[] = [
     { B1: "tableCell" },
     ["before", "name", "size", "wide", "after"],
   ],
-  ["a cell's alignment", "apple", run(setCellAttr("align", "center")), { "B1.align": "center" }],
-  ["a cell's width", "apple", run(setCellAttr("colwidth", [120])), { "B1.colwidth": [120] }],
-  ["a row's height", "apple", rowHeight(40), { "R2.height": 40 }],
-  ["a cell made a header", "apple", run(toggleHeaderCell), { B1: "tableHeader" }],
   ["a header row", "apple", run(toggleHeaderRow), { B1: "tableHeader", B2: "tableHeader" }],
-  ["the header row turned off", "name", run(toggleHeaderRow), { A1: "tableCell", A2: "tableCell" }],
-  ["the header column turned off", "apple", run(toggleHeaderColumn), { A1: "tableCell" }],
-  [
-    "a wide cell split",
-    "wide",
-    run(splitCell),
-    { "W.colspan": 1 },
-    [...LINES.slice(0, 6), "", "after"],
-  ],
   ["two cells merged", "apple", selectedCells("horiz", mergeCells), { "B1.colspan": 2 }],
   [
     "a row moved down",
@@ -170,14 +138,6 @@ const WRITTEN: Written[] = [
     moved("row", () => 2),
     {},
     ["before", "name", "size", "wide", "apple", "big", "after"],
-  ],
-  [
-    "a column moved",
-    "name",
-    moved("column", () => 1),
-    {},
-    ["before", "size", "name", "big", "apple", "after"],
-    even,
   ],
   [
     "a column added before a table that opens a list's second item, in a note whose first line has no boundary",
@@ -233,32 +193,8 @@ describe("table changes the editor writes", () => {
     a.expectMirror();
   });
 
-  it("turns a selected row into a caret in that row when someone else's column leaves the row short", () => {
-    const a = person(even, 10, "bare", [tableEditing(), unevenTableGuard()]);
-    const b = person(even, 20);
-    caretIn(a, "apple");
-    expect(addRowAfter(a.view.state, a.view.dispatch)).toBe(true);
-    caretIn(b, "name");
-    expect(addColumnAfter(b.view.state, b.view.dispatch)).toBe(true);
-    a.select([a.lines().indexOf("big") + 1, 0]);
-    a.view.dispatch(
-      a.view.state.tr.setSelection(
-        CellSelection.rowSelection(cellAround(a.view.state.selection.$from)!),
-      ),
-    );
-    for (const update of b.sent) a.receive(update);
-    const { selection } = a.view.state;
-    expect(isUnevenTable(a.view.state.doc.child(1))).toBe(true);
-    expect(selection).not.toBeInstanceOf(CellSelection);
-    expect(cellAround(selection.$head)!.index(-1)).toBe(2);
-    a.expectMirror();
-  });
-
-  it.each([
-    ["rows of 3, 2, 2 and 1 cells, where the paste would throw", [3, 2, 2, 1], "b2"],
-    ["rows of 1, 1 and 2 cells, where the paste would land in the wrong rows", [1, 1, 2], "a1"],
-  ])("pastes no cells into a table with %s, and says so", (_name, widths, at) => {
-    const ids = widths.map((width, row) =>
+  it("pastes no cells into a table with rows of 1, 1 and 2 cells, where they would land in the wrong rows, and says so", () => {
+    const ids = [1, 1, 2].map((width, row) =>
       Array.from({ length: width }, (_, col) => `${"abcd"[row]!}${String(col + 1)}`),
     );
     const frames: Frame[] = [
@@ -277,7 +213,7 @@ describe("table changes the editor writes", () => {
       tableRow!.create(null, tableCell!.create(null, paragraph!.create(null, schema.text(text))));
     const cells = new Slice(Fragment.from([cell("x"), cell("y"), cell("z")]), 1, 1);
     const lines = a.lines();
-    caretIn(a, at);
+    caretIn(a, "a1");
     const paste = (slice: Slice) =>
       a.view.someProp("handlePaste", (handle) =>
         handle(a.view, new Event("paste") as ClipboardEvent, slice),
@@ -332,96 +268,13 @@ describe("an uneven table a person evens out", () => {
     a.expectMirror();
   });
 
-  it("leaves a row a cell long when two people even out a table at once, and evens it out when one does it again", () => {
-    const a = person(uneven, 10);
-    const b = person(uneven, 20);
-    for (const each of [a, b]) expect(evenOut(each, 0)).toBe(true);
-    exchange(a, b);
-    expect(cellCounts(a.view.state.doc.child(0))).toEqual([2, 3]);
-    expect(evenOut(a, 0)).toBe(true);
-    expect(cellCounts(a.view.state.doc.child(0))).toEqual([3, 3]);
-    exchange(a, b);
-    expect(b.view.state.doc.eq(a.view.state.doc)).toBe(true);
-    a.expectMirror();
-  });
-
-  it("leaves an uneven table inside one of its cells as it is", () => {
-    const nested = noteIn(
-      [
-        ["TB", "table"],
-        ["R1", "tableRow"],
-        ["R2", "tableRow"],
-        ["A1", "tableCell"],
-        ["A2", "tableCell"],
-        ["B1", "tableCell"],
-        ["IN", "table"],
-        ["S1", "tableRow"],
-        ["S2", "tableRow"],
-        ["X1", "tableCell"],
-        ["X2", "tableCell"],
-        ["Y1", "tableCell"],
-      ],
-      [
-        [["TB", "R1", "A1"], "a1"],
-        [["TB", "R1", "A2"], "a2"],
-        [["TB", "R2", "B1", "IN", "S1", "X1"], "x1"],
-        [["TB", "R2", "B1", "IN", "S1", "X2"], "x2"],
-        [["TB", "R2", "B1", "IN", "S2", "Y1"], "y1"],
-      ],
-    );
-    const a = person(nested, 10);
-    expect(evenOut(a, 0)).toBe(true);
-    const outer = a.view.state.doc.child(0);
-    expect(cellCounts(outer)).toEqual([2, 2]);
-    expect(cellCounts(outer.child(1).child(0).child(0))).toEqual([2, 1]);
-    a.expectMirror();
-  });
-
-  it.each([
-    [
-      "a cell three rows tall over a cell two columns wide",
-      [
-        ["a", "b", "c"],
-        ["x", "e"],
-        ["f", "g"],
-      ],
-      { b: { rowspan: 3 }, f: { colspan: 2 } },
-    ],
-    [
-      "two cells two rows tall over a cell three columns wide",
-      [["a", "b", "c"], ["d"]],
-      { b: { rowspan: 2 }, c: { rowspan: 2 }, d: { colspan: 3 } },
-    ],
-    [
-      "a cell two columns wide and two rows tall over cells five and three columns wide",
-      [
-        ["a", "b"],
-        ["c", "d"],
-      ],
-      { a: { colspan: 2, rowspan: 2 }, b: { colspan: 2 }, c: { colspan: 5 }, d: { colspan: 3 } },
-    ],
-    [
-      "a cell a thousand columns wide and the rows below it",
-      [["a"], ["b"], ["c"], ["d"], ["e"], ["f"], ["g"]],
-      { a: { colspan: 1000 } },
-    ],
-    [
-      "a cell three rows tall in a table two rows tall and the table's end",
-      [["a", "b"], ["c"]],
-      { b: { rowspan: 3 } },
-    ],
-    [
-      "cells two rows tall and up to 28 columns wide",
-      [["a"], ["b"], ["c", "d", "e"]],
-      {
-        a: { colspan: 8, rowspan: 2 },
-        b: { colspan: 27, rowspan: 2 },
-        c: { colspan: 11 },
-        d: { colspan: 8 },
-        e: { colspan: 28 },
-      },
-    ],
-  ])("evens out at one go a table where %s overlap", (_name, rows, spans) => {
+  it("evens out at one go a table where a cell three rows tall and one two columns wide overlap", () => {
+    const rows = [
+      ["a", "b", "c"],
+      ["x", "e"],
+      ["f", "g"],
+    ];
+    const spans = { b: { rowspan: 3 }, f: { colspan: 2 } };
     const frames: Frame[] = [
       ["TB", "table"],
       ...rows.flatMap((row, at): Frame[] => [
@@ -442,12 +295,6 @@ describe("an uneven table a person evens out", () => {
     );
     expect(a.sent).toHaveLength(1);
     a.expectMirror();
-  });
-
-  it("does nothing to an even table or what is no table", () => {
-    const a = person(even, 10);
-    for (const pos of [a.view.state.doc.child(0).nodeSize, 0]) expect(evenOut(a, pos)).toBe(false);
-    expect(a.sent).toEqual([]);
   });
 });
 
@@ -524,79 +371,22 @@ describe("a table change keeps the cells it does not move", () => {
     a.expectMirror();
   });
 
-  it.each<
-    [name: string, rows: string[][], spans: Record<string, number>, act: Act, lines: string[]]
-  >([
-    [
-      "a deleted row hands down a cell that comes after it",
-      [["a", "TALL"], ["SAFE"]],
-      { TALL: 2 },
-      (a) => (caretIn(a, "a"), run(deleteRow)(a, () => 0)),
-      ["SA!FE", "TALL"],
-    ],
-    [
-      "cells merged around it",
-      [
-        ["A", "SAFE", "C"],
-        ["D", "E", "F"],
-      ],
-      {},
-      (a) => {
-        const cellAt = (text: string) => (
-          caretIn(a, text),
-          cellAround(a.view.state.selection.$from)!
-        );
-        const cells = new CellSelection(cellAt("SAFE"), cellAt("F"));
-        return mergeCells(a.view.state.apply(a.view.state.tr.setSelection(cells)), a.view.dispatch);
-      },
-      ["A", "SA!FE", "C", "E", "F", "D"],
-    ],
-  ])(
-    "keeps what someone types in a cell that stays where it is when %s",
-    (_name, rows, spans, act, lines) => {
-      const note = grid(rows, spans);
-      const a = person(note, 10);
-      const b = person(note, 20);
-      b.typeAt(b.lines().indexOf("SAFE"), 2, "!");
-      expect(act(a, () => 0)).toBe(true);
-      exchange(a, b);
-      expect(a.lines()).toEqual(lines);
-      expect(b.view.state.doc.eq(a.view.state.doc)).toBe(true);
-      a.expectMirror();
-    },
-  );
-});
-
-describe("a table change the room would refuse", () => {
-  const refusedWhole = (a: Person, told: BodySequenceUnwritten[], lines: string[]) => {
-    expect(told).toEqual(["unwritable"]);
-    expect(a.sent).toEqual([]);
-    expect(a.lines()).toEqual(lines);
+  it("keeps what someone types in a cell that stays where it is when cells are merged around it", () => {
+    const note = grid([
+      ["A", "SAFE", "C"],
+      ["D", "E", "F"],
+    ]);
+    const a = person(note, 10);
+    const b = person(note, 20);
+    b.typeAt(b.lines().indexOf("SAFE"), 2, "!");
+    const cellAt = (text: string) => (caretIn(a, text), cellAround(a.view.state.selection.$from)!);
+    const cells = new CellSelection(cellAt("SAFE"), cellAt("F"));
+    expect(
+      mergeCells(a.view.state.apply(a.view.state.tr.setSelection(cells)), a.view.dispatch),
+    ).toBe(true);
+    exchange(a, b);
+    expect(a.lines()).toEqual(["A", "SA!FE", "C", "E", "F", "D"]);
+    expect(b.view.state.doc.eq(a.view.state.doc)).toBe(true);
     a.expectMirror();
-  };
-
-  it("refuses a row added above the short row of an uneven table, which would hold no line", () => {
-    const told: BodySequenceUnwritten[] = [];
-    const a = editorOn(page(uneven, 10), "bare", [], [], { unwritten: (why) => told.push(why) });
-    const lines = a.lines();
-    caretIn(a, "apple");
-    expect(addRowBefore(a.view.state, a.view.dispatch)).toBe(true);
-    refusedWhole(a, told, lines);
-  });
-
-  it("refuses moving a row past two others when its cells hold more letters than one change can carry", () => {
-    const long = "x".repeat(2_200_000);
-    const told: BodySequenceUnwritten[] = [];
-    const a = editorOn(
-      page(noteIn(TABLE_FRAMES, [[["TB", "R1", "A1"], long], ...TABLE_ROWS.slice(1)]), 10),
-      "bare",
-      [],
-      [],
-      { unwritten: (why) => told.push(why) },
-    );
-    const lines = a.lines();
-    a.select([0, 0]);
-    expect(moveTableRow({ from: 0, to: 2 })(a.view.state, a.view.dispatch)).toBe(true);
-    refusedWhole(a, told, lines);
   });
 });

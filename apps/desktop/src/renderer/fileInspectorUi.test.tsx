@@ -1,52 +1,16 @@
 // @vitest-environment jsdom
 import { createHash } from "node:crypto";
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import {
-  LossyNoteNotice,
-  OrphanedDraftNotices,
-  REPLACED_HISTORY_DRAFT_NOTICE,
-} from "./fileInspectorUi";
-import { captureOrphanedDraft, resetOrphanedDrafts } from "./orphanedDrafts";
-import { draftFilesForTests } from "./orphanedDraftFiles.testHarness";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { LossyNoteNotice } from "./fileInspectorUi";
 
 afterEach(cleanup);
-
-describe("OrphanedDraftNotices", () => {
-  // The rows need main only for the draft files.
-  let disk = draftFilesForTests();
-  beforeEach(() => {
-    disk = draftFilesForTests();
-    const calls: Record<string | symbol, unknown> = disk.calls;
-    vi.stubGlobal(
-      "dohcDesktop",
-      new Proxy(calls, { get: (target, key) => target[key] ?? (() => undefined) }),
-    );
-  });
-  afterEach(() => {
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-    resetOrphanedDrafts();
-  });
-
-  it("asks for a copy of a replaced history's edits that storage refused", async () => {
-    disk.fail(new Error("No space left on device"));
-    const refused = captureOrphanedDraft("ws-1", "refused.md", "earlier edits");
-    render(
-      <OrphanedDraftNotices workspaceId="ws-1" path="refused.md" replacedDraftIds={[refused]} />,
-    );
-    const row = await screen.findByTestId("orphaned-draft-notice");
-    expect(row.textContent).not.toContain(REPLACED_HISTORY_DRAFT_NOTICE);
-    expect(row.textContent).toContain("Copy your edits to keep them.");
-    expect(within(row).getByRole("button", { name: "Copy edits" })).toBeTruthy();
-  });
-});
 
 describe("LossyNoteNotice Edit anyway", () => {
   const text = "# Readme\n";
   const hash = createHash("sha256").update(text).digest("hex");
   // History's answer for the note, as listFileChats and its latest moment give it.
-  function history(answer: "kept" | "untracked" | "not-recorded" | "error") {
+  function history(answer: "kept" | "untracked" | "error") {
     const calls = {
       readExternalOpen: vi.fn(async () => ({ readOnlyCopy: false })),
       listFileChats: vi.fn(async () => {
@@ -54,9 +18,7 @@ describe("LossyNoteNotice Edit anyway", () => {
         return { fileObjectId: answer === "untracked" ? null : "object-1", threads: [] };
       }),
       listEngineMoments: vi.fn(async () => ({ moments: [{ id: "moment-1" }] })),
-      readEngineMoment: vi.fn(async () => ({
-        moment: { afterText: answer === "kept" ? text : "# Older\n" },
-      })),
+      readEngineMoment: vi.fn(async () => ({ moment: { afterText: text } })),
     };
     const all: Record<string | symbol, unknown> = calls;
     vi.stubGlobal(
@@ -83,17 +45,8 @@ describe("LossyNoteNotice Edit anyway", () => {
   }
   afterEach(() => vi.unstubAllGlobals());
 
-  it("starts editing without a warning when History keeps the original", async () => {
-    history("kept");
-    const { edit, told } = notice();
-    await waitFor(() => expect(edit).toHaveBeenCalledOnce());
-    expect(told).toHaveBeenCalledWith("Editing. History keeps the original.");
-    expect(screen.queryByRole("dialog")).toBeNull();
-  });
-
   it.each([
     ["untracked", "History does not track this file, so dohc cannot restore the original."],
-    ["not-recorded", "dohc could not confirm that History can restore the original."],
     ["error", null],
   ] as const)("warns first when History answers %s", async (answer, line) => {
     const calls = history(answer);

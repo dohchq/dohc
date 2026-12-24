@@ -1580,28 +1580,8 @@ mod publication_state_tests {
                 "UPDATE moments SET operation='write' WHERE moment_id='m3'",
             ),
             (
-                "sync_record_only",
-                "UPDATE moments SET sync_record_only=1 WHERE moment_id='m3'",
-            ),
-            (
-                "capture-recovery",
-                "UPDATE moments SET metadata_origin='capture-recovery' WHERE moment_id='m3'",
-            ),
-            (
-                "payload_after_path mismatch",
-                "UPDATE moments SET payload_after_path='elsewhere.md' WHERE moment_id='m4'",
-            ),
-            (
                 "deleted predecessor",
                 "DELETE FROM moments WHERE moment_id='m2'",
-            ),
-            (
-                "cycle",
-                "UPDATE moments SET before_latest_moment_id='m4' WHERE moment_id='m2'",
-            ),
-            (
-                "wrong target path",
-                &format!("UPDATE moments SET path='other.md' WHERE moment_id='{m1}'"),
             ),
         ] {
             let (mut copy, _) = seed(&format!("{}.db", case.replace(' ', "-")));

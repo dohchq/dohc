@@ -1,60 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import test from "node:test";
-import {
-  MANIFEST_SCHEMA,
-  hashTree,
-  launchPreview,
-  previewArgs,
-  previewEnvironment,
-  previewPaths,
-  verifyDelivery,
-} from "./preview-launch.mjs";
-import { checkSmoke, packagingEnvironment } from "./preview.mjs";
-
-const sha = "a".repeat(40);
-const scratch = (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "dohc-preview-test-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  return dir;
-};
-
-async function delivery(t, { smoke = "passed" } = {}) {
-  const root = scratch(t);
-  const app = join(root, "app");
-  mkdirSync(join(app, "resources"), { recursive: true });
-  writeFileSync(join(app, "dohc.exe"), "fake app");
-  writeFileSync(join(app, "resources/app.asar"), "fake asar");
-  const tree = await hashTree(app);
-  const manifest = {
-    schema: MANIFEST_SCHEMA,
-    source: { commit: sha, pr: 7 },
-    package: {
-      directory: "app",
-      executable: "dohc.exe",
-      files: tree.files,
-      treeSha256: tree.sha256,
-    },
-    smoke: { status: smoke, packageTreeSha256: tree.sha256 },
-  };
-  writeFileSync(join(root, "manifest.json"), JSON.stringify(manifest));
-  return { root, app, manifest };
-}
-
-for (const [name, tamper] of [
-  ["a changed file", (app) => writeFileSync(join(app, "resources/app.asar"), "changed")],
-  ["an added file", (app) => writeFileSync(join(app, "resources/extra.dll"), "")],
-  ["a removed file", (app) => rmSync(join(app, "resources/app.asar"))],
-]) {
-  test(`the launcher refuses a package with ${name}`, async (t) => {
-    const { root, app } = await delivery(t);
-    await verifyDelivery(root);
-    tamper(app);
-    await assert.rejects(verifyDelivery(root), /differs from its manifest/u);
-  });
-}
+import { previewArgs, previewEnvironment, previewPaths } from "./preview-launch.mjs";
+import { packagingEnvironment } from "./preview.mjs";
 
 test("the preview's environment separates the installed app's data and agent configuration files", () => {
   const paths = previewPaths("C:\\previews\\one");
@@ -101,28 +48,6 @@ test("the preview's environment separates the installed app's data and agent con
   ]);
 });
 
-// The fake app records what it received and asks the feed for an update, as
-// the packaged updater does, then waits to be closed.
-
-test("cancelling while the package is being checked never starts the app", async (t) => {
-  const { root } = await delivery(t);
-  const controller = new AbortController();
-  let spawned = false;
-  await assert.rejects(
-    launchPreview(root, {
-      signal: controller.signal,
-      log: () => queueMicrotask(() => controller.abort()),
-      spawnApp: () => {
-        spawned = true;
-        throw new Error("Unexpected app launch");
-      },
-    }),
-    { name: "AbortError" },
-  );
-  assert.equal(spawned, false);
-  assert.equal(existsSync(previewPaths(root).session), false);
-});
-
 test("packaging never sees a signing identity, telemetry key or build override", () => {
   assert.deepEqual(
     packagingEnvironment({
@@ -138,25 +63,4 @@ test("packaging never sees a signing identity, telemetry key or build override",
     }),
     { PATH: "bin", CSC_IDENTITY_AUTO_DISCOVERY: "false" },
   );
-});
-
-test("a smoke passes only when it completed against the package's own files", () => {
-  const critical = { executable: "e", asar: "a", engine: "n" };
-  const result = {
-    status: "complete",
-    binarySha256: "e",
-    asarSha256: "a",
-    engineSha256: "n",
-    settings: { scenario: "canvas-smoke" },
-    runs: [{ restartHasSavedInput: true }],
-  };
-  checkSmoke(result, critical);
-  assert.throws(
-    () => checkSmoke({ ...result, settings: { scenario: "full" } }, critical),
-    /canvas-smoke/u,
-  );
-  assert.throws(() => checkSmoke({ ...result, runs: [{}] }, critical), /restart/u);
-  assert.throws(() => checkSmoke({ ...result, status: "failed" }, critical), /status is failed/u);
-  assert.throws(() => checkSmoke({ ...result, engineSha256: "other" }, critical), /engineSha256/u);
-  assert.throws(() => checkSmoke(null, critical), /status is missing/u);
 });

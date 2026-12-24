@@ -772,9 +772,3 @@ fn save_bookmark_rejects_unsafe_destination_path() {
         "invalid-path"
     );
 }
-
-// =====================================================================
-// NON-TAUTOLOGICAL differentials — validated against REAL TS output.
-// Fixtures produced by running the exact TS algorithms under Node/V8
-// (channelSlugForName, linkedChatProjectionPath, encodeFeedCursor).
-// =====================================================================

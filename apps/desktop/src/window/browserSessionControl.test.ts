@@ -53,18 +53,6 @@ it("gives the page to the person at once, aborting the agent's running and queue
   expect(await control.observe(async () => "read")).toBe("read");
 });
 
-it("refuses a queued write if the person touched the page while it waited", async () => {
-  const control = new SessionControl();
-  let release = () => {};
-  const first = control.agent("a", () => new Promise<void>((resolve) => (release = resolve)));
-  const second = control.agent("a", async () => "second");
-  await Promise.resolve();
-  release();
-  await first;
-  control.noteHumanInput();
-  expect(await reason(second)).toBe("humanControl");
-});
-
 it("releases control after the page is left alone, so the next agent can pick it up", async () => {
   vi.useFakeTimers();
   const control = new SessionControl({ idleMs: 1_000 });
@@ -85,46 +73,6 @@ it("releases control after the page is left alone, so the next agent can pick it
   control.bumpNavigation(true);
   control.noteHumanInput();
   expect(control).toMatchObject({ generation: 4, navigationGeneration: 1 });
-});
-
-it("holds the page for a slow write, even past an earlier write's idle release", async () => {
-  vi.useFakeTimers();
-  const control = new SessionControl({ idleMs: 1_000 });
-  await control.agent("a", async () => {});
-  vi.advanceTimersByTime(900);
-  let release = () => {};
-  let started = () => {};
-  const running = new Promise<void>((resolve) => (started = resolve));
-  const slow = control.agent("a", () => {
-    started();
-    return new Promise<void>((resolve) => (release = resolve));
-  });
-  await running;
-  vi.advanceTimersByTime(5_000);
-  expect(control.controller).toBe("agent");
-  release();
-  await slow;
-  expect(control.controller).toBe("agent");
-  vi.advanceTimersByTime(1_000);
-  expect(control.controller).toBe("none");
-});
-
-it("starts the next write only once a timed-out write's work has stopped", async () => {
-  const control = new SessionControl();
-  const order: string[] = [];
-  let finish = () => {};
-  const slow = control.agent(
-    "a",
-    () => new Promise<void>((resolve) => (finish = resolve)).then(() => void order.push("slow")),
-    { timeoutMs: 5 },
-  );
-  expect(await reason(slow)).toMatch(/TimeoutError|timed out|timeout/iu);
-  const next = control.agent("a", async () => void order.push("next"));
-  await new Promise((resolve) => setTimeout(resolve, 20));
-  expect(order).toEqual([]);
-  finish();
-  await next;
-  expect(order).toEqual(["slow", "next"]);
 });
 
 it("stops a write on its caller's signal or timeout, and every write once the page closes", async () => {

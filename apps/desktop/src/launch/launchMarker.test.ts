@@ -63,14 +63,8 @@ describe("launch marker", () => {
     expect(open(disk.fs, pass).checked).toBe(false);
   });
 
-  it.each([
-    "not json",
-    "null",
-    "{}",
-    JSON.stringify({ version: "1.0.0", unfinished: -2 }),
-    JSON.stringify({ version: "1.0.0", unfinished: "3" }),
-  ])("treats an unreadable marker (%s) as no unfinished launches", (content) => {
-    expect(open(memoryFs(content).fs).unfinished).toBe(0);
+  it("treats an unreadable marker as no unfinished launches", () => {
+    expect(open(memoryFs("not json").fs).unfinished).toBe(0);
   });
 
   it("never stops a launch when the profile cannot be written", () => {

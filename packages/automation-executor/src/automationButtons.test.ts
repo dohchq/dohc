@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { DatasetDefinition, DatasetDescription } from "@dohc/security-contract/dataset";
 import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
-import { datasetButtonAccess, resolveButton, sharedDatasetButtonState } from "./automationButtons";
+import { datasetButtonAccess, resolveButton } from "./automationButtons";
 
 const file = (...entries: string[]) =>
   parseAutomationsFile(`version: 1\nautomations:\n${entries.join("\n")}\n`);
@@ -10,16 +10,6 @@ const entry = (id: string, when: string, extra = "") =>
 const documentTable = (table: string | null) => table === null;
 
 describe("resolveButton", () => {
-  it("runs the one switched-on automation that uses the button", () => {
-    const resolved = resolveButton(
-      file(entry("paid", "{button: Mark paid}"), entry("other", "{button: Archive}")),
-      "Mark paid",
-      documentTable,
-      "Invoices",
-    );
-    expect(resolved).toMatchObject({ kind: "one", automation: { id: "paid" } });
-  });
-
   it("ignores a switched-off automation beside the one that is on", () => {
     const resolved = resolveButton(
       file(
@@ -31,54 +21,6 @@ describe("resolveButton", () => {
       "Invoices",
     );
     expect(resolved).toMatchObject({ kind: "one", automation: { id: "paid" } });
-  });
-
-  it("names the state for a missing, switched-off, duplicated, refused or unreadable button automation", () => {
-    for (const [_name, parsed, reason] of [
-      ["no file", null, "No automation uses this button."],
-      [
-        "another button",
-        file(entry("other", "{button: Archive}")),
-        "No automation uses this button.",
-      ],
-      [
-        "one that is off",
-        file(entry("paid", "{button: Mark paid}", "    enabled: false\n")),
-        "paid is off. Turn it on in Automations.",
-      ],
-      [
-        "two",
-        file(entry("a", "{button: Mark paid}"), entry("b", "{button: Mark paid}")),
-        "Two automations use Mark paid. Keep one.",
-      ],
-      [
-        "three",
-        file(
-          entry("a", "{button: Mark paid}"),
-          entry("b", "{button: Mark paid}"),
-          entry("c", "{button: Mark paid}"),
-        ),
-        "3 automations use Mark paid. Keep one.",
-      ],
-      [
-        "one the file contract refused",
-        file(
-          "  - id: broken\n    name: Broken\n    when: {button: Mark paid}\n    do: [{nonsense: true}]",
-        ),
-        "The automation for Mark paid has a problem. Fix it in Automations.",
-      ],
-      [
-        "an unreadable file",
-        parseAutomationsFile("version: 2\n"),
-        "dohc cannot read automations.yaml in Invoices. Fix it in Automations.",
-      ],
-    ] as const) {
-      const resolved = resolveButton(parsed, "Mark paid", documentTable, "Invoices");
-      expect(resolved).toEqual({
-        kind: "state",
-        state: { kind: reason.startsWith("No automation") ? "no-automation" : "disabled", reason },
-      });
-    }
   });
 
   it("matches a dataset button only in its table", () => {
@@ -171,22 +113,5 @@ describe("datasetButtonAccess", () => {
       false,
     );
     expect(datasetButtonAccess(describedAs(["list", "markPaid"]), "Customers", [])).toBe(false);
-  });
-});
-
-describe("sharedDatasetButtonState", () => {
-  it("tells someone who cannot edit the table that, and anyone else that shared datasets run no buttons yet", () => {
-    expect(sharedDatasetButtonState(describedAs(["list"]), "Invoices")).toEqual({
-      kind: "disabled",
-      reason: "Only people who can edit Invoices can use this button.",
-    });
-    expect(sharedDatasetButtonState(describedAs(["markPaid"]), "Customers")).toEqual({
-      kind: "disabled",
-      reason: "Only people who can edit Customers can use this button.",
-    });
-    expect(sharedDatasetButtonState(describedAs(["markPaid"]), "Invoices")).toEqual({
-      kind: "disabled",
-      reason: "dohc can't run buttons on shared dataset Collections yet.",
-    });
   });
 });

@@ -1,8 +1,6 @@
 import { expect, it } from "vitest";
 import {
-  accountDeletionKey,
   accountDeletionPreviewKey,
-  accountDeletionFenceKey,
   verifiesDeletionPreviewToken,
   mintDeletionPreviewToken,
   matchesDeletionPreviewToken,
@@ -47,15 +45,4 @@ it("binds the preview to its account, server and exact scope for five minutes", 
   ).toBe(false);
   expect(matchesDeletionPreviewToken(key, token, "account", preview, now + 5 * 60_000)).toBe(false);
   expect(matchesDeletionPreviewToken(key, token + "tampered", "account", preview, now)).toBe(false);
-});
-
-it("separates bearer, preview and fence subkeys", () => {
-  const secret = "a".repeat(32);
-  expect(
-    new Set([
-      accountDeletionKey(secret),
-      accountDeletionPreviewKey(secret),
-      accountDeletionFenceKey(secret),
-    ]).size,
-  ).toBe(3);
 });

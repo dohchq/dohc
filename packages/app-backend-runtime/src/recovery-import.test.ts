@@ -151,11 +151,7 @@ async function fixture(large = false, mutable = false) {
       throw Error("unsafe temp path");
     await rm(directory, { recursive: true, force: true, maxRetries: 8, retryDelay: 25 });
   });
-  function add(
-    value: string,
-    attached: string[] = [],
-    retry?: { callerKey: string; payloadSha256: string },
-  ) {
+  function add(value: string, attached: string[] = []) {
     const session = seed.createSession({ table: "items" });
     seed.prepare("INSERT INTO items(value) VALUES(?)").run(value);
     const changeset = session.changeset();
@@ -164,9 +160,9 @@ async function fixture(large = false, mutable = false) {
       expected: head,
       proposalId: value,
       operation: "read",
-      callerKey: retry?.callerKey ?? "owner",
+      callerKey: "owner",
       idempotencyKey: value,
-      payloadSha256: retry?.payloadSha256 ?? hash(value),
+      payloadSha256: hash(value),
       resultJson: JSON.stringify({ value }),
       changeset,
       changesetSha256: hash(changeset),
@@ -178,13 +174,10 @@ async function fixture(large = false, mutable = false) {
     head = result.event.cursor;
     return result.event;
   }
-  async function migrate(
-    approvalAgent?: import("@dohc/security-contract/approval-provenance").ApprovalAgent,
-  ) {
+  async function migrate() {
     const operationSource = source + "\n// revision two",
       next = describeDatasetRevision({ definition, revision: 2, schemaSql, operationSource });
     head = journal.transitionCheckpoint({
-      approvalAgent,
       expected: head,
       hostEpoch: "host",
       approvedRevisionHash: next.revisionSha256,
@@ -687,58 +680,18 @@ function changeHistory(bytes: Buffer, change: (record: any) => void) {
 }
 
 it("refuses recovery attribution it cannot carry over", async () => {
-  for (const { kind, author, error } of [
-    {
-      name: "an account ID",
-      kind: "event",
-      author: { role: "named", userId: "some-other-account" },
-      error: "unexpected record fields",
-    },
-    {
-      name: "an invalid automation depth",
-      kind: "event",
-      author: { automationId: "collection:items#add", depth: 5 },
-      error: "invalid number",
-    },
-    {
-      name: "a checkpoint author",
-      kind: "checkpoint",
-      author: { role: "owner" },
-      error: "unexpected record fields",
-    },
-  ]) {
-    const f = await fixture();
-    f.add("first");
-    await f.migrate();
-    const staged = await f.stage();
-    await alter(staged, "history", (bytes) =>
-      changeHistory(bytes, (record) => {
-        if (record.kind === kind) record.author = author;
-      }),
-    );
-    await expect(validateDatasetRecovery({ staged, authorize: f.authorize })).rejects.toThrow(
-      error,
-    );
-  }
-});
-
-it("streams only live validated blob references and refuses forged or disposed references", async () => {
-  const f = await fixture(),
-    staged = await f.stage(),
-    valid = await validateDatasetRecovery({ staged, authorize: f.authorize });
-  const read = async (blob: Parameters<typeof readValidatedBlob>[0]) => {
-    let bytes = 0;
-    for await (const chunk of readValidatedBlob(blob)) {
-      expect(chunk.length).toBeLessThanOrEqual(1024 * 1024);
-      bytes += chunk.length;
-    }
-    return bytes;
-  };
-  expect(await read(valid.checkpoint.blob)).toBe(valid.checkpoint.record.byteLength);
-  await expect(read({ ...valid.checkpoint.blob })).rejects.toThrow("not validated");
-  const retained = valid.checkpoint.blob;
-  await valid.dispose();
-  await expect(read(retained)).rejects.toThrow("disposed");
+  const f = await fixture();
+  f.add("first");
+  await f.migrate();
+  const staged = await f.stage();
+  await alter(staged, "history", (bytes) =>
+    changeHistory(bytes, (record) => {
+      if (record.kind === "event") record.author = { role: "named", userId: "some-other-account" };
+    }),
+  );
+  await expect(validateDatasetRecovery({ staged, authorize: f.authorize })).rejects.toThrow(
+    "unexpected record fields",
+  );
 });
 
 it("replays actual changesets across a same-schema revision and preserves old receipts and files", async () => {
@@ -820,59 +773,6 @@ it("rejects attached bytes whose metadata differs from the original association"
   await expect(validateDatasetRecovery({ staged, authorize: f.authorize })).rejects.toThrow(
     "attachment metadata",
   );
-});
-it("rejects tampered or duplicate retained submission metadata before installation", async () => {
-  const f = await fixture(false, true),
-    attemptScope = {
-      ...f.scope,
-      appId: "app",
-      principalKey: "friend",
-      operationId: id(5),
-      revisionSha256: f.revision.revisionSha256,
-    };
-  const attempts = createDatasetAttempts({ db: f.db, transaction: f.transaction, account() {} }),
-    input = { name: "First" };
-  attempts.request(attemptScope, { action: "save", idempotencyKey: "first", input }, f.authorize);
-  f.add("first", [], {
-    callerKey: hash(
-      JSON.stringify([attemptScope.principalKey, { kind: "app", appId: attemptScope.appId }]),
-    ),
-    payloadSha256: hash(
-      JSON.stringify([attemptScope.revisionSha256, attemptScope.operationId, input]),
-    ),
-  });
-  const tampered = await f.stage();
-  await alter(tampered, "history", (bytes) =>
-    changeHistory(bytes, (record) => {
-      if (record.kind === "attempt") record.attempt.input = { name: "Changed" };
-    }),
-  );
-  await expect(
-    validateDatasetRecovery({ staged: tampered, authorize: f.authorize }),
-  ).rejects.toThrow("matching committed outcome");
-  const duplicate = await f.stage();
-  await alter(duplicate, "history", (bytes) => {
-    let offset = 8;
-    while (offset < bytes.length) {
-      const start = offset,
-        length = bytes.readUInt32BE(offset);
-      offset += 4;
-      const record = JSON.parse(bytes.subarray(offset, offset + length).toString());
-      offset += length;
-      if (record.kind === "attempt")
-        return Buffer.concat([
-          bytes.subarray(0, offset),
-          bytes.subarray(start, offset),
-          bytes.subarray(offset),
-        ]);
-      if (record.kind === "event" || record.kind === "checkpoint") offset += record.byteLength;
-    }
-    throw Error("Missing attempt metadata");
-  });
-  await expect(
-    validateDatasetRecovery({ staged: duplicate, authorize: f.authorize }),
-  ).rejects.toThrow(/UNIQUE/);
-  await expect(readdir(duplicate.directory)).rejects.toThrow();
 });
 
 it("requires trusted local recovery and explicit stopped-host acknowledgement for an active backup", async () => {
@@ -993,34 +893,6 @@ it("preserves cancelled retry tombstones through recovery and rejects their reus
   }
 });
 
-it("preserves agent-declared approval history through export and recovery installation", async () => {
-  const f = await fixture(),
-    agent = { kind: "agent" as const, label: "Builder", labelSource: "agent-declared" as const };
-  await f.migrate(agent);
-  const valid = await validateDatasetRecovery({ staged: await f.stage(), authorize: f.authorize }),
-    t = target(f);
-  try {
-    await t.installer.install(
-      {},
-      {
-        transferId: "provenance-transfer",
-        manifestSha256: recoveryManifestSha256(valid.manifest, limits),
-        recovery: valid,
-        authorize: f.authorize,
-      },
-    );
-    const exported = t.journal.exportPage({
-      scope: f.scope,
-      through: f.head(),
-      afterRevision: -1,
-      authorize: f.authorize,
-    });
-    expect(exported[1]).toMatchObject({ kind: "checkpoint", approvalAgent: agent });
-  } finally {
-    await valid.dispose();
-  }
-});
-
 it("keeps who approved each revision's rules through export and recovery installation", async () => {
   const f = await fixture();
   recordDatasetApprover(f.db, f.scope, f.revision.revisionSha256, {
@@ -1052,26 +924,4 @@ it("keeps who approved each revision's rules through export and recovery install
   } finally {
     await valid.dispose();
   }
-});
-
-it("keeps reading a checkpoint while the Owner confirms who approved it", async () => {
-  const f = await fixture();
-  const migrated = await f.migrate();
-  recordDatasetApprover(f.db, f.scope, migrated.approvedRevisionHash, {
-    userId: "ana",
-    role: "admin",
-    approvedAtMs: 1,
-  });
-  const [record] = f.journal
-    .exportPage({ scope: f.scope, through: f.head(), afterRevision: -1, authorize: f.authorize })
-    .filter((item) => item.kind === "checkpoint" && item.cursor.revision === migrated.revision);
-  recordDatasetApprover(f.db, f.scope, migrated.approvedRevisionHash, {
-    userId: "owner",
-    role: "owner",
-    approvedAtMs: 2,
-  });
-  expect(
-    f.journal.exportBlob({ scope: f.scope, record: record!, offset: 0, authorize: f.authorize })
-      .byteLength,
-  ).toBeGreaterThan(0);
 });

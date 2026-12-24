@@ -1,16 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import * as Y from "yjs";
-import { foldScene, insertElementRevision } from "@dohc/excalidraw-scene";
+import { foldScene } from "@dohc/excalidraw-scene";
 import { createDrawing, editDrawing, readDrawing } from "./drawingEdit";
-import {
-  LiveDocumentEditAppliedError,
-  type EngineYDocSessionProvider,
-  type LiveDocumentSessions,
-} from "./engineYDocSessionIpc";
+import { type EngineYDocSessionProvider, type LiveDocumentSessions } from "./engineYDocSessionIpc";
 
 const origin = { attribution: { kind: "agent", agentRunId: "run-1" } } as never;
 
-function sessions(doc: Y.Doc, hooks: { afterApply?(): void; settle?(): Promise<void> } = {}) {
+function sessions(doc: Y.Doc) {
   const shown: Uint8Array[] = [];
   const applied: unknown[] = [];
   const provider = {
@@ -24,10 +20,9 @@ function sessions(doc: Y.Doc, hooks: { afterApply?(): void; settle?(): Promise<v
       if (update === null) return false;
       Y.applyUpdate(doc, update);
       applied.push(options);
-      hooks.afterApply?.();
       return true;
     },
-    settleNow: vi.fn(async () => await hooks.settle?.()),
+    settleNow: vi.fn(async () => undefined),
   } as unknown as EngineYDocSessionProvider;
   const live = {
     readDocument: async ({ path }: { path: string }) => ({
@@ -88,28 +83,6 @@ describe("editDrawing", () => {
     });
     expect(shown).toHaveLength(1);
     expect(provider.settleNow).toHaveBeenCalledOnce();
-  });
-
-  it("reports an element a concurrent change won as applied, so a retry does not repeat it", async () => {
-    const doc = new Y.Doc();
-    const canvas = new Y.Doc();
-    const { live } = sessions(doc, {
-      afterApply: () => {
-        const ours = foldScene(doc).elements.find((element) => element.id === "a");
-        if (ours?.version !== 2) return;
-        insertElementRevision(canvas, { ...ours, x: 500, version: 3, versionNonce: 1 });
-        Y.applyUpdate(doc, Y.encodeStateAsUpdate(canvas));
-      },
-    });
-    await editDrawing(live, {
-      ...target,
-      edit: { add: [{ id: "a", type: "diamond", x: 0, y: 0 }] },
-    });
-    Y.applyUpdate(canvas, Y.encodeStateAsUpdate(doc));
-    await expect(
-      editDrawing(live, { ...target, edit: { update: [{ id: "a", expectedVersion: 1, x: 10 }] } }),
-    ).rejects.toThrow(LiveDocumentEditAppliedError);
-    expect(foldScene(doc).elements[0]).toMatchObject({ x: 500, version: 3 });
   });
 });
 

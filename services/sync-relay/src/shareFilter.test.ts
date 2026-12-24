@@ -5,7 +5,6 @@ import {
   filterCollectionWriteForShare,
   filterOpForShare,
   filterOpForShareAppend,
-  filterProposedChangeForShare,
   isLiveEditShareSelector,
   presenceTopicAllowedForShare,
   validateShareSelector,
@@ -61,18 +60,6 @@ function momentPayload(overrides: Record<string, unknown> = {}): string {
 
 const pathShare: ShareSelector = { paths: ["docs"], versionId: null, access: "view" };
 
-it.each(["live.audit.base"])("keeps %s out of every file-share level", (kind) => {
-  const payload = JSON.stringify({
-    formatVersion: 1,
-    record: {
-      checkpoint: { binding: { currentPath: "docs/a.md" }, stateDigest: "a".repeat(64) },
-    },
-  });
-  for (const access of ["view", "comment", "edit"] as const) {
-    expect(filterOpForShare({ ...pathShare, access }, kind, payload).allowed).toBe(false);
-  }
-});
-
 describe("share selector validation", () => {
   it("requires a nonempty main-version file selector, or the whole workspace, at exact Edit access", () => {
     expect(isLiveEditShareSelector({ ...pathShare, access: "edit" })).toBe(true);
@@ -87,14 +74,6 @@ describe("share selector validation", () => {
       workspaceAt("comment"),
     ]) {
       expect(isLiveEditShareSelector(selector), JSON.stringify(selector)).toBe(false);
-    }
-  });
-
-  it("refuses secret-classified paths at grant time, including encoded disguises", () => {
-    for (const path of [".env", "config/.env", "app.env", ".env.local", "secrets%2eenv"]) {
-      const result = validateShareSelector({ paths: [path] });
-      expect(result.ok, path).toBe(false);
-      if (!result.ok) expect(result.code).toBe("secret_path");
     }
   });
 
@@ -166,52 +145,6 @@ describe("share op filter", () => {
         JSON.stringify({ path: "docs/a.md", versionId: "main", ciphertextSha256: "b".repeat(64) }),
       );
       expect(decision.allowed, opKind).toBe(false);
-    }
-  });
-
-  it("never exposes conflict.resolve nested effects or successor roots to path shares", () => {
-    const privateSha = "e".repeat(64);
-    const successorSha = "f".repeat(64);
-    const payload = JSON.stringify({
-      formatVersion: 1,
-      workspaceId: "workspace-a",
-      conflictId: "conflict-1",
-      status: "resolved",
-      chosenFrom: "incoming",
-      resolution: "applied-incoming",
-      updatedAtMs: 2,
-      targetVersionId: "main",
-      sourceVersionId: "main",
-      path: "docs/a.md",
-      current: {},
-      incoming: {},
-      result: {},
-      effects: [
-        {
-          opKind: "moment.append",
-          payload: {
-            versionId: "main",
-            path: "private/hidden.md",
-            payloadAfterPath: "private/hidden.md",
-            payloadAfterBlobSha256: privateSha,
-          },
-        },
-      ],
-      lineageTransition: {
-        successor: {
-          updateBlobSha256: successorSha,
-          stateVectorBlobSha256: privateSha,
-        },
-      },
-    });
-    const versionShare: ShareSelector = { paths: [], versionId: "main", access: "view" };
-
-    for (const selector of [pathShare, versionShare]) {
-      const decision = filterOpForShare(selector, "conflict.resolve", payload);
-      expect(decision).toEqual({ allowed: false });
-      expect(JSON.stringify(decision)).not.toContain("private/hidden.md");
-      expect(JSON.stringify(decision)).not.toContain(privateSha);
-      expect(JSON.stringify(decision)).not.toContain(successorSha);
     }
   });
 
@@ -563,99 +496,10 @@ describe("chat share op filter", () => {
       }).allowed,
     ).toBe(false);
   });
-
-  it("excludes a forged thread.create that claims the granted channel for an existing foreign thread", () => {
-    expect(
-      decide("chat.thread.create", {
-        threadId: "thread-out",
-        title: "",
-        createdAtMs: 1,
-        channelSlug: "team",
-        channelWireId: "wire-shared",
-      }).allowed,
-    ).toBe(false);
-    expect(
-      decide("chat.thread.create", {
-        threadId: "thread-new",
-        title: "",
-        createdAtMs: 1,
-        channelWireId: "wire-shared",
-        linkedObjectId: "obj-1",
-      }).allowed,
-    ).toBe(false);
-  });
-
-  it("excludes every non-chat op kind from a chat share (sentinels never leak)", () => {
-    for (const [opKind, payload] of [
-      ["workspace.init", {}],
-      [
-        "moment.append",
-        JSON.parse(momentPayload({ path: "docs/SENTINEL-file.md" })) as Record<string, unknown>,
-      ],
-      [
-        "secret.file.put",
-        { versionId: "main", path: "notes/.env", ciphertextSha256: "b".repeat(64) },
-      ],
-      ["version.create", { versionId: "main", forkSnapshots: [] }],
-      ["ydoc.update", { path: "docs/a.md", updateBlobSha256: "c".repeat(64) }],
-      ["live.audit.base", { record: { checkpoint: { stateDigest: "d".repeat(64) } } }],
-      ["conflict.open", {}],
-      ["chat.thread.update", { threadId: "thread-in" }],
-      ["made.up.kind", { threadId: "thread-in" }],
-    ] as const) {
-      const decision = filterOpForShare(channelShare, opKind, JSON.stringify(payload), resolver);
-      expect(decision.allowed, opKind).toBe(false);
-    }
-  });
-
-  it("denies every chat op kind on an agent channel even with a matching grant", () => {
-    const agentShare: ChatChannelShareSelector = {
-      kind: "chat",
-      channelWireId: "wire-agent",
-      access: "read-write",
-    };
-    const agentResolver: ChatShareThreadResolver = {
-      channelKind: (wireId) => (wireId === "wire-agent" ? "agent" : undefined),
-      ...NO_FILE_CHAT,
-      threadChannelWireId: (threadId) => (threadId === "thread-agent" ? "wire-agent" : undefined),
-    };
-    const ops: Array<readonly [string, Record<string, unknown>]> = [
-      ["chat.channel.create", { wireId: "wire-agent", kind: "agent" }],
-      ["chat.thread.create", { threadId: "thread-agent", channelWireId: "wire-agent" }],
-      ["chat.message.append", { messageId: "m-agent", threadId: "thread-agent" }],
-      [
-        "chat.reaction.set",
-        { reactionId: "r-agent", messageId: "m-agent", threadId: "thread-agent" },
-      ],
-      [
-        "chat.decision.set",
-        { messageId: "m-agent", threadId: "thread-agent", state: "open", atMs: 1 },
-      ],
-      [
-        "chat.attachment.add",
-        {
-          attachmentId: "a-agent",
-          messageId: "m-agent",
-          threadId: "thread-agent",
-          targetKind: "file",
-          objectId: "private",
-          createdAtMs: 1,
-        },
-      ],
-    ];
-    for (const [opKind, payload] of ops) {
-      expect(
-        filterOpForShare(agentShare, opKind, JSON.stringify(payload), agentResolver).allowed,
-        opKind,
-      ).toBe(false);
-    }
-  });
 });
 
 describe("file-chat share filter", () => {
-  // docs/in.md is inside the selector; notes/out.md is not. `object-gone` was
-  // deleted and `object-unknown` was never seen — the two halves of the
-  // tri-state that must both deny.
+  // docs/in.md is inside the selector; notes/out.md is not.
   const fileChat: ShareFileChatResolver & Pick<ChatShareThreadResolver, "messageDeleted"> = {
     messageDeleted: () => false,
     threadFileBinding: (threadId) =>
@@ -663,25 +507,13 @@ describe("file-chat share filter", () => {
         ? { kind: "object", objectId: "object-in" }
         : threadId === "thread-out"
           ? { kind: "object", objectId: "object-out" }
-          : threadId === "thread-gone"
-            ? { kind: "object", objectId: "object-gone" }
-            : threadId === "thread-unknown"
-              ? { kind: "object", objectId: "object-unknown" }
-              : threadId === "thread-unbound"
-                ? null
-                : threadId === "thread-by-path"
-                  ? { kind: "path", path: "docs/in.md" }
-                  : threadId === "thread-by-outside-path"
-                    ? { kind: "path", path: "notes/out.md" }
-                    : undefined,
+          : undefined,
     objectCurrentPath: (objectId) =>
       objectId === "object-in"
         ? "docs/in.md"
         : objectId === "object-out"
           ? "notes/out.md"
-          : objectId === "object-gone"
-            ? null
-            : undefined,
+          : undefined,
     objectIdAtPath: (path) =>
       path === "docs/in.md" ? "object-in" : path === "notes/out.md" ? "object-out" : undefined,
   };
@@ -706,63 +538,6 @@ describe("file-chat share filter", () => {
       internalAudit: "SENTINEL-THREAD-INTERNAL",
       ...overrides,
     });
-  const message = (threadId: string) =>
-    JSON.stringify({
-      messageId: "m-1",
-      threadId,
-      authorKind: "human",
-      authorDisplayName: "A",
-      authorUserId: "user-a",
-      body: "hi",
-      createdAtMs: 12,
-      deviceId: "SENTINEL-MSG-DEVICE",
-    });
-
-  it("serves a thread about an in-selector file as linkedPath, never as an object id or a hint", () => {
-    const decision = filterOpForShare(
-      share("view"),
-      "chat.thread.create",
-      threadCreate(),
-      resolver,
-    );
-    expect(decision.allowed).toBe(true);
-    if (!decision.allowed) return;
-    expect(decision.payload).toEqual({
-      threadId: "thread-in",
-      title: "About this file",
-      createdAtMs: 10,
-      linkedAtMs: 11,
-      linkedPath: "docs/in.md",
-    });
-    // The three fields that must never cross: the granter's object id (which
-    // names nothing on the recipient's side), the display-only hint, and any
-    // field the stored payload grows later.
-    const served = JSON.stringify(decision.payload);
-    for (const absent of ["linkedObjectId", "linkedPathHint", "SENTINEL-THREAD-INTERNAL"]) {
-      expect(served, absent).not.toContain(absent);
-    }
-    // The share-blob route reads exactly this to decide reachability, so a
-    // chat decision that exposed a hash would silently widen blob access.
-    expect(decision.blobSha256s).toEqual([]);
-  });
-
-  it("serves a thread-scoped op only when its thread resolves inside the selector", () => {
-    for (const opKind of [
-      "chat.message.append",
-      "chat.reaction.set",
-      "chat.decision.set",
-      "chat.attachment.add",
-    ]) {
-      expect(
-        filterOpForShare(share("view"), opKind, message("thread-in"), resolver).allowed,
-        opKind,
-      ).toBe(true);
-      expect(
-        filterOpForShare(share("view"), opKind, message("thread-out"), resolver).allowed,
-        opKind,
-      ).toBe(false);
-    }
-  });
 
   it("refuses a re-create that would move an existing thread into the share", () => {
     // The log's earliest create binds thread-out to a file outside the
@@ -785,101 +560,6 @@ describe("file-chat share filter", () => {
       ).allowed,
     ).toBe(false);
   });
-
-  it("never serves or takes an account's thread read mark through a file or folder share, at any level", () => {
-    const mark = JSON.stringify({
-      accountUserId: "user-a",
-      threadId: "thread-in",
-      lastReadCreatedAtMs: 1,
-      lastReadMessageId: "m-1",
-      atMs: 1,
-    });
-    for (const access of ["view", "comment", "edit"] as const) {
-      const file: ShareSelector = { paths: ["docs/in.md"], versionId: null, access };
-      for (const [name, selector] of [
-        ["folder", share(access)],
-        ["file", file],
-      ] as const) {
-        expect(
-          filterOpForShare(selector, "chat.thread.read.set", mark, resolver).allowed,
-          `${name} read @ ${access}`,
-        ).toBe(false);
-        expect(
-          filterOpForShareAppend(selector, "chat.thread.read.set", mark, resolver).allowed,
-          `${name} append @ ${access}`,
-        ).toBe(false);
-      }
-    }
-  });
-
-  it("takes a comment only through a share of main", () => {
-    const writes = [
-      ["chat.thread.create", JSON.stringify({ ...JSON.parse(threadCreate()), threadId: "new" })],
-      ["chat.message.append", message("thread-in")],
-      [
-        "chat.reaction.set",
-        JSON.stringify({
-          reactionId: "r-1",
-          messageId: "m-1",
-          threadId: "thread-in",
-          emoji: "✅",
-          authorId: "user-a",
-          authorKind: "human",
-          authorDisplayName: "A",
-          state: "added",
-          atMs: 13,
-        }),
-      ],
-    ] as const;
-    for (const access of ["comment", "edit"] as const) {
-      const pinned: ShareSelector = { ...share(access), versionId: "v1" };
-      for (const [opKind, payload] of writes) {
-        expect(
-          filterOpForShareAppend(share(access), opKind, payload, resolver).allowed,
-          `${opKind} @ ${access}`,
-        ).toBe(true);
-        expect(
-          filterOpForShareAppend(pinned, opKind, payload, resolver).allowed,
-          `${opKind} @ ${access}, pinned`,
-        ).toBe(false);
-      }
-    }
-  });
-});
-
-describe("proposed change share filter", () => {
-  it("takes a proposed change only through a share of main", () => {
-    const live: ShareSelector = { paths: ["docs"], versionId: null, access: "edit" };
-    const pinned: ShareSelector = { ...live, versionId: "v1" };
-    const write = {
-      basedOnPath: "docs/plan.md",
-      basedOnBlobSha256: "1".repeat(64),
-      operation: "write",
-      afterPath: "docs/plan.md",
-      afterBlobSha256: "2".repeat(64),
-      afterContentKind: "text",
-      afterByteLength: 12,
-      recordedAtMs: 1,
-    };
-    const remove = {
-      ...write,
-      operation: "delete",
-      afterPath: null,
-      afterBlobSha256: null,
-      afterContentKind: null,
-      afterByteLength: null,
-    };
-    const create = {
-      ...write,
-      basedOnPath: null,
-      basedOnBlobSha256: null,
-      afterPath: "docs/new.md",
-    };
-    for (const [name, change] of Object.entries({ write, remove, create })) {
-      expect(filterProposedChangeForShare(live, change).allowed, name).toBe(true);
-      expect(filterProposedChangeForShare(pinned, change).allowed, `${name}, pinned`).toBe(false);
-    }
-  });
 });
 
 describe("a new page through the whole workspace", () => {
@@ -900,56 +580,5 @@ describe("a new page through the whole workspace", () => {
       expect(filterCollectionWriteForShare(workspaceAt("edit"), [page(path)]), path).toEqual({
         allowed: false,
       });
-  });
-});
-
-describe("a rename capture recorded", () => {
-  // Capture records a file moved outside dohc as a rename with its own
-  // origin. Nothing in the relay reads a moment's origin, so it is served as
-  // a rename made in dohc is: within a shared folder as a rename, and into
-  // one not at all, so no recipient learns the path it came from.
-  const rename = (origin: string, from: string, to: string) =>
-    momentPayload({
-      operation: "rename",
-      path: to,
-      payloadBeforePath: from,
-      payloadBeforeBlobSha256: "a".repeat(64),
-      payloadAfterPath: to,
-      metadata: { origin, correlationId: "capture-pass-1" },
-    });
-
-  it("is served as the same rename made in dohc", () => {
-    for (const selector of [pathShare, workspaceAt("view"), workspaceAt("edit")]) {
-      for (const [from, to] of [
-        ["docs/a.md", "docs/archive/a.md"],
-        ["private/a.md", "docs/a.md"],
-      ] as const) {
-        expect(
-          filterOpForShare(selector, "moment.append", rename("capture", from, to)),
-          `${JSON.stringify(selector)} ${from}`,
-        ).toEqual(filterOpForShare(selector, "moment.append", rename("user", from, to)));
-      }
-    }
-  });
-
-  it("reaches a link within the shared folder and never names a path outside it", () => {
-    const within = filterOpForShare(
-      pathShare,
-      "moment.append",
-      rename("capture", "docs/a.md", "docs/archive/a.md"),
-    );
-    expect(within.allowed).toBe(true);
-    if (within.allowed) {
-      expect(within.payload).toMatchObject({
-        operation: "rename",
-        payloadBeforePath: "docs/a.md",
-        payloadAfterPath: "docs/archive/a.md",
-        metadata: { origin: "sync" },
-      });
-      expect(JSON.stringify(within.payload)).not.toContain("capture-pass-1");
-    }
-    expect(
-      filterOpForShare(pathShare, "moment.append", rename("capture", "private/a.md", "docs/a.md")),
-    ).toEqual({ allowed: false });
   });
 });

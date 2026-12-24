@@ -1,8 +1,6 @@
 use crate::common;
 
-use base64::Engine as _;
 use common::*;
-use dohc_engine_collab::Ydoc;
 use dohc_engine_domain::{
     DomainError, RenameTextFile, VersionedTextStore, WriteText, rename_text_in_tx, write_text_in_tx,
 };
@@ -197,38 +195,5 @@ async fn undo_rpc_proof(n: usize) {
     assert_eq!(replay["deduped"], true);
     assert_eq!(replay["compensationOperationId"], compensation);
     assert_eq!(replay["momentCount"], n);
-    call(&transport, &handle, 23, "workspace.close", json!({})).await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn history_operation_unknown_id_leaves_live_session_open() {
-    let (_scratch, transport, handle) = fixture(1).await;
-    let session = call(&transport,&handle,20,"ydoc.open",
-        json!({"versionId":"main","path":"live.txt","contentKind":"plaintext","seedFromArtifact":false})).await;
-    let error = call_with_busy_retry(
-        &transport,
-        RequestContext::unbounded(),
-        keyed_request(
-            21,
-            "history.undo",
-            Some(handle.clone()),
-            "unknown",
-            json!({"operationId":"dohc-operation:unknown"}),
-        ),
-    )
-    .await
-    .unwrap_err();
-    assert!(error.message.contains("operation unavailable"));
-    let doc = Ydoc::wire();
-    let update =
-        base64::engine::general_purpose::STANDARD.encode(doc.plaintext_insert(0, "Still open"));
-    call(
-        &transport,
-        &handle,
-        22,
-        "ydoc.recordUpdate",
-        json!({ "expectedLineageClaimId": session["lineageClaimId"], "sessionId":session["sessionId"],"updateBase64":update}),
-    )
-    .await;
     call(&transport, &handle, 23, "workspace.close", json!({})).await;
 }

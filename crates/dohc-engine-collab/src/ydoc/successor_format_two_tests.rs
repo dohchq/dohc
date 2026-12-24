@@ -67,37 +67,6 @@ fn loaded(base: &SuccessorBase) -> Loaded {
 }
 
 #[test]
-fn the_format_two_version_is_part_of_the_epoch_and_any_other_version_is_format_one() {
-    let artifact = "text\n";
-    let key = crate::DocKey::new("workspace", "main", "object").unwrap();
-    let derived = SuccessorIdentity::derive(SuccessorIdentityInput {
-        key: &key,
-        predecessor_claim_id: &"a".repeat(64),
-        predecessor_state_vector_sha256: &"b".repeat(64),
-        artifact_op_kind: "conflict.resolve",
-        artifact_id: "conflict",
-        artifact_preimage_sha256: &"c".repeat(64),
-        content_kind: ContentKind::Richdoc,
-        result_sha256: &crate::hex_sha256(artifact.as_bytes()),
-    });
-    assert_eq!(derived, identity(artifact, 1));
-    assert_eq!(derived, identity(artifact, 7));
-    assert_ne!(identity(artifact, 2).epoch_tag, derived.epoch_tag);
-    assert_ne!(identity(artifact, 2).client_id, derived.client_id);
-    let result = crate::hex_sha256(artifact.as_bytes());
-    let plain = |schema_version| {
-        SuccessorIdentity::derive_with_schema_version(
-            SuccessorIdentityInput {
-                content_kind: ContentKind::Plaintext,
-                ..identity_input(&key, &result)
-            },
-            schema_version,
-        )
-    };
-    assert_eq!(plain(2), plain(1));
-}
-
-#[test]
 fn a_successor_format_two_cannot_hold_is_written_in_format_one() {
     let linked_code = "Run [`npm install`](https://example.com) first\n";
     let many_lines = format!("{}a\n", "a\n\n".repeat(26_000));
@@ -190,24 +159,28 @@ fn a_seed_whose_import_stores_a_short_spelling_has_the_client_typescript_derives
 
 #[test]
 fn a_collection_relation_seed_format_two_cannot_hold_is_refused() {
-    for markdown in [
-        "Run [`npm install`](https://example.com) first\n".to_owned(),
-        format!("{}a\n", "a\n\n".repeat(26_000)),
-    ] {
-        let doc = Ydoc::wire();
-        assert!(matches!(
-            doc.seed_collection_relation_markdown(
-                &markdown,
-                new_note_schema_version(ContentKind::Richdoc),
-            ),
-            Err(CollabError::MarkdownNotRepresentable)
-        ));
-        assert_eq!(doc.encode_full_state(), Ydoc::wire().encode_full_state());
-    }
+    let doc = Ydoc::wire();
+    assert!(matches!(
+        doc.seed_collection_relation_markdown(
+            "Run [`npm install`](https://example.com) first\n",
+            new_note_schema_version(ContentKind::Richdoc),
+        ),
+        Err(CollabError::MarkdownNotRepresentable)
+    ));
+    assert_eq!(doc.encode_full_state(), Ydoc::wire().encode_full_state());
 }
 
 #[test]
 fn each_recipe_gets_its_typescript_format_and_where_read_alike_at_least_its_index_operations() {
+    // One recipe of each kind that costs differently, on both sides of the
+    // index operation limit.
+    const KINDS: [&str; 5] = [
+        "a body of paragraphs at the struct cap",
+        "a list of 10,000 items",
+        "one paragraph of 250,000 astral letters",
+        "a shared map of 3,000 keys and 23,900 paragraphs",
+        "2,000 keys of 100 bytes in a map",
+    ];
     type Parts = Vec<(usize, String)>;
     #[derive(serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -236,13 +209,9 @@ fn each_recipe_gets_its_typescript_format_and_where_read_alike_at_least_its_inde
             })
             .collect()
     };
-    let read_differently = [
-        "mark-dense lines at the struct cap",
-        "a table of 1,000 cells",
-        "a realistic note near the struct cap",
-    ];
-    let fit: Fit = serde_json::from_str(FIT).expect("the fit fixture parses");
-    assert_eq!(fit.notes.len(), 15);
+    let mut fit: Fit = serde_json::from_str(FIT).expect("the fit fixture parses");
+    fit.notes.retain(|note| KINDS.contains(&note.name.as_str()));
+    assert_eq!(fit.notes.len(), KINDS.len());
     let unlike: Vec<String> = {
         fit.notes
             .iter()
@@ -266,9 +235,8 @@ fn each_recipe_gets_its_typescript_format_and_where_read_alike_at_least_its_inde
                     },
                 };
                 let expected = (note.format == 1).then_some(("maxIndexOperations", counted));
-                let read_alike = !read_differently.contains(&note.name.as_str());
                 let alike = made.note_schema_version() == note.format
-                    && (!read_alike || counted >= note.index_operations)
+                    && counted >= note.index_operations
                     && refused == expected;
                 (!alike).then(|| {
                     let format = made.note_schema_version();

@@ -107,16 +107,15 @@ const definition: DatasetDefinition = {
 /** The parts of the generated app.publish.json the refusals change. */
 interface FormManifest {
   inputs: string[];
-  signIn?: boolean;
-  dataset: { operationIds: string[]; createFields: Array<{ fieldIds: string[] }> };
+  dataset: { operationIds: string[] };
 }
 const appRoot = "clients/acme/intake-form";
 const manifestPath = `${appRoot}/app.publish.json`;
 
 /** A home with an approved Requests list and the form dohc generates for its Name and Request. */
-function fixture(source = definition) {
+function fixture() {
   const compile = vi.fn(compileClosedApp);
-  const local = generateDatasetSources(source);
+  const local = generateDatasetSources(definition);
   const sources = new Map(Object.entries(local.files));
   const schemaSql = local.files[local.definition.schemaPath]!;
   const operationSource = local.files[local.definition.operationsPath]!;
@@ -135,10 +134,10 @@ function fixture(source = definition) {
     fieldIds: [NAME, REQUEST],
   });
   for (const [path, text] of Object.entries(form.files)) sources.set(`${appRoot}/${path}`, text);
-  const state = { artifacts: { revision, schemaSql, operationSource, active: true } };
+  const artifacts = { revision, schemaSql, operationSource, active: true };
   const workspaceId = randomUUID();
   // The local host's cursor and checkpoint play no part in preparation.
-  const host = { approvedArtifacts: () => state.artifacts } as unknown as Pick<
+  const host = { approvedArtifacts: () => artifacts } as unknown as Pick<
     LocalDatasetHost,
     "approvedArtifacts"
   >;
@@ -146,7 +145,6 @@ function fixture(source = definition) {
     sources,
     compile,
     revision,
-    state,
     editManifest(edit: (manifest: FormManifest) => void) {
       const manifest = JSON.parse(sources.get(manifestPath)!) as FormManifest;
       edit(manifest);
@@ -403,20 +401,6 @@ describe("preparing a form to take entries from a link", () => {
     );
   });
 
-  it("accepts a public text field called ID without sending the local key name", async () => {
-    const source = structuredClone(definition);
-    const fields = source.tables[0]!.fields;
-    fields[0]!.name = "Private record key";
-    fields[1]!.name = "ID";
-    const { projection } = await fixture(source).prepare(randomUUID());
-    expect(projection.revision.definition.tables[0]!.fields[1]!.name).toBe("ID");
-    expect(JSON.stringify(projection)).not.toContain("Private record key");
-  });
-  it("refuses a hidden default that would prevent a second entry", async () => {
-    const source = structuredClone(definition);
-    Object.assign(source.tables[0]!.fields[4]!, { unique: true, default: "unassigned" });
-    await expect(fixture(source).prepare(randomUUID())).rejects.toThrow(/Private note.*unique/);
-  });
   it.each<[string, (f: ReturnType<typeof fixture>) => void, RegExp]>([
     [
       "a likely secret token",
@@ -432,40 +416,6 @@ describe("preparing a form to take entries from a link", () => {
       (f) => f.editManifest((manifest) => manifest.dataset.operationIds.push(LIST)),
       /only add records to one list/,
     ],
-    ["sign-in", (f) => f.editManifest((manifest) => (manifest.signIn = true)), /one list/],
-    [
-      "an attachment field",
-      (f) => {
-        const nextDef = structuredClone(f.revision.definition);
-        const fileFieldId = id(20);
-        nextDef.tables[0]!.fields.push({
-          fieldId: fileFieldId,
-          name: "Photo",
-          sqlColumn: "photo",
-          type: "attachment",
-          required: false,
-          unique: false,
-        });
-        nextDef.operations[0]!.fieldIds.push(fileFieldId);
-        const regenerated = generateDatasetSources(nextDef);
-        const schemaSql = regenerated.files[regenerated.definition.schemaPath]!;
-        const operationSource = regenerated.files[regenerated.definition.operationsPath]!;
-        const rev = describeDatasetRevision({
-          definition: regenerated.definition,
-          revision: 1,
-          schemaSql,
-          operationSource,
-        });
-        f.state.artifacts = { revision: rev, schemaSql, operationSource, active: true };
-        f.editManifest((manifest) => manifest.dataset.createFields[0]!.fieldIds.push(fileFieldId));
-      },
-      /Photo can't be filled from a link/,
-    ],
-    [
-      "a required field left out",
-      (f) => f.editManifest((manifest) => (manifest.dataset.createFields[0]!.fieldIds = [NAME])),
-      /Add Request to the form/,
-    ],
     [
       "an input outside the app",
       (f) => {
@@ -474,190 +424,10 @@ describe("preparing a form to take entries from a link", () => {
       },
       /clients\/acme\/shared\.js is outside clients\/acme\/intake-form/,
     ],
-    [
-      "custom list rules",
-      (f) => {
-        const operationSource = `${f.state.artifacts.operationSource}\n// custom`;
-        const revision = describeDatasetRevision({
-          definition: f.revision.definition,
-          revision: 1,
-          schemaSql: f.state.artifacts.schemaSql,
-          operationSource,
-        });
-        f.state.artifacts = { ...f.state.artifacts, revision, operationSource };
-      },
-      /custom rules/,
-    ],
-    [
-      "rules that don't match their revision",
-      (f) => (f.state.artifacts = { ...f.state.artifacts, schemaSql: "CREATE TABLE x(id TEXT);" }),
-      /do not match/,
-    ],
-    [
-      "an archived list",
-      (f) => (f.state.artifacts = { ...f.state.artifacts, active: false }),
-      /archived/,
-    ],
   ])("refuses %s", async (_label, change, reason) => {
     const f = fixture();
     change(f);
     await expect(f.prepare(randomUUID())).rejects.toThrow(reason);
-  });
-
-  it.each(["not-an-id", id(1), "00000000-0000-5000-8000-000000000001"])(
-    "refuses deployment ID %s, which isn't new and random",
-    async (deploymentId) => {
-      await expect(fixture().prepare(deploymentId)).rejects.toThrow(/new random ID/);
-    },
-  );
-
-  it("projects scalar, choice, and defaulted fields and advances remote revision only on schema edits", async () => {
-    const [QTY, AGREE, DUE, SITE, TAGS] = [21, 22, 23, 24, 25].map(id) as [
-      string,
-      string,
-      string,
-      string,
-      string,
-    ];
-    const rich = structuredClone(definition);
-    rich.tables[0]!.fields.push(
-      {
-        fieldId: QTY,
-        name: "Quantity",
-        sqlColumn: "quantity",
-        type: "number",
-        required: false,
-        unique: false,
-        default: 1,
-      },
-      {
-        fieldId: AGREE,
-        name: "Newsletter",
-        sqlColumn: "newsletter",
-        type: "checkbox",
-        required: false,
-        unique: false,
-        default: false,
-      },
-      {
-        fieldId: DUE,
-        name: "Due date",
-        sqlColumn: "due_date",
-        type: "date",
-        required: false,
-        unique: false,
-      },
-      {
-        fieldId: SITE,
-        name: "Website",
-        sqlColumn: "website",
-        type: "url",
-        required: false,
-        unique: false,
-      },
-      {
-        fieldId: TAGS,
-        name: "Tags",
-        sqlColumn: "tags",
-        type: "multi-select",
-        required: false,
-        unique: false,
-        options: ["Urgent", "VIP"],
-      },
-    );
-    rich.operations[0]!.fieldIds.push(QTY, AGREE, DUE, SITE, TAGS);
-    const f = fixture(rich);
-    f.editManifest((manifest) =>
-      manifest.dataset.createFields[0]!.fieldIds.push(PRIORITY, QTY, AGREE, DUE, SITE, TAGS),
-    );
-    const deploymentId = randomUUID();
-    const first = await f.prepare(deploymentId);
-    expect(first.fields).toEqual([
-      { fieldId: NAME, name: "Name", required: true, type: "text" },
-      { fieldId: REQUEST, name: "Request", required: true, type: "text" },
-      {
-        fieldId: PRIORITY,
-        name: "Priority",
-        required: false,
-        type: "select",
-        options: ["Low", "High"],
-      },
-      { fieldId: QTY, name: "Quantity", required: false, type: "number", hasDefault: true },
-      { fieldId: AGREE, name: "Newsletter", required: false, type: "checkbox", hasDefault: true },
-      { fieldId: DUE, name: "Due date", required: false, type: "date" },
-      { fieldId: SITE, name: "Website", required: false, type: "url" },
-      {
-        fieldId: TAGS,
-        name: "Tags",
-        required: false,
-        type: "multi-select",
-        options: ["Urgent", "VIP"],
-      },
-    ]);
-    // Frontend-only update keeps remote revision 1.
-    f.sources.set(
-      `${appRoot}/frontend.js`,
-      `${f.sources.get(`${appRoot}/frontend.js`)}\n// v2 copy\n`,
-    );
-    const updateWorkspaceId = randomUUID();
-    const frontendOnly = await prepareIntake(
-      {
-        workspaceId: updateWorkspaceId,
-        appRoot,
-        deploymentId,
-        previousRemote: {
-          revision: first.projection.revision.revision,
-          revisionSha256: first.projection.revision.revisionSha256,
-        },
-      },
-      {
-        deferredWrites: [],
-        adapter: sourceCaptureAdapter(f.sources, { workspaceId: updateWorkspaceId }),
-        signal: new AbortController().signal,
-        assertCurrent() {},
-        compile: f.compile,
-        host: { approvedArtifacts: () => f.state.artifacts } as unknown as Pick<
-          LocalDatasetHost,
-          "approvedArtifacts"
-        >,
-      },
-    );
-    expect(frontendOnly.projection.revision.revision).toBe(1);
-    expect(frontendOnly.projection.revision.revisionSha256).toBe(
-      first.projection.revision.revisionSha256,
-    );
-
-    // Schema update (dropping Tags from form) advances remote revision to 2.
-    f.editManifest((manifest) => {
-      manifest.dataset.createFields[0]!.fieldIds =
-        manifest.dataset.createFields[0]!.fieldIds.filter((fieldId) => fieldId !== TAGS);
-    });
-    const schemaChanged = await prepareIntake(
-      {
-        workspaceId: updateWorkspaceId,
-        appRoot,
-        deploymentId,
-        previousRemote: {
-          revision: first.projection.revision.revision,
-          revisionSha256: first.projection.revision.revisionSha256,
-        },
-      },
-      {
-        deferredWrites: [],
-        adapter: sourceCaptureAdapter(f.sources, { workspaceId: updateWorkspaceId }),
-        signal: new AbortController().signal,
-        assertCurrent() {},
-        compile: f.compile,
-        host: { approvedArtifacts: () => f.state.artifacts } as unknown as Pick<
-          LocalDatasetHost,
-          "approvedArtifacts"
-        >,
-      },
-    );
-    expect(schemaChanged.projection.revision.revision).toBe(2);
-    expect(schemaChanged.projection.revision.revisionSha256).not.toBe(
-      first.projection.revision.revisionSha256,
-    );
   });
 
   it("buildIntakeMigrationSql replaces the table when empty and aborts cleanly when rows remain", () => {

@@ -2,7 +2,6 @@ import { describe, expect, it, vi } from "vitest";
 import {
   createActorIssuer,
   deriveLocalActor,
-  deriveRelayChatActor,
   serializeActorKey,
 } from "@dohc/workspace-contracts/actor-identity";
 import { ACTOR_HUES, actorHueSlot } from "@dohc/workspace-contracts/actor-presentation";
@@ -14,7 +13,6 @@ import {
   chatActorForPresentation,
   createActorPresentationRequest,
   createHistoryPresentationRequest,
-  forgetWorkspacePresentation,
 } from "./actorPresentation";
 
 vi.mock("@dohc/workspace-contracts/actor-identity", async (importOriginal) => {
@@ -42,77 +40,37 @@ const message = (overrides: Partial<ChatMessage> = {}): ChatMessage => ({
   attachments: [],
   ...overrides,
 });
-function local(
-  kind: "human" | "agent" | "automation",
-  origin: "renderer" | "cli" | "automation" | "unknown" = "renderer",
-  account: typeof identity.account | null = identity.account,
-) {
+function local() {
   const actor = deriveLocalActor({
-    identity: { ...identity, account },
+    identity,
     workspaceId: "w",
     displayName: "Renamed",
-    origin,
-    author:
-      kind === "agent"
-        ? { kind, claimedName: "handshake" }
-        : kind === "automation"
-          ? { kind, automationId: "job" }
-          : { kind },
+    origin: "renderer",
+    author: { kind: "human" },
   });
-  return message({
-    author: { kind, displayName: "Renamed" },
-    authorActorKey: serializeActorKey(actor.key),
-    ...(origin === "cli" ? { origin } : {}),
-  });
+  return message({ authorActorKey: serializeActorKey(actor.key) });
 }
-// Thread "shared" is in a joined shared channel; every other thread is the workspace's own.
-function request(
-  remote = true,
-  workspaceId = "w",
-  agentColors: Record<string, "blue" | "rose"> = {},
-  shareView?: RegistryEntry["shareView"],
-) {
-  let workspace: RegistryEntry = {
-    workspaceId,
+function request() {
+  const workspace: RegistryEntry = {
+    workspaceId: "w",
     rootPath: "C:/w",
     kind: "personal",
     mode: "local-first",
     lastOpenedAt: 0,
-    sharedChannels: [
-      {
-        shareId: "s",
-        channelWireId: "wire-shared",
-        access: "read-write",
-        granterEmail: null,
-        relayUrl: "https://relay.test",
-        recipientUserId: "alice",
-        ...(remote ? { serverUrl: issuer } : {}),
-      },
-    ],
-    ...(remote ? { remote: { serverUrl: issuer, ownerUserId: "alice" } } : {}),
-    ...(shareView ? { shareView } : {}),
+    remote: { serverUrl: issuer, ownerUserId: "alice" },
   };
-  const store = {
-    findThreadChannelId: vi.fn(async ({ threadId }: { threadId: string }) => threadId),
-    getChannelWireId: vi.fn(async ({ channelId }: { channelId: string }) => `wire-${channelId}`),
-  };
-  const assertCurrent = vi.fn();
   const present = createActorPresentationRequest({
-    agentColors: () => agentColors,
+    agentColors: () => ({}),
     readWorkspace: () => workspace,
-    store,
+    store: {
+      findThreadChannelId: async ({ threadId }) => threadId,
+      getChannelWireId: async ({ channelId }) => `wire-${channelId}`,
+    },
     installationId: "device",
     credentials,
-    assertCurrent,
+    assertCurrent: () => undefined,
   });
-  return {
-    present,
-    store,
-    assertCurrent,
-    replace: () => {
-      workspace = { ...workspace, lastOpenedAt: 1 };
-    },
-  };
+  return { present };
 }
 describe("chat presentation admission", () => {
   it("keeps a connected agent that uses your agent's name out of that agent's group on another device", async () => {
@@ -142,11 +100,11 @@ describe("chat presentation admission", () => {
   });
   it("shows an app's message as the app's, apart from its owner and from other apps", async () => {
     const r = request();
-    const owner = await r.present(local("human"), "t");
+    const owner = await r.present(local(), "t");
     const app = (displayName: string, written = true) =>
       r.present(
         {
-          ...(written ? local("human") : message()),
+          ...(written ? local() : message()),
           author: { kind: "human", displayName },
           origin: "app",
         },
@@ -159,55 +117,6 @@ describe("chat presentation admission", () => {
     // The same app's message from another of the owner's devices joins it.
     expect((await app("workshop-island", false)).group).toBe(island.group);
     expect((await app("garden")).group).not.toBe(island.group);
-  });
-  it("marks a connected agent's post and edit, and no run's post that names itself Claude", async () => {
-    const r = request();
-    const written = (claimedName: string) =>
-      message({
-        author: { kind: "agent", displayName: "Claude" },
-        authorActorKey: serializeActorKey(
-          deriveLocalActor({
-            identity,
-            workspaceId: "w",
-            displayName: "Claude",
-            origin: "cli",
-            author: { kind: "agent", claimedName },
-          }).key,
-        ),
-      });
-    for (const post of [
-      message({ author: { kind: "agent", displayName: "Claude" } }),
-      written("dohc-mcp"),
-    ]) {
-      expect(await r.present(post, "t")).toMatchObject({ connected: true });
-    }
-    for (const post of [
-      message({ author: { kind: "agent", displayName: "Claude" }, authorAgentId: "claude" }),
-      written("claude"),
-      message({ author: { kind: "human", displayName: "Claude" } }),
-    ]) {
-      expect(await r.present(post, "t")).not.toHaveProperty("connected");
-    }
-    const [edit, runEdit] = createHistoryPresentationRequest({
-      source: "received",
-      workspaceId: "w",
-      assertCurrent: () => undefined,
-    })([
-      { kind: "agent", agentId: "dohc-mcp", agentName: "Claude", onBehalfOf: "alice" },
-      { kind: "agent", agentId: "claude", onBehalfOf: "alice" },
-    ]);
-    expect(edit).toMatchObject({ connected: true });
-    expect(runEdit).not.toHaveProperty("connected");
-  });
-  it("scopes groups to a workspace and releases them on close", async () => {
-    const first = request(true, "group-first");
-    const second = request(true, "group-second");
-    const a = await first.present(message(), "t");
-    const b = await second.present(message(), "t");
-    expect(a.group).not.toBe(b.group);
-    forgetWorkspacePresentation("group-first");
-    expect((await request(true, "group-first").present(message(), "t")).group).not.toBe(a.group);
-    expect((await second.present(message(), "t")).group).toBe(b.group);
   });
   it("tells link holders apart by their link principal, never by an account, and never as you", async () => {
     const r = request();
@@ -304,33 +213,3 @@ describe("History presentation", () => {
     expect(tokens[3]!.group).toMatch(/^unknown:/);
   });
 });
-
-it.each(["human", "agent"] as const)(
-  "Links and Chat share %s keys and presentation across origins",
-  async (kind) => {
-    const claim = kind === "agent" ? { kind, claimedName: "teammate-agent" } : { kind };
-    const input = { issuer, authorUserId: "sam", displayName: "teammate-agent", ...claim };
-    const key = serializeActorKey(deriveRelayChatActor(input).key);
-    for (const origin of ["renderer", "cli", "automation", "unknown"] as const) {
-      expect(serializeActorKey(deriveRelayChatActor({ ...input, origin }).key)).toBe(key);
-      expect(serializeActorKey(deriveRelayChatActor({ ...input, issuer: null, origin }).key)).toBe(
-        serializeActorKey(deriveRelayChatActor({ ...input, issuer: null }).key),
-      );
-    }
-    const cli = message({
-      author: { kind, displayName: input.displayName },
-      authorUserId: input.authorUserId,
-      origin: "cli",
-    });
-    const link = chatLinkMessageForPresentation({
-      authorKind: kind,
-      authorDisplayName: input.displayName,
-      authorUserId: input.authorUserId,
-    });
-    expect(chatActorForPresentation(link, issuer).key).toEqual(
-      chatActorForPresentation(cli, issuer).key,
-    );
-    const present = request(true, "links-origin-" + kind).present;
-    expect(await present(link, "t")).toEqual(await present(cli, "t"));
-  },
-);

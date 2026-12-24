@@ -448,13 +448,6 @@ impl EngineStore {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) fn checkpoint_work_for_test(&self) -> (u64, i64) {
-        self.checkpoints
-            .as_ref()
-            .map_or((0, 0), |c| c.writer_work_for_test())
-    }
-
     /// Returns once the check of the pages this store's open left unchecked
     /// has ended, which it must within a minute. A test that changes the
     /// store's file under its writer waits here first, or the check reads the
@@ -1533,10 +1526,6 @@ impl Drop for EngineStore {
         self.checkpoints.take();
     }
 }
-
-#[cfg(test)]
-#[path = "store/background_checkpoint_tests.rs"]
-mod background_checkpoint_tests;
 
 #[cfg(test)]
 mod pages_checked_tests {

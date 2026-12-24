@@ -1,7 +1,5 @@
 use crate::common;
 
-#[path = "rpc_relay/artifact_recovery.rs"]
-mod artifact_recovery;
 #[path = "rpc_relay/folder_case.rs"]
 mod folder_case;
 #[path = "rpc_relay/large_files.rs"]

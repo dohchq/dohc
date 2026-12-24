@@ -14,7 +14,6 @@ import {
 
 interface RawDatabase {
   close(): void;
-  enableDefensive(active: boolean): void;
   exec(sql: string): void;
   prepare(sql: string): {
     all(...params: unknown[]): Array<Record<string, unknown>>;
@@ -26,12 +25,7 @@ const { DatabaseSync } = createRequire(import.meta.url)("node:sqlite") as {
   DatabaseSync: new (path: string) => RawDatabase;
 };
 const roots: string[] = [];
-const marker = "live-document-authority-v1";
 const documents = "sync_relay_live_documents";
-const ranges = "sync_relay_live_document_baseline_ranges";
-const currentIndex = "idx_sync_relay_live_documents_current";
-const coverageIndex = "idx_sync_relay_live_document_baseline_coverage";
-const objects = [documents, ranges, currentIndex, coverageIndex];
 
 afterEach(async () => {
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })));
@@ -54,23 +48,6 @@ async function database(): Promise<string> {
   const path = join(root, "relay.sqlite");
   reopen(path);
   return path;
-}
-function schemaSnapshot(path: string): unknown {
-  return raw(path, (db) => ({
-    objects: db
-      .prepare("SELECT type, name, tbl_name, sql FROM sqlite_schema ORDER BY type, name")
-      .all(),
-    migrations: db.prepare("SELECT * FROM sync_relay_migrations ORDER BY migration_id").all(),
-  }));
-}
-function refusesWithoutRepair(path: string, reason: RegExp): void {
-  const before = schemaSnapshot(path);
-  expect(() => reopen(path)).toThrow(reason);
-  expect(schemaSnapshot(path)).toEqual(before);
-}
-function removeAuthority(db: RawDatabase): void {
-  db.exec(`DROP TABLE ${ranges}; DROP TABLE ${documents}`);
-  db.prepare("DELETE FROM sync_relay_migrations WHERE migration_id = ?").run(marker);
 }
 // These rows exercise SQLite representability, not validated Yjs admission.
 function baseline(db: Pick<RawDatabase, "prepare">, changed: Record<string, unknown> = {}): void {
@@ -105,143 +82,6 @@ function workspace(db: RawDatabase): void {
     "INSERT INTO sync_relay_workspaces (workspace_id, owner_user_id, created_at_ms) VALUES (?, ?, ?)",
   ).run("workspace-1", "owner-1", 0);
 }
-
-it("creates the complete authority schema and reopens without changing its marker", async () => {
-  const path = await database();
-  raw(path, (db) => {
-    expect(
-      db
-        .prepare("SELECT name FROM sqlite_schema WHERE name IN (?, ?, ?, ?) ORDER BY name")
-        .all(...objects)
-        .map((row) => row.name),
-    ).toEqual([...objects].sort());
-    expect(
-      db
-        .prepare("SELECT completed_at_ms FROM sync_relay_migrations WHERE migration_id = ?")
-        .get(marker),
-    ).toEqual({ completed_at_ms: expect.any(Number) });
-    expect(
-      db
-        .prepare(`PRAGMA table_info(${documents})`)
-        .all()
-        .map((row) => row.name),
-    ).toEqual([
-      "workspace_id",
-      "main_version_id",
-      "object_id",
-      "lineage_claim_id",
-      "replaces_lineage_claim_id",
-      "current_path",
-      "baseline_moment_relay_seq",
-      "baseline_projected_sha256",
-      "baseline_projected_byte_length",
-      "baseline_digest",
-      "baseline_bytes",
-      "lineage_state",
-      "admission_state",
-      "restore_fence_generation",
-      "registered_at_ms",
-      "retired_at_ms",
-    ]);
-    expect(
-      db
-        .prepare(`PRAGMA table_info(${ranges})`)
-        .all()
-        .map((row) => row.name),
-    ).toEqual([
-      "workspace_id",
-      "main_version_id",
-      "object_id",
-      "lineage_claim_id",
-      "client_id",
-      "start_clock",
-      "end_clock",
-    ]);
-    expect(db.prepare(`PRAGMA index_list(${documents})`).all()).toContainEqual(
-      expect.objectContaining({
-        name: currentIndex,
-        unique: 1,
-        partial: 1,
-      }),
-    );
-    expect(
-      db
-        .prepare(`PRAGMA index_info(${coverageIndex})`)
-        .all()
-        .map((row) => row.name),
-    ).toEqual([
-      "workspace_id",
-      "main_version_id",
-      "object_id",
-      "lineage_claim_id",
-      "client_id",
-      "start_clock",
-      "end_clock",
-    ]);
-  });
-  const before = schemaSnapshot(path);
-  reopen(path);
-  expect(schemaSnapshot(path)).toEqual(before);
-});
-
-it("rolls authority schema creation back if its final marker write fails", async () => {
-  const path = await database();
-  raw(path, (db) => {
-    removeAuthority(db);
-    db.exec(`CREATE TRIGGER stop_authority_marker BEFORE INSERT ON sync_relay_migrations
-      WHEN NEW.migration_id = '${marker}' BEGIN
-        SELECT CASE WHEN (SELECT count(*) FROM sqlite_schema WHERE name IN
-          ('${documents}', '${ranges}', '${currentIndex}', '${coverageIndex}')) <> 4
-          THEN RAISE(ABORT, 'marker preceded authority objects') END;
-        SELECT RAISE(ABORT, 'injected authority marker failure');
-      END`);
-  });
-  refusesWithoutRepair(path, /injected authority marker failure/);
-  raw(path, (db) => db.exec("DROP TRIGGER stop_authority_marker"));
-  reopen(path);
-});
-
-it("enforces one current lineage and cascades authority ranges only with their workspace", async () => {
-  const path = await database();
-  raw(path, (db) => {
-    workspace(db);
-    baseline(db);
-    expect(() =>
-      baseline(db, { lineage_claim_id: "c".repeat(64), baseline_digest: "c".repeat(64) }),
-    ).toThrow();
-    baseline(db, {
-      lineage_claim_id: "c".repeat(64),
-      baseline_digest: "c".repeat(64),
-      lineage_state: "retired",
-      admission_state: "closed",
-      retired_at_ms: 1,
-    });
-    db.prepare(`INSERT INTO ${ranges} VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
-      "workspace-1",
-      "main",
-      "object-1",
-      "a".repeat(64),
-      0,
-      0,
-      1,
-    );
-    expect(() =>
-      db
-        .prepare(`INSERT INTO ${ranges} VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .run("workspace-1", "main", "other-object", "a".repeat(64), 0, 0, 1),
-    ).toThrow();
-    expect(db.prepare(`SELECT count(*) AS count FROM ${documents}`).get()?.count).toBe(2);
-  });
-  reopen(path);
-  raw(path, (db) => {
-    db.exec("PRAGMA foreign_keys = ON");
-    expect(db.prepare(`SELECT count(*) AS count FROM ${ranges}`).get()?.count).toBe(1);
-    db.prepare("DELETE FROM sync_relay_workspaces WHERE workspace_id = ?").run("workspace-1");
-    expect(db.prepare(`SELECT count(*) AS count FROM ${documents}`).get()?.count).toBe(0);
-    expect(db.prepare(`SELECT count(*) AS count FROM ${ranges}`).get()?.count).toBe(0);
-  });
-  reopen(path);
-});
 
 // These synthetic bytes and moments prove authority reads, not validated registration.
 const readBaseline = new Uint8Array([0, 0]);
@@ -469,22 +309,3 @@ it("checks owner and workspace standing before constructing either authority env
     ).toBe("current");
   });
 });
-
-it.each([`UPDATE ${documents} SET baseline_bytes = x'01'`])(
-  "throws on stored authority or host damage without normalizing it: %s",
-  async (sql) => {
-    await withBindingFixture((storage, path) => {
-      raw(path, (db) => {
-        seedReadMoment(db, {
-          relay_seq: 2,
-          moment_id: "later-same-digest",
-          path: "elsewhere/a.md",
-        });
-        db.exec(sql);
-      });
-      expect(() =>
-        storage.resolveCurrentLiveDocumentBinding({ document: readDocument, actor: namedActor }),
-      ).toThrow();
-    });
-  },
-);

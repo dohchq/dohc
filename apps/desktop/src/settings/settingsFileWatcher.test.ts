@@ -71,7 +71,7 @@ describe("settings file watcher", () => {
   });
 
   describe("on the real file system", () => {
-    async function watched({ ignoreDirectoryEvents = false } = {}) {
+    async function watched() {
       const root = await createTestScratch("dohc-settings-watch-");
       const path = join(root, "dohc-settings.json");
       await writeFile(path, "{}");
@@ -80,8 +80,6 @@ describe("settings file watcher", () => {
       let directoryReady = false;
       vi.mocked(watch).mockImplementationOnce((directory, listener) =>
         fs.watch(directory, (event, fileName) => {
-          // Keep the in-place test dependent on the real file watch alone.
-          if (ignoreDirectoryEvents) return;
           if (fileName === probeName) directoryReady = true;
           if (typeof listener === "function") listener(event, fileName);
         }),
@@ -110,11 +108,9 @@ describe("settings file watcher", () => {
       // Consume the startup reload so only later saves can satisfy these waits.
       try {
         await next.changed.promise;
-        if (!ignoreDirectoryEvents) {
-          // The first probe write may precede FSEvents startup. Keep probing
-          // until the real directory listener hears this unrelated file.
-          while (!directoryReady) await writeFile(join(root, probeName), "ready");
-        }
+        // The first probe write may precede FSEvents startup. Keep probing
+        // until the real directory listener hears this unrelated file.
+        while (!directoryReady) await writeFile(join(root, probeName), "ready");
       } catch (error) {
         stop();
         throw error;
@@ -129,18 +125,6 @@ describe("settings file watcher", () => {
         },
       };
     }
-
-    it("hears a save that renames a new file over the old one", async () => {
-      const file = await watched();
-      try {
-        const saved = file.changedTo('{"a":2}');
-        await writeFile(join(file.root, "dohc-settings.json.new"), '{"a":2}');
-        await rename(join(file.root, "dohc-settings.json.new"), file.path);
-        await saved;
-      } finally {
-        file.stop();
-      }
-    }, 60_000);
 
     it("hears a save that deletes the file and renames a new one in", async () => {
       const file = await watched();

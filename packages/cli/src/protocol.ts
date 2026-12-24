@@ -221,7 +221,7 @@ export const reportedAgentPartSchema = z
 // What an agent reports about itself: its MCP client's product and version
 // from the handshake, and the model the agent states. dohc shows it only as
 // reported. A version comes with its product.
-export const chatReportedAgentSchema = z
+const chatReportedAgentSchema = z
   .object({
     product: reportedAgentPartSchema.optional(),
     version: reportedAgentPartSchema.optional(),

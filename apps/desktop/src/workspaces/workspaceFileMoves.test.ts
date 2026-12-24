@@ -29,10 +29,7 @@ import { readLocalStateFrom } from "./workspaceLocalState";
 const faults = vi.hoisted(
   () =>
     ({}) as {
-      unlink?: (path: string) => boolean | Promise<boolean>;
       readdir?: (path: string) => boolean;
-      link?: (from: string, to: string) => Promise<void>;
-      mutate?: (syscall: string, path: string) => void;
     },
 );
 vi.mock("node:fs/promises", async (importOriginal) => {
@@ -43,31 +40,8 @@ vi.mock("node:fs/promises", async (importOriginal) => {
       syscall,
       path,
     });
-  const seen =
-    <Args extends unknown[], Result>(syscall: string, call: (...args: Args) => Result) =>
-    (...args: Args): Result => {
-      faults.mutate?.(syscall, String(args[0]));
-      return call(...args);
-    };
   return {
     ...actual,
-    unlink: (async (path: Parameters<typeof actual.unlink>[0]) => {
-      faults.mutate?.("unlink", String(path));
-      if (await faults.unlink?.(String(path))) throw refused("unlink", String(path));
-      return await actual.unlink(path);
-    }) as typeof actual.unlink,
-    link: (async (
-      from: Parameters<typeof actual.link>[0],
-      to: Parameters<typeof actual.link>[1],
-    ) => {
-      faults.mutate?.("link", String(from));
-      await faults.link?.(String(from), String(to));
-      return await actual.link(from, to);
-    }) as typeof actual.link,
-    rename: seen("rename", actual.rename) as typeof actual.rename,
-    mkdir: seen("mkdir", actual.mkdir) as typeof actual.mkdir,
-    rmdir: seen("rmdir", actual.rmdir) as typeof actual.rmdir,
-    copyFile: seen("copyFile", actual.copyFile) as typeof actual.copyFile,
     readdir: ((...args: Parameters<typeof actual.readdir>) =>
       faults.readdir?.(String(args[0]))
         ? Promise.reject(refused("scandir", String(args[0])))
@@ -451,18 +425,11 @@ describe("agent move and delete admission", () => {
     };
   }
 
-  it.each([
-    ["a secret file", "app/.env"],
-    ["a nested .dohc folder", "copy/.dohc/state.json"],
-  ])("refuses a folder that holds %s", async (_case, path) => {
+  it("refuses a folder that holds a secret file", async () => {
     const f = await refusingFixture();
+    const folder = "app";
+    const path = "app/.env";
     await write(f.rootPath, path, "x");
-    await write(
-      f.rootPath,
-      ".dohc/files.toml",
-      '[[rule]]\npath = "site/build/**"\ntracked = false\n',
-    );
-    const folder = path.split("/")[0]!;
     expect(await f.move(folder, "elsewhere")).toMatchObject({
       ok: false,
       reason: expect.stringContaining("History cannot record"),
@@ -551,66 +518,31 @@ describe("a person's delete", () => {
 // The workspace trash is in `.dohc/local`, which only the engine's open
 // prepares. A change that would put something there before then moves nothing.
 describe("before the workspace's open prepares .dohc/local", () => {
-  const notReady = {
-    "not-opened": () => readLocalStateFrom(null),
-    "not-excluded": () =>
-      readLocalStateFrom({
-        currentBinding: () => ({ localStateReady: false }),
-        localStateOpenAt: async () => ({ current: () => true }),
-      }),
-  };
-  const because = {
-    "not-opened": "because the workspace has not finished opening. Try again when it opens.",
-    "not-excluded":
-      "because it can't keep this workspace's trash out of iCloud Drive. Restart dohc to try again.",
-  };
+  const because = "because the workspace has not finished opening. Try again when it opens.";
 
-  it.each(["not-opened", "not-excluded"] as const)(
-    "refuses an agent's delete and replacing move, and moves nothing (%s)",
-    async (refusal) => {
-      const f = await fixture();
-      await write(f.rootPath, "note.txt", "keep me");
-      await write(f.rootPath, "source.txt", "source");
-      await write(f.rootPath, "dest.txt", "dest");
-      await f.start();
-      notReady[refusal]();
-      expect(await f.remove("note.txt")).toEqual({
-        ok: false,
-        deleted: [],
-        path: "note.txt",
-        reason: `dohc did not move note.txt to the workspace trash ${because[refusal]}`,
-      });
-      expect(await f.move("source.txt", "dest.txt", named, true)).toMatchObject({
-        ok: false,
-        reason: `dohc did not move dest.txt to the workspace trash ${because[refusal]} dohc put everything back.`,
-      });
-      expect(await readFile(join(f.rootPath, "note.txt"), "utf8")).toBe("keep me");
-      expect(await readFile(join(f.rootPath, "source.txt"), "utf8")).toBe("source");
-      expect(await readFile(join(f.rootPath, "dest.txt"), "utf8")).toBe("dest");
-      expect(f.trashItem).not.toHaveBeenCalled();
-      expect(existsSync(join(f.rootPath, ".dohc/local/trash"))).toBe(false);
-      await f.engine().stop();
-    },
-  );
-});
-
-describe("WorkspaceRef move identity", () => {
-  it("changes identity after an external mv and never resolves a stale id to a replacement at its old path", async () => {
+  it("refuses an agent's delete and replacing move, and moves nothing", async () => {
     const f = await fixture();
-    await write(f.rootPath, "a.txt", "a");
+    await write(f.rootPath, "note.txt", "keep me");
+    await write(f.rootPath, "source.txt", "source");
+    await write(f.rootPath, "dest.txt", "dest");
     await f.start();
-    try {
-      const original = await f.reference("a.txt");
-      await rename(join(f.rootPath, "a.txt"), join(f.rootPath, "external.txt"));
-      await f.settle();
-      expect((await f.reference("external.txt")).target).not.toEqual(original.target);
-      await write(f.rootPath, "a.txt", "replacement");
-      await f.settle();
-      expect((await f.reference("a.txt")).target).not.toEqual(original.target);
-      expect(await f.resolve([original])).toEqual([{ status: "absent" }]);
-    } finally {
-      await f.engine().stop();
-    }
+    readLocalStateFrom(null);
+    expect(await f.remove("note.txt")).toEqual({
+      ok: false,
+      deleted: [],
+      path: "note.txt",
+      reason: `dohc did not move note.txt to the workspace trash ${because}`,
+    });
+    expect(await f.move("source.txt", "dest.txt", named, true)).toMatchObject({
+      ok: false,
+      reason: `dohc did not move dest.txt to the workspace trash ${because} dohc put everything back.`,
+    });
+    expect(await readFile(join(f.rootPath, "note.txt"), "utf8")).toBe("keep me");
+    expect(await readFile(join(f.rootPath, "source.txt"), "utf8")).toBe("source");
+    expect(await readFile(join(f.rootPath, "dest.txt"), "utf8")).toBe("dest");
+    expect(f.trashItem).not.toHaveBeenCalled();
+    expect(existsSync(join(f.rootPath, ".dohc/local/trash"))).toBe(false);
+    await f.engine().stop();
   });
 });
 

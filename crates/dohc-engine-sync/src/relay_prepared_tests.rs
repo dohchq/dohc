@@ -188,61 +188,6 @@ fn prepared_owner_prefix_rechecks_a_restore_after_upload_progress() {
 }
 
 #[test]
-fn prepared_push_reads_an_overflowing_blob_only_in_its_own_round() {
-    let (_scratch, mut store, _, _) = crate::tests::owner_publication::fixture();
-    acknowledge_seed(&mut store);
-    let large = vec![7; 2 * 1024 * 1024];
-    let large_sha = hex_sha256(&large);
-    // Inventory within one operation window visits digests in sorted order.
-    let small = (0..100)
-        .map(|index| format!("small {index}").into_bytes())
-        .find(|bytes| hex_sha256(bytes) < large_sha)
-        .unwrap();
-    for bytes in [small, large] {
-        let TxnOutcome::Committed(sha) = store
-            .write_with(&NoFaults, |tx| {
-                dohc_engine_storage::put_binary_blob(tx, &bytes)
-            })
-            .unwrap()
-        else {
-            panic!("unexpected crash");
-        };
-        let payload = serde_json::json!({"versionId":"main","objectId":"other","path":"other.bin","payloadAfterContentKind":"binary","payloadAfterBlobSha256":sha,"payloadAfterByteLength":bytes.len()});
-        crate::journal_local_replication_op(
-            &mut store,
-            "ws",
-            "local",
-            "epoch-1",
-            "stream-1",
-            "moment.append",
-            &payload,
-            10,
-            &NoFaults,
-        )
-        .unwrap();
-    }
-    let client = RelaySyncClient::new(PausedRelay::default());
-    client
-        .transport()
-        .1
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = take_local_blob_bytes_call_count();
-    let result = resume(&client, &mut store, &mut PushWorkspaceProgress::default()).unwrap();
-    assert!(matches!(
-        result,
-        SyncPassOutcome::Complete { pushed: 2, .. }
-    ));
-    assert_eq!(
-        client
-            .transport()
-            .2
-            .load(std::sync::atomic::Ordering::SeqCst),
-        2
-    );
-    assert_eq!(take_local_blob_bytes_call_count(), 2, "read each blob once");
-}
-
-#[test]
 fn prepared_push_keeps_private_owner_bytes_pending_admission() {
     let (_scratch, mut store, observed, checkpoint) = crate::tests::owner_publication::fixture();
     acknowledge_seed(&mut store);

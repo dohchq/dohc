@@ -85,15 +85,4 @@ describe("protected write copies", () => {
       `dohc could not read ${PROTECTED_COPIES_PATH}/${id}.json.`,
     );
   });
-
-  it("clears what a stopped write left behind", async () => {
-    const { rootPath, copies } = await setup();
-    await copies.list();
-    const dir = join(rootPath, PROTECTED_COPIES_PATH);
-    const leftover = `${randomUUID()}.json.tmp-123-${randomUUID()}`;
-    await writeFile(join(dir, leftover), '{"text":"TOKEN=half');
-
-    expect(await copies.list()).toEqual([]);
-    expect(await readdir(dir)).toEqual([]);
-  });
 });

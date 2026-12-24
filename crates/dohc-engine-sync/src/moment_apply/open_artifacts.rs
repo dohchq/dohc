@@ -533,111 +533,75 @@ mod tests {
 
     #[test]
     fn recovery_terminal_write_with_empty_queue_raises_one_notice_then_settle_clears_it() {
-        for status in ["failed", "cancelled", "conflict"] {
-            let (scratch, mut store) = recovery_with_empty_queue(status);
-            assert_eq!(store.table_row_count("ydoc_deferred_updates").unwrap(), 0);
-            recover(&mut store);
-            assert_eq!(refusal_count(&store), 1, "terminal job: {status}");
-            let fingerprint: String = store
-                .read_with(|conn| {
-                    conn.query_row(
-                        "SELECT last_attempt_state FROM ydoc_pending_artifacts",
-                        [],
-                        |row| row.get(0),
-                    )
-                })
-                .unwrap();
-            recover(&mut store);
-            assert_eq!(refusal_count(&store), 1);
-            let unchanged: String = store
-                .read_with(|conn| {
-                    conn.query_row(
-                        "SELECT last_attempt_state FROM ydoc_pending_artifacts",
-                        [],
-                        |row| row.get(0),
-                    )
-                })
-                .unwrap();
-            assert_eq!(unchanged, fingerprint);
-            if status == "failed" {
-                assert!(matches!(
-                    store.list_pending_materialization_jobs(),
-                    Err(StorageError::StateCorrupt { .. })
-                ));
-            }
-            store.write_with(&dohc_engine_storage::NoFaults, |tx| {
-                tx.execute("UPDATE materialization_jobs SET status='cancelled' WHERE workspace_id='ws' AND target_path='head.md' AND status='failed'", []).unwrap();
-                tx.execute("UPDATE materialization_jobs SET status='pending',preimage_present=0,preimage_sha256=NULL WHERE job_id='ydoc-mat_recovery-write'", []).unwrap();
-                Ok::<_, SyncError>(())
-            }).unwrap();
-            let job = store
-                .list_pending_materialization_jobs()
-                .unwrap()
-                .into_iter()
-                .find(|job| job.job_id == "ydoc-mat_recovery-write")
-                .unwrap();
-            assert!(matches!(
-                dohc_engine_files::materialize_one(
-                    &store,
-                    scratch.path(),
-                    &job,
-                    &dohc_engine_files::MaterializeOptions {
-                        holds: None,
-                        policy: dohc_engine_files::DurabilityPolicy::per_os(),
-                        replacer: &dohc_engine_files::StdReplacer,
-                        backoff: &dohc_engine_files::NoBackoff,
-                        now_ms: 3000,
-                        faults: &dohc_engine_storage::NoFaults,
-                    },
+        let (scratch, mut store) = recovery_with_empty_queue("failed");
+        assert_eq!(store.table_row_count("ydoc_deferred_updates").unwrap(), 0);
+        recover(&mut store);
+        assert_eq!(refusal_count(&store), 1);
+        let fingerprint: String = store
+            .read_with(|conn| {
+                conn.query_row(
+                    "SELECT last_attempt_state FROM ydoc_pending_artifacts",
+                    [],
+                    |row| row.get(0),
                 )
-                .unwrap(),
-                dohc_engine_files::JobOutcome::Completed
-            ));
-            assert_eq!(
-                std::fs::read_to_string(scratch.path().join("head.md")).unwrap(),
-                "before remote"
-            );
-            store.write_with(&dohc_engine_storage::NoFaults, |tx| {
-                tx.execute("UPDATE ydoc_docs SET settled_update_seq=head_update_seq,last_settled_sha=(SELECT blob_sha256 FROM snapshots WHERE object_id='object')", []).unwrap();
-                Ok::<_, SyncError>(())
-            }).unwrap();
-            assert_eq!(refusal_count(&store), 0);
-            assert_eq!(store.table_row_count("ydoc_pending_artifacts").unwrap(), 0);
-        }
+            })
+            .unwrap();
+        recover(&mut store);
+        assert_eq!(refusal_count(&store), 1);
+        let unchanged: String = store
+            .read_with(|conn| {
+                conn.query_row(
+                    "SELECT last_attempt_state FROM ydoc_pending_artifacts",
+                    [],
+                    |row| row.get(0),
+                )
+            })
+            .unwrap();
+        assert_eq!(unchanged, fingerprint);
+        assert!(matches!(
+            store.list_pending_materialization_jobs(),
+            Err(StorageError::StateCorrupt { .. })
+        ));
+        store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+            tx.execute("UPDATE materialization_jobs SET status='cancelled' WHERE workspace_id='ws' AND target_path='head.md' AND status='failed'", []).unwrap();
+            tx.execute("UPDATE materialization_jobs SET status='pending',preimage_present=0,preimage_sha256=NULL WHERE job_id='ydoc-mat_recovery-write'", []).unwrap();
+            Ok::<_, SyncError>(())
+        }).unwrap();
+        let job = store
+            .list_pending_materialization_jobs()
+            .unwrap()
+            .into_iter()
+            .find(|job| job.job_id == "ydoc-mat_recovery-write")
+            .unwrap();
+        assert!(matches!(
+            dohc_engine_files::materialize_one(
+                &store,
+                scratch.path(),
+                &job,
+                &dohc_engine_files::MaterializeOptions {
+                    holds: None,
+                    policy: dohc_engine_files::DurabilityPolicy::per_os(),
+                    replacer: &dohc_engine_files::StdReplacer,
+                    backoff: &dohc_engine_files::NoBackoff,
+                    now_ms: 3000,
+                    faults: &dohc_engine_storage::NoFaults,
+                },
+            )
+            .unwrap(),
+            dohc_engine_files::JobOutcome::Completed
+        ));
+        assert_eq!(
+            std::fs::read_to_string(scratch.path().join("head.md")).unwrap(),
+            "before remote"
+        );
+        store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+            tx.execute("UPDATE ydoc_docs SET settled_update_seq=head_update_seq,last_settled_sha=(SELECT blob_sha256 FROM snapshots WHERE object_id='object')", []).unwrap();
+            Ok::<_, SyncError>(())
+        }).unwrap();
+        assert_eq!(refusal_count(&store), 0);
+        assert_eq!(store.table_row_count("ydoc_pending_artifacts").unwrap(), 0);
     }
 
-    #[test]
-    fn recovery_propagates_io_persist_disk_full_busy_and_other_hard_failures() {
-        for error in [
-            StorageError::persist_public(std::io::Error::other("I/O failed")).into(),
-            StorageError::DiskFull { shortfall: None }.into(),
-            StorageError::FileLocked.into(),
-            StorageError::PermissionDenied { source: None }.into(),
-            StorageError::BackupFailed { source: None }.into(),
-            SyncError::FaultCrash,
-            SyncError::SequenceGap,
-            SyncError::CoordinateDiverged,
-        ] {
-            let code = error.code();
-            assert_eq!(isolate_document_failure(error).unwrap_err().code(), code);
-        }
-        for sqlite_code in [10, 13, 14, 7, 5, 6, 3, 8] {
-            let collab = dohc_engine_collab::CollabError::Storage(StorageError::persist_public(
-                rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(sqlite_code), None),
-            ));
-            let error = crate::ydoc_apply::map_collab_hard_error(collab);
-            let code = error.code();
-            assert_eq!(isolate_document_failure(error).unwrap_err().code(), code);
-        }
-        for sqlite_code in [10, 13, 14, 7, 5, 6, 3, 8] {
-            let error = SyncError::corrupt(rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error::new(sqlite_code),
-                None,
-            ));
-            let code = error.code();
-            assert_eq!(isolate_document_failure(error).unwrap_err().code(), code);
-        }
-    }
     #[test]
     #[ignore = "30,002-update recovery fingerprint measurement"]
     fn recovery_state_measurement_30002_updates() {

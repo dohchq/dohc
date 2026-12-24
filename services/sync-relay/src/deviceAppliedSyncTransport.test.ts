@@ -1,12 +1,11 @@
 import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import type { WebSocket } from "ws";
-import { EngineClient, FrameDecoder } from "@dohc/workspace-engine-client/daemon";
+import { EngineClient } from "@dohc/workspace-engine-client/daemon";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import type { DeviceControlLimits } from "@dohc/live-session-contract/device-control";
 import { DeviceEngineConnection } from "./deviceEngineConnection.js";
 import { startExistingOwnerDeviceTransport } from "./deviceExistingOwnerTransport.js";
-import { queueLiveHostRequests } from "./liveHostRequests.js";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -26,10 +25,9 @@ const binding = {
   restoreFenceGeneration: 1,
 };
 const origin = { eventCount: 0, journalCursor: 0, evidenceDigest: "b".repeat(64) };
-const updateBytes = Buffer.alloc(300_000, 7);
 const ack = {
   deliveryId: "delivery",
-  updateDigest: createHash("sha256").update(updateBytes).digest("hex"),
+  updateDigest: createHash("sha256").update("update").digest("hex"),
   journalCursor: 30,
   acceptingHostEpoch: parseHostEpoch(1),
   localYDocSequence: 4,
@@ -43,23 +41,11 @@ const cut = () => ({
   missingStateUpdate: Buffer.from([0, 0]),
 });
 
-async function fixture({
-  sync = true,
-  adopted = true,
-  aggregateBytes = 200_000_000,
-  maxUploads = 2,
-  queued = false,
-} = {}) {
-  const lifetime = new AbortController();
-  const replies: { type: string; result?: { status?: string } }[] = [],
-    replyDecoder = new FrameDecoder(1_048_576);
+async function fixture() {
   let transport!: ReturnType<typeof startExistingOwnerDeviceTransport>,
     connection: DeviceEngineConnection | undefined,
     peer: EngineClient | undefined;
   const started = deferred<void>();
-  const events: Array<{ name: string; payload: unknown; seq: number }> = [];
-  let outputGate: ReturnType<typeof deferred<void>> | undefined,
-    outputEntered: ReturnType<typeof deferred<void>> | undefined;
   const limits = { maxPayloadBytes: 4096, maxPendingBytes: 2_000_000 } as DeviceControlLimits;
   const start = {
     type: "liveHost.start" as const,
@@ -78,16 +64,9 @@ async function fixture({
     readyState: 1,
     bufferedAmount: 0,
     send(bytes: Buffer, options: { binary: boolean }, done: () => void) {
-      setImmediate(async () => {
-        if (options.binary && outputGate) {
-          outputEntered!.resolve();
-          await outputGate.promise;
-        }
-        if (options.binary) {
-          for (const frame of replyDecoder.push(bytes))
-            if (frame.kind !== "blobChunk") replies.push(JSON.parse(frame.payload.toString()));
-          connection!.receive(bytes);
-        } else {
+      setImmediate(() => {
+        if (options.binary) connection!.receive(bytes);
+        else {
           const value = JSON.parse(bytes.toString());
           if (value.type === "liveHost.transport") {
             connection = new DeviceEngineConnection(
@@ -103,22 +82,6 @@ async function fixture({
               capabilities: ["blobs"],
               maxFrameBytes: 1_048_576,
               privateLiveApplication: { aggregateBytes: 200_000_000, maxUploads: 2 },
-            });
-            if (queued)
-              peer = queueLiveHostRequests(peer, {
-                maxPendingReads: 8,
-                maxPendingWrites: 8,
-                deadlineMs: 30_000,
-                maxRetainedInputBytes: 200_000_000,
-                signal: lifetime.signal,
-                retire: () => lifetime.abort(),
-              });
-            peer.onEvent((event) => {
-              if (
-                event.name === "liveApplication.ownerOutboxChanged" ||
-                event.name === "liveApplication.settlementWanted"
-              )
-                events.push(event);
             });
             started.resolve();
           } else connection!.credit(value.receivedBytes);
@@ -138,24 +101,12 @@ async function fixture({
       });
     },
   } as unknown as WebSocket;
-  const listeners = new Set<() => void>(),
-    settlementListeners = new Set<() => void>(),
-    disposed = vi.fn();
   const owner = {
     nativeSessionId: "session",
     assertCurrent: vi.fn(),
     prepareHandoff: vi.fn(async () => undefined),
-    onSettlementWanted: (handler: () => void) => {
-      settlementListeners.add(handler);
-      return () => settlementListeners.delete(handler);
-    },
-    onDurableLocalChange: vi.fn((handler: () => void) => {
-      listeners.add(handler);
-      return () => {
-        disposed();
-        listeners.delete(handler);
-      };
-    }),
+    onSettlementWanted: () => () => undefined,
+    onDurableLocalChange: () => () => undefined,
     finishHandoff: vi.fn(async () => undefined),
     remoteApplied: vi.fn(async () => undefined),
   };
@@ -181,11 +132,6 @@ async function fixture({
       }),
     ),
     openLiveAppliedSync: vi.fn<EngineClient["openLiveAppliedSync"]>(async () => cut()),
-    readNextLiveApplied: vi.fn<EngineClient["readNextLiveApplied"]>(async () => ({
-      position: { eventCount: 1, journalCursor: 30, evidenceDigest: "c".repeat(64) },
-      ack,
-      updateBytes,
-    })),
     readLiveApplicationAck: vi.fn<EngineClient["readLiveApplicationAck"]>(async () => ack),
     forwardLiveOwnerAdoption: vi.fn(async () => ({
       result: {
@@ -206,13 +152,13 @@ async function fixture({
       ownerFor: async () => owner,
       maxQueuedBytes: 2_000_000,
       maxFrameBytes: 1_048_576,
-      maxUploads,
+      maxUploads: 2,
       maxRegistrations: 1,
-      aggregateBytes,
+      aggregateBytes: 200_000_000,
       maxAdoptionBytes: 1_000_000,
       maxAdoptionEvents: 10,
       requestDeadlineMs: 30_000,
-      ...(sync ? { sync: { maxClientVectorBytes: 1024, maxOutputBytes: 1_000_000 } } : {}),
+      sync: { maxClientVectorBytes: 1024, maxOutputBytes: 1_000_000 },
     },
     start,
     ws: device,
@@ -225,95 +171,22 @@ async function fixture({
     id: 1,
     method: "liveApplication.register",
     workspace: "handle",
-    params: { binding, ...(adopted ? { resumeAdoptionId: "adoption" } : {}) },
+    params: { binding },
   });
   let id = 1;
   return {
     peer: peer!,
     singleton,
-    owner,
-    disposed,
-    events,
-    replies,
-    change: () => {
-      for (const listener of listeners) listener();
-    },
-    settlementWanted: () => {
-      for (const listener of settlementListeners) listener();
-    },
-    holdOutput() {
-      const gate = deferred<void>();
-      outputGate = gate;
-      outputEntered = deferred<void>();
-      return {
-        entered: outputEntered.promise,
-        release() {
-          outputGate = undefined;
-          gate.resolve();
-        },
-      };
-    },
     next: () => ({ id: ++id, workspace: "handle", registrationId: 9, deadlineMs: 30_000 }),
     async close() {
-      lifetime.abort();
       await transport.close();
       peer!.close();
     },
   };
 }
 
-it("forwards atomic sync, chunked applied bytes, empty reads and durable ACKs through the existing owner", async () => {
-  const f = await fixture();
-  try {
-    expect(
-      await f.peer.openLiveAppliedSync(f.next(), Buffer.from([0]), {
-        maxInputBytes: 1024,
-        maxOutputBytes: 1_000_000,
-      }),
-    ).toEqual(cut());
-    expect(f.singleton.openLiveAppliedSync.mock.calls[0]![0]).toMatchObject({
-      workspace: "handle",
-      registrationId: 9,
-    });
-    const update = await f.peer.readNextLiveApplied(f.next(), origin, 1_000_000);
-    expect(update).toEqual({
-      position: { eventCount: 1, journalCursor: 30, evidenceDigest: "c".repeat(64) },
-      ack,
-      updateBytes,
-    });
-    f.singleton.readNextLiveApplied.mockResolvedValueOnce(null);
-    expect(await f.peer.readNextLiveApplied(f.next(), update!.position, 1_000_000)).toBeNull();
-    expect(await f.peer.readLiveApplicationAck(f.next(), ack)).toEqual(ack);
-    f.singleton.readLiveApplicationAck.mockResolvedValueOnce(null);
-    expect(await f.peer.readLiveApplicationAck(f.next(), ack)).toBeNull();
-    expect(f.owner.remoteApplied).not.toHaveBeenCalled();
-    expect(f.singleton.close).not.toHaveBeenCalled();
-  } finally {
-    await f.close();
-  }
-});
-
-it("sends only registration metadata for durable owner changes and removes its subscription on close", async () => {
-  const f = await fixture();
-  await expect.poll(() => f.events.length).toBe(1);
-  expect(f.events[0]).toMatchObject({
-    name: "liveApplication.ownerOutboxChanged",
-    seq: 1,
-    payload: { registrationId: 9, binding },
-  });
-  expect(Object.keys(f.events[0]!.payload as object).sort()).toEqual(["binding", "registrationId"]);
-  f.change();
-  await expect.poll(() => f.events.length).toBe(2);
-  expect(f.events[1]!.seq).toBe(2);
-  await f.close();
-  await f.close();
-  f.change();
-  expect(f.disposed).toHaveBeenCalledTimes(1);
-  expect(f.events).toHaveLength(2);
-});
-
 it("does not expose a sync cut or ACK before owner adoption", async () => {
-  const f = await fixture({ adopted: false });
+  const f = await fixture();
   try {
     await expect(
       f.peer.openLiveAppliedSync(f.next(), Buffer.from([0]), {

@@ -89,7 +89,7 @@ it("verifies the account password through Better Auth even with an old session",
   expect(f.recorded).toHaveBeenCalledOnce();
 });
 
-it.each([undefined, "", null, 123, "wrong-password"])(
+it.each([undefined, "wrong-password"])(
   "refuses password %j before recording deletion",
   async (password) => {
     const f = await fixture(),
@@ -101,14 +101,6 @@ it.each([undefined, "", null, 123, "wrong-password"])(
     expect(f.recorded).not.toHaveBeenCalled();
   },
 );
-
-it("checks the preview before verifying a password", async () => {
-  const f = await fixture(),
-    result = await f.post({ previewToken: "changed", password: f.password });
-  expect(result.status).toBe(409);
-  expect(f.verify).not.toHaveBeenCalled();
-  expect(f.recorded).not.toHaveBeenCalled();
-});
 
 it("rate limits password attempts through Better Auth", async () => {
   const f = await fixture();

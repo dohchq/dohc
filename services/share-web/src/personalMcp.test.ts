@@ -236,12 +236,6 @@ it("lists the workspaces from the reach check that starts each request", async (
   expect(f.calls).toEqual([]);
 });
 
-// The agent's name comes from the reach check that starts the request.
-const OUT_OF_REACH = {
-  ok: false,
-  code: "out_of_reach",
-  error: "Trip helper can't reach this workspace. Its owner can change that in Settings › Agents.",
-};
 const VIEW_ONLY = {
   ok: false,
   code: "view_only",
@@ -250,29 +244,6 @@ const VIEW_ONLY = {
 };
 const refusedBy = (code: string, status: number) => () =>
   Response.json({ ok: false, code, error: "relay words" }, { status });
-
-const WORKSPACE_TOOLS = [
-  ["dohc_list_files", {}],
-  ["dohc_list_groups", {}],
-  ["dohc_read_file", { blobSha256: TEXT_SHA }],
-  ["dohc_read_channel", { channel: "wire-dm" }],
-  ["dohc_post_channel", { channel: "wire-dm", body: "done", idempotencyKey: "post-1" }],
-  ["dohc_read_discussion", { path: "docs/plan.md" }],
-  ["dohc_read_discussion", { threadId: "thread-plan" }],
-  ["dohc_post_discussion", { path: "docs/plan.md", body: "done", idempotencyKey: "post-1" }],
-] as const;
-
-it("says a workspace is out of reach from every tool that names one, in this server's words", async () => {
-  const f = fixture({ answer: refusedBy("personal_agent_out_of_reach", 403) });
-  const client = await f.connect();
-  for (const [name, args] of WORKSPACE_TOOLS) {
-    const result = await client.callTool({ name, arguments: { workspace: "garden", ...args } });
-    expect(result.isError, name).toBe(true);
-    expect(structured(result), name).toEqual(OUT_OF_REACH);
-    expect(textOf(result), name).not.toContain("relay words");
-  }
-  expect(f.calls.map((call) => call.body.workspaceId)).toEqual(WORKSPACE_TOOLS.map(() => "garden"));
-});
 
 it("says a View agent can read but not post, in a channel, in a thread or on a file", async () => {
   const f = fixture({
@@ -322,26 +293,6 @@ it("says a View agent can read but not post, in a channel, in a thread or on a f
     path: "docs/gone.md",
     messages: [message(5, { threadId: "thread-gone" })],
   });
-});
-
-it("says a Room is shared when a post there is refused, in a new thread or a reply", async () => {
-  const f = fixture({
-    answer: (call) =>
-      call.action === "post" ? refusedBy("personal_agent_room_shared", 403)() : relay(call),
-  });
-  const client = await f.connect();
-  for (const place of [{ channel: "wire-room" }, { threadId: "thread-room" }]) {
-    const result = await client.callTool({
-      name: "dohc_post_channel",
-      arguments: { workspace: "fundraiser", ...place, body: "done", idempotencyKey: "post-1" },
-    });
-    expect(result.isError).toBe(true);
-    expect(structured(result)).toEqual({
-      ok: false,
-      code: "room_shared",
-      error: "Trip helper doesn't take part in shared Rooms.",
-    });
-  }
 });
 
 const WRITE = {

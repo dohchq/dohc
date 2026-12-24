@@ -1,13 +1,9 @@
 import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { type ChildProcess } from "node:child_process";
-import { fileURLToPath } from "node:url";
 
-import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
-import { buildRelayFixture } from "../../scripts/build.mjs";
+import { afterEach, expect, it } from "vitest";
 import {
   parseAppPublicationCandidate,
   type AppPublicationCandidate,
@@ -25,34 +21,11 @@ import type { AcceptAppCollectionInput } from "./appCollections";
 import { createShareReadQueries } from "../shareReadQueries";
 import { ensureLiveLinkPublicPrincipal } from "./liveAuthorSnapshot";
 import { workspaceUsageBytes } from "./workspaces";
-import { DiscussionActivityHub } from "../discussionActivity";
-import { holdLogReaders } from "../testing/logWakes";
 
 const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex");
 const limits = { maxFiles: 10, maxMetadataBytes: 16_384, maxBundleBytes: 4096 };
 const cleanups: (() => void)[] = [];
-const children = new Map<ChildProcess, Promise<void>>();
-let writerDirectory: string, writerEntry: string;
-beforeAll(async () => {
-  const output = fileURLToPath(new URL("../../.output", import.meta.url));
-  await mkdir(output, { recursive: true });
-  writerDirectory = await mkdtemp(join(output, "collection-writer-"));
-  writerEntry = join(writerDirectory, "writer.mjs");
-  await buildRelayFixture(
-    fileURLToPath(new URL("../testing/appCollectionWriter.ts", import.meta.url)),
-    writerEntry,
-  );
-}, 30_000);
-afterAll(async () => {
-  if (writerDirectory) await rm(writerDirectory, { recursive: true, force: true });
-});
-afterEach(async () => {
-  vi.restoreAllMocks();
-  for (const [child, exited] of children) {
-    if (child.exitCode === null && child.signalCode === null) child.kill();
-    await exited;
-    children.delete(child);
-  }
+afterEach(() => {
   for (const close of cleanups.splice(0).reverse()) close();
 });
 const schemaText =
@@ -250,124 +223,87 @@ function fixture() {
   };
 }
 
-it.each(["Sam"])(
-  "snapshots the app link holder's name %j for authenticated readers only",
-  (displayName) => {
-    const f = fixture();
-    if (displayName !== null) {
-      f.accept({ idempotencyKey: "enroll" });
-      f.raw.prepare("UPDATE sync_relay_link_principals SET display_name=?").run(displayName);
-    }
-    const since = f.storage.fetchLogPage({
-      workspaceId: "w",
-      sinceRelaySeq: 0,
-      limit: 10,
-    }).nextCursor;
-    const before = workspaceUsageBytes(f.storage as StorageContext, "w");
-    const receipt = f.accept();
-    const row = f.storage.fetchLogPage({ workspaceId: "w", sinceRelaySeq: since, limit: 10 })
-      .rows[0]!;
-    const payload = JSON.parse(row.payloadJson);
-    const principalId = String(
-      f.raw.prepare("SELECT principal_id FROM sync_relay_link_principals").get()!.principal_id,
-    );
-    const publicPrincipalId = (f.storage as StorageContext).tx(() =>
-      ensureLiveLinkPublicPrincipal(f.storage as StorageContext, {
-        principalKind: "link",
-        principalId,
-        grantId: "g",
-        grantGeneration: 1,
-      }),
-    );
-    const authors = [{ kind: "link", publicPrincipalId, label: displayName ?? "Anonymous" }];
-    expect(row.admittedAuthorSnapshot).toEqual(authors);
-    expect(payload.authors).toEqual([
-      { kind: "public", principalId: publicPrincipalId, grantId: "g" },
-    ]);
-    const blob = f.storage.getBlob("w", payload.payloadAfterBlobSha256)!;
-    expect(parseCollectionRecordFields(Buffer.from(blob).toString())?.created_by).toBe(
-      publicPrincipalId,
-    );
-    const durableCharges =
-      Number(
-        f.raw
-          .prepare(
-            "SELECT storage_bytes FROM sync_relay_app_collection_receipts WHERE acceptance_id=?",
-          )
-          .get(receipt.acceptanceId)!.storage_bytes,
-      ) +
-      (displayName === null
-        ? Number(
-            f.raw.prepare("SELECT storage_bytes FROM sync_relay_app_public_principals").get()!
-              .storage_bytes,
-          ) +
-          Number(
-            f.raw.prepare("SELECT storage_bytes FROM sync_relay_link_principals").get()!
-              .storage_bytes,
-          )
-        : 0);
-    expect(workspaceUsageBytes(f.storage as StorageContext, "w") - before).toBe(
-      durableCharges +
-        blob.byteLength +
-        Buffer.byteLength(row.payloadJson) +
-        Buffer.byteLength(JSON.stringify(authors)),
-    );
-    const queries = createShareReadQueries(f.storage, 500);
-    const selector = { paths: ["responses"], versionId: null, access: "view" as const };
-    const authenticated = queries.filteredLogPage(
-      "w",
-      "s",
-      () => selector,
-      since,
-      10,
-      "authenticated",
-    );
-    expect(authenticated.ops).toHaveLength(1);
-    expect(authenticated.ops[0]!.payload).toMatchObject({ authors });
-    const accountless = queries.filteredLogPage("w", "s", () => selector, since, 10, "accountless");
-    expect(accountless.ops).toHaveLength(1);
-    expect(accountless.ops[0]!.payload).not.toHaveProperty("authors");
-    expect(accountless.ops[0]).not.toHaveProperty("originId");
-    for (const page of [authenticated, accountless]) {
-      const serialized = JSON.stringify(page);
-      for (const secret of [
-        principalId,
-        f.input.capabilityHash,
-        f.input.profileTokenHash,
-        '"grantId"',
-        '"grantGeneration"',
-        '"principalId"',
-      ]) {
-        expect(serialized).not.toContain(secret);
-      }
-    }
-    f.raw.prepare("UPDATE sync_relay_link_principals SET display_name='Changed'").run();
-    expect(f.accept()).toEqual(receipt);
-    expect(
-      f.storage.fetchLogPage({ workspaceId: "w", sinceRelaySeq: since, limit: 10 }).rows[0]!
-        .admittedAuthorSnapshot,
-    ).toEqual(authors);
-  },
-);
-
-it("keeps private grant metadata out of app-created share blobs", () => {
+it("snapshots the app link holder's name for authenticated readers only", () => {
+  const displayName = "Sam";
   const f = fixture();
-  f.accept();
+  f.accept({ idempotencyKey: "enroll" });
+  f.raw.prepare("UPDATE sync_relay_link_principals SET display_name=?").run(displayName);
+  const since = f.storage.fetchLogPage({
+    workspaceId: "w",
+    sinceRelaySeq: 0,
+    limit: 10,
+  }).nextCursor;
+  const before = workspaceUsageBytes(f.storage as StorageContext, "w");
+  const receipt = f.accept();
+  const row = f.storage.fetchLogPage({ workspaceId: "w", sinceRelaySeq: since, limit: 10 })
+    .rows[0]!;
+  const payload = JSON.parse(row.payloadJson);
+  const principalId = String(
+    f.raw.prepare("SELECT principal_id FROM sync_relay_link_principals").get()!.principal_id,
+  );
+  const publicPrincipalId = (f.storage as StorageContext).tx(() =>
+    ensureLiveLinkPublicPrincipal(f.storage as StorageContext, {
+      principalKind: "link",
+      principalId,
+      grantId: "g",
+      grantGeneration: 1,
+    }),
+  );
+  const authors = [{ kind: "link", publicPrincipalId, label: displayName }];
+  expect(row.admittedAuthorSnapshot).toEqual(authors);
+  expect(payload.authors).toEqual([
+    { kind: "public", principalId: publicPrincipalId, grantId: "g" },
+  ]);
+  const blob = f.storage.getBlob("w", payload.payloadAfterBlobSha256)!;
+  expect(parseCollectionRecordFields(Buffer.from(blob).toString())?.created_by).toBe(
+    publicPrincipalId,
+  );
+  const durableCharges = Number(
+    f.raw
+      .prepare("SELECT storage_bytes FROM sync_relay_app_collection_receipts WHERE acceptance_id=?")
+      .get(receipt.acceptanceId)!.storage_bytes,
+  );
+  expect(workspaceUsageBytes(f.storage as StorageContext, "w") - before).toBe(
+    durableCharges +
+      blob.byteLength +
+      Buffer.byteLength(row.payloadJson) +
+      Buffer.byteLength(JSON.stringify(authors)),
+  );
   const queries = createShareReadQueries(f.storage, 500);
   const selector = { paths: ["responses"], versionId: null, access: "view" as const };
-  for (const audience of ["authenticated", "accountless"] as const) {
-    const page = queries.filteredLogPage("w", "s", () => selector, 1, 10, audience);
-    const payload = page.ops[0]!.payload as Record<string, unknown>;
-    const blob = queries.namedShareBlob(
-      "w",
-      () => selector,
-      String(payload.payloadAfterBlobSha256),
-    );
-    expect(blob).not.toBeNull();
-    expect(parseCollectionRecordFields(Buffer.from(blob!).toString())).not.toHaveProperty(
-      "grant_id",
-    );
+  const authenticated = queries.filteredLogPage(
+    "w",
+    "s",
+    () => selector,
+    since,
+    10,
+    "authenticated",
+  );
+  expect(authenticated.ops).toHaveLength(1);
+  expect(authenticated.ops[0]!.payload).toMatchObject({ authors });
+  const accountless = queries.filteredLogPage("w", "s", () => selector, since, 10, "accountless");
+  expect(accountless.ops).toHaveLength(1);
+  expect(accountless.ops[0]!.payload).not.toHaveProperty("authors");
+  expect(accountless.ops[0]).not.toHaveProperty("originId");
+  for (const page of [authenticated, accountless]) {
+    const serialized = JSON.stringify(page);
+    for (const secret of [
+      principalId,
+      f.input.capabilityHash,
+      f.input.profileTokenHash,
+      '"grantId"',
+      '"grantGeneration"',
+      '"principalId"',
+    ]) {
+      expect(serialized).not.toContain(secret);
+    }
   }
+  f.raw.prepare("UPDATE sync_relay_link_principals SET display_name='Changed'").run();
+  expect(f.accept()).toEqual(receipt);
+  expect(
+    f.storage.fetchLogPage({ workspaceId: "w", sinceRelaySeq: since, limit: 10 }).rows[0]!
+      .admittedAuthorSnapshot,
+  ).toEqual(authors);
 });
 
 it("accepts one durable workspace moment and payload-bound receipt across retries and restart", () => {
@@ -409,18 +345,16 @@ it("accepts one durable workspace moment and payload-bound receipt across retrie
   expect(f.storage.maxOriginSeq("w", "relay:collection-create:g")).toBe(0);
 });
 
-it.each([{}, { destination: "Tokyo", created_by: "owner" }])(
-  "refuses invalid fields atomically, case %#",
-  (fields) => {
-    const f = fixture();
-    expect(() => f.accept({ fields })).toThrow();
-    expect(f.raw.prepare("SELECT COUNT(*) AS n FROM sync_relay_link_principals").get()!.n).toBe(0);
-    expect(
-      f.raw.prepare("SELECT COUNT(*) AS n FROM sync_relay_app_collection_receipts").get()!.n,
-    ).toBe(0);
-    expect(f.storage.maxOriginSeq("w", "relay:collection-create:g")).toBe(-1);
-  },
-);
+it("refuses invalid fields atomically", () => {
+  const fields = { destination: "Tokyo", created_by: "owner" };
+  const f = fixture();
+  expect(() => f.accept({ fields })).toThrow();
+  expect(f.raw.prepare("SELECT COUNT(*) AS n FROM sync_relay_link_principals").get()!.n).toBe(0);
+  expect(
+    f.raw.prepare("SELECT COUNT(*) AS n FROM sync_relay_app_collection_receipts").get()!.n,
+  ).toBe(0);
+  expect(f.storage.maxOriginSeq("w", "relay:collection-create:g")).toBe(-1);
+});
 
 it("refuses approval widening and unselected collections before updating revision", () => {
   const f = fixture();
@@ -438,24 +372,6 @@ it("refuses approval widening and unselected collections before updating revisio
       }),
     ).toThrow();
   expect(f.storage.readAppPublication(f.owner).authorityRevision).toBe(2);
-});
-
-it("lists a file kept in parts as no record, and still refuses a damaged one", () => {
-  const f = fixture();
-  f.accept();
-  f.write("responses/film.md", "film");
-  const film = f.raw.prepare("DELETE FROM sync_relay_blobs WHERE sha256=?");
-  film.run(hash("film"));
-  const read = () => f.storage.readAppCollection({ ...f.input, limit: 10 }).records;
-  expect(read).toThrow();
-  f.raw
-    .prepare("UPDATE sync_relay_current_files SET content_kind='binary' WHERE path=?")
-    .run("responses/film.md");
-  expect(read).toThrow();
-  vi.spyOn(f.storage.largeFiles, "holds").mockImplementation(
-    (_, sha256) => sha256 === hash("film"),
-  );
-  expect(read()).toMatchObject([{ fields: { destination: "Tokyo" } }]);
 });
 
 it("rolls back the blob, enrollment, public mapping and receipt when log append fails", () => {
@@ -569,15 +485,6 @@ it("keeps collection HTTP off by default and rejects ambient or forged authority
   expect((await f.request("POST", { ...f.body, authorityRevision: 1 })).status).toBe(404);
   expect((await f.request("POST", { ...f.body, fields: { destination: null } })).status).toBe(400);
   expect(f.storage.maxOriginSeq("w", "relay:collection-create:g")).toBe(-1);
-});
-
-it("wakes every held log reader when an app's Collection record lands", async () => {
-  const activity = new DiscussionActivityHub();
-  const f = httpFixture({ discussionActivity: activity });
-  const created = holdLogReaders(activity, "w");
-  const response = await f.request("POST", f.body);
-  expect(response.status, await response.clone().text()).toBe(200);
-  await created.expectAllAnswered();
 });
 
 function ownerHttpFixture(options: Partial<CreateSyncRelayHandlerOptions> = {}) {

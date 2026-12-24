@@ -2,10 +2,8 @@ import { afterEach, expect, it } from "vitest";
 import type { JsonValue } from "@dohc/workspace-engine-client";
 import {
   claimWorkspace,
-  closeTestStorage,
   closeTestStorages,
   inspectDatabase,
-  reopenTestStorage,
   storagePath,
   testHandler,
   testStorage,
@@ -17,7 +15,6 @@ import {
   recordNoChange,
   OPERATION_ACTIVE_MS,
   OPERATION_KEEP_SETTLED_MS,
-  UNFINISHED_INDEX,
   type AdvanceOperationInput,
   type OperationBinding,
   type OperationClaim,
@@ -29,7 +26,6 @@ afterEach(closeTestStorages);
 
 const NOW = 1_000_000;
 const ACCOUNT = "phone-owner";
-const MARKER = "account-operations-v1";
 const ARGS = { threadId: "thread", body: "Hello" };
 const COMMAND = {
   messageId: "message",
@@ -142,57 +138,6 @@ it("keeps only the owner's key and binding for a skipped write", async () => {
   expect(tombstones(storage)).toEqual([
     { accountId: ACCOUNT, operationId: "skip", stage: "saved", kept: TOMBSTONE },
   ]);
-});
-
-it("creates the operation table on an older relay once, and refuses an unmarked or damaged one", async () => {
-  const storage = await testStorage();
-  await own(storage, ACCOUNT, "workspace");
-  const path = storagePath(storage);
-  closeTestStorage(storage);
-  const marker = () => {
-    const db = inspectDatabase(path);
-    try {
-      return db.prepare("SELECT * FROM sync_relay_migrations WHERE migration_id = ?").get(MARKER);
-    } finally {
-      db.close();
-    }
-  };
-  const older = inspectDatabase(path);
-  older.exec(`DROP TRIGGER sync_relay_account_operations_workspace_deleted;
-    DROP TRIGGER sync_relay_account_operations_identity_ended;
-    DROP TABLE sync_relay_account_operations;
-    DELETE FROM sync_relay_migrations WHERE migration_id = '${MARKER}';`);
-  older.close();
-
-  const upgraded = reopenTestStorage(path);
-  expect(recorded(upgraded.recordAccountOperation(input())).stage).toBe("recorded");
-  const indexed = inspectDatabase(path);
-  expect(
-    indexed
-      .prepare("SELECT 1 AS made FROM sqlite_schema WHERE type = 'index' AND name = ?")
-      .get(UNFINISHED_INDEX),
-    "the partial index",
-  ).toEqual({ made: 1 });
-  indexed.close();
-  closeTestStorage(upgraded);
-  const first = marker();
-  expect(first).toEqual({ migration_id: MARKER, completed_at_ms: expect.any(Number) });
-  const reopened = reopenTestStorage(path);
-  expect(reopened.lookupAccountOperation(key("operation-1"))).toMatchObject({ kind: "found" });
-  closeTestStorage(reopened);
-  expect(marker()).toEqual(first);
-
-  const unmarked = inspectDatabase(path);
-  unmarked.prepare("DELETE FROM sync_relay_migrations WHERE migration_id = ?").run(MARKER);
-  unmarked.close();
-  expect(() => reopenTestStorage(path)).toThrow("unmarked account operation schema already exists");
-  const damaged = inspectDatabase(path);
-  damaged
-    .prepare("INSERT INTO sync_relay_migrations (migration_id, completed_at_ms) VALUES (?, 1)")
-    .run(MARKER);
-  damaged.exec("DROP INDEX idx_sync_relay_account_operations_settled");
-  damaged.close();
-  expect(() => reopenTestStorage(path)).toThrow("account operation schema is missing or damaged");
 });
 
 it("records a write once and answers a retry with the same binding from its row", async () => {

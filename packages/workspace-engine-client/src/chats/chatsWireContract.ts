@@ -1144,24 +1144,8 @@ const ChatsResultSchemas = {
   [CHATS_METHOD.dispatchFail]: mutableStruct({ failed: Schema.Literal(true) }),
 } as const;
 
-export function decodeChatThread(value: JsonValue, label = "chat thread"): ChatThread {
-  return decodeChatsSchema(ChatThreadSchema, value, label);
-}
-
-export function decodeChatAttachment(value: JsonValue, label = "chat attachment"): ChatAttachment {
-  return decodeChatsSchema(ChatAttachmentSchema, value, label);
-}
-
 export function decodeChatMessage(value: JsonValue, label = "chat message"): ChatMessage {
   return decodeChatsSchema(ChatMessageSchema, value, label);
-}
-
-export function decodeChatDecision(value: JsonValue, label = "chat decision"): ChatDecision {
-  return decodeChatsSchema(ChatDecisionSchema, value, label);
-}
-
-export function decodeChatReaction(value: JsonValue, label = "chat reaction"): ChatReaction {
-  return decodeChatsSchema(ChatReactionSchema, value, label);
 }
 
 function decodeRunRecordsForThread(value: JsonValue, label: string): ChatThreadRunsPage {

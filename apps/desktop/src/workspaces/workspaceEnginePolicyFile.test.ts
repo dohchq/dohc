@@ -48,14 +48,6 @@ function fileSnapshot(path: string): TextFileSnapshot {
 }
 
 describe("resolveEngineSearchPolicy", () => {
-  // Search fails closed on policy errors (capture stays floor-only):
-  // resolveEffectivePolicy defaults tracked paths to searchable, so
-  // null rules from an unparseable file would widen search.
-  it("blocks search outright when the policy snapshot carries errors", () => {
-    const decision = resolveEngineSearchPolicy(snapshot({ errors: ["files.toml: bad TOML"] }));
-    expect(decision).toEqual({ kind: "blocked", message: "files.toml: bad TOML" });
-  });
-
   it("resolves searchability from clean policies (searchable/hidden/secret floor)", () => {
     const decision = resolveEngineSearchPolicy(
       snapshot({

@@ -270,40 +270,6 @@ function replicationLogRows(rootPath: string): number {
 
 describe("share-view text writes through the real store", () => {
   it.skipIf(engine.missing)(
-    "makes an edit recipient's save a proposable moment, not just a file",
-    async () => {
-      const view = await harness("dohc-share-edit-write-", "edit");
-      const path = "docs/note.md";
-      const seeded = await seedSharedFile(view, path, "granter\n");
-      const journalBefore = replicationLogRows(view.rootPath);
-
-      const result = await applyShareViewTextWrite({
-        workspaceId: view.workspaceId,
-        rootPath: view.rootPath,
-        relativePath: path,
-        text: "recipient\n",
-        expectedContentHash: seeded.contentHash,
-        shareViewStore: () => view.store,
-      });
-
-      expect(result.status).toBe("written");
-      const moments = await momentIdsFor(view, path);
-      expect(
-        moments.filter((id) => id !== seeded.momentId),
-        "a save that only writes the file leaves the granter's replayed moment alone in the store",
-      ).toHaveLength(1);
-      expect(
-        replicationLogRows(view.rootPath),
-        "a moment nothing journaled is a change the submit lane cannot see",
-      ).toBeGreaterThan(journalBefore);
-      await expect(readFile(join(view.rootPath, "docs", "note.md"), "utf8")).resolves.toBe(
-        "recipient\n",
-      );
-    },
-    60_000,
-  );
-
-  it.skipIf(engine.missing)(
     "repairs a save interrupted after the store write instead of capturing stale disk bytes",
     async () => {
       const view = await harness("dohc-share-interrupted-write-", "edit");

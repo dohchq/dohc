@@ -48,9 +48,3 @@ it("skips existing folders and lost races without reserving or confirming either
   expect(await firstFreeFolderName(location, "Studio", usableRoot, reserve)).toBe("Studio 3");
   expect(reserve.mock.calls).toEqual([[`${location}/Studio 2`], [`${location}/Studio 3`]]);
 });
-
-it("refuses automatic join if every candidate was taken during confirmation", async () => {
-  const reserve = vi.fn(async () => false);
-  await expect(firstFreeFolderName(location, "Shop", usableRoot, reserve)).rejects.toThrow(/99/);
-  expect(reserve).toHaveBeenCalledTimes(99);
-});

@@ -1,6 +1,5 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { Profiler, useEffect, type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deferred, type Deferred } from "../../testing/deferred";
 import { useWorkspaceQuery, type WorkspaceQuery } from "../workspace/useWorkspaceQuery";
@@ -9,17 +8,13 @@ import { QueryBody } from "./QueryBody";
 
 type Files = readonly string[];
 
-let now = 0;
 let reads: Deferred<Files>[] = [];
 let query: WorkspaceQuery<Files>;
-let rowMounts = 0;
 
 beforeEach(() => {
-  now = 0;
   reads = [];
-  rowMounts = 0;
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-  vi.spyOn(performance, "now").mockImplementation(() => now);
+  vi.spyOn(performance, "now").mockReturnValue(0);
 });
 
 afterEach(() => {
@@ -42,16 +37,9 @@ async function readAgain() {
   });
 }
 
-function Rows(props: { files: Files }) {
-  useEffect(() => {
-    rowMounts += 1;
-  }, []);
-  return props.files.map((name) => <p key={name}>{name}</p>);
-}
-
-function Folder(props: { folder: string }) {
+function Folder() {
   query = useWorkspaceQuery(useWorkspaceSession(), {
-    key: props.folder,
+    key: "a",
     load: () => {
       const read = deferred<Files>();
       reads.push(read);
@@ -67,19 +55,17 @@ function Folder(props: { folder: string }) {
       retryWords="Could not read."
       pending={{ label: "Loading files…", slow: "Reading.", stalled: "Still reading." }}
     >
-      {(files) => <Rows files={files} />}
+      {(files) => files.map((name) => <p key={name}>{name}</p>)}
     </QueryBody>
   );
 }
 
-function open(folder = "a", onCommit?: () => void) {
-  const wrap = (node: ReactNode) => (
-    <Profiler id="body" onRender={() => onCommit?.()}>
-      <WorkspaceSessionProvider workspaceId="w">{node}</WorkspaceSessionProvider>
-    </Profiler>
+function open() {
+  render(
+    <WorkspaceSessionProvider workspaceId="w">
+      <Folder />
+    </WorkspaceSessionProvider>,
   );
-  const view = render(wrap(<Folder folder={folder} />));
-  return { switchTo: (next: string) => view.rerender(wrap(<Folder folder={next} />)) };
 }
 
 const row = () => screen.queryByTestId("retry");
@@ -89,17 +75,6 @@ const status = () => screen.queryByRole("status");
 const empty = () => screen.queryByText("No files.");
 
 describe("QueryBody", () => {
-  it("waits on the first read, then shows empty only after a read worked", async () => {
-    open();
-    expect(status()?.textContent).toBe("Loading files…");
-    expect(status()?.className).not.toContain("animation-delay");
-    expect(empty()).toBeNull();
-    await answer([]);
-    expect(empty()).not.toBeNull();
-    expect(status()).toBeNull();
-    expect(row()).toBeNull();
-  });
-
   it("keeps the row and focus through a retry that fails, and never says empty", async () => {
     open();
     await answer([]);

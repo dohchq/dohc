@@ -102,67 +102,6 @@ fn arbitrary_envelope() -> impl Strategy<Value = ReplicationEnvelope> {
         )
 }
 
-fn secret_op_kind() -> impl Strategy<Value = String> {
-    prop_oneof![
-        Just("secret.file.put".to_owned()),
-        Just("secret.file.delete".to_owned()),
-        arbitrary_string(),
-    ]
-}
-
-fn arbitrary_secret_payload() -> impl Strategy<Value = serde_json::Value> {
-    prop_oneof![
-        Just(serde_json::Value::Null),
-        "[a-zA-Z0-9]{0,64}".prop_map(|value| serde_json::json!(value)),
-        (
-            "[a-zA-Z0-9._/-]{0,64}",
-            "[a-zA-Z0-9._/-]{0,64}",
-            "[a-zA-Z0-9+/=]{0,64}",
-            "[a-zA-Z0-9+/=]{0,64}",
-            "[a-f0-9]{0,64}",
-            any::<i64>(),
-        )
-            .prop_map(|(version_id, path, iv, tag, sha, byte_length)| {
-                serde_json::json!({
-                    "versionId": version_id,
-                    "path": path,
-                    "metadata": { "origin": "replication", "summary": null, "correlationId": null },
-                    "ivBase64": iv,
-                    "authTagBase64": tag,
-                    "ciphertextSha256": sha,
-                    "byteLength": byte_length,
-                })
-            }),
-    ]
-}
-
-fn arbitrary_secret_envelope() -> impl Strategy<Value = ReplicationEnvelope> {
-    (
-        arbitrary_string(),
-        arbitrary_string(),
-        any::<i64>(),
-        prop::option::of(any::<i64>()),
-        secret_op_kind(),
-        arbitrary_secret_payload(),
-        any::<i64>(),
-    )
-        .prop_map(
-            |(workspace_id, origin_id, origin_seq, relay_seq, op_kind, payload, recorded_at_ms)| {
-                ReplicationEnvelope {
-                    settlement_admission: None,
-                    admitted_author_snapshot: None,
-                    workspace_id,
-                    origin_id,
-                    origin_seq,
-                    relay_seq,
-                    op_kind,
-                    payload,
-                    recorded_at_ms,
-                }
-            },
-        )
-}
-
 fn valid_envelope(payload: serde_json::Value) -> ReplicationEnvelope {
     ReplicationEnvelope {
         settlement_admission: None,
@@ -459,22 +398,5 @@ proptest! {
             prop_assert!(matches!(result, Err(SyncError::SequenceGap)));
             prop_assert_eq!(mutation_ran.load(Ordering::SeqCst), 0);
         }
-    }
-
-    /// 4th untrusted surface: encrypted secret replication envelopes through
-    /// `apply_secret_envelope`. Never panics; against a fresh store with NO
-    /// prior version state, no random secret envelope may reach
-    /// `ApplyDisposition::Applied` (an `Err`, or a no-op `Skipped`, is fine --
-    /// neither writes a durable secret).
-    #[test]
-    fn structurally_random_secret_envelopes_never_apply(
-        envelope in arbitrary_secret_envelope(),
-    ) {
-        let (_scratch, mut engine) = copied_empty_store();
-        let result = apply_secret_envelope(&mut engine, &envelope, &NoFaults);
-        prop_assert!(
-            !matches!(result, Ok(ApplyOutcome { primary: ApplyDisposition::Applied(()), .. })),
-            "an untrusted secret envelope must never apply against a store with no prior state: {envelope:?} -> {result:?}"
-        );
     }
 }

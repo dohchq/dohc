@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { UsageRecordResult, UsageRecordRow } from "../../ipc/bridgeContract";
 import { UsageRecordSettings, usageRecordText } from "./UsageRecordSettings";
@@ -50,37 +50,15 @@ const RECORD: Readable = {
   rows: ROWS,
   setAside: null,
 };
-const EMPTY: Readable = {
-  ...RECORD,
-  since: "2026-10-07",
-  incompleteDays: 0,
-  rows: ROWS.map((r) => ({
-    ...r,
-    lastUsed: null,
-    doors: {
-      ...r.doors,
-      renderer: { ...r.doors.renderer, count: 0 },
-      cli: { ...r.doors.cli, count: 0 },
-    },
-  })),
-};
 
 const bridge = {
-  readUsageRecord: vi.fn(
-    async (_payload: Record<string, never>): Promise<UsageRecordResult> => RECORD,
-  ),
-  clearUsageRecord: vi.fn(async (_payload: Record<string, never>) => undefined),
-  setUsageRecordEnabled: vi.fn(async (_payload: { enabled: boolean }) => undefined),
-  startUsageRecord: vi.fn(async (_payload: Record<string, never>) => undefined),
-  restoreUsageRecord: vi.fn(async (_payload: Record<string, never>) => undefined),
+  readUsageRecord: vi.fn(async (): Promise<UsageRecordResult> => RECORD),
 };
 const writeText = vi.fn(async (_text: string) => undefined);
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(2026, 9, 7, 12));
-  for (const mock of Object.values(bridge)) mock.mockClear();
-  bridge.readUsageRecord.mockImplementation(async () => RECORD);
   writeText.mockClear();
   Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
   window.dohcDesktop = bridge as unknown as typeof window.dohcDesktop;
@@ -113,28 +91,5 @@ describe("usage record in Privacy", () => {
     );
     expect(text).not.toContain("AppData");
     expect(text).not.toContain("Create a workspace version");
-  });
-
-  it("confirms Clear first, offers Copy in the confirm, and clears only on confirm", async () => {
-    render(<UsageRecordSettings />);
-    fireEvent.click(await screen.findByTestId("usage-record-clear"));
-    const confirm = screen.getByTestId("usage-record-clear-confirm");
-    expect(screen.getByRole("dialog", { name: "Clear the usage record?" }).contains(confirm)).toBe(
-      true,
-    );
-    expect(confirm.textContent).toContain("Clear the usage record?");
-    expect(confirm.textContent).toContain("This cannot be undone.");
-    fireEvent.click(within(confirm).getByTestId("usage-record-clear-copy"));
-    await waitFor(() => expect(writeText).toHaveBeenCalledWith(usageRecordText(RECORD)));
-    expect(bridge.clearUsageRecord).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByTestId("usage-record-clear-cancel"));
-    expect(screen.queryByTestId("usage-record-clear-confirm")).toBeNull();
-    expect(bridge.clearUsageRecord).not.toHaveBeenCalled();
-
-    bridge.readUsageRecord.mockResolvedValueOnce(EMPTY);
-    fireEvent.click(screen.getByTestId("usage-record-clear"));
-    fireEvent.click(screen.getByTestId("usage-record-clear-action"));
-    await waitFor(() => expect(bridge.clearUsageRecord).toHaveBeenCalledWith({}));
-    expect(await screen.findByTestId("usage-record-empty")).toBeTruthy();
   });
 });

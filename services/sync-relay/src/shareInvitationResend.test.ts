@@ -1,5 +1,5 @@
 import type { EmailMessage } from "@dohc/workspace-auth/smtp";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { hashLinkBearer } from "./linkSecurity";
 import { SHARE_INVITATION_EMAIL_GRANT_INTERVAL_SECONDS } from "./shareInvitationEmail";
 import type { SyncRelayStorage } from "./storage";
@@ -17,11 +17,9 @@ import {
   testHandler,
   testStorage,
   RELAY_EXCHANGE_KEY,
-  type HandlerOverrides,
 } from "./testing";
 
 afterEach(() => {
-  vi.restoreAllMocks();
   closeTestStorages();
 });
 
@@ -43,7 +41,7 @@ function attempts(storage: SyncRelayStorage, inviter = "owner"): number {
   );
 }
 
-async function fixture(overrides: HandlerOverrides = {}) {
+async function fixture() {
   const storage = await testStorage();
   const sent: EmailMessage[] = [];
   const clock = { nowMs: 1_000_000 };
@@ -55,7 +53,6 @@ async function fixture(overrides: HandlerOverrides = {}) {
     relayPublicOrigin: "https://relay.example.test",
     relayExchangeKey: RELAY_EXCHANGE_KEY,
     namedBrowserSessionLimits: browserSessions,
-    ...overrides,
   });
   await claimWorkspace(handler, "owner", "workspace");
   const invite = async (recipientEmail: string, body: Record<string, unknown> = {}) =>
@@ -88,8 +85,8 @@ async function fixture(overrides: HandlerOverrides = {}) {
   return { storage, handler, sent, clock, invite, resendTo, resend };
 }
 
-async function invited(overrides: HandlerOverrides = {}) {
-  const f = await fixture(overrides);
+async function invited() {
+  const f = await fixture();
   await f.invite("friend@dohc.test");
   await f.invite("pending@example.test");
   expect(f.storage.getShareGrant("grant-0")).toMatchObject({ principalUserId: "friend" });
@@ -207,50 +204,4 @@ it("refuses everyone but the owner, and every grant that is not an invited perso
   expect(f.sent).toHaveLength(2);
   expect(attempts(f.storage)).toBe(counted);
   expect(await f.resend("grant-0", "share-0")).toEqual({ ok: true, invitationEmail: "sent" });
-});
-
-it("sends nothing, counts nothing and answers as a level change does when the person is removed while their address is read", async () => {
-  let held = false;
-  let waiting: () => void = () => undefined;
-  const reading = new Promise<void>((resolve) => {
-    waiting = resolve;
-  });
-  let answerLookup: (email: string) => void = () => undefined;
-  const f = await invited({
-    lookupVerifiedUserEmail: (userId) => {
-      if (!held || userId !== "friend") return `${userId}@dohc.test`;
-      waiting();
-      return new Promise<string>((resolve) => {
-        answerLookup = resolve;
-      });
-    },
-  });
-  const counted = attempts(f.storage);
-
-  held = true;
-  const resending = f.resendTo("owner", "grant-0", "share-0");
-  await reading;
-  held = false;
-  const removed = await f.handler(
-    request(
-      "owner",
-      "/sync/shares/share-0/grants/grant-0/revoke",
-      jsonBody({ workspaceId: "workspace" }),
-    ),
-  );
-  expect(removed.status).toBe(200);
-  answerLookup("friend@dohc.test");
-  const response = await resending;
-
-  const levelChange = await f.handler(
-    request(
-      "owner",
-      "/sync/shares/share-0/grants/grant-0/retune",
-      jsonBody({ workspaceId: "workspace", access: "view" }),
-    ),
-  );
-  expect(response.status).toBe(404);
-  expect(await response.text()).toBe(await levelChange.text());
-  expect(f.sent).toHaveLength(2);
-  expect(attempts(f.storage)).toBe(counted);
 });

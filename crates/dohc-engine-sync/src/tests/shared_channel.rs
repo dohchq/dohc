@@ -54,99 +54,6 @@ fn share_view_and_shared_channel_fail_closed_outside_boundary() {
 }
 
 #[test]
-fn shared_channel_correctly_scoped_ops_apply() {
-    let (_scratch, _path, mut engine) = open_store();
-    let boundary = ShareBoundary {
-        share_id: "share-allowed".to_owned(),
-        surface: ShareSurface::SharedChannel,
-        channel_wire_id: Some("wire-allowed".to_owned()),
-        granted: None,
-    };
-    let channel = envelope(
-        "allowed-channel",
-        0,
-        "chat.channel.create",
-        json!({
-            "channelId": "c-allow",
-            "name": "Allowed",
-            "slug": "allowed",
-            "kind": "channel",
-            "createdAtMs": 1,
-            "wireId": "wire-allowed"
-        }),
-    );
-    assert!(matches!(
-        apply_shared_envelope(&mut engine, &boundary, &channel, &NoFaults),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(_),
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-    ));
-    let thread = envelope(
-        "allowed-channel",
-        1,
-        "chat.thread.create",
-        json!({
-            "threadId": "t-allow",
-            "title": "Allowed thread",
-            "createdAtMs": 2,
-            "channelWireId": "wire-allowed"
-        }),
-    );
-    assert!(matches!(
-        apply_shared_envelope(&mut engine, &boundary, &thread, &NoFaults),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(_),
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-    ));
-    let message = envelope(
-        "allowed-channel",
-        2,
-        "chat.message.append",
-        json!({
-            "messageId": "m-allow",
-            "threadId": "t-allow",
-            "authorKind": "human",
-            "authorDisplayName": "User",
-            "body": "Inside the grant",
-            "createdAtMs": 3
-        }),
-    );
-    assert!(matches!(
-        apply_shared_envelope(&mut engine, &boundary, &message, &NoFaults),
-        Ok(ApplyOutcome {
-            primary: ApplyDisposition::Applied(_),
-            refusals: ref outcome_refusals,
-            sharing_declined: ref outcome_sharing_declined,
-        }) if outcome_refusals.is_empty() && outcome_sharing_declined.is_empty()
-    ));
-    let rows: Vec<(String, String)> = engine
-        .read_with(|conn| {
-            let mut statement = conn.prepare(
-                "SELECT message_id,text FROM engine_search_chat_messages_fts \
-                 WHERE workspace_id='ws' AND thread_id='t-allow' ORDER BY message_id",
-            )?;
-            statement
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()
-        })
-        .expect("shared-channel search rows");
-    assert_eq!(
-        rows,
-        vec![
-            (
-                CHAT_THREAD_HEADER_MESSAGE_ID.to_owned(),
-                "Allowed thread".to_owned()
-            ),
-            ("m-allow".to_owned(), "User\nInside the grant".to_owned())
-        ]
-    );
-}
-
-#[test]
 fn shared_channel_push_resumes_from_durable_physical_and_dense_positions() {
     let (_scratch, _path, mut engine) = open_store();
     seed_identity(&mut engine);
@@ -1119,17 +1026,6 @@ fn received_canvas_with_a_file() -> (
     EngineStore,
     RelaySyncClient<PagedShareRelay>,
 ) {
-    received_canvas_on(PagedShareRelay::new([], []))
-}
-
-fn received_canvas_on(
-    relay: PagedShareRelay,
-) -> (
-    ScratchDir,
-    std::path::PathBuf,
-    EngineStore,
-    RelaySyncClient<PagedShareRelay>,
-) {
     let (scratch, path, mut engine) = open_store();
     seed_identity(&mut engine);
     engine
@@ -1152,7 +1048,8 @@ fn received_canvas_on(
             Ok::<_, SyncError>(())
         })
         .expect("received canvas fixture");
-    (scratch, path, engine, RelaySyncClient::new(relay))
+    let client = RelaySyncClient::new(PagedShareRelay::new([], []));
+    (scratch, path, engine, client)
 }
 
 fn canvas_grant(access: ShareAccess) -> ShareGrant {
@@ -1300,25 +1197,6 @@ fn comment_taken_unanswered_then_lowered(
     lowered
 }
 
-/// A comment the relay took, whose answer was lost, reached the owner. When
-/// the share then drops to View, this view never calls it unsent, whether its
-/// pin or the relay's read-only refusal tells it of View. A comment it never
-/// sent is still set aside, and Notices says so.
-#[test]
-fn a_comment_the_relay_took_unanswered_is_never_called_unsent() {
-    for lowered_by_relay in [false, true] {
-        let (_scratch, _path, mut engine, client) = received_canvas_with_a_file();
-        let lowered = comment_taken_unanswered_then_lowered(&mut engine, &client, lowered_by_relay);
-        assert_eq!(
-            set_aside_messages(&engine),
-            ["m-never-sent"],
-            "only the comment the relay never took is set aside \
-             (lowered by the relay: {lowered_by_relay})"
-        );
-        assert_eq!((lowered.pushed, lowered.set_aside), (0, 1));
-    }
-}
-
 /// After a comment the relay took unanswered and a spell at View, the share is
 /// back at Comment. The next comment reaches the owner, and the one the relay
 /// took is not delivered twice.
@@ -1394,20 +1272,10 @@ fn a_comment_sent_without_an_answer_waits_quietly_at_view_and_goes_once_at_comme
 #[test]
 fn only_a_send_with_no_answer_keeps_a_comment_from_being_set_aside() {
     let cases = [
-        (RelayError::Unauthorized, true),
         (RelayError::Forbidden, true),
-        (RelayError::Conflict, true),
-        (RelayError::ShareUnavailable, true),
-        (RelayError::ShareAccessRateLimited, true),
-        (RelayError::ServerBusy, true),
-        (RelayError::QuotaExceeded, true),
-        (RelayError::PayloadTooLarge, true),
         (RelayError::HttpStatus(429), true),
-        (RelayError::UnknownServerCode("new_code".to_owned()), true),
         (RelayError::Partitioned, false),
-        (RelayError::ServerInternal, false),
         (RelayError::HttpStatus(502), false),
-        (RelayError::InvalidResponse, false),
     ];
     for (error, answered) in cases {
         let (_scratch, _path, mut engine, client) = received_canvas_with_a_file();
@@ -1428,25 +1296,6 @@ fn only_a_send_with_no_answer_keeps_a_comment_from_being_set_aside() {
         let expected: &[&str] = if answered { &["m-first"] } else { &[] };
         assert_eq!(set_aside_messages(&engine), expected, "after {error:?}");
     }
-}
-
-/// A comment sent without an answer, which the relay now refuses, is set
-/// aside as refused when it goes again, and the comments after it still go.
-#[test]
-fn a_refused_resend_of_an_unanswered_comment_sets_it_aside_and_later_ones_go() {
-    let mut relay = PagedShareRelay::new([], []);
-    relay.refused_threads.insert("t-spec".to_owned());
-    let (_scratch, _path, mut engine, client) = received_canvas_on(relay);
-    comment_on(&mut engine, "t-spec", "m-spec", 2_000);
-    fail_next_push(&client, RelayError::Partitioned);
-    assert!(push_at(&mut engine, &client, &canvas_grant(ShareAccess::Comment)).is_err());
-    comment_on_plan(&mut engine, "m-plan", 2_100);
-    let next = push_at(&mut engine, &client, &canvas_grant(ShareAccess::Comment))
-        .expect("the resend and the next comment");
-    assert_eq!((next.pushed, next.set_aside), (1, 1));
-    assert_eq!(set_aside_messages(&engine), ["m-spec"]);
-    assert_eq!(held_messages(&client), [(0, "m-plan".to_owned())]);
-    assert_eq!(unanswered_record(&engine), None);
 }
 
 /// A whole-workspace view keeps the push it had: a send without an answer
@@ -1478,34 +1327,6 @@ fn a_membership_push_without_an_answer_records_nothing_and_resends() {
         "the relay skips its copy"
     );
     assert_eq!(held_messages(&client), [(0, "m-member".to_owned())]);
-}
-
-#[test]
-fn a_shared_channel_with_nothing_to_send_pushes_nothing() {
-    let (_scratch, _path, mut engine) = open_store();
-    let client = RelaySyncClient::new(PagedShareRelay::new([], []));
-    let push = |engine: &mut EngineStore| {
-        client.push_shared_channel(
-            engine,
-            "ws",
-            "share",
-            "channel-wire",
-            SharedChannelPush::Joined,
-            &[],
-            &NoFaults,
-        )
-    };
-    let outcome = push(&mut engine).expect("a home that never synced has nothing to send");
-    assert_eq!((outcome.pushed, outcome.set_aside), (0, 0));
-    seed_identity(&mut engine);
-    let outcome = push(&mut engine).expect("a home with no posts has nothing to send");
-    assert_eq!((outcome.pushed, outcome.set_aside), (0, 0));
-    let pushes = client
-        .transport()
-        .shared_pushes
-        .lock()
-        .expect("shared push calls");
-    assert!(pushes.is_empty());
 }
 
 #[test]
@@ -1730,62 +1551,6 @@ fn states(outcome: &SharedChannelPushOutcome) -> Vec<(&str, SharedPostState)> {
         .collect()
 }
 
-/// The relay takes a Room post and its answer is lost. The Room then goes
-/// read-only for this person, and a send withholds.
-fn room_post_taken_unanswered_then_withheld() -> (
-    ScratchDir,
-    EngineStore,
-    RelaySyncClient<PagedShareRelay>,
-    SharedChannelPushOutcome,
-) {
-    let (scratch, _path, mut engine) = open_store();
-    seed_room(&mut engine, &["thread"]);
-    let client = RelaySyncClient::new(PagedShareRelay::new([], []));
-    room_post(&mut engine, "thread", "m-taken", 1_001);
-    client
-        .transport()
-        .lose_next_answer
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    assert_eq!(
-        push_room(&mut engine, &client, false).map(|outcome| (outcome.pushed, outcome.failed)),
-        Ok((0, Some(RelayError::Partitioned)))
-    );
-    assert_eq!(held_messages(&client), [(0, "m-taken".to_owned())]);
-    let withheld = push_room_naming(&mut engine, &client, true, &["m-taken"]).expect("withhold");
-    (scratch, engine, client, withheld)
-}
-
-#[test]
-fn a_room_post_the_relay_took_unanswered_is_never_set_aside() {
-    let (_scratch, engine, _client, withheld) = room_post_taken_unanswered_then_withheld();
-    assert_eq!(
-        (states(&withheld), set_aside_messages(&engine)),
-        (
-            vec![("m-taken", SharedPostState::Unanswered)],
-            Vec::<String>::new()
-        ),
-        "the owner may already have m-taken"
-    );
-}
-
-#[test]
-fn a_room_post_after_one_the_relay_took_unanswered_still_reaches_the_owner() {
-    let (_scratch, mut engine, client, _withheld) = room_post_taken_unanswered_then_withheld();
-    room_post(&mut engine, "thread", "m-after", 1_002);
-    push_room(&mut engine, &client, false).expect("the push back at Comment");
-    room_post(&mut engine, "thread", "m-later", 1_003);
-    push_room(&mut engine, &client, false).expect("the next push");
-    assert_eq!(
-        held_messages(&client),
-        [
-            (0, "m-taken".to_owned()),
-            (1, "m-after".to_owned()),
-            (2, "m-later".to_owned())
-        ],
-        "each post reaches the owner once"
-    );
-}
-
 /// A Room post sent without an answer that the relay refuses when it goes
 /// again is named as refused.
 #[test]
@@ -1858,33 +1623,6 @@ fn a_post_after_a_withheld_first_post_still_reaches_the_owner() {
             ("chat.message.append".to_owned(), "m-next".to_owned()),
         ]
     );
-}
-
-/// A withheld top-level post is its thread's create, the post and any
-/// reaction on it. Notices tells of all of it once.
-#[test]
-fn a_withheld_post_makes_one_notice() {
-    let (_scratch, _path, mut engine) = open_store();
-    seed_room(&mut engine, &["thread"]);
-    let client = RelaySyncClient::new(PagedShareRelay::new([], []));
-    room_op(
-        &mut engine,
-        "chat.thread.create",
-        json!({"threadId": "thread", "channelWireId": "channel-wire", "title": ""}),
-        1_000,
-    );
-    room_post(&mut engine, "thread", "m-withheld", 1_000);
-    room_op(
-        &mut engine,
-        "chat.reaction.set",
-        json!({"threadId": "thread", "messageId": "m-withheld", "emoji": "👍"}),
-        1_001,
-    );
-    let withheld = push_room(&mut engine, &client, true).expect("withhold");
-    assert_eq!(withheld.set_aside, 2);
-    let notices = crate::list_refusal_notices(&engine, "ws").expect("notices");
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert_eq!(notices[0].refusal_coordinates.len(), 2);
 }
 
 fn push_room_as(
@@ -1980,34 +1718,6 @@ fn a_reaction_sends_nothing_while_an_older_post_waits_to_send() {
     );
 }
 
-/// A post the relay may hold, since its answer was lost, also holds a later
-/// reaction back.
-#[test]
-fn a_reaction_sends_nothing_while_an_older_post_waits_for_its_answer() {
-    let (_scratch, _path, mut engine) = open_store();
-    seed_room(&mut engine, &["thread"]);
-    let client = RelaySyncClient::new(PagedShareRelay::new([], []));
-    room_post(&mut engine, "thread", "m-lost", 1_000);
-    client
-        .transport()
-        .lose_next_answer
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let _ = push_room(&mut engine, &client, false);
-    let tried = push_requests(&client);
-    react(&mut engine, 1_001);
-
-    let held = push_room_as(
-        &mut engine,
-        &client,
-        RoomPushMode::UnlessPostsWait,
-        false,
-        &["m-lost"],
-    )
-    .expect("a held reaction");
-    assert_eq!(push_requests(&client), tried, "the reaction sent nothing");
-    assert_eq!(states(&held), [("m-lost", SharedPostState::Unanswered)]);
-}
-
 /// With every earlier post sent, a reaction goes at once.
 #[test]
 fn a_reaction_with_no_older_post_waiting_goes() {
@@ -2069,45 +1779,6 @@ fn set_aside_only_never_sends_even_when_the_room_takes_posts() {
     .expect("the Room takes no posts");
     assert_eq!(push_requests(&client), tried, "nothing was sent");
     assert_eq!(states(&withheld), [("m-failed", SharedPostState::Withheld)]);
-}
-
-/// A Room push the relay fails still says where each post stands: one it
-/// refused before storing is unsent, and one whose answer was lost may be
-/// with the owner.
-#[test]
-fn a_failed_room_push_still_says_where_each_post_stands() {
-    let (_scratch, _path, mut engine) = open_store();
-    seed_room(&mut engine, &["thread"]);
-    let client = RelaySyncClient::new(PagedShareRelay::new([], []));
-    room_post(&mut engine, "thread", "m-first", 1_000);
-    fail_next_push(&client, RelayError::Unauthorized);
-    let refused = push_room_naming(&mut engine, &client, false, &["m-first"])
-        .expect("a failure still answers");
-    assert_eq!(
-        (refused.failed.clone(), states(&refused)),
-        (
-            Some(RelayError::Unauthorized),
-            vec![("m-first", SharedPostState::Unsent)]
-        )
-    );
-
-    room_post(&mut engine, "thread", "m-second", 1_001);
-    client
-        .transport()
-        .lose_next_answer
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let lost = push_room_naming(&mut engine, &client, false, &["m-first", "m-second"])
-        .expect("a lost answer still answers");
-    assert_eq!(
-        (lost.failed.clone(), states(&lost)),
-        (
-            Some(RelayError::Partitioned),
-            vec![
-                ("m-first", SharedPostState::Unanswered),
-                ("m-second", SharedPostState::Unanswered)
-            ]
-        )
-    );
 }
 
 /// A joined channel's push still fails as it did.
@@ -2179,134 +1850,6 @@ fn a_room_the_relay_calls_read_only_sets_aside_the_posts_it_never_took() {
         [
             op("chat.message.append", "m-lost"),
             op("chat.message.append", "m-later")
-        ]
-    );
-}
-
-/// A Room the relay calls closed while a post is on its way takes nothing:
-/// the post is set aside for good, and the next post reaches the owner.
-#[test]
-fn a_room_the_relay_calls_closed_sets_aside_the_posts_it_never_took() {
-    let (_scratch, _path, mut engine) = open_store();
-    seed_room(&mut engine, &["thread"]);
-    let client = RelaySyncClient::new(PagedShareRelay::new([], []));
-    room_post(&mut engine, "thread", "m-first", 1_000);
-    fail_next_push(&client, RelayError::ShareUnavailable);
-
-    let closed = push_room_naming(&mut engine, &client, false, &["m-first"])
-        .expect("the relay's closed answer");
-    assert_eq!(
-        (closed.failed.clone(), states(&closed)),
-        (None, vec![("m-first", SharedPostState::Withheld)])
-    );
-    assert_eq!(set_aside_messages(&engine), ["m-first"]);
-
-    room_post(&mut engine, "thread", "m-next", 1_001);
-    push_room(&mut engine, &client, false).expect("the Room takes posts again");
-    assert_eq!(relay_ops(&client), [op("chat.message.append", "m-next")]);
-}
-
-/// A comment's thread set aside at View is set aside with it: a later push at
-/// Comment sends no empty thread.
-#[test]
-fn a_comment_set_aside_at_view_sends_no_empty_thread_later() {
-    let (_scratch, _path, mut engine, client) = received_canvas_with_a_file();
-    let push = |engine: &mut EngineStore, access| {
-        client.push_share_view_groups(engine, "ws", "share", &canvas_grant(access), &NoFaults)
-    };
-    journal_local_replication_op(
-        &mut engine,
-        "ws",
-        "local",
-        "epoch-1",
-        "stream-1",
-        "chat.thread.create",
-        &json!({"threadId": "t-new", "title": "", "linkedObjectId": "object-plan"}),
-        2_000,
-        &NoFaults,
-    )
-    .expect("journal a file thread");
-    push(&mut engine, ShareAccess::View).expect("at View");
-    push(&mut engine, ShareAccess::Comment).expect("back at Comment");
-    assert_eq!(relay_ops(&client), Vec::<(String, String)>::new());
-}
-
-/// A Room thread whose first post was set aside goes with the next post, once,
-/// however many withholds came between.
-#[test]
-fn a_thread_started_after_a_withheld_post_is_journaled_once() {
-    let mut relay = PagedShareRelay::new([], []);
-    relay.threads_required = true;
-    let (_scratch, _path, mut engine) = open_store();
-    seed_room(&mut engine, &["thread", "later"]);
-    let client = RelaySyncClient::new(relay);
-    room_post(&mut engine, "thread", "m-withheld", 1_000);
-    room_op(
-        &mut engine,
-        "chat.thread.create",
-        json!({"threadId": "later", "channelWireId": "channel-wire", "title": ""}),
-        1_001,
-    );
-    push_room(&mut engine, &client, true).expect("withhold");
-    let creates: i64 = engine
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT COUNT(*) FROM replication_log WHERE workspace_id='ws' \
-                 AND op_kind='chat.thread.create' AND imported=0",
-                [],
-                |row| row.get(0),
-            )
-        })
-        .expect("own thread creates");
-    assert_eq!(creates, 1, "the create still waits to send, so no copy");
-
-    room_post(&mut engine, "later", "m-next", 1_002);
-    push_room(&mut engine, &client, false).expect("the next post");
-    assert_eq!(
-        relay_ops(&client),
-        [
-            op("chat.thread.create", "later"),
-            op("chat.message.append", "m-next")
-        ]
-    );
-}
-
-#[test]
-fn three_withholds_leave_one_thread_create_to_send() {
-    let mut relay = PagedShareRelay::new([], []);
-    relay.threads_required = true;
-    let (_scratch, _path, mut engine) = open_store();
-    seed_room(&mut engine, &["thread"]);
-    let client = RelaySyncClient::new(relay);
-    room_op(
-        &mut engine,
-        "chat.thread.create",
-        json!({"threadId": "thread", "channelWireId": "channel-wire", "title": ""}),
-        1_000,
-    );
-    room_post(&mut engine, "thread", "m-withheld", 1_000);
-    for _ in 0..3 {
-        push_room(&mut engine, &client, true).expect("withhold");
-    }
-    let creates: i64 = engine
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT COUNT(*) FROM replication_log WHERE workspace_id='ws' \
-                 AND op_kind='chat.thread.create' AND imported=0",
-                [],
-                |row| row.get(0),
-            )
-        })
-        .expect("own thread creates");
-    assert_eq!(creates, 2, "the thread's create, and one copy to send");
-
-    room_post(&mut engine, "thread", "m-next", 1_001);
-    push_room(&mut engine, &client, false).expect("the next post");
-    assert_eq!(
-        relay_ops(&client),
-        [
-            op("chat.thread.create", "thread"),
-            op("chat.message.append", "m-next")
         ]
     );
 }

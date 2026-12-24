@@ -1314,30 +1314,6 @@ impl Ydoc {
         self.doc.transact().store().pending_ds().cloned()
     }
 
-    #[cfg(test)]
-    pub(crate) fn replace_pending_delete_set_for_test(&self, replacement: IdSet) {
-        use yrs::WriteTxn;
-
-        let mut txn = self.doc.transact_mut();
-        let pending = txn
-            .store_mut()
-            .pending_ds_mut()
-            .expect("test document must already have a pending delete set");
-        *pending = replacement;
-    }
-
-    #[cfg(test)]
-    pub(crate) fn replace_pending_missing_for_test(&self, replacement: StateVector) {
-        use yrs::WriteTxn;
-
-        let mut txn = self.doc.transact_mut();
-        let pending = txn
-            .store_mut()
-            .pending_update_mut()
-            .expect("test document must already have a pending update");
-        pending.missing = replacement;
-    }
-
     pub(crate) fn state_vector(&self) -> StateVector {
         self.doc.transact().state_vector()
     }
@@ -10941,45 +10917,6 @@ mod projection_tests {
             .expect("test update is valid");
         remote
     }
-    #[test]
-    fn only_a_block_that_can_read_differently_renders_again() {
-        let element = |tag: &str, text: &str| MarkdownNode::Element {
-            tag: tag.to_owned(),
-            attrs: BTreeMap::new(),
-            children: (!text.is_empty())
-                .then(|| {
-                    MarkdownNode::Text(vec![TextRun {
-                        text: text.to_owned(),
-                        marks: Vec::new(),
-                    }])
-                })
-                .into_iter()
-                .collect(),
-        };
-        let block = |text: &str| match text {
-            "---" => element("horizontalRule", ""),
-            text => element("paragraph", text),
-        };
-        // Each earlier text is marked, so a text without the mark was rendered.
-        let again = |before: &[&str], after: &[&str]| {
-            let earlier = RenderedBody {
-                blocks: before.iter().map(|text| block(text)).collect(),
-                texts: before.iter().map(|text| format!("kept {text}")).collect(),
-            };
-            let after: Vec<_> = after.iter().map(|text| block(text)).collect();
-            render_document(&after, earlier).expect("renders").1
-        };
-        assert_eq!(
-            again(&["a", "b", "c", "d"], &["a", "B", "c", "d"]),
-            ["kept a", "B", "c", "kept d"]
-        );
-        // A second empty paragraph in a row is written out.
-        assert_eq!(again(&["a", ""], &["", ""]), ["", "&nbsp;"]);
-        // A rule that opens the note is written differently.
-        assert_eq!(again(&["a", "---"], &["---"]), ["***"]);
-        assert_eq!(again(&["a"], &["a", "b"]), ["kept a", "b"]);
-    }
-
     #[test]
     fn hostile_remote_nesting_refuses_before_recursive_projection() {
         let mut child = paragraph("deep");

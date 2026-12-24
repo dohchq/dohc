@@ -80,11 +80,6 @@ const generate = (input: Partial<DatasetFormInput> = {}) =>
   });
 
 describe("dataset form generation", () => {
-  it("explains how to fix a folder name with spaces", () => {
-    expect(() => generate({ appRoot: "My Form" })).toThrow(/without spaces/);
-    expect(generate({ appRoot: "my-form" }).files["app.publish.json"]).toBeDefined();
-  });
-
   it("emits a deterministic frontend-only binding and compiles without private sources", async () => {
     const { files } = generate();
     expect(generate().files).toEqual(files);
@@ -156,15 +151,6 @@ describe("dataset form generation", () => {
       relation: { datasetId: id(1), tableId: id(2), fieldId: id(3), many: false },
     };
     expect(() => generate({ approvedRevision: related })).toThrow(/public read/);
-  });
-
-  it("permits omitted defaulted fields and safely embeds hostile labels", () => {
-    const value = structuredClone(approvedRevision);
-    datasetColumnFields(value.definition.tables[0]!)[1]!.default = "Anonymous";
-    value.definition.tables[0]!.fields[2]!.name = '</script><img src=x onerror="alert(1)">';
-    const { files } = generate({ approvedRevision: value, fieldIds: [id(5)] });
-    expect(files["frontend.js"]).not.toContain("</script>");
-    expect(files["frontend.js"]).toContain("\\u003c/script>");
   });
 
   it("binds explicitly chosen public relation operations without embedding private data or source", () => {

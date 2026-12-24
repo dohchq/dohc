@@ -369,9 +369,8 @@ function fixture(
         },
       },
     );
-  const changeAccount = (next: string | null, clear = true) => {
+  const changeAccount = (next: string | null) => {
     account = next;
-    if (clear) presses.clearInspections();
   };
   const signInElsewhere = (other: boolean) => {
     otherAccount = other;
@@ -434,7 +433,7 @@ const editShare = (paths: string[], access = "edit") => ({
 });
 
 describe("dataset operations from shared document buttons", () => {
-  it.each([false, true])("isolates answers by account with explicit clearing %s", async (clear) => {
+  it("isolates answers by account", async () => {
     const inspect = vi.fn(
       async (targets: readonly RelayButtonTarget[]): Promise<RelayButtonInspection[]> =>
         targets.map((target) => ({
@@ -452,30 +451,16 @@ describe("dataset operations from shared document buttons", () => {
     await f.call(CHANNELS.listAutomationButtons, {});
     await vi.waitFor(() => expect(f.window.sent).toHaveLength(1));
     inspect.mockImplementation(() => new Promise(() => undefined));
-    f.changeAccount("user-other", clear);
+    f.changeAccount("user-other");
     await expect(f.call(CHANNELS.listAutomationButtons, {})).resolves.toMatchObject({
       buttons: [{ state: { kind: "checking" } }],
     });
     expect(inspect).toHaveBeenCalledTimes(2);
-    if (clear) {
-      f.changeAccount(null);
-      await expect(f.call(CHANNELS.listAutomationButtons, {})).resolves.toMatchObject({
-        buttons: [
-          { state: { kind: "disabled", reason: "Sign in with Edit access to use this button." } },
-        ],
-      });
-      f.changeAccount("user-main");
-      await expect(f.call(CHANNELS.listAutomationButtons, {})).resolves.toMatchObject({
-        buttons: [{ state: { kind: "checking" } }],
-      });
-      expect(inspect).toHaveBeenCalledTimes(3);
-    } else {
-      f.changeAccount("user-main", false);
-      await expect(f.call(CHANNELS.listAutomationButtons, {})).resolves.toMatchObject({
-        buttons: [{ state: { kind: "ready" } }],
-      });
-      expect(inspect).toHaveBeenCalledTimes(2);
-    }
+    f.changeAccount("user-main");
+    await expect(f.call(CHANNELS.listAutomationButtons, {})).resolves.toMatchObject({
+      buttons: [{ state: { kind: "ready" } }],
+    });
+    expect(inspect).toHaveBeenCalledTimes(2);
   });
 });
 

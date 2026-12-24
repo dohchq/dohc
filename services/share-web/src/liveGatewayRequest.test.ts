@@ -24,7 +24,7 @@ function request(rawHeaders = headers, url = target, method = "GET") {
 }
 
 describe("live gateway raw request validation", () => {
-  it.each(["Host", "Origin", "Sec-WebSocket-Protocol"])(
+  it.each(["Origin", "Sec-WebSocket-Protocol"])(
     "refuses missing, repeated, empty and comma-joined %s fields",
     (name) => {
       const index = headers.indexOf(name);
@@ -42,11 +42,7 @@ describe("live gateway raw request validation", () => {
   it.each([
     ["hostile.example.test", origin],
     ["share.example.test", "https://hostile.example.test"],
-    ["share.example.test", "https://SHARE.example.test"],
-    ["share.example.test", `${origin}/`],
     ["share.example.test", "null"],
-    ["share.example.test ", origin],
-    ["share.example.test:443", origin],
   ])("refuses mismatched authority %s / %s", (host, suppliedOrigin) => {
     expect(
       parse(

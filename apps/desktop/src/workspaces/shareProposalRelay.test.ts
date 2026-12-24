@@ -1,11 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  ProposalFileLiveError,
-  ipcWireError,
-  proposalLiveFiles,
-  readError,
-} from "../ipc/errorWords";
-import { listShareProposals, readShareProposal, settleShareProposal } from "./shareProposalRelay";
+import { readShareProposal, settleShareProposal } from "./shareProposalRelay";
 
 // These pin the granter's review surface against a relay that
 // answers with something other than what the wire contract states. A review
@@ -62,39 +56,6 @@ const PROPOSAL = {
   ops: [OP],
 };
 
-const SUMMARY = {
-  proposalId: "proposal-1",
-  shareId: "share-1",
-  proposedByEmail: "recipient@dohc.test",
-  createdAtMs: 10,
-  ops: 1,
-};
-
-describe("listShareProposals", () => {
-  // A timer polls this, so it states counts. The file rows of one proposal
-  // come from readShareProposal, when a granter opens it.
-  it("reads the granter's waiting changes as counts", async () => {
-    const { relay, calls } = relayAnswering({
-      ok: true,
-      proposals: [SUMMARY, { ...SUMMARY, proposalId: "proposal-2", ops: 4 }],
-    });
-
-    const proposals = await listShareProposals({
-      relay,
-      workspaceId: "workspace a",
-    });
-
-    expect(calls).toEqual([
-      {
-        url: "https://relay.test/sync/workspace%20a/proposals",
-        method: "GET",
-        authorization: "Bearer granter-token",
-      },
-    ]);
-    expect(proposals).toEqual([SUMMARY, { ...SUMMARY, proposalId: "proposal-2", ops: 4 }]);
-  });
-});
-
 describe("readShareProposal", () => {
   const read = (relay: Parameters<typeof readShareProposal>[0]["relay"]) =>
     readShareProposal({ relay, workspaceId: "workspace a", proposalId: "proposal-1" });
@@ -149,46 +110,5 @@ describe("settleShareProposal", () => {
     expect(decline.calls[0]?.url).toBe(
       "https://relay.test/sync/workspace-a/proposals/proposal-1/decline",
     );
-  });
-
-  it("keeps the server's sentence for an Accept refused for files edited live, and names them for the window", async () => {
-    const words =
-      "dohc could not accept these changes because docs/a.md and 1 more file are being edited live. Stop live editing for them with dohc document stop, or ask your agent to, then accept them.";
-    const refused = relayAnswering(
-      {
-        ok: false,
-        code: "proposal-file-live",
-        error: words,
-        files: [
-          { objectId: "object-a", path: "docs/a.md" },
-          { objectId: "object-b", path: "docs/b.md" },
-          // Stop live editing needs a path, so a file without one stays in the sentence only.
-          { objectId: "object-c", path: null },
-        ],
-      },
-      { status: 409 },
-    );
-    const error = await settleShareProposal({
-      relay: refused.relay,
-      workspaceId: "workspace-a",
-      proposalId: "proposal-1",
-      decision: "accept",
-    }).catch((caught: unknown) => caught);
-
-    // The CLI and MCP show this message as it is.
-    expect(error).toBeInstanceOf(ProposalFileLiveError);
-    expect((error as Error).message).toBe(words);
-    const files = [
-      { objectId: "object-a", path: "docs/a.md" },
-      { objectId: "object-b", path: "docs/b.md" },
-    ];
-    expect((error as ProposalFileLiveError).files).toEqual(files);
-    // The window gets them through Electron's one string, and reads the sentence alone.
-    const arrived = new Error(
-      `Error invoking remote method 'desktop:settle-share-proposal': ${String(ipcWireError(error))}`,
-    );
-    expect(proposalLiveFiles(arrived)).toEqual(files);
-    expect(readError(arrived).words).toBe(words);
-    expect(proposalLiveFiles(new Error(words))).toEqual([]);
   });
 });

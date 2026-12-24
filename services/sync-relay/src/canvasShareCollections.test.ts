@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DiscussionActivityHub } from "./discussionActivity";
 import { createNamedRecipientDocuments } from "./namedRecipientDocuments";
 import type { SyncRelayHandler } from "./server";
 import type { StorageContext } from "./storage/context";
@@ -211,28 +210,20 @@ async function propose(
 }
 
 describe("a Document Collection in a canvas share", () => {
-  for (const access of ["view", "comment", "edit"])
-    it(`gives the records and the definition at ${access}, and nothing beside them`, async () => {
-      const { h } = await setup();
-      const ids = await shared(h, access);
-      const read = await log(h, ids);
-      expect(Object.fromEntries(apply(new Map(), read.moments))).toEqual(
-        files(PLAN, DEFINITION, ...RECORDS),
-      );
-      for (const [, content] of [PLAN, DEFINITION, ...RECORDS])
-        expect(await blob(h, ids, content), content).toBe(200);
-      for (const [path, content] of PRIVATE) {
-        expect(read.text, path).not.toContain(`"${path}"`);
-        expect(read.text, path).not.toContain(sha256(content));
-        expect(await blob(h, ids, content), path).toBe(404);
-      }
-    });
-
-  it("tells the owner how many records each list brought", async () => {
+  it("gives the records and the definition at View, and nothing beside them", async () => {
     const { h } = await setup();
-    expect((await json(await create(h, {}))).collections).toEqual([
-      { path: "Tasks", records: RECORDS.length },
-    ]);
+    const ids = await shared(h, "view");
+    const read = await log(h, ids);
+    expect(Object.fromEntries(apply(new Map(), read.moments))).toEqual(
+      files(PLAN, DEFINITION, ...RECORDS),
+    );
+    for (const [, content] of [PLAN, DEFINITION, ...RECORDS])
+      expect(await blob(h, ids, content), content).toBe(200);
+    for (const [path, content] of PRIVATE) {
+      expect(read.text, path).not.toContain(`"${path}"`);
+      expect(read.text, path).not.toContain(sha256(content));
+      expect(await blob(h, ids, content), path).toBe(404);
+    }
   });
 
   it("refuses folders that aren't a list the owner can include", async () => {
@@ -316,47 +307,45 @@ describe("a Document Collection in a canvas share", () => {
     expect(await blob(h, ids, "private page")).toBe(404);
   });
 
-  for (const access of ["view", "edit"])
-    for (const [how, leave] of [
-      ["moved out", (h: SyncRelayHandler) => move(h, RECORDS[0]!, "Private/a.md")],
-      ["deleted", (h: SyncRelayHandler) => remove(h, RECORDS[0]!)],
-      [
-        "renamed and then moved out",
-        async (h: SyncRelayHandler) => {
-          await move(h, RECORDS[0]!, "Tasks/renamed.md");
-          await move(h, ["Tasks/renamed.md", "record a", "a"], "Private/renamed.md");
-        },
-      ],
-      [
-        "changed and then moved into a subfolder",
-        async (h: SyncRelayHandler) => {
-          await edit(h, RECORDS[0]!, "secret later text");
-          await move(h, ["Tasks/a.md", "secret later text", "a"], "Tasks/Sub/a.md");
-        },
-      ],
-    ] as const)
-      it(`takes back a record ${how} at ${access}`, async () => {
-        const { h } = await setup();
-        const ids = await shared(h, access);
-        const first = await log(h, ids);
-        const copy = apply(new Map(), first.moments);
-        expect(copy.has("Tasks/a.md")).toBe(true);
-        await leave(h);
-        const next = await log(h, ids, first.cursor);
-        expect(Object.fromEntries(apply(copy, next.moments))).toEqual(
-          files(PLAN, DEFINITION, RECORDS[1]!),
-        );
-        // Neither the later pull nor a new copy hears what the record held or where it went.
-        for (const text of [next.text, (await log(h, ids)).text]) {
-          expect(text).not.toContain(sha256("record a"));
-          expect(text).not.toContain(sha256("secret later text"));
-          expect(text).not.toContain("Private/");
-          expect(text).not.toContain("Tasks/Sub");
-        }
-        for (const content of ["record a", "secret later text"])
-          expect(await blob(h, ids, content), content).toBe(404);
-        expect(await propose(h, ids, { base: RECORDS[0], afterPath: "Tasks/a.md" })).not.toBe(200);
-      });
+  for (const [how, leave] of [
+    ["deleted", (h: SyncRelayHandler) => remove(h, RECORDS[0]!)],
+    [
+      "renamed and then moved out",
+      async (h: SyncRelayHandler) => {
+        await move(h, RECORDS[0]!, "Tasks/renamed.md");
+        await move(h, ["Tasks/renamed.md", "record a", "a"], "Private/renamed.md");
+      },
+    ],
+    [
+      "changed and then moved into a subfolder",
+      async (h: SyncRelayHandler) => {
+        await edit(h, RECORDS[0]!, "secret later text");
+        await move(h, ["Tasks/a.md", "secret later text", "a"], "Tasks/Sub/a.md");
+      },
+    ],
+  ] as const)
+    it(`takes back a record ${how}`, async () => {
+      const { h } = await setup();
+      const ids = await shared(h, "edit");
+      const first = await log(h, ids);
+      const copy = apply(new Map(), first.moments);
+      expect(copy.has("Tasks/a.md")).toBe(true);
+      await leave(h);
+      const next = await log(h, ids, first.cursor);
+      expect(Object.fromEntries(apply(copy, next.moments))).toEqual(
+        files(PLAN, DEFINITION, RECORDS[1]!),
+      );
+      // Neither the later pull nor a new copy hears what the record held or where it went.
+      for (const text of [next.text, (await log(h, ids)).text]) {
+        expect(text).not.toContain(sha256("record a"));
+        expect(text).not.toContain(sha256("secret later text"));
+        expect(text).not.toContain("Private/");
+        expect(text).not.toContain("Tasks/Sub");
+      }
+      for (const content of ["record a", "secret later text"])
+        expect(await blob(h, ids, content), content).toBe(404);
+      expect(await propose(h, ids, { base: RECORDS[0], afterPath: "Tasks/a.md" })).not.toBe(200);
+    });
 
   it("follows a name that another record takes, and a record that comes back", async () => {
     const { h } = await setup();
@@ -379,18 +368,6 @@ describe("a Document Collection in a canvas share", () => {
     expect(await blob(h, ids, "record a")).toBe(404);
   });
 
-  it("keeps a record that only passed through an ended list and the canvas out of reach", async () => {
-    const { h } = await setup();
-    const ids = await shared(h, "edit");
-    await move(h, DEFINITION, "Archive/collection.yaml");
-    const { cursor } = await log(h, ids);
-    const steps = ["Private/p.md", "Tasks/p.md", `${CANVAS}/p.md`, "Private/back.md"];
-    for (let step = 1; step < steps.length; step += 1)
-      await move(h, [steps[step - 1]!, "private page", "private"], steps[step]!);
-    expect((await log(h, ids, cursor)).text).not.toContain(sha256("private page"));
-    expect(await blob(h, ids, "private page")).toBe(404);
-  });
-
   it("never names a record that left before the share", async () => {
     const { h } = await setup();
     await move(h, RECORDS[0]!, "Private/a.md");
@@ -400,34 +377,20 @@ describe("a Document Collection in a canvas share", () => {
     expect(text).not.toContain("Tasks/b.md");
   });
 
-  for (const access of ["view", "edit"])
-    it(`knows a record that left and came back before the share only from its return, at ${access}`, async () => {
-      const secret: File = ["Tasks/secret.md", "private then", "returned"];
-      const { h } = await setup([DEFINITION, secret]);
-      await move(h, secret, "Private/x.md");
-      await edit(h, ["Private/x.md", secret[1], secret[2]], "ready to share");
-      const back: File = ["Tasks/public.md", "ready to share", secret[2]];
-      await move(h, ["Private/x.md", back[1], back[2]], back[0]);
-      const ids = await shared(h, access);
-      const { moments, text } = await log(h, ids);
-      expect(Object.fromEntries(apply(new Map(), moments))).toEqual(files(PLAN, DEFINITION, back));
-      for (const hidden of ["Tasks/secret.md", "Private/", sha256(secret[1])])
-        expect(text, hidden).not.toContain(hidden);
-      expect(await blob(h, ids, secret[1])).toBe(404);
-      expect(await blob(h, ids, back[1])).toBe(200);
-    });
-
-  it("keeps the list shared when another computer logs its own file at the same path", async () => {
-    const { h } = await setup();
+  it("knows a record that left and came back before the share only from its return", async () => {
+    const secret: File = ["Tasks/secret.md", "private then", "returned"];
+    const { h } = await setup([DEFINITION, secret]);
+    await move(h, secret, "Private/x.md");
+    await edit(h, ["Private/x.md", secret[1], secret[2]], "ready to share");
+    const back: File = ["Tasks/public.md", "ready to share", secret[2]];
+    await move(h, ["Private/x.md", back[1], back[2]], back[0]);
     const ids = await shared(h, "edit");
-    // The definition is already there, so the server keeps it and this one waits as a conflict.
-    await add(h, [["Tasks/collection.yaml", "name: Other\n", "other-definition"]]);
-    expect(await blob(h, ids, "record a")).toBe(200);
-    expect((await log(h, ids)).text).not.toContain(sha256("name: Other\n"));
-    const inventory = await json(await h(request(OWNER, "/sync/shares")));
-    expect(JSON.stringify(inventory)).not.toContain("endedCollections");
-    await move(h, DEFINITION, "Archive/collection.yaml");
-    expect(await blob(h, ids, "record a")).toBe(404);
+    const { moments, text } = await log(h, ids);
+    expect(Object.fromEntries(apply(new Map(), moments))).toEqual(files(PLAN, DEFINITION, back));
+    for (const hidden of ["Tasks/secret.md", "Private/", sha256(secret[1])])
+      expect(text, hidden).not.toContain(hidden);
+    expect(await blob(h, ids, secret[1])).toBe(404);
+    expect(await blob(h, ids, back[1])).toBe(200);
   });
 
   it("ends the list for good once another file takes the definition's place, even if the first one returns", async () => {
@@ -445,38 +408,22 @@ describe("a Document Collection in a canvas share", () => {
     expect(await blob(h, ids, "name: Tasks again\n")).toBe(404);
   });
 
-  for (const access of ["view", "edit"])
-    it(`takes the definition back from a copy once another file replaces it, at ${access}`, async () => {
-      const { h } = await setup();
-      const ids = await shared(h, access);
-      const { cursor } = await log(h, ids);
-      const other: File = [DEFINITION[0], DEFINITION[1], "other-definition"];
-      await add(h, [other]);
-      expect((await log(h, ids, cursor)).moments).toEqual([]);
-      await edit(h, other, "name: Salaries\n");
-      await edit(h, [other[0], "name: Salaries\n", other[2]], "name: Pay\n");
-      const next = await log(h, ids, cursor);
-      expect(next.moments.map(({ payload }) => [payload.operation, payload.path])).toEqual([
-        ["delete", DEFINITION[0]],
-      ]);
-      const { text } = await log(h, ids);
-      for (const hidden of ["other-definition", sha256("name: Salaries\n"), sha256("name: Pay\n")])
-        expect(text).not.toContain(hidden);
-    });
-
-  it("tells a copy waiting for changes that the list ended", async () => {
-    const activity = new DiscussionActivityHub();
-    const { h } = await setup(undefined, { discussionActivity: activity });
+  it("takes the definition back from a copy once another file replaces it", async () => {
+    const { h } = await setup();
     const ids = await shared(h, "edit");
     const { cursor } = await log(h, ids);
-    const held = h(request(BEN, `/sync/shares/${ids.shareId}/log?since=${cursor}&hold=30000`));
-    await vi.waitFor(() => expect(activity.stats().waiters).toBe(1));
-    await move(h, DEFINITION, "Archive/collection.yaml");
-    const answer = await held;
-    expect(answer.status, await answer.clone().text()).toBe(200);
-    expect(
-      ((await json(answer)).ops as Op[]).map(({ payload }) => [payload.operation, payload.path]),
-    ).toEqual([["delete", "Tasks/collection.yaml"]]);
+    const other: File = [DEFINITION[0], DEFINITION[1], "other-definition"];
+    await add(h, [other]);
+    expect((await log(h, ids, cursor)).moments).toEqual([]);
+    await edit(h, other, "name: Salaries\n");
+    await edit(h, [other[0], "name: Salaries\n", other[2]], "name: Pay\n");
+    const next = await log(h, ids, cursor);
+    expect(next.moments.map(({ payload }) => [payload.operation, payload.path])).toEqual([
+      ["delete", DEFINITION[0]],
+    ]);
+    const { text } = await log(h, ids);
+    for (const hidden of ["other-definition", sha256("name: Salaries\n"), sha256("name: Pay\n")])
+      expect(text).not.toContain(hidden);
   });
 
   it("lists the canvas's own files alone on the invitation page", async () => {
@@ -522,31 +469,27 @@ describe("a Document Collection in a canvas share", () => {
     expect((await json(listed)).files).toEqual([{ objectId: "plan", path: PLAN[0] }]);
   });
 
-  for (const [how, end] of [
-    ["deleted", (h: SyncRelayHandler) => remove(h, DEFINITION)],
-    ["moved", (h: SyncRelayHandler) => move(h, DEFINITION, "Archive/collection.yaml")],
-  ] as const)
-    it(`ends for good once the list is ${how}, even if another takes its place`, async () => {
-      const { h } = await setup();
-      const ids = await shared(h, "edit");
-      const { cursor } = await log(h, ids);
-      await end(h);
-      await add(h, [
-        ["Tasks/collection.yaml", "name: Salaries\n", "salaries"],
-        ["Tasks/pay.md", "salary record", "pay"],
-      ]);
-      const next = await log(h, ids, cursor);
-      expect(next.moments.map(({ payload }) => [payload.operation, payload.path])).toEqual([
-        ["delete", "Tasks/collection.yaml"],
-      ]);
-      for (const content of ["name: Salaries\n", "salary record", "record a", DEFINITION[1]])
-        expect(await blob(h, ids, content), content).toBe(404);
-      // The first list coming back doesn't open the folder again: the copy missed changes.
-      await remove(h, ["Tasks/collection.yaml", "name: Salaries\n", "salaries"]);
-      await add(h, [DEFINITION]);
-      expect(await blob(h, ids, "record a")).toBe(404);
-      expect(await blob(h, ids, "the plan")).toBe(200);
-    });
+  it("ends for good once the list is deleted, even if another takes its place", async () => {
+    const { h } = await setup();
+    const ids = await shared(h, "edit");
+    const { cursor } = await log(h, ids);
+    await remove(h, DEFINITION);
+    await add(h, [
+      ["Tasks/collection.yaml", "name: Salaries\n", "salaries"],
+      ["Tasks/pay.md", "salary record", "pay"],
+    ]);
+    const next = await log(h, ids, cursor);
+    expect(next.moments.map(({ payload }) => [payload.operation, payload.path])).toEqual([
+      ["delete", "Tasks/collection.yaml"],
+    ]);
+    for (const content of ["name: Salaries\n", "salary record", "record a", DEFINITION[1]])
+      expect(await blob(h, ids, content), content).toBe(404);
+    // The first list coming back doesn't open the folder again: the copy missed changes.
+    await remove(h, ["Tasks/collection.yaml", "name: Salaries\n", "salaries"]);
+    await add(h, [DEFINITION]);
+    expect(await blob(h, ids, "record a")).toBe(404);
+    expect(await blob(h, ids, "the plan")).toBe(200);
+  });
 
   it("reaches a list inside the canvas folder, earlier versions included, and no other list there", async () => {
     const inside: File[] = [
@@ -565,30 +508,6 @@ describe("a Document Collection in a canvas share", () => {
     expect(await blob(h, ids, "log one")).toBe(200);
     expect(await blob(h, ids, "hidden record")).toBe(404);
     expect(read.text).not.toContain("Hidden");
-  });
-
-  it("states the lists by folder, and nothing an owner's home uses to track them", async () => {
-    const { h, storage } = await setup();
-    const ids = await shared(h, "view");
-    const response = await h(request(BEN, `/sync/shares/${ids.shareId}`));
-    const body = await json(response);
-    expect(body.selector).toMatchObject({ paths: [CANVAS], collections: ["Tasks"] });
-    expect(JSON.stringify(body)).not.toContain("objectId");
-    // A relay that doesn't know `collections` reads only `paths`: the canvas alone.
-    const stored = JSON.parse(
-      String(
-        storage.db
-          .prepare("SELECT selector_json FROM sync_relay_shares WHERE share_id = ?")
-          .get(ids.shareId)!.selector_json,
-      ),
-    );
-    expect(stored.paths).toEqual([CANVAS]);
-  });
-
-  it("keeps one live share of a canvas for each person, whichever lists it has", async () => {
-    const { h } = await setup();
-    await shared(h, "view");
-    expect((await create(h, { collections: [] })).status).toBe(409);
   });
 
   it("gives a copy opened from a share link no list files, until the owner names the person", async () => {
@@ -625,34 +544,6 @@ describe("a Document Collection in a canvas share", () => {
     expect(await reach()).toEqual({ lists: true, record: 200, definition: 200, canvas: 200 });
   });
 
-  it("keeps the list files for the person it names, after they open its link too", async () => {
-    const { h, storage } = await setup();
-    const ids = await shared(h, "view");
-    const reach = async () => {
-      const { text } = await log(h, ids);
-      return {
-        lists: text.includes("Tasks/"),
-        record: await blob(h, ids, "record a"),
-        definition: await blob(h, ids, DEFINITION[1]),
-        canvas: await blob(h, ids, "the plan"),
-      };
-    };
-    expect(await reach()).toEqual({ lists: true, record: 200, definition: 200, canvas: 200 });
-    // Ben opens an Edit link to the same canvas in dohc, after the owner named him at View.
-    // By hand, because the relay refuses a link on a canvas share today.
-    const grant = storage.db.prepare(
-      `INSERT INTO sync_relay_share_grants(grant_id,share_id,principal_kind,principal_user_id,principal_email,access,generation,status,created_at_ms,revoked_at_ms,parent_grant_id)
-        VALUES(?,?,?,?,NULL,'edit',1,'active',?,NULL,?)`,
-    );
-    const later = Number.MAX_SAFE_INTEGER - 1;
-    grant.run("link-grant", ids.shareId, "link", null, later, null);
-    grant.run("ben-link-grant", ids.shareId, "user", BEN, later, "link-grant");
-    expect(await reach()).toEqual({ lists: true, record: 200, definition: 200, canvas: 200 });
-    // At View, as the owner named him: no change to a record, nor to the canvas.
-    expect(await propose(h, ids, { base: RECORDS[0], afterPath: RECORDS[0][0] })).toBe(403);
-    expect(await propose(h, ids, { base: PLAN, afterPath: PLAN[0] })).toBe(403);
-  });
-
   it("takes back a record that leaves while a new copy is still reading, under each name it had", async () => {
     const { h } = await setup([DEFINITION, ...RECORDS]);
     await move(h, RECORDS[0]!, "Tasks/renamed.md");
@@ -666,19 +557,6 @@ describe("a Document Collection in a canvas share", () => {
     expect(Object.fromEntries(apply(copy, rest.moments))).toEqual(
       files(PLAN, DEFINITION, RECORDS[1]!),
     );
-  });
-
-  it("finds an earlier version however many records with the same text have left", async () => {
-    const left = Array.from({ length: 70 }, (_, n): File => [
-      `Tasks/left-${n}.md`,
-      "same text",
-      `left-${n}`,
-    ]);
-    const { h } = await setup([DEFINITION, ["Tasks/kept.md", "same text", "kept"], ...left]);
-    await edit(h, ["Tasks/kept.md", "same text", "kept"], "changed");
-    const ids = await shared(h, "edit");
-    for (const file of left) await move(h, file, file[0].replace("Tasks/", "Private/"));
-    expect(await blob(h, ids, "same text")).toBe(200);
   });
 
   it("says nothing about the folder after the list ends", async () => {

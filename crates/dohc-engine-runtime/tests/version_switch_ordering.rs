@@ -484,26 +484,6 @@ async fn a_folder_with_a_file_dohc_holds_keeps_the_write_waiting() {
     assert_eq!(pending_switch_jobs(&fixture.database, "plans"), 1);
 }
 
-/// As a terminal keeps the folder it is in.
-#[cfg(windows)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_folder_another_program_is_in_leaves_its_file_missing() {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    const SHARE_READ_WRITE: u32 = 0x1 | 0x2;
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    let fixture = folder_to_file("ws-folder-in-use").await;
-    let inside = std::fs::OpenOptions::new()
-        .read(true)
-        .share_mode(SHARE_READ_WRITE)
-        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
-        .open(fixture.plans())
-        .expect("sit in the folder");
-    let switched = fixture.switch(Arc::new(NoFaults)).await;
-    fixture.assert_folder_stays(switched).await;
-    drop(inside);
-    fixture.assert_finishes().await;
-}
-
 // A link never clears a folder. Windows gets a junction, which needs no
 // privilege to make.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

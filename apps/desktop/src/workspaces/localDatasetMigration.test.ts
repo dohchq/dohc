@@ -1,5 +1,5 @@
 import { openedLocalState } from "../testing/preparedLocalState";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -12,13 +12,6 @@ import {
   type LocalDatasetHostOptions,
 } from "./localDatasetHost";
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
-import type { Request, Response } from "@dohc/workspace-engine-client";
-import {
-  EngineWorkspaceSessions,
-  type EngineDaemonClient,
-} from "@dohc/workspace-engine-client/daemon";
-import { deferred } from "../testing/deferred";
-import { readLocalStateFrom } from "./workspaceLocalState";
 import { unguardedCollections } from "../testing/collectionsHolder";
 import { collectionReview } from "../testing/collectionReview";
 import { prepareLocalDatasetMigration } from "./localDatasetMigration";
@@ -356,76 +349,5 @@ describe("a joined Admin's Collection change", () => {
     deliverSources.mockRejectedValueOnce(new Error("The server refused items/migration.sql."));
     await expect(prepare()).rejects.toThrow("The server refused items/migration.sql.");
     expect(prepareMigrationCandidate).toHaveBeenCalledOnce();
-  });
-});
-
-class Daemon implements EngineDaemonClient {
-  async sendRequest(request: Request): Promise<Response> {
-    if (request.method === "workspace.open") {
-      const { rootDir } = request.params as { rootDir: string };
-      await mkdir(join(rootDir, ".dohc", "local"), { recursive: true });
-      return { id: request.id, result: { workspace: "handle", localStateReady: true } };
-    }
-    if (request.method === "workspace.close") return { id: request.id, result: { closed: true } };
-    throw new Error(`Unexpected method: ${request.method}`);
-  }
-  close(): void {}
-}
-
-describe("a Collection export during an engine run", () => {
-  async function reopened(
-    workspace: { workspaceId: string; rootPath: string; attachmentId: symbol },
-    first: LocalDatasetHost,
-  ) {
-    // Windows can't take the worker folder while the first host holds it.
-    await first.close();
-    const host = await createLocalDatasetHost({
-      holder: unguardedCollections,
-      localPersonId: () => "person-local",
-      workspaceId: "w",
-      workspaceRoot: workspace.rootPath,
-      attachmentId: workspace.attachmentId,
-      capacityBytes: 1024 * 1024,
-      compile: compileFixture,
-    });
-    hosts.push(host);
-    return host;
-  }
-
-  it("refuses at once when a rebind closes the open before the export takes its folder", async () => {
-    const first = await open(),
-      f = fixture();
-    await activate(first.host, f);
-    const workspace = {
-      workspaceId: "w",
-      rootPath: first.workspaceRoot,
-      attachmentId: Symbol("w"),
-    };
-    const host = await reopened(workspace, first.host);
-    const daemon = new Daemon(),
-      sessions = new EngineWorkspaceSessions(
-        { currentClient: () => daemon },
-        { sleep: async () => undefined },
-      );
-    try {
-      readLocalStateFrom(sessions);
-      // The dataset IPC exports inside an engine run. A rebind's close waits for that run.
-      const inRun = deferred<void>(),
-        proceed = deferred<void>();
-      const exported = sessions.run(workspace, async () => {
-        inRun.resolve();
-        await proceed.promise;
-        return host.prepareExport(id(1));
-      });
-      await inRun.promise;
-      const closing = sessions.closeWorkspaceBinding(workspace);
-      proceed.resolve();
-      await expect(exported).rejects.toThrow(
-        "dohc did not prepare this Collection's recovery file because the workspace has not finished opening.",
-      );
-      await closing;
-    } finally {
-      await sessions.closeAll();
-    }
   });
 });

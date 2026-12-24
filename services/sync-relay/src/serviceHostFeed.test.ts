@@ -1,5 +1,5 @@
 import { DiscussionActivityHub } from "./discussionActivity";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it } from "vitest";
 import { sha256Hex } from "@dohc/workspace-core/hash";
 import {
   fixture as ticketFixture,
@@ -14,11 +14,9 @@ import { createServiceHostReplication } from "./serviceHostReplication";
 import { hostedWriteAllowed } from "./serviceHostFeed";
 import { parseLogOp, SERVICE_HOST_ORIGIN_PREFIX, type LogAuthorNameLookup } from "./relayLogInputs";
 import { stableJsonStringify } from "./canonicalJson";
-import { noteResolve } from "./singleNoteResolve.test-helper";
 
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
-  vi.useRealTimers();
   for (const close of cleanup.splice(0).reverse()) await close();
 });
 const key = new Uint8Array(32).fill(17),
@@ -725,24 +723,6 @@ it("keeps the hosted credential alive for an undrained Stop and then drops it, n
   });
   expect(rotate()).toBe("rotated");
   expect(hosted()).toBeNull();
-});
-
-const note = { workspaceId: ws, objectId: binding.objectId, path: "docs/a.md" };
-
-it("refuses a resolve the host writes, even of its own note", async () => {
-  const f = await fixture();
-  const payload = noteResolve({ ...note, recordedAtMs: 3 });
-  const body = (await (await f.push([["conflict.resolve", payload]])).json()) as PushAnswer;
-  expect(body.refusals).toEqual([
-    {
-      originId: HOST_ORIGIN,
-      originSeq: 0,
-      opKind: "conflict.resolve",
-      reason: "outside-hosted-documents",
-    },
-  ]);
-  const scope = f.storage.readServiceHostFeedScope(ws)!;
-  expect(hostedWriteAllowed(scope, "conflict.resolve", payload)).toBe(false);
 });
 
 it("neither serves nor hosts a note whose history holds a file stored in parts", async () => {

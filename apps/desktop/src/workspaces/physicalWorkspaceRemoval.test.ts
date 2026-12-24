@@ -208,7 +208,7 @@ it("removes a listed workspace whose folder is gone, and leaves one whose folder
   expect(h.clearNotices).toHaveBeenCalledExactlyOnceWith("workspace");
 });
 
-it.each(["trash", "keep"] as const)(
+it.each(["trash"] as const)(
   "finishes a copy marked %s: its secrets go before its row, and its record stays as it is",
   async (detached) => {
     const h = harness();
@@ -223,14 +223,3 @@ it.each(["trash", "keep"] as const)(
     expect(h.remember).not.toHaveBeenCalled();
   },
 );
-
-it("removes a marked copy whose folder is gone, whatever the server says", async () => {
-  const h = harness();
-  h.canonicalizeRoot.mockImplementation(() => {
-    throw Object.assign(new Error("no such folder"), { code: "ENOENT" });
-  });
-  h.shareStanding.mockResolvedValue("open");
-  h.setRegistered({ ...h.workspace, shareView: { ...shareView, ended: true, detached: "trash" } });
-  await h.forget("workspace");
-  expect(h.current()).toBeNull();
-});

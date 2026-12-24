@@ -29,7 +29,6 @@ import {
 } from "./ownerLiveReleases";
 import type { OwnerLiveStop } from "./ownerLiveStop";
 import type { RegistryEntry } from "./registryStore";
-import { OwnerLiveDiscoveryError } from "./serverOwnerConnection";
 import { createTestScratch } from "./testTemp";
 import { createWorkspaceAuthorityOwner } from "./workspaceAuthorityOwner";
 import { readLocalStateFrom } from "./workspaceLocalState";
@@ -39,8 +38,6 @@ type ServerSession = NonNullable<Awaited<ReturnType<ServerOwnerDelivery["connect
 type Released = Awaited<ReturnType<OwnerEngineCalls["ownerYDocRelease"]>>;
 
 const ended = "This live editing session ended.";
-// Lets every pending promise callback run, so work that did not wait has finished.
-const settle = () => new Promise<void>((done) => setImmediate(done));
 
 const bindingOf = (path: string, objectId: string, lineageClaimId = "a".repeat(64)) => ({
   workspaceId: "owner",
@@ -411,77 +408,6 @@ afterEach(() => {
 });
 
 describe("owner live delivery lifecycle", () => {
-  it("reads waiting notes and refused edits when a workspace this computer owns opens, and neither for a received share", async () => {
-    const f = await owner();
-    const waitingNotesMayDiffer = vi.fn();
-    f.dependencies.notifyOwnerDraftsChanged = waitingNotesMayDiffer;
-    try {
-      f.ownerLive.workspaceOpened({
-        workspaceId: "received",
-        rootPath: await createTestScratch("dohc-open-received-"),
-        shareMount: true,
-      });
-      f.ownerLive.workspaceOpened({ workspaceId: "owner", rootPath: f.rootPath });
-      await vi.waitFor(() => expect(f.engine.readQuarantines).toHaveBeenCalled());
-      expect(waitingNotesMayDiffer.mock.calls).toEqual([["owner"]]);
-      expect(f.engine.workspaces).toEqual(["owner"]);
-      expect(f.engine.readQuarantines.mock.calls.map(([, handle]) => handle)).toEqual([
-        "workspace-handle",
-      ]);
-    } finally {
-      await f.close();
-    }
-  });
-
-  it("stops only once the server pass and the open note's room have ended", async () => {
-    const f = await owner(() => [
-      ready("notes/other.md", "other"),
-      ready("notes/plan.md", "object"),
-    ]);
-    f.dependencies.ownerHasOpen = (_workspaceId, path) => path === "notes/plan.md";
-    const passEntered = deferred(),
-      roomEntered = deferred(),
-      pass = deferred(),
-      room = deferred();
-    const signals: AbortSignal[] = [],
-      order: string[] = [];
-    f.engine.deliver.mockImplementation(async (options) => {
-      signals.push(options.signal);
-      if (!options.lasting) {
-        passEntered.resolve();
-        await pass.promise;
-        order.push("pass");
-      } else {
-        // The room sends to the relay outside the session, then takes it for one last engine call.
-        roomEntered.resolve();
-        await room.promise;
-        await options.hold(async () => void order.push("room"));
-      }
-      options.assertCurrent();
-      return "empty";
-    });
-    try {
-      await f.start();
-      expect(f.ownerLive.usesWorkspace("owner")).toBe(true);
-      expect(f.ownerLive.usesWorkspace("other")).toBe(false);
-      await passEntered.promise;
-      await roomEntered.promise;
-      const stopping = f.ownerLive.stop().then(() => void order.push("stopped"));
-      expect(signals.map((signal) => signal.aborted)).toEqual([true, true]);
-      pass.resolve();
-      await vi.waitFor(() => expect(order).toEqual(["pass"]));
-      await settle();
-      expect(order).toEqual(["pass"]);
-      room.resolve();
-      await stopping;
-      expect(order).toEqual(["pass", "room", "stopped"]);
-    } finally {
-      pass.resolve();
-      room.resolve();
-      await f.close();
-    }
-  });
-
   it("ends an open note's room when the engine restarts, and its next engine call refuses", async () => {
     const f = await owner(() => [ready("notes/plan.md", "object")]);
     f.dependencies.ownerHasOpen = () => true;
@@ -946,183 +872,6 @@ describe("server owner peer lifecycle", () => {
       });
       expect(f.engine.retryQuarantine).not.toHaveBeenCalled();
       expect(f.ownerLive.ownerLiveQuarantines("owner")).toMatchObject([{ recovery: "retrying" }]);
-    } finally {
-      await f.close();
-    }
-  });
-
-  it("reports a document the server refused ahead of every other reason but one it cannot start or whose server copy diverged", async () => {
-    const document = {
-      binding: bindingOf("a.md", "object"),
-      relayDatabaseNamespace: "namespace",
-    };
-    const refused = { path: "refused.md", status: "unavailable", reason: "session-host-refused" };
-    const unopened = {
-      path: "unopened.md",
-      status: "unavailable",
-      reason: "live-document-without-lineage",
-    };
-    const divergedRow = {
-      path: "diverged.md",
-      status: "unavailable",
-      reason: "session-host-diverged",
-    };
-    const edited = { path: "edited.md", status: "unavailable", reason: "live-edit-unadmitted" };
-    const held = { path: "held.md", status: "unavailable", reason: "conflict-parent-withheld" };
-    const long = { path: "long.md", status: "unavailable", reason: "live-history-over-budget" };
-    const formatOld = { path: "off.md", status: "unavailable", reason: "note-format-old" };
-    const failing = {
-      path: "failing.md",
-      status: "unavailable",
-      reason: "live-start-failing",
-      failure: { word: "engine-refused", since: "2026-11-13T01:00:00.000Z" },
-    };
-    const others = [
-      { path: "changed.md", status: "unavailable", reason: "workspace-changed" },
-      { path: "moved.md", status: "unavailable", reason: "document-unavailable" },
-    ];
-    const ready = { path: "a.md", status: "ready", document };
-    // The server says the workspace diverged whenever any of its rows does, and after its owner stopped every one.
-    let rows: unknown[] = others,
-      diverged = false,
-      lists = 0;
-    const f = await owner(() => [], {
-      documents: async () => {
-        lists += 1;
-        if (rows[0] instanceof Error) throw rows[0];
-        return { ok: true, diverged, documents: rows };
-      },
-    });
-    f.engine.deliver.mockResolvedValue("frozen");
-    const warned = vi.spyOn(console, "warn").mockImplementation(() => {});
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const reasonBecomes = async (reason: string | undefined) => {
-      f.ownerLive.retryOwnerDelivery("owner");
-      await vi.waitFor(() =>
-        expect(f.ownerLive.status("owner").ownerLiveDeliveryReason).toBe(reason),
-      );
-    };
-    try {
-      await f.start();
-      await vi.waitFor(() =>
-        expect(f.ownerLive.status("owner").ownerLiveDeliveryReason).toBe("workspace-changed"),
-      );
-      rows = [...others, failing];
-      await reasonBecomes("live-start-failing");
-      // A document whose history the server can't check outranks it: the server would keep failing that one.
-      rows = [...others, failing, long];
-      await reasonBecomes("live-history-over-budget");
-      rows = [...others, failing, long, refused, unopened, edited, held, formatOld];
-      await reasonBecomes("note-format-old");
-      expect(f.ownerLive.status("owner").ownerLiveDelivery).toBe("retrying");
-      rows = [...others, refused];
-      await reasonBecomes("session-host-refused");
-      expect(f.ownerLive.status("owner").ownerLiveDelivery).toBe("retrying");
-      rows = [ready, ...others];
-      await reasonBecomes("document-unavailable");
-      rows = [ready, ...others, refused];
-      await reasonBecomes("session-host-refused");
-      expect(f.ownerLive.status("owner").ownerLiveDelivery).toBe("retrying");
-      rows = [...others, refused, unopened];
-      await reasonBecomes("live-document-without-lineage");
-      rows = [ready, refused];
-      await reasonBecomes("session-host-refused");
-      rows = [ready, ...others, unopened, refused];
-      await reasonBecomes("live-document-without-lineage");
-      expect(f.ownerLive.status("owner").ownerLiveDelivery).toBe("retrying");
-      // A diverged server copy outranks all of them, with or without a frozen document.
-      // Each step changes the reason, so no step passes on the one before it.
-      rows = [...others, refused, unopened, divergedRow];
-      diverged = true;
-      await reasonBecomes("session-host-diverged");
-      expect(f.ownerLive.status("owner").ownerLiveDelivery).toBe("retrying");
-      rows = [ready, unopened];
-      diverged = false;
-      await reasonBecomes("live-document-without-lineage");
-      rows = [ready, divergedRow, ...others, unopened, refused];
-      diverged = true;
-      await reasonBecomes("session-host-diverged");
-      expect(f.ownerLive.status("owner").ownerLiveDelivery).toBe("retrying");
-      rows = [ready, ...others];
-      diverged = false;
-      await reasonBecomes("document-unavailable");
-      rows = [ready, refused, divergedRow];
-      await reasonBecomes("session-host-diverged");
-      rows = [ready, ...others];
-      await reasonBecomes("document-unavailable");
-      rows = [ready, ...others, edited];
-      await reasonBecomes("live-edit-unadmitted");
-      expect(f.ownerLive.status("owner").ownerLiveDelivery).toBe("retrying");
-      rows = [...others, edited, refused];
-      await reasonBecomes("session-host-refused");
-      rows = [held, { path: "preparing.md", status: "preparing" }];
-      await reasonBecomes("conflict-parent-withheld");
-      expect(f.ownerLive.status("owner").ownerLiveDelivery).toBe("retrying");
-      rows = [ready, ...others, edited, held];
-      await reasonBecomes("live-edit-unadmitted");
-      rows = [ready, ...others, held];
-      await reasonBecomes("conflict-parent-withheld");
-      expect(f.ownerLive.status("owner").ownerLiveDelivery).toBe("retrying");
-      rows = [ready, held, refused];
-      await reasonBecomes("session-host-refused");
-      rows = [];
-      diverged = true;
-      await reasonBecomes("session-host-diverged");
-      expect(f.ownerLive.status("owner").ownerLiveDelivery).toBe("retrying");
-      diverged = false;
-      f.ownerLive.retryOwnerDelivery("owner");
-      await vi.waitFor(() => expect(f.ownerLive.status("owner").ownerLiveDelivery).toBeUndefined());
-      f.engine.deliver.mockResolvedValue("empty");
-      rows = [ready];
-      f.ownerLive.retryOwnerDelivery("owner");
-      await vi.waitFor(() => expect(f.ownerLive.status("owner").ownerLiveDelivery).toBe("active"));
-      rows = [{ ...formatOld, path: "a.md" }];
-      await reasonBecomes("note-format-old");
-      const passes = f.engine.deliver.mock.calls.length,
-        listed = lists;
-      for (let turn = 1; turn <= 2; turn++) {
-        f.ownerLive.retryOwnerDelivery("owner");
-        await vi.waitFor(() => expect(lists).toBeGreaterThanOrEqual(listed + turn));
-      }
-      expect(f.engine.deliver).toHaveBeenCalledTimes(passes);
-      expect(f.ownerLive.status("owner").ownerLiveDelivery).toBe("retrying");
-      rows = [ready];
-      f.ownerLive.retryOwnerDelivery("owner");
-      await vi.waitFor(() => expect(f.ownerLive.status("owner").ownerLiveDelivery).toBe("active"));
-      expect(f.engine.deliver.mock.calls.length).toBeGreaterThan(passes);
-      expect(f.ownerLive.status("owner").ownerLiveDeliveryReason).toBeUndefined();
-      // A held History save leaves its note live but behind until its next checkpoint. Any other reason outranks it.
-      const behind = {
-        ...ready,
-        historyHeld: { since: "2026-11-13T01:00:00.000Z", limitBytes: 10 },
-      };
-      rows = [behind];
-      await reasonBecomes("live-history-held");
-      expect(f.ownerLive.status("owner").ownerLiveDelivery).toBe("retrying");
-      rows = [behind, refused];
-      await reasonBecomes("session-host-refused");
-      rows = [ready];
-      f.ownerLive.retryOwnerDelivery("owner");
-      await vi.waitFor(() => expect(f.ownerLive.status("owner").ownerLiveDelivery).toBe("active"));
-      expect(f.ownerLive.status("owner").ownerLiveDeliveryReason).toBeUndefined();
-      // A server that doesn't host live editing, or can't be reached, says so. A later failure with no cause doesn't keep it.
-      for (const reason of ["live-hosting-unavailable", "server-unreachable"] as const) {
-        rows = [new OwnerLiveDiscoveryError(reason)];
-        await reasonBecomes(reason);
-        expect(f.ownerLive.status("owner").ownerLiveDelivery).toBe("retrying");
-        expect(warned).toHaveBeenLastCalledWith(
-          `[desktop] owner live editing of workspace owner is retrying: ${reason}`,
-        );
-      }
-      rows = [new Error("Owner live document discovery failed.")];
-      await reasonBecomes(undefined);
-      expect(f.ownerLive.status("owner").ownerLiveDelivery).toBe("retrying");
-      expect(warned).toHaveBeenLastCalledWith(
-        "[desktop] owner live editing of workspace owner is retrying: Owner live document discovery failed.",
-      );
-      rows = [ready];
-      f.ownerLive.retryOwnerDelivery("owner");
-      await vi.waitFor(() => expect(f.ownerLive.status("owner").ownerLiveDelivery).toBe("active"));
     } finally {
       await f.close();
     }

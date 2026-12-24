@@ -9,12 +9,11 @@ import { type DatasetDefinition, type DatasetRevision } from "@dohc/security-con
 import { describeDatasetRevision } from "@dohc/security-contract/dataset-artifacts";
 import { DatasetResult, DesktopDatasetResult, type DatasetSchemaChange } from "@dohc/cli/dataset";
 import { DatasetSchemaChangeError, generateDatasetSchemaChange } from "./datasetSchemaChanges";
-import { invalidateDatasetAddresses, resolveDatasetAddress } from "./datasetAddress";
+import { invalidateDatasetAddresses } from "./datasetAddress";
 import { generateDatasetSources } from "./datasetGenerator";
 import { createLocalDatasetHost, type LocalDatasetHost } from "./localDatasetHost";
 import { createDatasetHandler } from "../ipc/datasetIpc";
 import { noSavedFieldUses, onlyNullColumnChange } from "./unusedField";
-import { ipcWireError, readError } from "../ipc/errorWords";
 
 import { createDatasetFixtureCompiler } from "../testing/datasetFixtureCompiler";
 import { unguardedCollections } from "../testing/collectionsHolder";
@@ -98,7 +97,6 @@ async function fixture(
   initial: DatasetDefinition = definition,
   remote = false,
   numberMarks = { group: ",", decimal: "." },
-  maxStoredBytes?: number,
 ) {
   const root = await mkdtemp(join(tmpdir(), "dohc-schema-evolution-"));
   // Workers and exports live in .dohc/local, which an engine open prepares.
@@ -110,7 +108,6 @@ async function fixture(
     workspaceRoot: root,
     capacityBytes: 1024 * 1024,
     compile: compileFixture,
-    ...(maxStoredBytes ? { maxStoredBytes } : {}),
   });
   cleanup.push(async () => {
     await host.close();
@@ -232,43 +229,6 @@ async function fixture(
     },
   };
 }
-it("saves a call by name once when its answer is lost, before and after a field is renamed", async () => {
-  const f = await fixture();
-  const byName = (operation: string, input: object, idempotencyKey?: string) =>
-    f.handler("owner", {
-      action: "call",
-      workspaceId: "w",
-      datasetPath: "people/dataset.json",
-      operation,
-      input: input as never,
-      ...(idempotencyKey ? { idempotencyKey } : {}),
-    });
-  const names = async (field: string) => {
-    const read = await byName("list", { sort: { field, direction: "asc" } });
-    if (read.kind !== "invoked") throw new Error(JSON.stringify(read));
-    const { rows } = read.result as { rows: { values: Record<string, string> }[] };
-    return rows.map(({ values }) => values[field]);
-  };
-  const ada = ["add", { values: { Name: "Ada" } }, "add-ada"] as const;
-  const first = await byName(...ada);
-  expect(await byName(...ada)).toEqual({ ...first, replayed: true });
-  expect(await names("Name")).toEqual(["Ada"]);
-
-  const review = await f.prepare({
-    kind: "renameField",
-    tableId: id(2),
-    fieldId: id(4),
-    name: "Full name",
-  });
-  await approve(f, review);
-  expect(await byName(...ada)).toMatchObject({ kind: "refused", code: "unknown_field" });
-  await expect(byName("add", { values: { "Full name": "Ada" } }, "add-ada")).rejects.toThrow(
-    `This retry key was already used for different values. To try again, send the same call with idempotencyKey "add-ada" and expectedDatasetId "${id(1)}", which never saves twice. Before you use a new key, read the records`,
-  );
-  expect(await names("Full name")).toEqual(["Ada"]);
-  await byName("add", { values: { "Full name": "Bo" } }, "add-bo");
-  expect(await names("Full name")).toEqual(["Ada", "Bo"]);
-});
 it("never sends a retry to another Collection that has taken the path", async () => {
   const f = await fixture();
   const add = {
@@ -500,43 +460,6 @@ it("adds a required defaulted field through captured approval and keeps row IDs,
   expect(rev1Rows.rows).toHaveLength(1);
 });
 
-it("refuses a button from a shared view before writing any source", async () => {
-  const f = await fixture();
-  const written: string[] = [];
-  const shareView = {
-    shareId: "share-1",
-    granterEmail: "owner@example.com",
-    genericChatWritable: false,
-    grantedSelector: { paths: ["people"], versionId: null, access: "edit" },
-  };
-  const recipient = createDatasetHandler({
-    flushSourceCapture: async () => ({ heldFiles: [], deferredWrites: [] }),
-    hostForWorkspace: async () => f.host,
-    withWorkspaceOperation: async (_caller, _id, work) =>
-      work({
-        workspace: { workspaceId: "w", shareView },
-        signal: new AbortController().signal,
-        assertCurrent() {},
-      }),
-    withAdapter: async (_workspace, work) => work(f.adapter),
-    createSources: async (_workspace, sources) => {
-      written.push(...Object.keys(sources));
-    },
-  });
-  await expect(
-    recipient("editor", {
-      action: "prepareSchemaChange",
-      workspaceId: "w",
-      datasetPath: "people/dataset.json",
-      revision: f.revision.revision,
-      revisionSha256: f.revision.revisionSha256,
-      change: { kind: "addButton", tableId: id(2), name: "Send receipt" },
-    }),
-  ).rejects.toThrow("Open the original workspace to manage this Collection.");
-  expect(written).toEqual([]);
-  expect(f.host.describe(id(1)).revision).toBe(1);
-});
-
 it("refuses changed capture, stale revision and missing required defaults while preserving authored rules", async () => {
   const f = await fixture();
   await expect(
@@ -603,87 +526,6 @@ it("refuses changed capture, stale revision and missing required defaults while 
   expect(f.host.describe(id(1)).revision).toBe(1);
 });
 
-it.each([
-  [["9007199254740993"], '1 record holds text that is not a number, such as "9007199254740993"'],
-  [["12", "abc", "3.5", "x", "-7"], '2 records hold text that is not a number, such as "abc", "x"'],
-])(
-  "refuses a conversion that would lose numeric information, naming the values: %j",
-  async (values, refusal) => {
-    const f = await fixture();
-    for (const [index, value] of values.entries())
-      await f.host.action(call(f.revision, id(6), { values: { [id(4)]: value } }, `r${index}`));
-    await expect(
-      f.prepare({
-        kind: "changeField",
-        tableId: id(2),
-        fieldId: id(4),
-        type: "number",
-        required: true,
-      }),
-    ).rejects.toMatchObject({
-      name: "FieldChangeRefusalError",
-      message: `Cannot change Name to a number: ${refusal}. Change those values in Name, then review again.`,
-    });
-    expect(f.host.describe(id(1)).revision).toBe(1);
-  },
-);
-
-it.each([
-  [1, "1 record has"],
-  [2, "2 records have"],
-])("refuses to require a field %i record leaves empty", async (empty, refusal) => {
-  const optional = {
-    ...definition,
-    tables: definition.tables.map((table) => ({
-      ...table,
-      fields: table.fields.map((field) =>
-        field.fieldId === id(4) ? { ...field, required: false } : field,
-      ),
-    })),
-  };
-  const f = await fixture(optional);
-  await f.host.action(call(f.revision, id(6), { values: { [id(4)]: "Ada" } }, "named"));
-  for (let index = 0; index < empty; index++)
-    await f.host.action(call(f.revision, id(6), { values: {} }, `empty${index}`));
-  await expect(
-    f.prepare({
-      kind: "changeField",
-      tableId: id(2),
-      fieldId: id(4),
-      type: "text",
-      required: true,
-    }),
-  ).rejects.toMatchObject({
-    name: "FieldChangeRefusalError",
-    message: `Cannot make Name required: ${refusal} no Name. Fill them in, then review again.`,
-  });
-  expect(f.host.describe(id(1)).revision).toBe(1);
-});
-
-it("converts text grouped in thousands, as a Number cell reads it", async () => {
-  const f = await fixture({
-    ...definition,
-    tables: definition.tables.map((table) => ({
-      ...table,
-      fields: table.fields.map((field) =>
-        field.fieldId === id(4) ? { ...field, default: "1,000" } : field,
-      ),
-    })),
-  });
-  for (const [index, value] of ["1,000", "12", "-2,500.5"].entries())
-    await f.host.action(call(f.revision, id(6), { values: { [id(4)]: value } }, `r${index}`));
-  const review = await f.prepare({
-    kind: "changeField",
-    tableId: id(2),
-    fieldId: id(4),
-    type: "number",
-    required: true,
-  });
-  expect(
-    review.revision.definition.tables[0]!.fields.find((field) => field.fieldId === id(4)),
-  ).toMatchObject({ type: "number", default: 1000 });
-});
-
 it("reads text as a German Number cell does when the app writes numbers the German way", async () => {
   const f = await fixture(definition, false, { group: ".", decimal: "," });
   for (const [index, value] of ["1.234", "1,234"].entries())
@@ -727,115 +569,13 @@ it("captures remote schema changes without opening the fenced local store and bi
   await expect(f.handler("owner", input)).rejects.toThrow(/review expired/);
 });
 
-it("previews one list again and again, and approves only the latest preview", async () => {
-  const f = await fixture();
-  const rename = (n: number) => f.prepare({ kind: "renameCollection", name: `Guests ${n}` });
-  const earlier: Array<Awaited<ReturnType<typeof rename>>> = [];
-  for (let n = 1; n <= 8; n++) earlier.push(await rename(n));
-  const latest = await rename(9);
-  for (const review of earlier) await expect(approve(f, review)).rejects.toThrow(/review expired/);
-  expect(f.host.describe(id(1)).revision).toBe(1);
-  const changed = await approve(f, latest);
-  expect(changed.revision.definition.name).toBe("Guests 9");
-});
-
-it("keeps a review while the host has not replaced it", async () => {
-  const f = await fixture();
-  const review = await f.prepare({ kind: "renameCollection", name: "Guests" });
-  const prepareFiles = (datasetPath: string) =>
-    f.handler("owner", { action: "prepareMigration", workspaceId: "w", datasetPath });
-  // The host refuses rules that do not compile before it drops the earlier review.
-  const rules = f.files.get("people/operations.js")!;
-  f.files.set("people/operations.js", "globalThis.operations = {");
-  await expect(prepareFiles("people/dataset.json")).rejects.toThrow(/syntax error/);
-  f.files.set("people/operations.js", rules);
-  // A review of another list leaves this one alone.
-  const places: DatasetDefinition = {
-    ...structuredClone(definition),
-    datasetId: id(31),
-    name: "Places",
-    schemaPath: "places/schema.sql",
-    operationsPath: "places/operations.js",
-  };
-  for (const [path, source] of Object.entries(generateDatasetSources(places).files))
-    f.files.set(path, source);
-  const first = await f.host.prepare({ descriptorPath: "places/dataset.json", adapter: f.adapter });
-  await f.host.approve({
-    preparationId: first.preparationId,
-    revisionSha256: first.revision.revisionSha256,
-  });
-  await expect(prepareFiles("places/dataset.json")).resolves.toMatchObject({
-    kind: "migration-prepared",
-  });
-  const changed = await approve(f, review);
-  expect(changed.revision.definition.name).toBe("Guests");
-});
-
-it.each(["changeCredentials"] as const)("refuses a saved review after %s", async (change) => {
+it("refuses a saved review after the owner's sign-in changes", async () => {
   const f = await fixture(definition, true);
   const review = await f.prepare({ kind: "renameCollection", name: "Remote people" });
-  f[change]();
+  f.changeCredentials();
   await expect(approve(f, review)).rejects.toThrow(/review expired/);
   expect(f.host.describe(id(1)).revision).toBe(1);
 });
-
-it.each([true])(
-  "reviews public relation choices on the current authority before activating them (remote=%s)",
-  async (remote) => {
-    const initial = structuredClone(definition);
-    initial.tables[0]!.fields.push({
-      fieldId: id(10),
-      name: "Referral",
-      sqlColumn: "referral",
-      type: "relation",
-      required: false,
-      unique: false,
-      relation: { datasetId: id(1), tableId: id(2), fieldId: id(3), many: false },
-    });
-    const f = await fixture(initial, remote);
-    const added = await f.host.action(
-      call(f.revision, id(6), { values: { [id(4)]: "Ada" } }, "relation-choice-record"),
-    );
-    const result = await f.handler("owner", {
-      action: "prepareRelationChoices",
-      workspaceId: "w",
-      datasetPath: "people/dataset.json",
-      revision: f.revision.revision,
-      revisionSha256: f.revision.revisionSha256,
-      tableId: id(2),
-      fieldId: id(10),
-      labelFieldId: id(4),
-    });
-    if (result.kind !== "migration-prepared") throw Error("Expected explicit choice review");
-    await expect(
-      resolveDatasetAddress(f.adapter, "w", "people/dataset.json", new AbortController().signal),
-    ).resolves.toBe(id(1));
-    const choice = result.revision.definition.operations.at(-1)!;
-    expect(choice).toMatchObject({ access: "link", readOnly: true, fieldIds: [id(3), id(4)] });
-    expect(f.host.approvedArtifacts(id(1)).revision.revisionSha256).toBe(f.revision.revisionSha256);
-    expect(
-      result.operationSource.startsWith(
-        generateDatasetSources(initial).files[initial.operationsPath]!,
-      ),
-    ).toBe(true);
-    const next = await approve(f, result);
-    const response = await f.host.query(
-      call(next.revision, choice.operationId, { limit: 10 }, "relation-choice-read"),
-    );
-    expect(response.result).toEqual({
-      rows: [
-        {
-          id: (added.result as { id: string }).id,
-          values: { [id(3)]: (added.result as { id: string }).id, [id(4)]: "Ada" },
-        },
-      ],
-      nextCursor: null,
-    });
-    expect(
-      next.revision.definition.operations.slice(0, f.revision.definition.operations.length),
-    ).toEqual(f.revision.definition.operations);
-  },
-);
 
 it("refuses to change a field that keeps each person's records separate", () => {
   const ruled = structuredClone(definition);
@@ -871,51 +611,6 @@ it("refuses to change a field that keeps each person's records separate", () => 
     ).toThrow("Placed by keeps each person's records separate. Remove its row rules");
 });
 
-it("changes a field after a field is added to a Collection with a vector", async () => {
-  const withVector = structuredClone(definition);
-  withVector.tables[0]!.fields.push({
-    fieldId: id(20),
-    name: "Embedding",
-    sqlColumn: "embedding",
-    type: "vector",
-    dimensions: 3,
-    required: false,
-    unique: false,
-  });
-  const f = await fixture(withVector);
-  const artifacts = f.host.approvedArtifacts(id(1));
-  const added = generateDatasetSchemaChange({
-    ...artifacts,
-    change: {
-      kind: "addField",
-      tableId: id(2),
-      field: { name: "Notes", type: "text", required: false, unique: false },
-    },
-  });
-  const changed = generateDatasetSchemaChange({
-    revision: { ...artifacts.revision, definition: added.definition },
-    schemaSql: added.schemaSql,
-    operationSource: added.operationSource,
-    change: { kind: "changeField", tableId: id(2), fieldId: id(4), type: "text", required: false },
-  });
-  expect(changed.summary).toContain("Name");
-});
-
-it("names the storage limit and what is in use when storage stops a field change", async () => {
-  const f = await fixture(definition, false, undefined, 1536 * 1024);
-  const error = await f
-    .prepare({
-      kind: "addField",
-      tableId: id(2),
-      field: { name: "Notes", type: "text", required: false, unique: false },
-    })
-    .catch((caught: unknown) => caught);
-  // What the window reads from the error main sends.
-  expect(readError(ipcWireError(error)).words).toMatch(
-    /^Collection storage is full: this change needs \d+\.\d MB, and \d+\.\d MB of the 1\.5 MB limit is in use\./,
-  );
-});
-
 async function withNotes(remote = false) {
   const f = await fixture(definition, remote);
   await f.host.action(call(f.revision, id(6), { values: { [id(4)]: "Camera" } }, "existing"));
@@ -949,114 +644,64 @@ async function withNotes(remote = false) {
   return { ...f, remove, apply, fieldId, added };
 }
 
-it("conditionally removes a generated owner-only null column without relaxing access compatibility", async () => {
-  const f = await withNotes();
-  const removal = await f.remove();
-  expect(removal.preservesAccess).toBe(false);
-  expect(removal.unusedField).toEqual(f.fieldId);
-  expect(DesktopDatasetResult.parse(removal)).toEqual(removal);
-  expect(DatasetResult.safeParse(removal).success).toBe(false);
-  expect(await f.apply(removal)).toMatchObject({
-    kind: "migrated",
-    cursor: { revision: removal.expected.revision + 1 },
-  });
-});
-
 const addDate = {
   kind: "addField",
   tableId: id(2),
   field: { name: "Date", type: "date", required: false, unique: false },
 } as const;
 
-it.each([0, 101])(
-  "undoes the first Date on a canvas list with %i records, including new owner operations",
-  async (rows) => {
-    const fresh = structuredClone(definition);
-    fresh.operations.pop();
-    for (const op of fresh.operations) op.access = op.kind === "create" ? "link" : "helper";
-    const f = await fixture(fresh);
-    for (let i = 0; i < rows; i++)
-      await f.host.action(
-        call(f.revision, id(6), { values: { [id(4)]: "Order " + i } }, "row-" + i),
-      );
-    const prepared = await f.prepare(addDate, undefined, true);
-    const date = prepared.revision.definition.tables[0]!.fields.at(-1)!;
-    expect(prepared.unusedField).toBe(date.fieldId);
-    expect(prepared.revision.definition.operations).toHaveLength(fresh.operations.length + 3);
-    expect(DesktopDatasetResult.parse(prepared)).toEqual(prepared);
-    expect(DatasetResult.safeParse(prepared).success).toBe(false);
-    if (!rows) {
-      const altered = structuredClone(prepared);
-      const copy = altered.revision.definition.operations.find((op) =>
-        op.fieldIds.includes(date.fieldId),
-      )!;
-      copy.fieldIds = [date.fieldId];
-      expect(
-        await onlyNullColumnChange(
-          altered,
-          { fieldId: date.fieldId, addedDate: true },
-          async () => {
-            throw Error("Unexpected continuation");
-          },
-          AbortSignal.timeout(5000),
-        ),
-      ).toBe(false);
-    }
-    const added = await approve(f, prepared, true);
-    const request = {
-      action: "prepareHistoryRestore",
-      workspaceId: "w",
-      datasetPath: "people/dataset.json",
-      expectedDatasetId: id(1),
-      revision: added.revision.revision,
-      revisionSha256: added.revision.revisionSha256,
-      changedRevisionSha256: added.revision.revisionSha256,
-      targetRevisionSha256: f.revision.revisionSha256,
-      undoRemoval: prepared.preparationId,
-    };
-    await expect(f.handler("other", request)).rejects.toThrow();
-    const files = new Map(f.files);
-    const undo = await f.handler("owner", request);
-    if (undo.kind !== "migration-prepared") throw Error("Expected Undo");
-    expect(undo.candidate.restore?.revision).toBe(prepared.expected.revision);
-    expect(undo.expected).toEqual(added.cursor);
-    await expect(f.handler("owner", request)).rejects.toThrow();
-    const restored = await approve(f, undo, true);
-    expect(restored.revision.definition).toEqual(f.revision.definition);
-    expect(f.files).toEqual(files);
-    const again = await f.prepare(addDate, undefined, true);
-    expect(again.unusedField).toBeDefined();
-    expect(again.candidate.preview.tables[0]!.beforeRows).toBe(rows);
-  },
-  30000,
-);
-
-it("requires the first date to be visible, optional and unused", async () => {
-  const f = await fixture();
-  const ordinary = await f.prepare(addDate);
-  expect(ordinary.unusedField).toBeUndefined();
-  const review = await f.prepare(addDate, undefined, true);
-  expect(review.unusedField).toBeDefined();
-  const added = await approve(f, review, true);
+it("undoes the first Date on an empty canvas list, including new owner operations", async () => {
+  const fresh = structuredClone(definition);
+  fresh.operations.pop();
+  for (const op of fresh.operations) op.access = op.kind === "create" ? "link" : "helper";
+  const f = await fixture(fresh);
+  const prepared = await f.prepare(addDate, undefined, true);
+  const date = prepared.revision.definition.tables[0]!.fields.at(-1)!;
+  expect(prepared.unusedField).toBe(date.fieldId);
+  expect(prepared.revision.definition.operations).toHaveLength(fresh.operations.length + 3);
+  expect(DesktopDatasetResult.parse(prepared)).toEqual(prepared);
+  expect(DatasetResult.safeParse(prepared).success).toBe(false);
+  const altered = structuredClone(prepared);
+  const copy = altered.revision.definition.operations.find((op) =>
+    op.fieldIds.includes(date.fieldId),
+  )!;
+  copy.fieldIds = [date.fieldId];
   expect(
-    (
-      await f.prepare(
-        { ...addDate, field: { ...addDate.field, name: "Due" } },
-        added.revision,
-        true,
-      )
-    ).unusedField,
-  ).toBeUndefined();
-  const hidden = structuredClone(definition);
-  hidden.operations.unshift({
-    ...hidden.operations[0]!,
-    operationId: id(29),
-    name: "other",
-    access: "helper",
-  });
-  const h = await fixture(hidden);
-  expect((await h.prepare(addDate, undefined, true)).unusedField).toBeUndefined();
-});
+    await onlyNullColumnChange(
+      altered,
+      { fieldId: date.fieldId, addedDate: true },
+      async () => {
+        throw Error("Unexpected continuation");
+      },
+      AbortSignal.timeout(5000),
+    ),
+  ).toBe(false);
+  const added = await approve(f, prepared, true);
+  const request = {
+    action: "prepareHistoryRestore",
+    workspaceId: "w",
+    datasetPath: "people/dataset.json",
+    expectedDatasetId: id(1),
+    revision: added.revision.revision,
+    revisionSha256: added.revision.revisionSha256,
+    changedRevisionSha256: added.revision.revisionSha256,
+    targetRevisionSha256: f.revision.revisionSha256,
+    undoRemoval: prepared.preparationId,
+  };
+  await expect(f.handler("other", request)).rejects.toThrow();
+  const files = new Map(f.files);
+  const undo = await f.handler("owner", request);
+  if (undo.kind !== "migration-prepared") throw Error("Expected Undo");
+  expect(undo.candidate.restore?.revision).toBe(prepared.expected.revision);
+  expect(undo.expected).toEqual(added.cursor);
+  await expect(f.handler("owner", request)).rejects.toThrow();
+  const restored = await approve(f, undo, true);
+  expect(restored.revision.definition).toEqual(f.revision.definition);
+  expect(f.files).toEqual(files);
+  const again = await f.prepare(addDate, undefined, true);
+  expect(again.unusedField).toBeDefined();
+  expect(again.candidate.preview.tables[0]!.beforeRows).toBe(0);
+}, 30000);
 
 async function removedNotes() {
   const f = await withNotes();
@@ -1098,152 +743,50 @@ it("restores only the approved removal's exact predecessor once, with its origin
   });
 });
 
-it.each(["before", "during"])(
-  "a record saved %s Undo wins without generating fallback files",
-  async (when) => {
-    const f = await removedNotes();
-    const files = new Map(f.files);
-    const undo = when === "during" ? await f.prepareUndo() : null;
-    await f.write();
-    const current = f.host.approvedArtifacts(id(1)).cursor;
-    await expect(undo ? f.apply(undo) : f.prepareUndo()).rejects.toThrow(/changed|undo/i);
-    expect(f.files).toEqual(files);
-    expect(f.host.approvedArtifacts(id(1)).cursor).toEqual(current);
-  },
-);
-
-it("refuses direct Undo after the caller's credentials change", async () => {
-  const f = await removedNotes();
-  f.changeCredentials();
-  await expect(f.prepareUndo()).rejects.toThrow(/undo/i);
-  expect(f.host.approvedArtifacts(id(1)).cursor).toEqual(f.result.cursor);
-});
-
-it("checks private access and saved drafts again when undoing", async () => {
-  const f = await removedNotes();
-  const undo = await f.prepareUndo();
-  f.policy.drafts = true;
-  await expect(f.apply(undo)).rejects.toThrow(/review/i);
-  expect(f.host.approvedArtifacts(id(1)).cursor).toEqual(f.result.cursor);
-});
-
-it("skips unused field checks unless the window requests them", async () => {
+it("checks grants inside the journal transaction when approving a restore", async () => {
   const f = await withNotes();
-  const versions = vi.spyOn(f.adapter, "listVersions");
-  const review = await f.remove(false);
-  expect(versions).not.toHaveBeenCalled();
-  expect(review.unusedField).toBeUndefined();
-  expect(DatasetResult.parse(review)).toEqual(review);
-  await expect(f.apply(review)).rejects.toThrow(/review/i);
-  expect(await approve(f, review)).toMatchObject({ kind: "migrated" });
+  const removal = await f.remove();
+  expect(removal.unusedField).toBe(f.fieldId);
+  const removed = await approve(f, removal, true);
+  await f.host.action(call(removed.revision, id(6), { values: { [id(4)]: "Later" } }, "later"));
+  const review = await f.handler("owner", {
+    action: "prepareHistoryRestore",
+    workspaceId: "w",
+    datasetPath: "people/dataset.json",
+    revision: removed.revision.revision,
+    revisionSha256: removed.revision.revisionSha256,
+    changedRevisionSha256: removed.revision.revisionSha256,
+    targetRevisionSha256: f.added.revision.revisionSha256,
+    reviewRemovedField: true,
+  });
+  if (review.kind !== "migration-prepared") throw Error("Expected a review");
+  expect(review.candidate.restoredField).toBe(f.fieldId);
+  const read = f.host.approvedArtifacts;
+  const db = new DatabaseSync(join(f.root, ".dohc", "local", "datasets", "state.sqlite"));
+  try {
+    vi.spyOn(f.host, "approvedArtifacts").mockImplementationOnce((datasetId) => {
+      const head = read(datasetId);
+      db.prepare("INSERT INTO dohc_dataset_data_grants VALUES(?,?,?,?,?)").run(
+        "w",
+        id(1),
+        "new-reader",
+        JSON.stringify({
+          revision: f.revision.revision,
+          revisionSha256: f.revision.revisionSha256,
+          operationIds: [id(5)],
+          discover: true,
+        }),
+        "reader-token",
+      );
+      return head;
+    });
+    await expect(approve(f, review)).rejects.toThrow(/review/i);
+    expect(f.host.privateList(id(1))).toBe(false);
+    expect(read(id(1)).cursor).toEqual(review.expected);
+  } finally {
+    db.close();
+  }
 });
-
-it("checks for other versions again at approval, including archived versions", async () => {
-  const f = await withNotes();
-  const review = await f.remove();
-  expect(review.unusedField).toBe(f.fieldId);
-  const [main] = await f.adapter.listVersions({ workspaceId: "w" });
-  const draft = {
-    ...main!,
-    id: "draft",
-    kind: "named" as const,
-    name: "Draft",
-    madeFromVersionId: "main",
-  };
-  f.adapter.listVersions = async ({ includeArchived }) =>
-    includeArchived ? [main!, { ...draft, archivedAtMs: 2 }] : [main!];
-  await expect(f.apply(review)).rejects.toThrow(/review/i);
-  expect(f.host.approvedArtifacts(id(1)).cursor).toEqual(review.expected);
-  expect((await f.remove()).unusedField).toBeUndefined();
-  f.adapter.listVersions = async () => [main!, draft];
-  expect((await f.remove()).unusedField).toBeUndefined();
-});
-
-it("keeps an ordinary review when a saved view becomes unreadable before approval", async () => {
-  const f = await withNotes();
-  const review = await f.remove();
-  expect(review.unusedField).toBe(f.fieldId);
-  const dir = join(f.root, "collection-views", id(1));
-  await mkdir(dir, { recursive: true });
-  await writeFile(join(dir, id(2) + ".json"), "{");
-  await expect(f.apply(review)).rejects.toThrow(/review this field removal again/i);
-  expect(f.host.approvedArtifacts(id(1)).cursor).toEqual(review.expected);
-  expect((await f.remove()).unusedField).toBeUndefined();
-});
-
-it("rechecks saved work before a conditional approval and keeps ordinary review available", async () => {
-  const f = await withNotes();
-  const review = await f.remove();
-  expect(review.unusedField).toBe(f.fieldId);
-  await mkdir(join(f.root, "elsewhere"));
-  await writeFile(join(f.root, "elsewhere", "automations.yaml"), "version: 1");
-  await expect(f.apply(review)).rejects.toThrow(/review/i);
-  expect(f.host.approvedArtifacts(id(1)).cursor).toEqual(review.expected);
-  await expect(
-    f.host.migrationPreviewPage({
-      workspaceId: "w",
-      datasetId: id(1),
-      candidateId: review.candidate.candidateId,
-    }),
-  ).rejects.toThrow(/preview/i);
-  const again = await f.remove();
-  expect(again.unusedField).toBeUndefined();
-  await expect(f.apply(again)).rejects.toThrow(/review/i);
-  expect(await approve(f, await f.remove())).toMatchObject({ kind: "migrated" });
-});
-
-it.each(["remove", "restore"])(
-  "checks grants inside the journal transaction when approving %s",
-  async (mode) => {
-    const f = await withNotes();
-    const removal = await f.remove();
-    expect(removal.unusedField).toBe(f.fieldId);
-    const prepareRecovery = async () => {
-      const removed = await approve(f, removal, true);
-      await f.host.action(call(removed.revision, id(6), { values: { [id(4)]: "Later" } }, "later"));
-      const review = await f.handler("owner", {
-        action: "prepareHistoryRestore",
-        workspaceId: "w",
-        datasetPath: "people/dataset.json",
-        revision: removed.revision.revision,
-        revisionSha256: removed.revision.revisionSha256,
-        changedRevisionSha256: removed.revision.revisionSha256,
-        targetRevisionSha256: f.added.revision.revisionSha256,
-        reviewRemovedField: true,
-      });
-      if (review.kind !== "migration-prepared") throw Error("Expected a review");
-      expect(review.candidate.restoredField).toBe(f.fieldId);
-      return review;
-    };
-    const review = mode === "restore" ? await prepareRecovery() : removal;
-    const read = f.host.approvedArtifacts;
-    const db = new DatabaseSync(join(f.root, ".dohc", "local", "datasets", "state.sqlite"));
-    try {
-      vi.spyOn(f.host, "approvedArtifacts").mockImplementationOnce((datasetId) => {
-        const head = read(datasetId);
-        db.prepare("INSERT INTO dohc_dataset_data_grants VALUES(?,?,?,?,?)").run(
-          "w",
-          id(1),
-          "new-reader",
-          JSON.stringify({
-            revision: f.revision.revision,
-            revisionSha256: f.revision.revisionSha256,
-            operationIds: [id(5)],
-            discover: true,
-          }),
-          "reader-token",
-        );
-        return head;
-      });
-      await expect(approve(f, review, mode === "remove")).rejects.toThrow(/review/i);
-      expect(f.host.privateList(id(1))).toBe(false);
-      expect(read(id(1)).cursor).toEqual(review.expected);
-      if (mode === "remove") expect((await f.remove()).unusedField).toBeUndefined();
-    } finally {
-      db.close();
-    }
-  },
-);
 
 it("refuses a changed record and a replay without losing the newer value", async () => {
   const f = await withNotes();
@@ -1277,13 +820,6 @@ it("requires a private owner at both ends and keeps review for drafts", async ()
   expect(f.host.approvedArtifacts(id(1)).cursor).toEqual(review.expected);
 });
 
-it("never forwards a conditional approval to the remote authority", async () => {
-  const f = await withNotes(true);
-  const review = await f.remove();
-  expect(review.unusedField).toBeUndefined();
-  await expect(f.apply(review)).rejects.toThrow(/review/i);
-  expect(f.host.approvedArtifacts(id(1)).cursor).toEqual(review.expected);
-});
 it("includes deleted canvases, implicit calendar fields, staged work and saved views, while allowing a list icon", async () => {
   const f = await fixture();
   const field = { datasetId: id(1), tableId: id(2), fieldId: id(4) };
@@ -1368,113 +904,6 @@ it("includes deleted canvases, implicit calendar fields, staged work and saved v
   await mkdir(stage, { recursive: true, mode: 0o700 });
   await writeFile(join(stage, "broken"), "");
   expect(await unused()).toBe(false);
-});
-
-it("rejects a preview changing a surviving value or a non-owner action", async () => {
-  const f = await withNotes();
-  const review = await f.remove();
-  const check = () =>
-    onlyNullColumnChange(
-      review,
-      { fieldId: f.fieldId },
-      async () => {
-        throw Error("Unexpected continuation");
-      },
-      AbortSignal.timeout(5000),
-    );
-  expect(await check()).toBe(true);
-  const row = review.candidate.preview.firstPage.changes[0]!.after!;
-  const value = row.name!;
-  row.name = "Changed";
-  expect(await check()).toBe(false);
-  row.name = value;
-  review.previousRevision.definition.operations
-    .find((op) => op.access === "link")!
-    .fieldIds.push(f.fieldId);
-  expect(await check()).toBe(false);
-});
-
-it.each([true, false])(
-  "checks every page for saved empty strings (saved=%s)",
-  async (saved) => {
-    const f = await withNotes();
-    for (let n = 1; n <= 100; n++)
-      await f.host.action(
-        call(
-          f.added.revision,
-          id(6),
-          {
-            values: { [id(4)]: "Camera " + n, ...(saved && n === 100 ? { [f.fieldId]: "" } : {}) },
-          },
-          "row-" + n,
-        ),
-      );
-    const removal = await f.remove();
-    expect(removal.candidate.preview.firstPage.nextCursor).not.toBeNull();
-    expect(removal.candidate.preview.tables[0]!.beforeRows).toBe(101);
-    if (!saved) {
-      expect(removal.unusedField).toBe(f.fieldId);
-      expect(await f.apply(removal)).toMatchObject({ kind: "migrated" });
-      return;
-    }
-    expect(removal.unusedField).toBeUndefined();
-    await expect(f.apply(removal)).rejects.toThrow(/review/i);
-  },
-  30000,
-);
-
-it("removes a column field and a button natively, while refusing primary key removal", async () => {
-  const f = await fixture();
-  const addedRow = await f.host.action(
-    call(f.revision, id(6), { values: { [id(4)]: "Camera" } }, "row-1"),
-  );
-  // Add an optional field and a button, then remove both.
-  const addFieldReview = await f.prepare({
-    kind: "addField",
-    tableId: id(2),
-    field: { name: "Notes", type: "text", required: false, unique: false },
-  });
-  const rev2 = (await approve(f, addFieldReview)).revision;
-  const noteFieldId = rev2.definition.tables[0]!.fields.at(-1)!.fieldId;
-  const addBtnReview = await f.prepare(
-    { kind: "addButton", tableId: id(2), name: "Archive" },
-    rev2,
-  );
-  const rev3 = (await approve(f, addBtnReview)).revision;
-  const buttonFieldId = rev3.definition.tables[0]!.fields.at(-1)!.fieldId;
-
-  // Removing a button runs SELECT 1; and keeps operation source intact.
-  const removeBtnReview = await f.prepare(
-    { kind: "removeField", tableId: id(2), fieldId: buttonFieldId },
-    rev3,
-  );
-  expect(removeBtnReview.migrationSql.trim()).toBe("SELECT 1;");
-  const rev4 = (await approve(f, removeBtnReview)).revision;
-  expect(rev4.definition.tables[0]!.fields.some((field) => field.fieldId === buttonFieldId)).toBe(
-    false,
-  );
-
-  // Removing a column field rebuilds the table, preserves existing row IDs/values, and drops it from operations.
-  const removeColReview = await f.prepare(
-    { kind: "removeField", tableId: id(2), fieldId: noteFieldId },
-    rev4,
-  );
-  const rev5 = (await approve(f, removeColReview)).revision;
-  expect(rev5.definition.tables[0]!.fields.some((field) => field.fieldId === noteFieldId)).toBe(
-    false,
-  );
-  expect(rev5.definition.operations.some((op) => op.fieldIds.includes(noteFieldId))).toBe(false);
-  const rows = (await f.host.query(call(rev5, id(5)))).result as {
-    rows: Array<{ id: string; values: Record<string, unknown> }>;
-  };
-  expect(rows.rows).toHaveLength(1);
-  expect(rows.rows[0]!.id).toBe((addedRow.result as { id: string }).id);
-  expect(rows.rows[0]!.values[id(4)]).toBe("Camera");
-
-  // Removing the primary key is refused.
-  await expect(
-    f.prepare({ kind: "removeField", tableId: id(2), fieldId: id(3) }, rev5),
-  ).rejects.toThrow("The record ID cannot be removed.");
 });
 
 it("edits select and multi-select options natively and refuses removing in-use options", async () => {

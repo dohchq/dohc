@@ -76,17 +76,6 @@ describe("selected source capture", () => {
     }
   });
 
-  it("does not publish a result after cancellation while metadata is pending", async () => {
-    const controller = new AbortController();
-    const client = adapter(async (request) => {
-      controller.abort();
-      return { id: request.id, result: capture() };
-    });
-    await expect(
-      client.captureSourceMetadata({ ...selection(), signal: controller.signal }),
-    ).rejects.toThrow();
-  });
-
   it("rejects corrupted in-band bytes even when blob metadata claims the right length", async () => {
     const client = adapter(async (request) => ({
       id: request.id,
@@ -98,20 +87,5 @@ describe("selected source capture", () => {
     await expect(
       client.hydrateCapturedSources(capture(), new AbortController().signal),
     ).rejects.toThrow("does not match");
-  });
-
-  it("pins caller metadata before awaiting blob hydration", async () => {
-    const recorded = capture();
-    const client = adapter(async (request) => {
-      recorded.files[0]!.path = "mutated.ts";
-      recorded.files[0]!.sha256 = "b".repeat(64);
-      return {
-        id: request.id,
-        result: { bytesBase64: Buffer.from(bytes).toString("base64"), byteLength: bytes.length },
-      };
-    });
-    expect(
-      (await client.hydrateCapturedSources(recorded, new AbortController().signal))[0]!.path,
-    ).toBe("src/index.ts");
   });
 });

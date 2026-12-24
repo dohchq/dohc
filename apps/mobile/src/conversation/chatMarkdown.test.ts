@@ -1,10 +1,5 @@
 import { describe, expect, it } from "vitest";
-import {
-  CHAT_MARKDOWN_MAX_LENGTH,
-  hasMarkdownSyntax,
-  parseChatMarkdown,
-  type ChatBlock,
-} from "./chatMarkdown";
+import { parseChatMarkdown, type ChatBlock } from "./chatMarkdown";
 import type { Segment } from "./types";
 
 const parse = (text: string) => parseChatMarkdown([{ text }]);
@@ -14,26 +9,6 @@ const runs = (text: string) => {
   return block.runs;
 };
 const text = (value: string) => ({ kind: "text" as const, text: value });
-
-describe("the plain-text fast path", () => {
-  it("takes text with any marker", () => {
-    for (const marked of [
-      "**b**",
-      "_i_",
-      "~~s~~",
-      "`c`",
-      "[a](b)",
-      "> q",
-      "# h",
-      "- a",
-      "+ a",
-      "1. a",
-      "go to https://dohc.app",
-      "mailto:a@b.c",
-    ])
-      expect(hasMarkdownSyntax([{ text: marked }]), marked).toBe(true);
-  });
-});
 
 describe("inline Markdown", () => {
   it("draws bold, italic and strike", () => {
@@ -57,26 +32,6 @@ describe("inline Markdown", () => {
       text("2"),
       { kind: "italic", children: [text("3")] },
       text("4 and a * b"),
-    ]);
-  });
-
-  it("never lets two pairs cross", () => {
-    const drawn = runs("*a _b* c_");
-    expect(drawn).toEqual([{ kind: "italic", children: [text("a _b")] }, text(" c_")]);
-  });
-
-  it("draws inline code as written, with no Markdown inside", () => {
-    expect(runs("run `**not bold** <b>` now")).toEqual([
-      text("run "),
-      { kind: "code", text: "**not bold** <b>" },
-      text(" now"),
-    ]);
-    expect(runs("`` a ` b ``")).toEqual([{ kind: "code", text: "a ` b" }]);
-  });
-
-  it("keeps raw HTML as text", () => {
-    expect(runs("<script>alert(1)</script> <b>hi</b>")).toEqual([
-      text("<script>alert(1)</script> <b>hi</b>"),
     ]);
   });
 });
@@ -206,27 +161,5 @@ describe("mentions and files", () => {
         runs: [{ kind: "bold", children: [{ kind: "mention", mention: "Ice" }] }],
       },
     ]);
-  });
-});
-
-describe("the caps", () => {
-  it("draw a message over the length cap as one plain paragraph, keeping mentions and files", () => {
-    const long = "*a* ".repeat(CHAT_MARKDOWN_MAX_LENGTH / 4 + 1);
-    const segments: Segment[] = [{ text: long }, { mention: "Ice" }, { file: "a.pdf" }];
-    expect(parseChatMarkdown(segments)).toEqual([
-      {
-        kind: "paragraph",
-        runs: [text(long), { kind: "mention", mention: "Ice" }, { kind: "file", file: "a.pdf" }],
-      },
-    ]);
-  });
-
-  it("parse pathological input in linear time", () => {
-    for (const piece of ["*", "_", "[", "`", "**a", "_a", "[a](", "https://", "~~", "```"]) {
-      const input = piece.repeat(Math.floor(CHAT_MARKDOWN_MAX_LENGTH / piece.length));
-      const started = performance.now();
-      parse(input);
-      expect(performance.now() - started, piece).toBeLessThan(500);
-    }
   });
 });

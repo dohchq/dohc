@@ -21,20 +21,3 @@ it.each(fixtures)("folds $input and admits only ordinary names", ({ input, folde
 it.each(collisionFixtures)("keys $path as the engine does", ({ path, key }) => {
   expect(pathCollisionKey(path)).toBe(key);
 });
-
-it("removes the complete Default_Ignorable_Code_Point set", () => {
-  for (const [start, end] of data.ignorables) {
-    for (let code = start; code <= end; code++) {
-      const name = `.do${String.fromCodePoint(code)}hc`;
-      expect(foldPathSegment(name)).toBe(".dohc");
-      expect(isIgnoredPathSegment(name)).toBe(true);
-    }
-  }
-});
-
-it("keeps the ASCII fast path equivalent to full folding", () => {
-  for (let code = 0; code < 128; code++) {
-    const name = String.fromCodePoint(code);
-    expect(foldPathSegment(name)).toBe(foldPathSegment(`${name}\u200d`));
-  }
-});

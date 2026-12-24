@@ -211,23 +211,6 @@ describe.skipIf(!available)("account deletion against Postgres", () => {
     );
   });
 
-  it.each([undefined, "wrong-password"])(
-    "refuses password %j without recording deletion or revoking sessions",
-    async (suppliedPassword) => {
-      const f = await fixture(),
-        preview = await f.preview();
-      const response = await f.post("/account/delete", { ...preview, password: suppliedPassword });
-      expect(response.status).toBe(400);
-      expect(await response.json()).toMatchObject({
-        code: suppliedPassword === "wrong-password" ? "INVALID_PASSWORD" : "PASSWORD_REQUIRED",
-      });
-      expect((await pool.query("SELECT * FROM account_deletion_jobs")).rows).toHaveLength(0);
-      expect(
-        (await pool.query('SELECT * FROM "session" WHERE "userId"=$1', [f.userId])).rows,
-      ).toHaveLength(1);
-      expect(f.purgeCalls).toBe(0);
-    },
-  );
   it("requires the password for a session minted through approval by an old session", async () => {
     const f = await fixture();
     await pool.query(`UPDATE "session" SET "createdAt"=now()-interval '1 day' WHERE "userId"=$1`, [

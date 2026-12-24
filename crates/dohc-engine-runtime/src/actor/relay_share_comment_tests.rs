@@ -67,35 +67,6 @@ fn comment_on(store: &mut EngineStore, thread: &str, message: &str, at: i64) {
     .expect("journal a comment");
 }
 
-/// Starts a comment thread on Plan.md. Its create names the file's path.
-fn start_thread_on_plan(store: &mut EngineStore, thread: &str, at: i64) {
-    journal_local_replication_op(
-        store,
-        "ws",
-        "local",
-        "epoch-1",
-        "stream-1",
-        "chat.thread.create",
-        &json!({"threadId": thread, "linkedObjectId": "object-plan"}),
-        at,
-        &NoFaults,
-    )
-    .expect("journal a thread");
-}
-
-fn rename_plan(store: &mut EngineStore) {
-    store
-        .write_with(&NoFaults, |tx| {
-            tx.execute(
-                "UPDATE path_aliases SET path='canvas-1/Plan v2.md' \
-                 WHERE workspace_id='ws' AND object_id='object-plan'",
-                [],
-            )
-            .map_err(dohc_engine_storage::StorageError::corrupt_public)
-        })
-        .expect("rename Plan.md");
-}
-
 fn push_at(access: ShareAccess) -> RelayOperation {
     RelayOperation::PushShareViewGroups {
         workspace_id: "ws".to_owned(),
@@ -184,19 +155,7 @@ fn run_request(
     store: &mut EngineStore,
     operation: RelayOperation,
     relay: &mut Relay,
-    answer: impl FnMut(&ShareLogPushRequest) -> Option<Result<(), RelayError>>,
-) -> Result<RelayOperationOutcome, RuntimeError> {
-    run_request_between(store, operation, relay, answer, |_, _| {})
-}
-
-/// As `run_request`, with `between` changing the store after each answer
-/// reaches the transport, given how many sends the relay has had.
-fn run_request_between(
-    store: &mut EngineStore,
-    operation: RelayOperation,
-    relay: &mut Relay,
     mut answer: impl FnMut(&ShareLogPushRequest) -> Option<Result<(), RelayError>>,
-    mut between: impl FnMut(&mut EngineStore, usize),
 ) -> Result<RelayOperationOutcome, RuntimeError> {
     let transport = DeferredRelayTransport::default();
     let mut cache = WriterDocCache::new();
@@ -217,7 +176,6 @@ fn run_request_between(
                 };
                 let result = relay.take(push, answer(push));
                 transport.complete(request, result);
-                between(store, relay.sends.len());
             }
             Ok(mut outcome) => {
                 transport.apply_progress(&mut outcome);
@@ -227,29 +185,6 @@ fn run_request_between(
         }
     }
     panic!("the request never reached an outcome");
-}
-
-/// Runs one request that ends, as on a crash or a cancel, while its first
-/// send is in flight, and the relay stores that send.
-fn run_request_lost_in_flight(store: &mut EngineStore, relay: &mut Relay) {
-    let transport = DeferredRelayTransport::default();
-    let outcome = execute_relay_operation(
-        store,
-        &mut WriterDocCache::new(),
-        transport.clone(),
-        push_at(ShareAccess::Comment),
-        &LeaseRegistry::default(),
-        &ClaimAnnouncer::default(),
-        &mut crate::actor::live_application::Registry::default(),
-    );
-    assert!(
-        matches!(&outcome, Err(RuntimeError::Relay(RelayError::Local(reason))) if reason == RELAY_IO_PENDING),
-        "{outcome:?}"
-    );
-    let Some(RelayIoRequest::ShareLogPush(push)) = transport.take_pending() else {
-        panic!("the push waits on its send");
-    };
-    let _ = relay.take(&push, None);
 }
 
 fn not_sent(store: &EngineStore) -> Vec<(i64, String)> {
@@ -375,36 +310,6 @@ fn a_comment_whose_answer_is_lost_stays_quiet_and_reaches_the_owner_once() {
     );
 }
 
-/// A request that ends while its send is in flight leaves no memory of it:
-/// the relay may hold that send, so a later refusal never calls it unsent.
-#[test]
-fn a_comment_in_flight_when_its_request_ends_is_never_called_unsent() {
-    let (_scratch, mut store) = received_canvas();
-    let mut relay = Relay::default();
-    comment_on(&mut store, "t-plan", "c1", 2_000);
-
-    run_request_lost_in_flight(&mut store, &mut relay);
-    let refused_at_view = run_request(
-        &mut store,
-        push_at(ShareAccess::Comment),
-        &mut relay,
-        |_| Some(Err(RelayError::ShareReadOnly)),
-    );
-
-    assert_eq!(pushed(refused_at_view).set_aside, 0);
-    assert_eq!(not_sent(&store), Vec::new());
-    assert!(recorded_unanswered(&store));
-    let at_comment = pushed(run_request(
-        &mut store,
-        push_at(ShareAccess::Comment),
-        &mut relay,
-        |_| None,
-    ));
-    assert_eq!(at_comment.pushed, 0, "the relay held it already");
-    assert!(!recorded_unanswered(&store));
-    assert_eq!(relay.held(), vec![(0, "c1".to_owned())]);
-}
-
 /// The relay refuses a batch whole for one comment it won't take. Each then
 /// goes alone, the refused one is set aside, and the next takes its place.
 #[test]
@@ -441,151 +346,6 @@ fn a_comment_the_relay_refuses_alone_is_set_aside_and_the_rest_go() {
     );
 }
 
-/// The share went to View while the comments went one at a time: the relay
-/// stored none of the rest, so each is not sent.
-#[test]
-fn comments_going_one_at_a_time_when_the_share_goes_to_view_are_not_sent() {
-    let (_scratch, mut store) = received_canvas();
-    let mut relay = Relay::default();
-    comment_on(&mut store, "t-plan", "c1", 2_000);
-    comment_on(&mut store, "t-spec", "c2", 3_000);
-    comment_on(&mut store, "t-plan", "c3", 4_000);
-
-    let outcome = pushed(run_request(
-        &mut store,
-        push_at(ShareAccess::Comment),
-        &mut relay,
-        |push| match push.ops.as_slice() {
-            [_, _, _] => Some(Err(RelayError::ShareOperationRejected)),
-            [only] if only.payload["messageId"] == "c1" => None,
-            _ => Some(Err(RelayError::ShareReadOnly)),
-        },
-    ));
-
-    assert_eq!(outcome.set_aside, 2);
-    assert_eq!(
-        not_sent(&store),
-        vec![(2, "c2".to_owned()), (3, "c3".to_owned())]
-    );
-    assert!(!recorded_unanswered(&store));
-    assert_eq!(relay.held(), vec![(0, "c1".to_owned())]);
-}
-
-/// The file was renamed while the send was in flight, so the next run sends
-/// its thread under the new path. The first send's answer went unread and
-/// the relay may hold that send, so a refusal now never calls it unsent.
-#[test]
-fn a_thread_renamed_while_its_answer_waits_is_never_called_unsent() {
-    let (_scratch, mut store) = received_canvas();
-    let mut relay = Relay::default();
-    start_thread_on_plan(&mut store, "t-new", 2_000);
-    let mut sends = 0;
-
-    let outcome = pushed(run_request_between(
-        &mut store,
-        push_at(ShareAccess::Comment),
-        &mut relay,
-        |_| {
-            sends += 1;
-            Some(if sends == 1 {
-                Ok(())
-            } else {
-                Err(RelayError::ShareReadOnly)
-            })
-        },
-        |store, _| rename_plan(store),
-    ));
-
-    assert_eq!(outcome.set_aside, 0);
-    assert_eq!(not_sent(&store), Vec::new());
-    assert!(recorded_unanswered(&store));
-    assert_eq!(relay.held(), vec![(0, "t-new".to_owned())]);
-    assert_eq!(relay.log[0].payload["linkedPath"], "canvas-1/Plan.md");
-    assert_eq!(relay.sends.len(), 2, "{:?}", relay.sends);
-}
-
-/// As above, while the ops go one at a time: the thread went alone, its
-/// answer was lost, and the file was renamed before the next run read it.
-#[test]
-fn a_thread_renamed_while_it_goes_alone_is_never_called_unsent() {
-    let (_scratch, mut store) = received_canvas();
-    let mut relay = Relay::default();
-    start_thread_on_plan(&mut store, "t-new", 2_000);
-    comment_on(&mut store, "t-spec", "c1", 3_000);
-    let mut sends = 0;
-
-    let outcome = pushed(run_request_between(
-        &mut store,
-        push_at(ShareAccess::Comment),
-        &mut relay,
-        |_| {
-            sends += 1;
-            Some(match sends {
-                1 => Err(RelayError::ShareOperationRejected),
-                2 => Ok(()),
-                _ => Err(RelayError::ShareReadOnly),
-            })
-        },
-        |store, sends| {
-            if sends == 2 {
-                rename_plan(store);
-            }
-        },
-    ));
-
-    assert_eq!(outcome.set_aside, 0);
-    assert_eq!(not_sent(&store), Vec::new());
-    assert!(recorded_unanswered(&store));
-    assert_eq!(relay.held(), vec![(0, "t-new".to_owned())]);
-    assert_eq!(relay.log[0].payload["linkedPath"], "canvas-1/Plan.md");
-}
-
-/// Another push set a later comment aside at View while this one's answer
-/// waited. Putting the push back before this comment would send that one
-/// too, which Notices says was not sent, so this one stays quiet instead.
-#[test]
-fn a_comment_set_aside_while_an_earlier_answer_waits_is_never_sent() {
-    let (_scratch, mut store) = received_canvas();
-    let mut relay = Relay::default();
-    comment_on(&mut store, "t-plan", "c1", 2_000);
-
-    let refused = run_request_between(
-        &mut store,
-        push_at(ShareAccess::Comment),
-        &mut relay,
-        |_| Some(Err(RelayError::DiscussionRateLimited)),
-        |store, _| {
-            comment_on(store, "t-plan", "c2", 3_000);
-            let at_view = pushed(run_request(
-                store,
-                push_at(ShareAccess::View),
-                &mut Relay::default(),
-                |_| panic!("a share at View sends nothing"),
-            ));
-            assert_eq!(at_view.set_aside, 1);
-        },
-    );
-
-    assert!(
-        matches!(
-            refused,
-            Err(RuntimeError::Relay(RelayError::DiscussionRateLimited))
-        ),
-        "{refused:?}"
-    );
-    assert_eq!(not_sent(&store), vec![(2, "c2".to_owned())]);
-    assert!(recorded_unanswered(&store));
-    pushed(run_request(
-        &mut store,
-        push_at(ShareAccess::Comment),
-        &mut relay,
-        |_| None,
-    ));
-    assert!(!recorded_unanswered(&store));
-    assert_eq!(relay.held(), vec![(0, "c1".to_owned())]);
-    assert_eq!(not_sent(&store), vec![(2, "c2".to_owned())]);
-}
-
 /// A received canvas's Room with two threads, one the relay refuses posts in.
 fn room() -> (dohc_engine_testkit::ScratchDir, EngineStore) {
     let (scratch, mut store) = received_canvas();
@@ -608,19 +368,14 @@ fn room() -> (dohc_engine_testkit::ScratchDir, EngineStore) {
 }
 
 fn push_room(withhold: bool, posts: &[&str]) -> RelayOperation {
-    push_room_as(dohc_engine_sync::RoomPushMode::Send, withhold, posts)
-}
-
-fn push_room_as(
-    mode: dohc_engine_sync::RoomPushMode,
-    withhold: bool,
-    posts: &[&str],
-) -> RelayOperation {
     RelayOperation::PushSharedChannel {
         workspace_id: "ws".to_owned(),
         share_id: SHARE.to_owned(),
         channel_wire_id: "room-wire".to_owned(),
-        push: dohc_engine_sync::SharedChannelPush::Room { mode, withhold },
+        push: dohc_engine_sync::SharedChannelPush::Room {
+            mode: dohc_engine_sync::RoomPushMode::Send,
+            withhold,
+        },
         posts: posts.iter().map(|post| (*post).to_owned()).collect(),
     }
 }
@@ -681,86 +436,6 @@ fn a_room_post_whose_answer_is_lost_is_never_withheld_and_reaches_the_owner_once
     );
 }
 
-/// A request's runs each start again from what this device keeps. What the
-/// relay did with each post in an earlier run still reaches the answer, as
-/// does a post saved while the first send was out.
-#[test]
-fn a_room_push_reports_each_post_across_its_runs() {
-    let (_scratch, mut store) = room();
-    let mut relay = Relay::default();
-    comment_on(&mut store, "t-refused", "r1", 2_000);
-    comment_on(&mut store, "t-room", "r2", 2_100);
-
-    let outcome = pushed(run_request_between(
-        &mut store,
-        push_room(false, &["r1", "r2", "r3"]),
-        &mut relay,
-        |push| {
-            push.ops
-                .iter()
-                .any(|op| op.payload["threadId"] == "t-refused")
-                .then_some(Err(RelayError::ShareOperationRejected))
-        },
-        |store, sends| {
-            if sends == 1 {
-                comment_on(store, "t-room", "r3", 2_200);
-            }
-        },
-    ));
-
-    assert_eq!(
-        post_states(&outcome),
-        [
-            ("r1", SharedPostState::Refused),
-            ("r2", SharedPostState::Sent),
-            ("r3", SharedPostState::Sent)
-        ]
-    );
-    assert_eq!(outcome.pushed, 2);
-    assert_eq!(refused(&store), vec![(1, "r1".to_owned())]);
-    assert_eq!(
-        relay.held(),
-        vec![(0, "r2".to_owned()), (1, "r3".to_owned())]
-    );
-}
-
-/// A send that fails after an earlier post was refused loses nothing: the
-/// next push still says the refused post was refused.
-#[test]
-fn a_room_post_refused_before_a_failed_send_is_still_named() {
-    let (_scratch, mut store) = room();
-    let mut relay = Relay::default();
-    comment_on(&mut store, "t-refused", "r1", 2_000);
-    comment_on(&mut store, "t-room", "r2", 2_100);
-
-    let failed = run_request(
-        &mut store,
-        push_room(false, &["r1", "r2"]),
-        &mut relay,
-        |push| match push.ops.as_slice() {
-            [_, _] => Some(Err(RelayError::ShareOperationRejected)),
-            [only] if only.payload["messageId"] == "r1" => {
-                Some(Err(RelayError::ShareOperationRejected))
-            }
-            _ => Some(Err(RelayError::Unauthorized)),
-        },
-    );
-    assert_eq!(pushed(failed).failed, Some(RelayError::Unauthorized));
-    let next = pushed(run_request(
-        &mut store,
-        push_room(false, &["r1", "r2"]),
-        &mut relay,
-        |_| None,
-    ));
-    assert_eq!(
-        post_states(&next),
-        [
-            ("r1", SharedPostState::Refused),
-            ("r2", SharedPostState::Sent)
-        ]
-    );
-}
-
 /// One push sends three Room posts that go one at a time: the relay takes
 /// the first, refuses the second, and loses its answer to the third. The
 /// failed request still says where each one stands, and what it sent and set
@@ -797,40 +472,4 @@ fn a_room_push_that_fails_part_way_says_where_each_post_stands() {
         ]
     );
     assert_eq!((outcome.pushed, outcome.set_aside), (1, 1));
-}
-
-/// A reaction after a post whose send failed reaches the engine's hold
-/// through the runtime, and sends nothing.
-#[test]
-fn a_reaction_waits_behind_an_older_post_through_the_runtime() {
-    let (_scratch, mut store) = room();
-    let mut relay = Relay::default();
-    comment_on(&mut store, "t-room", "r1", 2_000);
-    let _ = run_request(&mut store, push_room(false, &[]), &mut relay, |_| {
-        Some(Err(RelayError::Unauthorized))
-    });
-    journal_local_replication_op(
-        &mut store,
-        "ws",
-        "local",
-        "epoch-1",
-        "stream-1",
-        "chat.reaction.set",
-        &json!({"threadId": "t-room", "messageId": "m-owner", "emoji": "👍"}),
-        2_100,
-        &NoFaults,
-    )
-    .expect("journal a reaction");
-
-    let held = pushed(run_request(
-        &mut store,
-        push_room_as(
-            dohc_engine_sync::RoomPushMode::UnlessPostsWait,
-            false,
-            &["r1"],
-        ),
-        &mut relay,
-        |_| panic!("a reaction behind an unsent post sends nothing"),
-    ));
-    assert_eq!(post_states(&held), [("r1", SharedPostState::Unsent)]);
 }

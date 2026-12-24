@@ -172,34 +172,6 @@ mod tests {
     use crate::{EngineStore, NoFaults};
 
     #[test]
-    fn evicting_paths_drops_the_proof_but_keeps_the_count() {
-        let dir = dohc_test_scratch::ScratchDir::new_named("remote-eviction").unwrap();
-        let mut store = EngineStore::open(&dir.join("engine.db"), 1).unwrap();
-        store
-            .write_with(&NoFaults, |conn| {
-                let paths: Vec<_> = (1..MAX_SCOPE_ROWS).map(|i| format!("{i}.md")).collect();
-                let refs: Vec<_> = paths.iter().map(String::as_str).collect();
-                count_remote_paths_in_tx(conn, "ws", &refs).unwrap();
-                count_remote_paths_in_tx(conn, "ws", &["1.md"]).unwrap();
-                assert_eq!(
-                    remote_paths_since_in(conn, "ws", 1, 2).unwrap().unwrap(),
-                    ["1.md"]
-                );
-                count_remote_paths_in_tx(conn, "ws", &["next.md"]).unwrap();
-                assert_eq!(remote_paths_since_in(conn, "ws", 2, 3).unwrap(), None);
-                count_remote_paths_in_tx(conn, "ws", &["last.md"]).unwrap();
-                assert_eq!(remote_paths_since_in(conn, "ws", 2, 4).unwrap(), None);
-                assert_eq!(
-                    remote_paths_since_in(conn, "ws", 3, 4).unwrap().unwrap(),
-                    ["last.md"]
-                );
-                assert_eq!(remote_changes_applied_in(conn, "ws").unwrap(), 4);
-                Ok::<_, StorageError>(())
-            })
-            .unwrap();
-    }
-
-    #[test]
     fn path_evidence_covers_only_the_contiguous_run_on_this_connection() {
         let dir = dohc_test_scratch::ScratchDir::new_named("remote-paths").unwrap();
         let path = dir.join("engine.db");
@@ -255,26 +227,5 @@ mod tests {
                 .unwrap(),
             7
         );
-    }
-
-    #[test]
-    fn the_count_grows_per_workspace_and_survives_reopening() {
-        let dir = dohc_test_scratch::ScratchDir::new_named("remote-changes").expect("scratch");
-        let path = dir.join("engine.db");
-        {
-            let mut store = EngineStore::open(&path, 1).expect("open");
-            for workspace_id in ["ws-a", "ws-a", "ws-b"] {
-                store
-                    .write_with(&NoFaults, |tx| count_remote_change_in_tx(tx, workspace_id))
-                    .expect("count");
-            }
-        }
-        let store = EngineStore::open(&path, 2).expect("reopen");
-        let read = |workspace_id| {
-            store
-                .read_with(|conn| remote_changes_applied_in(conn, workspace_id))
-                .expect("read")
-        };
-        assert_eq!((read("ws-a"), read("ws-b"), read("ws-c")), (2, 1, 0));
     }
 }

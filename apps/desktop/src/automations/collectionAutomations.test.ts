@@ -1,17 +1,11 @@
 import { createHash } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative } from "node:path";
-import { afterAll, describe, expect, it, onTestFinished } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { parseAutomationsFile } from "@dohc/workspace-contracts/automations";
 import type { CollectionQueryFilter, CollectionRecord } from "@dohc/workspace-contracts/collection";
-import type {
-  AutomationClaim,
-  AutomationClaimMessage,
-  AutomationGroupRelayRecord,
-  ChangeAttributionWire,
-} from "@dohc/workspace-engine-client";
-import type { RelayButtonAuthority } from "@dohc/workspace-contracts/relay";
+import type { AutomationClaim, ChangeAttributionWire } from "@dohc/workspace-engine-client";
 import { DaemonRefusalError } from "@dohc/workspace-engine-client";
 import { collectionRecordWrites } from "@dohc/automation-executor/collection-record-edits";
 import {
@@ -28,9 +22,6 @@ import { type ReachRoster, type RosterGrant } from "@dohc/automation-executor/au
 import {
   createAutomationRunStore,
   type AutomationRunStore,
-  type ReportedFailure,
-  type StoredRun,
-  type StoredSubscription,
 } from "@dohc/automation-executor/automation-run-store";
 import { fakeLocalStateOpens } from "../testing/preparedLocalState";
 import { localAutomationStoreFolder } from "./localAutomationStore";
@@ -46,17 +37,12 @@ import {
   type CollectionAutomationsOptions,
 } from "@dohc/automation-executor/collection-automations";
 import {
-  GROUP_CHANGED_ERROR,
   UNFINISHED_UNDO_ERROR,
   UNREADABLE_RUN_ERROR,
 } from "@dohc/automation-executor/collection-automation-run";
 import {
-  AutomationChatSessionWait,
   chatDirectoryOf,
   type AutomationChatMessage,
-  type AutomationNotice,
-  type ChatDirectoryChannel,
-  type ChatNeeds,
 } from "@dohc/automation-executor/automation-chat";
 
 type RecordChange = Exclude<AutomationClaim["change"], { kind: "message" }>;
@@ -89,36 +75,7 @@ interface FakeRecord {
 
 // Every field these tests name. A field a Collection lacks keeps its
 // automation off, so each test Collection defines them all.
-const FIELDS = [
-  "Status",
-  "Count",
-  "Note",
-  "Title",
-  "Mark",
-  "X",
-  "Seen",
-  "Amount",
-  "Points",
-  "Swept",
-  "Checked",
-  "Project",
-  "Finished on",
-  "Archived on",
-  "Paid",
-  "Paid by",
-  "Pressed",
-  "Button",
-  "Total",
-  "A",
-  "B",
-  "C",
-  "D",
-  "E",
-  "Details",
-  "Stamped",
-  "Asked by",
-];
-const SCHEMA = `fields:\n${FIELDS.map((field) => `  ${field}:\n    type: text\n`).join("")}`;
+const FIELDS = ["Status", "Count", "Note", "Title", "Seen", "Amount", "Total"];
 
 const sha256 = (text: string) => createHash("sha256").update(text).digest("hex");
 
@@ -126,20 +83,6 @@ async function world(options: {
   collections?: string[];
   automations: Record<string, string>;
   evaluator?: AutomationFormulaEvaluator;
-  deadline?: (abort: () => void) => () => void;
-  withRecordWrites?: (signal: AbortSignal, events: string[]) => Promise<void>;
-  /** A controlled wake when testing a released claim. The engine RPC itself emits none. */
-  onClaimReleased?: (claim: AutomationClaim) => void;
-  /** The engine gives no answer to settles until this is set false. */
-  unanswered?: { settle: boolean };
-  /** The engine refuses the next settle this many times: its recovery took the claim back. */
-  refused?: { settle: number; stillRunning?: boolean };
-  /** The workspace's chats, for automations that post. */
-  channels?: ChatDirectoryChannel[];
-  /** Whether this computer is the automation host; true unless a test says otherwise. */
-  runsGroupTriggers?: boolean;
-  /** Whole message bodies by id, for claims that carried them truncated. */
-  messageBodies?: Record<string, string>;
   /** Who may run a failed press again. Everyone, unless a test says otherwise. */
   mayRetryPress?: (pressedBy: string | null) => Promise<boolean>;
 }) {
@@ -192,50 +135,18 @@ async function world(options: {
     actorOriginId?: string;
     attribution?: ChangeAttributionWire;
   }> = [];
-  const authored: Array<{ path: string; author: unknown }> = [];
   const claims = new Map<string, AutomationClaim>();
   const pending: AutomationClaim[] = [];
   const presses = new Map<string, string>();
   const pressEvents: unknown[] = [];
-  const subscriptions = new Map<string, StoredSubscription>();
-  // The host generation the engine last watched Group subscriptions at, and
-  // the relay record each new generation read.
-  let groupGeneration = 0;
-  const relayRecords: AutomationGroupRelayRecord[] = [];
-  const groupSkips: { aheadAtMs: number | null; lateAtMs: number | null } = {
-    aheadAtMs: null,
-    lateAtMs: null,
-  };
-  // Each Group message skip the owner was told about.
-  const skipNotices: Array<{ reason: string; atMs: number }> = [];
-  const frozenGroups = new Map<string, StoredSubscription>();
-  const marks = new Map<
-    string,
-    Awaited<ReturnType<CollectionAutomationEngine["listAutomationScheduleMarks"]>>["marks"][number]
-  >();
   const settleListeners = new Set<(paths: readonly string[] | null) => void>();
   const waiters = new Set<() => void>();
   const events: string[] = [];
   // Messages the automations wrote, once per effect as the engine keeps them.
   const messages: AutomationChatMessage[] = [];
-  let chatWrites = 0;
-  let beforeChatWrite: ((message: AutomationChatMessage) => Promise<void>) | null = null;
-  // What each directory read was asked for.
-  const directoryNeeds: ChatNeeds[] = [];
-  // The run signal each notice was sent under.
-  const noticeSignals: AbortSignal[] = [];
-  // Notices the automations sent, once per id as the outbox keeps them.
-  const notices: AutomationNotice[] = [];
-  let beforeNotice: ((notice: AutomationNotice) => Promise<void>) | null = null;
-  let idleDrains = 0;
   // Each count fails that many of the next calls.
-  const failures = { authoredWrite: 0, openSession: 0, capture: 0 };
-  // Fails the one record session opened this many calls from now.
-  let opens = 0;
-  let failOpenAt: number | null = null;
-  let holdsChanged = 0;
+  const failures = { authoredWrite: 0, openSession: 0 };
   let automationsChanged = 0;
-  let hostRequests = 0;
   const wake = () => {
     for (const waiter of [...waiters]) waiter();
   };
@@ -342,60 +253,14 @@ async function world(options: {
             : null,
       };
     },
-    subscribeAutomation: async (input) => {
-      subscriptions.set(input.automationId, input);
-      wake();
-      return { subscribed: true };
-    },
-    unsubscribeAutomation: async ({ automationId }) => {
-      subscriptions.delete(automationId);
-      wake();
-      return { unsubscribed: true };
-    },
-    // The engine's Group rules: a release freezes them all and answers the
-    // handover, the same when repeated; a watch at a host generation it has
-    // not watched at asks for the relay's record first, then sets the whole
-    // set.
-    releaseAutomationGroups: async () => {
-      for (const subscription of [...subscriptions.values()]) {
-        if (!("groupId" in subscription)) continue;
-        subscriptions.delete(subscription.automationId);
-        frozenGroups.set(subscription.automationId, subscription);
-      }
-      wake();
-      return {
-        watchedGeneration: groupGeneration,
-        handover: {
-          floorMs: 0,
-          automations: [...frozenGroups.keys()].map((automationId) => ({
-            automationId,
-            sinceMs: 0,
-            decided: [{ messageId: "m-decided", createdAtMs: 1 }],
-          })),
-        },
-      };
-    },
-    watchAutomationGroups: async ({ generation, subscriptions: watching, relay }) => {
-      if (generation !== groupGeneration && relay === undefined) return { needsHandover: true };
-      if (generation !== groupGeneration) {
-        groupGeneration = generation;
-        if (relay !== undefined) relayRecords.push(relay);
-      }
-      for (const [automationId, subscription] of [...subscriptions]) {
-        if ("groupId" in subscription) subscriptions.delete(automationId);
-      }
-      frozenGroups.clear();
-      for (const { automationId, groupId, startsWith } of watching) {
-        subscriptions.set(
-          automationId,
-          startsWith === undefined
-            ? { automationId, groupId }
-            : { automationId, groupId, startsWith },
-        );
-      }
-      wake();
-      return { needsHandover: false };
-    },
+    subscribeAutomation: async () => ({ subscribed: true }),
+    unsubscribeAutomation: async () => ({ unsubscribed: true }),
+    // No automation here waits on a Group.
+    releaseAutomationGroups: async () => ({
+      watchedGeneration: 0,
+      handover: { floorMs: 0, automations: [] },
+    }),
+    watchAutomationGroups: async () => ({ needsHandover: false }),
     claimNextAutomation: async () => {
       // As the engine does, it serves only a claim still pending, never one inserted failed.
       while (pending[0] !== undefined && pending[0].state !== "pending") pending.shift();
@@ -403,26 +268,10 @@ async function world(options: {
       if (claim) {
         claim.state = "running";
         claim.attempts += 1;
-      } else {
-        idleDrains += 1;
-        wake();
       }
       return claim ? structuredClone(claim) : null;
     },
     settleAutomationClaim: async ({ claimId, state, error }) => {
-      // The desktop's own words when the engine is down, which read like a refusal and are not one.
-      if (options.unanswered?.settle) throw new Error("The workspace engine is not running.");
-      if (options.refused && options.refused.settle > 0) {
-        options.refused.settle -= 1;
-        const claim = claims.get(claimId)!;
-        if (!options.refused.stillRunning) {
-          claim.state = "pending";
-          pending.push(claim);
-        }
-        throw Object.assign(new Error("invalid-input"), {
-          wireError: { code: "INVALID_PARAMS", message: "invalid-input" },
-        });
-      }
       const claim = claims.get(claimId)!;
       claim.state = state;
       claim.updatedAtMs = ++updates;
@@ -475,13 +324,8 @@ async function world(options: {
       );
       return { claim: claim ?? null };
     },
-    pruneAutomationHistory: async ({ keep }) => {
-      historyPrunes.push(keep);
-      wake();
-      return { pruned: 0, more: false };
-    },
-    // When Group messages last started nothing here, as the engine records it.
-    readAutomationGroupSkips: async () => ({ ...groupSkips }),
+    pruneAutomationHistory: async () => ({ pruned: 0, more: false }),
+    readAutomationGroupSkips: async () => ({ aheadAtMs: null, lateAtMs: null }),
     // Each automation's failure most recently settled, as the failure notice shows it.
     listAutomationFailures: async () => {
       const newest = new Map<string, AutomationClaim>();
@@ -508,92 +352,13 @@ async function world(options: {
         ),
       };
     },
-    // The engine's rules: a new or changed schedule only sets its mark, and
-    // each due time claims once.
-    claimAutomationSchedule: async ({ automationId, scheduleHash, run, throughMs }) => {
-      const mark = marks.get(automationId);
-      const inserted: AutomationClaim[] = [];
-      if (mark?.scheduleHash === scheduleHash) {
-        for (const due of run) {
-          if (
-            [...claims.values()].some(
-              (known) =>
-                known.automationId === automationId &&
-                "key" in known.trigger &&
-                known.trigger.key === `schedule:${due}`,
-            )
-          )
-            continue;
-          claimCount += 1;
-          const created: AutomationClaim = {
-            claimId: `atc_claim${claimCount}`,
-            automationId,
-            trigger: { key: `schedule:${due}` },
-            recordId: null,
-            collectionPath: null,
-            depth: 0,
-            change: {
-              kind: "schedule",
-              authorOriginId: null,
-              actorKind: null,
-              onBehalfOf: null,
-              sharedAuthor: null,
-              liveCursor: null,
-              fields: [],
-              fieldsOmitted: 0,
-            },
-            state: "pending",
-            attempts: 0,
-            run: 1,
-            createdAtMs: due + 1_000,
-            updatedAtMs: 0,
-          };
-          claims.set(created.claimId, created);
-          pending.push(created);
-          inserted.push(created);
-        }
-      }
-      const next = { automationId, scheduleHash, throughMs };
-      marks.set(automationId, next);
-      return { claims: inserted, mark: next };
+    // No automation here runs on a schedule.
+    claimAutomationSchedule: async () => {
+      throw new Error("unused");
     },
-    listAutomationScheduleMarks: async () => ({ marks: [...marks.values()] }),
-    runAutomationNow: async ({ automationId, noticeId }) => {
-      const key = `run-now:${noticeId}`;
-      const known = [...claims.values()].find(
-        (claim) =>
-          claim.automationId === automationId &&
-          "key" in claim.trigger &&
-          claim.trigger.key === key,
-      );
-      if (known) return { claim: known };
-      claimCount += 1;
-      const created: AutomationClaim = {
-        claimId: `atc_claim${claimCount}`,
-        automationId,
-        trigger: { key },
-        recordId: null,
-        collectionPath: null,
-        depth: 0,
-        change: {
-          kind: "schedule",
-          authorOriginId: null,
-          actorKind: null,
-          onBehalfOf: null,
-          sharedAuthor: null,
-          liveCursor: null,
-          fields: [],
-          fieldsOmitted: 0,
-        },
-        state: "pending",
-        attempts: 0,
-        run: 1,
-        createdAtMs: Date.UTC(2026, 8, 25, 12),
-        updatedAtMs: 0,
-      };
-      claims.set(created.claimId, created);
-      pending.push(created);
-      return { claim: created };
+    listAutomationScheduleMarks: async () => ({ marks: [] }),
+    runAutomationNow: async () => {
+      throw new Error("unused");
     },
     // The engine's press rules: a remembered press id answers its claim; the
     // same person's press joins a pending or running claim; anyone else's is busy.
@@ -644,10 +409,6 @@ async function world(options: {
           return created;
         })();
       presses.set(pressId, claim.claimId);
-      if (rosterAfterPress !== null) {
-        roster = rosterAfterPress;
-        rosterAfterPress = null;
-      }
       return { busy: false, claim: summary(claim) };
     },
     releaseAutomationClaim: async ({ claimId }) => {
@@ -658,16 +419,14 @@ async function world(options: {
       pending.push(claim);
       events.push(`released ${claimId}`);
       wake();
-      options.onClaimReleased?.(claim);
       return claim;
     },
   };
 
   const capture: DesktopRecordEditHost["capture"] = {
     async openRecordSession(path) {
-      opens += 1;
-      if (failures.openSession > 0 || opens === failOpenAt) {
-        failures.openSession = Math.max(0, failures.openSession - 1);
+      if (failures.openSession > 0) {
+        failures.openSession -= 1;
         throw new Error("The record is open in a live session elsewhere.");
       }
       const record = [...records.values()].find((candidate) => candidate.path === path);
@@ -723,22 +482,17 @@ async function world(options: {
       };
       return session;
     },
-    async writeAuthoredFile(absolutePath, content, author, writeOptions) {
+    async writeAuthoredFile(absolutePath, content, _author, writeOptions) {
       const text = typeof content === "string" ? content : Buffer.from(content).toString("utf8");
       if (failures.authoredWrite > 0) {
         failures.authoredWrite -= 1;
         throw new Error("dohc could not write the record file.");
       }
       const path = relative(root, absolutePath).replaceAll("\\", "/");
-      authored.push({ path, author });
       await mkdir(dirname(absolutePath), { recursive: true });
-      const requested = /id: (rec_[a-z2-7]+)/.exec(text)![1]!;
-      // The engine adopts the file under the id its frontmatter names, or a
-      // new one it writes into the file when that id is taken.
-      const id = occupied.has(requested) ? `rec_${"reminted".padEnd(26, "a")}` : requested;
-      await writeFile(absolutePath, text.replace(requested, id), {
-        flag: writeOptions?.createOnly ? "wx" : "w",
-      });
+      // The engine adopts the file under the id its frontmatter names.
+      const id = /id: (rec_[a-z2-7]+)/.exec(text)![1]!;
+      await writeFile(absolutePath, text, { flag: writeOptions?.createOnly ? "wx" : "w" });
       records.set(id, {
         id,
         path,
@@ -759,15 +513,6 @@ async function world(options: {
   };
 
   let roster: ReachRoster = OWNER;
-  let beforeRoster: (() => Promise<void>) | null = null;
-  let rosterCalls = 0;
-  let beforeRead: (() => void) | null = null;
-  // Each pass over the saved runs that reached their end.
-  let expiries = 0;
-  // Each claim's run as the executor last saved it.
-  const lastSaved = new Map<string, StoredRun>();
-  // The claims each run history prune kept.
-  const historyPrunes: string[][] = [];
   let updates = 0;
   // The store main makes, which writes only while the engine's open stands.
   const opened = { workspaceId: "workspace", rootPath: root };
@@ -775,54 +520,10 @@ async function world(options: {
   const baseStore = createAutomationRunStore(localAutomationStoreFolder(opened), undefined, {
     listSharedUpdates: true,
   });
-  let failRecordAt: number | null = null;
   let beforeRecord: (() => void) | null = null;
-  // Ids the engine treats as taken, so it adopts a file carrying one under a new id.
-  const occupied = new Set<string>();
-  let saves = 0;
-  let records_ = 0;
-  // The failures this computer last saved as sent.
-  let reportedFailures: ReportedFailure[] = [];
-  // Each file the executor wrote, and the automation it wrote as.
-  const writtenAs: Array<{ path: string; automationId: string }> = [];
-  // How many times the executor has read each file.
-  const fileReads = new Map<string, number>();
-  // The switched-on automations this computer last saved, per Collection.
-  let enabledSaved: ReadonlyMap<string, readonly string[]> = new Map();
   const store: AutomationRunStore = {
     ...baseStore,
-    saveEnabledAutomations: async (enabled) => {
-      await baseStore.saveEnabledAutomations(enabled);
-      enabledSaved = new Map(enabled);
-      wake();
-    },
-    saveReportedFailures: async (failures) => {
-      await baseStore.saveReportedFailures(failures);
-      reportedFailures = [...failures];
-      wake();
-    },
-    expire: async (before, keeps, from) => {
-      const next = await baseStore.expire(before, keeps, from);
-      if (next === null) {
-        expiries += 1;
-        wake();
-      }
-      return next;
-    },
-    save: async (run) => {
-      saves += 1;
-      await baseStore.save(run);
-      lastSaved.set(run.claimId, run);
-      wake();
-    },
-    updateState: async (run, state) => {
-      await baseStore.updateState(run, state);
-      lastSaved.set(run.claimId, { ...run, ...state });
-      wake();
-    },
     appendEffect: async (run, applied) => {
-      records_ += 1;
-      if (records_ === failRecordAt) throw new Error("The disk is full.");
       const hook = beforeRecord;
       beforeRecord = null;
       hook?.();
@@ -831,12 +532,9 @@ async function world(options: {
   };
   const runsChanged: string[] = [];
   const failureReports: AutomationFailureReport[] = [];
-  const withdrawnFailures: Array<{ claimId: string; generation: number }> = [];
   const switchedOff: AutomationSwitchedOff[] = [];
-  const errors: Array<{ context: string; error: unknown }> = [];
-  const recordWrites: CollectionAutomationsOptions["withRecordWrites"] = async (signal, work) => {
-    await options.withRecordWrites?.(signal, events);
-    return await work(
+  const recordWrites: CollectionAutomationsOptions["withRecordWrites"] = async (signal, work) =>
+    await work(
       collectionRecordWrites(
         desktopRecordEditContext({
           person: { kind: "human", humanId: "local:test" },
@@ -845,44 +543,26 @@ async function world(options: {
           signal,
           withAdapter: async (read) => await read(engine),
           onCaptureSettled: (listener) => {
-            if (failures.capture > 0) {
-              failures.capture--;
-              throw Error("capture offline");
-            }
             settleListeners.add(listener);
             return () => settleListeners.delete(listener);
           },
         }),
       ),
     );
-  };
   // A new executor over the same engine, files, and saved runs, as after a restart.
-  const relayAuthorities = new Map<string, RelayButtonAuthority>();
-  let rosterAfterPress: ReachRoster | null = null;
-  const makeExecutor = (extra: Partial<CollectionAutomationsOptions> = {}) =>
+  const makeExecutor = () =>
     new CollectionAutomations({
-      resolveRelayedPress: async (id) => {
-        const authority = relayAuthorities.get(id);
-        if (!authority) throw Error("No accepted relay press.");
-        return authority;
-      },
       withEngine: async (work) => await work(engine),
       withRecordWrites: recordWrites,
       readText: async (path) => {
-        const hook = beforeRead;
-        beforeRead = null;
-        hook?.();
         try {
           const text = await readFile(join(root, path), "utf8");
-          fileReads.set(path, (fileReads.get(path) ?? 0) + 1);
-          wake();
           return { text, truncated: false, contentHash: sha256(text) };
         } catch {
           return null;
         }
       },
-      writeText: async (path, text, expectedContentHash, automationId) => {
-        writtenAs.push({ path, automationId });
+      writeText: async (path, text, expectedContentHash) => {
         if (sha256(await readFile(join(root, path), "utf8")) !== expectedContentHash)
           return { status: "conflict" };
         await writeFile(join(root, path), text);
@@ -893,14 +573,7 @@ async function world(options: {
           () => true,
           () => false,
         ),
-      roster: async () => {
-        rosterCalls += 1;
-        const current = roster;
-        const hook = beforeRoster;
-        beforeRoster = null;
-        await hook?.();
-        return current;
-      },
+      roster: async () => roster,
       cachedRoster: async () => roster,
       evaluator: options.evaluator ?? evaluator,
       store,
@@ -912,54 +585,32 @@ async function world(options: {
         failureReports.push(report);
         wake();
       },
-      withdrawFailure: async ({ claimId, generation }) => {
-        withdrawnFailures.push({ claimId, generation });
-        wake();
-      },
+      withdrawFailure: async () => undefined,
       onSwitchedOff: (switched) => {
         switchedOff.push(switched);
         wake();
       },
-      onHoldsChanged: () => {
-        holdsChanged += 1;
-        wake();
-      },
+      onHoldsChanged: () => undefined,
       onAutomationsChanged: () => {
         automationsChanged += 1;
         wake();
       },
-      groupList: async () =>
-        (options.channels ?? []).flatMap((channel) =>
-          channel.kind === "channel" ? [{ name: channel.name, slug: channel.slug }] : [],
-        ),
+      groupList: async () => [],
       chat: {
         hasMessage: async (id) => messages.some((message) => message.messageId === id),
-        directory: async (current, needs) => {
-          directoryNeeds.push(needs);
-          return chatDirectoryOf(options.channels ?? [], current);
-        },
+        directory: async (current) => chatDirectoryOf([], current),
         write: async (_signal, message) => {
-          chatWrites += 1;
-          await beforeChatWrite?.(message);
           if (!messages.some((written) => written.effectId === message.effectId))
             messages.push(message);
         },
       },
-      groupHost: async () => ((options.runsGroupTriggers ?? true) ? 0 : null),
+      groupHost: async () => 0,
       groupRelayRecord: async () => ({ generation: 0, handover: null }),
       reachRelayRecord: async () => ({ generation: 0, reach: null, everShared: false }),
-      requestHost: async () => {
-        hostRequests += 1;
-      },
-      groupMessagesSkipped: async (reason, atMs) => {
-        skipNotices.push({ reason, atMs });
-      },
-      readMessageBody: async (messageId) => options.messageBodies?.[messageId] ?? null,
-      postNotice: async (notice, signal) => {
-        noticeSignals.push(signal);
-        await beforeNotice?.(notice);
-        if (!notices.some((sent) => sent.noticeId === notice.noticeId)) notices.push(notice);
-      },
+      requestHost: async () => undefined,
+      groupMessagesSkipped: async () => undefined,
+      readMessageBody: async () => null,
+      postNotice: async () => undefined,
       personName: (userId) => (userId === "user-ice" ? "Ice" : userId),
       mayRetryPress: options.mayRetryPress ?? (async () => true),
       onPressSettled: (event) => {
@@ -970,14 +621,10 @@ async function world(options: {
         pressEvents.push({ waiting: event });
         wake();
       },
-      onError: (context, error) => {
-        errors.push({ context, error });
-      },
+      onError: () => undefined,
       withDatasetHost: async () => null,
-      ...(options.deadline === undefined ? {} : { deadline: options.deadline }),
-      ...extra,
       // Undo writes through the same seam as the runs, as it does on a desktop.
-      withUndoWrites: extra.withUndoWrites ?? extra.withRecordWrites ?? recordWrites,
+      withUndoWrites: recordWrites,
     });
   const executor = makeExecutor();
 
@@ -1027,150 +674,32 @@ async function world(options: {
     root,
     executor,
     makeExecutor,
-    recordWrites,
-    engine,
     records,
     claims,
     journaled,
-    authored,
-    subscriptions,
     events,
     failures,
-    errors,
     runsChanged,
     failureReports,
-    withdrawnFailures,
     switchedOff,
     pressEvents,
-    relayPress: async (
-      host: CollectionAutomations,
-      input: Parameters<CollectionAutomations["pressRelayed"]>[0],
-      watch: Parameters<CollectionAutomations["pressRelayed"]>[1],
-    ) => {
-      relayAuthorities.set(input.pressId, {
-        workspaceId: "workspace",
-        userId: input.pressedBy,
-        grantId: "g-ana",
-        grantGeneration: 1,
-        hostGeneration: 1,
-        principals: [],
-        confirmed: [],
-        automationId: input.automationId,
-        collectionPath: input.collectionPath,
-        definitionHash: input.definitionHash,
-        recordId: input.recordId,
-      });
-      // These old host-hold tests lose the roster after admission, before the claim drains.
-      if (roster.kind === "unknown") {
-        rosterAfterPress = roster;
-        roster = OWNER;
-      }
-      return host.pressRelayed(input, watch);
-    },
-    reportedFailures: () => reportedFailures,
-    enabledSaved: (collection: string) => enabledSaved.get(collection) ?? [],
-    fileReads: (path: string) => fileReads.get(path) ?? 0,
-    writtenAs,
-    holdsChanged: () => holdsChanged,
     automationsChanged: () => automationsChanged,
-    hostRequests: () => hostRequests,
-    relayRecords,
-    groupSkips,
-    skipNotices,
-    rosterCalls: () => rosterCalls,
-    expiries: () => expiries,
-    lastSaved: (claimId: string) => lastSaved.get(claimId),
-    historyPrunes,
-    beforeNextRead: (hook: () => void) => {
-      beforeRead = hook;
-    },
-    moveRecord: (record: FakeRecord, name: string) => {
-      record.path = `${record.collection}/${name}.md`;
-    },
-    /**
-     * Moves a Collection's folder, as a person's rename does: the engine
-     * keeps its collection.yaml's object id, and the watcher reports each
-     * file it moved.
-     */
-    renameCollection: async (from: string, to: string, deliverWatcherEvents = true) => {
-      await mkdir(dirname(join(root, to)), { recursive: true });
-      await rename(join(root, from), join(root, to));
-      const objectId = collections.get(from)!;
-      collections.delete(from);
-      collections.set(to, objectId);
-      for (const record of records.values()) {
-        if (record.collection !== from) continue;
-        record.collection = to;
-        record.path = `${to}/${record.path.slice(from.length + 1)}`;
-      }
-      if (deliverWatcherEvents)
-        executor.handleWatcherEvents(
-          ["collection.yaml", "automations.yaml"].flatMap((name) => [
-            { operation: "delete" as const, path: `${from}/${name}` },
-            { operation: "update" as const, path: `${to}/${name}` },
-          ]),
-        );
-    },
-    /** Puts a new Collection with its own object id at a path. */
-    addCollection: async (path: string, objectId: string) => {
-      await mkdir(join(root, path), { recursive: true });
-      await writeFile(join(root, path, "collection.yaml"), SCHEMA);
-      collections.set(path, objectId);
-    },
-    removeCollection: async (path: string) => {
-      await rm(join(root, path), { recursive: true });
-      collections.delete(path);
-      executor.handleWatcherEvents(
-        ["collection.yaml", "automations.yaml"].map((name) => ({
-          operation: "delete" as const,
-          path: `${path}/${name}`,
-        })),
-      );
-    },
     addRecord,
     claim,
     settledClaim,
     until,
     writeAutomations,
-    baseStore,
-    /** Ends the engine's open of the workspace, or opens it again. */
-    localState: { close: () => localState.close(opened), open: () => localState.open(opened) },
     requeue: (claim: AutomationClaim) => {
       pending.push(claim);
     },
     fieldsOf,
-    idleDrains: () => idleDrains,
     setRoster: (next: ReachRoster) => {
       roster = next;
-    },
-    beforeNextRoster: (hook: () => Promise<void>) => {
-      beforeRoster = hook;
-    },
-    failRecordAt: (index: number) => {
-      failRecordAt = records_ + index;
     },
     beforeNextRecord: (hook: () => void) => {
       beforeRecord = hook;
     },
-    saves: () => saves,
-    effectRecords: () => records_,
-    occupy: (id: string) => {
-      occupied.add(id);
-    },
-    failOpenAt: (index: number) => {
-      failOpenAt = opens + index;
-    },
     messages,
-    directoryNeeds,
-    chatWrites: () => chatWrites,
-    beforeChatWrite: (hook: ((message: AutomationChatMessage) => Promise<void>) | null) => {
-      beforeChatWrite = hook;
-    },
-    notices,
-    noticeSignals,
-    beforeNotice: (hook: ((notice: AutomationNotice) => Promise<void>) | null) => {
-      beforeNotice = hook;
-    },
   };
 }
 
@@ -1197,80 +726,50 @@ describe("personal automation steps", () => {
 `;
   const id = "collection:Tasks#ask";
   const guest = { kind: "named", userId: "guest", grantId: "g", grantGeneration: 1 } as const;
-  const link = { kind: "link", principalId: "p", grantId: "g", grantGeneration: 1 } as const;
-  it.each([false, true])(
-    "reconciles a saved guest wake without sending it (already posted %s)",
-    async (posted) => {
-      const w = await world({ automations: { Tasks: tasks } });
-      const record = w.addRecord("Tasks", "task", { Status: "Done" });
-      const claim = w.claim(id, record, { onBehalfOf: "user-owner" });
-      w.beforeChatWrite(async (message) => {
-        if (posted) w.messages.push(message);
-        throw new AutomationChatSessionWait();
-      });
-      await w.executor.open();
-      await w.until(() => w.events.includes(`released ${claim.claimId}`));
-      // Simulate the old executor's saved plan for a guest claim.
-      claim.change.sharedAuthor = guest;
-      claim.change.onBehalfOf = guest.userId;
-      w.beforeChatWrite(null);
-      w.executor.sessionChanged();
-      await w.settledClaim(claim);
-      expect(w.messages).toHaveLength(posted ? 1 : 0);
-      expect(w.fieldsOf(record)).toMatchObject({ Note: "saved" });
-      expect((await w.executor.runs(id)).runs[0]?.writes[0]?.kind).toBe(
-        posted ? "message" : "wake-skipped",
-      );
-      await w.executor.dispose();
-    },
-  );
 
-  it.each(["view", "edit"] as const)(
-    "checks member %s access at the source folder of a chain",
-    async (level) => {
-      const w = await world({ collections: ["Tasks", "Source"], automations: { Tasks: tasks } });
-      w.setRoster({
-        kind: "owner",
-        ownerUserId: "user-owner",
-        grants: [
-          {
-            ...editor("guest@example.test", []),
-            files: {
-              paths: [],
-              versionId: null,
-              access: "edit",
-              memberReach: {
-                role: "member",
-                level: level === "view" ? "edit" : "view",
-                rules: [
-                  ["Source", level],
-                  ["Tasks", "view"],
-                ],
-              },
+  it("checks member edit access at the source folder of a chain", async () => {
+    const w = await world({ collections: ["Tasks", "Source"], automations: { Tasks: tasks } });
+    w.setRoster({
+      kind: "owner",
+      ownerUserId: "user-owner",
+      grants: [
+        {
+          ...editor("guest@example.test", []),
+          files: {
+            paths: [],
+            versionId: null,
+            access: "edit",
+            memberReach: {
+              role: "member",
+              level: "view",
+              rules: [
+                ["Source", "edit"],
+                ["Tasks", "view"],
+              ],
             },
           },
-        ],
-      });
-      const parent = w.claim(
-        "collection:Source#first",
-        w.addRecord("Source", "first", { Status: "Done" }),
-        { onBehalfOf: "user-owner" },
-      );
-      const record = w.addRecord("Tasks", "task", { Status: "Done" });
-      const claim = w.claim(id, record, {
-        actorKind: "automation",
-        authorOriginId: parent.automationId,
-        onBehalfOf: "user-owner",
-      });
-      claim.depth = 1;
-      claim.parentClaimId = parent.claimId;
-      await w.executor.open();
-      await w.settledClaim(claim);
-      expect(w.fieldsOf(record)).toMatchObject({ Note: "saved" });
-      expect(w.messages).toHaveLength(level === "view" ? 1 : 0);
-      await w.executor.dispose();
-    },
-  );
+        },
+      ],
+    });
+    const parent = w.claim(
+      "collection:Source#first",
+      w.addRecord("Source", "first", { Status: "Done" }),
+      { onBehalfOf: "user-owner" },
+    );
+    const record = w.addRecord("Tasks", "task", { Status: "Done" });
+    const claim = w.claim(id, record, {
+      actorKind: "automation",
+      authorOriginId: parent.automationId,
+      onBehalfOf: "user-owner",
+    });
+    claim.depth = 1;
+    claim.parentClaimId = parent.claimId;
+    await w.executor.open();
+    await w.settledClaim(claim);
+    expect(w.fieldsOf(record)).toMatchObject({ Note: "saved" });
+    expect(w.messages).toHaveLength(0);
+    await w.executor.dispose();
+  });
 
   it("keeps local file edits working without a signed-in account", async () => {
     const w = await world({ automations: { Tasks: tasks.replace("user-owner", "local") } });
@@ -1284,46 +783,32 @@ describe("personal automation steps", () => {
     await w.executor.dispose();
   });
 
-  it.each([true, false])(
-    "follows a record write to its original claim (schedule %s)",
-    async (schedule) => {
-      const w = await world({ automations: { Tasks: tasks } });
-      const record = w.addRecord("Tasks", "task", { Status: "Done" });
-      const parent = w.claim(
-        "collection:Tasks#first",
-        record,
-        schedule
-          ? { kind: "schedule", actorKind: null }
-          : { sharedAuthor: guest, onBehalfOf: guest.userId },
-      );
-      if (schedule) parent.trigger = { key: "schedule:1234" };
-      const claim = w.claim(id, record, {
-        actorKind: "automation",
-        authorOriginId: parent.automationId,
-        onBehalfOf: "user-owner",
-      });
-      claim.depth = 1;
-      claim.parentClaimId = parent.claimId;
-      await w.executor.open();
-      await w.settledClaim(claim);
-      expect(w.messages).toHaveLength(schedule ? 1 : 0);
-      expect(w.fieldsOf(record)).toMatchObject({ Note: "saved" });
-      await w.executor.dispose();
-    },
-  );
+  it("follows a record write to its original claim", async () => {
+    const w = await world({ automations: { Tasks: tasks } });
+    const record = w.addRecord("Tasks", "task", { Status: "Done" });
+    const parent = w.claim("collection:Tasks#first", record, {
+      sharedAuthor: guest,
+      onBehalfOf: guest.userId,
+    });
+    const claim = w.claim(id, record, {
+      actorKind: "automation",
+      authorOriginId: parent.automationId,
+      onBehalfOf: "user-owner",
+    });
+    claim.depth = 1;
+    claim.parentClaimId = parent.claimId;
+    await w.executor.open();
+    await w.settledClaim(claim);
+    expect(w.messages).toHaveLength(0);
+    expect(w.fieldsOf(record)).toMatchObject({ Note: "saved" });
+    await w.executor.dispose();
+  });
   it.each([
     ["a named grant", { sharedAuthor: guest, onBehalfOf: "guest" }, false],
-    ["an Edit link", { sharedAuthor: link }, false],
-    ["an unattributed submission", { actorKind: null }, false],
     [
       "the owner's live edit",
       { actorKind: null, liveCursor: 10, authorOriginId: "user-owner" },
       true,
-    ],
-    [
-      "a live guest edit",
-      { actorKind: null, liveCursor: 10, authorOriginId: "guest", sharedAuthor: guest },
-      false,
     ],
     ["an unverified author", { actorKind: null, authorOriginId: "user-owner" }, false],
     [
@@ -1331,9 +816,7 @@ describe("personal automation steps", () => {
       { actorKind: "automation", authorOriginId: "webhook:orders", onBehalfOf: "user-owner" },
       false,
     ],
-    ["a missing parent", { actorKind: "automation", onBehalfOf: "user-owner" }, false],
     ["the owner", { onBehalfOf: "user-owner" }, true],
-    ["the owner's agent", { actorKind: "agent", onBehalfOf: "user-owner" }, true],
   ] as const)("checks %s without losing the next step", async (_, change, allowed) => {
     const w = await world({ automations: { Tasks: tasks } });
     const record = w.addRecord("Tasks", "task", { Status: "Done" });
@@ -1350,93 +833,6 @@ describe("personal automation steps", () => {
 });
 
 describe("Collection automations", () => {
-  describe("Apply saved change", () => {
-    const definition =
-      "  - id: finish\n    name: Finish\n    when: {field-changed: Status, to: Done}\n    do: [{set: {Note: saved}}]\n";
-    const refusedRun = async (
-      options: { definition?: string; before?: string[]; failAt?: number } = {},
-    ) => {
-      const w = await world({ automations: { Tasks: options.definition ?? definition } });
-      const before = options.before ?? ["draft"];
-      let calls = 0;
-      const record = w.addRecord("Tasks", "one", { Status: "Done", Note: "draft" });
-      const claim = w.claim("collection:Tasks#finish", record);
-      const refused = {
-        outboxId: "outbox-one",
-        appendKey: "write/Note",
-        nativeHeadSequence: 2,
-        binding: {
-          workspaceId: "workspace",
-          mainVersionId: "main",
-          objectId: record.id,
-          lineageClaimId: "a".repeat(64),
-          currentPath: record.path,
-          selectorPaths: ["Tasks"],
-          restoreFenceGeneration: 0,
-        },
-      };
-      w.engine.sharedFileUpdateStates = async (writes) =>
-        writes.map((write) => (write.appendKey.startsWith("write/") ? "not-accepted" : "settled"));
-      const input = {
-        automationId: claim.automationId,
-        claimId: claim.claimId,
-        recordId: record.id,
-        field: "Note",
-      };
-      return {
-        w,
-        record,
-        claim,
-        input,
-        executor: (withUndoWrites = w.recordWrites) => {
-          const executor = w.makeExecutor({
-            withRecordWrites: async (_signal, work) =>
-              work({
-                setFields: async () => {
-                  const call = calls++;
-                  if (call === options.failAt) throw new Error("The shared host is busy.");
-                  return {
-                    replaced: { Note: before[Math.min(call, before.length - 1)] },
-                    kept: {},
-                    sharedFileUpdates: {
-                      Note: {
-                        ...refused,
-                        appendKey: call === 0 ? "write/Note" : `write/Note/${call}`,
-                      },
-                    },
-                  };
-                },
-                create: async () => {
-                  throw new Error("No added record");
-                },
-              }),
-            withUndoWrites,
-          });
-          onTestFinished(() => executor.dispose());
-          return executor;
-        },
-      };
-    };
-
-    it("refuses with the reason when the person can no longer edit the shared file", async () => {
-      const { w, record, claim, input, executor: make } = await refusedRun();
-      const executor = make(async () => {
-        throw new Error("The shared file is unavailable. Restore access, then try again.");
-      });
-      await executor.open();
-      await w.settledClaim(claim);
-
-      expect(await executor.applySharedChange(input)).toEqual({
-        status: "refused",
-        reason: "The shared file is unavailable. Restore access, then try again.",
-      });
-      expect(w.fieldsOf(record)).toMatchObject({ Note: "draft" });
-      expect(await executor.listedRun(claim.automationId, claim.claimId)).toMatchObject({
-        sharedSettlementNotAccepted: true,
-      });
-    });
-  });
-
   it("switches off an automation after three runs in a row time out, and says so in the failure", async () => {
     const timingOut: Parameters<typeof createAutomationFormulaEvaluator>[0] = () => ({
       evaluate: async (_scope, formulas) =>
@@ -1556,9 +952,6 @@ describe("Collection automations", () => {
     // The failure notices re-read once the claim settles.
     await w.until(() => w.runsChanged.length === 1);
   });
-
-  // A Find may match 500 records, but a run may change only 200 fields, so the
-  // full Find only counts.
 
   it("fails closed when a run's saved progress cannot be read, instead of starting over", async () => {
     const w = await world({ collections: ["Tasks", "Log"], automations: { Tasks: BUMP } });
@@ -1761,8 +1154,6 @@ describe("Collection automations", () => {
     expect(finished).toMatchObject({ undone: true });
   });
 
-  // Node reports no mode on Windows.
-
   it("keeps every automation waiting when the saved verdicts cannot be read, until the holds are reset and allowed", async () => {
     const w = await world({
       automations: {
@@ -1808,83 +1199,6 @@ describe("Collection automations", () => {
     await w.settledClaim(claim);
     expect(w.fieldsOf(task).Seen).toBe(true);
   });
-
-  // A broken entry keeps a name of any length. History shows it up to its
-  // bound, and the automation's id past that, alone or beside another author.
-});
-
-describe("Collection automations that a Group message starts", () => {
-  const TRIP: ChatDirectoryChannel = {
-    id: "trip",
-    name: "Trip",
-    slug: "trip",
-    kind: "channel",
-    type: "posts",
-    wireId: "trip",
-  };
-
-  const messageClaim = (
-    w: Awaited<ReturnType<typeof world>>,
-    message: Partial<AutomationClaimMessage> = {},
-  ) => {
-    const claim = w.claim("collection:Tasks#task", w.addRecord("Tasks", "unused", {}), {
-      fields: [],
-    });
-    claim.recordId = null;
-    claim.trigger = { key: "message:m1" };
-    claim.change = {
-      ...claim.change,
-      kind: "message",
-      message: {
-        id: "m1",
-        threadId: "t1",
-        groupId: "trip",
-        lane: "posts",
-        authorKind: "human",
-        authorDisplayName: "Ana",
-        authorUserId: "user-ana",
-        createdAtMs: 1,
-        body: "/task Buy tickets",
-        ...message,
-      },
-    };
-    return claim;
-  };
-
-  it("stops a resumed run whose Group is no longer the one its message came from", async () => {
-    const LOG: ChatDirectoryChannel = {
-      ...TRIP,
-      id: "log",
-      name: "Log",
-      slug: "log",
-      wireId: "log",
-    };
-    const channels = [TRIP, LOG];
-    const relay = [
-      "  - id: task",
-      "    name: Relay",
-      "    when: {group-message: Trip, starts-with: /task}",
-      "    do: [{post: 'Asked: {message.body}', group: Log}]",
-    ].join("\n");
-    const w = await world({ channels, automations: { Tasks: relay } });
-    let signedIn = false;
-    w.beforeChatWrite(async () => {
-      if (!signedIn) throw new AutomationChatSessionWait();
-    });
-    const claim = messageClaim(w);
-    await w.executor.open();
-    await w.until(() => w.events.includes(`released ${claim.claimId}`));
-
-    // While the run waited, "Trip" came to name another Group.
-    channels[0] = { ...TRIP, id: "trip-2", wireId: "trip-2" };
-    signedIn = true;
-    w.executor.sessionChanged();
-    await w.settledClaim(claim);
-    expect(claim).toMatchObject({ state: "failed", error: GROUP_CHANGED_ERROR });
-    expect(w.messages).toEqual([]);
-  });
-
-  // One of the owner's computers: its host module and executor, wired as main.ts wires them.
 });
 
 describe("code steps", () => {

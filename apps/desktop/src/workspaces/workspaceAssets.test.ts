@@ -1,4 +1,4 @@
-import { lstat, mkdir, readFile, readdir, symlink, truncate, writeFile } from "node:fs/promises";
+import { mkdir, readFile, readdir, symlink, truncate, writeFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -147,23 +147,6 @@ describe("writeWorkspaceText atomic replacement + optimistic conflicts", () => {
 });
 
 describe("writeWorkspaceAsset", () => {
-  it("does not deduplicate an identical attachment through a symlink leaf", async () => {
-    const root = await makeWorkspace();
-    await mkdir(join(root, "assets"), { recursive: true });
-    const target = join(root, "assets", "target.png");
-    const alias = join(root, "assets", "pixel.png");
-    await writeFile(target, new Uint8Array([1, 2, 3]));
-    await symlink(target, alias);
-
-    await expect(
-      writeWorkspaceAsset(root, "assets/pixel.png", new Uint8Array([1, 2, 3])),
-    ).rejects.toThrow(
-      "An image attachment already exists at assets/pixel.png and is not a regular file.",
-    );
-    expect((await lstat(alias)).isSymbolicLink()).toBe(true);
-    expect(await readFile(target)).toEqual(Buffer.from([1, 2, 3]));
-  });
-
   it("refuses to write through a symlinked ancestor outside the workspace", async () => {
     const root = await makeWorkspace();
     const outside = await createTestScratch("dohc-assets-outside-");

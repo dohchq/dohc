@@ -11,7 +11,7 @@ import { fetchSharedStreamContext, isCursor, type MissingChat } from "./workspac
 // Who a chat or thread can mention, and the wakes of the messages it shows, from the server's context for the phone,
 // the account's wake changes, and Try again on a wake. Every answer is checked by hand against the relay's contract (packages/workspace-contracts/src/chatWakes.ts)
 // before the phone keeps them, as the phone's other reads are: the contract's schemas would bring zod into the app.
-// chatWakes.test.ts holds these checks to the contract's. The wake cursor is decimal text, apart from the workspace
+// The wake cursor is decimal text, apart from the workspace
 // feed's dotted cursor.
 
 const WAKE_ID = /^wake-[0-9a-f]{32}$/u;

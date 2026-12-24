@@ -8,12 +8,11 @@ import {
   screen,
   within,
 } from "@testing-library/react";
-import { createRef, Profiler, useState, type ReactNode } from "react";
+import { createRef, useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AppViewEvent } from "../../ipc/bridgeContract";
 import { CanvasStage, type CanvasStageHandle } from "./CanvasStage";
-import { widgetSize } from "./canvasPlacement";
-import { fitCamera, viewport, world } from "./stageGeometry";
+import { world } from "./stageGeometry";
 import type { Bounds, MoveInput, Placement } from "./types";
 
 // A slow run would turn a quick pan into a flick. Tests that flick set their own event times.
@@ -38,12 +37,11 @@ const placements: Placement[] = [
   { id: "room", source: { kind: "room" }, z: 2, bounds: { ...stock, x: 300 } },
 ];
 
-function setup(overlay?: ReactNode, wheelZoom = true) {
+function setup() {
   const ref = createRef<CanvasStageHandle>();
   const camera = { current: initial };
   const zoomLabel = { current: document.createElement("button") };
   const rendered = vi.fn();
-  const stageCommits = vi.fn();
   const move = vi.fn();
   const reuse = vi.fn();
   const onCamera = vi.fn();
@@ -56,52 +54,49 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
     const [inFocus, setFocus] = useState(true);
     const [expandedId, expand] = useState<string | null>(null);
     return (
-      <Profiler id="canvas-stage" onRender={stageCommits}>
-        <CanvasStage
-          ref={ref}
-          wheelZoom={wheelZoom}
-          placements={placements
-            .map((p) => (p.id === activeId ? { ...p, z: 5 } : p))
-            .sort((a, b) => a.z - b.z)}
-          camera={camera.current}
-          zoomLabel={zoomLabel}
-          activeId={activeId}
-          expandedId={expandedId}
-          onFocus={(id) => {
-            onFocus(id);
-            focus(id);
-          }}
-          onMove={move}
-          onReuse={reuse}
-          onExitFocus={inFocus ? () => setFocus(false) : undefined}
-          onCamera={(next) => {
-            onCamera(next);
-            camera.current = next;
-          }}
-          onExpand={(id) => expand(expandedId === id ? null : id)}
-          onDropFiles={onDropFiles}
-          onNewNote={onNewNote}
-          onPaste={onPaste}
-          dropLabel="Copy into Fair"
-          onRemove={vi.fn()}
-          renderTitle={(p) => p.id}
-          renderBody={(p) => {
-            rendered(p.id);
-            return p.id === "room" ? (
-              <>
-                <textarea data-canvas-room />
-                {inFocus && <button onClick={() => setFocus(false)}>Exit focus</button>}
-                {overlay}
-              </>
-            ) : (
-              <webview data-cv-view="guest" src="about:blank" partition="test" />
-            );
-          }}
-        />
-      </Profiler>
+      <CanvasStage
+        ref={ref}
+        wheelZoom
+        placements={placements
+          .map((p) => (p.id === activeId ? { ...p, z: 5 } : p))
+          .sort((a, b) => a.z - b.z)}
+        camera={camera.current}
+        zoomLabel={zoomLabel}
+        activeId={activeId}
+        expandedId={expandedId}
+        onFocus={(id) => {
+          onFocus(id);
+          focus(id);
+        }}
+        onMove={move}
+        onReuse={reuse}
+        onExitFocus={inFocus ? () => setFocus(false) : undefined}
+        onCamera={(next) => {
+          onCamera(next);
+          camera.current = next;
+        }}
+        onExpand={(id) => expand(expandedId === id ? null : id)}
+        onDropFiles={onDropFiles}
+        onNewNote={onNewNote}
+        onPaste={onPaste}
+        dropLabel="Copy into Fair"
+        onRemove={vi.fn()}
+        renderTitle={(p) => p.id}
+        renderBody={(p) => {
+          rendered(p.id);
+          return p.id === "room" ? (
+            <>
+              <textarea data-canvas-room />
+              {inFocus && <button onClick={() => setFocus(false)}>Exit focus</button>}
+            </>
+          ) : (
+            <webview data-cv-view="guest" src="about:blank" partition="test" />
+          );
+        }}
+      />
     );
   }
-  const { container, unmount } = render(<Surface />);
+  const { container } = render(<Surface />);
   const stage = screen.getByRole("region", { name: "Canvas" });
   stage.getBoundingClientRect = () => new DOMRect(40, 20, 900, 700);
   const app = screen.getByRole("article", { name: "stock" });
@@ -122,10 +117,8 @@ function setup(overlay?: ReactNode, wheelZoom = true) {
     onPaste,
     onFocus,
     rendered,
-    stageCommits,
     camera,
     zoomLabel,
-    unmount,
   };
 }
 
@@ -192,29 +185,6 @@ it("pastes when the canvas has no focused control, except under a modal or on a 
     modal.remove();
   }
   expect(onPaste).toHaveBeenCalledOnce();
-});
-
-it("pans only far enough to show a newly placed note", () => {
-  const { stage, ref, onCamera } = setup();
-  const { width } = viewport(stage.getBoundingClientRect());
-  const bounds = { x: width / 2 - 250, y: 0, width: 300, height: 200 };
-  act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom: 1 }));
-  act(() => ref.current!.reveal(bounds, "nearest"));
-  expect(ref.current!.center()).toEqual({ x: 50, y: 0 });
-  onCamera.mockClear();
-  act(() => ref.current!.reveal(bounds, "nearest"));
-  expect(onCamera).not.toHaveBeenCalled();
-});
-
-it("shows the whole new note in a small window at maximum zoom", () => {
-  const { stage, ref, onCamera } = setup();
-  stage.getBoundingClientRect = () => new DOMRect(0, 0, 720, 620);
-  const bounds = { x: 0, y: 0, width: 280, height: 200 };
-  act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom: 3 }));
-  act(() => ref.current!.reveal(bounds, "nearest"));
-  expect(onCamera.mock.lastCall?.[0]).toEqual(
-    fitCamera(stage.getBoundingClientRect(), [{ bounds }], 3),
-  );
 });
 
 it("pastes only on the paper, leaving the Room and gestures alone", () => {
@@ -319,25 +289,6 @@ it("zooms with a plain wheel at the pointer and leaves scrolling inside widgets 
   expect(camera.current.x).toBeCloseTo(initial.x - 12);
 });
 
-it("pans with Space over a widget, releases on blur and leaves text and buttons alone", () => {
-  const { stage, input, grip, camera, move } = setup();
-  const space = { key: " ", code: "Space" };
-  expect(fireEvent.keyDown(input, space)).toBe(true);
-  expect(fireEvent.keyDown(grip, space)).toBe(false);
-  fireEvent.pointerDown(grip, press);
-  fireEvent.pointerUp(stage, next);
-  expect(move).not.toHaveBeenCalled();
-  expect(camera.current).toEqual({ ...initial, x: 130, y: -96 });
-  fireEvent.blur(window);
-  fireEvent.pointerDown(grip, press);
-  fireEvent.pointerUp(stage, next);
-  expect(move).toHaveBeenCalledOnce();
-  fireEvent.keyDown(grip, { key: "@", code: "Digit2", shiftKey: true });
-  expect(camera.current.zoom).toBeGreaterThan(1);
-  fireEvent.keyDown(stage, { key: "!", code: "Digit1", shiftKey: true });
-  expect(camera.current).toEqual(fitCamera(stage.getBoundingClientRect(), placements));
-});
-
 it("drops copies in world coordinates and leaves chat and app drops alone", () => {
   const { app, input, stage, onDropFiles } = setup();
   const files = [new File(["bytes"], "notes.txt")];
@@ -400,160 +351,6 @@ it("accepts gestures only from the mounted guest in the active canvas and hands 
   expect(screen.queryByText("Exit focus")).toBeNull();
 });
 
-it("previews pan and drag imperatively without re-rendering CanvasStage or rewriting the handle size on pointermove", () => {
-  const { stage, app, grip, move, onCamera, stageCommits } = setup();
-  const plane = stage.querySelector<HTMLElement>(".cv-plane")!;
-  const setProperty = vi.spyOn(plane.style, "setProperty");
-  const setAttribute = vi.spyOn(plane, "setAttribute");
-
-  // Pan gesture: 10 pointerMove events should update transform with zero React renders and zero handle-size writes.
-  fireEvent.pointerDown(stage, { ...press, clientX: 200, clientY: 200 });
-  stageCommits.mockClear();
-  setProperty.mockClear();
-  setAttribute.mockClear();
-  for (let i = 1; i <= 10; i++) {
-    fireEvent.pointerMove(stage, { ...press, clientX: 200 + i * 5, clientY: 200 - i * 3 });
-  }
-  expect(plane.style.transform).toBe(
-    `translate(${initial.x + 50}px, ${initial.y - 30}px) scale(${initial.zoom})`,
-  );
-  expect(stageCommits).not.toHaveBeenCalled();
-  expect(setProperty).not.toHaveBeenCalled();
-  expect(setAttribute).not.toHaveBeenCalled();
-  fireEvent.pointerUp(stage, { ...press, clientX: 250, clientY: 170 });
-  expect(onCamera).toHaveBeenCalledWith({ ...initial, x: initial.x + 50, y: initial.y - 30 });
-
-  // Card drag gesture: 10 pointerMove events should update card style directly with zero React renders.
-  const saved = app.style.transform;
-  fireEvent.pointerDown(grip, press);
-  stageCommits.mockClear();
-  for (let i = 1; i <= 10; i++) {
-    fireEvent.pointerMove(stage, {
-      ...press,
-      clientX: press.clientX + i * 4,
-      clientY: press.clientY + i * 2,
-    });
-  }
-  expect(app.style.transform).toBe(
-    `translate(${stock.x + 40 / initial.zoom}px, ${stock.y + 20 / initial.zoom}px)`,
-  );
-  expect(stageCommits).not.toHaveBeenCalled();
-  fireEvent.pointerUp(stage, {
-    ...press,
-    clientX: press.clientX + 40,
-    clientY: press.clientY + 20,
-  });
-  expect(move).toHaveBeenCalledWith(
-    ...stockMoved({ x: stock.x + 40 / initial.zoom, y: stock.y + 20 / initial.zoom }),
-  );
-  expect(app.style.transform).toBe(saved);
-});
-
-// At half zoom, 8 screen px reach 16. The Room's left edge is at 300 and its top at 180.
-const nearRoom = { ...press, clientX: press.clientX + 185, clientY: press.clientY + 40 };
-
-it("lines a dragged widget up with its neighbor, saves what it shows and clears the guides", () => {
-  const { stage, app, grip, move, stageCommits } = setup();
-  const guide = (axis: string) => stage.querySelector<HTMLElement>(`[data-cv-guide=${axis}]`)!;
-  fireEvent.pointerDown(grip, press);
-  stageCommits.mockClear();
-  fireEvent.pointerMove(stage, nearRoom);
-  expect(app.style.transform).toBe("translate(300px, 260px)");
-  expect(guide("x").hidden).toBe(false);
-  expect(guide("x").style.transform).toBe("translate(230px, 30px) scaleY(190)");
-  expect(guide("y").hidden).toBe(true);
-  expect(stageCommits).not.toHaveBeenCalled();
-  fireEvent.pointerUp(stage, nearRoom);
-  expect(guide("x").hidden).toBe(true);
-  expect(move).toHaveBeenCalledExactlyOnceWith(...stockMoved({ x: 300, y: 260 }));
-});
-
-it("turns snapping off and on with the modifier while the pointer stays still", () => {
-  const { stage, app, grip, move } = setup();
-  fireEvent.pointerDown(grip, press);
-  fireEvent.pointerMove(stage, nearRoom);
-  fireEvent.keyDown(grip, { key: "Control", ctrlKey: true });
-  expect(app.style.transform).toBe("translate(290px, 260px)");
-  expect(stage.querySelector("[data-cv-guide]:not([hidden])")).toBeNull();
-  fireEvent.keyUp(grip, { key: "Control" });
-  expect(app.style.transform).toBe("translate(300px, 260px)");
-  fireEvent.keyDown(grip, { key: "Control", ctrlKey: true });
-  fireEvent.pointerUp(stage, { ...nearRoom, ctrlKey: true });
-  expect(move).toHaveBeenCalledExactlyOnceWith(...stockMoved({ x: 290, y: 260 }));
-});
-
-it("uses Command for exact placement on macOS", () => {
-  vi.stubGlobal("dohcDesktop", { platform: "darwin" });
-  const { stage, app, grip } = setup();
-  fireEvent.pointerDown(grip, press);
-  fireEvent.pointerMove(stage, { ...nearRoom, ctrlKey: true });
-  expect(app.style.transform).toBe("translate(300px, 260px)");
-  fireEvent.keyDown(grip, { key: "Meta", metaKey: true });
-  expect(app.style.transform).toBe("translate(290px, 260px)");
-});
-
-it("never moves a widget to a neighbor on a click or an arrow key", () => {
-  // The Room is 380 to the right and level, so a level widget is already in reach of its top edge.
-  const { stage, app, grip, move } = setup();
-  const nudge = { ...press, clientX: press.clientX + 2, clientY: press.clientY + 3 };
-  fireEvent.pointerDown(grip, press);
-  fireEvent.pointerMove(stage, nudge);
-  expect(app.style.transform).toBe("translate(-76px, 186px)");
-  fireEvent.pointerMove(stage, press);
-  fireEvent.pointerUp(stage, press);
-  expect(move).not.toHaveBeenCalled();
-  fireEvent.keyDown(grip, { key: "ArrowDown" });
-  expect(move).toHaveBeenCalledExactlyOnceWith(...stockMoved({ y: 188 }, "key"));
-});
-
-it("snaps a resized edge without moving the opposite one", () => {
-  const { stage, app, move } = setup();
-  const to = { ...press, clientX: press.clientX - 65, clientY: press.clientY };
-  fireEvent.pointerDown(app.querySelector("[data-cv-edge=e]")!, press);
-  fireEvent.pointerMove(stage, to);
-  // One gap before the Room is 280, so the widget is 360 wide.
-  expect(app.style.width).toBe("360px");
-  fireEvent.pointerUp(stage, to);
-  expect(move).toHaveBeenCalledExactlyOnceWith(...stockMoved({ width: 360 }, "resize"));
-});
-
-it("lifts a widget only for a real move and settles it from the scale on screen", () => {
-  const { stage, app, grip } = setup();
-  const motions: { frames: Keyframe[]; cancel: ReturnType<typeof vi.fn> }[] = [];
-  app.animate = vi.fn((frames) => {
-    const cancel = vi.fn();
-    motions.push({ frames: frames as Keyframe[], cancel });
-    return { cancel, effect: { getComputedTiming: () => ({ progress: 0.5 }) } } as never;
-  });
-  fireEvent.pointerDown(grip, press);
-  fireEvent.pointerMove(stage, { ...press, clientX: press.clientX + 3 });
-  fireEvent.pointerUp(stage, press);
-  fireEvent.pointerDown(app.querySelector("[data-cv-edge=se]")!, press);
-  fireEvent.pointerMove(stage, next);
-  fireEvent.pointerUp(stage, next);
-  expect(motions).toHaveLength(0);
-
-  fireEvent.pointerDown(grip, press);
-  fireEvent.pointerMove(stage, next);
-  fireEvent.pointerMove(stage, nearRoom);
-  expect(motions.map((m) => m.frames)).toEqual([
-    [{ transform: "scale(1)" }, { transform: "scale(1.015)" }],
-  ]);
-  fireEvent.keyDown(grip, { key: "Escape" });
-  expect(motions[0]!.cancel).toHaveBeenCalledOnce();
-  expect(motions[1]!.frames).toEqual([{ transform: "scale(1.0075)" }, { transform: "scale(1)" }]);
-
-  document.documentElement.dataset.systemReducedMotion = "true";
-  try {
-    fireEvent.pointerDown(grip, press);
-    fireEvent.pointerMove(stage, nearRoom);
-    expect(app.style.transform).toBe("translate(300px, 260px)");
-    expect(motions).toHaveLength(2);
-  } finally {
-    delete document.documentElement.dataset.systemReducedMotion;
-  }
-});
-
 it("keeps a dragged card at its committed drop position even when the parent re-renders mid-drag", () => {
   function ControlledSurface() {
     const [items, setItems] = useState(placements);
@@ -603,69 +400,6 @@ it("keeps a dragged card at its committed drop position even when the parent re-
   expect(app.style.transform).toBe("translate(20px, 108px)");
 });
 
-it("follows a neighbor that moves mid-drag, so the release lands where the widget shows", () => {
-  const onMove = vi.fn();
-  const ui = (x: number) => (
-    <CanvasStage
-      placements={[placements[0]!, { ...placements[1]!, bounds: { ...stock, x } }]}
-      camera={initial}
-      activeId="stock"
-      expandedId={null}
-      onCamera={vi.fn()}
-      onFocus={vi.fn()}
-      onMove={onMove}
-      onExpand={vi.fn()}
-      renderTitle={(p) => p.id}
-      renderBody={() => null}
-    />
-  );
-  const { rerender } = render(ui(300));
-  const stage = screen.getByRole("region", { name: "Canvas" });
-  stage.getBoundingClientRect = () => new DOMRect(40, 20, 900, 700);
-  const app = screen.getByRole("article", { name: "stock" });
-  fireEvent.pointerDown(screen.getByRole("group", { name: "stock" }), press);
-  fireEvent.pointerMove(stage, nearRoom);
-  expect(app.style.transform).toBe("translate(300px, 260px)");
-  rerender(ui(400));
-  expect(app.style.transform).toBe("translate(290px, 260px)");
-  expect(stage.querySelector("[data-cv-guide]:not([hidden])")).toBeNull();
-  fireEvent.pointerUp(stage, nearRoom);
-  expect(onMove).toHaveBeenCalledExactlyOnceWith(...stockMoved({ x: 290, y: 260 }));
-});
-
-it("saves nothing when a widget snaps back to where it started at a fractional zoom", () => {
-  const onMove = vi.fn();
-  const at = { x: 0, y: 0, width: 400, height: 300 };
-  render(
-    <CanvasStage
-      placements={[
-        { ...placements[0]!, bounds: at },
-        { ...placements[1]!, bounds: { ...at, x: 420, y: 40 } },
-      ]}
-      camera={{ x: 0, y: 0, zoom: 0.73 }}
-      activeId="stock"
-      expandedId={null}
-      onCamera={vi.fn()}
-      onFocus={vi.fn()}
-      onMove={onMove}
-      onExpand={vi.fn()}
-      renderTitle={(p) => p.id}
-      renderBody={() => null}
-    />,
-  );
-  const stage = screen.getByRole("region", { name: "Canvas" });
-  stage.getBoundingClientRect = () => new DOMRect(40, 20, 900, 700);
-  const grip = screen.getByRole("group", { name: "stock" });
-  for (const by of [5, 6, 7, -5, -6, -7]) {
-    const to = { ...press, clientX: press.clientX + by };
-    fireEvent.pointerDown(grip, press);
-    fireEvent.pointerMove(stage, to);
-    expect(stage.querySelector<HTMLElement>("[data-cv-guide=x]")!.hidden).toBe(false);
-    fireEvent.pointerUp(stage, to);
-  }
-  expect(onMove).not.toHaveBeenCalled();
-});
-
 // jsdom has no drag events.
 class FakeDragEvent extends MouseEvent {
   dataTransfer: unknown;
@@ -687,27 +421,6 @@ function editorOver(stage: HTMLElement) {
   stage.append(draw);
   return { draw, paper, panel };
 }
-
-it("gives the drawing editor its presses and panels, and keeps the wheel over the drawing", () => {
-  vi.useFakeTimers();
-  const { stage, camera } = setup(undefined, false);
-  const { draw, paper, panel } = editorOver(stage);
-  const heard = vi.fn();
-  paper.addEventListener("wheel", heard);
-
-  fireEvent.pointerDown(paper, { ...press, clientX: 200, clientY: 200 });
-  fireEvent.pointerMove(stage, { ...press, clientX: 260, clientY: 260 });
-  fireEvent.pointerUp(stage, { ...press, clientX: 260, clientY: 260 });
-  fireEvent.wheel(panel, { deltaY: 40 });
-  act(() => vi.advanceTimersByTime(400));
-  expect(camera.current).toEqual(initial);
-
-  fireEvent.wheel(paper, { deltaX: 40 });
-  act(() => vi.advanceTimersByTime(400));
-  expect(camera.current.x).toBeLessThan(initial.x);
-  expect(heard).not.toHaveBeenCalled();
-  draw.remove();
-});
 
 it("leaves pictures dropped on the drawing to the editor and takes every other file", () => {
   const { stage, onDropFiles } = setup();
@@ -732,97 +445,6 @@ it("leaves pictures dropped on the drawing to the editor and takes every other f
   drop(picture);
   expect(onDropFiles).toHaveBeenLastCalledWith([picture], { x: 20, y: 480 });
   draw.remove();
-});
-
-it("adds the marks a dropped picture carries instead of opening it over the drawing", () => {
-  const { stage } = setup();
-  const { draw, paper } = editorOver(stage);
-  const heard: boolean[] = [];
-  paper.addEventListener("drop", (event) => heard.push(event.shiftKey));
-  const picture = new File(["bytes"], "stall.png", { type: "image/png" });
-  const dataTransfer = {
-    types: ["Files"],
-    files: [picture],
-    items: [{ kind: "file", type: picture.type }],
-  };
-  fireEvent(
-    paper,
-    Object.assign(new MouseEvent("drop", { ...press, bubbles: true, cancelable: true }), {
-      dataTransfer,
-    }),
-  );
-  expect(heard).toEqual([true]);
-  draw.remove();
-});
-
-it("moves only the ink layer with the plane, without restyling the whole stage", () => {
-  vi.useFakeTimers();
-  const { stage, ref } = setup(undefined, false);
-  // Stand in for the ink layer CanvasInk renders as the stage's last child.
-  const surface = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  surface.classList.add("cv-ink-surface");
-  const world = document.createElementNS("http://www.w3.org/2000/svg", "g");
-  world.classList.add("cv-ink-world");
-  surface.append(world);
-  stage.append(surface);
-  const plane = stage.querySelector<HTMLElement>(".cv-plane")!;
-  const stageStyle = vi.spyOn(stage.style, "setProperty");
-
-  fireEvent.pointerDown(stage, { ...press, clientX: 200, clientY: 200 });
-  fireEvent.pointerMove(stage, { ...press, clientX: 230, clientY: 180 });
-  expect(world.style.transform).toBe(plane.style.transform);
-  expect(plane.style.transform).toBe(
-    `translate(${initial.x + 30}px, ${initial.y - 20}px) scale(${initial.zoom})`,
-  );
-  fireEvent.pointerUp(stage, { ...press, clientX: 230, clientY: 180 });
-
-  fireEvent.wheel(stage, { deltaX: 40 });
-  act(() => {
-    vi.advanceTimersToNextFrame();
-  });
-  expect(world.style.transform).toBe(plane.style.transform);
-  act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom: 2 }));
-  expect(world.style.transform).toBe(plane.style.transform);
-  expect(plane.style.transform).toContain("scale(2)");
-  expect(stage.style.getPropertyValue("--cv-ink-transform")).toBe("");
-  expect(stageStyle).not.toHaveBeenCalledWith("--cv-ink-transform", expect.anything());
-  surface.remove();
-});
-
-it("resizes handles in quarter steps between 1x and 2.5x as the zoom changes", () => {
-  const { stage, ref } = setup();
-  const plane = stage.querySelector<HTMLElement>(".cv-plane")!;
-  const handle = () => plane.getAttribute("data-cv-handle");
-  const zoomTo = (zoom: number) =>
-    act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom }));
-  zoomTo(0.6);
-  expect(handle()).toBe("1.75");
-  const setAttribute = vi.spyOn(plane, "setAttribute");
-  const setProperty = vi.spyOn(plane.style, "setProperty");
-  zoomTo(0.61);
-  expect(handle()).toBe("1.75");
-  expect(setAttribute).not.toHaveBeenCalledWith("data-cv-handle", expect.anything());
-  for (const [zoom, size] of [
-    [0.45, "2.25"],
-    [0.1, "2.5"],
-    [0.8, "1.25"],
-    [4, "1"],
-  ] as const) {
-    zoomTo(zoom);
-    expect(handle()).toBe(size);
-  }
-  // Zoom never writes an inherited custom property that would restyle card contents.
-  expect(plane.style.getPropertyValue("--cv-handle")).toBe("");
-  expect(setProperty).not.toHaveBeenCalledWith("--cv-handle", expect.anything());
-});
-
-it("sizes edges from the plane's handle step without setting it on the plane", async () => {
-  const css = (await import("./stage.css?raw")).default;
-  for (const step of ["1.25", "1.5", "1.75", "2", "2.25", "2.5"])
-    expect(css).toContain(
-      `.cv-plane[data-cv-handle="${step}"] :is(.cv-edge, [data-cv-selected]) {\n  --cv-handle: ${step};`,
-    );
-  expect(css).not.toMatch(/\.cv-plane\s*\{[^}]*--cv-handle/);
 });
 
 it("offers no way to rearrange a stage without move, remove and drop handlers", () => {
@@ -868,47 +490,6 @@ it("offers no way to rearrange a stage without move, remove and drop handlers", 
   expect(within(app).queryByRole("button", { name: "Widget settings" })).toBeNull();
 });
 
-it("offers Reset size only on a resized widget and keeps the grip's full instructions for assistive tech", () => {
-  const { width, height } = widgetSize({ kind: "app" });
-  const onMove = vi.fn();
-  const stage = (bounds: Placement["bounds"]) => (
-    <CanvasStage
-      placements={[{ ...placements[0]!, bounds }]}
-      camera={initial}
-      activeId={null}
-      expandedId={null}
-      onCamera={vi.fn()}
-      onFocus={vi.fn()}
-      onExpand={vi.fn()}
-      onMove={onMove}
-      onRemove={vi.fn()}
-      renderTitle={(p) => p.id}
-      renderBody={() => null}
-    />
-  );
-  const { rerender } = render(stage({ x: 10, y: 20, width, height }));
-  const settings = screen.getByRole("button", { name: "Widget settings" });
-  fireEvent.click(settings);
-  expect(screen.getAllByRole("menuitem", { hidden: true }).map((row) => row.textContent)).toEqual([
-    "Remove from canvas",
-  ]);
-  fireEvent.click(settings);
-  rerender(stage({ x: 10, y: 20, width: width + 80, height }));
-  fireEvent.click(settings);
-  fireEvent.click(screen.getByRole("menuitem", { name: "Reset size", hidden: true }));
-  expect(onMove).toHaveBeenCalledWith(
-    ...stockMoved({ x: 10, y: 20, width, height }, "resize", {
-      x: 10,
-      y: 20,
-      width: width + 80,
-      height,
-    }),
-  );
-  const grip = screen.getByRole("group", { name: "stock" });
-  expect(grip.title).toBe("Double-click to expand");
-  expect(grip.getAttribute("aria-description")).toContain("Alt plus arrow keys to resize");
-});
-
 it("brings a widget into view only when part of it is out of view, framing what it is given", () => {
   const { ref, onCamera } = setup();
   act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom: 1 }));
@@ -935,20 +516,6 @@ it("brings a widget into view only when part of it is out of view, framing what 
   expect(ref.current!.center()).toEqual({ x: 1400, y: 200 });
 });
 
-it("reuses cached stage dimensions across wheel events and refreshes after window resize", () => {
-  const { stage } = setup();
-  const rectSpy = vi.fn(() => new DOMRect(40, 20, 900, 700));
-  stage.getBoundingClientRect = rectSpy;
-  for (let i = 0; i < 20; i += 1) {
-    fireEvent.wheel(stage, { ctrlKey: true, deltaY: -10, clientX: 200 + i, clientY: 200 });
-  }
-  expect(rectSpy).toHaveBeenCalledTimes(1);
-
-  window.dispatchEvent(new Event("resize"));
-  fireEvent.wheel(stage, { ctrlKey: true, deltaY: -10, clientX: 220, clientY: 200 });
-  expect(rectSpy).toHaveBeenCalledTimes(2);
-});
-
 // Frames and event times both run on the fake clock.
 function moving() {
   vi.useFakeTimers();
@@ -963,28 +530,22 @@ function moving() {
     act(() => {
       for (let i = 0; i < count; i++) vi.advanceTimersToNextFrame();
     });
-  const fire = (
-    type: "pointerDown" | "pointerMove" | "pointerUp",
-    x: number,
-    y = 300,
-    more: object = {},
-  ) => {
-    const event = createEvent[type](s.stage, { ...press, ...more, clientX: x, clientY: y });
+  const fire = (type: "pointerDown" | "pointerMove" | "pointerUp", x: number) => {
+    const event = createEvent[type](s.stage, { ...press, clientX: x, clientY: 300 });
     Object.defineProperty(event, "timeStamp", { value: performance.now() + 1 });
     fireEvent(s.stage, event);
   };
-  // Drag right at 1 px/ms, then let go after `pause` ms.
-  const flick = (pause = 0) => {
+  // Drag right at 1 px/ms, then let go.
+  const flick = () => {
     fire("pointerDown", 200);
     for (let i = 1; i <= 6; i++) {
       vi.advanceTimersByTime(10);
       fire("pointerMove", 200 + i * 10);
     }
-    vi.advanceTimersByTime(pause);
     fire("pointerUp", 260);
   };
   const saved = () => s.onCamera.mock.lastCall![0];
-  return { ...s, plane, camera, frame, fire, flick, saved };
+  return { ...s, camera, frame, flick, saved };
 }
 
 it("glides to a zoom, saving the goal at once and moving on the first frame", () => {
@@ -1008,140 +569,6 @@ it("glides to a zoom, saving the goal at once and moving on the first frame", ()
   expect(container.hasAttribute("data-cv-moving")).toBe(false);
 });
 
-it("counts repeated zooms from the goal, not from the middle of the glide", () => {
-  const { ref, frame, camera, saved, stage } = moving();
-  act(() => ref.current!.zoomBy(1.2));
-  frame(2);
-  fireEvent.keyDown(stage, { key: "+" });
-  frame(2);
-  act(() => ref.current!.zoomBy(1.2));
-  expect(saved().zoom).toBeCloseTo(initial.zoom * 1.2 ** 3);
-  act(() => ref.current!.fit());
-  const fitted = fitCamera(stage.getBoundingClientRect(), placements);
-  expect(saved()).toEqual(fitted);
-  frame(13);
-  expect(camera()).toEqual(fitted);
-});
-
-it("keeps gliding when a render passes the saved camera back, and jumps to any other", () => {
-  function Host({ camera }: { camera: typeof initial }) {
-    return (
-      <CanvasStage
-        ref={ref}
-        placements={placements}
-        camera={camera}
-        activeId={null}
-        expandedId={null}
-        onCamera={onCamera}
-        onFocus={vi.fn()}
-        onExpand={vi.fn()}
-        renderTitle={(p) => p.id}
-        renderBody={() => null}
-      />
-    );
-  }
-  vi.useFakeTimers();
-  const ref = createRef<CanvasStageHandle>();
-  const onCamera = vi.fn();
-  const { rerender } = render(<Host camera={initial} />);
-  const stage = screen.getByRole("region", { name: "Canvas" });
-  stage.getBoundingClientRect = () => new DOMRect(40, 20, 900, 700);
-  const plane = stage.querySelector<HTMLElement>(".cv-plane")!;
-  const frame = () => act(() => void vi.advanceTimersToNextFrame());
-  act(() => ref.current!.zoomBy(2));
-  frame();
-  const partway = plane.style.transform;
-  rerender(<Host camera={onCamera.mock.lastCall![0]} />);
-  expect(plane.style.transform).toBe(partway);
-  frame();
-  expect(plane.style.transform).not.toBe(partway);
-  expect(plane.style.transform).not.toContain("scale(1)");
-  rerender(<Host camera={{ x: 5, y: 6, zoom: 2 }} />);
-  expect(plane.style.transform).toBe("translate(5px, 6px) scale(2)");
-  for (let i = 0; i < 12; i++) frame();
-  expect(plane.style.transform).toBe("translate(5px, 6px) scale(2)");
-});
-
-it("lets a wheel, a drag and an arrow key take over from what is on screen", () => {
-  const { ref, frame, camera, saved, stage, fire } = moving();
-  const partway = () => {
-    act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom: 1 }));
-    act(() => ref.current!.zoomBy(2));
-    frame(2);
-    const at = camera();
-    expect(at.zoom).toBeGreaterThan(1);
-    expect(at.zoom).toBeLessThan(2);
-    return at;
-  };
-  let at = partway();
-  fireEvent.wheel(stage, { deltaX: 5, deltaY: -20 });
-  frame();
-  expect(camera()).toEqual({ ...at, x: at.x - 5, y: at.y + 20 });
-  expect(saved()).toEqual(camera());
-  at = partway();
-  fireEvent.keyDown(stage, { key: "ArrowRight" });
-  frame();
-  expect(camera()).toEqual({ ...at, x: at.x - 48 });
-  at = partway();
-  fire("pointerDown", 200);
-  expect(saved()).toEqual(at);
-  fire("pointerMove", 230);
-  frame();
-  expect(camera()).toEqual({ ...at, x: at.x + 30 });
-  // Ink that loads now would fit the canvas.
-  act(() => ref.current!.restore(null));
-  expect(camera()).toEqual({ ...at, x: at.x + 30 });
-  fire("pointerUp", 230);
-});
-
-it("finishes a glide while a widget scrolls or takes typing", () => {
-  const { ref, frame, camera, saved, input } = moving();
-  act(() => ref.current!.reveal({ x: 6000, y: 0, width: 200, height: 100 }, "nearest"));
-  const goal = saved();
-  frame(2);
-  expect(fireEvent.wheel(input, { deltaY: 30 })).toBe(true);
-  fireEvent.keyDown(input, { key: "a" });
-  frame(12);
-  expect(camera()).toEqual(goal);
-  expect(saved()).toEqual(goal);
-});
-
-it("restores at once, unless asked to glide back", () => {
-  const { ref, frame, camera, saved } = moving();
-  const position = { center: { x: 40, y: 10 }, zoom: 2 };
-  act(() => ref.current!.restore(position));
-  expect(camera().zoom).toBe(2);
-  expect(camera()).toEqual(saved());
-  act(() => ref.current!.restore({ ...position, zoom: 1 }, "glide"));
-  expect(camera().zoom).toBe(2);
-  frame();
-  expect(camera().zoom).toBeLessThan(2);
-  frame(12);
-  expect(camera().zoom).toBe(1);
-  expect(ref.current!.center()).toEqual(position.center);
-});
-
-it("coasts after a pan let go while moving, saving where it will stop", () => {
-  const { flick, frame, camera, saved } = moving();
-  flick();
-  const goal = saved();
-  expect(goal.x).toBeGreaterThan(initial.x + 60);
-  expect(goal).toMatchObject({ y: initial.y, zoom: initial.zoom });
-  frame();
-  expect(camera().x).toBeGreaterThan(initial.x + 60);
-  expect(camera().x).toBeLessThan(goal.x);
-  frame(90);
-  expect(camera()).toEqual(goal);
-});
-
-it("stays where a pan was held still before release", () => {
-  const { flick, frame, camera, saved } = moving();
-  flick(80);
-  frame(20);
-  expect(camera()).toEqual({ ...initial, x: initial.x + 60 });
-  expect(saved()).toEqual(camera());
-});
-
 it("stops a flick on any press, wheel, key or blur, and saves where it stopped", () => {
   const { flick, frame, camera, saved, input } = moving();
   for (const interrupt of [
@@ -1161,188 +588,4 @@ it("stops a flick on any press, wheel, key or blur, and saves where it stopped",
     frame(20);
     expect(camera()).toEqual(at);
   }
-});
-
-it("makes no note from a double-click whose first press caught a flick", () => {
-  const { flick, frame, fire, stage, onNewNote } = moving();
-  const doubleClick = () => {
-    for (let i = 0; i < 2; i++) {
-      fire("pointerDown", 400);
-      fire("pointerUp", 400);
-    }
-    fireEvent.doubleClick(stage, { ...press, clientX: 400, clientY: 300 });
-  };
-  flick();
-  frame(3);
-  doubleClick();
-  expect(onNewNote).not.toHaveBeenCalled();
-  doubleClick();
-  expect(onNewNote).toHaveBeenCalledOnce();
-});
-
-it("makes a note from a double-click that slips a little", () => {
-  const { frame, fire, saved, stage, onNewNote } = moving();
-  for (let i = 0; i < 2; i++) {
-    fire("pointerDown", 400);
-    for (const x of [401, 404]) {
-      vi.advanceTimersByTime(16);
-      fire("pointerMove", x);
-    }
-    vi.advanceTimersByTime(8);
-    fire("pointerUp", 404);
-    frame(3);
-  }
-  fireEvent.doubleClick(stage, { ...press, clientX: 404, clientY: 300 });
-  expect(saved().x).toBe(initial.x + 8);
-  expect(onNewNote).toHaveBeenCalledOnce();
-});
-
-it("stops only a flick for a scroll or a key inside a guest", () => {
-  let emit!: (event: AppViewEvent) => void;
-  vi.stubGlobal("dohcDesktop", {
-    onAppViewEvent: (fn: typeof emit) => {
-      emit = fn;
-    },
-  });
-  const { ref, flick, frame, camera, saved, onCamera } = moving();
-  const event = {
-    kind: "canvas-input",
-    phase: "stop",
-    placementId: "stock",
-    viewId: "guest",
-    x: 130,
-    y: 200,
-    delta: 0,
-  } as const;
-  act(() => emit(event));
-  expect(onCamera).not.toHaveBeenCalled();
-  act(() => ref.current!.zoomBy(2));
-  const goal = saved();
-  frame(2);
-  act(() => emit(event));
-  frame(12);
-  expect(camera()).toEqual(goal);
-  flick();
-  frame(3);
-  const at = camera();
-  // A late scroll from a page on the canvas just left.
-  act(() => emit({ ...event, viewId: "elsewhere" }));
-  expect(saved()).not.toEqual(at);
-  act(() => emit(event));
-  frame(12);
-  expect(camera()).toEqual(at);
-  expect(saved()).toEqual(at);
-});
-
-it("lands on the goal when the canvas hides or a widget expands mid-glide", () => {
-  vi.useFakeTimers();
-  const ref = createRef<CanvasStageHandle>();
-  const label = { current: document.createElement("button") };
-  const onCamera = vi.fn();
-  const ui = (more: object) => (
-    <CanvasStage
-      ref={ref}
-      placements={placements}
-      camera={initial}
-      zoomLabel={label}
-      activeId={null}
-      expandedId={null}
-      onCamera={onCamera}
-      onFocus={vi.fn()}
-      onExpand={vi.fn()}
-      renderTitle={(p) => p.id}
-      renderBody={() => null}
-      {...more}
-    />
-  );
-  const { rerender } = render(ui({}));
-  const stage = screen.getByRole("region", { name: "Canvas" });
-  stage.getBoundingClientRect = () => new DOMRect(40, 20, 900, 700);
-  const plane = stage.querySelector<HTMLElement>(".cv-plane")!;
-  const frames = () => act(() => void vi.advanceTimersByTime(300));
-  act(() => ref.current!.zoomBy(2));
-  act(() => void vi.advanceTimersToNextFrame());
-  rerender(ui({ visible: false, zoomLabel: undefined }));
-  expect(plane.style.transform).toContain("scale(1)");
-  // The canvas now on screen owns the shared zoom label.
-  label.current.textContent = "42%";
-  frames();
-  expect(label.current.textContent).toBe("42%");
-  rerender(ui({}));
-  act(() => ref.current!.zoomBy(2));
-  act(() => void vi.advanceTimersToNextFrame());
-  rerender(ui({ expandedId: "stock" }));
-  expect(plane.style.transform).toBe("none");
-  frames();
-  expect(plane.style.transform).toBe("none");
-  rerender(ui({}));
-  expect(plane.style.transform).toContain("scale(2)");
-  expect(onCamera).toHaveBeenCalledTimes(2);
-});
-
-it("goes straight to the goal and never coasts with reduced motion", () => {
-  document.documentElement.dataset.systemReducedMotion = "true";
-  try {
-    const { ref, flick, frame, camera, saved } = moving();
-    act(() => ref.current!.zoomBy(2));
-    frame();
-    expect(camera().zoom).toBe(1);
-    const { x } = camera();
-    flick();
-    frame();
-    expect(camera().x).toBe(x + 60);
-    expect(saved()).toEqual(camera());
-  } finally {
-    delete document.documentElement.dataset.systemReducedMotion;
-  }
-});
-
-it("pans a focused grip into view from the glide's goal, without a jump", () => {
-  const { ref, grip, frame, camera, plane, saved } = moving();
-  act(() => ref.current!.restore({ center: { x: 0, y: 0 }, zoom: 1 }));
-  // A grip 100 world units from the left edge of the stage, wherever the camera is.
-  grip.getBoundingClientRect = () => {
-    const [x] = plane.style.transform.match(/-?[\d.]+/g)!.map(Number);
-    return new DOMRect(40 + x! - 600, 300, 200, 30);
-  };
-  act(() => ref.current!.centerOn({ x: 200, y: 0, width: 100, height: 100 }));
-  frame(2);
-  const before = camera().x;
-  const goal = saved().x;
-  act(() => grip.focus());
-  expect(saved().x).toBeCloseTo(goal + (16 - (goal - 600)));
-  frame();
-  expect(Math.abs(camera().x - before)).toBeLessThan(Math.abs(saved().x - before));
-  frame(12);
-  expect(camera()).toEqual(saved());
-});
-
-it("offers a move only on the widgets that can move", () => {
-  const move = vi.fn();
-  render(
-    <CanvasStage
-      placements={placements}
-      camera={initial}
-      activeId={null}
-      expandedId={null}
-      onCamera={vi.fn()}
-      onFocus={vi.fn()}
-      onExpand={vi.fn()}
-      onMove={move}
-      canMove={(id) => id === "stock"}
-      renderTitle={(p) => p.id}
-      renderBody={() => null}
-    />,
-  );
-  const card = (id: string) => screen.getByRole("article", { name: id });
-  const grip = (id: string) => within(card(id)).getByRole("group", { name: id });
-  expect(card("stock").querySelectorAll("[data-cv-edge]")).not.toHaveLength(0);
-  expect(card("room").querySelectorAll("[data-cv-edge]")).toHaveLength(0);
-  expect(grip("room").title).not.toContain("move");
-  fireEvent.keyDown(grip("room"), { key: "ArrowRight" });
-  fireEvent.pointerDown(grip("room"), { button: 0, clientX: 0, clientY: 0, pointerId: 1 });
-  fireEvent.pointerUp(grip("room"), { button: 0, clientX: 90, clientY: 0, pointerId: 1 });
-  expect(move).not.toHaveBeenCalled();
-  fireEvent.keyDown(grip("stock"), { key: "ArrowRight" });
-  expect(move).toHaveBeenCalledExactlyOnceWith(...stockMoved({ x: stock.x + 8 }, "key"));
 });

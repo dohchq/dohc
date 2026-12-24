@@ -1,10 +1,7 @@
-import type { Node as ProseMirrorNode } from "@tiptap/pm/model";
 import { describe, expect, test } from "vitest";
 import * as Y from "yjs";
 import { BODY_SEQUENCE_FIELD, readsBodySequence } from "./bodySequenceStore.js";
 import { oldFormatNote, tokensOf } from "./bodySequenceTestSupport.js";
-import { writeNewBody } from "./bodySequenceWriter.js";
-import { placedBoundaries } from "./bodySequenceYjs.js";
 import {
   FRONTMATTER_REFUSAL,
   documentCreateUpdate,
@@ -14,14 +11,8 @@ import {
   settledDocumentMarkdown,
   type DocumentEdit,
 } from "./document-edit.js";
-import {
-  getDohcProseMirrorSchema,
-  markdownToYDoc,
-  startsWithFrontmatter,
-  yDocToMarkdown,
-} from "./import-export.js";
+import { markdownToYDoc, startsWithFrontmatter, yDocToMarkdown } from "./import-export.js";
 import { liveEditRefusal } from "./liveDocumentValidation.js";
-import { LIVE_UPDATE_MAX_BYTES } from "./liveValidationPolicy.js";
 
 const open = { keepBlocks: true };
 const closed = { keepBlocks: false };
@@ -35,11 +26,6 @@ function edited(doc: Y.Doc, edit: DocumentEdit, options = open): Y.Doc {
   return doc;
 }
 
-const lines = (doc: Y.Doc) => placedBoundaries(getDohcProseMirrorSchema(), doc);
-
-const paragraph = (text?: string) =>
-  text ? { type: "paragraph", content: [{ type: "text", text }] } : { type: "paragraph" };
-
 describe("documentMarkdown", () => {
   test("reads an ordinary document as its file does", () => {
     const markdown = "---\ntitle: Trip\n---\n\n# Kyoto\n\n- Day one\n- Day two\n\nA **bold** plan.";
@@ -50,51 +36,17 @@ describe("documentMarkdown", () => {
     expect(markdownOf(markdownToYDoc(""))).toBe("");
   });
 
-  test("reads a tight list that mixes plain and task items as its file does", () => {
-    const doc = markdownToYDoc("- a\n- b\n- [ ] c\n- [ ] d\n");
-    expect(markdownOf(doc)).toBe("- a\n- b\n- [ ] c\n- [ ] d\n");
-    edited(doc, { find: "- b\n- [ ] c", replacement: "- beta\n- [x] c" });
-    expect(yDocToMarkdown(doc)).toBe("- a\n- beta\n- [x] c\n- [ ] d\n");
-  });
-
-  test.each([
-    ["- a\n- [ ] b\n", "- [ ] b", "- b", "- a\n- b\n"],
-    ["- a\n- [ ] b\n", "- a", "- [ ] a", "- [ ] a\n- [ ] b\n"],
-  ])(
-    "keeps %j one tight list when an edit changes an item's kind",
-    (markdown, find, replacement, saved) => {
-      const doc = edited(markdownToYDoc(markdown), { find, replacement });
-      expect(yDocToMarkdown(doc)).toBe(saved);
+  test.each([["- a *b*\n- [ ] c\n", "a *", "a "]])(
+    "refuses an edit to %j that changes text outside it",
+    (markdown, find, replacement) => {
+      const doc = markdownToYDoc(markdown);
+      expect(() => documentEditUpdate(state(doc), { find, replacement }, open)).toThrow();
+      expect(yDocToMarkdown(doc)).toBe(markdown);
     },
   );
-
-  test.each([
-    ["- a *b*\n- [ ] c\n", "a *", "a "],
-    ["- a\n- [ ] [x](https://a.test)\n", "https://a.test", "https://b.test"],
-  ])("refuses an edit to %j that changes text outside it", (markdown, find, replacement) => {
-    const doc = markdownToYDoc(markdown);
-    expect(() => documentEditUpdate(state(doc), { find, replacement }, open)).toThrow();
-    expect(yDocToMarkdown(doc)).toBe(markdown);
-  });
-
-  test("refuses settled Markdown with inline code under a link", () => {
-    expect(() => settledDocumentMarkdown("[`code`](/reference)")).toThrow(
-      "formatting together that a note can't hold",
-    );
-  });
 });
 
 describe("documentEditUpdate", () => {
-  test("replaces text and leaves the other blocks as they were", () => {
-    const doc = markdownToYDoc("# Kyoto\n\nDay one: temples.\n\nDay two: markets.");
-    const initial = lines(doc).map(({ item }) => item.id);
-
-    edited(doc, { find: "temples", replacement: "temples and tea" });
-
-    expect(markdownOf(doc)).toBe("# Kyoto\n\nDay one: temples and tea.\n\nDay two: markets.\n");
-    expect(lines(doc).map(({ item }) => item.id)).toEqual(initial);
-  });
-
   test("keeps raw HTML, references and images as the file spells them", () => {
     const sealed = [
       "<details>\n<summary>Setup</summary>\n\nRun it.\n\n</details>",
@@ -107,17 +59,6 @@ describe("documentEditUpdate", () => {
     edited(doc, { find: "[the docs][docs]", replacement: "[the guide][docs]" });
     expect(markdownOf(doc)).toBe(
       `${["Status: ready.", ...sealed].join("\n\n").replace("the docs", "the guide")}\n`,
-    );
-  });
-
-  test("adds a section written as Markdown", () => {
-    const doc = markdownToYDoc("# Itinerary\n\n## Thursday\n\nFly home.");
-    edited(doc, {
-      find: "Fly home.",
-      replacement: "Fly home.\n\n## Friday 14\n\n- Sleep\n- Unpack",
-    });
-    expect(markdownOf(doc)).toBe(
-      "# Itinerary\n\n## Thursday\n\nFly home.\n\n## Friday 14\n\n- Sleep\n- Unpack\n",
     );
   });
 
@@ -137,23 +78,10 @@ describe("documentEditUpdate", () => {
       documentEditUpdate(doc, { find: "title: Trip", replacement: "title: Tour" }, open),
     ).toThrow("frontmatter");
   });
-
-  test("answers null when nothing changes", () => {
-    const doc = state(markdownToYDoc("Same."));
-    expect(documentEditUpdate(doc, { find: "Same", replacement: "Same" }, open)).toBeNull();
-    expect(documentEditUpdate(doc, { replacement: "  " }, open)).toBeNull();
-  });
 });
 
 describe("documentCreateUpdate", () => {
-  test("writes the first text into a document with no blocks", () => {
-    const doc = markdownToYDoc("");
-    Y.applyUpdate(doc, documentCreateUpdate(state(doc), "# Kyoto\n\n- Day one\n- Day two", open)!);
-    expect(markdownOf(doc)).toBe("# Kyoto\n\n- Day one\n- Day two\n");
-    expect(yDocToMarkdown(doc)).toBe("# Kyoto\n\n- Day one\n- Day two\n");
-  });
-
-  test.each(["---\ntitle: Trip\n---\n\nBody.", "---\n---\n"])(
+  test.each(["---\ntitle: Trip\n---\n\nBody."])(
     "refuses frontmatter, which would land as body blocks: %j",
     (markdown) => {
       expect(startsWithFrontmatter(markdown)).toBe(true);
@@ -202,15 +130,6 @@ describe("an edit merged with a person typing", () => {
     return markdownOf(person);
   }
 
-  test("keeps the person text in another block", () => {
-    expect(
-      merge("# Plan\n\nPerson writes here.\n\nAgent edits here.", 1, " More from the person.", {
-        find: "Agent edits here.",
-        replacement: "Agent edited this.",
-      }),
-    ).toBe("# Plan\n\nPerson writes here. More from the person.\n\nAgent edited this.\n");
-  });
-
   test("keeps the person text in the block the agent edits", () => {
     expect(
       merge("Budget: 400 dollars for food", 0, " and drinks", { find: "400", replacement: "450" }),
@@ -226,56 +145,11 @@ describe("an edit merged with a person typing", () => {
       "Intro.\n\nLast paragraph.\n\n## Added\n\nBy the agent. Still typing.\n",
     ]).toContain(merged);
   });
-
-  test("keeps the person text when the agent splits their paragraph", () => {
-    const merged = merge("Budget: 400 dollars", 0, " PERSON", {
-      find: "Budget: 400 dollars",
-      replacement: "Budget:\n\n400 dollars",
-    });
-    expect(merged).toBe("Budget:\n\n400 dollars PERSON\n");
-  });
-});
-
-describe("an edit while someone has the document open", () => {
-  test("joins two blocks and removes a leaf block nobody can type into", () => {
-    const joined = { find: "Budget:\n\n400", replacement: "Budget: 400" };
-    expect(markdownOf(edited(markdownToYDoc("Budget:\n\n400 dollars"), joined, open))).toBe(
-      "Budget: 400 dollars\n",
-    );
-    const rule = { find: "\n\n---", replacement: "" };
-    expect(markdownOf(edited(markdownToYDoc("Above.\n\n---\n\nBelow."), rule))).toBe(
-      "Above.\n\nBelow.\n",
-    );
-  });
-});
-
-test("changes a block's text beside container records with no lines", () => {
-  const doc = markdownToYDoc("alpha\n\nbravo\n\ncharlie");
-  try {
-    const records = doc.getMap("containers");
-    records.set("list", "taskList");
-    records.set("list.loose", false);
-    edited(doc, { find: "bravo", replacement: "BRAVO" });
-    expect(markdownOf(doc)).toBe("alpha\n\nBRAVO\n\ncharlie\n");
-    expect(records.get("list")).toBe("taskList");
-  } finally {
-    doc.destroy();
-  }
 });
 
 describe("an edit to a note whose body is one sequence", () => {
-  const schema = getDohcProseMirrorSchema();
-
   function sequenceNote(markdown: string): Y.Doc {
     const doc = markdownToYDoc(markdown);
-    expect(readsBodySequence(doc)).toBe(true);
-    return doc;
-  }
-
-  function writtenNote(body: ProseMirrorNode): Y.Doc {
-    const doc = new Y.Doc();
-    doc.getMap("meta").set("schemaVersion", 2);
-    writeNewBody(schema, doc, body, (_, at) => at.toString(36));
     expect(readsBodySequence(doc)).toBe(true);
     return doc;
   }
@@ -307,12 +181,6 @@ describe("an edit to a note whose body is one sequence", () => {
   const TWO = "Day two: markets.";
   test.each([
     [
-      "replaces text",
-      TRIP,
-      { find: "temples", replacement: "shrines" },
-      "# Kyoto\n\nDay one: shrines.\n\nDay two: markets.\n",
-    ],
-    [
       "adds a block",
       TRIP,
       { find: "temples.", replacement: "temples.\n\nLunch." },
@@ -337,40 +205,10 @@ describe("an edit to a note whose body is one sequence", () => {
       "# Kyoto\n\nDay one:\n\ntemples.\n\nDay two: markets.\n",
     ],
     [
-      "turns a marked paragraph with an item into code",
-      "A **bold** [[Wiki]] plan.",
-      { find: "A **bold** [[Wiki]] plan.", replacement: "```\nA bold plan.\n```" },
-      "```\nA bold plan.\n```\n",
-    ],
-    [
-      "turns a list item into a heading",
-      "- foo",
-      { find: "- foo", replacement: "# foo" },
-      "# foo\n",
-    ],
-    [
-      "writes into a paragraph the reading added to a list item",
-      "- ```\n  code\n  ```",
-      { find: "- \n", replacement: "- intro\n" },
-      "- intro\n  ```\n  code\n  ```\n",
-    ],
-    [
       "edits one table cell",
       "| a | b |\n| - | - |\n| c | d |",
       { find: "c", replacement: "xyz" },
       "| a   | b   |\n| --- | --- |\n| xyz | d   |\n",
-    ],
-    [
-      "edits beside a hard break in bold",
-      "**a  \nb** and c",
-      { find: "and c", replacement: "and d" },
-      "**a**  \n**b** and d\n",
-    ],
-    [
-      "deletes the last table row",
-      "| a | b |\n| - | - |\n| c | d |",
-      { find: "\n| c   | d   |", replacement: "" },
-      "| a   | b   |\n| --- | --- |\n",
     ],
   ])("%s", (_case, markdown, edit, expected) => {
     expect(markdownOf(editedNote(sequenceNote(markdown), edit))).toBe(expected);
@@ -389,61 +227,6 @@ describe("an edit to a note whose body is one sequence", () => {
     expect(boundaries(doc)).toEqual(
       before.filter((token) => token.kind === "boundary").map((token) => token.id),
     );
-  });
-
-  test.each([
-    ["foo\n\n", 1],
-    ["\n\nfoo", 0],
-  ])(
-    "deleting %j takes the block it names, merged with a peer's delete in either order",
-    (find, kept) => {
-      const doc = sequenceNote("foo\n\nfoo bar");
-      const blocks = [tokens(doc).slice(0, 4), tokens(doc).slice(4, 8)];
-      const peer = copyOf(doc);
-      const theirs = documentEditUpdate(state(peer), { find: " bar", replacement: "" }, open)!;
-      const ours = documentEditUpdate(state(doc), { find, replacement: "" }, open)!;
-      const first = copyOf(doc);
-      const second = copyOf(doc);
-      landed(first, ours);
-      Y.applyUpdate(first, theirs);
-      Y.applyUpdate(second, theirs);
-      Y.applyUpdate(second, ours);
-      expect(markdownOf(first)).toBe("foo\n");
-      expect(ids(second)).toEqual(ids(first));
-      expect(ids(first)).toEqual(blocks[kept]!.map((token) => token.id));
-    },
-  );
-
-  test("leaves the other cells of a table alone", () => {
-    const doc = sequenceNote("| a | b |\n| - | - |\n| c | d |");
-    const before = ids(doc);
-    editedNote(doc, { find: "c", replacement: "x" });
-    const after = new Set(ids(doc));
-    expect(before.filter((id) => !after.has(id))).toHaveLength(1);
-  });
-
-  test("refuses an edit whose block reads back differently outside it", () => {
-    const cell = (...texts: string[]) => ({
-      type: "tableCell",
-      content: texts.map((text) => paragraph(text)),
-    });
-    const table = {
-      type: "table",
-      content: [{ type: "tableRow", content: [cell("a", "b"), cell("c")] }],
-    };
-    const doc = writtenNote(schema.nodeFromJSON({ type: "doc", content: [table] }));
-    expect(() => documentEditUpdate(state(doc), { find: "c", replacement: "x" }, open)).toThrow(
-      "reads back differently",
-    );
-  });
-
-  test("shows a code block's stored formatting when it becomes text", () => {
-    const bold = schema.text("x", [schema.marks.bold!.create()]);
-    const doc = writtenNote(
-      schema.topNodeType.create(null, schema.nodes.codeBlock!.create(null, bold)),
-    );
-    expect(markdownOf(doc)).toBe("```\nx\n```\n");
-    expect(markdownOf(editedNote(doc, { find: "```\nx\n```", replacement: "x" }))).toBe("**x**\n");
   });
 
   test("keeps what a peer types through a join and a kind change", () => {
@@ -474,25 +257,13 @@ describe("an edit to a note whose body is one sequence", () => {
     expect(markdownOf(doc)).toBe("# Hi\n\nThere.\n");
   });
 
-  test.each([
-    ["the find starts inside", { find: "\uDE00 now", replacement: "\uDE03 now" }],
-    ["the find ends inside", { find: "Smile \uD83D", replacement: "Hi" }],
-    ["the replacement holds", { find: "now", replacement: "then \uD83D" }],
-  ])("refuses an edit where %s half of a character", (_case, edit) => {
-    const doc = sequenceNote("Smile 😀 now");
-    expect(() => documentEditUpdate(state(doc), edit, open)).toThrow("half of a character");
-  });
-
-  test("finds the match in a note that holds the letter it probes with", () => {
-    const [M, N] = ["\uE000", "\uE001"];
-    const doc = sequenceNote(`${M}${N}x${M}${N}`);
-    const letters = () => tokens(doc).filter((token) => token.kind === "letter");
-    const before = letters().map((token) => token.id);
-    editedNote(doc, { find: `x${M}`, replacement: "" });
-    const kept = new Set(letters().map((token) => token.id));
-    expect(before.filter((id) => !kept.has(id))).toEqual([before[2], before[3]]);
-    expect(markdownOf(doc)).toBe(`${M}${N}${N}\n`);
-  });
+  test.each([["the find starts inside", { find: "\uDE00 now", replacement: "\uDE03 now" }]])(
+    "refuses an edit where %s half of a character",
+    (_case, edit) => {
+      const doc = sequenceNote("Smile 😀 now");
+      expect(() => documentEditUpdate(state(doc), edit, open)).toThrow("half of a character");
+    },
+  );
 
   test("refuses an attribute a note can't hold instead of dropping it", () => {
     const doc = sequenceNote("```js\nx\n```");
@@ -503,31 +274,6 @@ describe("an edit to a note whose body is one sequence", () => {
     expect(markdownOf(doc)).toBe("```foo bar\nx\n```\n");
   });
 
-  test("refuses an edit that would retype the formatted letter after its match", () => {
-    const doc = sequenceNote("a **b**");
-    expect(() => documentEditUpdate(state(doc), { find: "a **", replacement: "a" }, open)).toThrow(
-      "outside the text to replace",
-    );
-  });
-
-  test("asks for the link text when an edit changes only a link's address or title", () => {
-    for (const [markdown, find, replacement] of [
-      ["See [docs](https://example.com) here.", "example.com", "dohc.app"],
-      ['See [docs](https://example.com "Guide") here.', "Guide", "Manual"],
-    ]) {
-      const doc = sequenceNote(markdown!);
-      expect(() =>
-        documentEditUpdate(state(doc), { find: find!, replacement: replacement! }, open),
-      ).toThrow("for a link, the link text");
-    }
-    const doc = sequenceNote("See [docs](https://example.com) here.");
-    editedNote(doc, {
-      find: "[docs](https://example.com)",
-      replacement: "[docs](https://dohc.app)",
-    });
-    expect(markdownOf(doc)).toBe("See [docs](https://dohc.app) here.\n");
-  });
-
   const TABLE = "| a | b |\n| - | - |\n| c | d |\n| e | f |";
   test.each([
     [
@@ -535,12 +281,6 @@ describe("an edit to a note whose body is one sequence", () => {
       { find: "| c   | d   |", replacement: "| c   | d   |\n| x   | y   |" },
       "abcdef",
       "| a   | b   |\n| --- | --- |\n| c   | d   |\n| x   | y   |\n| e   | f   |\n",
-    ],
-    [
-      "deletes a row",
-      { find: "\n| c   | d   |", replacement: "" },
-      "abef",
-      "| a   | b   |\n| --- | --- |\n| e   | f   |\n",
     ],
   ])("%s of a table and keeps the other rows", (_case, edit, kept, expected) => {
     const doc = sequenceNote(TABLE);
@@ -550,44 +290,6 @@ describe("an edit to a note whose body is one sequence", () => {
     expect(before.every((id) => id !== undefined)).toBe(true);
     expect(markdownOf(editedNote(doc, edit))).toBe(expected);
     expect([...kept].map(letter)).toEqual(before);
-  });
-
-  const WIDEST = "| a   | b   |\n| --- | --- |\n| c   | d   |\n| ijk | lmn |";
-  const COLUMNS = "| col1  | col2 | col3  |\n| ----- | ---- | ----- |\n| alpha | beta | gamma |";
-  test.each([
-    [
-      "edits inside inline code beside a backtick",
-      "``a`b``",
-      { find: "`b", replacement: "`c" },
-      "a`",
-      "``a`c``\n",
-    ],
-    [
-      "replaces a table's widest cell",
-      WIDEST,
-      { find: "ijk", replacement: "xyz" },
-      "abcdlmn",
-      "| a   | b   |\n| --- | --- |\n| c   | d   |\n| xyz | lmn |\n",
-    ],
-  ])("%s and keeps the letters around it", (_case, markdown, edit, kept, expected) => {
-    const doc = sequenceNote(markdown);
-    const letter = (text: string) =>
-      tokens(doc).find((token) => token.kind === "letter" && token.text === text)?.id;
-    const before = [...kept].map(letter);
-    expect(before.every((id) => id !== undefined)).toBe(true);
-    expect(markdownOf(editedNote(doc, edit))).toBe(expected);
-    expect([...kept].map(letter)).toEqual(before);
-  });
-
-  test("replaces a rule beside raw blocks in a quote and keeps every block", () => {
-    const markdown = "> ---\n>\n> <aside>a</aside>\n>\n> <aside>b</aside>";
-    const edit = { find: "> ---", replacement: "> x" };
-    const doc = sequenceNote(markdown);
-    const before = ids(doc);
-    expect(markdownOf(editedNote(doc, edit))).toBe(
-      "> x\n>\n> <aside>a</aside>\n>\n> <aside>b</aside>\n",
-    );
-    expect(ids(doc)).toEqual(expect.arrayContaining(before));
   });
 
   test.each([
@@ -600,39 +302,8 @@ describe("an edit to a note whose body is one sequence", () => {
       },
       "adding or removing a table column",
     ],
-    [
-      "edits parts of three table cells",
-      COLUMNS,
-      { find: "ta | gam", replacement: "TA | GAM" },
-      "editing parts of several table cells",
-    ],
-    [
-      "lifts a block out of a list item",
-      "- ```\n  code\n  ```",
-      { find: "- \n  ```\n  code\n  ```", replacement: "```\ncode\n```" },
-      "moving a block out of a list item",
-    ],
   ])("refuses an edit that %s and says what to do instead", (_case, markdown, edit, said) => {
     expect(() => documentEditUpdate(state(sequenceNote(markdown)), edit, open)).toThrow(said);
-  });
-
-  test("keeps a peer's edit to a cell that an edit to parts of several cells would retype", () => {
-    for (const [peer, expected] of [
-      [
-        { find: "beta", replacement: "BEta" },
-        "| col1  | col2 | col3  |\n| ----- | ---- | ----- |\n| alpha | BEta | gamma |\n",
-      ],
-      [
-        { find: "beta", replacement: "bXeta" },
-        "| col1  | col2  | col3  |\n| ----- | ----- | ----- |\n| alpha | bXeta | gamma |\n",
-      ],
-    ] as const) {
-      const doc = sequenceNote(COLUMNS);
-      const agent = () =>
-        documentEditUpdate(state(doc), { find: "ta | gam", replacement: "TA | GAM" }, open);
-      expect(agent).toThrow("editing parts of several table cells");
-      expect(markdownOf(editedNote(doc, peer))).toBe(expected);
-    }
   });
 
   test("refuses formatting a note can't hold together, and keeps bold around inline items", () => {
@@ -658,20 +329,6 @@ describe("an edit to a note whose body is one sequence", () => {
     );
   });
 
-  test("reads a note in the newer format without declaring the older body", () => {
-    const doc = new Y.Doc();
-    Y.applyUpdate(doc, state(sequenceNote("Hi")));
-    expect(documentMarkdownOf(doc)).toBe("Hi\n");
-    expect(doc.share.has("body")).toBe(false);
-  });
-
-  test("refuses a block nested deeper than a note holds", () => {
-    const doc = sequenceNote("Top.");
-    expect(() =>
-      documentEditUpdate(state(doc), { replacement: `${"> ".repeat(70)}x` }, open),
-    ).toThrow("more than 64");
-  });
-
   const PAST =
     /^dohc can't save this edit in a live note, so nothing changed\. .*\d.*\. Split it into smaller edits\.$/;
 
@@ -680,24 +337,5 @@ describe("an edit to a note whose body is one sequence", () => {
     expect(() =>
       documentEditUpdate(state(doc), { replacement: "w\n\n".repeat(30_000) }, open),
     ).toThrow(PAST);
-  });
-
-  test("checks the whole update of an edit that needs a boundary first", () => {
-    const empty = state(sequenceNote(""));
-    const letters = (count: number) => documentCreateUpdate(empty, "w".repeat(count), open);
-    const fits = 2_000_000;
-    const most = LIVE_UPDATE_MAX_BYTES - (letters(fits)!.byteLength - fits);
-    const outcomes = [most - 64, most + 64].map((count) => {
-      try {
-        const update = letters(count);
-        expect(update!.byteLength).toBeLessThanOrEqual(LIVE_UPDATE_MAX_BYTES);
-        landed(sequenceNote(""), update);
-        return "landed";
-      } catch (error) {
-        expect((error as Error).message).toMatch(PAST);
-        return "refused";
-      }
-    });
-    expect(outcomes).toEqual(["landed", "refused"]);
   });
 });

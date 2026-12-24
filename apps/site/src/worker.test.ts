@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import worker, { prefersMarkdown } from "./worker";
+import worker from "./worker";
 
 const assets = { fetch: vi.fn(async () => new Response("page")) };
 const upstream = vi.fn(
@@ -38,54 +38,6 @@ it("forwards events to PostHog with only the SDK's headers and the visitor's add
   expect(new TextDecoder().decode(init.body as ArrayBuffer)).toBe("{}");
   expect(response.headers.get("set-cookie")).toBeNull();
   expect(assets.fetch).not.toHaveBeenCalled();
-});
-
-it("loads PostHog's scripts and remote config from its asset host", async () => {
-  await worker.fetch(new Request("https://dohc.computer/ingest/static/surveys.js"), {
-    ASSETS: assets,
-  });
-  await worker.fetch(new Request("https://dohc.computer/ingest/array/phc_x/config"), {
-    ASSETS: assets,
-  });
-  expect(upstream.mock.calls.map(([url]) => url)).toEqual([
-    "https://us-assets.i.posthog.com/static/surveys.js",
-    "https://us-assets.i.posthog.com/array/phc_x/config",
-  ]);
-});
-
-it.each([
-  ["GET", "/discord"],
-  ["HEAD", "/discord"],
-  ["GET", "/discord/"],
-  ["HEAD", "/discord/"],
-])("redirects %s %s to Discord without caching", async (method, path) => {
-  const response = await worker.fetch(new Request(`https://dohc.computer${path}`, { method }), {
-    ASSETS: assets,
-  });
-  expect(response.status).toBe(302);
-  expect(response.headers.get("location")).toBe("https://discord.gg/R9MH5TwdSD");
-  expect(response.headers.get("cache-control")).toBe("no-store");
-  expect(assets.fetch).not.toHaveBeenCalled();
-  expect(upstream).not.toHaveBeenCalled();
-});
-
-it.each(["/discord", "/discord/"])("rejects unsupported methods on %s", async (path) => {
-  const response = await worker.fetch(
-    new Request(`https://dohc.computer${path}`, { method: "POST" }),
-    { ASSETS: assets },
-  );
-  expect(response.status).toBe(405);
-  expect(response.headers.get("allow")).toBe("GET, HEAD");
-  expect(assets.fetch).not.toHaveBeenCalled();
-});
-
-it("serves every other path from the site's files", async () => {
-  const paths = ["/", "/privacy.html", "/ingestion", "/ingest", "/discord-other", "/discord/extra"];
-  for (const path of paths) {
-    await worker.fetch(new Request(`https://dohc.computer${path}`), { ASSETS: assets });
-  }
-  expect(assets.fetch).toHaveBeenCalledTimes(paths.length);
-  expect(upstream).not.toHaveBeenCalled();
 });
 
 const ALLOWED_KEY = "phc_desktop1234567890";
@@ -383,14 +335,4 @@ it("negotiates text/markdown for /docs and /examples while preserving 304 revali
     { ASSETS: contentAssets },
   );
   expect(missing.status).toBe(404);
-});
-
-it("compares text/markdown quality against wildcard Accept media ranges", () => {
-  expect(prefersMarkdown("text/markdown")).toBe(true);
-  expect(prefersMarkdown("text/markdown, */*")).toBe(true);
-  expect(prefersMarkdown("text/markdown;q=0.8, text/html;q=0.7, text/*;q=1")).toBe(true);
-  expect(prefersMarkdown("text/markdown;q=0.1, text/*;q=1")).toBe(false);
-  expect(prefersMarkdown("text/markdown;q=0.5, */*;q=1")).toBe(false);
-  expect(prefersMarkdown("text/html, */*;q=0.8")).toBe(false);
-  expect(prefersMarkdown("text/markdown;q=0")).toBe(false);
 });

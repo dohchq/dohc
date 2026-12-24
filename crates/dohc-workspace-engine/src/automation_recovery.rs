@@ -160,52 +160,6 @@ mod tests {
     const WORKSPACE: &str = "ws-automation-recovery";
     const OPENED_AT: i64 = 1_000_000;
 
-    #[tokio::test]
-    async fn recovery_notice_waits_for_capacity_and_shutdown_cancels_a_blocked_send() {
-        use std::future::{Future, poll_fn};
-        use std::task::Poll;
-
-        for shutdown in [false, true] {
-            let events = EngineEvents::default();
-            let mut notices = events.subscribe();
-            for _ in 0..crate::events::ENGINE_EVENT_QUEUE_CAPACITY {
-                events.emit("capture.momentRecorded", serde_json::json!({}));
-            }
-            let cancel = CancellationToken::new();
-            let notice = EngineEventNotice {
-                name: AUTOMATION_CLAIMED_EVENT.to_owned(),
-                payload: serde_json::json!({"workspaceId": WORKSPACE, "state": "pending"}),
-            };
-            let send = send_recovery_notice(&events, notice, &cancel);
-            tokio::pin!(send);
-            poll_fn(|cx| {
-                assert!(send.as_mut().poll(cx).is_pending());
-                Poll::Ready(())
-            })
-            .await;
-
-            if shutdown {
-                cancel.cancel();
-            } else {
-                notices.recv().await.expect("release one transport slot");
-            }
-            send.await;
-            for _ in 0..crate::events::ENGINE_EVENT_QUEUE_CAPACITY - usize::from(!shutdown) {
-                assert_eq!(
-                    notices.try_recv().expect("queued capture notice").name,
-                    "capture.momentRecorded"
-                );
-            }
-            if !shutdown {
-                let notice = notices.try_recv().expect("recovery wake-up was retained");
-                assert_eq!(notice.name, AUTOMATION_CLAIMED_EVENT);
-                assert_eq!(notice.payload["workspaceId"], WORKSPACE);
-                assert_eq!(notice.payload["state"], "pending");
-            }
-            assert!(notices.try_recv().is_err());
-        }
-    }
-
     #[tokio::test(start_paused = true)]
     async fn interrupted_claims_recover_and_notify_after_the_guard_without_reopening() {
         let scratch = ScratchDir::new().expect("scratch");

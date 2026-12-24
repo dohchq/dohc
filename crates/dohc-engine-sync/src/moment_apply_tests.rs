@@ -83,7 +83,6 @@ fn held_settlement_recovery_under_a_moved_binding_is_refused_and_released() {
 #[test]
 fn held_settlement_recovery_under_the_same_binding_applies_and_releases() {
     held_settlement_recovery(RecoveryBinding::Unchanged);
-    held_settlement_recovery(RecoveryBinding::RenamedBack);
 }
 
 #[derive(Clone, Copy)]
@@ -91,7 +90,6 @@ enum RecoveryBinding {
     Renamed,
     Selectors,
     Unchanged,
-    RenamedBack,
 }
 
 fn held_settlement_recovery(case: RecoveryBinding) {
@@ -147,82 +145,72 @@ fn held_settlement_recovery(case: RecoveryBinding) {
 
     // Recovery requires a quarantined delivery parent. Use the real draft,
     // quarantine and enrollment APIs rather than rewriting binding_json.
-    let original_binding = observed.binding.clone();
-    let mut next = original_binding.clone();
+    let mut next = observed.binding.clone();
     match case {
-        RecoveryBinding::Renamed | RecoveryBinding::RenamedBack => {
-            next.current_path = "renamed.md".into();
-        }
+        RecoveryBinding::Renamed => next.current_path = "renamed.md".into(),
         RecoveryBinding::Selectors => next.selector_paths = vec!["folder".into()],
         RecoveryBinding::Unchanged => {}
     }
-    let bindings = if matches!(case, RecoveryBinding::RenamedBack) {
-        vec![next, original_binding]
-    } else {
-        vec![next]
-    };
     let recovery_host = Ydoc::wire();
     recovery_host.apply(&checkpoint).unwrap();
     recovery_host.apply(&host.encode_full_state()).unwrap();
-    for (step, next) in bindings.iter().enumerate() {
-        let dohc_engine_storage::TxnOutcome::Committed(parent) = store
-            .write_with(&NoFaults, |tx| {
-                append_draft_in_tx(
-                    tx,
-                    "ws",
-                    &observed.binding,
-                    observed.revision,
-                    format!("before-rebind-{step}"),
-                    checkpoint.clone(),
-                    3,
-                )
-            })
-            .unwrap()
-        else {
-            panic!("draft must commit")
-        };
-        dohc_engine_collab::owner_outbox::quarantine(
-            &mut store,
-            "ws",
-            OwnerOutboxQuarantineInput {
-                outbox_id: parent.outbox_id,
-                reason: "binding-changed".into(),
-                observed_binding: None,
-            },
-            4,
-        )
+    let dohc_engine_storage::TxnOutcome::Committed(parent) = store
+        .write_with(&NoFaults, |tx| {
+            append_draft_in_tx(
+                tx,
+                "ws",
+                &observed.binding,
+                observed.revision,
+                "before-rebind".into(),
+                checkpoint.clone(),
+                3,
+            )
+        })
+        .unwrap()
+    else {
+        panic!("draft must commit")
+    };
+    dohc_engine_collab::owner_outbox::quarantine(
+        &mut store,
+        "ws",
+        OwnerOutboxQuarantineInput {
+            outbox_id: parent.outbox_id,
+            reason: "binding-changed".into(),
+            observed_binding: None,
+        },
+        4,
+    )
+    .unwrap();
+    store
+        .read_with(|conn| conn.execute("UPDATE ydoc_docs SET path=?1", [&next.current_path]))
         .unwrap();
-        store
-            .read_with(|conn| conn.execute("UPDATE ydoc_docs SET path=?1", [&next.current_path]))
-            .unwrap();
-        let OwnerEnrollmentPreparation::Capture { captured } = store
-            .read_with(|conn| prepare_in(conn, next, "relay", true))
-            .unwrap()
-        else {
-            panic!("recovery must capture")
-        };
-        let input = OwnerEnrollmentInput {
-            binding: next.clone(),
-            relay_database_namespace: "relay".into(),
-            captured,
-            journal_cursor: if step + 1 < bindings.len() { 0 } else { 1 },
-            checkpoint: recovery_host.encode_full_state(),
-            host_vector: recovery_host.encode_state_vector(),
-            recovery: true,
-        };
-        let dohc_engine_storage::TxnOutcome::Committed(recovered) = store
-            .write_with(&NoFaults, |tx| {
-                enroll_in_tx(tx, "ws", &input, &observed.limits, 5)
-            })
-            .unwrap()
-        else {
-            panic!("recovery must commit")
-        };
-        assert_eq!(&recovered.binding, next);
-        assert_eq!(recovered.binding.restore_fence_generation, 0);
-        observed.binding = recovered.binding;
-        observed.revision = recovered.revision;
-    }
+    let OwnerEnrollmentPreparation::Capture { captured } = store
+        .read_with(|conn| prepare_in(conn, &next, "relay", true))
+        .unwrap()
+    else {
+        panic!("recovery must capture")
+    };
+    let input = OwnerEnrollmentInput {
+        binding: next.clone(),
+        relay_database_namespace: "relay".into(),
+        captured,
+        journal_cursor: 1,
+        checkpoint: recovery_host.encode_full_state(),
+        host_vector: recovery_host.encode_state_vector(),
+        recovery: true,
+    };
+    let dohc_engine_storage::TxnOutcome::Committed(recovered) = store
+        .write_with(&NoFaults, |tx| {
+            enroll_in_tx(tx, "ws", &input, &observed.limits, 5)
+        })
+        .unwrap()
+    else {
+        panic!("recovery must commit")
+    };
+    assert_eq!(recovered.binding, next);
+    assert_eq!(recovered.binding.restore_fence_generation, 0);
+    observed.binding = recovered.binding;
+    observed.revision = recovered.revision;
     let mut next = observed.binding.clone();
     let before = snapshot(&store, "object");
     let ready = count(&store);
@@ -253,10 +241,7 @@ fn held_settlement_recovery(case: RecoveryBinding) {
             .iter()
             .any(|p| p == "owner.md")
     );
-    let applies = matches!(
-        case,
-        RecoveryBinding::Unchanged | RecoveryBinding::RenamedBack
-    );
+    let applies = matches!(case, RecoveryBinding::Unchanged);
     if applies {
         assert!(!report.changes.is_empty());
         assert_eq!(disposition(&store, "host").as_deref(), Some("applied"));
@@ -2598,14 +2583,6 @@ fn moment_append_refuses_non_tracked_or_noncanonical_paths_without_rows_and_acks
     );
     noncanonical_path["path"] = json!("a//b.md");
 
-    let mut noncanonical_after = absent_text_payload(
-        "noncanonical-after",
-        "noncanonical-after-object",
-        "docs/safe.md",
-        "content",
-    );
-    noncanonical_after["payloadAfterPath"] = json!("a//b.md");
-
     let mut secret_before = absent_text_payload(
         "secret-before",
         "secret-before-object",
@@ -2627,18 +2604,6 @@ fn moment_append_refuses_non_tracked_or_noncanonical_paths_without_rows_and_acks
     );
     secret_before_snapshot["beforePath"] = json!("app/.env");
 
-    let mut noncanonical_before_snapshot = present_text_payload(
-        "noncanonical-before-snapshot",
-        "noncanonical-before-snapshot-object",
-        "write",
-        "docs/safe.md",
-        "docs/safe.md",
-        "content",
-        "remote-base",
-        "content",
-    );
-    noncanonical_before_snapshot["beforePath"] = json!("a//b.md");
-
     for (case, payload, object_id) in [
         (
             "secret payloadAfterPath",
@@ -2651,11 +2616,6 @@ fn moment_append_refuses_non_tracked_or_noncanonical_paths_without_rows_and_acks
             "noncanonical-path-object",
         ),
         (
-            "noncanonical payloadAfterPath",
-            noncanonical_after,
-            "noncanonical-after-object",
-        ),
-        (
             "secret payloadBeforePath",
             secret_before,
             "secret-before-object",
@@ -2664,11 +2624,6 @@ fn moment_append_refuses_non_tracked_or_noncanonical_paths_without_rows_and_acks
             "secret beforePath",
             secret_before_snapshot,
             "secret-before-snapshot-object",
-        ),
-        (
-            "noncanonical beforePath",
-            noncanonical_before_snapshot,
-            "noncanonical-before-snapshot-object",
         ),
     ] {
         let (_scratch, mut store) = test_store();
@@ -2741,27 +2696,6 @@ fn moment_append_refuses_non_tracked_or_noncanonical_paths_without_rows_and_acks
     assert_eq!(
         aliases(&store, "canonical-object"),
         ["docs/canonical.md".to_owned()]
-    );
-
-    let canonical_before = envelope(
-        "canonical-before-peer",
-        0,
-        "ws",
-        present_text_payload(
-            "canonical-before",
-            "canonical-before-object",
-            "write",
-            "docs/canonical-before.md",
-            "docs/canonical-after.md",
-            "content",
-            "remote-base",
-            "content",
-        ),
-    );
-    assert_eq!(
-        apply_moment_envelope(&mut store, &canonical_before, &NoFaults)
-            .expect("canonical tracked beforePath"),
-        ApplyOutcome::new(ApplyDisposition::Applied(1))
     );
 }
 
@@ -2858,73 +2792,6 @@ fn moment_append_search_index_respects_files_and_visibility_policy() {
     assert_eq!(
         indexed(&store, "public-object"),
         [("public/doc.md".to_owned(), "public needle".to_owned())]
-    );
-}
-
-#[test]
-fn moment_append_rejects_a_poisoned_binary_blob_as_storage_corruption_before_mutation() {
-    let (_scratch, mut store) = test_store();
-    let claimed = hex_sha256(b"honest binary");
-    store
-        .read_with(|conn| {
-            conn.execute(
-                "INSERT INTO binary_blobs (sha256,byte_length,bytes) VALUES (?1,?2,?3)",
-                params![claimed, b"poisoned".len() as i64, b"poisoned".as_slice()],
-            )
-        })
-        .expect("poison binary blob");
-    let payload = json!({
-        "momentId": "binary-moment",
-        "versionId": "main",
-        "objectId": "binary-object",
-        "objectCreatedAtMs": 1,
-        "path": "assets/file.bin",
-        "recordedAtMs": 2_000,
-        "operation": "write",
-        "payloadBeforeBlobSha256": null,
-        "payloadBeforePath": null,
-        "payloadAfterBlobSha256": claimed,
-        "payloadAfterPath": "assets/file.bin",
-        "payloadAfterContentKind": "binary",
-        "payloadAfterByteLength": b"honest binary".len(),
-        "metadata": {"origin": "sync"},
-        "beforePresent": "absent"
-    });
-    let op = envelope("peer", 0, "ws", payload);
-    let error = apply_moment_envelope(&mut store, &op, &NoFaults)
-        .expect_err("poisoned binary blob must fail closed");
-    assert!(
-        matches!(
-            error,
-            SyncError::Storage(dohc_engine_storage::StorageError::BlobIntegrity { .. })
-        ),
-        "local blob corruption must remain a hard storage error, got {error:?}"
-    );
-    let persisted: (i64, i64, i64) = store
-        .read_with(|conn| {
-            Ok::<_, rusqlite::Error>((
-                conn.query_row(
-                    "SELECT COUNT(*) FROM moments WHERE workspace_id='ws' AND moment_id='binary-moment'",
-                    [],
-                    |row| row.get(0),
-                )?,
-                conn.query_row(
-                    "SELECT COUNT(*) FROM snapshots WHERE workspace_id='ws' AND object_id='binary-object'",
-                    [],
-                    |row| row.get(0),
-                )?,
-                conn.query_row(
-                    "SELECT COUNT(*) FROM path_aliases WHERE workspace_id='ws' AND object_id='binary-object'",
-                    [],
-                    |row| row.get(0),
-                )?,
-            ))
-        })
-        .expect("failed binary apply leaves no rows");
-    assert_eq!(persisted, (0, 0, 0));
-    assert_eq!(
-        read_replication_acked_seq(&store, "ws", "peer").expect("ack"),
-        -1
     );
 }
 

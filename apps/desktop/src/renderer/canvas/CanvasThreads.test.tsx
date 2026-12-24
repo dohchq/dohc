@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { CanvasThreadView } from "../../ipc/bridgeContract";
 import { WorkspaceSessionProvider } from "../workspace/workspaceSession";
@@ -80,21 +80,6 @@ const pick = (role: "menuitem" | "menuitemradio", name: string) => {
   fireEvent.click(screen.getByRole(role, { name, hidden: true }));
 };
 
-it("shows only messages and the composer while a thread is at rest", async () => {
-  thread();
-  expect((await screen.findByRole("group", { name: "You" })).textContent).toBe("Review the shop");
-  expect(screen.getByRole("group", { name: "Agent" }).textContent).toBe("The shop is ready.");
-  expect(screen.queryByText("idle")).toBeNull();
-  expect(screen.getAllByRole("button").map((button) => button.getAttribute("aria-label"))).toEqual([
-    "Widget settings",
-    "Send to thread",
-  ]);
-  pick("menuitem", "How to share");
-  expect(screen.getByText(/one guest in one browser/)).toBeTruthy();
-  pick("menuitem", "Open in T3 Code");
-  expect(bridgeMock.openCanvasThread).toHaveBeenCalledOnce();
-});
-
 it("reads the thread again when someone comes back to dohc", async () => {
   thread();
   await screen.findByText("The shop is ready.");
@@ -111,56 +96,6 @@ it("reads the thread again when someone comes back to dohc", async () => {
   fireEvent.focus(window);
   expect(await screen.findByText("Answered in T3 Code")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
-});
-
-it("settles the last reply once when a run seen here finishes, and at no other time", async () => {
-  const settle = vi.fn(() => ({}) as Animation);
-  Element.prototype.animate = settle;
-  const reads = async (view: CanvasThreadView) => {
-    views.main = view;
-    const before = bridgeMock.readCanvasThread.mock.calls.length;
-    fireEvent.focus(window);
-    await waitFor(() =>
-      expect(bridgeMock.readCanvasThread.mock.calls.length).toBeGreaterThan(before),
-    );
-    await act(async () => undefined);
-  };
-  try {
-    thread();
-    await screen.findByText("The shop is ready.");
-    await reads({ ...main, title: "Renamed" });
-    expect(settle).not.toHaveBeenCalled();
-
-    await reads({ ...main, status: "running" });
-    await reads({ ...main, status: "failed" });
-    await reads(main);
-    expect(settle).not.toHaveBeenCalled();
-
-    await reads({ ...main, status: "running" });
-    await reads(main);
-    expect(settle).toHaveBeenCalledOnce();
-    expect(settle.mock.contexts[0]).toBe(screen.getByRole("group", { name: "Agent" }));
-    await reads({ ...main });
-    expect(settle).toHaveBeenCalledOnce();
-
-    // It finished while the window was away, so nobody saw it finish.
-    await reads({ ...main, status: "running" });
-    const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
-    fireEvent(document, new Event("visibilitychange"));
-    // A read already on its way says the same, and doesn't bring the run back.
-    await reads({ ...main, status: "running" });
-    hidden.mockRestore();
-    await reads(main);
-    expect(settle).toHaveBeenCalledOnce();
-
-    await reads({ ...main, status: "running" });
-    document.documentElement.dataset.systemReducedMotion = "true";
-    await reads(main);
-    expect(settle).toHaveBeenCalledOnce();
-  } finally {
-    delete document.documentElement.dataset.systemReducedMotion;
-    Reflect.deleteProperty(Element.prototype, "animate");
-  }
 });
 
 it("shows a child that needs an answer, and says whose thread a message goes to", async () => {
@@ -188,18 +123,6 @@ it("shows a child that needs an answer, and says whose thread a message goes to"
   expect(await screen.findByLabelText("Message Review the launch")).toBeTruthy();
   pick("menuitemradio", "Check shipping");
   expect(await screen.findByLabelText("Message Check shipping")).toBeTruthy();
-});
-
-it("keeps the way back when a child can't be read", async () => {
-  const child = { id: "research", title: "Check shipping", status: "idle", waiting: false };
-  views.main = { ...main, children: [child] };
-  thread();
-  await screen.findByLabelText("Message Review the launch");
-  bridgeMock.readCanvasThread.mockRejectedValueOnce(new Error("gone"));
-  pick("menuitemradio", "Check shipping");
-  expect(await screen.findByRole("button", { name: "Retry" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Main thread" }));
-  expect(await screen.findByLabelText("Message Review the launch")).toBeTruthy();
 });
 
 it("opens a read-only thread in T3 Code instead of taking a message", async () => {

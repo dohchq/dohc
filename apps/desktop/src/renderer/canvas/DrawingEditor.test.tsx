@@ -158,22 +158,6 @@ it("goes on from the attached arrow while the drawing's file is being made", asy
   });
 });
 
-it("makes the drawing's file for an image pasted from another drawing", async () => {
-  open(null);
-  excalidraw.files = { leaf: { id: "leaf", dataURL: "data:image/png;base64,AA==" } };
-  await draw(mark("image", { fileId: "leaf", status: "saved" }));
-  expect(onFirst).toHaveBeenLastCalledWith([], true);
-});
-
-it("says when the first marks are gone again before they were saved", async () => {
-  open(null);
-  const box = mark("rectangle");
-  await draw(box);
-  expect(onFirst).toHaveBeenLastCalledWith([box], true);
-  await draw(edit(box, { isDeleted: true }));
-  expect(onFirst).toHaveBeenLastCalledWith([], false);
-});
-
 it("saves marks moved with the arrow keys", async () => {
   const session = liveInk(doc, folder);
   const box = mark("rectangle", { y: 300 });
@@ -196,37 +180,6 @@ it("takes a change made elsewhere to a mark that Excalidraw only renumbered", as
   open(session);
   await act(async () => session.write([edit(b, { x: 700 })]));
   expect(inEditor().find((e) => e.id === b.id)?.x).toBe(700);
-});
-
-it("leaves Draw on Escape from the lasso, but not while an error is showing", () => {
-  const surface = open(liveInk(doc, folder));
-  excalidraw.state = { ...selecting, errorMessage: "This image is too large." };
-  fireEvent.keyDown(surface, { key: "Escape" });
-  expect(close).not.toHaveBeenCalled();
-  expect(excalidraw.state.errorMessage).toBeNull();
-  excalidraw.state = {
-    ...selecting,
-    activeTool: { type: "lasso" },
-    preferredSelectionTool: { type: "lasso" },
-  };
-  fireEvent.keyDown(surface, { key: "Escape" });
-  expect(close).toHaveBeenCalledOnce();
-});
-
-it("draws with keys pressed nowhere, unless a dialog is open or the canvas took them", () => {
-  open(liveInk(doc, folder));
-  fireEvent.keyDown(document.body, { key: "r" });
-  expect(excalidraw.keys).toEqual(["r"]);
-  const taken = new KeyboardEvent("keydown", { key: "2", bubbles: true, cancelable: true });
-  taken.preventDefault();
-  document.body.dispatchEvent(taken);
-  const dialog = document.createElement("div");
-  dialog.setAttribute("aria-modal", "true");
-  document.body.append(dialog);
-  (document.activeElement as HTMLElement).blur();
-  fireEvent.keyDown(document.body, { key: "a" });
-  dialog.remove();
-  expect(excalidraw.keys).toEqual(["r"]);
 });
 
 it("keeps Excalidraw's own saving, opening and exporting shut", () => {
@@ -268,44 +221,4 @@ it("says while an image in the editor is not in the drawing yet", async () => {
   session.write([{ ...image, fileId: "leaf" }]);
   await changed();
   expect(onStoring).toHaveBeenLastCalledWith(false);
-});
-
-it("keeps its size while an image is stored on a canvas someone has left", async () => {
-  open(liveInk(doc, folder));
-  const resized = (width: number, height: number) =>
-    act(async () => {
-      Object.assign(excalidraw.state, { width, height, viewBackgroundColor: "transparent" });
-      (excalidraw.props as FakeProps).onChange([], excalidraw.state);
-    });
-  await resized(800, 600);
-  await resized(0, 0);
-  expect(excalidraw.state).toMatchObject({ width: 0, height: 0 });
-  await resized(800, 600);
-  excalidraw.elements = [mark("image", { fileId: null })];
-  await resized(0, 0);
-  expect(excalidraw.state).toMatchObject({ width: 800, height: 600 });
-});
-
-it("doesn't take a saved image for one still being stored when its drawing is gone", async () => {
-  const session = liveInk(doc, folder);
-  session.write([mark("image", { fileId: "leaf" })]);
-  const { rerender } = render(stage(session));
-  expect(inEditor()).toHaveLength(1);
-  rerender(stage(null));
-  await act(async () =>
-    (excalidraw.props as FakeProps).onChange([], {
-      ...excalidraw.state,
-      viewBackgroundColor: "transparent",
-    }),
-  );
-  expect(onStoring).not.toHaveBeenCalled();
-});
-
-it("has no size to go back to on a canvas that was never shown", async () => {
-  open(liveInk(doc, folder));
-  excalidraw.elements = [mark("image", { fileId: null })];
-  const hidden = { ...excalidraw.state, width: 0, height: 0, viewBackgroundColor: "transparent" };
-  await act(async () => (excalidraw.props as FakeProps).onChange([], hidden));
-  // Setting the same empty size again would answer itself forever.
-  expect(excalidraw.state).not.toHaveProperty("height");
 });

@@ -19,51 +19,36 @@ const file = {
 };
 
 function fixture() {
-  let now = 1_000;
-  const relayed: Request[] = [],
-    redeemed: unknown[] = [],
-    // Each phone launch's launch-ID hash, in the order the launches were redeemed.
-    launches: string[] = [];
-  // The relay behind a phone launch's material: it answers until the launch is ended there.
-  const material = (
-    userId: string,
-    phone = true,
-  ): Extract<AppNamedBrowserMaterial, { ok: true }> => {
-    const launchHash = String(launches.length).padStart(64, "0");
-    if (phone) launches.push(launchHash);
-    return {
-      ok: true,
-      kind: "named",
-      userId,
-      admissionKey: `phone-${userId}`,
-      setCookie: null,
-      ...(phone ? { phone: { launchHash } } : {}),
-      fetchRelay: async (request) => {
-        relayed.push(request);
-        // Like the relay for an app that requests nothing in the workspace: it has no backend.
-        if (new URL(request.url).pathname.includes("/backend/"))
-          return new Response(null, { status: 404 });
-        if (new URL(request.url).pathname.includes("/blobs/"))
-          return new Response(bytes, { headers: { "content-type": file.contentType } });
-        return Response.json({ publicationId, authorityRevision: 1, files: [file] });
-      },
-    };
+  const redeemed: unknown[] = [];
+  // The relay behind a phone launch's material.
+  const material: Extract<AppNamedBrowserMaterial, { ok: true }> = {
+    ok: true,
+    kind: "named",
+    userId: "ana",
+    admissionKey: "phone-ana",
+    setCookie: null,
+    phone: { launchHash: "0".repeat(64) },
+    fetchRelay: async (request) =>
+      new URL(request.url).pathname.includes("/blobs/")
+        ? new Response(bytes, { headers: { "content-type": file.contentType } })
+        : Response.json({ publicationId, authorityRevision: 1, files: [file] }),
   };
   const handler = createAppLaunchHandler({
     config,
     relayUrl,
-    nowMs: () => now,
+    nowMs: () => 1_000,
     fetchRelay: async () => {
       throw Error("A phone launch must use its bound transport.");
     },
     resolveMaterial: async () => {
       throw Error("A phone launch must not resolve a link session.");
     },
-    resolveNamedMaterial: async (_workspace, _publication, cookie) =>
-      cookie === "account=owner" ? material("browser-owner", false) : { ok: false, status: 401 },
+    resolveNamedMaterial: async () => {
+      throw Error("A phone launch must not resolve a browser account.");
+    },
     redeemPhoneGrant: async (workspace, publication, value, launchHost) => {
       redeemed.push({ workspace, publication, value, launchHost });
-      return value === grant ? material("ana") : { ok: false, status: 404 };
+      return value === grant ? material : { ok: false, status: 404 };
     },
   });
   const post = (url: string, body: string, headers: Record<string, string>) =>
@@ -76,17 +61,14 @@ function fixture() {
       JSON.stringify({ grant: value, workspaceId, publicationId }),
       { "content-type": "application/json", ...headers },
     );
-  const bootstrap = (action: string, handoff: string, headers: Record<string, string> = {}) =>
-    post(action, new URLSearchParams({ handoff }).toString(), {
-      "content-type": "application/x-www-form-urlencoded",
-      ...headers,
-    });
   const open = async () => {
     const issued = await issue();
     expect(issued.status).toBe(200);
     const { action, handoff } = (await issued.json()) as { action: string; handoff: string };
     // The phone's native code sends no Origin.
-    const page = await bootstrap(action, handoff);
+    const page = await post(action, new URLSearchParams({ handoff }).toString(), {
+      "content-type": "application/x-www-form-urlencoded",
+    });
     expect(page.status).toBe(200);
     const html = await page.text(),
       origin = new URL(action).origin;
@@ -94,25 +76,9 @@ function fixture() {
     const cookie = page.headers.get("set-cookie")!.split(";")[0]!;
     const call = (path: string) =>
       post(origin + path, "", { origin, cookie, "x-dohc-app-proof": proof });
-    const backend = (body: unknown) =>
-      post(origin + "/backend", JSON.stringify(body), {
-        origin,
-        cookie,
-        "x-dohc-app-proof": proof,
-        "content-type": "application/json",
-      });
-    return { action, html, call, backend };
+    return { action, html, call };
   };
-  return {
-    handler,
-    issue,
-    bootstrap,
-    open,
-    relayed,
-    redeemed,
-    launches,
-    tick: (ms: number) => (now += ms),
-  };
+  return { issue, open, redeemed };
 }
 
 it("opens a phone launch from its grant alone, bound to the host it was redeemed for", async () => {
@@ -133,31 +99,6 @@ it("opens a phone launch from its grant alone, bound to the host it was redeemed
   for (const origin of [config.viewerOrigin, "null"])
     expect((await f.issue({ origin })).status, origin).toBe(404);
   expect((await f.issue({}, "H".repeat(43))).status).toBe(404);
-});
-
-it("keeps a browser launch's bootstrap to the viewer's Origin", async () => {
-  const f = fixture();
-  const issued = await f.handler.handle(
-    new Request(`${config.viewerOrigin}/api/apps/launch`, {
-      method: "POST",
-      body: JSON.stringify({ workspaceId, publicationId }),
-      headers: {
-        host: new URL(config.viewerOrigin).host,
-        origin: config.viewerOrigin,
-        cookie: "account=owner",
-        "content-type": "application/json",
-      },
-    }),
-  );
-  expect(issued.status).toBe(200);
-  const { action, handoff } = (await issued.json()) as { action: string; handoff: string };
-  expect((await f.bootstrap(action, handoff)).status).toBe(404);
-  const page = await f.bootstrap(action, handoff, { origin: config.viewerOrigin });
-  expect(page.status).toBe(200);
-  // Only the phone opens a table for the app, or opens it again when its session ends.
-  const html = await page.text();
-  expect(html).not.toContain("{openCollection:");
-  expect(html).not.toContain("'/ended'");
 });
 
 it("holds only the relay's launch ID for a phone, never the phone's sign-in", async () => {

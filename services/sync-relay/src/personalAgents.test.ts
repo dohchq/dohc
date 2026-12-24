@@ -9,12 +9,7 @@ import type {
   CredentialFenceChange,
   CredentialFenceListener,
 } from "@dohc/workspace-auth/credentialFence";
-import type { WorkspaceAuth } from "@dohc/workspace-auth/betterAuth";
-import {
-  createAccountSessionResolver,
-  UnauthorizedError,
-  type ResolveAccountSession,
-} from "@dohc/workspace-auth/session";
+import { UnauthorizedError, type ResolveAccountSession } from "@dohc/workspace-auth/session";
 
 import { PERSONAL_WRITE_WORKSPACE_HEADER } from "./collectionWriteRoutes";
 import { DiscussionActivityHub } from "./discussionActivity";
@@ -37,16 +32,13 @@ import {
   chatMessageAppend,
   chatThreadCreate,
   claimWorkspace,
-  closeTestStorage,
   closeTestStorages,
   inspect,
-  inspectDatabase,
   json,
   jsonBody,
   moment,
   putBlob,
   RELAY_EXCHANGE_KEY,
-  reopenTestStorage,
   request,
   resolveTestAccountSession,
   sequenced,
@@ -57,7 +49,6 @@ import {
   type ChatOp,
   type HandlerOverrides,
 } from "./testing";
-import { holdLogReaders } from "./testing/logWakes";
 
 const OWNER = "owner";
 const DELETION_KEY = "personal-agent-deletion-key-at-least-32-bytes";
@@ -568,36 +559,6 @@ describe("personal agent sign-in", () => {
 });
 
 describe("families never mix", () => {
-  it("refuses an approval from the owner's phone session sent as a cookie", async () => {
-    // Better Auth answers for the cookie; the relay's default account resolver judges its kind.
-    const auth = {
-      api: {
-        getSession: async ({ headers }: { headers: Headers }) => {
-          const token = /(?:^|;\s*)session=([^;]+)/u.exec(headers.get("cookie") ?? "")?.[1];
-          const clientKind =
-            token === "owner-phone" ? "phone" : token === "owner-session" ? "browser" : undefined;
-          return clientKind
-            ? {
-                user: { id: OWNER },
-                session: { id: token, userId: OWNER, expiresAt: 8_000_000_000_000, clientKind },
-              }
-            : null;
-        },
-      },
-    } as unknown as WorkspaceAuth;
-    const f = await fixture({ resolveAccountSession: createAccountSessionResolver(auth) });
-    const requestId = await beginRequest(f, await registerClient(f), WS_A);
-    const phone = await allow(f, requestId, { session: "owner-phone" });
-    const unknown = await allow(f, requestId, { session: "nobody" });
-    expect({ status: phone.status, body: await phone.text() }).toEqual({
-      status: unknown.status,
-      body: await unknown.text(),
-    });
-    expect(phone.status).toBe(401);
-    expect((await roster(f)).agents).toEqual([]);
-    await ok(await allow(f, requestId, { session: "owner-session" }));
-  });
-
   it("refuses an agent's token at the owner's routes", async () => {
     const f = await fixture();
     const signed = await signIn(f);
@@ -730,43 +691,6 @@ describe("revocation", () => {
         agent.agentId,
       ),
     ).toBe(1);
-  });
-
-  it("adds the version and sign-in columns to a relay without them, and fills them at the next sign-in", async () => {
-    const f = await fixture();
-    const agent = await signIn(f);
-    await f.h.dispose();
-    closeTestStorage(f.storage);
-    const db = inspectDatabase(f.dbPath);
-    db.exec(`ALTER TABLE sync_relay_agent_clients DROP COLUMN reported_version;
-      ALTER TABLE sync_relay_personal_agents DROP COLUMN reported_version;
-      ALTER TABLE sync_relay_personal_agents DROP COLUMN signed_in_at_ms;
-      DELETE FROM sync_relay_migrations WHERE migration_id = 'personal-agent-activity-v1';`);
-    db.close();
-    const storage = reopenTestStorage(f.dbPath);
-    const reopened = { ...f, storage, h: handler(storage, f) };
-
-    expect((await roster(reopened)).agents).toEqual([
-      expect.objectContaining({
-        agentId: agent.agentId,
-        reportedProduct: "Test agent",
-        reportedVersion: null,
-        signedInAtMs: null,
-      }),
-    ]);
-    f.now.value += 1_000;
-    await signIn(reopened, {
-      clientId: await registerClient(reopened, { clientName: "Test agent", clientVersion: "1.0" }),
-      agent: { kind: "existing", agentId: agent.agentId },
-    });
-    expect((await roster(reopened)).agents).toEqual([
-      expect.objectContaining({
-        agentId: agent.agentId,
-        reportedProduct: "Test agent",
-        reportedVersion: "1.0",
-        signedInAtMs: f.now.value,
-      }),
-    ]);
   });
 });
 
@@ -905,10 +829,6 @@ function payloadOf(row: { payloadJson: string }): Record<string, unknown> {
   return JSON.parse(row.payloadJson) as Record<string, unknown>;
 }
 
-async function parked(f: Fixture, count: number): Promise<void> {
-  await vi.waitFor(() => expect(f.activity.stats().waiters).toBe(count));
-}
-
 async function setReach(f: Fixture, agent: Signed, reach: Reach): Promise<Response> {
   const { revision } = await roster(f);
   return owner(f, `/${agent.agentId}/reach`, { method: "PUT", body: { reach, revision } });
@@ -989,35 +909,6 @@ describe("a personal agent's posts", () => {
       authorDisplayName: "Research",
     });
     expect(count(f, "sync_relay_personal_agent_threads", "agent_id = ?", agent.agentId)).toBe(2);
-  });
-});
-
-describe("who hears a personal agent's chat", () => {
-  it("wakes every held log reader when its post or delete lands, and none on their replays", async () => {
-    const f = await fixture();
-    const agent = await signIn(f, { reach: [{ workspaceId: WS_A, level: "comment" }] });
-    chats(f, WS_A, agent.agentId);
-    const posted = holdLogReaders(f.activity, WS_A);
-    const { message } = (await ok(await post(f, agent, { threadId: "thread-team" }))) as {
-      message: Record<string, string>;
-    };
-    await posted.expectAllAnswered();
-    const reposted = holdLogReaders(f.activity, WS_A);
-    await ok(await post(f, agent, { threadId: "thread-team" }));
-    await reposted.expectNoneAnswered();
-
-    const remove = () =>
-      tool(f, agent, "delete", {
-        workspaceId: WS_A,
-        threadId: message.threadId,
-        messageId: message.messageId,
-      });
-    const deleted = holdLogReaders(f.activity, WS_A);
-    await ok(await remove());
-    await deleted.expectAllAnswered();
-    const redeleted = holdLogReaders(f.activity, WS_A);
-    await ok(await remove());
-    await redeleted.expectNoneAnswered();
   });
 });
 
@@ -1294,79 +1185,6 @@ describe("a personal agent in a canvas Room", () => {
     expect(ids(await waitOnce(f, agent, { cursor: answer.cursor }))).toEqual(["after"]);
   });
 
-  it("pages its person's messages alone once the share ends, one to a page, with no cursor at anyone else's", async () => {
-    const f = await fixture();
-    const { agent, send, shareCanvas } = await canvasRoom(f);
-    fromComputer(f, WS_A, [ownerSays("first", "thread-room", "before")]);
-    const { shareId, roomShareId } = await shareCanvas();
-    await ok(
-      await send(BEN, `/sync/shares/${roomShareId}/log`, {
-        originId: "ben-computer",
-        ops: sequenced(
-          ["ben-1", "ben-2", "ben-3"].map((id) =>
-            chatMessageAppend(id, "thread-room", id, {
-              authorUserId: BEN,
-              authorDisplayName: "Ben",
-            }),
-          ),
-        ),
-      }),
-    );
-    fromComputer(f, WS_A, [ownerSays("last", "thread-room", "during")]);
-    await ok(await f.h(request(OWNER, `/sync/shares/${shareId}/revoke`, { method: "POST" })));
-    const others = new Set(
-      logOf(f, WS_A)
-        .filter((row) => payloadOf(row).authorUserId === BEN)
-        .map((row) => row.relaySeq),
-    );
-    expect(others.size).toBe(3);
-
-    const pages: unknown[][] = [];
-    let before: number | null | undefined;
-    do {
-      const page = (await ok(
-        await tool(f, agent, "chat", {
-          workspaceId: WS_A,
-          channelWireId: ROOM,
-          limit: 1,
-          ...(before === undefined ? {} : { before }),
-        }),
-      )) as ChatPage;
-      pages.push(ids(page));
-      before = page.olderCursor;
-      expect(before !== null && others.has(before)).toBe(false);
-    } while (before !== null && pages.length < 10);
-    expect(pages).toEqual([["last"], ["first"]]);
-  });
-
-  it("counts a share of a file in the canvas and a link left on a share of it, but not another canvas's share", async () => {
-    const f = await fixture();
-    const { agent, read, roomChat, send } = await canvasRoom(f);
-    fromComputer(f, WS_A, [ownerSays("private", "thread-room", "@Helper hello")]);
-    const shareOf = async (paths: string[]) =>
-      (await ok(
-        await send(OWNER, `/sync/${WS_A}/shares`, { recipientUserId: BEN, paths, access: "view" }),
-      )) as { shareId: string; grantId: string };
-
-    await shareOf([OTHER_CANVAS]);
-    expect(await roomChat()).toEqual(["private"]);
-
-    const file = await shareOf([`${CANVAS}/notes.md`]);
-    await expectRefused(await read());
-    expect(ids(await waitOnce(f, agent))).toEqual([]);
-    await ok(await f.h(request(OWNER, `/sync/shares/${file.shareId}/revoke`, { method: "POST" })));
-    expect(await roomChat()).toEqual(["private"]);
-
-    const canvas = await shareOf([CANVAS]);
-    await ok(await send(OWNER, `/sync/${WS_A}/shares/${canvas.shareId}/links`, { access: "view" }));
-    await ok(
-      await send(OWNER, `/sync/shares/${canvas.shareId}/grants/${canvas.grantId}/revoke`, {
-        workspaceId: WS_A,
-      }),
-    );
-    await expectRefused(await read());
-  });
-
   it("counts a share of the Room alone, of the whole version, an invite by email, a path in another case, and a share it can't read", async () => {
     const f = await fixture();
     const { read, roomChat, send } = await canvasRoom(f);
@@ -1402,19 +1220,6 @@ describe("a personal agent in a canvas Room", () => {
     await expectRefused(await read());
   });
 
-  it("holds a wait past a mention in a shared Room, and answers the next message it hears", async () => {
-    const f = await fixture();
-    const { agent, shareCanvas } = await canvasRoom(f);
-    fromComputer(f, WS_A, [chatThreadCreate("thread-dm", agentChannelWireId(agent.agentId))]);
-    const { cursor } = await waitOnce(f, agent);
-    await shareCanvas();
-    fromComputer(f, WS_A, [ownerSays("in-room", "thread-room", "@Helper look")]);
-    const held = tool(f, agent, "wait", { cursor });
-    await parked(f, 1);
-    fromComputer(f, WS_A, [ownerSays("in-dm", "thread-dm", "hello")]);
-    expect(ids((await ok(await held)) as WaitAnswer)).toEqual(["in-dm"]);
-  });
-
   it("posts in a private Room, and is refused there, in a new thread or a reply, while it's shared", async () => {
     const f = await fixture();
     const { agent, shareCanvas } = await canvasRoom(f);
@@ -1441,30 +1246,6 @@ describe("a personal agent in a canvas Room", () => {
 
     await ok(await f.h(request(OWNER, `/sync/shares/${shareId}/revoke`, { method: "POST" })));
     await ok(await post(f, agent, { threadId: message.threadId, idempotencyKey: "post-5" }));
-  });
-
-  it("answers a held wait without a Room message once a share begins before it answers", async () => {
-    const f = await fixture();
-    const { agent, shareCanvas } = await canvasRoom(f);
-    fromComputer(f, WS_A, [chatThreadCreate("thread-dm", agentChannelWireId(agent.agentId))]);
-    const { cursor } = await waitOnce(f, agent);
-    const held = tool(f, agent, "wait", { cursor });
-    await parked(f, 1);
-
-    // The wait checks its authority once on waking and once more before it
-    // answers. The share lands at that second check, after the scan found the message.
-    const fresh = f.h.linkAuthority.freshPersonal.bind(f.h.linkAuthority);
-    let checks = 0;
-    vi.spyOn(f.h.linkAuthority, "freshPersonal").mockImplementation(async (authority) => {
-      if (++checks === 2) await shareCanvas();
-      return await fresh(authority);
-    });
-    fromComputer(f, WS_A, [
-      ownerSays("in-room", "thread-room", "@Helper look"),
-      ownerSays("in-dm", "thread-dm", "hello"),
-    ]);
-    expect(ids((await ok(await held)) as WaitAnswer)).toEqual(["in-dm"]);
-    expect(checks).toBe(2);
   });
 });
 

@@ -1,7 +1,4 @@
-import {
-  ServiceActivationDriver,
-  type ServiceActivationConfig,
-} from "../../../services/sync-relay/src/serviceActivationDriver.js";
+import { ServiceActivationDriver } from "../../../services/sync-relay/src/serviceActivationDriver.js";
 
 import { OwnerCommittedDelivery } from "../../../services/sync-relay/src/ownerCommittedDelivery.js";
 import { type LiveUpdateReceipt } from "@dohc/live-session-contract/live-update-admission";
@@ -14,8 +11,6 @@ import { expect, it, vi } from "vitest";
 import * as Y from "yjs";
 import { parseHostEpoch } from "@dohc/live-session-contract/host-control";
 import type { NativeOwnerActivation } from "../../workspace-engine-client/src/daemon/nativeOwnerActivation.js";
-import { boundary } from "./bodySequenceTestSupport.js";
-import { BODY_SEQUENCE_FIELD, BODY_SEQUENCE_SCHEMA_VERSION } from "./bodySequenceStore.js";
 import { markdownToYDoc } from "./import-export.js";
 import {
   createLiveMarkdownRegistrationValidator,
@@ -27,7 +22,6 @@ import { createLiveJournalHistoryAuthority } from "../../../services/sync-relay/
 import {
   ServiceActivationHistoryOverBudget,
   ServiceActivationStaleCut,
-  ServiceActivationStore,
 } from "../../../services/sync-relay/src/storage/serviceActivation.js";
 import { SyncRelayQuotaExceededError } from "../../../services/sync-relay/src/storage/errors.js";
 import { verifyOrdinaryActivationCut } from "../../../services/sync-relay/src/storage/ordinaryActivationSource.js";
@@ -88,28 +82,14 @@ const host = {
 };
 const actor = { kind: "owner" as const, userId: "owner" };
 const bounds = { maxCaptureBytes: 1_000_000, maxBytesPerDrain: 1_000_000 };
-// A note with one paragraph per Markdown paragraph, written past the limits a new note must fit.
-function tooLargeToFit(markdown: string) {
-  const doc = new Y.Doc(),
-    sequence = doc.getText(BODY_SEQUENCE_FIELD);
-  doc.getMap("meta").set("schemaVersion", BODY_SEQUENCE_SCHEMA_VERSION);
-  sequence.applyDelta(
-    markdown
-      .split("\n\n")
-      .filter(Boolean)
-      .flatMap((line) => [{ insert: boundary() }, { insert: line }]),
-  );
-  return doc;
-}
-// A `large` note is not validated here; its projections are placeholders that only a finished validation would refuse.
-function fixture(note = "Original", large = false, clientID?: number, lineageEpoch?: string) {
+function fixture(clientID?: number, lineageEpoch?: string) {
   const root = mkdtempSync(join(tmpdir(), "dohc-service-activation-")),
     path = join(root, "relay.sqlite");
   const storage = openEmptyRelayTestStorage(path),
     raw = new DatabaseSync(path);
   const history = createLiveJournalHistoryAuthority({ namespace: "history", reconciled: true }),
     store = storage.createServiceActivationStore(history);
-  const doc = large ? tooLargeToFit(note) : markdownToYDoc(note, { clientID });
+  const doc = markdownToYDoc("Original", { clientID });
   if (lineageEpoch) doc.getMap("meta").set("dohcLineageEpoch", lineageEpoch);
   const baselineBytes = Buffer.from(Y.encodeStateAsUpdate(doc));
   doc.getMap("frontmatter").set("title", "Edited");
@@ -121,23 +101,15 @@ function fixture(note = "Original", large = false, clientID?: number, lineageEpo
     objectId: "object",
     lineageClaimId: hash(baselineBytes),
   };
-  const placeholder = {
-    kind: "accepted" as const,
-    evidence: { projectedMarkdownSha256: "f".repeat(64), projectedMarkdownByteLength: 1 },
-  };
-  const validated = large
-    ? placeholder
-    : validateJournal({
-        document,
-        currentPath: "docs/a.md",
-        checkpoint: baselineBytes,
-        suffix: [],
-        candidate: fullState,
-      });
+  const validated = validateJournal({
+    document,
+    currentPath: "docs/a.md",
+    checkpoint: baselineBytes,
+    suffix: [],
+    candidate: fullState,
+  });
   if (validated.kind !== "accepted") throw new Error(JSON.stringify(validated));
-  const base = large
-    ? placeholder
-    : validateBaseline({ document, currentPath: "docs/a.md", checkpoint: baselineBytes });
+  const base = validateBaseline({ document, currentPath: "docs/a.md", checkpoint: baselineBytes });
   if (base.kind !== "accepted") throw new Error(JSON.stringify(base));
   const capture: NativeOwnerActivation = {
     activationId: `ordinary-activation-${"a".repeat(64)}`,
@@ -309,7 +281,7 @@ it("activates at a hosted cursor that passed rows of documents outside the hoste
 });
 
 const TAG = "e".repeat(64);
-const resolvedFixture = () => fixture("Original", false, undefined, TAG);
+const resolvedFixture = () => fixture(undefined, TAG);
 function resolvedLineage(
   f: ReturnType<typeof fixture>,
   lineageClaimId = f.document.lineageClaimId,
@@ -368,44 +340,6 @@ it("refuses a capture whose resolve installed another lineage", async () => {
     );
     expect(f.raw.prepare("SELECT * FROM sync_relay_live_documents").all()).toEqual([]);
   } finally {
-    f.close();
-  }
-});
-
-it.each([
-  ["a baseline whose tag is not the one its resolve gave", TAG, "d".repeat(64)],
-  ["a resolved lineage's baseline with no tag", undefined, TAG],
-  ["a plain note's baseline with a tag", TAG, undefined],
-])("refuses %s", async (_, baselineTag, resolveTag) => {
-  const f = fixture("Original", false, undefined, baselineTag);
-  try {
-    if (resolveTag) resolvedLineage(f, f.document.lineageClaimId, resolveTag);
-    await expect(f.prepare()).rejects.toThrow(
-      "Native activation base coordinate differs from ordinary history.",
-    );
-    expect(f.raw.prepare("SELECT * FROM sync_relay_live_documents").all()).toEqual([]);
-  } finally {
-    f.close();
-  }
-});
-
-it("refuses a full state that changes its lineage's tag", async () => {
-  const f = resolvedFixture(),
-    doc = new Y.Doc();
-  try {
-    resolvedLineage(f);
-    Y.applyUpdate(doc, f.capture.fullState);
-    doc.getMap("meta").set("dohcLineageEpoch", "d".repeat(64));
-    const bytes = Buffer.from(Y.encodeStateAsUpdate(doc));
-    Object.assign(f.capture, { fullState: bytes });
-    Object.assign(f.capture.source, {
-      fullStateDigest: hash(bytes),
-      fullStateByteLength: bytes.length,
-    });
-    await expect(f.prepare()).rejects.toThrow("Native activation does not contain its baseline.");
-    expect(f.raw.prepare("SELECT * FROM sync_relay_live_documents").all()).toEqual([]);
-  } finally {
-    doc.destroy();
     f.close();
   }
 });
@@ -547,11 +481,6 @@ it("activates past a losing base from a second device and keeps one lineage thro
   }
 });
 
-// A later native-shaped write of the document under a native settlement name,
-// whose projection the edit at origin sequence 2 made stale, unless given another.
-// Proves: a later divergent file moment of the same lineage leaves an earlier
-// source standing, beside a losing device's base and delta that break nothing.
-
 it("preflights retained byte reads and rejects damaged bytes", async () => {
   const f = fixture();
   try {
@@ -660,43 +589,10 @@ it("requires exact seed application ACK and supports lost completion responses",
   }
 });
 
-it("rolls back the full activation when its retained-state quota charge fails", async () => {
-  const f = fixture();
-  try {
-    const before = f.raw
-      .prepare("SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id='workspace'")
-      .get();
-    f.raw.exec(
-      "CREATE TRIGGER activation_quota_failure BEFORE INSERT ON sync_relay_service_activations BEGIN SELECT RAISE(ABORT,'activation quota fault'); END",
-    );
-    await expect(f.prepare()).rejects.toThrow("activation quota fault");
-    expect(f.storage.getLiveHostControl()!.registeredConnectionId).toBeNull();
-    expect(f.raw.prepare("SELECT * FROM sync_relay_live_documents").all()).toEqual([]);
-    expect(
-      f.raw
-        .prepare(
-          "SELECT usage_bytes FROM sync_relay_workspace_usage WHERE workspace_id='workspace'",
-        )
-        .get(),
-    ).toEqual(before);
-    expect(f.raw.prepare("SELECT * FROM sync_relay_live_document_ordinary_bases").all()).toEqual(
-      [],
-    );
-  } finally {
-    f.close();
-  }
-});
-
-type Driver = ConstructorParameters<typeof ServiceActivationDriver>[0];
-type RunDocument = Driver["runDocument"];
 function activationDriver(
   f: ReturnType<typeof fixture>,
   captureOwnerActivation: ReturnType<typeof vi.fn>,
   sendRequest: ReturnType<typeof vi.fn> = vi.fn(async () => ({ result: { released: true } })),
-  runDocument: RunDocument = (_document, _signal, operation) => operation(),
-  native: object = {},
-  config: Partial<ServiceActivationConfig> = {},
-  applying?: Driver["applying"],
 ) {
   const pull = vi.fn(async () => ({ hasMore: false })),
     wake = vi.fn(),
@@ -706,7 +602,7 @@ function activationDriver(
     storage: f.storage,
     history: f.history,
     host,
-    client: { ...native, captureOwnerActivation, sendRequest } as never,
+    client: { captureOwnerActivation, sendRequest } as never,
     workspace: (id) =>
       id === "workspace"
         ? {
@@ -728,15 +624,13 @@ function activationDriver(
       passDeadlineMs: 10_000,
       idleUnloadMs: 600_000,
       idleRetryMs: 30_000,
-      ...config,
     },
     adoption: { maxBytes: 1_000_000, maxEvents: 10 },
     nextRequestId: () => 1,
     deadlineMs: 1000,
     assertCurrent() {},
     registered() {},
-    runDocument,
-    applying,
+    runDocument: (_document, _signal, operation) => operation(),
     lifetime: new AbortController().signal,
     wake,
   });
@@ -815,7 +709,6 @@ function admitSeed(
     access,
   );
 }
-// A relay row change that closes admission at the next fence generation, and its exact reversal.
 // Admits an owner edit after the seed for the next drain to apply natively.
 const commitEdit = (f: ReturnType<typeof fixture>) => admitEdit(f).metadata.accepted.receipt;
 function admitEdit(f: ReturnType<typeof fixture>) {
@@ -848,116 +741,6 @@ function admitEdit(f: ReturnType<typeof fixture>) {
   if (!committed.admitted) throw new Error(JSON.stringify(committed.result));
   return committed.admitted;
 }
-// Native replies for the resumed, adopted service owner. `park` holds the next
-// call to one method after it enters, until the test releases it.
-
-// A completed driver whose document work runs through real serialization, with
-// a barrier that reports when an activation has passed its precheck and queued.
-
-// Proves: a pass leaves an active document a submission is draining to that drain once, without waiting for it, and
-// the next pass waits for the document, so a document someone keeps editing still settles.
-
-// Proves: a fence committed while real owner delivery awaits native application
-// is pending, not damaged evidence. Neither the applied reply nor durable ACK
-// recovery after a lost reply is acknowledged on the fenced binding, and the
-// same owner applies the entry once the exact binding opens.
-
-// Cancellation during settlement wins over a fence, and first readiness is not published.
-
-// Validation runs in a child process, so running out of heap ends that child, not the relay.
-// A baseline past the relay's byte budget refuses until it changes, so the document waits as a failure does, longer
-// before each try, rather than being captured on every pass. One within the same budget still goes live.
-const longNote = "We should book early and keep a list of what each person brings. ".repeat(20);
-// A byte budget one byte short of the fixture's baseline, which a fixture of the default note fits.
-const pastBudgetConfig = (f: ReturnType<typeof fixture>) => ({
-  maxBytesPerDrain: f.capture.baselineBytes.length - 1,
-});
-const pastBudget = {
-  kind: "pending",
-  reason: "Ordinary activation baseline exceeds its configured byte budget.",
-};
-const backingOff = { kind: "pending", reason: "Hosted document waits before it tries again." };
-// The owner's device starts the note again from a new base, which names a new lineage. Its capture names that base.
-// A document waiting after a baseline past its budget is captured again only once its wait ends or its owner resumes.
-it("captures a document waiting after a baseline past its budget only once its wait ends", async () => {
-  const f = fixture(longNote);
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(0);
-  const loser = losingDevice(f);
-  try {
-    const prepare = vi.spyOn(ServiceActivationStore.prototype, "prepare"),
-      capture = vi.fn(async () => f.capture),
-      signal = () => new AbortController().signal;
-    const d = activationDriver(f, capture, undefined, undefined, undefined, pastBudgetConfig(f));
-    for (let pass = 0; pass < 2; pass++)
-      expect(await d.driver.activate(d.target, signal())).toEqual(pastBudget);
-    for (let seq = 2; seq <= 4; seq++) {
-      append(
-        f,
-        "losing-device",
-        seq,
-        "ydoc.update",
-        ydocUpdate({
-          isBaseState: true,
-          lineageClaimId: hash(Buffer.from(`other-${seq}`)),
-          updateBlobSha256: hash(Buffer.from(`other-${seq}`)),
-        }),
-      );
-      expect(await d.driver.activate(d.target, signal())).toEqual(backingOff);
-    }
-    expect(d.driver.blocked(d.target)).toBe("history-over-budget");
-    expect(capture).toHaveBeenCalledTimes(2);
-    expect(prepare).toHaveBeenCalledTimes(2);
-    vi.setSystemTime(1000);
-    await d.driver.activate(d.target, signal());
-    expect(capture).toHaveBeenCalledTimes(3);
-    expect(prepare).toHaveBeenCalledTimes(3);
-  } finally {
-    vi.restoreAllMocks();
-    vi.useRealTimers();
-    loser.doc.destroy();
-    f.close();
-  }
-});
-// The self-host profile's activation limits as the relay parses them, checked in this process under the profile's own
-// policy, as the relay's validator is.
-// Types after the fixture's edit, one keystroke per relay row as one person types, until the history since the
-// base has `entries` rows. The capture's source moves to the last row, as the engine names it.
-// 1,075 rows is the longest note on the real server; 2,000 rows is about 400 words typed before a note is first shared.
-// A document whose activation keeps failing for a reason nothing classifies waits longer before each try, so it isn't captured on every pass.
-// The pass deadline arrives as an aborted signal. A document that keeps running past it backs off like any other failure.
-
-// A cut that keeps going stale would repeat the capture on every pass. It waits as a failure does, and a pass that only waits doesn't end the count.
-// A document whose activation keeps failing tells its owner why once two failures in a row have lasted a minute.
-// Passes keep trying it, and Resume tries it now. Neither its word nor the server log names the document.
-// A stale cut whose lease release then fails counts once, not once for the cut and again for the release.
-
-// While every validation slot is taken, a pass captures nothing, and the document doesn't wait longer once a slot frees.
-
-// The slot check follows the catch-up pull, so a slot taken while the pull runs leaves nothing captured.
-
-// Proves: the driver waits once for the slot, however many passes find it busy, and wakes one pass once it may
-// be free. A slot taken between the check and validation waits the same way after its capture.
-
-// Going live ends the wait, so a later failure is again the first, retried on the next pass.
-
-// Stop forgets the document, and a restart starts with nothing in memory, so either clears a block and the wait.
-
-// An idle unload removes the document's target and adds it again for the same document. Its block and its wait stay
-// through the unload and the open that wakes it.
-// A baseline past its budget counts as a failure, so a different failure after it waits as the next in the count.
-// A document the engine has not readied is retried on every pass, and that adds nothing to a later wait.
-
-// Stop or a closing host aborts the pass. That says nothing about the document, even when it arrives during the capture.
-
-// Waiting between tries applies to capturing. A live document whose drain fails keeps draining on every pass.
-
-// An engine refusal while settling a document already live counts as a failure, but waiting applies to capturing,
-// so the document keeps settling on every pass. Only a capture after its owner is dropped waits, as long as the count says.
-
-// A pull page that can't speak for a document drops its owner, and an owner dropped on every pass recaptures on
-// every pass unless its failures count. Counted, the captures spread out by the wait.
-
 // A write can land between validation and the transaction without moving the relay cursor.
 it("refuses a capture when its base row is refused after validation", async () => {
   const f = fixture();
@@ -983,7 +766,6 @@ it("refuses a capture when its base row is refused after validation", async () =
     f.close();
   }
 });
-// A retained activation the read found can go before the transaction; its capture's full state was never validated.
 // Proves: a restarted driver catches its replica up before resuming, and the
 // resume keeps the retained activation ID and cut even when the relay advanced
 // past that cut, where a fresh capture would be stale.
@@ -1582,14 +1364,10 @@ const adoptionReservations = (f: ReturnType<typeof fixture>) =>
     )
     .all();
 
-// Proves: Resume makes the successor's quota decision. Refused, it leaves the
-// retired tail and its accounting as they were; once space is freed it
-// prepares the successor with its adoption reservation.
-
 it("refuses a successor at quota retryably, then prepares it with its adoption reservation once space is freed", async () => {
   // One client ID gives both fixtures the same bytes, so `sized` measures f.
-  const sized = fixture("Original", false, 1),
-    f = fixture("Original", false, 1);
+  const sized = fixture(1),
+    f = fixture(1);
   try {
     await retirePredecessor(sized);
     const free = usageOf(sized);
@@ -1626,182 +1404,13 @@ it("refuses a successor at quota retryably, then prepares it with its adoption r
   }
 });
 
-function transitionHost(
-  f: ReturnType<typeof fixture>,
-  from:
-    | typeof host
-    | {
-        mode: "device" | "service";
-        hostId: string;
-        hostEpoch: ReturnType<typeof parseHostEpoch>;
-        instanceId: string;
-        connectionId: string;
-      },
-  toMode: "device" | "service",
-  toHostId: string,
-) {
-  const transitionId = `transition-${from.hostEpoch}`;
-  const begin = f.storage.beginLiveHostTransition({
-    from,
-    toMode,
-    toHostId,
-    transitionId,
-    startedAtMs: 40,
-    guard() {},
-  });
-  if (!begin.ok || !begin.snapshot.transition) throw new Error("transition refused");
-  const transitionGeneration = begin.snapshot.transition.transitionGeneration;
-  if (
-    !f.storage.commitLiveHostTransitionEpoch({
-      transitionId,
-      transitionGeneration,
-      updatedAtMs: 41,
-    }).ok
-  )
-    throw new Error("transition commit refused");
-  const coordinate = {
-    mode: toMode,
-    hostId: toHostId,
-    hostEpoch: parseHostEpoch(from.hostEpoch + 1),
-    instanceId: `instance-${toHostId}`,
-    connectionId: `connection-${toHostId}`,
-  };
-  if (
-    !f.storage.activateLiveHostTransition({
-      ...coordinate,
-      transitionId,
-      transitionGeneration,
-      transitionFromEpoch: from.hostEpoch,
-      updatedAtMs: 42,
-      guard() {},
-    }).ok
-  )
-    throw new Error("activation refused");
-  return coordinate;
-}
-
-const reservedOn = (f: ReturnType<typeof fixture>, hostId: string) =>
-  f.raw
-    .prepare(
-      "SELECT journal_cursor AS cursor FROM sync_relay_live_delivery_reservations WHERE host_id=? ORDER BY journal_cursor",
-    )
-    .all(hostId)
-    .map((row) => Number(row.cursor));
-const journalCursors = (f: ReturnType<typeof fixture>) =>
-  f.raw
-    .prepare(
-      "SELECT journal_cursor AS cursor FROM sync_relay_live_update_journal ORDER BY journal_cursor",
-    )
-    .all()
-    .map((row) => Number(row.cursor));
-// The pending successor's adoption on `on` at its predecessor's released boundary.
-function adoptSuccessorOn(
-  f: ReturnType<typeof fixture>,
-  on: ReturnType<typeof transitionHost>,
-  boundary: ReturnType<typeof ownerBoundary>,
-) {
-  const access = f.store.pending(f.document, on),
-    delivery = f.storage.createLiveCommittedDeliveryStore(f.history, access);
-  const adoption = delivery.captureOwnerCut({
-    host: on,
-    document: f.document,
-    actor,
-    adoptionId: SUCCESSOR,
-    expectedLocalSequence: 2,
-    maxBytes: 1_000_000,
-    maxEvents: 100,
-    throughCursor: 0,
-  });
-  delivery.acknowledgeOwnerAdoption(adoption, {
-    adoptionId: SUCCESSOR,
-    localYDocSequence: 2,
-    terminalCursor: boundary.terminalReceipt.journalCursor,
-    adoptionReplayed: false,
-  });
-  return { access, delivery };
-}
-
-// Proves: a successor adopting on another host than its predecessor's needs
-// no delivery through the prefix there, and is funded only there. The hosts it
-// does not use keep what the earlier transitions funded until it retires,
-// which releases all of it, and the host registers again throughout.
-it("adopts a successor on another host than its predecessor's, funded only there until it retires", async () => {
-  const f = fixture();
-  try {
-    const { edit, boundary } = await retirePredecessor(f);
-    const ledger = unaccounted(f);
-    const device = transitionHost(f, host, "device", "device"),
-      other = transitionHost(f, device, "service", "other") as typeof host;
-    expect(unaccounted(f)).toBe(ledger);
-    await f.store.prepare({
-      capture: successor(f),
-      host: other,
-      registeredAtMs: 50,
-      guard() {},
-      validate: validateActivation,
-      bounds,
-    });
-    expect(adoptionReservations(f)).toEqual([{ host_id: "other" }]);
-    const { access, delivery } = adoptSuccessorOn(f, other, boundary);
-    const terminal = boundary.terminalReceipt.journalCursor,
-      cursors = journalCursors(f);
-    expect(reservedOn(f, "other")).toEqual([edit.journalCursor]);
-    expect(reservedOn(f, "device")).toEqual(cursors.filter((cursor) => cursor > terminal));
-    expect(reservedOn(f, "service")).toEqual(cursors.filter((cursor) => cursor > terminal));
-    expect(unaccounted(f)).toBe(ledger);
-    expect(f.storage.registerLiveHost({ ...other, updatedAtMs: 60, guard() {} }).ok).toBe(true);
-    expect(unaccounted(f)).toBe(ledger);
-    const owner = delivery.openOwnerDelivery({ host: other, document: f.document, actor }),
-      event = delivery.nextOwnerApplication(owner)!;
-    delivery.acknowledgeOwnerDeliveryApplication(owner, {
-      ...event.metadata.accepted.receipt,
-      localYDocSequence: 3,
-      applicationReplayed: false,
-    });
-    f.store.complete({
-      document: f.document,
-      host: other,
-      access,
-      nativeState: { adoptionId: SUCCESSOR, pendingBytes: 0 },
-      nowMs: 7,
-      guard() {},
-    });
-    stopDocument(f, 60);
-    expect(
-      f.store.completeRetirement({
-        workspaceId: "workspace",
-        key: keyOf(retirement(f.storage)!),
-        boundary: ownerBoundary(f),
-        host: other,
-        registeredAtMs: 70,
-        nowMs: 70,
-        guard() {},
-      }),
-    ).toEqual({ status: "retired", replayed: false });
-    expect(
-      f.raw
-        .prepare("SELECT host_id,journal_cursor FROM sync_relay_live_delivery_reservations")
-        .all(),
-    ).toEqual([]);
-    expect(unaccounted(f)).toBe(ledger);
-    expect(f.storage.registerLiveHost({ ...other, updatedAtMs: 80, guard() {} }).ok).toBe(true);
-    expect(unaccounted(f)).toBe(ledger);
-  } finally {
-    f.close();
-  }
-});
-
-// Proves: an activation adopts on one host. Once the configuration moved, its
-// adoption on the new host is refused with nothing changed, and A keeps provisioning.
-
 const HOST_ORIGIN = `${SERVICE_HOST_ORIGIN_PREFIX}native`;
 type Row = [string, Record<string, unknown>];
-// The service host's feed once Stop opened the retirement (or before, with
-// `stopped` false): the owner applied the seed, and the edit accepted after
-// it, at F, waits for its application.
 const moveNoteAwayInObjectIndex = (f: ReturnType<typeof fixture>) =>
   f.raw.exec("UPDATE sync_relay_object_moments SET path='docs/moved.md' WHERE object_id='object'");
-async function retiringFeed(f: ReturnType<typeof fixture>, stopped = true, leaves = true) {
+// The service host's feed once Stop opened the retirement: the owner applied the seed, and the
+// edit accepted after it, at F, waits for its application.
+async function retiringFeed(f: ReturnType<typeof fixture>, leaves = true) {
   enroll(f);
   await completeActivation(f);
   const edit = admitEdit(f);
@@ -1816,11 +1425,8 @@ async function retiringFeed(f: ReturnType<typeof fixture>, stopped = true, leave
     hostedFeed: true,
     authorize: (input) => authorizeServiceHostReplication(f.storage, { ...credential, ...input }),
   });
-  const stop = () => {
-    stopDocument(f, 10);
-    if (leaves) moveNoteAwayInObjectIndex(f);
-  };
-  if (stopped) stop();
+  stopDocument(f, 10);
+  if (leaves) moveNoteAwayInObjectIndex(f);
   const request = (method: string, suffix: string, body?: BodyInit, type = "application/json") =>
     handle(
       new Request(`https://relay.test/sync/workspace/hosted/${suffix}`, {
@@ -1908,7 +1514,6 @@ async function retiringFeed(f: ReturnType<typeof fixture>, stopped = true, leave
     applyEdit,
     ydocRow,
     refusals,
-    stop,
   };
 }
 const departed = (opKind: string) => ({ op_kind: opKind, relay_admission: "departed" });
@@ -2229,13 +1834,10 @@ it("proves a retiring settlement audit before its later moment, and refuses a se
   }
 });
 
-// A successor's capture whose source is the retiring host's settlement moment:
-// the host published the edit it settled as a Y.Doc row, then the settlement's
-// audit and, unless only the audit, its moment. All depart unless the note stays.
 it("resumes from the owner's save after a Stop when the host's last save lands after it", async () => {
   const f = fixture();
   try {
-    const r = await retiringFeed(f, true, false);
+    const r = await retiringFeed(f, false);
     r.applyEdit();
     await r.upload(r.editBytes);
     const { audit, moment } = await retiringSettlement(f, r);

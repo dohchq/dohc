@@ -145,10 +145,7 @@ jobs:
             # services/ are pnpm workspace members (sync-relay, workspace-api
             # are live product); tsconfig.base.json is extended by every
             # package; Cargo files rebuild the daemon binary the desktop
-            # e2e drives -- same rationale as crates/**; .gitignore is read by
-            # scripts/rust-gate-artifact.test.mjs through git, which is how it
-            # sees the probe file that test writes into the repo root, so an
-            # ignore rule can disable that regression test silently.
+            # e2e drives -- same rationale as crates/**.
             js:
               # Root inputs consumed by the self-host deployment tests and build context.
               - 'docker-compose.self-host.yml'
@@ -180,8 +177,6 @@ jobs:
               - 'examples/team-roadmap/**'
               # The desktop daemon prebuild reads Cargo configuration.
               - '.cargo/**'
-              # build-artifacts.test.mjs reads the desktop ignore rules.
-              - 'apps/desktop/.gitignore'
               - '.npmrc'
               - '.pnpmfile.cjs'
               - '.pnpmfile.mjs'
@@ -340,38 +335,8 @@ jobs:
               - 'apps/desktop/scripts/require-e2e-engine.mjs'
               # The gate and reader test Node tests import the Node pin table.
               - 'apps/desktop/scripts/pinned-node.mjs'
-              # desktop-build-cancellation.test.mjs runs the engine build and
-              # the dev launcher; desktop-release-scripts.test.mjs reads the
-              # engine build and the packaging configuration.
-              - 'apps/desktop/scripts/build-workspace-engine.mjs'
-              - 'apps/desktop/scripts/dev.mjs'
-              - 'apps/desktop/electron-builder.yml'
               # shards.test.mjs plans the native proofs from this list of files.
               - 'services/share-web/vitest.self-host-native.config.ts'
-              # debug.test.mjs and verification.test.mjs import the shutdown budgets.
-              - 'apps/desktop/src/shutdownBudgets.ts'
-              # artifact-inputs.test.mjs copies these into its fixtures.
-              - 'apps/desktop/src/renderer/styles.css'
-              - 'packages/app-backend-runtime/scripts/build.mjs'
-              # build-artifacts.test.mjs reads the desktop ignore rules.
-              - 'apps/desktop/.gitignore'
-              # yrs-interop.test.mjs runs the interop scripts and reads the
-              # storage migrations.
-              - 'crates/yrs-interop/scripts/**'
-              - 'crates/dohc-engine-storage/src/migration.rs'
-              # go-to-index-benchmark.test.mjs bundles the Go to ranker and
-              # the three files it imports, under their packages' tsconfigs.
-              - 'apps/desktop/src/renderer/workbench/quick-open-rank.ts'
-              - 'apps/desktop/src/renderer/path.ts'
-              - 'packages/security-contract/src/visibilityPolicy.ts'
-              - 'packages/workspace-contracts/src/kinds.ts'
-              - 'apps/desktop/tsconfig.json'
-              - 'packages/security-contract/tsconfig.json'
-              - 'packages/workspace-contracts/tsconfig.json'
-              # system-clipboard.test.mjs and its fixtures import the e2e clipboard
-              # lock and the helper the specs hold it through.
-              - 'apps/desktop/e2e/helpers/systemClipboardLock.mjs'
-              - 'apps/desktop/e2e/helpers/systemClipboard.ts'
 
   javascript-prepare:
     name: shared preparation

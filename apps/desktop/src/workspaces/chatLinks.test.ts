@@ -43,8 +43,8 @@ function harness(share = false) {
         }
       : {}),
   } as RegistryEntry;
-  let generation = 1,
-    attachment = Symbol();
+  let generation = 1;
+  const attachment = Symbol();
   const store = {
     listChannels: vi.fn(async () => [{ id: "channel" }]),
     getChannelWireId: vi.fn(async (_input: { workspaceId: string; channelId: string }) => "wire"),
@@ -89,9 +89,6 @@ function harness(share = false) {
     principal: () => {
       generation++;
     },
-    reattach: () => {
-      attachment = Symbol();
-    },
   };
 }
 describe("chat Links authority", () => {
@@ -125,6 +122,7 @@ describe("chat Links authority", () => {
     f.resolveEngineFiles.mockRejectedValue(new Error("unknown file authority"));
     await expect(f.read("w", { channelWireId: "wire" })).rejects.toThrow("unknown file authority");
   });
+
   it("marks a narrower share scope incomplete and never borrows native file authority", async () => {
     const h = harness(true);
     const result = await h.read("w", { channelWireId: "wire" });
@@ -165,6 +163,7 @@ it("binds continuation scope to authority between pages and preserves engine ref
     "chat-conversation-links-changed",
   );
 });
+
 it.each([".dohc/private.md"])("omits reserved or escaping resolved paths: %s", async (path) => {
   const h = harness();
   h.resolveEngineFiles.mockResolvedValue([{ status: "found", objectId: "object", path }]);

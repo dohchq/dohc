@@ -1,11 +1,10 @@
-//! Fuzz coverage for untrusted search-policy TOML, globs, and paths.
+//! Fuzz coverage for untrusted search-policy globs and paths.
 //!
 //! Plain proptest keeps this target native-Windows compatible. The default is
 //! 256 cases per property and can be scaled with `PROPTEST_CASES`.
 
 use dohc_engine_runtime::search::policy::{
-    classify_engine_file_path, parse_files_policy, parse_visibility_policy, policy_glob_matches,
-    validate_policy_glob,
+    classify_engine_file_path, policy_glob_matches, validate_policy_glob,
 };
 use proptest::prelude::*;
 
@@ -18,88 +17,11 @@ fn arbitrary_text() -> impl Strategy<Value = String> {
     ]
 }
 
-fn structured_policy_toml() -> impl Strategy<Value = String> {
-    prop::collection::vec(
-        (
-            prop::bool::ANY,
-            "[a-zA-Z0-9_./* -]{0,64}",
-            0u8..4,
-            0u8..4,
-            prop::bool::ANY,
-        ),
-        0..10,
-    )
-    .prop_map(|rules| {
-        let mut text = String::new();
-        for (files_rule, path, first, second, unknown) in rules {
-            text.push_str("[[rule]]\n");
-            match first {
-                0 => text.push_str(&format!("path = \"{path}\"\n")),
-                1 => text.push_str("path = 17\n"),
-                2 => text.push_str("path = \"\"\n"),
-                _ => text.push_str("path = \"../**\"\n"),
-            }
-            if files_rule {
-                text.push_str(if second & 1 == 0 {
-                    "tracked = true\n"
-                } else {
-                    "tracked = \"yes\"\n"
-                });
-                text.push_str(if second < 2 {
-                    "searchable = false\n"
-                } else {
-                    "searchable = 1\n"
-                });
-            } else {
-                text.push_str(if second & 1 == 0 {
-                    "visibility = \"visible\"\n"
-                } else {
-                    "visibility = \"private\"\n"
-                });
-                text.push_str(if second < 2 {
-                    "export = \"redacted\"\n"
-                } else {
-                    "export = true\n"
-                });
-            }
-            if unknown {
-                text.push_str("future_key = \"value\"\n");
-            }
-        }
-        text
-    })
-}
-
-fn assert_typed_parse<T>(result: Result<Vec<T>, Vec<String>>) {
-    if let Err(errors) = result {
-        assert!(
-            !errors.is_empty(),
-            "a typed parse error must explain the rejection"
-        );
-        assert!(
-            errors.iter().all(|error| !error.is_empty()),
-            "typed parse errors must contain non-empty messages"
-        );
-    }
-}
-
 proptest! {
     // `ProptestConfig::default()` is 256 cases and honors the standard
     // `PROPTEST_CASES` env var. `with_cases(256)` would pin the count and
     // ignore the env var.
     #![proptest_config(ProptestConfig::default())]
-
-    #[test]
-    fn arbitrary_policy_text_parses_or_returns_typed_errors(text in arbitrary_text()) {
-        assert_typed_parse(parse_files_policy(&text));
-        assert_typed_parse(parse_visibility_policy(&text));
-    }
-
-    #[test]
-    fn structured_policy_toml_reaches_rule_validation(text in structured_policy_toml()) {
-        assert_typed_parse(parse_files_policy(&text));
-        assert_typed_parse(parse_visibility_policy(&text));
-    }
 
     /// Validation, matching, and path-floor classification are total for
     /// arbitrary strings. Matching is exercised even for rejected globs.

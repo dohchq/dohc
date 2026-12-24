@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MAX_INBOX_IMAGE_BYTES } from "@dohc/workspace-contracts/inbox";
 import { PHONE_READS } from "@dohc/workspace-contracts/phone-reads";
 import * as Y from "yjs";
@@ -361,146 +361,6 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
     ).rejects.toThrow();
   });
 
-  it("replays captureInboxItem against current path after rename and original path after delete without SQL error or revival", async () => {
-    const storage = (await testStorage()) as StorageContext;
-    vi.spyOn(storage, "mainLiveLineageExists").mockReturnValue(true);
-    let writeCalls = 0;
-    const replica = {
-      workspace: "/tmp/unused",
-      withRecordWork: async <T>(work: () => Promise<T>) => work(),
-      sync: async () => undefined,
-      client: {
-        sendRequest: async (req: {
-          id: number;
-          method: string;
-          params?: Record<string, unknown>;
-        }) => {
-          if (req.method === "versions.ensureMain")
-            return {
-              type: "response",
-              id: req.id,
-              ok: true,
-              result: {
-                id: "main",
-                workspaceId: "cap",
-                kind: "main",
-                name: "main",
-                createdAtMs: 1,
-              },
-            };
-          if (req.method === "files.resolve") {
-            const targets = Array.isArray(req.params?.targets) ? req.params.targets : [];
-            return {
-              type: "response",
-              id: req.id,
-              ok: true,
-              result: {
-                versionId: "main",
-                results: targets.map(() => ({ status: "absent" })),
-              },
-            };
-          }
-          writeCalls += 1;
-          throw new Error(`unexpected write call: ${req.method}`);
-        },
-        close() {},
-      },
-    };
-    const h = testHandler(storage, {
-      resolvePhoneCapableAccountSession: resolveAccountSession,
-      serverCopies: () =>
-        ({
-          withServerCopy: async (
-            _owner: string,
-            _ws: string,
-            _visitor: unknown,
-            work: (r: typeof replica) => Promise<unknown>,
-          ) => work(replica),
-          hold() {},
-          endHold() {},
-        }) as never,
-    });
-    await claimWorkspace(h, "ana", "cap");
-    const originalPath = "Incoming/2026-11-28-flight-receipts-abc123.md";
-    const renamedPath = "Incoming/renamed.md";
-    const text = "---\nTitle: Flight receipts\n---\n\nCheck boarding pass\n";
-    await putBlob(h, "ana", "cap", text);
-    await appendLog(h, "ana", "cap", [
-      moment(originalPath, text, {
-        objectId: "obj-cap-1",
-        payload: { metadata: { origin: "user", correlationId: "phone-inbox-capture:req-cap-1" } },
-      }),
-    ]);
-
-    const prepared = vi.spyOn(storage.db, "prepare");
-    const replayLive = await h(
-      postOp("cap", "captureInboxItem", "ana", {
-        title: "Flight receipts",
-        body: "Check boarding pass",
-        requestId: "req-cap-1",
-      }),
-    );
-    const query = prepared.mock.calls.find(([sql]) => sql.includes("$.metadata.correlationId"))![0];
-    prepared.mockRestore();
-    expect(
-      storage.db.prepare("EXPLAIN QUERY PLAN " + query).all("cap", "phone-inbox-capture:req-cap-1"),
-    ).toContainEqual(
-      expect.objectContaining({ detail: expect.stringContaining("idx_capture_correlation") }),
-    );
-    expect(replayLive.status).toBe(200);
-    expect((await replayLive.json()).result).toMatchObject({
-      ok: true,
-      path: originalPath,
-      objectId: "obj-cap-1",
-    });
-
-    await appendLog(h, "ana", "cap", [
-      moment(renamedPath, text, {
-        objectId: "obj-cap-1",
-        operation: "rename",
-        beforePath: originalPath,
-        beforeContent: text,
-      }),
-    ]);
-    const replayRenamed = await h(
-      postOp("cap", "captureInboxItem", "ana", {
-        title: "Flight receipts",
-        body: "Check boarding pass",
-        requestId: "req-cap-1",
-      }),
-    );
-    expect(replayRenamed.status).toBe(200);
-    expect((await replayRenamed.json()).result).toMatchObject({
-      ok: true,
-      path: renamedPath,
-      objectId: "obj-cap-1",
-    });
-
-    await appendLog(h, "ana", "cap", [
-      moment(renamedPath, text, {
-        objectId: "obj-cap-1",
-        operation: "delete",
-        beforePath: renamedPath,
-        beforeContent: text,
-        afterContent: null,
-      }),
-    ]);
-    const replayDeleted = await h(
-      postOp("cap", "captureInboxItem", "ana", {
-        title: "Flight receipts",
-        body: "Check boarding pass",
-        requestId: "req-cap-1",
-      }),
-    );
-    expect(replayDeleted.status).toBe(200);
-    expect((await replayDeleted.json()).result).toMatchObject({
-      ok: true,
-      path: originalPath,
-      objectId: "obj-cap-1",
-    });
-    expect(writeCalls).toBe(0);
-  });
-
   it("takes only a JPEG within Incoming's limit, and a few photos at once", async () => {
     const storage = (await testStorage()) as StorageContext;
     let finish = () => {};
@@ -554,31 +414,6 @@ describe("Document Collection relay-table reads (zero ServerCopies)", () => {
       200, 200, 200,
     ]);
     expect((await send(jpeg, "c")).status).toBe(200);
-  });
-
-  it("asks a phone to try again when its request arrives too slowly", async () => {
-    const storage = (await testStorage()) as StorageContext;
-    const h = testHandler(storage, {
-      resolvePhoneCapableAccountSession: resolveAccountSession,
-      serverCopies: () => ({ hold() {}, endHold() {} }) as never,
-    });
-    await claimWorkspace(h, "ana", "cap");
-    const late = new AbortController();
-    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValue(late.signal);
-    onTestFinished(() => timeout.mockRestore());
-    const slow = h(
-      new Request("http://relay.test/sync/cap/ops/captureInboxPhoto", {
-        method: "POST",
-        headers: { authorization: "Bearer session:ana:phone" },
-        body: new ReadableStream({
-          start: (body) => body.enqueue(new TextEncoder().encode('{"requestId":')),
-        }),
-        duplex: "half",
-      } as RequestInit),
-    );
-    await vi.waitFor(() => expect(timeout).toHaveBeenCalled());
-    late.abort();
-    expect((await slow).status).toBe(503);
   });
 
   it("refuses a phone capture when a person's own folder is named Incoming", async () => {

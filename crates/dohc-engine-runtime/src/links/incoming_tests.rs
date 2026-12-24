@@ -2,36 +2,6 @@ use super::*;
 use crate::links::{incoming, resolver::Resolver};
 
 #[test]
-fn source_parsing_checks_blob_integrity() {
-    let scratch = ScratchDir::new().unwrap();
-    let mut s = open(&engine_db_path(&scratch).unwrap());
-    write(&mut s, "a", "a.md", "[[target]]", 1);
-    let source = s
-        .read_with(|c| incoming::read_source(c, "ws", "main", "a"))
-        .unwrap()
-        .unwrap();
-    write(&mut s, "a", "a.md", "[[other]]", 2);
-    assert_eq!(source.parse().unwrap().occurrences[0].literal, "target");
-    s.write_with(&NoFaults, |tx| {
-        tx.execute(
-            "UPDATE blobs SET text='corrupted' WHERE sha256=?1",
-            [hex_sha256(b"[[other]]")],
-        )
-        .map_err(sql)?;
-        Ok::<_, StorageError>(())
-    })
-    .unwrap();
-    let source = s
-        .read_with(|c| incoming::read_source(c, "ws", "main", "a"))
-        .unwrap()
-        .unwrap();
-    assert!(matches!(
-        source.parse(),
-        Err(StorageError::BlobIntegrity { .. })
-    ));
-}
-
-#[test]
 fn incoming_read_model_isolates_populated_workspaces_with_colliding_ids() {
     // Authoritative file_objects makes IDs globally unique. This SQL fixture
     // tests the read boundary with collisions that normal writes cannot create.

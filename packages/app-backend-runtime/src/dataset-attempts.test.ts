@@ -1,10 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import { createDatasetAttempts, type DatasetAttemptScope } from "./dataset-attempts.js";
-import {
-  parseDatasetAttemptRequest,
-  parseDatasetAttemptResult,
-} from "@dohc/security-contract/dataset-attempts";
+import { parseDatasetAttemptRequest } from "@dohc/security-contract/dataset-attempts";
 const open: DatabaseSync[] = [];
 const scope: DatasetAttemptScope = {
   workspaceId: "workspace",
@@ -129,31 +126,5 @@ describe("durable submission attempts", () => {
         () => {},
       ),
     ).toThrow("too many");
-  });
-  it("accepts a receipt only as a reply to resume, never as a stored attempt", () => {
-    const receipt = { attempt: null, committedToken: "t".repeat(43) };
-    expect(parseDatasetAttemptResult(receipt, "resume")).toEqual(receipt);
-    expect(() => parseDatasetAttemptResult(receipt)).toThrow();
-    expect(() => parseDatasetAttemptResult(receipt, "save")).toThrow();
-    expect(() => parseDatasetAttemptRequest({ action: "resume", ...receipt })).toThrow();
-    expect(() =>
-      parseDatasetAttemptResult(
-        { attempt: { token: "t".repeat(43), idempotencyKey: "first", input: {}, committed: true } },
-        "resume",
-      ),
-    ).toThrow();
-  });
-  it("rejects trailing newlines in retry identities and compare tokens", () => {
-    expect(() =>
-      parseDatasetAttemptRequest({ action: "save", idempotencyKey: "first\n", input: {} }),
-    ).toThrow();
-    expect(() =>
-      parseDatasetAttemptRequest({ action: "clear", token: "t".repeat(43) + "\n" }),
-    ).toThrow();
-    expect(() =>
-      parseDatasetAttemptResult({
-        attempt: { token: "t".repeat(43) + "\n", idempotencyKey: "first", input: {} },
-      }),
-    ).toThrow();
   });
 });

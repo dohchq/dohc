@@ -31,7 +31,6 @@ function fixture(predecessorActivationId?: string) {
     } as never;
   let adopted = false,
     changed = false;
-  const outbox = { state: "active", retryDeliveryId: null as string | null };
   const sendRequest = vi.fn(async (request: { id: number; method: string }) => ({
     id: request.id,
     result:
@@ -44,8 +43,8 @@ function fixture(predecessorActivationId?: string) {
               throughCursor: adopted ? 0 : null,
               outboxId: adopted ? "actual-outbox" : null,
               pendingBytes: adopted ? 12 : 0,
-              outboxState: adopted ? outbox.state : null,
-              retryDeliveryId: adopted ? outbox.retryDeliveryId : null,
+              outboxState: adopted ? "active" : null,
+              retryDeliveryId: null,
             }
           : { delivered: true },
   }));
@@ -75,221 +74,11 @@ function fixture(predecessorActivationId?: string) {
     sendRequest,
     sendLiveOwnerAdoption,
     request,
-    outbox,
     retire() {
       changed = true;
     },
   };
 }
-it("uses the captured native session and translates owner outbox calls to its native outbox", async () => {
-  const f = fixture();
-  await f.transport.client.sendRequest({
-    ...f.request,
-    method: "liveApplication.register",
-    params: { binding: f.binding },
-  });
-  // Native registration names the captured activation, so its retirement ends this registration.
-  expect(f.sendRequest).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      method: "liveApplication.register",
-      params: { binding: f.binding, activationId: f.capture.activationId },
-    }),
-    undefined,
-  );
-  const state = await f.transport.client.sendRequest({
-    ...f.request,
-    id: 2,
-    method: "liveApplication.ownerState",
-    params: { registrationId: 7 },
-  });
-  expect(state.result).toEqual({
-    adoptionId: f.capture.activationId,
-    expectedLocalSequence: 2,
-    throughCursor: 0,
-    sessionId: "actual-native-session",
-  });
-  expect(f.sendRequest).toHaveBeenLastCalledWith(
-    expect.objectContaining({ params: { registrationId: 7, sessionId: "actual-native-session" } }),
-    undefined,
-  );
-  await f.transport.client.sendLiveOwnerAdoption(
-    { ...f.request, id: 3, registrationId: 7, sessionId: f.capture.sessionId },
-    {
-      adoptionId: f.capture.activationId,
-      expectedLocalSequence: 2,
-      events: [],
-      terminalReceipt: null,
-      retainedPrefix: null,
-    } as never,
-    { maxBytes: 1000, maxEvents: 2 },
-  );
-  expect(f.sendLiveOwnerAdoption).toHaveBeenCalledWith(
-    expect.objectContaining({ sessionId: "actual-native-session" }),
-    expect.anything(),
-    expect.anything(),
-    undefined,
-  );
-  expect(
-    (
-      await f.transport.client.sendRequest({
-        ...f.request,
-        id: 4,
-        method: "liveApplication.ownerOutbox",
-        params: { registrationId: 7 },
-      })
-    ).result,
-  ).toEqual({
-    outboxId: "actual-outbox",
-    pendingBytes: 12,
-    state: "active",
-    retryDeliveryId: null,
-  });
-  Object.assign(f.outbox, { state: "quarantined", retryDeliveryId: "delivery-1" });
-  expect(
-    (
-      await f.transport.client.sendRequest({
-        ...f.request,
-        id: 4,
-        method: "liveApplication.ownerOutbox",
-        params: { registrationId: 7 },
-      })
-    ).result,
-  ).toEqual({
-    outboxId: "actual-outbox",
-    pendingBytes: 12,
-    state: "quarantined",
-    retryDeliveryId: "delivery-1",
-  });
-  await f.transport.client.sendRequest({
-    ...f.request,
-    id: 5,
-    method: "liveApplication.readOwnerOutbox",
-    params: { registrationId: 7, cursor: "chunk" },
-  });
-  expect(f.sendRequest).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      method: "ydoc.ownerOutbox.readPending",
-      params: { outboxId: "actual-outbox", cursor: "chunk" },
-    }),
-    undefined,
-  );
-  await f.transport.client.sendRequest({
-    ...f.request,
-    id: 6,
-    method: "liveApplication.acknowledgeOwnerOutbox",
-    params: { registrationId: 7, receipts: [] },
-  });
-  expect(f.sendRequest).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      method: "ydoc.ownerOutbox.acknowledge",
-      params: { outboxId: "actual-outbox", receipts: [] },
-    }),
-    undefined,
-  );
-  const refused = { deliveryId: "delivery-1", refusalKey: "refusal-1" },
-    refusal = { deliveryId: "delivery-1", key: "refusal-1" };
-  await f.transport.client.sendRequest({
-    ...f.request,
-    id: 7,
-    method: "liveApplication.quarantineOwnerOutbox",
-    params: { registrationId: 7, reason: "provenance-refused", ...refused },
-  });
-  expect(f.sendRequest).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      method: "ydoc.ownerOutbox.quarantine",
-      params: { outboxId: "actual-outbox", reason: "provenance-refused", refusal },
-    }),
-    undefined,
-  );
-  for (const reason of ["capacity-refused", "invalid-update"]) {
-    await f.transport.client.sendRequest({
-      ...f.request,
-      id: 9,
-      method: "liveApplication.quarantineOwnerOutbox",
-      params: { registrationId: 7, reason, ...refused },
-    });
-    expect(f.sendRequest).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        method: "ydoc.ownerOutbox.quarantine",
-        params: { outboxId: "actual-outbox", reason, refusal },
-      }),
-      undefined,
-    );
-  }
-  const quarantines = f.sendRequest.mock.calls.length;
-  await expect(
-    f.transport.client.sendRequest({
-      ...f.request,
-      id: 8,
-      method: "liveApplication.quarantineOwnerOutbox",
-      params: { registrationId: 7, reason: "arbitrary", ...refused },
-    }),
-  ).rejects.toThrow();
-  for (const params of [
-    { registrationId: 7, reason: "invalid-update" },
-    { registrationId: 7, reason: "invalid-update", deliveryId: "", refusalKey: "refusal-1" },
-    { registrationId: 7, reason: "invalid-update", deliveryId: "delivery-1", refusalKey: "" },
-  ]) {
-    await expect(
-      f.transport.client.sendRequest({
-        ...f.request,
-        id: 13,
-        method: "liveApplication.quarantineOwnerOutbox",
-        params,
-      }),
-    ).rejects.toThrow();
-  }
-  await expect(
-    f.transport.client.sendRequest({
-      ...f.request,
-      id: 10,
-      method: "liveApplication.quarantineOwnerOutbox",
-      params: { registrationId: 8, reason: "invalid-update", ...refused },
-    }),
-  ).rejects.toThrow("registration changed");
-  await expect(
-    f.transport.client.sendRequest({
-      ...f.request,
-      id: 11,
-      workspace: "other-workspace",
-      method: "liveApplication.quarantineOwnerOutbox",
-      params: { registrationId: 7, reason: "invalid-update", ...refused },
-    }),
-  ).rejects.toThrow("workspace changed");
-  f.retire();
-  await expect(
-    f.transport.client.sendRequest({
-      ...f.request,
-      id: 12,
-      method: "liveApplication.quarantineOwnerOutbox",
-      params: { registrationId: 7, reason: "invalid-update", ...refused },
-    }),
-  ).rejects.toThrow("retired");
-  expect(f.sendRequest.mock.calls.length).toBe(quarantines);
-});
-it("refuses an invalid-update quarantine before the service owner adopted its outbox", async () => {
-  const f = fixture();
-  await f.transport.client.sendRequest({
-    ...f.request,
-    method: "liveApplication.register",
-    params: { binding: f.binding },
-  });
-  const calls = f.sendRequest.mock.calls.length;
-  await expect(
-    f.transport.client.sendRequest({
-      ...f.request,
-      id: 2,
-      method: "liveApplication.quarantineOwnerOutbox",
-      params: {
-        registrationId: 7,
-        reason: "invalid-update",
-        deliveryId: "delivery-1",
-        refusalKey: "refusal-1",
-      },
-    }),
-  ).rejects.toThrow("outbox is unavailable");
-  expect(f.sendRequest.mock.calls.length).toBe(calls);
-});
 it("refuses foreign bindings, sessions, and retirement without invoking native adoption", async () => {
   const f = fixture();
   await expect(

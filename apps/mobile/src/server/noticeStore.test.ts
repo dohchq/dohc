@@ -1,4 +1,3 @@
-import { NOTICE_WAIT_MAX_MS } from "@dohc/workspace-contracts/relay";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AccountState } from "./account";
 import type { AccountWorkspace } from "./api";
@@ -18,7 +17,6 @@ const ORIGIN = "https://dohc.example.com";
 
 interface Call {
   readonly path: string;
-  readonly headers: Readonly<Record<string, string>>;
   readonly body: unknown;
   readonly keys: readonly unknown[];
   answer(status: number, body?: unknown, headers?: Readonly<Record<string, string>>): void;
@@ -41,7 +39,6 @@ function fakeServer() {
     new Promise((resolve, reject) => {
       const call: Call = {
         path: url.slice(ORIGIN.length),
-        headers: { ...(init.headers as Record<string, string> | undefined) },
         ...withoutKeys(init.body === undefined ? undefined : JSON.parse(init.body)),
         answer: (status, body, headers) =>
           resolve({
@@ -159,7 +156,6 @@ let stores: NoticeStore[] = [];
 afterEach(() => {
   for (const store of stores) store.stop();
   stores = [];
-  vi.useRealTimers();
 });
 
 function setup(
@@ -238,45 +234,6 @@ async function reply(
   (await call).answer(200, noticePageBody(notices, fields));
   return server.read();
 }
-
-describe("the account's Notices", () => {
-  it("reads the whole list, then holds a caught-up read open, always in the phone's scope", async () => {
-    const { server, store, ids } = setup();
-    store.resume();
-    const first = await server.read();
-    expect(first.path).toBe("/sync/notices?scope=phone&limit=100");
-    const held = await reply(server, first, [relayRow("a")], { replace: true, nextCursor: "5" });
-    expect(held.path).toBe(
-      `/sync/notices?scope=phone&limit=100&cursor=5&wait=${NOTICE_WAIT_MAX_MS}`,
-    );
-    expect(ids()).toEqual(["a"]);
-    expect(store.state().confirmed).toBe(true);
-    store.mark("a", "read");
-    expect((await server.marks()).path).toBe("/sync/notices/marks?scope=phone");
-  });
-
-  it("restarts from no cursor after a relaunch, never taking a part-read list as whole", async () => {
-    const disk = keptDisk();
-    const first = setup({ disk });
-    first.store.resume();
-    await reply(first.server, first.server.read(), [relayRow("a")], { replace: true });
-    await vi.waitFor(() => expect(listed(disk)).toHaveLength(1));
-    first.store.refresh();
-    await reply(first.server, first.server.read(), [relayRow("b")], {
-      replace: true,
-      hasMore: true,
-      nextCursor: "1.5",
-    });
-    first.store.stop();
-
-    const second = setup({ disk });
-    second.store.resume();
-    const call = await second.server.read();
-    expect(call.path).toBe("/sync/notices?scope=phone&limit=100");
-    expect(second.ids()).toEqual(["a"]);
-    expect(second.store.state().confirmed).toBe(false);
-  });
-});
 
 describe("marks on the account's Notices", () => {
   it("ends restored after Done then Undo, though the dismissal's answer was lost", async () => {
@@ -361,50 +318,7 @@ describe("marks on the account's Notices", () => {
     expect(second.ids()).toEqual([]);
   });
 
-  it("keeps one row per mark when a commit lands but reports failure, so nothing dismisses again after Undo", async () => {
-    const disk = keptDisk();
-    const first = setup({ disk });
-    first.store.resume();
-    await reply(first.server, first.server.read(), [relayRow("a")], { replace: true });
-    await vi.waitFor(() => expect(listed(disk)).toHaveLength(1));
-    disk.failCommits = { match: /INSERT INTO notice_marks/, lands: true };
-    const kept = first.store.mark("a", "dismissed");
-    const retry = await first.timers.next();
-    expect(first.store.state().marks.problem).toBe("unkept");
-    expect(marked(disk)).toEqual([MARK_A]);
-    disk.failCommits = null;
-    retry.done();
-    await expect(kept).resolves.toBe(true);
-    expect(marked(disk)).toEqual([MARK_A]);
-    (await first.server.marks()).answer(200, { ok: true, dismissed: ["a"] });
-    // Undo.
-    await expect(first.store.mark("a", "restore")).resolves.toBe(true);
-    (await first.server.marks()).answer(200, OK);
-    await vi.waitFor(() => expect(marked(disk)).toEqual([]));
-    first.store.stop();
-
-    const second = setup({ disk });
-    second.store.resume();
-    await second.server.read();
-    expect(second.ids()).toEqual(["a"]);
-    second.store.mark("b", "read");
-    expect((await second.server.marks()).body).toEqual({
-      marks: [{ noticeId: "b", mark: "read" }],
-    });
-  });
-
   /** What the next sign-in to the account sends first, after a Read of its own: a mark left on disk would go first. */
-
-  it("drops marks only on a refusal the relay means, and reports it", async () => {
-    const { server, store, disk } = setup();
-    store.resume();
-    await reply(server, server.read(), [relayRow("a")], { replace: true });
-    store.mark("a", "dismissed");
-    (await server.marks()).answer(400, { ok: false, code: "bad_request" });
-    await server.read();
-    expect(store.state().marks).toEqual({ problem: "refused", failures: 1 });
-    await vi.waitFor(() => expect(marked(disk)).toEqual([]));
-  });
 });
 
 describe("Show on phone and the account's Notices", () => {

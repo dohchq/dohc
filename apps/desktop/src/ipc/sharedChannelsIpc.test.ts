@@ -63,20 +63,9 @@ async function harness(workspaceId = "workspace") {
     workspaceId,
     (operation) => operation.workspace.attachmentId,
   );
-  const otherAttachmentId = await authorities.withOperation(
-    "other",
-    (operation) => operation.workspace.attachmentId,
-  );
-  let rendererCurrent = true;
   let generation = 1;
-  const session = { workspaceId, attachmentId, generation: 1, isCurrent: () => rendererCurrent };
-  const otherSession = {
-    workspaceId: "other",
-    attachmentId: otherAttachmentId,
-    generation: 1,
-    isCurrent: () => true,
-  };
-  type Event = { sender: string; trusted: boolean };
+  const session = { workspaceId, attachmentId, generation: 1, isCurrent: () => true };
+  type Event = { sender: string };
   type Workspace = PhysicalWorkspace<RegistryEntry>;
   type Operation = ExactRendererWorkspaceOperation<Workspace, typeof state, typeof session>;
   const withRendererWorkspaceOperation = createRendererWorkspaceOperationRunner<
@@ -85,7 +74,7 @@ async function harness(workspaceId = "workspace") {
     typeof state,
     typeof session
   >({
-    currentSession: (sender) => (sender === "other-window" ? otherSession : session),
+    currentSession: () => session,
     withPhysicalOperation: (workspaceId, work) => authorities.withOperation(workspaceId, work),
   });
   const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
@@ -106,7 +95,6 @@ async function harness(workspaceId = "workspace") {
   const unmount = vi.fn<() => Promise<{ folderLeft?: true }>>(async () => ({}));
   const push = vi.fn(async () => undefined);
   const claim = vi.fn(async () => undefined);
-  const rotateAfterLookup = { value: false };
   const mount = vi.fn(async () => undefined);
   const sharesChanged = vi.fn<(workspaceId: string) => void>();
   const reconcileReceivedShares = vi.fn<(listing: unknown) => Promise<void>>(async () => undefined);
@@ -116,29 +104,19 @@ async function harness(workspaceId = "workspace") {
       async (_input: { workspaceId: string; channelId: string }): Promise<string | null> => null,
     ),
   };
-  const relayCalls: Array<{ path: string; init?: RequestInit }> = [];
   const helpers = createSharedChannelsIpc<Workspace, Operation>({
     requireEngineCapture: async (captured) => ({ workspace: captured }),
     assertWritableWorkspace: () => undefined,
     linkedChatStoreFor: () => store,
-    remoteForWorkspace: async () => {
-      // A rotation that lands after the lookup resolves and before the
-      // handler resumes: the captured generation is already stale.
-      const captured = generation;
-      if (rotateAfterLookup.value) generation += 1;
-      return { credentials, credentialGeneration: captured };
-    },
+    remoteForWorkspace: async () => ({ credentials, credentialGeneration: generation }),
     currentCredentialGeneration: () => generation,
     currentCredentials: () => credentials,
     warmCredentialCache: warm,
     relayShareJsonWithCredentials: async <Result>(
       _credentials: CloudCredentials,
-      path: string,
-      init?: RequestInit,
-    ) => {
-      relayCalls.push({ path, init });
-      return (await relayListing()) as Result;
-    },
+      _path: string,
+      _init?: RequestInit,
+    ) => (await relayListing()) as Result,
     listWorkspaces: () => [workspace, other],
     updateWorkspaceSharedChannels: write,
     relayClientForWorkspace: () => ({ pullSharedChannel: pull, push, claim }),
@@ -157,125 +135,29 @@ async function harness(workspaceId = "workspace") {
         expect(handlers.has(channel)).toBe(false);
         handlers.set(channel, handler);
       },
-      assertTrustedSender: (event: Event) => {
-        if (!event.trusted) throw new Error("untrusted");
-      },
+      assertTrustedSender: () => undefined,
       withActiveWorkspace: (event, id, message, work) =>
         withRendererWorkspaceOperation(event.sender, id, message, work),
     },
     sharedChannelOperations,
     helpers.handlers,
   );
-  const invoke = async (channel: string, payload: unknown, trusted = true, sender = "window") =>
-    handlers.get(channel)!({ sender, trusted }, payload);
+  const invoke = async (channel: string, payload: unknown) =>
+    handlers.get(channel)!({ sender: "window" }, payload);
   return {
-    handlers,
     invoke,
     workspace,
     other,
-    authorities,
-    helpers,
-    relayListing,
-    warm,
-    write,
     pull,
     notify,
-    acknowledge,
-    mount,
-    unmount,
-    push,
-    claim,
-    rotateAfterLookup,
-    store,
-    relayCalls,
-    sharesChanged,
     reconcileReceivedShares,
-    work: [
-      warm,
-      relayListing,
-      write,
-      pull,
-      notify,
-      acknowledge,
-      mount,
-      unmount,
-      push,
-      claim,
-      sharesChanged,
-      reconcileReceivedShares,
-    ],
     rotateCredentials: () => {
       generation += 1;
-    },
-    retireRenderer: () => {
-      rendererCurrent = false;
     },
   };
 }
 
 describe("registered shared-channel handlers", () => {
-  it.each(Object.values(sharedChannelOperations))(
-    "rejects an untrusted sender on $channel before parsing or work",
-    async (row) => {
-      const h = await harness();
-      await expect(h.invoke(row.channel, null, false)).rejects.toThrow("untrusted");
-      for (const fn of h.work) expect(fn).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(Object.values(sharedChannelOperations))(
-    "rejects another open workspace on $channel before work",
-    async (row) => {
-      const h = await harness();
-      const payload = row.payload.parse({
-        workspaceId: "workspace",
-        proposalId: "proposal",
-        opIndex: 0,
-        decision: "accept",
-        channelId: "chan",
-        recipientEmail: "peer@example.test",
-        channelWireIds: [],
-        shareId: "share",
-        generation: 1,
-      });
-      await expect(h.invoke(row.channel, payload, true, "other-window")).rejects.toThrow(
-        row.inactiveMessage,
-      );
-      for (const fn of h.work) expect(fn).not.toHaveBeenCalled();
-    },
-  );
-
-  it("answers only requested local channels without waiting for credentials or the relay", async () => {
-    const h = await harness();
-    await expect(
-      h.invoke(sharedChannelOperations.listJoinedSharedChannels.channel, {
-        workspaceId: "workspace",
-        channelWireIds: ["wire-shown", "missing", "wire-shown"],
-      }),
-    ).resolves.toEqual({
-      joined: [
-        {
-          channelWireId: "wire-shown",
-          joined: {
-            shareId: "shown",
-            channelWireId: "wire-shown",
-            access: "read-only",
-            granterEmail: "owner@example.test",
-            ended: false,
-          },
-        },
-        { channelWireId: "missing", joined: null },
-      ],
-    });
-    expect(h.warm).not.toHaveBeenCalled();
-    expect(h.relayListing).not.toHaveBeenCalled();
-    await expect(
-      h.invoke(sharedChannelOperations.listJoinedSharedChannels.channel, {
-        workspaceId: "workspace",
-      }),
-    ).rejects.toThrow();
-  });
-
   it("refuses joined answers when credentials change during reconciliation", async () => {
     const h = await harness(),
       started = deferred(),

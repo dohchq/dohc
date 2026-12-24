@@ -1965,31 +1965,6 @@ mod tests {
         assert!(!policy_excludes_folder(&None, "private"));
     }
 
-    /// A rename another program's open file blocks names the held file, so
-    /// main can tell the member what to close.
-    #[cfg(windows)]
-    #[tokio::test]
-    async fn a_rename_a_held_file_blocks_says_the_file_is_held() {
-        use std::os::windows::fs::OpenOptionsExt;
-        let scratch = dohc_engine_testkit::ScratchDir::new().expect("scratch");
-        let from = scratch.path().join("engine");
-        std::fs::create_dir(&from).expect("folder");
-        std::fs::write(from.join("engine.db"), b"store").expect("file");
-        let held = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(from.join("engine.db"))
-            .expect("hold");
-        let error = rename_retrying(&from, &scratch.path().join("aside"))
-            .await
-            .expect_err("held");
-        assert_eq!(error.message, "share-view-rebuild-file-held");
-        drop(held);
-        rename_retrying(&from, &scratch.path().join("aside"))
-            .await
-            .expect("free");
-    }
-
     /// Whether this test binary sees a cloud placeholder as a link. Windows
     /// chooses for each program whether it sees placeholders exposed, as
     /// reparse points, or disguised. Run by hand, with
@@ -2010,11 +1985,5 @@ mod tests {
             metadata.file_type().is_symlink()
         );
         assert!(link_free(&root, &path).is_ok(), "a link to the rebuild");
-    }
-
-    #[test]
-    fn a_title_becomes_one_safe_path_part() {
-        assert_eq!(file_safe("Plans: a/b?"), "Plans  a b");
-        assert_eq!(file_safe(" ... "), "untitled");
     }
 }

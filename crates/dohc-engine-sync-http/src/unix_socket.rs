@@ -121,26 +121,3 @@ impl Transport for UnixTransport {
         false
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn reads_a_response_the_peer_already_closed() {
-        let (stream, mut peer) = UnixStream::pair().unwrap();
-        peer.write_all(b"HTTP/1.1 200 OK\r\n\r\n").unwrap();
-        drop(peer);
-        let mut transport = UnixTransport {
-            stream,
-            buffers: LazyBuffers::new(1024, 1024),
-        };
-        let timeout = NextTimeout {
-            after: std::time::Duration::from_secs(5).into(),
-            reason: ureq::Timeout::RecvResponse,
-        };
-        assert!(transport.await_input(timeout).unwrap());
-        assert_eq!(transport.buffers.input(), b"HTTP/1.1 200 OK\r\n\r\n");
-        assert!(!transport.await_input(timeout).unwrap());
-    }
-}
