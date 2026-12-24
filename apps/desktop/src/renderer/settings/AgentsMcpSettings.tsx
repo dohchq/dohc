@@ -131,7 +131,7 @@ export function AgentsMcpSettings(props: {
               await bridge().endAgentRun({ workspaceId, runId: renderedRunId });
             } else {
               const { damagedHistory } = await bridge().startAgentRun({ workspaceId, agentId });
-              if (damagedHistory !== undefined && isCurrentRequest(version))
+              if (damagedHistory !== undefined)
                 onNotice?.(
                   `This workspace's agent run history was damaged, so dohc started a new one. The old file is ${damagedHistory}.`,
                 );

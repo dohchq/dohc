@@ -89,6 +89,7 @@ describe("AgentIntegration", () => {
   });
 
   it.each([
+    ["empty", ""],
     ["zeroed", "\0".repeat(64)],
     ["cut off", '[{ "id": "run-1", "star'],
     ["not run records", '{ "runs": [] }'],
@@ -112,6 +113,45 @@ describe("AgentIntegration", () => {
       // Only the run that set the file aside reports it.
       const next = await integration.startAgentRun("ws", "terminal");
       expect(next.damagedHistory).toBeUndefined();
+    });
+  });
+
+  it("still says where a damaged history went when the run that moved it failed", async () => {
+    await withWorkspace(async ({ root }) => {
+      await mkdir(runsFolder(root), { recursive: true });
+      await writeFile(runsPath(root), "");
+      let failure: Error | null = new Error("slot closed");
+      const integration = createAgentIntegration({
+        rootFor: () => root,
+        setAgentRun: () => {
+          if (failure) throw failure;
+        },
+      });
+      await expect(integration.startAgentRun("ws", "terminal")).rejects.toThrow("slot closed");
+      failure = null;
+
+      const run = await integration.startAgentRun("ws", "terminal");
+
+      expect(run.damagedHistory).toBe(
+        `.dohc/agent-runs/${agentRunsFileName("install-local")}.damaged`,
+      );
+    });
+  });
+
+  it("stops a run whose history was damaged while it ran", async () => {
+    await withWorkspace(async ({ root, setSlot }) => {
+      const integration = createAgentIntegration({
+        rootFor: () => root,
+        setAgentRun: (_id, run) => setSlot(run),
+      });
+      const run = await integration.startAgentRun("ws", "terminal");
+      await writeFile(runsPath(root), "\0".repeat(64));
+
+      await integration.endAgentRun("ws", run.id);
+
+      expect((await integration.getAgentRunStatus("ws")).activeRun).toBeNull();
+      const next = await integration.startAgentRun("ws", "terminal");
+      expect(next.damagedHistory).toBeDefined();
     });
   });
 
