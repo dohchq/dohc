@@ -169,6 +169,7 @@ it("tells the phone its app is on screen once the app's own document loads, and 
     let now = 0;
     const heard = new Map<string, (event: unknown) => void>();
     const timers: (readonly [() => void, number])[] = [];
+    let frames: (() => void)[] = [];
     const answered = Promise.withResolvers<Response>();
     const frame = Object.assign(new EventTarget(), {
       style: {},
@@ -186,6 +187,7 @@ it("tells the phone its app is on screen once the app's own document loads, and 
       fetch: () => answered.promise,
       setTimeout: (run: () => void, ms: number) => timers.push([run, ms]),
       Date: { now: () => now },
+      requestAnimationFrame: (run: () => void) => frames.push(run),
       clearTimeout: () => undefined,
     };
     new Function(...Object.keys(page), script!)(...Object.values(page));
@@ -200,6 +202,11 @@ it("tells the phone its app is on screen once the app's own document loads, and 
         now += afterMs;
         frame.dispatchEvent(new Event("load"));
       },
+      draw() {
+        const due = frames;
+        frames = [];
+        for (const run of due) run();
+      },
       fails: () =>
         heard.get("message")!({ source: frame.contentWindow, data: { kind: "dohc-app-error" } }),
       settle: () => timers.filter(([, ms]) => ms === 150).forEach(([run]) => run()),
@@ -210,14 +217,23 @@ it("tells the phone its app is on screen once the app's own document loads, and 
   shown.load();
   shown.load();
   shown.settle();
+  shown.draw();
+  shown.settle();
+  expect(shown.assign, "its first frame isn't out yet").not.toHaveBeenCalled();
+  shown.draw();
+  shown.settle();
   expect(shown.assign.mock.calls).toEqual([["/shown"]]);
   const threw = await launch(200);
   threw.load();
+  threw.draw();
+  threw.draw();
   threw.fails();
   threw.settle();
   expect(threw.assign, "its first render threw").not.toHaveBeenCalled();
   const slow = await launch(200);
   slow.load(3_000);
+  slow.draw();
+  slow.draw();
   slow.settle();
   expect(slow.assign, "in use by the time it loaded").not.toHaveBeenCalled();
   for (const status of [409, 410, 500]) {
