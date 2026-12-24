@@ -882,7 +882,8 @@ function sameData(a: unknown, b: unknown): boolean {
 
 /** Something to mark once it is seen: a cell, or the whole table. */
 type Mark<T> = {
-  readonly at: { readonly row: string; readonly column: string } | "table";
+  // `whole`: the change is about the row, whose cells have one of these each.
+  readonly at: { readonly row: string; readonly column: string; readonly whole: boolean } | "table";
   /** Whether `rows` still hold the change. `row` is the marked cell's own, if it is there. */
   readonly holds: (row: T | undefined, rows: readonly T[]) => boolean;
   /** The marked cell's row when the person last saw the cell. None when the row is new. */
@@ -938,13 +939,6 @@ function arrange<T>(
   });
 }
 
-/** The rows shown, then the ones the search hides. A key made from a position fits the first. */
-function withHidden<T>(visible: readonly T[], rows: readonly T[]): readonly T[] {
-  if (visible.length === rows.length) return visible;
-  const shown = new Set(visible);
-  return [...visible, ...rows.filter((row) => !shown.has(row))];
-}
-
 const INTERACTIVE_CELL_SELECTOR =
   'a, button, input, label, select, textarea, summary, [role="button"], [role="link"]';
 
@@ -989,6 +983,13 @@ export function DataTable<T>({
       pending.get(id)?.stop?.();
       pending.delete(id);
     };
+    /** One mark for the table, in place of its cells' marks. `before`: what undoes the change. */
+    const markTable = (before: readonly T[] | null) => {
+      if (pending.has("table")) return;
+      for (const id of [...pending.keys()]) stop(id);
+      const holds = (_row: T | undefined, now: readonly T[]) => !before || !sameData(before, now);
+      pending.set("table", { at: "table", holds });
+    };
     const now = { rows, count, source };
     if (source !== last.source) {
       // Another query's rows have nothing to do with the ones before.
@@ -999,15 +1000,8 @@ export function DataTable<T>({
       judged.current = now;
       if (count > last.count) {
         const found = compare(last.rows);
-        // One mark for the table covers its cells.
-        if (found === "table" && !pending.has("table")) {
-          const before = pending.size === 0 ? last.rows : null;
-          for (const id of [...pending.keys()]) stop(id);
-          pending.set("table", {
-            at: "table",
-            holds: (_row, now) => !before || !sameData(before, now),
-          });
-        } else if (found !== "table" && !pending.has("table"))
+        if (found === "table") markTable(pending.size === 0 ? last.rows : null);
+        else if (!pending.has("table"))
           for (const [id, mark] of found) {
             stop(id);
             pending.set(id, mark);
@@ -1016,30 +1010,32 @@ export function DataTable<T>({
     }
     if (pending.size === 0) return;
     // Waiting marks follow their cells through a reload, a sort and a search, and go away when
-    // the change they are about does.
-    if (loading) {
-      for (const mark of pending.values()) {
-        mark.stop?.();
-        mark.element = mark.stop = undefined;
-      }
-      return;
+    // the change they are about does. Until it is known whose the newest change is, they stay.
+    const keyed = new Map(rows.map((row, at) => [rowKey(row, at), row]));
+    const held = (mark: Mark<T>) =>
+      !loading &&
+      (mark.at === "table" ||
+        columns.some(({ key }) => mark.at !== "table" && key === mark.at.column)) &&
+      mark.holds(mark.at === "table" ? undefined : keyed.get(mark.at.row), rows);
+    if (!loading && !outsideChanges?.waiting) {
+      for (const [id, mark] of pending) if (!held(mark)) stop(id);
+      // Changes from several answers can wait together. More than a few show as one.
+      const changes = new Set(
+        [...pending].map(([id, { at }]) => (at !== "table" && at.whole ? at.row : id)),
+      );
+      if (changes.size > MAX_MARKS) markTable(null);
     }
-    const all = withHidden(visible, rows);
-    const places = new Map(all.map((row, at) => [rowKey(row, at), at]));
+    const places = new Map(visible.map((row, at) => [row, at]));
     for (const [id, mark] of pending) {
       const { at } = mark;
-      const place = at === "table" ? undefined : places.get(at.row);
-      const column = at === "table" ? 0 : columns.findIndex(({ key }) => key === at.column);
-      if (column === -1 || !mark.holds(place === undefined ? undefined : all[place], rows)) {
-        stop(id);
-        continue;
+      let element: Element | null = null;
+      if (held(mark)) {
+        const place = at === "table" ? undefined : places.get(keyed.get(at.row)!);
+        if (at === "table") element = table.current;
+        else if (place !== undefined)
+          element =
+            body.current!.rows[place]!.cells[columns.findIndex(({ key }) => key === at.column)]!;
       }
-      const element =
-        at === "table"
-          ? table.current
-          : place! < visible.length
-            ? body.current!.rows[place!]!.cells[column]!
-            : null;
       if (element === mark.element) continue;
       mark.stop?.();
       mark.element = element;
@@ -1062,16 +1058,18 @@ export function DataTable<T>({
   function compare(before: readonly T[]): Map<string, Mark<T>> | "table" {
     const texts = searching ? searchTexts(before, columns, searchText) : null;
     const shown = arrange(before, texts, trimmed, sort, columns);
-    const old = new Map(withHidden(shown, before).map((row, at) => [rowKey(row, at), row]));
-    const left = new Set(shown.map(rowKey));
+    const old = new Map(before.map((row, at) => [rowKey(row, at), row]));
+    const wasShown = new Set(shown);
+    const isShown = new Set(visible);
     const found = new Map<string, Mark<T>>();
     let changes = 0;
     let seen = 0;
-    for (const [at, row] of withHidden(visible, rows).entries()) {
+    let left = false;
+    for (const [at, row] of rows.entries()) {
       const key = rowKey(row, at);
       const last = old.get(key);
       old.delete(key);
-      if (at < visible.length) left.delete(key);
+      if (last !== undefined && wasShown.has(last) && !isShown.has(row)) left = true;
       const cells =
         last === undefined
           ? []
@@ -1080,7 +1078,7 @@ export function DataTable<T>({
       if (whole && last !== undefined && sameData(last, row)) continue;
       const more = whole ? 1 : cells.length;
       changes += more;
-      if (at < visible.length) seen += more;
+      if (isShown.has(row)) seen += more;
       if (changes > MAX_MARKS) return "table";
       // Safari can't place a tint on a table row, so its cells get one each.
       for (const column of whole ? columns : cells) {
@@ -1090,7 +1088,7 @@ export function DataTable<T>({
         const same = (a: T, b: T) =>
           whole ? sameData(a, b) : sameData(cellValue(a, column), cellValue(b, column));
         found.set(id, {
-          at: { row: key, column: column.key },
+          at: { row: key, column: column.key, whole },
           was,
           // A new row stays new whatever is edited in it. Any other change is over when the value
           // is replaced, or is back to what the person last saw.
@@ -1099,8 +1097,8 @@ export function DataTable<T>({
         });
       }
     }
-    // What is left in `old` was removed, and what is in `left` is no longer shown.
-    return seen === 0 && (old.size > 0 || left.size > 0) ? "table" : found;
+    // What is left in `old` was removed. `left`: a row is no longer shown.
+    return seen === 0 && (old.size > 0 || left) ? "table" : found;
   }
 
   const toggleSort = (key: string) => {

@@ -441,6 +441,36 @@ describe("DataTable outsideChanges", () => {
     expect(played).toHaveLength(0);
   });
 
+  it("shows one mark for the table when a few changes at a time add up", () => {
+    const { container, rerender } = render(table(start, 0));
+    search("n0");
+    rerender(table(costs(1, 2, 3, 4), 1));
+    rerender(table(costs(1, 2, 3, 4, 5, 6, 7), 2));
+    search("");
+    expect(played.map(({ element }) => element)).toEqual([frame(container)]);
+  });
+
+  it("keeps the mark of a row keyed by its place through a search", () => {
+    const { rerender } = render(table(start, 0, { byIndex: true }));
+    search("n3");
+    rerender(table(costs(1), 1, { byIndex: true }));
+    expect(played).toHaveLength(0);
+    search("");
+    expect(names()).toEqual(["$51"]);
+  });
+
+  it("remembers what was last seen until it knows whose the newest change is", () => {
+    unseen = () => true;
+    const { rerender } = render(table(start, 0));
+    rerender(table(costs(1, 2), 1));
+    // Someone puts one cell back while the app's own write is still out.
+    rerender(table(costs(2), 1, { waiting: true }));
+    rerender(table(costs(2), 2));
+    unseen = () => false;
+    look();
+    expect(names()).toEqual(["$52"]);
+  });
+
   it("shows one mark for the table when more changes follow a bulk one", () => {
     unseen = () => true;
     const { container, rerender } = render(table(start, 0));
