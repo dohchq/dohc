@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { createServer as createHttpsServer } from "node:https";
-import { mkdir, mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rename, rm } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1869,7 +1869,7 @@ describe.skipIf(engine.missing)(
       "still lists and restores a page deleted on the phone when a computer's offline %s arrives later",
       async (late) => {
         const stack = await startRealStack();
-        const { desktop, relay, desktopCapture } = await openDesktop(stack);
+        const { desktop, desktopRoot, relay, desktopCapture } = await openDesktop(stack);
         const push = async () => {
           for (let more = true; more;) more = (await relay.push()).hasMore;
         };
@@ -1901,16 +1901,13 @@ describe.skipIf(engine.missing)(
         expect(removed).toMatchObject({ ok: true });
         // The computer has not heard of the delete.
         if (late === "edit") await write("Edited offline\n");
-        else
-          await onDesktop((files) =>
-            files.renameTextFile({
-              workspaceId: WORKSPACE,
-              versionId: "main",
-              fromPath: path,
-              toPath: "notes/late.txt",
-              metadata: { origin: "api" },
-            }),
-          );
+        else {
+          const onDisk = join(desktopRoot, path);
+          await expect.poll(() => readFile(onDisk, "utf8").catch(() => null)).not.toBeNull();
+          const renamed = await desktopCapture.beginFileRename(path, "notes/late.txt");
+          await rename(onDisk, join(desktopRoot, "notes/late.txt"));
+          await renamed(true);
+        }
         await push();
 
         const rows = await deleted();
