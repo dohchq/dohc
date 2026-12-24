@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { GENERAL_CHANNEL_WIRE_ID } from "@dohc/security-contract/chat-wire-ids";
 import { checkAutomationReach, type ReachStep } from "./automationReach";
 import {
   listRosterGrants,
@@ -388,6 +389,29 @@ describe("workspace members on the roster", () => {
     ]);
   });
 
+  it("lets an owner automation post in a Group but not in General once the workspace has an Edit member", async () => {
+    const steps: ReachStep[] = [
+      { kind: "read-group", group: { channelWireId: "wire-team", name: "Team" } },
+      { kind: "post", group: { channelWireId: "wire-team", name: "Team" } },
+      {
+        kind: "post",
+        group: { channelWireId: GENERAL_CHANNEL_WIRE_ID, name: "General" },
+      },
+    ];
+    const roster = await rosterOf([membership("edit"), membership("view")]);
+    expect(
+      checkAutomationReach(roster, { id: "a", collection: trip, codeFiles: [], steps }),
+    ).toEqual([
+      { allowed: true },
+      { allowed: true },
+      {
+        allowed: false,
+        reason: "edit@dohc.test cannot post in General.",
+        person: "edit@dohc.test",
+      },
+    ]);
+  });
+
   it("keeps a member who wrote automations and dropped to View as a former editor of every file", async () => {
     const roster = await rosterOf([membership("view", { automationsGeneration: 2 })]);
     expect(
@@ -398,6 +422,24 @@ describe("workspace members on the roster", () => {
         steps: [actsAsOwner],
       }),
     ).toEqual([{ allowed: true, formerStops: [{ evidence: "g-view#2", name: "view@dohc.test" }] }]);
+  });
+
+  it("keeps a member who wrote automations and lost Edit on a folder through its rule as a former editor", async () => {
+    const budget = { path: "Budget", name: "Budget" };
+    const roster = await rosterOf([
+      membership("edit", {
+        automationsGeneration: 2,
+        memberReach: { role: "member", level: "edit", rules: [["Budget", "view"]], groups: [] },
+      }),
+    ]);
+    expect(
+      checkAutomationReach(roster, {
+        id: "a",
+        collection: budget,
+        codeFiles: [],
+        steps: [actsAsOwner],
+      }),
+    ).toEqual([{ allowed: true, formerStops: [{ evidence: "g-edit#2", name: "edit@dohc.test" }] }]);
   });
 });
 

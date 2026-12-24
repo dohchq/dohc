@@ -304,6 +304,16 @@ describe("deleting pictures", () => {
     expect(existsSync(folder())).toBe(false);
   });
 
+  it("deletes them at a launch that finds no sign-in", async () => {
+    const context = setup();
+    context.serve(PHOTO, () => picture(1));
+    await show(context.files, context.signIn);
+    context.files.flush();
+    const { account } = run(context, memoryStore(null));
+    await account.restore();
+    expect(existsSync(folder())).toBe(false);
+  });
+
   it("deletes another account's, and a workspace's that no longer shows, once the list is read", async () => {
     const context = setup();
     for (const id of ["ws-a", "ws-b"])

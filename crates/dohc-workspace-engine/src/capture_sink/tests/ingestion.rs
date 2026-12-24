@@ -211,3 +211,21 @@ fn dohcs_own_bytes_are_a_change_once_capture_recorded_others() {
     }
     assert!(missed.is_empty(), "dohc's bytes not recorded: {missed:?}");
 }
+
+/// Such a file stopped being readable after the scan listed it, and a
+/// non-ownable read would record its deletion.
+#[test]
+fn a_tracked_file_that_outgrew_its_limit_is_read_again_later() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let root = scratch.path().canonicalize().expect("canonical root");
+    let film = std::fs::File::create(root.join("film.mov")).expect("create film");
+    film.set_len(dohc_engine_storage::MAX_BLOB_BYTES as u64 + 1)
+        .expect("grow film");
+    let read = |tracked| {
+        read_contained_current(&root, &root, "film.mov", "video/quicktime", None, || {
+            Ok(tracked)
+        })
+    };
+    assert!(matches!(read(false), Ok(CurrentContent::NonOwnable)));
+    assert!(matches!(read(true), Err(READ_FAILED)));
+}

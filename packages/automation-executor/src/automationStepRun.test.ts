@@ -12,7 +12,7 @@ automations:
   - id: change
     name: Change
     when: record-added
-    do: [${Array.from({ length: count }, () => "{set: {A: 1}}").join(", ")}]
+    do: [${Array.from({ length: count > 50 ? 1 : count }, () => "{set: {A: 1}}").join(", ")}]
 `);
   if (parsed.status !== "read" || parsed.entries[0]?.status !== "valid")
     throw Error("invalid fixture");
@@ -42,6 +42,8 @@ automations:
       },
     ],
   }));
+  // A step list holds at most 50 steps, so more effects share one step.
+  if (count > 50) run.steps = [{ ordinal: 0, effects: run.steps.flatMap((step) => step.effects) }];
   const log: string[] = [],
     modes: EffectMode[] = [],
     saves: StoredRun[] = [];
@@ -251,6 +253,23 @@ describe("durable replay boundaries", () => {
     };
     await f.execute();
     expect(f.run.applied[0]?.writes.filter((write) => write.kind === "kept")).toHaveLength(1);
+  });
+
+  it("waits after a failed periodic barrier without retrying or publishing progress", async () => {
+    const f = fixture(51),
+      apply = f.backend.apply;
+    let now = 0;
+    f.dependencies.nowMs = () => now;
+    f.backend.apply = async (...args) => {
+      now += 50;
+      return apply(...args);
+    };
+    f.failBarrier(true);
+    await expect(f.execute()).resolves.toEqual({ kind: "wait", reason: "engine" });
+    expect(f.run.durableEffects).toBe(0);
+    expect(f.saves).toEqual([]);
+    expect(f.log.filter((call) => call === "makeDurable")).toHaveLength(1);
+    expect(f.modes).toHaveLength(50);
   });
 });
 

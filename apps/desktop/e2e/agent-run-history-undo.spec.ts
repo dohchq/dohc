@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { PlanUndoAgentRunResult } from "@dohc/workspace-contracts/agent-run-undo";
+import { datasetDefinitionFromDrafts } from "../src/renderer/collections/datasetDefinitionFromDrafts";
 import { DEFAULT_USER_SETTINGS, type DesktopUserSettings } from "../src/settings/userSettings";
 import { USER_SETTINGS_FILE } from "../src/settings/userSettingsStore";
 import { openAgentRoom } from "./helpers/agentTools";
@@ -311,7 +312,55 @@ async function pasteImageFromWindow(page: Page, path: string, bytes: number[]): 
   );
 }
 
-test("Undo run leaves out the person's own saves made just before and during the run", async () => {
+// Imports files into the page's only workspace the way a drop does, and answers what landed.
+async function importFromWindow(
+  page: Page,
+  droppedPaths: string[],
+  targetDir: string,
+): Promise<string[]> {
+  return await page.evaluate(
+    async ({ droppedPaths, targetDir }) => {
+      type Api = {
+        getWorkspaceRegistry(): Promise<{ workspaces: Array<{ workspaceId: string }> }>;
+        importWorkspaceFiles(input: {
+          workspaceId: string;
+          droppedPaths: string[];
+          targetDir: string;
+        }): Promise<{ imported: string[] }>;
+      };
+      const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
+      const workspaceId = (await api.getWorkspaceRegistry()).workspaces[0]!.workspaceId;
+      return (await api.importWorkspaceFiles({ workspaceId, droppedPaths, targetDir })).imported;
+    },
+    { droppedPaths, targetDir },
+  );
+}
+
+// Makes a Collection in the page's only workspace, as New Collection does.
+async function makeCollectionFromWindow(page: Page): Promise<void> {
+  const guests = datasetDefinitionFromDrafts({
+    name: "Guests",
+    schemaPath: "Guests/schema.sql",
+    operationsPath: "Guests/operations.js",
+    fields: [{ name: "Name", type: "text", required: false, unique: false }],
+  });
+  await page.evaluate(
+    async (request) => {
+      type Api = {
+        getWorkspaceRegistry(): Promise<{ workspaces: Array<{ workspaceId: string }> }>;
+        dataset(input: unknown): Promise<unknown>;
+        keepCollectionsHere(input: { workspaceId: string }): Promise<{ kept: boolean }>;
+      };
+      const api = (window as unknown as { dohcDesktop: Api }).dohcDesktop;
+      const workspaceId = (await api.getWorkspaceRegistry()).workspaces[0]!.workspaceId;
+      await api.keepCollectionsHere({ workspaceId });
+      return await api.dataset({ workspaceId, action: "create", ...JSON.parse(request) });
+    },
+    JSON.stringify({ definition: guests }),
+  );
+}
+
+test("Undo run leaves out the person's own saves, imports and Collections made just before and during the run", async () => {
   const temp = await createTempWorkspace();
   let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
   try {
@@ -321,6 +370,10 @@ test("Undo run leaves out the person's own saves made just before and during the
       { path: "notes/before.txt", contents: "Before, first\n" },
       { path: "notes/during.txt", contents: "During, first\n" },
     ]);
+    const outside = join(temp.baseDir, "outside");
+    await mkdir(join(outside, "photos"), { recursive: true });
+    await writeFile(join(outside, "trip.txt"), "Trip notes\n");
+    await writeFile(join(outside, "photos", "dot.png"), Buffer.from(PNG_SIGNATURE));
     const gate = join(temp.baseDir, "run-gate");
     await mkdir(gate, { recursive: true });
     await seedWritingAgent(temp, [{ path: "notes/plan.txt", content: "Nova plan update\n" }], gate);
@@ -345,11 +398,24 @@ test("Undo run leaves out the person's own saves made just before and during the
     await composer.fill("update the plan");
     await composer.press("Enter");
 
-    // While Nova is running, the person saves one file and starts a drawing.
+    // While Nova is running, the person saves one file, starts a drawing, drops in
+    // a file and a folder, and makes a Collection.
     await expect.poll(() => existsSync(join(gate, "started")), { timeout: 60_000 }).toBe(true);
     await saveFromWindow(page, "notes/during.txt", "During, the person's save\n");
     await createFromWindow(page, "notes/sketch.excalidraw", EMPTY_SCENE);
     await pasteImageFromWindow(page, "notes/images/dot.png", PNG_SIGNATURE);
+    const imported = await importFromWindow(
+      page,
+      [join(outside, "trip.txt"), join(outside, "photos")],
+      "notes",
+    );
+    expect(imported.sort()).toEqual(["notes/photos/dot.png", "notes/trip.txt"]);
+    await makeCollectionFromWindow(page);
+    const made = (await readdir(join(temp.rootPath, "Guests"))).map((name) => `Guests/${name}`);
+    expect(made).toContain("Guests/dataset.json");
+    for (const path of [...imported, ...made]) {
+      await expect.poll(() => recorded(path), { timeout: 60_000 }).toBeGreaterThan(0);
+    }
     await writeFile(join(gate, "go"), "");
     const reply = room.getByTestId("chats-lane-message").filter({ hasText: REPORT });
     await expect(reply).toHaveCount(1);
@@ -412,6 +478,7 @@ test("Undo run leaves out the person's own saves made just before and during the
       "notes/during.txt",
       "notes/sketch.excalidraw",
       "notes/images/dot.png",
+      ...imported,
     ]) {
       await expect(source(path, 0)).toContainText("Sam");
     }

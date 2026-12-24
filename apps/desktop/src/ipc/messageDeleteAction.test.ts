@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { createMessageDeleteAction, MESSAGE_DELETE_SHARE_VIEW } from "./messageDeleteAction";
 import { messageDeleteOperations } from "./messageDeleteOperations";
 import { operationBridge, registerOperations } from "./operationTable";
+import { deferred } from "../testing/deferred";
 
 type Credentials = { userId: string; token: string };
 const json = (body: unknown) =>
@@ -50,7 +51,7 @@ function harness(options: { shareView?: unknown } = {}) {
   const bridge = operationBridge(messageDeleteOperations, (channel, payload) =>
     listeners.get(channel)!({}, payload),
   );
-  return { bridge, relay, serverAnswered };
+  return { bridge, deleteMessage, workspace, relay, remote, serverAnswered };
 }
 
 const ask = { workspaceId: "ws-1", threadId: "t-1", messageId: "m-1" };
@@ -77,6 +78,27 @@ describe("message delete", () => {
       },
     });
     await expect(h.bridge.deleteMessage(ask)).rejects.toThrow(MESSAGE_DELETE_SHARE_VIEW);
+    expect(h.relay).not.toHaveBeenCalled();
+  });
+
+  it("checks the delete again once the server session is ready, before asking the relay", async () => {
+    const h = harness();
+    const ready = deferred<Awaited<ReturnType<typeof h.remote>>>();
+    h.remote.mockReturnValueOnce(ready.promise);
+    let allowed = true;
+    const beforeSend = vi.fn(() => {
+      if (!allowed) throw new Error("Not now.");
+    });
+    const pending = h.deleteMessage(
+      { workspace: h.workspace, assertCurrent: () => {} },
+      { threadId: "t-1", messageId: "m-1" },
+      { beforeSend },
+    );
+    await vi.waitFor(() => expect(h.remote).toHaveBeenCalled());
+    allowed = false;
+    ready.resolve({ credentials: { userId: "owner", token: "secret" }, credentialGeneration: 1 });
+    await expect(pending).rejects.toThrow("Not now.");
+    expect(beforeSend).toHaveBeenCalledOnce();
     expect(h.relay).not.toHaveBeenCalled();
   });
 });

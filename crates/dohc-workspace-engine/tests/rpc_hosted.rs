@@ -145,6 +145,39 @@ impl HostedRelay {
         );
     }
 
+    fn delete(
+        &mut self,
+        origin: &str,
+        seq: i64,
+        object_id: &str,
+        path: &str,
+        text: &str,
+        before_moment_id: &str,
+    ) {
+        let sha256 = hex_sha256(text.as_bytes());
+        self.write(
+            origin,
+            seq,
+            object_id,
+            path,
+            text,
+            json!({
+                "operation": "delete",
+                "payloadBeforeBlobSha256": sha256,
+                "payloadBeforePath": path,
+                "beforePresent": "present",
+                "beforeObjectId": object_id,
+                "beforeVersionId": "main",
+                "beforePath": path,
+                "beforeBlobSha256": sha256,
+                "beforeContentKind": "text",
+                "beforeUpdatedAtMs": 1_500,
+                "beforeLatestMomentId": before_moment_id,
+                "beforeMetadata": {"origin": "sync"}
+            }),
+        );
+    }
+
     /// An ordinary rich document Y.Doc `update` of `object_id` at `path` on
     /// `lineage`, with its bytes on the relay. A base names its own lineage.
     fn ydoc(
@@ -856,6 +889,109 @@ async fn a_departed_document_parks_and_frees_its_file_for_its_replacement() {
         )
         .expect("count");
     assert_eq!((objects, heads, conflicts), (1, 0, 0));
+}
+
+fn head_path(scratch: &ScratchDir, object_id: &str) -> Option<String> {
+    let conn = Connection::open(engine_db_path(scratch).expect("db path")).expect("open db");
+    conn.query_row(
+        "SELECT path FROM snapshots WHERE workspace_id=?1 AND object_id=?2",
+        [WORKSPACE, object_id],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
+fn disk(root: &std::path::Path) -> (BTreeMap<String, String>, Vec<String>) {
+    fn walk(
+        root: &std::path::Path,
+        dir: &std::path::Path,
+        files: &mut BTreeMap<String, String>,
+        empty: &mut Vec<String>,
+    ) {
+        let relative = |path: &std::path::Path| {
+            path.strip_prefix(root)
+                .expect("under the root")
+                .to_string_lossy()
+                .replace('\\', "/")
+        };
+        let mut any = false;
+        for entry in std::fs::read_dir(dir).expect("read folder") {
+            let path = entry.expect("entry").path();
+            any = true;
+            if dir == root && relative(&path).starts_with('.') {
+                continue;
+            }
+            if std::fs::symlink_metadata(&path).expect("metadata").is_dir() {
+                walk(root, &path, files, empty);
+            } else {
+                files.insert(
+                    relative(&path),
+                    std::fs::read_to_string(&path).expect("text"),
+                );
+            }
+        }
+        if !any {
+            empty.push(relative(dir));
+        }
+    }
+    let (mut files, mut empty) = (BTreeMap::new(), Vec::new());
+    walk(root, root, &mut files, &mut empty);
+    empty.sort();
+    (files, empty)
+}
+
+async fn reopen(host: Host, scratch: &ScratchDir, relay: &FakeRelay) -> Host {
+    let mut host = host;
+    host.call("workspace.close", json!({})).await;
+    drop(host);
+    let transport = InProcessTransport::new(Arc::new(hosted_service()));
+    let handle = open_workspace(&transport, scratch, relay).await;
+    Host {
+        transport,
+        handle,
+        id: 1,
+    }
+}
+
+/// The host applies the deletion of `x.md` and closes before materializing
+/// it, then `doc-x` leaves the scope. `doc-x` has no heads for parking to
+/// check, so parking finishes the deletion first. Otherwise `x.md` stays on
+/// disk with no document.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deletion_applied_before_a_restart_lands_when_its_document_parks() {
+    let mut relay = HostedRelay::default();
+    relay.log.push(json!({
+        "relaySeq": 1, "workspaceId": WORKSPACE, "originId": "owner", "originSeq": 0,
+        "opKind": "workspace.init", "payload": {}, "recordedAtMs": 1_001,
+    }));
+    relay.create("owner", 1, "doc-x", "x.md", "hosted x");
+    relay.share("doc-x", "x.md");
+    let relay = FakeRelay::start(relay);
+    let scratch = ScratchDir::new().expect("scratch");
+    let transport = InProcessTransport::new(Arc::new(hosted_service()));
+    let handle = open_workspace(&transport, &scratch, &relay).await;
+    let mut host = Host {
+        transport,
+        handle,
+        id: 1,
+    };
+    host.create().await;
+    host.sync().await;
+    let x = BTreeMap::from([("x.md".to_owned(), "hosted x".to_owned())]);
+    assert_eq!(disk(scratch.path()), (x.clone(), vec![]));
+
+    relay
+        .relay()
+        .delete("owner", 2, "doc-x", "x.md", "hosted x", "moment-owner-1");
+    assert!(host.pull().await["pendingCursor"].is_object());
+    assert_eq!(head_path(&scratch, "doc-x"), None, "the deletion applied");
+    assert_eq!(disk(scratch.path()), (x, vec![]), "and never landed");
+    host = reopen(host, &scratch, &relay).await;
+
+    relay.relay().unshare("doc-x");
+    host.sync().await;
+    assert_eq!(document_state(&scratch, "doc-x").as_deref(), Some("parked"));
+    assert_eq!(disk(scratch.path()), (BTreeMap::new(), vec![]));
 }
 
 /// The session host as it runs: a configured live host whose own connection

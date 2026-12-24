@@ -1096,3 +1096,101 @@ test("@canvas-cutover @canvas-cutover-shares a received Edit share is read-only 
     await cleanupDesktopWorkspace(owner, ownerTemp);
   }
 });
+
+test("@canvas-cutover @canvas-cutover-shares asks before pasting into an open canvas that has just been shared", async () => {
+  test.setTimeout(300_000);
+  const temp = await createTempWorkspace();
+  let relay: SyncRelayHandle | null = null;
+  let desktop: LaunchedDesktopApp | null = null;
+  const OWNER = "e2e-synced-save-owner";
+  const WS = "synced-save-owner";
+  try {
+    await seedWorkspaceManifest(temp, WS);
+    relay = await spawnSyncRelay({
+      dbPath: join(temp.baseDir, "relay", "relay.sqlite"),
+      linkBoundary: {
+        linkKey: randomBytes(32).toString("base64url"),
+        relayExchangeKey: randomBytes(32).toString("base64url"),
+        publicViewerOrigin: "http://127.0.0.1:4199",
+      },
+    });
+    await claimRelayWorkspace({ baseUrl: relay.baseUrl, token: `test:${OWNER}`, workspaceId: WS });
+    await seedWorkspaceRegistry(temp, [
+      {
+        workspaceId: WS,
+        rootPath: temp.rootPath,
+        remote: { serverUrl: relay.baseUrl, ownerUserId: OWNER },
+      },
+    ]);
+    await seedCloudCredentials(temp, {
+      serverUrl: relay.baseUrl,
+      relayUrl: relay.baseUrl,
+      email: `${OWNER}@dohc.test`,
+      userId: OWNER,
+      token: `test:${OWNER}`,
+    });
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { page } = desktop;
+    await openWorkspaceFromFirstRun(page, temp);
+    await expect
+      .poll(
+        () =>
+          page.evaluate(async (workspaceId) => {
+            const status = await (
+              window as unknown as { dohcDesktop: Bridge }
+            ).dohcDesktop.getSyncStatus({ workspaceId });
+            return status.state === "synced" && status.lastSyncedAtMs != null;
+          }, WS),
+        { timeout: 60_000 },
+      )
+      .toBe(true);
+    const title = await createCanvas(page);
+    const canvas = page.locator("[data-current-canvas]");
+    const paste = () =>
+      canvas.locator(".cv-stage").evaluate((stage) => {
+        const clipboardData = new DataTransfer();
+        clipboardData.setData("text/plain", "Label $a_b$");
+        stage.dispatchEvent(
+          new ClipboardEvent("paste", { clipboardData, bubbles: true, cancelable: true }),
+        );
+      });
+    await paste();
+    await expect(page.getByTestId("markdown-editor")).toContainText("Label $a_b$");
+
+    // Sharing the open canvas changes who can see a paste without changing the layout.
+    const folder = "canvas-" + (await canvas.getAttribute("data-current-canvas"));
+    await waitForCliEndpoint(temp.homeDir);
+    await runDohcCli(temp, [
+      "--json",
+      "share",
+      "canvas",
+      title,
+      "--to",
+      "e2e-synced-reader@dohc.test",
+    ]);
+    await expect
+      .poll(() =>
+        page.evaluate(
+          async ({ workspaceId, folder }) => {
+            const { channels } = await (
+              window as unknown as { dohcDesktop: Bridge }
+            ).dohcDesktop.listChatChannels({
+              workspaceId,
+              localOnly: true,
+              omitFileThreads: true,
+            });
+            return channels.find((channel) => channel.folderPath === folder)?.fileLinks?.kind;
+          },
+          { workspaceId: WS, folder },
+        ),
+      )
+      .toBe("shared");
+    await paste();
+    const confirm = page.getByRole("dialog", { name: /Paste into/ });
+    await confirm.getByRole("button", { name: "Cancel" }).click();
+    await expect(page.getByTestId("markdown-editor")).toHaveCount(1);
+  } finally {
+    await relay?.stop();
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});

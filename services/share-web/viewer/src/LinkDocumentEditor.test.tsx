@@ -150,3 +150,25 @@ it("retains a quarantined draft after access loss, including updates rejected be
   await click("Discard draft and continue");
   expect(onClose).toHaveBeenCalledOnce();
 });
+
+it("requires explicit discard before opening a fresh session and never replays the held draft", async () => {
+  const first = fixture(),
+    next = fixture();
+  vi.mocked(openLinkDocument)
+    .mockResolvedValueOnce(first.session)
+    .mockResolvedValueOnce(next.session);
+  await render(true);
+  await settle(() => container.querySelector('[role="textbox"]') !== null);
+  await act(async () => first.update({ status: "quarantined", pendingUpdates: 1 }));
+  await click("Open current file");
+  expect(openLinkDocument).toHaveBeenCalledTimes(1);
+  await click("Discard draft and continue");
+  await settle(() => next.session.reconnect.mock.calls.length === 1);
+  expect(first.session.close).toHaveBeenCalled();
+  expect(next.session.doc).not.toBe(first.session.doc);
+  expect(openLinkDocument).toHaveBeenLastCalledWith(
+    "abcdefghijkl",
+    "docs/a.md",
+    expect.any(AbortSignal),
+  );
+});

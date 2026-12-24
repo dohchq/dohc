@@ -104,6 +104,21 @@ describe("a draft", () => {
     expect(shown(again, me, "home", "other")).toBe("Other\n\nNew");
   });
 
+  it("stays when a screen that drew it never came up", async () => {
+    const drafts = run();
+    await drafts.load(me);
+    composer(chat(drafts)).onText?.("Hello");
+    await saved();
+    const again = await relaunch();
+    expect(shown(again)).toBe("Hello");
+    // The composer draws, and its field reports the draft it shows, as the native one does.
+    const field = chat(again);
+    composer(field).onText?.("Hello");
+    composer(field).onText?.("Hello again");
+    await saved();
+    expect(rows()).toEqual([{ account_id: "a", text: "Hello again" }]);
+  });
+
   it("is written once the phone can, and counted as unknown until it can be read", async () => {
     disk.failReads = /message_drafts/;
     const drafts = run();

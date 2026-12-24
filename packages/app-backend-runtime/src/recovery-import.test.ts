@@ -174,10 +174,13 @@ async function fixture(large = false, mutable = false) {
     head = result.event.cursor;
     return result.event;
   }
-  async function migrate() {
+  async function migrate(
+    approvalAgent?: import("@dohc/security-contract/approval-provenance").ApprovalAgent,
+  ) {
     const operationSource = source + "\n// revision two",
       next = describeDatasetRevision({ definition, revision: 2, schemaSql, operationSource });
     head = journal.transitionCheckpoint({
+      approvalAgent,
       expected: head,
       hostEpoch: "host",
       approvedRevisionHash: next.revisionSha256,
@@ -888,6 +891,34 @@ it("preserves cancelled retry tombstones through recovery and rejects their reus
         .attempt,
     ).not.toBeNull();
     expect(t.transaction(() => cancelDatasetAttempt(t.db, f.scope, reference))).toBe(0);
+  } finally {
+    await valid.dispose();
+  }
+});
+
+it("preserves agent-declared approval history through export and recovery installation", async () => {
+  const f = await fixture(),
+    agent = { kind: "agent" as const, label: "Builder", labelSource: "agent-declared" as const };
+  await f.migrate(agent);
+  const valid = await validateDatasetRecovery({ staged: await f.stage(), authorize: f.authorize }),
+    t = target(f);
+  try {
+    await t.installer.install(
+      {},
+      {
+        transferId: "provenance-transfer",
+        manifestSha256: recoveryManifestSha256(valid.manifest, limits),
+        recovery: valid,
+        authorize: f.authorize,
+      },
+    );
+    const exported = t.journal.exportPage({
+      scope: f.scope,
+      through: f.head(),
+      afterRevision: -1,
+      authorize: f.authorize,
+    });
+    expect(exported[1]).toMatchObject({ kind: "checkpoint", approvalAgent: agent });
   } finally {
     await valid.dispose();
   }

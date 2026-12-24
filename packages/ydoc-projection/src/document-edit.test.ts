@@ -145,6 +145,14 @@ describe("an edit merged with a person typing", () => {
       "Intro.\n\nLast paragraph.\n\n## Added\n\nBy the agent. Still typing.\n",
     ]).toContain(merged);
   });
+
+  test("keeps the person text when the agent splits their paragraph", () => {
+    const merged = merge("Budget: 400 dollars", 0, " PERSON", {
+      find: "Budget: 400 dollars",
+      replacement: "Budget:\n\n400 dollars",
+    });
+    expect(merged).toBe("Budget:\n\n400 dollars PERSON\n");
+  });
 });
 
 describe("an edit to a note whose body is one sequence", () => {
@@ -304,6 +312,26 @@ describe("an edit to a note whose body is one sequence", () => {
     ],
   ])("refuses an edit that %s and says what to do instead", (_case, markdown, edit, said) => {
     expect(() => documentEditUpdate(state(sequenceNote(markdown)), edit, open)).toThrow(said);
+  });
+
+  test("keeps a peer's edit to a cell that an edit to parts of several cells would retype", () => {
+    const COLUMNS = "| col1  | col2 | col3  |\n| ----- | ---- | ----- |\n| alpha | beta | gamma |";
+    for (const [peer, expected] of [
+      [
+        { find: "beta", replacement: "BEta" },
+        "| col1  | col2 | col3  |\n| ----- | ---- | ----- |\n| alpha | BEta | gamma |\n",
+      ],
+      [
+        { find: "beta", replacement: "bXeta" },
+        "| col1  | col2  | col3  |\n| ----- | ----- | ----- |\n| alpha | bXeta | gamma |\n",
+      ],
+    ] as const) {
+      const doc = sequenceNote(COLUMNS);
+      const agent = () =>
+        documentEditUpdate(state(doc), { find: "ta | gam", replacement: "TA | GAM" }, open);
+      expect(agent).toThrow("editing parts of several table cells");
+      expect(markdownOf(editedNote(doc, peer))).toBe(expected);
+    }
   });
 
   test("refuses formatting a note can't hold together, and keeps bold around inline items", () => {

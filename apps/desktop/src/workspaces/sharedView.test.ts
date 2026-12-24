@@ -1068,6 +1068,18 @@ describe("a shared view refresh that stops partway", () => {
     expect(await share.disk(ONE)).toBe("one-A");
   });
 
+  it("saves an edit to a file the owner deleted when access narrows", async () => {
+    const share = await stoppedShare();
+    share.relay.addDelete(TWO);
+    failRenameToPathOnce = { path: share.record(PENDING), error: new Error("stopped") };
+    await share.refresh();
+    await writeFile(share.file(TWO), "my edit");
+
+    await share.capture({ preservedPaths: null });
+    expect(await share.stored(TWO)).toBe("my edit");
+    expect(await share.disk(TWO)).toBe("my edit");
+  });
+
   it("keeps the recipient's own file at a new path", async () => {
     const share = await stoppedShare();
     const path = "docs/new.md";
