@@ -665,6 +665,7 @@ export function createWorkspaceActivity(
         }, options.folderCheckMs ?? 2_000);
         timer.unref?.();
       };
+      let openedEarly = false;
       entry.handle = options.observationFor(workspace, {
         facts(facts) {
           if (state.entry !== entry && state.entry !== null) return;
@@ -721,9 +722,12 @@ export function createWorkspaceActivity(
         },
         healthChanged(healthy, wasHealthy) {
           if (state.entry !== entry) return;
-          if (!healthy && wasHealthy) {
+          // The baseline takes in changes made before it without a notice, so a
+          // file list read earlier can lack them. Windows read theirs again.
+          if (healthy ? openedEarly : wasHealthy) {
             notify({ workspaceId: workspace.workspaceId, pathSetChanged: true });
           }
+          if (healthy) openedEarly = false;
         },
       });
       checkFolderLater();
@@ -736,13 +740,11 @@ export function createWorkspaceActivity(
       entry.capture?.start();
       // Data-ready means the engine's observation baseline exists.
       let readyTimer: ReturnType<typeof setTimeout> | undefined;
-      let openedEarly = false;
       try {
         await Promise.race([
           entry.handle.ready,
           new Promise<void>((resolve) => {
             readyTimer = setTimeout(() => {
-              openedEarly = true;
               resolve();
             }, 5_000);
           }),
@@ -751,13 +753,8 @@ export function createWorkspaceActivity(
         if (readyTimer) clearTimeout(readyTimer);
       }
       if (state.entry !== entry) return statusFor(workspace, state);
-      // The baseline takes in changes made before it without a notice, so a
-      // file list read earlier can lack them. Windows read theirs again.
-      if (openedEarly)
-        void entry.handle.ready.then(() => {
-          if (state.entry === entry)
-            notify({ workspaceId: workspace.workspaceId, pathSetChanged: true });
-        });
+      // `ready` also ends on a failed first read, before there is a baseline.
+      openedEarly = entry.handle.isHealthy?.() === false;
       const engine = options.engineFor?.(workspace, entry.capture) ?? null;
       if (engine) {
         entry.engine = engine;

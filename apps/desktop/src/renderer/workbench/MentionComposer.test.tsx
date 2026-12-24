@@ -20,7 +20,7 @@ const candidates: MentionCandidate[] = [
 ];
 
 function Harness(props: {
-  fileCandidates?: { path: string; label: string; readPath?: string }[];
+  fileCandidates?: { path: string; label: string; readPath?: string }[] | null;
   onSend?: () => void;
   onRosterPick?: (pick: import("../offers/agentAddressed").AgentRosterPick | null) => void;
   onEscape?: () => void;
@@ -37,7 +37,11 @@ function Harness(props: {
       placeholder="Write a message…"
       sendLabel="Send message"
       candidates={candidates}
-      fileCandidates={props.fileCandidates ?? [{ path: "docs/plan.md", label: "Plan" }]}
+      fileCandidates={
+        props.fileCandidates === undefined
+          ? [{ path: "docs/plan.md", label: "Plan" }]
+          : props.fileCandidates
+      }
       {...(props.loadFileHeadings ? { loadFileHeadings: props.loadFileHeadings } : {})}
       onRosterPick={props.onRosterPick}
       onChange={setValue}
@@ -105,6 +109,20 @@ describe("MentionComposer autocomplete", () => {
     expect(composer.value).toBe("hey @ag");
     expect(onSend).not.toHaveBeenCalled();
     expect(screen.queryByTestId("chats-mention-menu")).not.toBeNull();
+  });
+
+  it("says files are loading until they are read, and still sends on Enter", async () => {
+    const onSend = vi.fn();
+    const view = render(<Harness fileCandidates={null} onSend={onSend} />);
+    const composer = screen.getByTestId("chats-composer") as HTMLTextAreaElement;
+    await userEvent.type(composer, "see @plan");
+    expect((await screen.findByTestId("chats-mention-menu")).textContent).toBe("Loading files…");
+    fireEvent.keyDown(composer, { key: "ArrowDown" });
+    fireEvent.keyDown(composer, { key: "Enter" });
+    expect(onSend).toHaveBeenCalledOnce();
+    view.rerender(<Harness onSend={onSend} />);
+    expect(await screen.findByTestId("chats-file-mention-option")).toBeTruthy();
+    expect(screen.queryByText("Loading files…")).toBeNull();
   });
 
   it("links a joined Group's file by the Group's path and reads headings from this workspace's copy", async () => {

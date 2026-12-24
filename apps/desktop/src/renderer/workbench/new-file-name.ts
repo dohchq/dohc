@@ -1,5 +1,6 @@
 import { FILE_KIND_RECORDS, fileKindForPath } from "@dohc/workspace-contracts/kinds";
 import { validateUserMaterializePath } from "@dohc/workspace-contracts/workspace-paths";
+import { bridge } from "../bridge";
 
 const PAGE_NAME_LIMIT = 120;
 
@@ -47,6 +48,17 @@ export function nextPagePath(
       );
     const path = `${prefix}${name ?? "Untitled"}${ending}`;
     if (!occupied.has(path.toLowerCase())) return path;
+  }
+}
+
+// Whether a file holds this path, asked of the disk while the home's own list
+// of files is still being read. A failed look says no: creating the file
+// refuses a path that is taken.
+export async function pagePathTaken(workspaceId: string, filePath: string): Promise<boolean> {
+  try {
+    return (await bridge().listWorkspaceFiles({ workspaceId, filePath })).files.length > 0;
+  } catch {
+    return false;
   }
 }
 

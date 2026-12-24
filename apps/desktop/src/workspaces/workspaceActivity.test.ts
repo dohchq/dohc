@@ -1267,18 +1267,27 @@ describe("workspaceActivity cloud sync nudge", () => {
     vi.useFakeTimers();
     try {
       const notify = vi.fn();
-      let land!: () => void;
-      const ready = new Promise<void>((resolve) => (land = resolve));
+      let readFailed!: () => void;
+      const ready = new Promise<void>((resolve) => (readFailed = resolve));
+      let healthy = false;
+      let callbacks!: WorkspaceObservationCallbacks;
       const activity = createPhysicalWorkspaceActivity(notify, {
-        observationFor: (...input) => ({ ...idleObservation(...input), ready }),
+        observationFor: (target, observed) => {
+          callbacks = observed;
+          return { ...idleObservation(target, observed), ready, isHealthy: () => healthy };
+        },
       });
       const state = new WorkspaceActivityState();
       const opening = activity.open(workspace(), state);
       await vi.advanceTimersByTimeAsync(5_000);
       await opening;
       notify.mockClear();
-      land();
+      // A first read that fails ends the wait without a baseline.
+      readFailed();
       await vi.advanceTimersByTimeAsync(0);
+      expect(notify).not.toHaveBeenCalled();
+      healthy = true;
+      callbacks.healthChanged?.(true, false);
       expect(notify).toHaveBeenCalledExactlyOnceWith({
         workspaceId: "activity-test",
         pathSetChanged: true,

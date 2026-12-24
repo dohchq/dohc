@@ -4,7 +4,7 @@ import type { WorkspaceFileEntry } from "../../ipc/bridgeContract";
 import { shouldRecheckShareAccess, withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import type { NewRecordOptions } from "../CollectionPage";
-import { nextPagePath, pageFileStem } from "../workbench/new-file-name";
+import { nextPagePath, pageFileStem, pagePathTaken } from "../workbench/new-file-name";
 
 export function documentCollectionFolder(path: string): string | null {
   if (!path.endsWith("/collection.yaml")) return null;
@@ -16,6 +16,8 @@ export function useCreateCollectionRecord(params: {
   workspaceId: string;
   files: readonly WorkspaceFileEntry[];
   folders?: readonly string[];
+  // The home's files are still being read, so `files` can't say which names are taken.
+  filesPending?: boolean;
   onOpenPath: (path: string) => void;
   onRefreshFiles?: () => unknown;
   report: (fallback: string, error: unknown, retry?: (() => void) | null) => void;
@@ -28,6 +30,7 @@ export function useCreateCollectionRecord(params: {
     workspaceId,
     files,
     folders,
+    filesPending = false,
     onOpenPath,
     onRefreshFiles,
     report,
@@ -69,15 +72,23 @@ export function useCreateCollectionRecord(params: {
       options: NewRecordOptions = {},
     ) => {
       const platform = bridge().platform;
-      const occupied = new Set(
-        [...files.map((file) => file.path), ...(folders ?? []), ...pendingRecordPaths.current].map(
-          (entry) => entry.toLowerCase(),
-        ),
-      );
       const stem = options.title === undefined ? "Untitled" : pageFileStem(options.title, platform);
-      const reservedPath = nextPagePath(collectionPath, stem, occupied, platform);
+      const reserve = () => {
+        const occupied = new Set(
+          [
+            ...files.map((file) => file.path),
+            ...(folders ?? []),
+            ...pendingRecordPaths.current,
+          ].map((entry) => entry.toLowerCase()),
+        );
+        const path = nextPagePath(collectionPath, stem, occupied, platform);
+        pendingRecordPaths.current.add(path);
+        return path;
+      };
+      let reservedPath = reserve();
+      while (filesPending && (await pagePathTaken(workspaceId, reservedPath)))
+        reservedPath = reserve();
       const name = reservedPath.slice(collectionPath ? collectionPath.length + 1 : 0, -3);
-      pendingRecordPaths.current.add(reservedPath);
       let made = false;
       const moved = () => !mountedRef.current;
 
@@ -202,7 +213,7 @@ export function useCreateCollectionRecord(params: {
         if (!made) pendingRecordPaths.current.delete(reservedPath);
       }
     },
-    [files, folders, isShareView, onOpenPath, onRefreshFiles, report, workspaceId],
+    [files, folders, filesPending, isShareView, onOpenPath, onRefreshFiles, report, workspaceId],
   );
 
   return create;

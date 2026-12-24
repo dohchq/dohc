@@ -83,7 +83,7 @@ export function ChatLane(props: {
   // The host's last reads, so an unchanged Room opened again reads nothing more.
   reads?: ChatThreadReads;
   mentionCandidates: readonly MentionCandidate[];
-  fileCandidates?: readonly FileMentionCandidate[];
+  fileCandidates?: readonly FileMentionCandidate[] | null;
   onAddFiles?: AddMessageFiles;
   onOpenPath?: (path: string, headingAnchor?: string) => void;
   onError: (message: string, cause?: unknown, retry?: () => void) => void;

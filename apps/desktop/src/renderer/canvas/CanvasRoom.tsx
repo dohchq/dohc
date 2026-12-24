@@ -374,10 +374,12 @@ const Room = memo(function Room({
   const mentions = useMemo(() => (shared ? [] : agentMentionCandidates(local)), [local, shared]);
   const files = useMemo(
     () =>
-      ctx.files
-        .filter((entry) => entry.kind === "file" && !entry.path.endsWith("/canvas.dohc.json"))
-        .map(({ path }) => ({ path, label: basenameOf(path).replace(/\.md$/i, "") })),
-    [ctx.files],
+      ctx.filesPending
+        ? null
+        : ctx.files
+            .filter((entry) => entry.kind === "file" && !entry.path.endsWith("/canvas.dohc.json"))
+            .map(({ path }) => ({ path, label: basenameOf(path).replace(/\.md$/i, "") })),
+    [ctx.files, ctx.filesPending],
   );
   const add = useMemo(
     () =>

@@ -234,7 +234,8 @@ export function MentionComposer(props: {
   candidates: readonly MentionCandidate[];
   // A composer with no one to mention, such as a direct message's, offers no Mention button.
   noMentions?: boolean;
-  fileCandidates?: readonly FileMentionCandidate[];
+  // Null while the files are still being read.
+  fileCandidates?: readonly FileMentionCandidate[] | null;
   loadFileHeadings?: (path: string) => Promise<readonly WorkspaceHeadingRecord[]>;
   onAddFiles?: AddMessageFiles;
   backgroundDraft?: TextDraft;
@@ -403,7 +404,8 @@ export function MentionComposer(props: {
     () => (menuOpen && !active ? activeCatalogQuery(text, caret) : null),
     [active, caret, menuOpen, text],
   );
-  const hasFiles = (props.fileCandidates?.length ?? 0) > 0;
+  const readingFiles = props.fileCandidates === null;
+  const hasFiles = readingFiles || (props.fileCandidates?.length ?? 0) > 0;
   const offersPoll = props.onPollChange !== undefined;
   const catalogRows = useMemo(
     () =>
@@ -436,7 +438,9 @@ export function MentionComposer(props: {
       ? catalogRows.length
       : matches.length + fileMatches.length;
   const showMenu =
-    fileStage !== null || ((active !== null || catalogQuery !== null) && menuLength > 0);
+    fileStage !== null ||
+    (active !== null && readingFiles) ||
+    ((active !== null || catalogQuery !== null) && menuLength > 0);
 
   const menuRef = useRef<HTMLUListElement | null>(null);
   const formRef = useRef<HTMLFormElement | null>(null);
@@ -501,7 +505,7 @@ export function MentionComposer(props: {
   const fileLoading = fileStage?.loading ?? false;
   useLayoutEffect(() => {
     placeMenu.current?.();
-  }, [menuLength, fileLoading]);
+  }, [menuLength, fileLoading, readingFiles]);
 
   useLayoutEffect(() => {
     if (!highlightFileOnOpen.current || pendingCaret.current !== null || !active) return;
@@ -726,17 +730,19 @@ export function MentionComposer(props: {
           setMenuOpen(false);
           return;
         }
-        if (event.key === "ArrowDown") {
+        // With only the loading row there is nothing to pick, and Enter sends.
+        const canPick = menuLength > 0;
+        if (canPick && event.key === "ArrowDown") {
           event.preventDefault();
           setHighlight((value) => (value + 1) % menuLength);
           return;
         }
-        if (event.key === "ArrowUp") {
+        if (canPick && event.key === "ArrowUp") {
           event.preventDefault();
           setHighlight((value) => (value - 1 + menuLength) % menuLength);
           return;
         }
-        if (event.key === "Enter" || event.key === "Tab") {
+        if (canPick && (event.key === "Enter" || event.key === "Tab")) {
           event.preventDefault();
           const index = Math.min(highlight, menuLength - 1);
           if (fileStage) {
@@ -815,15 +821,16 @@ export function MentionComposer(props: {
     if (movedPointer(event) && index !== boundedHighlight) setHighlight(index);
   };
   const { placement: menuPlacement, ...menuBox } = menuPosition;
-  const activeDescendant = !showMenu
-    ? undefined
-    : fileStage
-      ? `${listboxId}-file-section-${boundedHighlight}`
-      : catalogQuery
-        ? `${listboxId}-catalog-${catalogRows[boundedHighlight]}`
-        : boundedHighlight < matches.length
-          ? `${listboxId}-${matches[boundedHighlight]?.id}`
-          : `${listboxId}-file-${boundedHighlight - matches.length}`;
+  const activeDescendant =
+    !showMenu || menuLength === 0
+      ? undefined
+      : fileStage
+        ? `${listboxId}-file-section-${boundedHighlight}`
+        : catalogQuery
+          ? `${listboxId}-catalog-${catalogRows[boundedHighlight]}`
+          : boundedHighlight < matches.length
+            ? `${listboxId}-${matches[boundedHighlight]?.id}`
+            : `${listboxId}-file-${boundedHighlight - matches.length}`;
 
   const insertAtCaret = (insert: string) => {
     const node = textareaRef.current;
@@ -1215,6 +1222,11 @@ export function MentionComposer(props: {
                   </li>
                 );
               })}
+              {readingFiles ? (
+                <li role="presentation" className="px-2 py-1.5">
+                  <PendingState label="Loading files…" />
+                </li>
+              ) : null}
             </>
           )}
         </ul>

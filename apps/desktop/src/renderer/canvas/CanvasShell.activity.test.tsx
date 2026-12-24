@@ -55,7 +55,7 @@ afterEach(() => {
 async function openHome(
   cards: Card[] = [],
   firstLookupError?: Error,
-  held: { lookup?: Promise<void>; walk?: Promise<void> } = {},
+  held: { lookup?: Promise<void>; walk?: Promise<void>; file?: Promise<void> } = {},
 ) {
   const layouts = ["Fair", "Shop", "Notes"].map((title, index) => ({
     ...newCanvas(title),
@@ -92,8 +92,10 @@ async function openHome(
       })),
     }),
     listWorkspaceFiles: async ({ filePath }: { filePath?: string }) => {
-      if (filePath !== undefined)
+      if (filePath !== undefined) {
+        await held.file;
         return { files: texts.has(filePath) ? [{ path: filePath, kind: "file" }] : [] };
+      }
       reads.listings += 1;
       const listing = await cache.list({
         workspaceId: HOME.workspaceId,
@@ -101,8 +103,10 @@ async function openHome(
         allowCached: true,
         load: async () => {
           reads.walks += 1;
+          // A walk can pass a folder before a file lands in it.
+          const files = [...texts.keys()].map((path) => ({ path, kind: "file" as const }));
           await held.walk;
-          return { files: [...texts.keys()].map((path) => ({ path, kind: "file" })), folders: [] };
+          return { files, folders: [] };
         },
       });
       return { ...listing, visibility: { status: "ready", rules: [] } };
@@ -345,6 +349,16 @@ it("opens on its canvases while the home's files are read, and calls nothing mis
   fireEvent.click(screen.getByRole("button", { name: "All canvases" }));
   expect(screen.getByText(/^Can’t open 1 canvas\b/)).toBeTruthy();
   expect(await home.after(() => undefined)).toMatchObject({ walks: 0 });
+});
+
+it("offers Draw once it knows whether the canvas has a drawing, without the home's other files", async () => {
+  let found = () => {};
+  const file = new Promise<void>((resolve) => (found = resolve));
+  const home = await openHome([], undefined, { walk: new Promise(() => {}), file });
+  const draw = () => screen.getByRole<HTMLButtonElement>("button", { name: "Draw on canvas" });
+  expect(draw().disabled).toBe(true);
+  await home.after(found);
+  expect(draw().disabled).toBe(false);
 });
 
 it("rereads every layout and the listing after a sync pass that may have changed files", async () => {

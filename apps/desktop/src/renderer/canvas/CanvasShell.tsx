@@ -8,6 +8,7 @@ import {
   useEffectEvent,
   useLayoutEffect,
   useMemo,
+  useReducer,
   useRef,
   useState,
   type Dispatch,
@@ -966,7 +967,6 @@ function Desk({
   }, [localKey, pendingPlan]);
   const existing = useWorkspaceQuery(session, {
     key: "files",
-    manual: !!initial.files,
     load: () => bridge().listWorkspaceFiles({ workspaceId, allowCached: true }),
   });
   const [sourcesChanging, setSourcesChanging] = useState(false);
@@ -979,10 +979,21 @@ function Desk({
   // it from ever ending.
   const firstRead = useRef({ running: filesPending, again: false });
   const { retry: readFiles } = existing;
+  const [inkLooks, lookForInk] = useReducer((looks: number) => looks + 1, 0);
   const refresh = useCallback(async () => {
-    if (firstRead.current.running) firstRead.current.again = true;
-    else await readFiles();
+    if (!firstRead.current.running) return readFiles();
+    firstRead.current.again = true;
+    lookForInk();
   }, [readFiles]);
+  const canvasesListed = useRef(!filesPending);
+  useLayoutEffect(() => {
+    if (canvasesListed.current || !listed) return;
+    // The read that follows can name a canvas added during this one.
+    canvasesListed.current = !firstRead.current.again;
+    // The canvas being made has its marker before its Room.
+    const making = inFlight.current ? creatingPlan.current?.id : undefined;
+    addListed(listedCanvases(listed.files).filter((canvas) => canvas !== making));
+  }, [listed, addListed]);
   useLayoutEffect(() => {
     const first = firstRead.current;
     first.running = filesPending && !existing.error;
@@ -995,14 +1006,6 @@ function Desk({
     else if (existing.error)
       report("Couldn’t read the files in this home.", existing.error, readFiles, FILES_UNREAD);
   }, [filesPending, existing.error]);
-  const canvasesListed = useRef(!filesPending);
-  useLayoutEffect(() => {
-    if (canvasesListed.current || !listed) return;
-    canvasesListed.current = true;
-    // The canvas being made has its marker before its Room.
-    const making = inFlight.current ? creatingPlan.current?.id : undefined;
-    addListed(listedCanvases(listed.files).filter((canvas) => canvas !== making));
-  }, [listed, addListed]);
   // An unavailable canvas may use the field, and only the files name them all.
   useFieldRemovalBlocker(() => filesPending || !!creatingPlan.current || !!appEdits.pending.size);
   // Content-only saves trigger a fresh listing IPC; keep array identities when nothing changed.
@@ -2215,7 +2218,7 @@ function Desk({
   );
   // While the files are read, the canvas shown looks up its drawing by name.
   const inkFile = useWorkspaceQuery(session, {
-    key: "ink:" + (filesPending ? path : ""),
+    key: "ink:" + (filesPending ? `${inkLooks}:${path}` : ""),
     manual: !filesPending || !path,
     load: async () => ({
       path: path!,
@@ -2934,6 +2937,7 @@ function Desk({
               aria-label="Draw on canvas"
               title="Draw on canvas"
               aria-pressed={drawing === id}
+              disabled={!path || hasInk(path) === undefined}
               onClick={() => setDrawing(drawing === id ? undefined : id)}
             >
               <PenLine size={16} />

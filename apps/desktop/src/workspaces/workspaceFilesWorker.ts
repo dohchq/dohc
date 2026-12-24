@@ -11,7 +11,8 @@ export type FilesResult = { files: WorkspaceFileListingEntry[]; folders: string[
 
 export function createWorkspaceFilesWorker() {
   let worker: Worker | undefined;
-  let serial = Promise.resolve();
+  // One walk at a time. A lookup names its files, so it doesn't wait for a walk of the whole home.
+  const lanes = { walks: Promise.resolve(), lookups: Promise.resolve() };
   let nextId = 0;
   let disposed = false;
   function send(request: FilesRequest): Promise<FilesResult> {
@@ -29,7 +30,7 @@ export function createWorkspaceFilesWorker() {
         current.off("message", message);
         current.off("error", failed);
         current.off("exit", exited);
-        current.unref();
+        if (!current.listenerCount("message")) current.unref();
       };
       const failed = (error: Error) => {
         cleanup();
@@ -52,8 +53,9 @@ export function createWorkspaceFilesWorker() {
     });
   }
   function run(request: FilesRequest): Promise<FilesResult> {
-    const result = serial.then(() => send(request));
-    serial = result.then(
+    const lane = request.kind === "list" && request.scope?.paths ? "lookups" : "walks";
+    const result = lanes[lane].then(() => send(request));
+    lanes[lane] = result.then(
       () => undefined,
       () => undefined,
     );
@@ -65,7 +67,7 @@ export function createWorkspaceFilesWorker() {
       run({ kind: "metadata", rootPath, paths }),
     async dispose() {
       disposed = true;
-      await serial;
+      await Promise.all([lanes.walks, lanes.lookups]);
       const current = worker;
       worker = undefined;
       if (current) await current.terminate();

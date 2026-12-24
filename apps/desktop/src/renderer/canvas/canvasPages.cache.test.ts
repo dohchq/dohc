@@ -5,7 +5,7 @@ import { canvasPages } from "./canvasPages";
 
 vi.mock("../editor/wikilinkTarget", async (original) => {
   const actual = await original<typeof import("../editor/wikilinkTarget")>();
-  return { wikilinkTargets: vi.fn(actual.wikilinkTargets) };
+  return { ...actual, wikilinkTargets: vi.fn(actual.wikilinkTargets) };
 });
 
 const fair = "canvas-40474969-0000-4000-8000-000000000000";

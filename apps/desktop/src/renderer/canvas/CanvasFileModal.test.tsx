@@ -216,6 +216,51 @@ describe("CanvasFileModal", () => {
     expect(onOpenToEdit).toHaveBeenCalledTimes(1);
   });
 
+  it("numbers a new record past files that are there but not read yet", async () => {
+    const createCollectionRecord = vi.fn(async ({ name }: { name: string }) => ({
+      path: `tasks/${name}.md`,
+      recordId: name,
+      delivery: "local" as const,
+    }));
+    const there = ["tasks/Untitled.md", "tasks/Untitled 2.md"];
+    const listWorkspaceFiles = vi.fn(async ({ filePath }: { filePath: string }) => ({
+      files: there.includes(filePath) ? [{ path: filePath, kind: "file" }] : [],
+    }));
+    vi.stubGlobal("dohcDesktop", {
+      ...NO_COMMENTS,
+      platform: "win32",
+      createCollectionRecord,
+      listWorkspaceFiles,
+    });
+    render(
+      <CanvasFileModal
+        workspaceId="ws-col-unread"
+        path="tasks/collection.yaml"
+        files={[]}
+        filesPending
+        revision={0}
+        versionEpoch={0}
+        mountContentEpoch={0}
+        report={vi.fn()}
+        notice={vi.fn()}
+        onOpenPath={vi.fn()}
+        onClose={vi.fn()}
+      />,
+      { wrapper: session("ws-col-unread") },
+    );
+    await screen.findByTestId("mock-collection-page");
+    await act(async () => {
+      await Promise.all([
+        mocks.onNewRecord?.("tasks", undefined, { open: false }),
+        mocks.onNewRecord?.("tasks", undefined, { open: false }),
+      ]);
+    });
+    expect(createCollectionRecord.mock.calls.map(([{ name }]) => name).sort()).toEqual([
+      "Untitled 3",
+      "Untitled 4",
+    ]);
+  });
+
   it("avoids folder collisions and prunes pending record paths once listed", async () => {
     const createCollectionRecord = vi
       .fn()

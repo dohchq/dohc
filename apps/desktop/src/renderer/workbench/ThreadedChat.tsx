@@ -91,7 +91,7 @@ export function ThreadedChat(props: {
   replyDisabled?: boolean;
   replyDraftStore?: (messageId: string) => TextDraft;
   mentionCandidates: readonly MentionCandidate[];
-  fileCandidates?: readonly FileMentionCandidate[];
+  fileCandidates?: readonly FileMentionCandidate[] | null;
   onAddFiles?: AddMessageFiles;
   loadFileHeadings?: (path: string) => Promise<readonly WorkspaceHeadingRecord[]>;
   onOpenPath?: (path: string, headingAnchor?: string) => void;
