@@ -55,7 +55,9 @@ test("a canvas shows the open version's work and goes back to Main in one click"
     const names = await fieldCells(list, "Name");
     await expect(names.filter({ hasText: "Mara" })).toHaveCount(1);
     const garden = await placeCanvasApp(page, "garden");
-    await expect(garden.getByRole("button", { name: "Open app", exact: true })).toBeVisible();
+    // It uses no data, so placing it opens it.
+    const running = garden.getByTestId("app-view-webview");
+    await expect(running).toBeVisible();
     const packing = await placeCanvasFile(page, "Packing.md");
     const plan = await placeCanvasFile(page, "Plan.md");
     await expect(plan).toContainText("Dinner at eight");
@@ -72,6 +74,7 @@ test("a canvas shows the open version's work and goes back to Main in one click"
     await expect(list).not.toContainText("Loading records");
     // The version's copy of an app is a preview that asks for its own access.
     await expect(garden.getByTestId("app-view-review")).toBeVisible();
+    await expect(running).toHaveCount(0);
     await page.screenshot({ path: shot("2-version") });
 
     // Typing in the widget changes this version's page only.
@@ -91,7 +94,7 @@ test("a canvas shows the open version's work and goes back to Main in one click"
     await expect(plan).not.toContainText("picnic");
     await expect(packing).toContainText("Two coats");
     expect(await onDisk(temp, "Plan.md")).toBe("Dinner at eight\n");
-    await expect(garden.getByRole("button", { name: "Open app", exact: true })).toBeVisible();
+    await expect(running).toBeVisible();
     await expect(names.filter({ hasText: "Mara" })).toHaveCount(1);
     await page.screenshot({ path: shot("4-main-again") });
 
