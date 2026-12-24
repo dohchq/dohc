@@ -786,6 +786,10 @@ test("Android alerts need one key pair and a contact, and a recovery drill sends
     }).length,
     1,
   );
+  for (const hosts of ["fcm.googleapis.com,", "https://fcm.googleapis.com", "10.0.0.4", "a b.com"])
+    assert.equal(problems({ ...on, DOHC_RELAY_PUSH_HOSTS: hosts }).length, 1, hosts);
+  for (const hosts of ["", "fcm.googleapis.com", "FCM.googleapis.com, .notify.windows.com"])
+    assert.deepEqual(problems({ ...on, DOHC_RELAY_PUSH_HOSTS: hosts }), []);
   // The overlay passes every value the relay reads, so its own check never sees half of them.
   const { environment } = load(readFileSync(overlay, "utf8")).services["sync-relay"];
   assert.deepEqual(Object.keys(environment), [

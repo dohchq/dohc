@@ -246,6 +246,10 @@ export function validateSettings(settings) {
       errors.push(
         "Set DOHC_RELAY_PUSH_VAPID_SUBJECT to a contact, such as mailto:admin@example.com or an https address.",
       );
+    if (settings.DOHC_RELAY_PUSH_HOSTS && !pushHosts(settings.DOHC_RELAY_PUSH_HOSTS))
+      errors.push(
+        "Set DOHC_RELAY_PUSH_HOSTS to host names separated by commas, such as fcm.googleapis.com, or clear it.",
+      );
   }
   if (apnsAlerts(settings)) {
     for (const name of apnsSettings)
@@ -375,6 +379,14 @@ function vapidContact(subject) {
     (contact.protocol === "mailto:" && contact.pathname.includes("@"))
   );
 }
+
+/** As the relay reads it at startup (readPushConfig). A leading dot takes a host's subdomains. */
+const pushHosts = (list) =>
+  list
+    .split(",")
+    .every((host) =>
+      /^\.?(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(host.trim().toLowerCase()),
+    );
 
 const androidAlertSettings = [
   "DOHC_RELAY_PUSH_VAPID_PUBLIC_KEY",
