@@ -3633,7 +3633,8 @@ fn materialize_restored_scene_assets(
     let mut outcome = PostCommitMaterializeOutcome::Applied;
     for job_id in job_ids {
         let Some(job) = store.load_materialization_job(job_id).ok().flatten() else {
-            return PostCommitMaterializeOutcome::Error;
+            outcome = PostCommitMaterializeOutcome::Error;
+            continue;
         };
         let current = match job.status {
             JobStatus::Complete => PostCommitMaterializeOutcome::Applied,

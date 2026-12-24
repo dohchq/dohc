@@ -2,6 +2,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdir, readdir } from "node:fs/promises";
 import type { AddressInfo } from "node:net";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it } from "vitest";
 import { foldScene, insertElementRevision, type ElementSnapshot } from "@dohc/excalidraw-scene";
 import { serveFetchHandler } from "@dohc/service-http";
@@ -739,6 +740,14 @@ it.skipIf(engine.missing).each([
       (await readdir(root, { recursive: true }))
         .map((file) => file.replaceAll("\\", "/"))
         .filter((file) => file.endsWith(".png"));
+    const pictureMoments = () => {
+      const db = new DatabaseSync(join(serverRoot, ".dohc/engine/engine.db"), { readOnly: true });
+      try {
+        return db.prepare("SELECT count(*) AS n FROM moments WHERE path LIKE '%.png'").get()!.n;
+      } finally {
+        db.close();
+      }
+    };
     const pictures = async () => ({
       server: (storage as StorageContext).db
         .prepare(
@@ -757,49 +766,58 @@ it.skipIf(engine.missing).each([
     expect(before.computer).toEqual(before.server);
     expect(before.serverDisk).toEqual(before.server);
 
-    let deleteMomentId: unknown;
-    if (deletedOn === "phone") {
-      const removed = await op("deleteFile", {
-        path,
-        expectedObjectId: objectId,
-        requestId: "req-pictured-delete",
+    // The second round must follow the second delete, not the first.
+    for (const round of ["first", "second"]) {
+      let deleteMomentId: unknown;
+      if (deletedOn === "phone") {
+        const removed = await op("deleteFile", {
+          path,
+          expectedObjectId: objectId,
+          requestId: `req-pictured-delete-${round}`,
+        });
+        expect(removed).toMatchObject({ ok: true, deleteMomentId: expect.any(String) });
+        deleteMomentId = removed.deleteMomentId;
+      } else {
+        const current = await owner.files.readTextFile({
+          workspaceId: WORKSPACE,
+          versionId: owner.versionId,
+          path,
+        });
+        const removed = await owner.files.deleteTextFile({
+          workspaceId: WORKSPACE,
+          versionId: owner.versionId,
+          path,
+          expectedObjectId: objectId,
+          expectedSha256: createHash("sha256").update(current!.text!).digest("hex"),
+          requestId: `req-pictured-delete-${round}`,
+          metadata: { origin: "api", summary: "Delete pictured sketch" },
+        });
+        deleteMomentId = removed.moment.momentId;
+      }
+      await owner.sync();
+      // The server takes the computer's delete in before the restore reads it.
+      expect(await op("listFiles", {})).not.toMatchObject({
+        files: expect.arrayContaining([expect.objectContaining({ path })]),
       });
-      expect(removed).toMatchObject({ ok: true, deleteMomentId: expect.any(String) });
-      deleteMomentId = removed.deleteMomentId;
-    } else {
-      const current = await owner.files.readTextFile({
-        workspaceId: WORKSPACE,
-        versionId: owner.versionId,
-        path,
-      });
-      const removed = await owner.files.deleteTextFile({
-        workspaceId: WORKSPACE,
-        versionId: owner.versionId,
-        path,
-        expectedObjectId: objectId,
-        expectedSha256: createHash("sha256").update(current!.text!).digest("hex"),
-        requestId: "req-pictured-delete",
-        metadata: { origin: "api", summary: "Delete pictured sketch" },
-      });
-      deleteMomentId = removed.moment.momentId;
-    }
-    await owner.sync();
-    // The server takes the computer's delete in before the restore reads it.
-    expect(await op("listFiles", {})).not.toMatchObject({
-      files: expect.arrayContaining([expect.objectContaining({ path })]),
-    });
-    expect(await pictures()).toEqual({ server: [], serverDisk: [], computer: [] });
+      expect(await pictures()).toEqual({ server: [], serverDisk: [], computer: [] });
 
-    const restored = await op("restoreDeletedFile", {
-      path,
-      objectId,
-      deleteMomentId,
-      requestId: "req-pictured-restore",
-    });
-    expect(restored).toMatchObject({ ok: true, objectId });
-    await owner.sync();
-    expect(await pictures()).toEqual(before);
-    expect(await op("readSketch", { path })).toMatchObject(shown);
+      const restore = () =>
+        op("restoreDeletedFile", {
+          path,
+          objectId,
+          deleteMomentId,
+          requestId: `req-pictured-restore-${round}`,
+        });
+      expect(await restore()).toMatchObject({ ok: true, objectId });
+      await owner.sync();
+      expect(await pictures()).toEqual(before);
+      expect(await op("readSketch", { path })).toMatchObject(shown);
+      // A repeated request adds nothing.
+      const recorded = pictureMoments();
+      expect(await restore()).toMatchObject({ ok: true, objectId });
+      expect(pictureMoments()).toBe(recorded);
+      expect(await pictures()).toEqual(before);
+    }
   },
   120_000,
 );
