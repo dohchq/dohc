@@ -296,6 +296,7 @@ async function harness() {
   const endSession = vi.fn<Dependencies["endSession"]>(() => {
     steps.push("end-session");
   });
+  const signInNotEnded = vi.fn<Dependencies["signInNotEnded"]>();
   const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
   registerCloudIpcHandlers<string, Event, Operation>({
     registerHandler: (channel, handler) => {
@@ -312,6 +313,7 @@ async function harness() {
       cache.clear();
     },
     endSession,
+    signInNotEnded,
     refreshCredentialCache: async () => {
       steps.push("refresh");
       await cache.refresh(login.credentials);
@@ -455,6 +457,7 @@ async function harness() {
     changing,
     ready,
     endSession,
+    signInNotEnded,
     createFolder,
     cleanup,
     steps,
@@ -501,6 +504,19 @@ describe("registered cloud handlers", () => {
     h.login.logout.mockResolvedValueOnce(null);
     await h.invoke(CHANNELS.cloudLogout);
     expect(h.endSession).not.toHaveBeenCalled();
+    // Signed out already, so there is nothing to warn about.
+    expect(h.signInNotEnded).not.toHaveBeenCalled();
+  });
+
+  it("warns when Disconnect removed a sign-in it could not read, without the token", async () => {
+    const h = await harness();
+    h.login.logout.mockResolvedValueOnce(null);
+    await h.invoke(CHANNELS.cloudLogout);
+    expect(h.endSession).not.toHaveBeenCalled();
+    expect(h.signInNotEnded).toHaveBeenCalledExactlyOnceWith({
+      serverUrl: credentials.serverUrl,
+      email: credentials.email,
+    });
   });
 
   it("derives stop from the current window and refuses renderer-supplied identities", async () => {

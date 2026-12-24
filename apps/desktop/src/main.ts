@@ -11680,6 +11680,7 @@ function registerIpcHandlers(): AgentDoors {
     cloudLogin,
     clearCachedCredentials,
     endSession: (session) => void cloudSessionEnd.end(session),
+    signInNotEnded: (session) => windowEmit.signInNotEnded(session),
     clearAccountCaches: () => settleDirectCache(),
     refreshCredentialCache,
     warmCredentialCache,

@@ -5,7 +5,7 @@ import { bridge } from "../bridge";
 import type { ReportShellFailure } from "./useShellError";
 
 /** The Notices row after a Disconnect that the server did not confirm. */
-export function signInNotEndedMessage({ serverUrl, email }: SignInNotEndedEvent): string {
+function signInNotEndedMessage({ serverUrl, email }: SignInNotEndedEvent): string {
   const server = serverDisplayName(serverUrl) ?? serverUrl;
   return `This computer is disconnected, but dohc could not confirm that with ${server}. The sign-in for ${email} may still be active there. To end it, open Settings › Sessions in dohc on your phone, where this computer is listed as Unknown device, or reset your password to sign out every device.`;
 }
