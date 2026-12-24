@@ -26,7 +26,12 @@ export function AlertTaps() {
   const { signIn, alerts, workspaceList, chooseWorkspace } = useAccountStores();
   const alertsState = useSyncExternalStore((alerts ?? none).subscribe, (alerts ?? none).state);
   const handled = useRef<string | null>(null);
-  const [failed, setFailed] = useState<ServerProblemKind | null>(null);
+  const [failed, setFailed] = useState<{
+    readonly tap: string;
+    readonly problem: ServerProblemKind;
+  } | null>(null);
+  /** A tap whose message was closed. Try again closes it first, and takes this back before the tap is forgotten. */
+  const [closed, setClosed] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const keyboardHeight = useKeyboardCover();
 
@@ -43,7 +48,9 @@ export function AlertTaps() {
       if (handled.current !== tap) return;
       if (target === null || target === "offline" || target === "server-busy") {
         handled.current = null;
-        return setFailed(target);
+        // Null once the sign-in has ended, which needs no words here.
+        if (target !== null) setFailed({ tap, problem: target });
+        return;
       }
       androidAlerts().forgetTap(tap);
       if (target === "home") return router.navigate("/home");
@@ -60,21 +67,31 @@ export function AlertTaps() {
     });
   }, [tap, signIn, alerts, alertsState, attempt, workspaceList, chooseWorkspace, router]);
 
-  if (!failed || !signIn) return null;
+  useEffect(() => {
+    if (closed === null) return;
+    // So a later launch doesn't open it. A newer tap stays.
+    androidAlerts().forgetTap(closed);
+    setClosed(null);
+  }, [closed]);
+
+  // A newer tap, a sign-out or alerts turned off leaves nothing to say about the one that failed.
+  if (!failed || failed.tap !== tap || !signIn) return null;
   return (
     <Toast
       message={{
         tone: "failure",
-        title: accountWords.problem(failed, serverName(signIn.origin)),
+        title: accountWords.problem(failed.problem, serverName(signIn.origin)),
         action: {
           label: noticesWords.tryAgain,
-          onPress: () => setAttempt((count) => count + 1),
+          onPress: () => {
+            setClosed(null);
+            setAttempt((count) => count + 1);
+          },
         },
       }}
       keyboardHeight={keyboardHeight}
       onClose={() => {
-        // Closed without another try, so a later launch doesn't open it.
-        if (tap !== null) androidAlerts().forgetTap(tap);
+        setClosed(failed.tap);
         setFailed(null);
       }}
     />
