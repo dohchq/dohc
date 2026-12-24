@@ -9,12 +9,14 @@ use super::versioned::{
     with_local_file_batch_cache_evict, with_local_file_mutation_cache_evict,
     with_local_file_mutation_cache_reset,
 };
-use super::versions::{ensure_mutation_version_on_store, has_head, load_projection_secret_key};
+use super::versions::{
+    FileHead, ensure_mutation_version_on_store, file_head, has_head, load_projection_secret_key,
+};
 use crate::error::RuntimeError;
 use crate::search::index::update_file_search_index_for_capture;
 use crate::search::{SearchPolicySnapshot, delete_file_search_index, upsert_file_search_index};
 use dohc_engine_collab::{DocKey, LeaseRegistry};
-use dohc_engine_crypto::SecretDataKey;
+use dohc_engine_crypto::{SecretDataKey, SecretPlaintext};
 use dohc_engine_domain::{
     CaptureIngest, CaptureIngestBatchContext, CaptureIngestBinary, CaptureIngestBinaryResult,
     CaptureManifestSeedEntry, CaptureRetire, CaptureRetireResult, CaptureSecret,
@@ -1038,6 +1040,130 @@ impl ActorHandle {
         self.run_blocking(move |store, _| {
             super::versions::has_head(store, &workspace_id, &version_id, &path, false)
         })
+    }
+
+    /// The file History has at `path` in `version_id`. A protected file gives
+    /// only its origin, and only when that is capture. Blocks the caller.
+    pub fn file_head_blocking(
+        &self,
+        workspace_id: String,
+        version_id: String,
+        path: String,
+        secret: bool,
+    ) -> Result<Option<FileHead>, RuntimeError> {
+        self.run_blocking(move |store, _| {
+            if secret {
+                let captured = store.read_with(|conn| {
+                    dohc_engine_domain::secret_tip_capture_owned(
+                        conn,
+                        &workspace_id,
+                        &version_id,
+                        &path,
+                    )
+                })?;
+                return Ok(captured.map(|captured| FileHead {
+                    origin: if captured {
+                        dohc_engine_domain::store::CAPTURE_ORIGIN.to_owned()
+                    } else {
+                        String::new()
+                    },
+                    ..FileHead::default()
+                }));
+            }
+            file_head(store, &workspace_id, &version_id, &path)
+        })
+    }
+
+    /// Count `head` at `path` as on this disk, because capture followed the
+    /// file there past the size History keeps. Does nothing where
+    /// [`dohc_engine_domain::record_head_observed_in_tx`] refuses. Blocks the
+    /// caller.
+    pub fn mark_head_on_disk_blocking(
+        &self,
+        workspace_id: String,
+        version_id: String,
+        path: String,
+        head: FileHead,
+        now_ms: i64,
+    ) -> Result<(), RuntimeError> {
+        self.run_blocking(move |store, _| {
+            let outcome = store.write_with(&dohc_engine_storage::NoFaults, |tx| {
+                dohc_engine_domain::record_head_observed_in_tx(
+                    tx,
+                    &workspace_id,
+                    &version_id,
+                    &path,
+                    &head.sha256,
+                    now_ms,
+                )
+            })?;
+            match outcome {
+                TxnOutcome::Crashed { .. } => Err(RuntimeError::OperationCrashed),
+                TxnOutcome::Committed(_) => Ok(()),
+            }
+        })
+    }
+
+    /// What History has of the protected file at `path`. Blocks the caller.
+    pub fn secret_file_blocking(
+        &self,
+        workspace_id: String,
+        version_id: String,
+        path: String,
+        key: SecretDataKey,
+    ) -> Result<Option<SecretPlaintext>, RuntimeError> {
+        self.run_blocking(move |store, _| {
+            SecretFileStore::new(store, &key)
+                .materialize_secret_file(&workspace_id, &version_id, &path)
+                .map_err(RuntimeError::from)
+        })
+    }
+
+    /// Those of `paths` that History has a file at in the active version,
+    /// except the large files a person had dohc keep.
+    pub async fn synced_files(
+        &self,
+        workspace_id: String,
+        paths: Vec<String>,
+    ) -> Result<Vec<String>, RuntimeError> {
+        self.run(move |store, _| {
+            let version_id = match VersionedTextStore::new(store).get_active_version(&workspace_id)
+            {
+                Ok(version) => version.version_id,
+                Err(DomainError::WorkspaceNotFound) => return Ok(Vec::new()),
+                Err(error) => return Err(error.into()),
+            };
+            let mut synced = Vec::new();
+            for path in paths {
+                if !has_head(store, &workspace_id, &version_id, &path, false)?
+                    && !has_head(store, &workspace_id, &version_id, &path, true)?
+                {
+                    continue;
+                }
+                let large = store.read_with(|conn| {
+                    dohc_engine_domain::captures_large_file(conn, &workspace_id, &version_id, &path)
+                })?;
+                if !large {
+                    synced.push(path);
+                }
+            }
+            Ok(synced)
+        })
+        .await
+    }
+
+    /// The protected files History has in the active version.
+    pub async fn protected_files(&self, workspace_id: String) -> Result<Vec<String>, RuntimeError> {
+        self.run(move |store, _| {
+            let version = VersionedTextStore::new(store).get_active_version(&workspace_id)?;
+            let files = dohc_engine_domain::list_secret_files_keyless(
+                store,
+                &workspace_id,
+                &version.version_id,
+            )?;
+            Ok(files.into_iter().map(|file| file.path).collect())
+        })
+        .await
     }
 
     /// [`Self::has_file_blocking`] for a caller on a runtime.

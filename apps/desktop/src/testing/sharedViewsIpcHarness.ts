@@ -62,6 +62,7 @@ export const ready: WatcherStatusResult = {
   mergeRemovals: [],
   heldFiles: [],
   outsideChanges: [],
+  outgrownFiles: [],
   retainedCopies: { count: 0, bytes: 0 },
 };
 

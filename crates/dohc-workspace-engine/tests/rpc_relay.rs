@@ -11,7 +11,7 @@ mod offline_typing;
 #[path = "rpc_relay/pulled_removals.rs"]
 mod pulled_removals;
 #[path = "rpc_relay/rebuild.rs"]
-mod rebuild;
+pub(crate) mod rebuild;
 #[path = "rpc_relay/scene_images.rs"]
 mod scene_images;
 

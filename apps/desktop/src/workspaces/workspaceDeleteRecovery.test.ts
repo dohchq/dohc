@@ -60,6 +60,7 @@ async function fixture() {
       work({
         policy: await readWorkspaceEnginePolicy(root),
         recordDisk: vi.fn(async () => tracked),
+        hasPath: async () => false,
         delete: vi.fn(async () => "moment"),
         keepsProtectedBytes: async () => true,
       } as never),

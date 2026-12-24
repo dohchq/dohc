@@ -3,6 +3,8 @@
 //! A rename keeps a file's identity, and a copy or a new file gets another.
 //! Capture records the identity beside the size, mtime and hash it read, and
 //! only beside a non-zero mtime, so the four always describe one observation.
+//! A file past the size History keeps has one without an mtime too, because
+//! only its identity can tell where it went.
 //! An identity is a hint about which file this is. It never decides what a
 //! file holds: the hash does that.
 
@@ -127,6 +129,29 @@ impl FileIdentity {
         let (file, _) = dohc_windows_files::in_place::open_entry(path).ok()?;
         file.metadata().ok()?.is_file().then_some(())?;
         Self::of_file(&file)
+    }
+
+    /// Reads the identity of the regular file at a path below `root`, without
+    /// opening its content. A link at that path is not followed.
+    pub(crate) fn below(root: &std::path::Path) -> impl Fn(&str) -> Option<Self> {
+        #[cfg(windows)]
+        {
+            let root = Self::resolve_root(root);
+            move |path| Self::of_regular_file(&root.as_ref()?.join(path))
+        }
+        #[cfg(unix)]
+        {
+            move |path| {
+                let metadata = std::fs::symlink_metadata(root.join(path)).ok()?;
+                metadata.is_file().then_some(())?;
+                Self::of_metadata(&metadata)
+            }
+        }
+        #[cfg(not(any(windows, unix)))]
+        {
+            let _ = root;
+            |_| None
+        }
     }
 
     /// All zeros or all ones is no file ID.

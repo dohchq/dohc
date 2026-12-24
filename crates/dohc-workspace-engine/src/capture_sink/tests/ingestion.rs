@@ -37,15 +37,15 @@ fn text_ingest_rereads_updates_and_dedupes_equal_content() {
 }
 
 #[test]
-fn non_ownable_ingest_spares_a_ydoc_head_but_retires_a_capture_head() {
-    // Pins the sink wiring directly: that the NonOwnable branch passes
-    // allow_ydoc_origin=false. The rpc test covers the same rule end to end,
-    // but only while the driver keeps offering that path. This test does not
-    // depend on the driver at all.
+fn a_file_past_the_cap_keeps_the_version_history_has() {
+    // Pins the sink wiring directly. The rpc test covers the same rule end to
+    // end, but only while the driver keeps offering that path. This test does
+    // not depend on the driver at all.
     //
-    // A settled Y.Doc past MAX_CAPTURE_TEXT_BYTES arrives here as
-    // NonOwnable. Retiring it destroys a document the user just saved.
-    // An ordinary CAPTURE head of the same shape must still retire.
+    // Retiring a head here would delete the file on every other computer,
+    // while it is still on this one. The scan keeps following an ordinary
+    // file, so its deletion is seen. A settled Y.Doc past
+    // MAX_CAPTURE_TEXT_BYTES arrives the same way, as the engine's own output.
     let scratch = ScratchDir::new().expect("scratch");
     let db = dohc_engine_testkit::engine_db_path(&scratch).expect("db");
     let mut store = EngineStore::open(&db, 1).expect("store");
@@ -98,19 +98,27 @@ fn non_ownable_ingest_spares_a_ydoc_head_but_retires_a_capture_head() {
     ));
     assert!(matches!(
         ingest(&mut sink, "notes/plain.md").expect("capture ingest"),
-        IngestOutcome::NotOwned
+        IngestOutcome::Captured { .. }
     ));
 
-    assert!(sink.unchanged_non_ownable.contains("notes/settled.md"));
-    assert!(!sink.unchanged_non_ownable.contains("notes/plain.md"));
+    for path in ["notes/settled.md", "notes/plain.md"] {
+        assert!(sink.unchanged_non_ownable.contains(path), "{path}");
+        assert!(sink.outgrown.contains(path), "{path}");
+    }
     assert!(
         snapshot(&db, "notes/settled.md").is_some(),
         "a settled Y.Doc head must survive a not-engine-ownable ingest"
     );
-    assert!(
-        snapshot(&db, "notes/plain.md").is_none(),
-        "an ordinary capture head must still retire when it stops being ownable"
+    assert_eq!(
+        snapshot(&db, "notes/plain.md").map(|head| head.text),
+        Some("plain body".to_owned())
     );
+
+    // A file that is really gone is still deleted.
+    std::fs::remove_file(scratch.path().join("notes/plain.md")).expect("delete");
+    sink.retire_seen("notes/plain.md", "advisory-sha")
+        .expect("retire");
+    assert!(snapshot(&db, "notes/plain.md").is_none());
 }
 
 /// dohc wrote a file, and capture recorded other bytes over it. Finding dohc's
@@ -226,6 +234,110 @@ fn a_tracked_file_that_outgrew_its_limit_is_read_again_later() {
             Ok(tracked)
         })
     };
-    assert!(matches!(read(false), Ok(CurrentContent::NonOwnable)));
+    assert!(matches!(read(false), Ok(CurrentContent::TooLarge)));
     assert!(matches!(read(true), Err(READ_FAILED)));
+}
+
+/// The file grew past the cap after the scan read it, so the scan's size and
+/// hash are not the file's. The next scan looks again.
+#[test]
+fn a_file_that_outgrew_the_cap_after_the_scan_is_read_again_later() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let supervisor = WorkspaceSupervisor::new();
+    let (db, mut sink) = sink_for(&scratch, &supervisor);
+    write_file(scratch.path(), "a.md", b"alpha");
+    ingest(&mut sink, "a.md").expect("capture");
+    let big = vec![b'a'; MAX_CAPTURE_TEXT_BYTES as usize + 1];
+    write_file(scratch.path(), "a.md", &big);
+    let seen = sink.ingest("a.md", 4, "sha", "text/markdown", IngestReason::Changed);
+    assert_eq!(seen, Err(READ_FAILED));
+    assert!(!sink.outgrown.contains("a.md"));
+    drop(sink);
+    supervisor.close(&db).expect("close actor");
+    assert_eq!(snapshot(&db, "a.md").expect("older version").text, "alpha");
+}
+
+/// A large file can have another name by the time capture reads it. Its older
+/// version stays until a scan has looked for that name.
+#[test]
+fn a_large_file_that_is_gone_when_capture_reads_it_is_not_deleted_yet() {
+    let scratch = ScratchDir::new().expect("scratch");
+    let supervisor = WorkspaceSupervisor::new();
+    let (db, mut sink) = sink_for(&scratch, &supervisor);
+    for (path, cap) in [
+        ("film.mov", MAX_CAPTURE_BINARY_BYTES),
+        (".env", MAX_CAPTURE_SECRET_BYTES),
+    ] {
+        write_file(scratch.path(), path, b"older");
+        ingest(&mut sink, path).expect("capture");
+        std::fs::remove_file(scratch.path().join(path)).expect("rename");
+        let seen = sink.ingest(path, cap + 1, "sha", "text/plain", IngestReason::Changed);
+        assert_eq!(seen, Err(READ_FAILED), "{path}");
+        let head = sink.file_head(path, path == ".env").expect("head");
+        assert!(head.is_some(), "{path}");
+        // One that never grew is deleted at once.
+        let seen = sink.ingest(path, 5, "sha", "text/plain", IngestReason::Changed);
+        assert_eq!(seen, Ok(IngestOutcome::NotOwned), "{path}");
+    }
+    drop(sink);
+    supervisor.close(&db).expect("close actor");
+}
+
+/// Another device's version counts as on this disk only when capture saw it
+/// here before the file grew. One still on its way must not be deleted with
+/// the file.
+#[test]
+fn a_file_that_outgrew_the_cap_owns_only_a_version_that_was_on_this_disk() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    for (last_seen, gone) in [(&b"an earlier one"[..], false), (b"sent", true)] {
+        let scratch = ScratchDir::new().expect("scratch");
+        let supervisor = WorkspaceSupervisor::new();
+        let (db, mut sink) = sink_for(&scratch, &supervisor);
+        runtime
+            .block_on(sink.actor.ensure_main_version(
+                WORKSPACE_ID.into(),
+                1,
+                Arc::new(NoFaults),
+                CancellationToken::new(),
+            ))
+            .expect("main version");
+        let mut store = dohc_engine_storage::EngineStore::open(&db, 1).expect("store");
+        store
+            .write_with(&NoFaults, |tx| {
+                dohc_engine_domain::store::write_text_in_tx(
+                    tx,
+                    &dohc_engine_domain::WriteText {
+                        workspace_id: WORKSPACE_ID.to_owned(),
+                        version_id: VERSION_ID.to_owned(),
+                        object_id: "obj-sent".to_owned(),
+                        path: "sent.md".to_owned(),
+                        text: "sent".to_owned(),
+                        moment_id: "m-sent".to_owned(),
+                        metadata_origin: "sync".to_owned(),
+                        metadata_summary: None,
+                        metadata_correlation_id: None,
+                        author_json: None,
+                        now_ms: 2,
+                        request_id: None,
+                    },
+                )
+                .map(|_| ())
+            })
+            .expect("another device's version");
+        drop(store);
+
+        let big = vec![b'x'; MAX_CAPTURE_TEXT_BYTES as usize + 1];
+        write_file(scratch.path(), "sent.md", &big);
+        sink.outgrown_from
+            .insert("sent.md".to_owned(), hex_sha256(last_seen));
+        ingest(&mut sink, "sent.md").expect("too big");
+        std::fs::remove_file(scratch.path().join("sent.md")).expect("delete");
+        sink.retire_seen("sent.md", &hex_sha256(&big))
+            .expect("retire");
+        drop(sink);
+        supervisor.close(&db).expect("close actor");
+        assert_eq!(snapshot(&db, "sent.md").is_none(), gone);
+    }
 }
