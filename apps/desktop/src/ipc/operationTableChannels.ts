@@ -44,7 +44,6 @@ export const OPERATION_TABLE_CHANNELS = {
   createRelayShareLink: "desktop:create-relay-share-link",
   createWorkspaceFile: "desktop:create-workspace-file",
   createWorkspaceFolder: "desktop:create-workspace-folder",
-  createWorkspaceVersion: "desktop:create-workspace-version",
   dataset: "desktop:dataset",
   deleteIncomingWebhook: "desktop:delete-incoming-webhook",
   deleteMessage: "desktop:message-delete",

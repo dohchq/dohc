@@ -402,7 +402,6 @@ const HAND_WRITTEN_ADMISSION: AdmissionTable<Exclude<CliVerb, DeclaredVerb | Dec
   versionList: versionsInOwner,
   versionCompare: versionsInOwner,
   versionConflicts: versionsInOwner,
-  versionCreate: versionsInOwner,
   versionSwitch: versionsInOwner,
   versionMerge: versionsInOwner,
   versionUpdate: versionsInOwner,

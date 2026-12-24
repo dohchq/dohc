@@ -17,7 +17,6 @@ import type { WorkspaceEngineCapture } from "../workspaces/workspaceEngineCaptur
 type VersionOperations = Pick<
   WorkspaceEngineCapture,
   | "listVersions"
-  | "createVersion"
   | "switchVersion"
   | "listOpenConflictsPage"
   | "resolveConflict"
@@ -116,15 +115,6 @@ export function workspaceVersionHandlers<Event = unknown>(dependencies: {
     async listWorkspaceVersions(input) {
       const capture = await requireVersionOperations(input.workspaceId);
       const snapshot = await capture.listVersions({ includeArchived: true });
-      return {
-        versions: snapshot.versions.map(workspaceVersionForIpc),
-        activeVersionId: snapshot.activeVersionId,
-      };
-    },
-
-    async createWorkspaceVersion(input, { event, operation }) {
-      const door = { window: dependencies.windowOf(event) };
-      const snapshot = await versions.create(operation, input, door);
       return {
         versions: snapshot.versions.map(workspaceVersionForIpc),
         activeVersionId: snapshot.activeVersionId,

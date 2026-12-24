@@ -6,6 +6,36 @@ const PULSE_MS = MOTION.move * 4;
 /** Zoomed out, the ring grows on the canvas so it stays as wide on screen, up to this. */
 const WIDEST = 4;
 
+/** One lap takes as long as the turn in widgetLight.css. The light then rests, still lit. */
+const LAP_MS = 12_000;
+const REST_MS = 18_000;
+let shownLights = 0;
+let lapTimer: ReturnType<typeof setTimeout> | undefined;
+
+/**
+ * Every light travels and rests together, since any one moving makes the window
+ * draw. A rest always runs its length, so lights that come and go in quick
+ * succession cost no more than one that stays.
+ */
+function lap() {
+  document.documentElement.toggleAttribute("data-cv-light-lap", true);
+  lapTimer = setTimeout(() => {
+    document.documentElement.toggleAttribute("data-cv-light-lap", false);
+    lapTimer = setTimeout(() => {
+      lapTimer = undefined;
+      if (shownLights > 0) lap();
+    }, REST_MS);
+  }, LAP_MS);
+}
+
+function joinLaps() {
+  shownLights += 1;
+  if (lapTimer === undefined) lap();
+  return () => {
+    shownLights -= 1;
+  };
+}
+
 /**
  * The light around a widget an agent is working in. However many agents work
  * there, a card draws one. `succeeded` is read when the light goes out: a run
@@ -18,6 +48,8 @@ export function WidgetLight(props: { lit: boolean; succeeded: boolean; zoom: num
   // A light already on when the card first draws was on before, so it has no entrance.
   const enters = useRef(!lit);
   if (lit && !shown) setShown(true);
+
+  useLayoutEffect(() => (shown ? joinLaps() : undefined), [shown]);
 
   useLayoutEffect(() => {
     if (!lit || !ring.current) return;

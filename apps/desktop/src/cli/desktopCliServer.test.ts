@@ -76,7 +76,6 @@ type Capture = NonNullable<ReturnType<Dependencies["activity"]["engineCaptureFor
     WorkspaceEngineCapture,
     | "planUndoAgentRun"
     | "undoAgentRun"
-    | "createVersion"
     | "switchVersion"
     | "finishVersionSwitch"
     | "mergeVersionIntoMain"
@@ -154,19 +153,6 @@ function fixture(
     listOpenConflictsPage: vi.fn<Capture["listOpenConflictsPage"]>(async () => ({
       conflicts: [],
       nextAfterConflictId: null,
-    })),
-    createVersion: vi.fn<Capture["createVersion"]>(async (name) => ({
-      versions: [
-        {
-          id: "created",
-          workspaceId: "workspace",
-          kind: "named",
-          name,
-          createdAtMs: 1,
-          forkPoint: { versionId: "main" },
-        },
-      ],
-      activeVersionId: "created",
     })),
     switchVersion: vi.fn<Capture["switchVersion"]>(async (versionId) => ({
       activeVersionId: versionId,
@@ -1767,7 +1753,7 @@ it("tells the CLI and an agent which file stopped a version change", async () =>
   });
 
   f.capture.switchVersion.mockRejectedValue(open);
-  const refused = versionFilesWords(open.outcome, "switch", "Main", "Draft");
+  const refused = versionFilesWords(open.outcome, "Main", "Draft");
   expect(refused).toContain(path);
   expect(await agentSwitch("Main")).toEqual({ ok: false, reason: refused });
   const printed = await cli("switch", "Main");
@@ -1783,18 +1769,6 @@ it("tells the CLI and an agent which file stopped a version change", async () =>
   expect((await cli("switch", "Main")).stderr).toContain(line);
   f.capture.switchVersion.mockRejectedValue(Object.assign(new Error("It broke."), { keptPages }));
   expect(await agentSwitch("Main")).toEqual({ ok: false, reason: `It broke.${line}` });
-  f.capture.createVersion.mockRejectedValue(
-    Object.assign(new VersionedTextStoreError("version-name-conflict", "taken"), { keptPages }),
-  );
-  expect(JSON.parse((await cli("create", "Ideas", "--json")).stdout).reason).toBe(
-    `Another version is called Ideas. Choose another name.${line}`,
-  );
-  f.capture.createVersion.mockRejectedValue(
-    Object.assign(new VersionedTextStoreError("invalid-version-name", "invalid"), { keptPages }),
-  );
-  expect(JSON.parse((await cli("create", "Ideas", "--json")).stdout).reason).toBe(
-    `dohc can't use that name. Choose another name.${line}`,
-  );
   delete (open as { keptPages?: string[] }).keptPages;
 
   // Neither does it matter that the conflicts can't be shown afterwards.
@@ -1831,17 +1805,7 @@ it("tells the CLI and an agent which file stopped a version change", async () =>
   f.capture.finishVersionSwitch.mockRejectedValue(left);
   expect(await agentSwitch("Draft")).toEqual({
     ok: false,
-    reason: versionFilesWords(left.outcome, "switch", "Draft", null),
+    reason: versionFilesWords(left.outcome, "Draft", null),
   });
   expect(f.capture.finishVersionSwitch).toHaveBeenLastCalledWith("draft");
-
-  f.capture.createVersion.mockRejectedValue(open);
-  const create = async () => JSON.parse((await cli("create", "Ideas", "--json")).stdout).reason;
-  const notCreated = versionFilesWords(open.outcome, "create", "Ideas", "Draft");
-  expect(await create()).toBe(notCreated);
-  // An open note can stop it before the engine finds the name taken.
-  versions.push(version("ideas", "Ideas"));
-  expect(await create()).toBe(notCreated);
-  open.versionMade = true;
-  expect(await create()).toBe(versionFilesWords(open.outcome, "created", "Ideas", "Draft"));
 });

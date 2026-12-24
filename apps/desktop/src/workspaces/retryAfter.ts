@@ -12,6 +12,13 @@ export function keepRetryAfter<Failure extends Error>(
   return failure;
 }
 
+/** Keeps the wait an error carries with the error that replaces it. */
+export function carryRetryAfter<Failure extends Error>(from: unknown, to: Failure): Failure {
+  const wait = retryAfterMs(from);
+  if (wait !== undefined) waits.set(to, wait);
+  return to;
+}
+
 /** How long the server asked to wait before another try, or undefined when it didn't say. */
 export function retryAfterMs(error: unknown): number | undefined {
   return error instanceof Error ? waits.get(error) : undefined;

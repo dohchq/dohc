@@ -122,7 +122,7 @@ export function createWorkspaceList(
     if (found === null || state.status === "ready") return;
     set({
       status: "ready",
-      workspaces: found,
+      workspaces: found.map(({ photoCaptureAvailable: _, ...workspace }) => workspace),
       problem: state.status === "failed" ? state.problem : null,
       pending: new Set(),
     });

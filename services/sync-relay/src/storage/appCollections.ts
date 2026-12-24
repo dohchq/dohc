@@ -59,6 +59,8 @@ export interface AppCollectionAcceptancePolicy {
 export interface ApproveAppCollectionInput extends ReadAppPublicationInput {
   expectedAuthorityRevision: number;
   capability: unknown | null;
+  /** The live version on this link that this one replaces. Its approval must still give everything this one gets. */
+  requireActiveBindingsFrom?: string;
 }
 export interface AcceptAppCollectionInput extends LinkAppPublicationInput {
   expectedAuthorityRevision: number;
@@ -209,6 +211,34 @@ export function approveAppCollection(storage: StorageContext, input: ApproveAppC
         throw badRequest("Collection approval exceeds the publication request.");
       containment(storage, share.shareId, grant.grantId, candidate.versionId, capability);
       schema(storage, input.workspaceId, candidate.versionId, capability);
+      if (input.requireActiveBindingsFrom !== undefined) {
+        const held = storage.db
+          .prepare(
+            `SELECT a.capability_json FROM sync_relay_app_collection_approvals a
+             JOIN sync_relay_app_publications p ON p.publication_id=a.publication_id
+             WHERE a.publication_id=? AND a.workspace_id=? AND a.active=1 AND p.active=1
+               AND p.publication_id<>? AND p.share_id=? AND p.grant_id=? AND p.grant_generation=?`,
+          )
+          .get(
+            input.requireActiveBindingsFrom,
+            input.workspaceId,
+            input.publicationId,
+            share.shareId,
+            grant.grantId,
+            grant.generation,
+          );
+        if (
+          !held ||
+          !narrowsAppCollectionCapability(
+            parseAppCollectionCapability(JSON.parse(String(held.capability_json))),
+            capability,
+          )
+        )
+          throw relayError(
+            "conflict",
+            "Collection access changed while deploying. Review and approve the app again.",
+          );
+      }
     }
     const capabilityJson = JSON.stringify(capability);
     const storageBytes = bytes([input.publicationId, input.workspaceId, capabilityJson]) + 64;

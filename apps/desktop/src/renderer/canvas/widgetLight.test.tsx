@@ -16,6 +16,8 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  // The laps end by themselves once no light is left.
+  vi.advanceTimersByTime(30_000);
   vi.useRealTimers();
   delete (Element.prototype as Partial<Element>).animate;
   delete document.documentElement.dataset.systemReducedMotion;
@@ -107,4 +109,41 @@ it("says nothing to assistive technology", () => {
   const ring = show(true).ring()!;
   expect(ring.getAttribute("aria-hidden")).toBe("true");
   expect(ring.textContent).toBe("");
+});
+
+const lapping = () => document.documentElement.hasAttribute("data-cv-light-lap");
+
+it("travels one lap, rests, and goes again without starting or ending the light", () => {
+  const light = show(true);
+  const ring = light.ring();
+  expect(lapping()).toBe(true);
+  wait(12_000);
+  expect(lapping()).toBe(false);
+  wait(18_000);
+  expect(lapping()).toBe(true);
+  wait(12_000);
+  expect(light.ring()).toBe(ring);
+  expect(motions).toHaveLength(0);
+});
+
+it("rests as long when short lights keep coming on, and stops when none is left", () => {
+  const long = show(true);
+  const short = show(false);
+  let moving = 0;
+  for (let second = 0; second < 60; second++) {
+    short.set(second % 5 < 4);
+    if (lapping()) moving += 1;
+    wait(1000);
+  }
+  expect(moving).toBe(24);
+
+  short.set(false);
+  long.set(false);
+  wait(2000);
+  wait(30_000);
+  expect(lapping()).toBe(false);
+  wait(60_000);
+  expect(lapping()).toBe(false);
+  show(true);
+  expect(lapping()).toBe(true);
 });

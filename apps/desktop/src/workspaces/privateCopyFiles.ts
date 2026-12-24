@@ -119,7 +119,10 @@ async function headsOf(
   return heads;
 }
 
-/** What a copy leaves out by name. Folders dohc ignores, such as node_modules, go unmentioned. */
+/**
+ * What a copy leaves out by name. Folders dohc ignores, such as node_modules, go
+ * unmentioned, but for a Git repository: its commits are work.
+ */
 export const staysBehind = ({ canvases, automations, leftOut }: CopySource): string[] => [
   ...canvases,
   ...automations,
@@ -128,6 +131,7 @@ export const staysBehind = ({ canvases, automations, leftOut }: CopySource): str
   ...leftOut.links,
   ...leftOut.folderRules,
   ...leftOut.other,
+  ...leftOut.ignoredFolders.filter((path) => /(?:^|\/)\.git$/iu.test(path)),
 ];
 
 /** A folder's files now: those that travel, and the others on its disk. */

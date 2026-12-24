@@ -439,7 +439,7 @@ describe("the saved workspace list", () => {
     expect(cache.entries(cacheScope(signIn, "ws-a"))).toEqual([]);
     await files.flush();
     expect(stored(disk)).toEqual([]);
-    await expect(launch(disk).files.readList(SIGN_IN_SCOPE)).resolves.toEqual([
+    await expect(launch(disk).files.readList(SIGN_IN_SCOPE)).resolves.toMatchObject([
       entry("ws-b", false),
       entry("ws-c"),
     ]);

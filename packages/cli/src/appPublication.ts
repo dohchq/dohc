@@ -881,12 +881,7 @@ export const OwnerAppPublicationResult = z.discriminatedUnion("kind", [
   z
     .object({
       kind: z.literal("deployReview"),
-      reason: z.enum([
-        "firstPublish",
-        "capabilitiesChanged",
-        "likelySecrets",
-        "collectionAuthorityChanged",
-      ]),
+      reason: z.enum(["firstPublish", "capabilitiesChanged", "likelySecrets"]),
       approvalId: z.string().uuid(),
       candidateDigest: hash,
       review: PreparedApp.omit({ kind: true, approvalId: true, candidateDigest: true }),

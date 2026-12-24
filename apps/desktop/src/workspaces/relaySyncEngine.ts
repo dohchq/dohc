@@ -22,6 +22,7 @@ import { RelayBusyError, RelayLimitReachedError } from "./engineRelayClient";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
 import { pushWithIdentity } from "./pushWithIdentity";
 import { startRelayWatch } from "./relayWatch";
+import { relayIsAway } from "./relayWorkspaceProbe";
 import type { RelayLogChange } from "./relayLogWait";
 
 export interface RelaySyncOperations {
@@ -184,6 +185,11 @@ export interface CloudSyncEngine {
 
 const DRAIN_EMPTY_PASS_LIMIT = 8;
 
+// Asking whether a server is back costs it nothing while it is away, so a long
+// outage doesn't lengthen the wait after it ends. A server that answers with a
+// failure still gets the longer waits.
+const MAX_UNREACHABLE_WAIT_MS = 30_000;
+
 type PushOutcome = { ran?: boolean; hasMore: boolean; sent?: number; held?: number };
 
 // While another computer listens, the first edit uploads at once and steady
@@ -217,6 +223,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   const debounceMs = options.debounceMs ?? 1500;
   const initialBackoffMs = options.initialBackoffMs ?? 5000;
   const maxBackoffMs = options.maxBackoffMs ?? 5 * 60_000;
+  const longestWait = (unreachable: boolean) =>
+    unreachable ? Math.min(maxBackoffMs, MAX_UNREACHABLE_WAIT_MS) : maxBackoffMs;
   const nowMs = options.nowMs ?? (() => Date.now());
 
   let syncing = false;
@@ -302,6 +310,7 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
       },
       initialDelayMs: initialBackoffMs,
       maxDelayMs: maxBackoffMs,
+      longestAfter: (error) => longestWait(relayIsAway(error)),
       watched: setWatched,
       changed: (since) => {
         // The pass that pulls this change restarts the wait.
@@ -538,10 +547,13 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   // After a pass someone asked for fails, `keepDueAtMs` is the automatic
   // pass it displaced: their retry says nothing new about the outage, so the
   // next automatic pass stays where it was, and the interval does not grow.
+  // Only a server that is away brings that pass forward.
   function scheduleBackoff(options?: { manual: true; keepDueAtMs: number | null }): void {
     if (stopped || authExpired || backoffTimer !== undefined) return;
     const keepDueAtMs = options?.keepDueAtMs ?? null;
-    const delay = keepDueAtMs === null ? nextBackoffMs : Math.max(0, keepDueAtMs - Date.now());
+    const longestMs = longestWait(syncFailure?.cause === "server-unreachable");
+    const wait = keepDueAtMs === null ? nextBackoffMs : Math.max(0, keepDueAtMs - Date.now());
+    const delay = Math.min(longestMs, wait);
     if (!options?.manual) nextBackoffMs = Math.min(maxBackoffMs, nextBackoffMs * 2);
     backoffDueAtMs = Date.now() + delay;
     retryQueued = true;

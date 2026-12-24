@@ -422,8 +422,11 @@ who gave the access: an update within it leaves that unchanged.
 This limits apps, not agents. An agent you run still reads your Collections
 directly, and a process running as the same OS user can bypass dohc.
 
-The rule covers approvals for this computer and the owner's phones. Published
-links and canvas recipients keep their own review. Personal apps on a canvas
+Sharing follows the same rule, against the version its audience has now. Outside
+the window, a link or a canvas recipient gets no more than their live version may
+still use, so access its owner ended doesn't come back. A first version that uses
+data waits for a person, and so does a link whose app was unpublished. An app
+that moved keeps the access its links had. Personal apps on a canvas
 shared with you don't follow it yet: an agent can approve one. It runs only the
 actions your own access allows, and stays on this computer.
 
@@ -813,6 +816,23 @@ other accounts and received canvases don't.
   phone asks again only about a file that changed since.
 - The phone keeps the last change ID it showed for each reference in its cache,
   which sign-out deletes. It decides only what is marked, never what opens.
+
+`POST /sync/:workspaceId/ops/fileChanges` tells the same phone what changed in
+one file since a change it names: who, when, and the file's text then and now.
+Only a phone sign-in of the workspace's owner reads it, while the workspace shows
+on the phone. Everyone else gets the answer for a workspace that isn't there.
+
+- The file is named by its object ID and has to be the one at its path on `main`
+  now. The change it starts from has to be that object's own, so an ID from
+  another file or workspace compares nothing.
+- A file at a hidden path reads as missing. If it was at one before, neither that
+  path nor the text it held there is sent, and the list says it leaves some out.
+- Authors follow the rules above, but everyone a change records is listed.
+- It lists every save since the change it starts from. The log doesn't record
+  which ones the relay refused, so the answer says when one may have been. A save
+  from before the workspace was last restored isn't listed.
+- Each text is at most 512 KiB, and the relay checks a version's size before it
+  reads any of it. The answer isn't kept on the phone.
 
 The phone's page edits name its signed-in account as their author, as the
 owner's browser's do. The relay records it only when it matches the account that

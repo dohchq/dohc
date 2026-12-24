@@ -4,7 +4,7 @@ export const GUIDES = {
   skill: {
     source: "SKILL.md",
     description:
-      "Start here: which dohc tools to use for documents, Collections, apps, automations, and Versions.",
+      "Start here: which dohc tools to use for documents, Collections, apps, automations, and private copies.",
   },
   collections: {
     source: "references/collections-and-datasets.md",

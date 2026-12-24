@@ -68,6 +68,22 @@ export const workspaceWords = {
   captureUnavailable: "You can’t add to this home right now. Copy your text before closing.",
   captureSave: "Add",
   capturing: "Adding…",
+  capturePhoto: "Photo",
+  captureAddPhoto: "Add a photo",
+  captureTakePhoto: "Take photo",
+  captureChoosePhoto: "Choose photo",
+  captureRemovePhoto: "Remove photo",
+  capturePhotoFailed: "dohc could not add this photo. Try another one.",
+  capturePhotoTooLarge:
+    "This photo is over 5 MB even after dohc made it smaller. Choose another one.",
+  captureCameraOff: "dohc can't use the camera. Allow it in Settings.",
+  capturePhotoLost: "dohc can't read this note's photo. Add it again, or remove it.",
+  capturePhotoOverServerLimit:
+    "This home's server doesn't take photos this large. Remove it, or add a smaller one.",
+  capturePhotoUnsupported: "This home's server can't take photos yet.",
+  capturePhotoWaiting: "Photos wait on this phone until this home's server says it can take them.",
+  capturePhotoWaitingFor: (title: string) =>
+    `Waiting on this phone until this home's server says it can take photos: "${title}"`,
   captureTitleLabel: "Title",
   captureTitlePlaceholder: "Optional",
   captureNoteLabel: "Note",
@@ -80,7 +96,7 @@ export const workspaceWords = {
   captureChooseHome: "Choose where it goes",
   captureSavedIn: (home: string) => `Saved to Incoming in ${home}`,
   captureQueuedIn: (home: string) => `Waiting to send to Incoming in ${home}`,
-  captureEmptyError: "Enter a title, note, or link.",
+  captureEmptyError: "Enter a title, note, or link, or add a photo.",
   captureInvalidLink: "Enter a link starting with http:// or https://.",
   captureTooLarge: "This note is too large to send. Shorten it and try again.",
   captureSaved: "Saved to Incoming",
@@ -94,6 +110,10 @@ export const workspaceWords = {
       : `${count} items waiting to send to Incoming`,
   captureFailed: (title: string) => `dohc could not send "${title}" to Incoming.`,
   captureCouldntKeep: "dohc could not save this note on this phone.",
+  captureCouldntDiscard:
+    "dohc could not discard this. It won't send it again, but it may already be in Incoming. Try again.",
+  captureMayStillSend:
+    "dohc could not discard this. It may already be in Incoming, or may be sent later. Try again.",
   edit: "Edit",
   discard: "Discard",
   uploadFile: "Upload file",
@@ -230,10 +250,75 @@ export const canvasWords = {
     if (by?.kind === "link") return "Changed through a link";
     return "Changed";
   },
+  /** The control on a changed widget that opens what changed. Its own words lead, so a voice command finds it. */
+  showChange: (changed: string, name: string) => `${changed}. See what changed in ${name}`,
   page: "Page",
   file: "File",
   app: "App",
   sketch: "Sketch",
   list: "List",
   note: "Note",
+} as const;
+
+type RecordedAuthor = {
+  readonly kind: "you" | "person" | "agent" | "automation" | "link";
+  readonly name?: string;
+  readonly yours?: true;
+} | null;
+
+/** What changed in a file since this person last looked. */
+export const changeWords = {
+  title: "What changed",
+  /** Everyone a change names. One the server didn't record is said, never guessed. */
+  authors: (by: readonly RecordedAuthor[]): string => {
+    if (!by.some((author) => author !== null)) return "Author not recorded";
+    const names = by.map((author) => {
+      if (author === null) return "someone not recorded";
+      if (author.name) return author.name;
+      if (author.kind === "you") return "you";
+      if (author.kind === "agent") return author.yours ? "your agent" : "an agent";
+      if (author.kind === "automation") return "an automation";
+      return "someone with a link";
+    });
+    const last = names.pop()!;
+    const all = names.length > 0 ? `${names.join(", ")} and ${last}` : last;
+    const first = by[0];
+    return first?.name ? all : all.charAt(0).toUpperCase() + all.slice(1);
+  },
+  times: (count: number, first: string, last: string) =>
+    count === 1 ? last : `${count} saves, ${first === last ? last : `${first} to ${last}`}`,
+  comparedWith: (when: string) => `Compared with the version saved ${when}`,
+  /** The view starts at one saved version, and never says that nothing changed before it. */
+  olderInHistory:
+    "Only saved changes after that version are here. History on your computer has the rest.",
+  more: "There are more changes than this list shows.",
+  /** Two computers saved at once, or from different versions. The server keeps one, and which isn't recorded. */
+  clashed: "Some of these saves may have clashed, so the file may not have every change.",
+  sinceUnknown:
+    "Your server no longer has the version you last saw, so only the latest change is listed.",
+  renamedFrom: (path: string) => `It was “${path}” before.`,
+  nothingNew: "Nothing has changed since that version.",
+  /** Why there's no comparison. Who and when still show. */
+  notCompared: {
+    sketch: "dohc can’t show what changed in a sketch yet. Open it to see how it looks now.",
+    list: "dohc can’t show what changed in a list yet. Open it to see how it looks now.",
+    unsupported: "dohc can’t show what changed in this kind of file yet.",
+    binary: "This file isn’t text, so dohc can’t show what changed in it.",
+    "not-kept": "Your server doesn’t have the earlier version, so there’s nothing to compare.",
+  },
+  /** Sizes as the phone writes them, such as "2 MB". */
+  tooLarge: (actual: string, limit: string) =>
+    `dohc compares versions of up to ${limit} here. This file has one of ${actual}.`,
+  /** Too many lines to match up, so nothing says which of them changed. */
+  tooLong: (lines: string) =>
+    `This file is too long to compare line by line here. Its changes fall within ${lines} lines. History on your computer has them.`,
+  missing: "This file is no longer here, or it’s hidden from this phone.",
+  /** The server is older than this view, or stopped showing this workspace to the phone. */
+  unsupportedServer:
+    "Your server can’t show what changed. It may need an update, or this workspace may no longer show on this phone.",
+  failed: "dohc could not load what changed.",
+  outOfDate: "dohc could not check for newer changes.",
+  added: (text: string) => `Added: ${text}`,
+  removed: (text: string) => `Removed: ${text}`,
+  blankLine: "blank line",
 } as const;

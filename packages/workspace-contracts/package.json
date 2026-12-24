@@ -68,6 +68,7 @@
     "./phone-connect": "./src/phoneConnect.ts",
     "./phone-reads": "./src/phoneReads.ts",
     "./open-questions": "./src/openQuestions.ts",
+    "./text-diff": "./src/textDiff.ts",
     "./workspace-paths": "./src/workspacePaths.ts",
     "./dataset-path": "./src/datasetPath.ts",
     "./workspace-settings": "./src/workspaceSettings.ts",

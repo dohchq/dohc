@@ -71,12 +71,14 @@ async function open(files: Files, answer: (question: MergeQuestion) => Promise<b
     answer,
     write: (approved: ApprovedFiles): Promise<unknown> => real.capture.writeApprovedFiles(approved),
     closed: async (): Promise<void> => {},
+    name: "Shop" as string | null,
     records: null as WorkspaceCollections["local"],
   };
   readLocalStateFrom(real.sessions);
   const make = () =>
     createPrivateCopies({
       file: () => join(stateDir, "private-copies.json"),
+      workspaceName: () => world.name,
       workspaceRoots: () => [real.root],
       workspace: async (workspaceId) => ({
         workspaceId,
@@ -139,6 +141,7 @@ async function open(files: Files, answer: (question: MergeQuestion) => Promise<b
     trash,
     questions,
     world,
+    home,
     stateDir,
     inWorkspace,
     get copies() {
@@ -262,7 +265,9 @@ it.skipIf(engine.missing)(
       expect((await onDisk(w.real.root))["plan.md"]).toBe(combined);
       expect(await b.finish()).toMatchObject({ ok: true, trashed: true });
       expect(w.trash).toEqual([b.root]);
-      expect(await w.copies.list()).toMatchObject({ copies: [{ name: "first", state: "ready" }] });
+      expect(await w.copies.list(w.inWorkspace)).toMatchObject({
+        copies: [{ name: "first", state: "ready" }],
+      });
     } finally {
       await w.real.stop();
     }
@@ -325,7 +330,7 @@ it.skipIf(engine.missing)("finishes a merge that stopped partway", async () => {
     expect(stopped).toMatchObject({ reason: expect.stringContaining("after 2 of 4 files") });
     w.world.write = write;
     w.restart();
-    expect(await w.copies.list()).toMatchObject({ copies: [{ mergeStopped: true }] });
+    expect(await w.copies.list(w.inWorkspace)).toMatchObject({ copies: [{ mergeStopped: true }] });
     // The workspace moves on before the second try.
     await put(w.real.root, { "a.txt": "a2\nand more\n" });
     expect(await copy.merge()).toMatchObject({ ok: true, changesTotal: 2 });
@@ -335,7 +340,7 @@ it.skipIf(engine.missing)("finishes a merge that stopped partway", async () => {
       "c.txt": "new\n",
     });
     expect(await onDisk(copy.root)).toEqual(await onDisk(w.real.root));
-    expect(await w.copies.list()).toMatchObject({ copies: [{ mergeStopped: false }] });
+    expect(await w.copies.list(w.inWorkspace)).toMatchObject({ copies: [{ mergeStopped: false }] });
   } finally {
     await w.real.stop();
   }
@@ -514,6 +519,37 @@ it.skipIf(engine.missing)("ends or refuses a copy it can't use, and never opens 
     expect(await w.copies.update({ name: "other" }, w.inWorkspace)).toMatchObject({
       code: "not-found",
     });
+    // Another workspace's agent can't reach it, even once dohc lists that
+    // workspace no more, nor can one whose folder is gone.
+    const unlisted = join(dirname(w.real.root), "Blog");
+    await createWorkspaceFolder({
+      ...{ rootPath: unlisted, homeDir: w.home, stateDir: w.stateDir, kind: "personal" },
+      computer: { id: "this-computer", name: "This computer" } as never,
+    });
+    await put(unlisted, { "notes/a.md": "a\n" });
+    for (const caller of [
+      { cwd: dirname(w.real.root), workspaceId: "other" },
+      { cwd: join(unlisted, "notes"), workspaceId: null },
+      { cwd: join(unlisted, "notes/a.md"), workspaceId: null },
+      { cwd: `${w.real.root} moved`, workspaceId: null },
+    ]) {
+      expect(await w.copies.finish({ name: "Work", discard: true }, caller)).toMatchObject({
+        code: "not-found",
+      });
+      expect(await w.copies.list(caller)).not.toMatchObject({ copies: [{ name: "Work" }] });
+    }
+    // Outside every workspace, a name only one copy has is enough.
+    const outside = { cwd: dirname(w.real.root), workspaceId: null };
+    expect(await w.copies.list(outside)).toMatchObject({ copies: [{ name: "Work" }] });
+    expect(await w.copies.review({ name: "work" }, outside)).toMatchObject({ ok: true });
+    // Commits made in the copy are work too, though dohc doesn't track them.
+    await copy.put({ ".git/HEAD": "ref: refs/heads/main\n", "app/.git/HEAD": "ref: x\n" });
+    expect(await copy.finish()).toMatchObject({ code: "unmerged", paths: [".git", "app/.git"] });
+    for (const at of [".git", "app"]) await rm(join(copy.root, at), { recursive: true });
+    // A workspace someone renamed goes by its new name.
+    w.world.name = "Store";
+    expect(await w.copies.list(w.inWorkspace)).toMatchObject({ copies: [{ workspace: "Store" }] });
+    w.world.name = null;
     await expect(w.copies.refuseOpening(copy.root)).rejects.toThrow("a private copy of Shop");
     for (const at of [dirname(copy.root), join(copy.root, "not/made/yet")])
       await expect(w.copies.refuseOpening(at)).rejects.toThrow("a private copy of Shop");
@@ -522,7 +558,7 @@ it.skipIf(engine.missing)("ends or refuses a copy it can't use, and never opens 
     // Finishing waits for a copy that is still being made.
     const making = w.copies.create({ name: "quick" }, w.inWorkspace);
     await expect
-      .poll(async () => (await w.copies.list()) as object)
+      .poll(async () => (await w.copies.list(w.inWorkspace)) as object)
       .toMatchObject({
         copies: [{ name: "Work" }, { name: "quick" }],
       });
@@ -536,7 +572,7 @@ it.skipIf(engine.missing)("ends or refuses a copy it can't use, and never opens 
     const saved = await readFile(file, "utf8");
     await writeFile(file, saved.replace(/"baseVersionId": "[^"]+"/u, '"baseVersionId": null'));
     w.restart();
-    expect(await w.copies.list()).toMatchObject({ copies: [{ state: "incomplete" }] });
+    expect(await w.copies.list(w.inWorkspace)).toMatchObject({ copies: [{ state: "incomplete" }] });
     expect(await copy.merge()).toMatchObject({ code: "failed" });
     expect(await copy.finish()).toMatchObject({ code: "unmerged" });
     await writeFile(file, saved);
@@ -554,6 +590,9 @@ it.skipIf(engine.missing)("ends or refuses a copy it can't use, and never opens 
     expect(await whileFinishing(() => copy.put(late))).toMatchObject({ code: "changed" });
     expect(await onDisk(copy.root)).toMatchObject(late);
     await copy.put({ "late.txt": null });
+    const repository = { ".git/HEAD": "ref: refs/heads/main\n" };
+    expect(await whileFinishing(() => copy.put(repository))).toMatchObject({ code: "changed" });
+    await rm(join(copy.root, ".git"), { recursive: true });
     const aside = `${copy.root} aside`;
     const others = [
       () => put(copy.root, { "other.txt": "other\n" }),
@@ -573,7 +612,7 @@ it.skipIf(engine.missing)("ends or refuses a copy it can't use, and never opens 
 
     // Someone moved the folder away, then put another in its place.
     await rename(copy.root, `${copy.root} moved`);
-    expect(await w.copies.list()).toMatchObject({ copies: [{ state: "missing" }] });
+    expect(await w.copies.list(w.inWorkspace)).toMatchObject({ copies: [{ state: "missing" }] });
     await expect(w.copies.refuseOpening(`${copy.root} moved`)).rejects.toThrow("a private copy");
     await put(copy.root, { ".dohc/manifest.json": "{" });
     expect(await w.copies.finish({ name: "work" }, w.inWorkspace)).toMatchObject({
@@ -584,7 +623,7 @@ it.skipIf(engine.missing)("ends or refuses a copy it can't use, and never opens 
       trashed: false,
     });
     expect(w.trash).toHaveLength(1);
-    expect(await w.copies.list()).toEqual({ ok: true, copies: [] });
+    expect(await w.copies.list(w.inWorkspace)).toEqual({ ok: true, copies: [] });
     await w.copies.refuseOpening(`${copy.root} moved`);
   } finally {
     await w.real.stop();
@@ -751,7 +790,7 @@ it.skipIf(engine.missing)("stops at a file that changes while it merges", async 
       throw new Error("The workspace is busy.");
     };
     expect(await copy.merge()).toMatchObject({ ok: false, code: "failed" });
-    expect(await w.copies.list()).toMatchObject({ copies: [{ mergeStopped: true }] });
+    expect(await w.copies.list(w.inWorkspace)).toMatchObject({ copies: [{ mergeStopped: true }] });
     w.world.write = write;
     expect(await copy.changes()).toEqual(["edited moved.txt"]);
     expect(await copy.merge()).toMatchObject({ ok: true, changesTotal: 1 });
