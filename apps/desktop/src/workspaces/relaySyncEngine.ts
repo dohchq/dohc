@@ -189,11 +189,12 @@ const DRAIN_EMPTY_PASS_LIMIT = 8;
 // failure still gets the longer waits.
 const MAX_UNREACHABLE_WAIT_MS = 30_000;
 
-// A held read rejects as `fetch` does when nothing answers, or with the status
-// of a gateway whose server is away.
+// How a held read rejects when nothing answers, when nothing answers in time,
+// and when a gateway answers for a server that is away.
 const neverReachedServer = (error: unknown) =>
   error instanceof TypeError ||
-  (error instanceof Error && "status" in error && (error.status === 502 || error.status === 504));
+  (error instanceof Error &&
+    (error.name === "TimeoutError" || ("away" in error && error.away === true)));
 
 type PushOutcome = { ran?: boolean; hasMore: boolean; sent?: number; held?: number };
 
@@ -314,7 +315,8 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
         },
       },
       initialDelayMs: initialBackoffMs,
-      maxDelayMs: (error) => longestWait(neverReachedServer(error)),
+      maxDelayMs: maxBackoffMs,
+      longestAfter: (error) => longestWait(neverReachedServer(error)),
       watched: setWatched,
       changed: (since) => {
         // The pass that pulls this change restarts the wait.
@@ -554,9 +556,12 @@ export function createRelaySyncEngine(options: CloudSyncEngineOptions): CloudSyn
   function scheduleBackoff(options?: { manual: true; keepDueAtMs: number | null }): void {
     if (stopped || authExpired || backoffTimer !== undefined) return;
     const keepDueAtMs = options?.keepDueAtMs ?? null;
-    const delay = keepDueAtMs === null ? nextBackoffMs : Math.max(0, keepDueAtMs - Date.now());
-    const maxMs = longestWait(syncFailure?.cause === "server-unreachable");
-    if (!options?.manual) nextBackoffMs = Math.min(maxMs, nextBackoffMs * 2);
+    const longestMs = longestWait(syncFailure?.cause === "server-unreachable");
+    const delay =
+      keepDueAtMs === null
+        ? Math.min(longestMs, nextBackoffMs)
+        : Math.max(0, keepDueAtMs - Date.now());
+    if (!options?.manual) nextBackoffMs = Math.min(maxBackoffMs, nextBackoffMs * 2);
     backoffDueAtMs = Date.now() + delay;
     retryQueued = true;
     backoffTimer = setTimeout(() => {

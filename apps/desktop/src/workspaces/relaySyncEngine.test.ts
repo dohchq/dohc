@@ -12,7 +12,7 @@ import { DaemonRefusalError } from "@dohc/workspace-engine-client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RelayBusyError, RelayLimitReachedError } from "./engineRelayClient";
 import { createRelaySyncEngine, type RelaySyncOperations } from "./relaySyncEngine";
-import { type RelayLogChange } from "./relayLogWait";
+import { createRelayLogWait, type RelayLogChange } from "./relayLogWait";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
 import { join } from "node:path";
 import type { RosterAnswer } from "@dohc/automation-executor/roster-listing";
@@ -1193,7 +1193,9 @@ describe("relaySyncEngine", () => {
     // Between two of the longest waits, so an early try is the new limit and not chance.
     const OUTAGE = 11 * 60_000;
     // The app's own waits, not the short ones the other tests pass.
-    const start = async (waitForChange?: (since: number) => Promise<RelayLogChange>) => {
+    const start = async (
+      waitForChange?: (since: number, signal: AbortSignal) => Promise<RelayLogChange>,
+    ) => {
       const sync = createRelaySyncEngine({
         rootDir: "/tmp/workspace",
         relay: { baseUrl: "http://relay.test", token: "token" },
@@ -1222,30 +1224,74 @@ describe("relaySyncEngine", () => {
       await sync.stop();
     });
 
-    it("still waits minutes for a server that answers with a failure", async () => {
+    it("tries every 30 seconds while the server is away, and no more often", async () => {
       const sync = await start();
-      pullMock.mockRejectedValue(new RelayBusyError());
+      pullMock.mockRejectedValue(new RelayUnreachableError());
       await sync.retryNow({ countsAsAttempt: true });
       await vi.advanceTimersByTimeAsync(TEN_MINUTES);
       const tried = pullMock.mock.calls.length;
-      await vi.advanceTimersByTimeAsync(60_000);
-      expect(pullMock.mock.calls.length - tried).toBeLessThanOrEqual(1);
+      await vi.advanceTimersByTimeAsync(TEN_MINUTES);
+      expect(pullMock.mock.calls.length - tried).toBe(20);
       await sync.stop();
     });
 
-    it.each([
-      ["nothing answers", new TypeError("fetch failed"), 20],
-      ["a gateway answers for it", Object.assign(new Error("failed (502)"), { status: 502 }), 20],
-      ["it answers with a failure", Object.assign(new Error("failed (500)"), { status: 500 }), 2],
-    ])("waits for changes again soon when %s", async (_case, error, readsInTenMinutes) => {
-      const wait = vi.fn(async (_since: number): Promise<RelayLogChange> => {
-        throw error;
+    it("limits only the waits for a server that is away", async () => {
+      const sync = await start();
+      const failWith = async (error: Error, cause: string) => {
+        pullMock.mockRejectedValue(error);
+        for (let second = 0; second <= 300; second++) {
+          if (sync.snapshot().syncFailure?.cause === cause) return;
+          await vi.advanceTimersByTimeAsync(1_000);
+        }
+        throw new Error(`Never failed with ${cause}.`);
+      };
+      const triesIn = async (ms: number) => {
+        const tried = pullMock.mock.calls.length;
+        await vi.advanceTimersByTimeAsync(ms);
+        return pullMock.mock.calls.length - tried;
+      };
+      pullMock.mockRejectedValue(new RelayBusyError());
+      await sync.retryNow({ countsAsAttempt: true });
+      await vi.advanceTimersByTimeAsync(TEN_MINUTES);
+      expect(await triesIn(TEN_MINUTES)).toBe(2);
+      // The first try that can't reach it already gets the short wait.
+      await failWith(new RelayUnreachableError(), "server-unreachable");
+      expect(await triesIn(30_000)).toBe(1);
+      // A server that is back but busy gets the long one again.
+      await failWith(new RelayBusyError(), "server-busy");
+      expect(await triesIn(4 * 60_000)).toBe(0);
+      await sync.stop();
+    });
+
+    const answering = (response: () => Promise<Response>) =>
+      createRelayLogWait({
+        workspaceId: "ws",
+        relay: { baseUrl: "http://relay.test", token: "token", fetch: response as typeof fetch },
       });
-      const sync = await start(wait);
+    it.each([
+      ["nothing answers", answering(() => Promise.reject(new TypeError("fetch failed"))), 20],
+      [
+        "nothing answers in time",
+        () => Promise.reject(new DOMException("The operation timed out.", "TimeoutError")),
+        20,
+      ],
+      [
+        "a gateway answers for it",
+        answering(async () => new Response("<h1>Unavailable</h1>", { status: 503 })),
+        20,
+      ],
+      [
+        "it answers that it is busy",
+        answering(async () => Response.json({ ok: false, code: "server_busy" }, { status: 503 })),
+        2,
+      ],
+    ])("waits for changes again soon only when it is away: %s", async (_case, wait, reads) => {
+      const waiting = vi.fn((since: number, signal: AbortSignal) => wait(since, signal));
+      const sync = await start(waiting);
       await vi.advanceTimersByTimeAsync(TEN_MINUTES);
-      wait.mockClear();
+      waiting.mockClear();
       await vi.advanceTimersByTimeAsync(TEN_MINUTES);
-      expect(Math.abs(wait.mock.calls.length - readsInTenMinutes)).toBeLessThanOrEqual(1);
+      expect(waiting).toHaveBeenCalledTimes(reads);
       await sync.stop();
     });
   });

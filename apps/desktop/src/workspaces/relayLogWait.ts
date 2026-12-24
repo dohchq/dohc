@@ -1,7 +1,7 @@
 import type { RelayWorkspaceIdentity, SyncRelayConnection } from "@dohc/workspace-contracts/relay";
 import { z } from "zod";
 import { relayRequest } from "./relayRequest";
-import { probeRelayWorkspace } from "./relayWorkspaceProbe";
+import { gatewayErrors, probeRelayWorkspace } from "./relayWorkspaceProbe";
 
 // Under the relay's 30 s cap and under the idle timeouts of common proxies.
 export const RELAY_LOG_HOLD_MS = 25_000;
@@ -76,6 +76,7 @@ export function createRelayLogWait(input: {
       path: `/sync/${encodeURIComponent(input.workspaceId)}/log?${query.toString()}`,
       init: { signal },
       errors: {
+        ...gatewayErrors("Held relay log read", signal),
         409: () => {
           identity = undefined;
           return new Error("The relay refused this workspace coordinate for a held read.");

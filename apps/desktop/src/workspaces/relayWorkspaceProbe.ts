@@ -21,6 +21,22 @@ async function refusalCode(response: Response, signal: AbortSignal): Promise<unk
   return body?.code;
 }
 
+/**
+ * What a 502, 503 or 504 means to a request that waits for the relay. The relay names its own refusals with a code.
+ * Without one, a gateway answered for a relay that is `away`.
+ */
+export const gatewayErrors = (label: string, signal: AbortSignal) =>
+  Object.fromEntries(
+    [502, 503, 504].map((status) => [
+      status,
+      async (response: Response) =>
+        Object.assign(new Error(`${label} failed (${status})`), {
+          status,
+          away: typeof (await refusalCode(response, signal)) !== "string",
+        }),
+    ]),
+  );
+
 export async function probeRelayWorkspace(input: {
   workspaceId: WorkspaceId;
   relay: SyncRelayConnection;
@@ -38,6 +54,7 @@ export async function probeRelayWorkspace(input: {
           ? new RelayWorkspaceUnavailableError()
           : Object.assign(new Error("Relay request failed (404)"), { status: 404 }),
       409: () => new RelayConflictError(),
+      ...gatewayErrors("Relay request", signal),
     },
     label: "Relay request",
   });

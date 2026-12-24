@@ -16,8 +16,9 @@ export function startRelayWatch(input: {
     recheck(since: number, signal: AbortSignal): Promise<RelayLogChange>;
   };
   initialDelayMs: number;
-  // The longest wait after a read that failed with this error. A stuck cursor has none.
-  maxDelayMs: (error?: unknown) => number;
+  maxDelayMs: number;
+  // The longest wait after a read that failed with this error.
+  longestAfter: (error: unknown) => number;
   // The log moved past `since`. The watch waits for the next cursor.
   changed: (since: number) => void;
   // A read failed. The watch backs off and reads again, unless this stops it.
@@ -106,8 +107,8 @@ export function startRelayWatch(input: {
           backoff = false;
           const nowMs = performance.now();
           if (dueAtMs === undefined || dueAtMs <= nowMs) {
-            dueAtMs = nowMs + delayMs;
-            delayMs = Math.min(input.maxDelayMs(failure), delayMs * 2);
+            dueAtMs = nowMs + Math.min(delayMs, failing ? input.longestAfter(failure) : Infinity);
+            delayMs = Math.min(input.maxDelayMs, delayMs * 2);
           }
           yield* untilNext(dueAtMs - nowMs);
           if (next !== undefined) continue;
@@ -127,7 +128,6 @@ export function startRelayWatch(input: {
         } else {
           reportWatch(result.value.watched);
           failing = false;
-          failure = undefined;
           // The relay counted `known` rows as ours, but an upload may have
           // added rows since. The recheck answers exactly. A failed one fails
           // like a read, and counts as a change.
