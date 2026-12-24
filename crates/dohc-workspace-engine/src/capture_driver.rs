@@ -42,11 +42,17 @@ use dohc_engine_domain::{
 use dohc_engine_files::{
     CancellationToken, CaptureApplyResult, CaptureOp, FileIdentity, FilesActor, FilesError,
     FilesHandle, ImportPriority, IngestReason, ManifestEntry, PoolGauge, ReconcilePlan,
-    ReconcileRun, ScanBounds, ScanGeneration, ScanManifest, apply_reconcile_plan_cancellable,
-    take_history_name,
+    ReconcileRun, RespelledFolder, ScanBounds, ScanGeneration, ScanManifest,
+    apply_reconcile_plan_cancellable, take_history_name,
 };
-use dohc_engine_runtime::actor::{CapturePassSettlement, CapturePlacementPath, FolderNames};
-use dohc_engine_runtime::{ActorHandle, CollectionReconciliation, NoFaults, RuntimeError};
+use dohc_engine_runtime::actor::{
+    CapturePassSettlement, CapturePlacementPath, FolderNames, RespelledFolders,
+    RespelledFoldersOutcome,
+};
+use dohc_engine_runtime::{
+    ActorHandle, CollectionReconciliation, NoFaults, RuntimeError, SelfWriteRecorder,
+    WorkspaceRootGuard,
+};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -895,6 +901,9 @@ impl ScanGauge {
 pub(crate) struct DriverStatus {
     bits: std::sync::atomic::AtomicU8,
     deferred_writes: std::sync::Mutex<DeferredWrites>,
+    /// What the current layer's scans found of folders stored under another
+    /// name. `None` until its opening scan has looked.
+    folders: std::sync::Mutex<Option<LayerFolders>>,
     /// See [`DriverStatus::renamed_folders`].
     folders_renamed: std::sync::Mutex<DiskNames>,
     /// When dohc last deleted or moved a file that can be a record. See
@@ -1004,10 +1013,24 @@ impl DriverStatus {
         crate::lock(&self.deferred_writes).keys().cloned().collect()
     }
 
-    /// dohc gave these folders another name on disk, at the app's request. The
-    /// next look starts a new layer that knows them.
+    /// The disk and History agree on these new names for folders: dohc gave
+    /// them on disk at the app's request, or History took them from the disk.
+    /// The next look starts a new layer that knows them.
     pub(crate) fn renamed_folders(&self, names: DiskNames) {
         crate::lock(&self.folders_renamed).extend(names);
+    }
+
+    /// What the disk called its folders at the last look, which saw `paths`.
+    fn disk_names<'a>(&self, paths: impl Iterator<Item = &'a str>) -> DiskNames {
+        let paths: Vec<String> = match &*crate::lock(&self.folders) {
+            Some(folders) => paths
+                .filter_map(|path| folders.settled_path(path))
+                .collect(),
+            None => paths.map(str::to_owned).collect(),
+        };
+        let mut names = DiskNames::of(paths.iter().map(String::as_str));
+        names.extend(crate::lock(&self.folders_renamed).clone());
+        names
     }
 
     pub(crate) fn secret_key(&self) -> SecretKeyStatus {
@@ -1351,7 +1374,6 @@ impl CaptureDriver {
                 quarantine_retry_at: None,
                 stat_hints: StatHintsState::default(),
                 names: LayerNames::default(),
-                folders: None,
                 disk_names: None,
             };
             let run = drive_loop(
@@ -2464,9 +2486,6 @@ struct RealEnv {
     stat_hints: StatHintsState,
     /// The folder names the current layer lists files under.
     names: LayerNames,
-    /// What the current layer's opening scan found of folders stored under
-    /// another name. `None` until it has looked.
-    folders: Option<LayerFolders>,
     /// What the disk called each folder at the last layer's last look. `None`
     /// before the first one ends, when the stat hints say it.
     disk_names: Option<DiskNames>,
@@ -2604,7 +2623,7 @@ impl RealEnv {
         let Ok(Some(mut snapshot)) = files.stat_hints(unless_revision).await else {
             return;
         };
-        if let Some(folders) = &self.folders {
+        if let Some(folders) = &*crate::lock(&self.status.folders) {
             snapshot.entries = folders.settled_entries(snapshot.entries);
         }
         // Without the policy, narrowed paths can't be told apart; wait for it.
@@ -2771,21 +2790,38 @@ impl RealEnv {
     async fn initial_settle_deadline(&self) {
         tokio::time::sleep(EARLY_IMPORT_APPLY_DEADLINE).await;
     }
+
+    /// Rename in History the folders a person renamed on disk, those whose time
+    /// has come. Called where [`follow_disk_names`] may be.
+    async fn follow_renames_on_disk(&mut self) {
+        let now = tokio::time::Instant::now();
+        let due = crate::lock(&self.status.folders)
+            .as_ref()
+            .and_then(|folders| folders.due_in_history(now));
+        let Some(due) = due else {
+            return;
+        };
+        // Once a pull has renamed a folder, the layer no longer tells whose
+        // change a difference is. The next one does.
+        if self.names.changed(&self.actor, &self.workspace_id).await {
+            return;
+        }
+        let refused = follow_disk_names(&self.apply_context(), due).await;
+        if let Some(folders) = crate::lock(&self.status.folders).as_mut() {
+            folders.tried_in_history(&refused, now);
+        }
+    }
 }
 
 /// Rename the folders on disk whose name changed in History, those whose time
 /// has come. Called under the apply gate, after a look has listed their files
 /// under History's names. Returns whether any took its name.
-async fn follow_history_names(
-    root: &Path,
-    actor: &ActorHandle,
-    folders: Option<&mut LayerFolders>,
-) -> bool {
+async fn follow_history_names(root: &Path, actor: &ActorHandle, status: &DriverStatus) -> bool {
     let now = tokio::time::Instant::now();
-    let Some((folders, due)) = folders.and_then(|folders| {
-        let due = folders.due(now)?;
-        Some((folders, due))
-    }) else {
+    let due = crate::lock(&status.folders)
+        .as_ref()
+        .and_then(|folders| folders.due(now));
+    let Some(due) = due else {
         return false;
     };
     let root = root.to_path_buf();
@@ -2797,10 +2833,74 @@ async fn follow_history_names(
             })
             .collect()
     });
-    match tried.await {
-        Ok(tried) => folders.tried(tried, now),
-        Err(_) => false,
+    let Ok(tried) = tried.await else {
+        return false;
+    };
+    crate::lock(&status.folders)
+        .as_mut()
+        .is_some_and(|folders| folders.tried(tried, now))
+}
+
+/// Rename in History each group of folders a person renamed on disk, as
+/// [`LayerFolders::due_in_history`] gives them. Called under the apply gate,
+/// after a look has recorded what it could in them. Returns the groups that
+/// can't be renamed now.
+async fn follow_disk_names(
+    context: &ApplyRunContext<'_>,
+    groups: Vec<Vec<RespelledFolder>>,
+) -> Vec<Vec<RespelledFolder>> {
+    let workspace_id = context.workspace_id;
+    let Ok(captured_root) = bind_capture_root(context.root) else {
+        return groups;
+    };
+    let mut refused = Vec::new();
+    for folders in groups {
+        let input = RespelledFolders {
+            workspace_id: workspace_id.to_owned(),
+            folders: folders.clone(),
+            correlation_id: pass_correlation_id("folder-rename"),
+            author_json: context.author_json.clone(),
+            now_ms: wall_now_ms(),
+        };
+        let renamed = context.actor.follow_respelled_folders(
+            input,
+            context.root.to_path_buf(),
+            context.leases.clone(),
+            Arc::new(NoFaults),
+            Arc::clone(&captured_root) as Arc<dyn WorkspaceRootGuard>,
+        );
+        let files = match renamed.await {
+            Ok(RespelledFoldersOutcome::Recorded(files)) => files,
+            Ok(RespelledFoldersOutcome::Gone) => continue,
+            Ok(RespelledFoldersOutcome::Refused(_)) => {
+                refused.push(folders);
+                continue;
+            }
+            Err(error) => {
+                eprintln!("engine: a renamed folder could not be recorded: {error}");
+                refused.push(folders);
+                continue;
+            }
+        };
+        if files.is_empty() {
+            continue;
+        }
+        for (from, _) in &files {
+            context.self_writes.forget(workspace_id, from);
+        }
+        context
+            .status
+            .renamed_folders(DiskNames::recorded(&folders, &files));
+        let paths: Vec<String> = files
+            .into_iter()
+            .flat_map(|(from, to)| [to, from])
+            .collect();
+        context.events.emit(
+            CAPTURE_MOMENT_RECORDED_EVENT,
+            moment_recorded_payload(workspace_id, &paths, &[]),
+        );
     }
+    refused
 }
 
 impl DriverEnv for RealEnv {
@@ -2842,7 +2942,7 @@ impl DriverEnv for RealEnv {
                 self.initial_links_hold.take();
                 return Err(());
             },
-            guard = self.apply_gate.lock() => guard,
+            guard = Arc::clone(&self.apply_gate).lock_owned() => guard,
         };
         #[cfg(feature = "harness")]
         drop(gate_wait);
@@ -2875,7 +2975,7 @@ impl DriverEnv for RealEnv {
         self.stat_hints.file_ids_digest = loaded.file_ids_digest;
         self.stat_hints.root_identity = loaded.root_identity;
         self.stat_hints.identities_filled = false;
-        self.folders = None;
+        *crate::lock(&self.status.folders) = None;
         let hinted = DiskNames::of(loaded.hints.stat_hints.paths());
         #[cfg(feature = "harness")]
         let mut manifest_phase =
@@ -2970,7 +3070,8 @@ impl DriverEnv for RealEnv {
             before.extend(std::mem::take(&mut *crate::lock(
                 &self.status.folders_renamed,
             )));
-            self.folders = Some(LayerFolders::new(&plan.respelled_folders, &before));
+            *crate::lock(&self.status.folders) =
+                Some(LayerFolders::new(&plan.respelled_folders, &before));
             self.disk_names = Some(before);
         }
 
@@ -3169,7 +3270,10 @@ impl DriverEnv for RealEnv {
         // With the folders this look recorded.
         self.names.changed(&self.actor, &self.workspace_id).await;
         let renamed = !cancel.is_cancelled()
-            && follow_history_names(&self.root, &self.actor, self.folders.as_mut()).await;
+            && follow_history_names(&self.root, &self.actor, &self.status).await;
+        if !cancel.is_cancelled() {
+            self.follow_renames_on_disk().await;
+        }
         // The baseline paired every settled file, so the next open can reuse
         // them even if this session ends before a throttled write.
         drop(_apply_guard);
@@ -3192,7 +3296,7 @@ impl DriverEnv for RealEnv {
         let _apply_guard = tokio::select! {
             biased;
             () = cancel.cancelled() => return TickIo::Cancelled,
-            guard = self.apply_gate.lock() => guard,
+            guard = Arc::clone(&self.apply_gate).lock_owned() => guard,
         };
         #[cfg(feature = "harness")]
         drop(gate_wait);
@@ -3212,6 +3316,9 @@ impl DriverEnv for RealEnv {
         .await;
         if release_offer.woke {
             self.actor.offer_released_link_rewrites(&self.workspace_id);
+            if let Some(folders) = crate::lock(&self.status.folders).as_mut() {
+                folders.page_closed(tokio::time::Instant::now());
+            }
         }
         let run = reconcile_if_dirty_bound(&self.root, &files, cancel.child_token()).await;
         let completed = matches!(
@@ -3231,6 +3338,12 @@ impl DriverEnv for RealEnv {
                 .await
         {
             return TickIo::RefreshRequired;
+        }
+        if let Ok(found) = &run
+            && let ReconcileRun::Completed(plan) = &found.run
+            && let Some(folders) = crate::lock(&self.status.folders).as_mut()
+        {
+            folders.seen(&plan.respelled_folders);
         }
         let tick = match run {
             // Converged means at quiescence — except with a NON-EMPTY
@@ -3358,7 +3471,10 @@ impl DriverEnv for RealEnv {
             // With the folders this look recorded.
             self.names.changed(&self.actor, &self.workspace_id).await;
         }
-        let renamed = follow_history_names(&self.root, &self.actor, self.folders.as_mut()).await;
+        let renamed = follow_history_names(&self.root, &self.actor, &self.status).await;
+        if !cancel.is_cancelled() {
+            self.follow_renames_on_disk().await;
+        }
         drop(_apply_guard);
         drop(_links_hold);
         // The Windows scan reads no file IDs from its folder listing, so a
@@ -3382,8 +3498,9 @@ impl DriverEnv for RealEnv {
     async fn stop_layer(&mut self, layer: FilesLayer) {
         let files = layer.files.handle();
         self.persist_stat_hints(&files, true).await;
-        if let Some(folders) = &self.folders
-            && let Ok(Some(seen)) = files.stat_hints(None).await
+        let seen = files.stat_hints(None).await;
+        if let Some(folders) = &*crate::lock(&self.status.folders)
+            && let Ok(Some(seen)) = seen
         {
             let seen = folders.settled_entries(seen.entries);
             self.disk_names = Some(DiskNames::of(seen.iter().map(|entry| entry.path.as_str())));
@@ -3480,6 +3597,10 @@ pub(crate) async fn reconcile_full_for_switch(
         }
         Ok(run) => {
             let has_ops = matches!(&run, ReconcileRun::Completed(plan) if !plan.ops.is_empty());
+            let respelled = match &run {
+                ReconcileRun::Completed(plan) => plan.respelled_folders.clone(),
+                _ => Vec::new(),
+            };
             let failure = oversized_secret(&run).unwrap_or(SwitchReconcileError::ApplyFailed);
             let context = ApplyRunContext {
                 root,
@@ -3496,7 +3617,7 @@ pub(crate) async fn reconcile_full_for_switch(
                 layer_rules: None,
             };
             let applied = apply_bound_run_with_handle(
-                context,
+                context.clone(),
                 &handle,
                 RootBoundRun { captured_root, run },
                 &token,
@@ -3516,6 +3637,19 @@ pub(crate) async fn reconcile_full_for_switch(
             if !applied || deferred {
                 Err(failure)
             } else {
+                // A folder a person renamed gets its name in the version about
+                // to be left. One that can't be renamed now waits, and gets it
+                // in the version that is active by then.
+                if let Some(look) = &look
+                    && !respelled.is_empty()
+                    && !token.is_cancelled()
+                {
+                    let before = status.disk_names(look.stat_hints.paths());
+                    let folders = LayerFolders::new(&respelled, &before);
+                    if let Some(due) = folders.due_in_history(tokio::time::Instant::now()) {
+                        follow_disk_names(&context, due).await;
+                    }
+                }
                 Ok(manifest_changed)
             }
         }
@@ -3635,6 +3769,7 @@ impl Drop for FilesActorCloseGuard {
     }
 }
 
+#[derive(Clone)]
 struct ApplyRunContext<'a> {
     root: &'a Path,
     actor: &'a ActorHandle,

@@ -128,6 +128,20 @@ fn object_ids(home: &Home, version: &str) -> Vec<String> {
     )
 }
 
+/// Each rename History has, by its new name, with the group it belongs to.
+fn renames(home: &Home, version: &str) -> Vec<(String, Option<String>)> {
+    store(home)
+        .prepare(
+            "SELECT path, metadata_correlation_id FROM moments \
+             WHERE workspace_id = ?1 AND version_id = ?2 AND operation = 'rename' ORDER BY path",
+        )
+        .expect("query")
+        .query_map([WS, version], |row| Ok((row.get(0)?, row.get(1)?)))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("rows")
+}
+
 fn deletions(home: &Home, version: &str) -> Vec<String> {
     rows(
         home,
@@ -227,6 +241,18 @@ async fn wait_for_files(home: &Home, expected: &[&str]) {
 /// Capture records a change on disk by itself.
 async fn wait_for_history(home: &Home, expected: &[&str]) {
     wait_for("History", || history(home, "main"), expected).await;
+}
+
+/// A person renames the folder outside dohc while a page in it is open. History
+/// keeps the old name until the page closes, and the disk has the new one.
+async fn rename_outside_with_a_page_open(home: &Home, from: &str, to: &str) -> Value {
+    let page = open_page(home, &format!("{from}/sub/c.md")).await;
+    let before = history(home, "main");
+    rename_on_disk(home, from, to);
+    look(home).await;
+    assert_eq!(history(home, "main"), before);
+    assert!(files(home).iter().any(|file| file.starts_with(to)));
+    page
 }
 
 /// Forget what the disk called its folders when dohc last looked. The
@@ -329,7 +355,8 @@ async fn a_rename_asked_for_again_is_answered_as_before() {
         return;
     }
 
-    // And inside a folder the disk names otherwise.
+    // And inside a folder the disk names otherwise, here while a page is open.
+    let page = open_page(&home, "Docs/a.md").await;
     rename_on_disk(&home, "Docs", "DOCS");
     look(&home).await;
     let hold = home.call("capture.hold", json!({})).await["holdId"].clone();
@@ -342,6 +369,7 @@ async fn a_rename_asked_for_again_is_answered_as_before() {
         "main",
         &["Docs/Sub/c.md", "Docs/a.md", "Docs/b.md", "Docs/pic.png"],
     );
+    close_page(&home, &page, false).await;
     home.close().await;
 }
 
@@ -808,7 +836,7 @@ async fn a_stop_partway_through_the_apps_rename_loses_nothing() {
 /// wins is for sync to say. The disk has the one its History has.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_folder_renamed_on_both_devices_loses_nothing() {
-    for name in ["Docs", "DOCS"] {
+    for (name, outside) in [("Docs", false), ("DOCS", false), ("DOCS", true)] {
         let relay = FakeRelay::start(RelayState::default());
         let (here, there) = two_devices(&relay).await;
         if !disk_ignores_case(&here) {
@@ -820,7 +848,12 @@ async fn a_folder_renamed_on_both_devices_loses_nothing() {
             .into_iter()
             .zip(theirs.iter().map(String::as_str))
             .collect();
-        rename_in_app(&there, "main", &theirs).await;
+        if outside {
+            rename_on_disk(&there, "docs", name);
+            look(&there).await;
+        } else {
+            rename_in_app(&there, "main", &theirs).await;
+        }
         sync(&relay, &here, &there).await;
         for home in [&here, &there] {
             let kept = history(home, "main");
@@ -902,42 +935,300 @@ async fn versions_that_spell_a_folder_differently_can_be_switched() {
     home.close().await;
 }
 
-/// The folder is renamed outside dohc. Each file stays the file it is, version
-/// changes go through, and a pull does not take the person's name off the disk.
+/// The folder is renamed outside dohc. History takes the name, and so does every
+/// other device's disk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_folder_renamed_outside_dohc_lists_each_file_once() {
+async fn a_folder_renamed_outside_dohc_has_its_new_name_on_every_device() {
     let relay = FakeRelay::start(RelayState::default());
     let (here, there) = two_devices(&relay).await;
     if !disk_ignores_case(&here) {
         return;
     }
+    let ids = object_ids(&here, "main");
+    // Nobody asks for a look.
     rename_on_disk(&here, "docs", "Docs");
-    look(&here).await;
+    wait_for_history(&here, &RENAMED).await;
+    settled(&here).await;
+    sync(&relay, &here, &there).await;
+    for home in [&here, &there] {
+        wait_for_files(home, &RENAMED).await;
+        look(home).await;
+        assert_history(home, "main", &RENAMED);
+        assert_eq!(object_ids(home, "main"), ids);
+        // One entry in History, with one rename of each file.
+        let renames = renames(home, "main");
+        let paths: Vec<_> = renames.iter().map(|(path, _)| path.as_str()).collect();
+        assert_eq!(paths, RENAMED);
+        assert!(renames[0].1.is_some());
+        assert!(renames.iter().all(|(_, group)| *group == renames[0].1));
+    }
+
+    // Later work on either device reaches the same files.
     write_file(here.root(), "Docs/a.md", b"edited after the rename\n");
     look(&here).await;
-    assert_history(&here, "main", &DOCS);
-    assert_recorded(&here, "main", "docs/a.md", "edited after the rename\n");
     there
-        .write_text("main", "docs/b.md", "edited there\n", "api")
+        .write_text("main", "Docs/b.md", "edited there\n", "api")
         .await;
     sync(&relay, &here, &there).await;
-    assert_eq!(files(&here), RENAMED);
-    assert_eq!(text(&here, "Docs/b.md"), "edited there\n");
-    assert_eq!(text(&there, "docs/a.md"), "edited after the rename\n");
     for home in [&here, &there] {
-        assert_history(home, "main", &DOCS);
+        assert_eq!(text(home, "Docs/a.md"), "edited after the rename\n");
+        assert_eq!(text(home, "Docs/b.md"), "edited there\n");
+        assert_history(home, "main", &RENAMED);
     }
     let draft = here.create_version("Draft").await;
     for to in ["main", draft.as_str(), "main"] {
         here.switch(to).await.expect("the version change");
         look(&here).await;
-        assert_history(&here, to, &DOCS);
+        assert_history(&here, to, &RENAMED);
+    }
+
+    // The other device's person gives it its old name back.
+    rename_on_disk(&there, "Docs", "docs");
+    look(&there).await;
+    sync(&relay, &there, &here).await;
+    for home in [&here, &there] {
+        wait_for_files(home, &DOCS).await;
+        assert_history(home, "main", &DOCS);
+        assert_eq!(object_ids(home, "main"), ids);
     }
     here.close().await;
     there.close().await;
 }
 
-/// The folder is renamed outside dohc while a version change is under way.
+/// The folder, or one inside it, is renamed with other work in it, while dohc
+/// runs or while it is closed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn work_done_along_with_an_outside_rename_is_recorded() {
+    for closed in [false, true] {
+        for (folder, sub) in [("Docs", "Sub"), ("Docs", "sub"), ("docs", "Sub")] {
+            let mut home = Home::new().await;
+            if !disk_ignores_case(&home) {
+                return;
+            }
+            fill(&home).await;
+            home.settle(&DOCS);
+            look(&home).await;
+            let kept = home.head("main", "docs/sub/c.md");
+            let hold = if closed {
+                home.close().await;
+                None
+            } else {
+                Some(home.call("capture.hold", json!({})).await["holdId"].clone())
+            };
+            if folder != "docs" {
+                rename_on_disk(&home, "docs", folder);
+            }
+            if sub != "sub" {
+                rename_on_disk(&home, "docs/sub", &format!("docs/{sub}"));
+            }
+            write_file(home.root(), "docs/a.md", b"edited\n");
+            write_file(home.root(), "docs/new.md", b"new\n");
+            std::fs::remove_file(home.root().join("docs/b.md")).expect("delete");
+            match hold {
+                Some(hold) => {
+                    home.call("capture.release", json!({"holdId": hold})).await;
+                }
+                None => home.reopen().await,
+            }
+            let expected = ["a.md", "new.md", "pic.png"].map(|file| format!("{folder}/{file}"));
+            let mut expected = expected.to_vec();
+            expected.push(format!("{folder}/{sub}/c.md"));
+            expected.sort();
+            let expected: Vec<&str> = expected.iter().map(String::as_str).collect();
+            wait_for_history(&home, &expected).await;
+            settled(&home).await;
+            let what = format!("{folder}/{sub}, closed: {closed}");
+            assert_eq!(history(&home, "main"), expected, "{what}");
+            assert_eq!(files(&home), expected, "{what}");
+            assert_recorded(&home, "main", &format!("{folder}/a.md"), "edited\n");
+            assert_recorded(&home, "main", &format!("{folder}/new.md"), "new\n");
+            assert_eq!(
+                home.head("main", &format!("{folder}/{sub}/c.md"))
+                    .map(|(sha, _)| sha),
+                kept.map(|(sha, _)| sha)
+            );
+            let deleted = deletions(&home, "main");
+            assert_eq!(deleted.len(), 1, "{what}: {deleted:?}");
+            assert!(deleted[0].ends_with("/b.md"), "{what}: {deleted:?}");
+            home.close().await;
+        }
+    }
+}
+
+/// A page in the folder is open, so its name in History can't change yet. Work
+/// goes on, and the folder's new name is recorded once the page closes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_folder_renamed_outside_dohc_waits_for_an_open_page() {
+    let relay = FakeRelay::start(RelayState::default());
+    let (here, there) = two_devices(&relay).await;
+    if !disk_ignores_case(&here) {
+        return;
+    }
+    let page = rename_outside_with_a_page_open(&here, "docs", "Docs").await;
+    assert_history(&here, "main", &DOCS);
+    write_file(here.root(), "Docs/a.md", b"edited while waiting\n");
+    look(&here).await;
+    assert_history(&here, "main", &DOCS);
+    assert_recorded(&here, "main", "docs/a.md", "edited while waiting\n");
+    there
+        .write_text("main", "docs/b.md", "edited there\n", "api")
+        .await;
+    sync(&relay, &here, &there).await;
+    // A pull does not take the person's name off the disk.
+    assert_eq!(files(&here), RENAMED);
+    assert_eq!(files(&there), DOCS);
+    type_in(&here, &page, "typed docs/sub/c.md\n").await;
+    close_page(&here, &page, true).await;
+    look(&here).await;
+    wait_for_history(&here, &RENAMED).await;
+    sync(&relay, &here, &there).await;
+    for home in [&here, &there] {
+        wait_for_files(home, &RENAMED).await;
+        assert_history(home, "main", &RENAMED);
+        assert_eq!(text(home, "Docs/a.md"), "edited while waiting\n");
+        assert_eq!(text(home, "Docs/b.md"), "edited there\n");
+        assert_eq!(text(home, "Docs/sub/c.md"), "typed docs/sub/c.md\n");
+    }
+    here.close().await;
+    there.close().await;
+}
+
+/// The folder's access rule goes with it. A protected file keeps the entry it
+/// has, once, and stays on disk.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_outside_rename_takes_the_access_rule_and_keeps_protected_files() {
+    let home = Home::new().await;
+    if !disk_ignores_case(&home) {
+        return;
+    }
+    fill(&home).await;
+    write_file(home.root(), "docs/.dohc-access", b"version: 1\n");
+    write_file(home.root(), "docs/.env", b"KEY=one\n");
+    write_file(home.root(), "keys/.env", b"KEY=two\n");
+    look(&home).await;
+    rename_on_disk(&home, "docs", "Docs");
+    rename_on_disk(&home, "keys", "Keys");
+    let mut expected = vec!["Docs/.dohc-access"];
+    expected.extend(RENAMED);
+    expected.extend(["docs/.env", "keys/.env"]);
+    wait_for_history(&home, &expected).await;
+    write_file(home.root(), "Docs/.env", b"KEY=changed\n");
+    for _ in 0..2 {
+        look(&home).await;
+        assert_history(&home, "main", &expected);
+    }
+    let mut on_disk = vec!["Docs/.dohc-access", "Docs/.env"];
+    on_disk.extend(RENAMED);
+    on_disk.push("Keys/.env");
+    assert_eq!(files(&home), on_disk);
+    assert_eq!(text(&home, "Docs/.env"), "KEY=changed\n");
+    let draft = home.create_version("Draft").await;
+    for to in ["main", draft.as_str(), "main"] {
+        home.switch(to).await.expect("the version change");
+        look(&home).await;
+        assert_history(&home, to, &expected);
+        assert_eq!(files(&home), on_disk);
+    }
+    home.close().await;
+}
+
+/// A rule of the workspace names files in the folder, so the folder keeps its
+/// name in History and the rule keeps its files. Work goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_folder_with_a_rule_for_its_files_keeps_its_name() {
+    let home = Home::new().await;
+    if !disk_ignores_case(&home) {
+        return;
+    }
+    fill(&home).await;
+    let ids = object_ids(&home, "main");
+    write_file(
+        home.root(),
+        ".dohc/files.toml",
+        b"[[rule]]\npath = \"docs/private/**\"\ntracked = false\n",
+    );
+    write_file(home.root(), "docs/private/journal.md", b"personal\n");
+    look(&home).await;
+    rename_on_disk(&home, "docs", "Docs");
+    look(&home).await;
+    write_file(home.root(), "docs/a.md", b"edited\n");
+    let draft = home.create_version("Draft").await;
+    for to in ["main", draft.as_str(), "main"] {
+        home.switch(to).await.expect("the version change");
+        look(&home).await;
+        assert_history(&home, to, &DOCS);
+        assert_recorded(&home, to, "docs/a.md", "edited\n");
+        assert_eq!(text(&home, "docs/private/journal.md"), "personal\n");
+    }
+
+    // The rule is gone, and nothing else keeps the folder's old name.
+    std::fs::remove_file(home.root().join(".dohc/files.toml")).expect("drop the rule");
+    let mut expected = RENAMED.to_vec();
+    expected.insert(3, "Docs/private/journal.md");
+    wait_for_history(&home, &expected).await;
+    look(&home).await;
+    assert_history(&home, "main", &expected);
+    assert!(ids.iter().all(|id| object_ids(&home, "main").contains(id)));
+    home.close().await;
+}
+
+/// A file dohc wrote has since grown past what it records. It stays in History
+/// under the folder's old name, which the folder keeps until the file is
+/// smaller.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_folder_with_a_file_too_large_to_record_keeps_its_name() {
+    let home = Home::new().await;
+    if !disk_ignores_case(&home) {
+        return;
+    }
+    fill(&home).await;
+    let ids = object_ids(&home, "main");
+    std::fs::File::create(home.root().join("docs/a.md"))
+        .and_then(|file| file.set_len(dohc_engine_files::MAX_CAPTURE_TEXT_BYTES + 1))
+        .expect("grow the file");
+    rename_on_disk(&home, "docs", "Docs");
+    for _ in 0..2 {
+        home.look().await;
+        assert_history(&home, "main", &DOCS);
+    }
+    write_file(home.root(), "docs/a.md", b"smaller\n");
+    look(&home).await;
+    wait_for_history(&home, &RENAMED).await;
+    look(&home).await;
+    assert_history(&home, "main", &RENAMED);
+    assert_recorded(&home, "main", "Docs/a.md", "smaller\n");
+    assert_eq!(object_ids(&home, "main"), ids);
+    home.close().await;
+}
+
+/// The app can give the folder its old name back.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_outside_rename_can_be_taken_back_in_the_app() {
+    let home = Home::new().await;
+    if !disk_ignores_case(&home) {
+        return;
+    }
+    fill(&home).await;
+    let ids = object_ids(&home, "main");
+    rename_on_disk(&home, "docs", "Docs");
+    wait_for_history(&home, &RENAMED).await;
+    settled(&home).await;
+    let back: Vec<_> = pairs().into_iter().map(|(old, new)| (new, old)).collect();
+    rename_in_app(&home, "main", &back).await;
+    for _ in 0..2 {
+        look(&home).await;
+        assert_history(&home, "main", &DOCS);
+        assert_eq!(files(&home), DOCS);
+    }
+    assert_eq!(object_ids(&home, "main"), ids);
+    for file in ["docs/a.md", "docs/b.md", "docs/sub/c.md"] {
+        assert_eq!(text(&home, file), format!("{file}\n"));
+    }
+    home.close().await;
+}
+
+/// The folder is renamed outside dohc while a version change is under way. The
+/// version being left takes the name, and the other keeps its own.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_version_change_goes_through_while_the_folder_is_renamed() {
     let mut home = Home::new().await;
@@ -964,25 +1255,26 @@ async fn a_version_change_goes_through_while_the_folder_is_renamed() {
         probe.release_version_fence();
     });
     switched.expect("the version change");
+    let drafted = [
+        "Docs/a.md",
+        "Docs/b.md",
+        "Docs/captured.md",
+        "Docs/pic.png",
+        "Docs/placed.md",
+        "Docs/sub/c.md",
+    ];
+    assert_history(&home, &draft, &drafted);
+    look(&home).await;
+    wait_for_files(&home, &DOCS).await;
     look(&home).await;
     assert_history(&home, "main", &DOCS);
-    assert_eq!(files(&home).len(), DOCS.len());
     home.switch(&draft).await.expect("switch back");
     look(&home).await;
-    assert_history(
-        &home,
-        &draft,
-        &[
-            "docs/a.md",
-            "docs/b.md",
-            "docs/captured.md",
-            "docs/pic.png",
-            "docs/placed.md",
-            "docs/sub/c.md",
-        ],
-    );
-    assert_eq!(text(&home, "docs/captured.md"), "captured\n");
-    assert_eq!(text(&home, "docs/placed.md"), "placed\n");
+    wait_for_files(&home, &drafted).await;
+    assert_history(&home, &draft, &drafted);
+    assert_history(&home, "main", &DOCS);
+    assert_eq!(text(&home, "Docs/captured.md"), "captured\n");
+    assert_eq!(text(&home, "Docs/placed.md"), "placed\n");
     home.close().await;
 }
 
@@ -994,7 +1286,8 @@ async fn open_page(home: &Home, path: &str) -> Value {
     .await
 }
 
-/// Type at the start of an open page.
+/// Type in an open page. The test never gives the page the file's text, as the
+/// app does, so `text` becomes all of it.
 async fn type_in(home: &Home, page: &Value, text: &str) {
     let update =
         base64::engine::general_purpose::STANDARD.encode(Ydoc::wire().plaintext_insert(0, text));
@@ -1089,9 +1382,7 @@ async fn a_file_named_as_the_disk_does_is_the_file_history_has() {
     fill(&home).await;
     write_file(home.root(), "docs/.env", b"KEY=one\n");
     look(&home).await;
-    // A person renames it outside dohc, so the disk keeps their name.
-    rename_on_disk(&home, "docs", "Docs");
-    look(&home).await;
+    rename_outside_with_a_page_open(&home, "docs", "Docs").await;
     assert_eq!(files(&home)[1], "Docs/a.md");
 
     home.write_text("main", "Docs/a.md", "saved\n", "api").await;
@@ -1249,9 +1540,9 @@ async fn a_folder_the_disk_names_otherwise_can_be_moved_and_deleted() {
         return;
     }
     fill(&home).await;
-    rename_on_disk(&home, "docs", "Docs");
-    look(&home).await;
+    let page = rename_outside_with_a_page_open(&home, "docs", "Docs").await;
     let hold = home.call("capture.hold", json!({})).await["holdId"].clone();
+    close_page(&home, &page, false).await;
     rename_on_disk(&home, "Docs", "papers");
     let moved = [
         "papers/a.md",
@@ -1266,9 +1557,9 @@ async fn a_folder_the_disk_names_otherwise_can_be_moved_and_deleted() {
     assert_history(&home, "main", &moved);
     assert_eq!(files(&home), moved);
 
-    rename_on_disk(&home, "papers", "Papers");
-    look(&home).await;
+    let page = rename_outside_with_a_page_open(&home, "papers", "Papers").await;
     let hold = home.call("capture.hold", json!({})).await["holdId"].clone();
+    close_page(&home, &page, false).await;
     rename_on_disk(&home, "Papers", ".dohc/removed");
     for path in moved {
         home.call(
@@ -1298,8 +1589,7 @@ async fn a_files_new_capitals_are_recorded_in_a_folder_the_disk_names_otherwise(
     fill(&home).await;
     home.settle(&DOCS);
     look(&home).await;
-    rename_on_disk(&home, "docs", "Docs");
-    look(&home).await;
+    let page = rename_outside_with_a_page_open(&home, "docs", "Docs").await;
     let ids = object_ids(&home, "main");
 
     // Outside dohc, with new text.
@@ -1321,12 +1611,14 @@ async fn a_files_new_capitals_are_recorded_in_a_folder_the_disk_names_otherwise(
     assert_history(&home, "main", &expected);
     assert_eq!(object_ids(&home, "main"), ids);
 
-    // While dohc is closed.
+    // While dohc is closed. No page is open now, so the folder's name follows.
+    close_page(&home, &page, false).await;
     home.close().await;
     rename_on_disk(&home, "Docs/A.md", "Docs/a.md");
     home.reopen().await;
+    expected = ["Docs/B.md", "Docs/a.md", "Docs/pic.png", "Docs/sub/c.md"];
+    wait_for_history(&home, &expected).await;
     settled(&home).await;
-    expected = ["docs/B.md", "docs/a.md", "docs/pic.png", "docs/sub/c.md"];
     assert_history(&home, "main", &expected);
     assert_eq!(object_ids(&home, "main"), ids);
 
@@ -1338,14 +1630,12 @@ async fn a_files_new_capitals_are_recorded_in_a_folder_the_disk_names_otherwise(
     record_renames(&home, &draft, &[("Docs/a.md", "Docs/A.md")]).await;
     home.call("capture.release", json!({"holdId": hold})).await;
     settled(&home).await;
-    let drafted = ["docs/A.md", "docs/B.md", "docs/pic.png", "docs/sub/c.md"];
+    let drafted = ["Docs/A.md", "Docs/B.md", "Docs/pic.png", "Docs/sub/c.md"];
     for (version, listed) in [("main", expected), (&draft, drafted), ("main", expected)] {
         home.switch(version).await.expect("switch");
         settled(&home).await;
         assert_history(&home, version, &listed);
-        let mut on_disk = listed.map(|file| file.replacen("docs", "Docs", 1));
-        on_disk.sort();
-        assert_eq!(files(&home), on_disk, "{version}");
+        assert_eq!(files(&home), listed, "{version}");
         assert_eq!(text(&home, "docs/a.md"), "edited\n");
     }
     home.close().await;
@@ -1360,8 +1650,7 @@ async fn a_files_new_capitals_arrive_in_a_folder_the_disk_names_otherwise() {
         return;
     }
     look(&there).await;
-    rename_on_disk(&there, "docs", "Docs");
-    look(&there).await;
+    rename_outside_with_a_page_open(&there, "docs", "Docs").await;
     let hold = here.call("capture.hold", json!({})).await["holdId"].clone();
     for (from, to) in [("docs/a.md", "docs/A.md"), ("docs/pic.png", "docs/Pic.png")] {
         rename_on_disk(&here, from, to);

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { readdir } from "node:fs/promises";
+import { readdir, rename as renameOnDisk } from "node:fs/promises";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
@@ -79,6 +79,15 @@ async function renameByAgent(device: Device, fromPath: string, toPath: string) {
   expect(await finish()).toMatchObject({ ok: true });
 }
 
+/** Rename it in Explorer, Finder or a terminal. */
+async function renameOutside(device: Device, fromPath: string, toPath: string) {
+  await renameOnDisk(join(device.root, fromPath), join(device.root, toPath));
+  await device.daemon.reconcileCapture();
+  const recorded = async () =>
+    Object.keys(await inHistory(device)).every((path) => path.startsWith(`${toPath}/`));
+  await expect.poll(recorded, { timeout: 20_000 }).toBe(true);
+}
+
 async function sync(first: Device, second: Device) {
   for (let round = 0; round < 2; round += 1) {
     for (const [from, to] of [
@@ -131,6 +140,7 @@ describe.skipIf(engine.missing)("a folder renamed only in case on one of two dev
   it.each([
     ["by hand", renameByHand],
     ["by an agent", renameByAgent],
+    ["outside dohc", renameOutside],
   ])(
     "has its new name in History and on both disks after a rename %s",
     async (_by, rename) => {

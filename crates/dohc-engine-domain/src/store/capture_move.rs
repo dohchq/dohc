@@ -33,9 +33,12 @@ const CLAIMED_SQL: &str = "SELECT \
 /// either path: no pending write, capture hold, open conflict or file at the
 /// new path. A new spelling of the same name needs no such count, because the
 /// file is still there and capture saw it hold the head's bytes, unless the
-/// head never reached the disk (see [`refused_recovery_occupies`]). The caller
-/// checks the disk and live documents, then records the rename with
-/// [`super::rename_text_in_tx`] in the same transaction.
+/// head never reached the disk (see [`refused_recovery_occupies`]). A folder's
+/// new spelling takes along every file in it, edited or not. The rename counts
+/// each as on disk, so one that is not counted yet, such as a pulled change on
+/// its way there, must be there by its bytes. The caller checks the disk and
+/// live documents, then records the rename with [`super::rename_text_in_tx`] in
+/// the same transaction.
 pub fn capture_move_admit_in_tx(
     tx: &Transaction<'_>,
     input: &CaptureMove,
@@ -46,9 +49,13 @@ pub fn capture_move_admit_in_tx(
     if !version_is_active(tx, ws, ver)? {
         return Ok(Err(Refusal::NotActiveVersion));
     }
+    // A folder's access rules move only with their folder.
+    let with_folder = input.kind == CaptureMoveKind::WithFolder;
+    let movable =
+        |path| tracked(path) && (with_folder || !dohc_engine_files::is_access_marker(path));
     if from == to
-        || !tracked(from)
-        || !tracked(to)
+        || !movable(from)
+        || !movable(to)
         || validate_addressable_plaintext_path(from).ok().as_deref() != Some(from)
         || validate_plaintext_storable_path(to).ok().as_deref() != Some(to)
     {
@@ -67,7 +74,7 @@ pub fn capture_move_admit_in_tx(
             }
             content_kind
         }
-        CaptureMoveKind::Respelled => {
+        CaptureMoveKind::Respelled | CaptureMoveKind::WithFolder => {
             if refused_recovery_occupies(tx, ws, ver, Some(&object_id), from)? {
                 return Ok(Err(Refusal::NotOnDisk));
             }
@@ -79,7 +86,8 @@ pub fn capture_move_admit_in_tx(
     } else {
         head.blob_sha256
     };
-    if head.content_kind != *kind || sha.as_deref() != Some(input.sha256.as_str()) {
+    let as_seen = head.content_kind == *kind && sha.as_deref() == Some(input.sha256.as_str());
+    if !as_seen && !(with_folder && head_on_disk_at(tx, ws, ver, from)?) {
         return Ok(Err(Refusal::ContentChanged));
     }
     if alias_object_id(tx, ws, ver, to)?.is_some() {
@@ -158,12 +166,10 @@ pub fn capture_moves_unrecorded_in(
         .collect()
 }
 
-/// A plain file capture tracks under exactly this spelling. A folder's access
-/// rules move only with their folder.
+/// A plain file capture tracks under exactly this spelling.
 fn tracked(path: &str) -> bool {
-    !dohc_engine_files::is_access_marker(path)
-        && matches!(
-            classify_engine_file_path_normalized(path),
-            (PathClassification::Tracked, Some(normalized)) if normalized == path
-        )
+    matches!(
+        classify_engine_file_path_normalized(path),
+        (PathClassification::Tracked, Some(normalized)) if normalized == path
+    )
 }
