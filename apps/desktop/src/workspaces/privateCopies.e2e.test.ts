@@ -567,9 +567,13 @@ it.skipIf(engine.missing)("merges into a note that is open, keeping typing it ca
     const copy = await w.create("work");
     await copy.put({ "note.md": "# Note\n\nNew line\n" });
     const note = await openNote(w.real.capture);
-    note.type("typed ");
+    w.world.answer = async () => {
+      note.type("typed ");
+      return true;
+    };
     // The typing is saved first, so what was approved is out of date.
     expect(await copy.merge()).toMatchObject({ ok: false, code: "changed", paths: ["note.md"] });
+    w.world.answer = approve;
     expect((await onDisk(w.real.root))["note.md"]).toContain("typed ");
     const again = await copy.merge();
     expect(again).toMatchObject({ ok: true, changesTotal: 1 });
