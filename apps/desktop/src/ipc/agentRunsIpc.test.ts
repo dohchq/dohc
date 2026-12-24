@@ -320,6 +320,22 @@ describe("agent run IPC registrations", () => {
     },
   );
 
+  it("tells the window where a damaged run history went", async () => {
+    const h = await harness();
+    const record = {
+      id: "run-1",
+      startedAt: 10,
+      agentId: "terminal",
+      onBehalfOf: "person-local",
+      status: "running" as const,
+      incarnation: "app",
+    };
+    h.start.mockResolvedValueOnce({ ...record, damagedHistory: ".dohc/agent-runs/a.json.damaged" });
+    await expect(
+      h.invoke(CHANNELS.startAgentRun, { workspaceId: "workspace-a", agentId: "terminal" }),
+    ).resolves.toMatchObject({ damagedHistory: ".dohc/agent-runs/a.json.damaged" });
+  });
+
   it("rejects a stop from another renderer before dispatch", async () => {
     const h = await harness();
     await expect(
