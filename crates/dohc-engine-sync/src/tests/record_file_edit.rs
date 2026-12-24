@@ -996,29 +996,54 @@ fn a_post_after_a_read_that_waits_leaves_a_late_message_unread() {
     }
 }
 
-/// Many reads can wait while a thread grows. They carry nothing about the
-/// messages that came on time, so the pages in between stay small.
+/// Many reads can wait while a thread grows. What each one read counts only
+/// in the page it applies in, so the pages in between stay small.
 #[test]
-fn reads_that_wait_over_a_long_history_stay_small() {
-    let mut home = Waiting::new();
-    let mut page = vec![(50, home.save.clone())];
-    for n in 0..20 {
-        let id = format!("message-{n}");
-        page.push((60 + n, post("ana-laptop", n, &id, 1_000 + n)));
-        let mark = read("my-laptop", 0, (1_000 + n, id.as_str()), &[]);
-        page.push((60 + n, home.d_record(1 + n, mark)));
-    }
-    let held: Vec<_> = home
-        .in_relay_order(page.clone())
-        .into_iter()
-        .filter(|op| op.op_kind == "chat.thread.read.set")
-        .collect();
-    assert!(home.pull(page), "D's work waits");
-    // One page that leaves them held, and one they rejoin.
-    for ops in [Vec::new(), held] {
-        let reads = crate::page_reads::of(&home.b, "ws", "device-b", &ops).unwrap();
-        let carried: usize = reads.marks.iter().map(|mark| mark.read.len()).sum();
-        assert_eq!(carried, 0, "{} rejoin", ops.len());
-        assert!(reads.late.is_empty());
+fn reads_that_wait_carry_only_what_their_page_needs() {
+    for posts_wait in [false, true] {
+        let mut home = Waiting::new();
+        let mut page = vec![(50, home.save.clone())];
+        let mut seq = 0;
+        for n in 0..20 {
+            let id = format!("message-{n}");
+            let mut message = post("ana-laptop", n, &id, 1_000 + n);
+            if posts_wait {
+                seq += 1;
+                message = home.d_record(seq, message);
+            }
+            page.push((60 + n, message));
+            seq += 1;
+            let mark = read("my-laptop", 0, (1_000 + n, id.as_str()), &[]);
+            page.push((60 + n, home.d_record(seq, mark)));
+        }
+        page.push((1, post("cy-laptop", 0, "late", 500)));
+        let names_it = read("my-laptop", 0, (1_019, "message-19"), &["late"]);
+        page.push((90, home.d_record(seq + 1, names_it)));
+        let held = |kinds: &[&str]| -> Vec<_> {
+            home.in_relay_order(page.clone())
+                .into_iter()
+                .filter(|op| op.origin_id == home.save.origin_id)
+                .filter(|op| kinds.contains(&op.op_kind.as_str()))
+                .collect()
+        };
+        let (reads, all) = (
+            held(&["chat.thread.read.set"]),
+            held(&["chat.thread.read.set", "chat.message.append"]),
+        );
+        assert!(home.pull(page), "D's work waits");
+        // Every read is of the posts up to its own, and the last names the
+        // late one too. Posts stored already need nothing more.
+        let everything = if posts_wait { 20 * 21 / 2 + 20 + 1 } else { 1 };
+        for (what, rejoins, expected) in [
+            ("nothing rejoins", Vec::new(), 0),
+            ("the reads rejoin", reads, 1),
+            ("everything rejoins", all, everything),
+        ] {
+            let reads = crate::page_reads::of(&home.b, "ws", "device-b", &rejoins).unwrap();
+            let carried: usize = reads.marks.iter().map(|mark| mark.read.len()).sum();
+            assert_eq!(carried, expected, "posts wait: {posts_wait}, {what}");
+            let late: Vec<&str> = reads.late.values().flatten().map(|id| &**id).collect();
+            assert_eq!(late, ["late"], "posts wait: {posts_wait}, {what}");
+        }
     }
 }
