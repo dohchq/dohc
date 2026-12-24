@@ -188,7 +188,7 @@ describe("share-level tool profiles", () => {
     );
   });
 
-  it("starts an old config that names a retired direct message tool, with only the named tools that remain", async () => {
+  it("starts an old config that names a retired tool, with only the named tools that remain", async () => {
     const stderr = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
     try {
       const retired = "dohc_send_direct_message";
@@ -200,7 +200,7 @@ describe("share-level tool profiles", () => {
       expect((await connectedToolNames(mixed)).names).toEqual(["dohc_reply_to_chat"]);
       // Naming only retired tools refuses to start, never offers every tool.
       expect(() => parseArgs(["--tool", retired])).toThrow(
-        "Every tool named with --tool was removed with account direct messages.",
+        "Every tool named with --tool was removed from dohc.",
       );
       expect(() => parseArgs(["--tool", "dohc_send_direct_messages"])).toThrow(
         "--tool must name a dohc tool",

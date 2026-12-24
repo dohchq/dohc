@@ -134,7 +134,6 @@ it("names each page whose edits a version change kept in Notices", async () => {
   const print = async (argv: readonly string[], answer: object) =>
     await executeCli({ argv: ["version", ...argv], request: async () => answer });
   for (const [argv, answer, first] of [
-    [["create", "Draft"], kept, "Created and switched to Draft · draft\n"],
     [["switch", "Draft"], { ...kept, changedFileCount: 1 }, "Switched to Draft · 1 file changed\n"],
     [
       ["merge", "Draft"],

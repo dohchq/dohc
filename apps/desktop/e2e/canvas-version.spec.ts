@@ -3,7 +3,8 @@ import { readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createRecord, fieldCells } from "./helpers/dataCollection";
 import { launchDesktopApp } from "./helpers/desktopApp";
-import { runDohcCli, waitForCliEndpoint } from "./helpers/dohcCli";
+import { runDohcCli } from "./helpers/dohcCli";
+import { reopenWithVersions } from "./helpers/versions";
 import {
   canvasWidget,
   cleanupDesktopWorkspace,
@@ -18,7 +19,7 @@ import {
   type TempWorkspace,
 } from "./helpers/workspace";
 
-// An agent opens a version with `dohc version` while a person has a canvas open.
+// An agent opens an older version with `dohc version` while a person has a canvas open.
 
 const agent = (temp: TempWorkspace, ...args: string[]) =>
   runDohcCli(temp, ["version", ...args, "--json"]);
@@ -61,27 +62,32 @@ test("@canvas-cutover-home a canvas shows the open version's work and goes back 
       },
     ]);
     desktop = await launchDesktopApp({ workspace: temp });
+    const first = desktop.page;
+    await openWorkspaceFromFirstRun(first, temp);
+    await createCanvas(first);
+    await createRecord(await createCanvasList(first, "Guests"), "Mara");
+    await first.keyboard.press("Escape");
+    await placeCanvasApp(first, "garden");
+    await placeCanvasFile(first, "Packing.md");
+    await expect(await placeCanvasFile(first, "Plan.md")).toContainText("Dinner at eight");
+    ({ desktop } = await reopenWithVersions(desktop, temp, "Cheaper trip"));
+
     const { page } = desktop;
-    await openWorkspaceFromFirstRun(page, temp);
-    await waitForCliEndpoint(temp.homeDir);
-    await createCanvas(page);
-    const list = await createCanvasList(page, "Guests");
-    await createRecord(list, "Mara");
-    await page.keyboard.press("Escape");
+    const list = canvasWidget(page, "Guests");
     const names = await fieldCells(list, "Name");
     await expect(names.filter({ hasText: "Mara" })).toHaveCount(1);
-    const garden = await placeCanvasApp(page, "garden");
-    // It uses no data, so placing it opens it.
+    const garden = page.locator('[data-cv-kind="app"]');
+    await garden.getByRole("button", { name: "Open app", exact: true }).click();
     const running = garden.getByTestId("app-view-webview");
     await expect(running).toBeVisible();
-    const packing = await placeCanvasFile(page, "Packing.md");
-    const plan = await placeCanvasFile(page, "Plan.md");
+    const packing = canvasWidget(page, "Packing");
+    const plan = canvasWidget(page, "Plan");
     await expect(plan).toContainText("Dinner at eight");
     const version = page.getByRole("status", { name: "Open version" });
     await expect(version).toBeHidden();
     await page.screenshot({ path: shot("1-main") });
 
-    await agent(temp, "create", "Cheaper trip");
+    await agent(temp, "switch", "Cheaper trip");
     await expect(version).toContainText("Cheaper trip");
     await expect(canvasWidget(page, "Unavailable")).toHaveCount(0);
     await expect(plan).toContainText("Dinner at eight");
@@ -139,20 +145,24 @@ test("@canvas-cutover-home a widget never shows other work a version keeps at it
       { path: "club/app.publish.json", contents: "{}" },
     ]);
     desktop = await launchDesktopApp({ workspace: temp });
+    const first = desktop.page;
+    await openWorkspaceFromFirstRun(first, temp);
+    await createCanvas(first);
+    await placeCanvasApp(first, "garden");
+    await expect(await placeCanvasFile(first, "Plan.txt")).toContainText("Dinner at eight");
+    ({ desktop } = await reopenWithVersions(desktop, temp, "Cheaper trip", "Seats", "Later"));
+
     const { page } = desktop;
-    await openWorkspaceFromFirstRun(page, temp);
-    await waitForCliEndpoint(temp.homeDir);
-    await createCanvas(page);
-    const garden = await placeCanvasApp(page, "garden");
+    const garden = page.locator('[data-cv-kind="app"]');
+    await garden.getByRole("button", { name: "Open app", exact: true }).click();
     await expect(garden.getByTestId("app-view-webview")).toBeVisible();
-    const plan = await placeCanvasFile(page, "Plan.txt");
-    await expect(plan).toContainText("Dinner at eight");
+    await expect(canvasWidget(page, "Plan.txt")).toContainText("Dinner at eight");
     const review = page.getByTestId("app-publication-dialog");
     await widgetMenu(garden, "App access");
     await expect(review.getByTestId("app-publish-unsynced")).toBeVisible();
     await review.getByRole("button", { name: "Close", exact: true }).click();
 
-    await agent(temp, "create", "Cheaper trip");
+    await agent(temp, "switch", "Cheaper trip");
     const version = page.getByRole("status", { name: "Open version" });
     await expect(version).toContainText("Cheaper trip");
 
@@ -182,7 +192,7 @@ test("@canvas-cutover-home a widget never shows other work a version keeps at it
     expect(await onDisk(temp, "Plan.txt")).toBe("Dinner at eight\n");
 
     // A merge brings a file made in the version to Main as the same file, so its widget shows it in both.
-    await agent(temp, "create", "Seats");
+    await agent(temp, "switch", "Seats");
     await writeWorkspaceFiles(temp, [{ path: "Tickets.md", contents: "Two seats\n" }]);
     const tickets = await placeCanvasFile(page, "Tickets.md");
     await expect(tickets).toContainText("Two seats");
@@ -197,10 +207,11 @@ test("@canvas-cutover-home a widget never shows other work a version keeps at it
     await expect(version).toContainText("Seats");
     await expect(tickets).toContainText("Two seats");
 
-    // So does a version made after the merge, and Main again once that version renames the file.
+    // So does a version updated after the merge, and Main again once that version renames the file.
     await agent(temp, "switch", "Main");
     await expect(version).toBeHidden();
-    await agent(temp, "create", "Later");
+    await agent(temp, "update", "Later");
+    await agent(temp, "switch", "Later");
     await expect(version).toContainText("Later");
     await expect(tickets).toContainText("Two seats");
     await renameInDohc(page, "Tickets.md", "Booked.md");

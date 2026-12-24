@@ -90,6 +90,6 @@ Copy the whole `skills/dohc` folder into your tool's skills directory, such as `
 | Follow a record or app link from chat | `dohc_links_work` |
 | Work with records | `dohc_call`, `dohc_query_collection`, `dohc_create_record`, `dohc_set_record_fields`, `dohc_dataset` |
 | Build and check an app | `dohc_create_app`, `dohc_test_app`, `dohc_publish_app` |
-| Compare changes | `dohc_create_version`, `dohc_compare_version`, `dohc_merge_version` |
+| Try a change in a private copy | `dohc_create_private_copy`, `dohc_review_private_copy`, `dohc_merge_private_copy` |
 
 See the [full command reference](../reference/cli-mcp-sdk.md) or [connect your app to a Collection](app-backend.md).

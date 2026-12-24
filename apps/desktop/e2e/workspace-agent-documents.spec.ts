@@ -11,6 +11,7 @@ import { join } from "node:path";
 import { assertDesktopEngineHealthy, launchDesktopApp } from "./helpers/desktopApp";
 import { waitForCliEndpoint } from "./helpers/dohcCli";
 import { ydocUpdateAuthors } from "./helpers/engineDb";
+import { reopenWithVersions } from "./helpers/versions";
 import {
   cleanupDesktopWorkspace,
   closeHomeFile,
@@ -520,10 +521,10 @@ test("an agent's version change keeps what the person typed but main had not see
       { path: "notes/plan.md", contents: "# Plan\n\nThe person writes here.\n" },
     ]);
     desktop = await launchDesktopApp({ workspace: temp });
+    const workspace = await openWorkspaceFromFirstRun(desktop.page, temp);
+    await waitForWorkspaceFile(desktop.page, workspace.workspaceId, "notes/plan.md");
+    ({ desktop } = await reopenWithVersions(desktop, temp, "Ideas"));
     const { page } = desktop;
-    const workspace = await openWorkspaceFromFirstRun(page, temp);
-    await waitForWorkspaceFile(page, workspace.workspaceId, "notes/plan.md");
-    await waitForCliEndpoint(temp.homeDir);
     await openDocument(page, "notes/plan.md");
     await page.evaluate(() => {
       const heard: string[] = [];
@@ -538,21 +539,18 @@ test("an agent's version change keeps what the person typed but main had not see
     await page.keyboard.type(" Queued.");
     await expect(editor).toContainText("The person writes here. Queued.");
 
-    const creating = agentCli(temp, "versionCreate", { name: "Ideas" });
+    const switching = agentCli(temp, "versionSwitch", { version: "Ideas" });
     await expect
       .poll(() => page.evaluate(() => (globalThis as { __dohcRounds?: string[] }).__dohcRounds), {
         timeout: 30_000,
       })
       .toEqual(["begin"]);
     await releaseEditorUpdates(desktop);
-    await expect(creating).resolves.toEqual({
-      ok: true,
-      version: { id: expect.any(String), name: "Ideas" },
-    });
+    await expect(switching).resolves.toMatchObject({ ok: true, version: { name: "Ideas" } });
     await expect
       .poll(() => fileText(temp, "notes/plan.md"), { timeout: 30_000 })
-      .toContain("The person writes here. Queued.");
-    await expect(editor).toContainText("The person writes here. Queued.");
+      .not.toContain("Queued.");
+    await expect(editor).not.toContainText("Queued.");
 
     await expect(agentCli(temp, "versionSwitch", { version: "Main" })).resolves.toMatchObject({
       ok: true,

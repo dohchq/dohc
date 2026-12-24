@@ -114,8 +114,9 @@ export interface WriteDeclaration {
         // The share levels at which the MCP server registers the tool, and why only those.
         readonly levels: readonly McpAccessLevel[];
         readonly reason: string;
-        // The MCP hints: whether the tool adds or changes data, and whether it reaches a server.
-        readonly hints: "add" | "change" | "add-server" | "change-server";
+        // The MCP hints: whether the tool adds or changes data, and whether it reaches a
+        // server. "read" is for a family's own lists, which change nothing.
+        readonly hints: "read" | "add" | "change" | "add-server" | "change-server";
         readonly group: McpToolGroup;
         // The sentence the reference prints when a shared view does not offer
         // the tool, in place of its default. reason is for reviewers; this is public.

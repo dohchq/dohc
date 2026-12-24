@@ -15,6 +15,8 @@ export const CAPABILITY_WAYS = [
 ] as const;
 export const CAPABILITY_ID_PATTERN = /^[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)+$/;
 export const RETIRED_CAPABILITY_IDS: readonly string[] = [
+  // Private copies replaced new Versions.
+  "version.create",
   "version.try",
   "version.try.read",
   "version.try.dismiss",
@@ -306,9 +308,6 @@ const LISTED_CAPABILITIES = {
   "file.observation.retry": capability("Retry reading a workspace's file changes."),
   "version.list": capability("List workspace versions.", {
     mcp: { owner: ["dohc_list_versions"] },
-  }),
-  "version.create": capability("Create a workspace version.", {
-    mcp: { owner: ["dohc_create_version"] },
   }),
   "version.switch": capability("Switch workspace versions.", {
     mcp: { owner: ["dohc_switch_version"] },

@@ -660,11 +660,6 @@ const versionCompareArgsSchema = z
 const versionConflictsArgsSchema = z
   .object({ ...argsBase, afterConflictId: z.string().min(1).max(200).optional() })
   .strict();
-// The versions menu's name field takes at most 80 characters.
-export const MAX_VERSION_NAME_LENGTH = 80;
-const versionCreateArgsSchema = z
-  .object({ ...argsBase, name: z.string().min(1).max(MAX_VERSION_NAME_LENGTH) })
-  .strict();
 const versionSwitchArgsSchema = z
   .object({ ...argsBase, version: z.string().min(1).max(200) })
   .strict();
@@ -1092,7 +1087,6 @@ const writtenRequestArgs = {
   versionList: versionListArgsSchema,
   versionCompare: versionCompareArgsSchema,
   versionConflicts: versionConflictsArgsSchema,
-  versionCreate: versionCreateArgsSchema,
   versionSwitch: versionSwitchArgsSchema,
   versionMerge: versionMergeArgsSchema,
   versionUpdate: versionUpdateArgsSchema,
@@ -1252,7 +1246,6 @@ export const CLI_CAPABILITIES = distinct(
     versionList: ["version.list"],
     versionCompare: ["version.compare"],
     versionConflicts: ["version.conflicts.list"],
-    versionCreate: ["version.create"],
     versionSwitch: ["version.switch"],
     versionMerge: ["version.merge"],
     versionUpdate: ["version.update"],
@@ -2175,11 +2168,6 @@ export const keptPageLines = (pages: readonly string[] = []): string[] =>
   );
 
 const versionNameSchema = z.object({ id: z.string().min(1), name: z.string().min(1) }).strict();
-// The new version, now the active one.
-const versionCreateResultSchema = z.discriminatedUnion("ok", [
-  z.object({ ok: z.literal(true), version: versionNameSchema, ...keptPages }).strict(),
-  rawFailureSchema,
-]);
 const versionSwitchResultSchema = z.discriminatedUnion("ok", [
   z
     .object({
@@ -2979,7 +2967,6 @@ const writtenResultSchemas = {
   versionList: versionListResultSchema,
   versionCompare: versionCompareResultSchema,
   versionConflicts: versionConflictsResultSchema,
-  versionCreate: versionCreateResultSchema,
   versionSwitch: versionSwitchResultSchema,
   versionMerge: versionMergeResultSchema,
   versionUpdate: versionUpdateResultSchema,

@@ -7518,53 +7518,6 @@ agent you run, wrong secret: {"ok":false,"error":"dohc can't confirm this is an 
 agent you run, wrong secret, Room agent run here: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
 agent you run, no secret, proven Room agent run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
 agent you run, also sends a Room agent run's secret: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.conflicts"}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → context.versions.conflicts(undefined)
-## versionCreate #1 {"name":"v1"}
-owner, from a subfolder: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-received share: {"ok":true,"result":{"ok":false,"reason":"Versions belong to the owning workspace. Open it to continue."}} | counted refused | reached nothing
-received share, workspace named by id: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-outside any workspace: {"ok":false,"error":"dohc: not inside a dohc workspace"} | counted refused | reached nothing
-read-only view: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-received canvas: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-received canvas, no optional ports: {"ok":true,"result":{"ok":false,"reason":"Versions belong to the owning workspace. Open it to continue."}} | counted error | reached openWorkspace
-received canvas, agent you run: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → context.versions.create("v1")
-received canvas, proven agent run: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-received canvas, agent run elsewhere: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-received canvas, Room agent run elsewhere, caller proven: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-received canvas, private question past its own check: {"ok":false,"error":"dohc: This tool is unavailable in a private request."} | counted refused | reached nothing
-received canvas, during a private question: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-own home, private question past its own check: {"ok":false,"error":"dohc: This tool is unavailable in a private request."} | counted refused | reached nothing
-own home, during a private question: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-joined workspace: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-read-only view, no optional ports: {"ok":true,"result":{"ok":false,"reason":"Versions belong to the owning workspace. Open it to continue."}} | counted error | reached openWorkspace
-read-only view, proven agent run: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-read-only view, agent run elsewhere: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-no optional ports: {"ok":true,"result":{"ok":false,"reason":"Versions belong to the owning workspace. Open it to continue."}} | counted error | reached openWorkspace
-unknown agent you run: {"ok":false,"error":"dohc: No agent you run has this id in Settings › Agents."} | counted refused | reached connectedAgent(nobody)
-path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-path with a colon: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-agent run in another workspace: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-agent run here, caller not proven: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-proven agent run: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-proven agent run, path outside the workspace: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-a person: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-a person, agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-agent you run: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → context.versions.create("v1")
-agent you run, agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → context.versions.create("v1")
-proven Room agent run: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-Room agent run here, caller not proven: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-Room agent run elsewhere, caller proven: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-a person, Room agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-agent you run, Room agent run here: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → context.versions.create("v1")
-agent run ended, caller sends its secret: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-a person, automation run elsewhere: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-a person, Room agent run elsewhere: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-agent you run, Room agent run elsewhere: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → context.versions.create("v1")
-Room agent run elsewhere, caller sends no run secret: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached openWorkspace → context.versions.create("v1")
-agent you run, no secret: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
-agent you run, wrong secret: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
-agent you run, wrong secret, Room agent run here: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
-agent you run, no secret, proven Room agent run: {"ok":false,"error":"dohc can't confirm this is an agent you run. Reconnect this agent in Settings › Agents."} | counted refused | reached connectedAgent(agent-you-run)
-agent you run, also sends a Room agent run's secret: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.create"}} | counted error | reached connectedAgent(agent-you-run) → openWorkspace → context.versions.create("v1")
 ## versionList #1 {}
 owner, from a subfolder: {"ok":true,"result":{"ok":false,"reason":"reached:context.versions.list"}} | counted error | reached openWorkspace → context.versions.list(undefined)
 received share: {"ok":true,"result":{"ok":false,"reason":"Versions belong to the owning workspace. Open it to continue."}} | counted refused | reached nothing

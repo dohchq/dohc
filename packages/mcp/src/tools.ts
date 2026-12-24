@@ -213,7 +213,6 @@ export const MCP_TOOL_CAPABILITIES = distinct(
     dohc_list_versions: ["version.list"],
     dohc_compare_version: ["version.compare"],
     dohc_list_version_conflicts: ["version.conflicts.list"],
-    dohc_create_version: ["version.create"],
     dohc_switch_version: ["version.switch"],
     dohc_merge_version: ["version.merge"],
     dohc_update_version: ["version.update"],
@@ -2726,9 +2725,6 @@ export async function listVersionConflicts(ctx: ToolContext, args: { afterConfli
   return requestCli(ctx, "versionConflicts", args);
 }
 // The versions menu's changes. Each first saves the edits open in dohc.
-export async function createVersion(ctx: ToolContext, args: { name: string }) {
-  return requestCli(ctx, "versionCreate", args);
-}
 export async function switchVersion(ctx: ToolContext, args: { version: string }) {
   return requestCli(ctx, "versionSwitch", args);
 }

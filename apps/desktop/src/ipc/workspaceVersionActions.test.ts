@@ -33,7 +33,6 @@ function setup(options: { fails?: Error; current?: () => void } = {}) {
       return result;
     };
   const capture = {
-    createVersion: write("create", { versions: [], activeVersionId: "draft" }),
     switchVersion: write("switch", { activeVersionId: "draft", changedFileCount: 2 }),
     finishVersionSwitch: async (versionId: string) =>
       versionId === "main" ? await write("finish", ON_MAIN)() : null,
@@ -129,15 +128,14 @@ describe("workspace version actions", () => {
       kind: "blocked",
       files: [{ reason: "open", count: 1, files }],
     });
-    const made = new VersionFilesError(refused.outcome);
-    made.versionMade = true;
     for (const [fails, repaints] of [
       [left, true],
-      [made, true],
       [refused, false],
     ] as const) {
       const h = setup({ fails });
-      await expect(h.actions.create(h.operation, { name: "Draft" }, "agent")).rejects.toBe(fails);
+      await expect(h.actions.switch(h.operation, { versionId: "draft" }, "agent")).rejects.toBe(
+        fails,
+      );
       expect(h.steps.includes("repaint ws-1")).toBe(repaints);
     }
   });

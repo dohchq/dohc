@@ -702,6 +702,7 @@ export interface WorkspaceEngineCapture {
   // Creates a named version forked from the active version's current disk
   // state and makes it active. Disk content is untouched (the fork starts as
   // an identical copy).
+  // Nothing in dohc offers this since private copies. Tests make older Versions with it.
   createVersion(name: string): Promise<WorkspaceVersionsSnapshot & KeptPages>;
   // Captures current disk state into the active version, then rewrites the
   // workspace folder to the target version's engine-owned text files.
