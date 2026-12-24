@@ -70,6 +70,8 @@ function show(writable: boolean, onTitle = vi.fn()) {
         writable={writable}
         compact={false}
         revision={revision}
+        looked={0}
+        grant={undefined}
         report={vi.fn()}
         onTitle={onTitle}
       />

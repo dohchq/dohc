@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { DatasetCopyStatus } from "@dohc/cli/dataset";
 import type { CanvasView } from "../../canvasLayout";
 import { tableView } from "./canvasPlacement";
@@ -21,10 +21,18 @@ type Props = {
   // Whether the share lets this person change records. Below Edit this view offers no changes.
   writable: boolean;
   compact: boolean;
+  // Moves when the list must be read again.
   revision: number;
+  // Moves after files change. A list that shows nothing, or a saved copy, tries again.
+  looked: number;
+  // What the server last said this list gives this person. Undefined when it didn't say.
+  grant: string | undefined;
   report: Report;
   onTitle(title: string): void;
 };
+
+// Causes this close together, such as a Refresh that finds a changed level, share one read.
+const READ_SOON_MS = 150;
 
 // A list its owner granted this person through the share, by its id. The
 // relay lists and runs only the operations the grant holds.
@@ -33,14 +41,8 @@ export function SharedCanvasList(props: Props) {
   // Each read of the list is numbered, and the page reads its rows again on a new answer.
   const reads = useRef(0);
   const [recordsChanged, setRecordsChanged] = useState(0);
-  useEffect(
-    () =>
-      bridge().onCollectionRecordsChanged((event) => {
-        if (event.workspaceId === workspaceId && event.datasetId === datasetId)
-          setRecordsChanged((n) => n + 1);
-      }),
-    [workspaceId, datasetId],
-  );
+  const soon = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const reading = useRef(0);
   // The newest read that failed. What an older read answered stays hidden, even while a new one is out.
   const [failed, setFailed] = useState(0);
   const described = useWorkspaceQuery(useWorkspaceSession(), {
@@ -48,6 +50,7 @@ export function SharedCanvasList(props: Props) {
     manual: true,
     load: async () => {
       const read = ++reads.current;
+      reading.current += 1;
       try {
         const result = await bridge().dataset({ workspaceId, datasetId, action: "describe" });
         if (result.kind !== "description") throw Error("dohc could not read this list.");
@@ -55,11 +58,44 @@ export function SharedCanvasList(props: Props) {
       } catch (error) {
         setFailed((newest) => Math.max(newest, read));
         throw error;
+      } finally {
+        reading.current -= 1;
       }
     },
   });
   const reread = described.retry;
-  useEffect(() => void reread(), [reread, props.revision]);
+  // What the causes since the last read need: the whole list, or only its records.
+  const wanted = useRef<"list" | "records" | null>(null);
+  const readSoon = useCallback(
+    (what: "list" | "records") => {
+      if (wanted.current !== "list") wanted.current = what;
+      soon.current ??= setTimeout(() => {
+        const next = wanted.current;
+        soon.current = undefined;
+        wanted.current = null;
+        if (next === "list") void reread();
+        // A read of the list still out reads its records once it answers.
+        else if (reading.current === 0) setRecordsChanged((n) => n + 1);
+      }, READ_SOON_MS);
+    },
+    [reread],
+  );
+  useEffect(() => {
+    void reread();
+    return () => {
+      clearTimeout(soon.current);
+      soon.current = undefined;
+    };
+  }, [reread]);
+  useEffect(
+    () =>
+      bridge().onCollectionRecordsChanged((event) => {
+        if (event.workspaceId === workspaceId && event.datasetId === datasetId) readSoon("records");
+      }),
+    [workspaceId, datasetId, readSoon],
+  );
+  const { revision, looked, grant } = props;
+  const read = useRef({ revision, looked, grant });
   // A failed read may mean the owner removed the grant, so the last answer no longer shows.
   const hidden = !!described.error || failed > (described.value?.read ?? 0);
   const value = hidden ? undefined : described.value;
@@ -76,6 +112,18 @@ export function SharedCanvasList(props: Props) {
       operations: changes ? operations : operations.filter((op) => op.readOnly),
     });
   }, [value, copy, writable]);
+  const incomplete = !dataset || copy?.offline === true;
+  useEffect(() => {
+    const before = read.current;
+    read.current = { revision, looked, grant };
+    if (
+      before.revision !== revision ||
+      // The first answer about what the list gives is what the list itself just read.
+      (before.grant !== undefined && before.grant !== grant) ||
+      (before.looked !== looked && incomplete)
+    )
+      readSoon("list");
+  }, [revision, looked, grant, incomplete, readSoon]);
   const title = dataset?.tables.find((table) => table.tableId === tableId)?.name;
   useEffect(() => onTitle(title ?? ""), [title, onTitle]);
   // Searching and sorting here stay with this person. The owner's layout doesn't change.

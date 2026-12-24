@@ -56,8 +56,16 @@ type Props = {
   folders: readonly string[];
   // Moves when a pull or a version change may have changed what the canvas shows.
   revision: number;
-  // Moves with it, and on every manual Refresh, so a list reads its grant again.
+  // Moves on every manual Refresh, sign-in and changed level, and soon after files change: the Room
+  // and apps check their access again.
+  checks: number;
+  // Moves with it except as files change, so a list reads its grant again. Each read counts against
+  // the few requests the owner's server gives this person and their agent for a list.
   listRevision: number;
+  // Moves soon after files change. A list that couldn't be shown reads again.
+  looked: number;
+  // What the server last said each list gives this person, by its id. A list whose entry changes reads again.
+  listGrants: ReadonlyMap<string, string>;
   // Moves when following the canvas's Room failed, or works again.
   roomChecks: number;
   // What the share's own Files view refreshes on, and whether access ended.
@@ -93,8 +101,8 @@ const LATER: Record<"room" | "browser", string> = {
 // widgets open to them by asking the server, which changes the owner's layout.
 export function SharedCanvas(props: Props) {
   const { workspaceId, canvasId, files, folders, revision, allowsFor, onOpenFile } = props;
-  const { listRevision, roomChecks, refreshCauses, accessEnded, report, notice, changeReports } =
-    props;
+  const { checks, listRevision, looked, listGrants, roomChecks } = props;
+  const { refreshCauses, accessEnded, report, notice, changeReports } = props;
   const { canArrange, pull } = props;
   const { collectionFolders, renderCollection } = props;
   const collectionAt = useCallback(
@@ -211,7 +219,7 @@ export function SharedCanvas(props: Props) {
   const askRoom = room.retry;
   useEffect(() => {
     if (hasRoom && !accessEnded) void askRoom();
-  }, [askRoom, hasRoom, listRevision, roomChecks, accessEnded]);
+  }, [askRoom, hasRoom, checks, roomChecks, accessEnded]);
   // A failed check holds until a later one succeeds, so a Try again posts nothing meanwhile.
   const [failure, setFailure] = useState<unknown>(null);
   useEffect(() => {
@@ -344,6 +352,8 @@ export function SharedCanvas(props: Props) {
               writable={writable}
               compact={expanded !== id && bounds.width < 520}
               revision={listRevision}
+              looked={looked}
+              grant={listGrants.get(list.datasetId)}
               report={report}
               onTitle={(title) =>
                 setTitles((old) => (old[id] === title ? old : { ...old, [id]: title }))
@@ -360,7 +370,7 @@ export function SharedCanvas(props: Props) {
             placementId={id}
             reference={reference}
             knownApp={source?.kind === "app"}
-            revision={listRevision}
+            revision={checks}
             mark={mark}
           />
         );
@@ -418,7 +428,10 @@ export function SharedCanvas(props: Props) {
     [
       ctx,
       revision,
+      checks,
       listRevision,
+      looked,
+      listGrants,
       allowsFor,
       collectionAt,
       renderCollection,

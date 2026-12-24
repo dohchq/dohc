@@ -64,6 +64,7 @@ import { noticeRows } from "./shell/noticeRows";
 import { LazyCollectionPage, LazyTransactionalCollection } from "./shell/lazyViews";
 import { useDocumentSaveNotices } from "./shell/useDocumentSaveNotices";
 import { type ShareViewRefresh, useShareDirectWrites } from "./shell/useShareDirectWrites";
+import { usePaced } from "./shell/usePaced";
 import { useSharedViewAccess } from "./shell/useSharedViewAccess";
 import { ShellErrorReporter, ShellNoticeClear, useShellError } from "./shell/useShellError";
 import { useWorkLinkOpener } from "./shell/useWorkLinkOpener";
@@ -99,6 +100,10 @@ const LEVEL_WORDS: Record<Access, string> = { view: "View", comment: "Comment", 
 const COLLISION_ROW = "share-collision-record";
 const NOT_READY_ROW = "share-editing-not-ready";
 const SEND_ROW = "share-send-result";
+const NO_LISTS: Extract<
+  Awaited<ReturnType<ReturnType<typeof bridge>["dataset"]>>,
+  { kind: "list" }
+>["datasets"] = [];
 const DELIVERY = "Pages and lists send automatically. Send all pending files for review.";
 function proposalOutcome({ state, accepted, files }: MyShareChangeRow) {
   const outcome = state === "open" ? "waiting for review" : state;
@@ -121,6 +126,9 @@ const REOPEN =
 const NOOP = () => undefined;
 const OPENS_HERE: ReadonlySet<NoticeTarget["to"]> = new Set(["file", "collection", "folder"]);
 const NO_FOLDERS: string[] = [];
+// How often files that change can make the window ask the owner's server again about the canvas's
+// lists, apps and Room. That server gives this person and their agent one small budget for each list.
+const LOOK_AGAIN_MS = 30_000;
 
 // A saved version carries none of its files' comments, so its file shows alone.
 function FileWithCommentsUnlessSaved(
@@ -143,7 +151,9 @@ function View(props: SharedWorkspaceViewProps) {
   const workspaceId = workspace.workspaceId;
   const view = workspace.shareView ?? DAMAGED;
   const session = useWorkspaceSession();
-  const refreshRef = useRef<(trigger?: Trigger) => Promise<ShareViewRefresh>>(async () => "stale");
+  const refreshRef = useRef<(trigger?: Trigger | "stated-level") => Promise<ShareViewRefresh>>(
+    async () => "stale",
+  );
   const retrySharedView = useCallback(() => void refreshRef.current(), []);
   const pullQuietly = useCallback(() => refreshRef.current("background"), []);
   const notices = useShellError(workspaceId, retrySharedView);
@@ -338,7 +348,7 @@ function View(props: SharedWorkspaceViewProps) {
 
   const [epoch, setEpoch] = useState(0);
   const [editVerified, setEditVerified] = useState(0);
-  // Each manual Refresh, changed or not: a canvas's lists read their grants again.
+  // Each manual Refresh, changed or not: a canvas's lists read their grants again. So does a changed level.
   const [refreshed, setRefreshed] = useState(0);
   // Rises when the canvas's Room can't be followed, and when it can again: the canvas asks about it.
   const [roomChecks, setRoomChecks] = useState(0);
@@ -356,7 +366,15 @@ function View(props: SharedWorkspaceViewProps) {
       }),
     [ready, damaged, reloadCloud, reloadDatasets],
   );
+  // Rises after changed files made the window list its Collections again: what a canvas couldn't show
+  // is tried again.
+  const [looked, setLooked] = useState(0);
+  const lookAgain = usePaced(async () => {
+    await reloadDatasets();
+    if (!admission.superseded) setLooked((n) => n + 1);
+  }, LOOK_AGAIN_MS);
   const [refreshing, setRefreshing] = useState(false);
+  const pressedRefresh = useRef(0);
   const [excluded, setExcluded] = useState<Parameters<typeof shareUnjournalableNotice>[0]>([]);
   const [skipped, setSkipped] = useState(
     hasUnacknowledgedShareSkips(view.skippedOps) ? view.skippedOps : null,
@@ -394,20 +412,25 @@ function View(props: SharedWorkspaceViewProps) {
     [reportShellFailure],
   );
   const refreshShareView = useCallback(
-    async (trigger: Trigger = "manual"): Promise<ShareViewRefresh> => {
+    async (trigger: Trigger | "stated-level" = "manual"): Promise<ShareViewRefresh> => {
       if (!ready || admission.superseded || damaged) return "stale";
       if (ended) return "ended";
-      const background = trigger !== "manual";
+      const background = trigger !== "manual" && trigger !== "stated-level";
       const retry = () => void refreshRef.current();
+      const pressed = trigger === "manual";
       // A pull can bring a new Collection, which opens from the list of Collections.
-      const reload = () => Promise.all([reloadFiles(), reloadDatasets()]);
+      const reload = () => Promise.all([reloadFiles(), lookAgain(!background)]);
       const repaint = async () => {
         await reload();
         if (!admission.superseded) setEpoch((n) => n + 1);
       };
       if (!background) setRefreshing(true);
+      if (pressed) pressedRefresh.current += 1;
       try {
-        const outcome = await bridge().refreshSharedView({ workspaceId, trigger });
+        const outcome = await bridge().refreshSharedView({
+          workspaceId,
+          trigger: background ? trigger : "manual",
+        });
         if (admission.superseded) return "stale";
         // First, because a refresh that failed can still have replaced a file.
         if (outcome.keptEdits) reportKeptEdits(outcome.keptEdits);
@@ -460,11 +483,10 @@ function View(props: SharedWorkspaceViewProps) {
         reportShellError("dohc could not refresh the shared view.", error, retry);
         return "stale";
       } finally {
+        if (pressed) pressedRefresh.current -= 1;
         // A failed Refresh asks again too, so nothing shown outlasts a check it failed.
-        if (!background && !admission.superseded) {
-          setRefreshed((n) => n + 1);
-          setRefreshing(false);
-        }
+        if (pressed && !admission.superseded) setRefreshed((n) => n + 1);
+        if (!background && !admission.superseded) setRefreshing(false);
       }
     },
     [
@@ -476,7 +498,7 @@ function View(props: SharedWorkspaceViewProps) {
       view,
       endedRefusal,
       reloadFiles,
-      reloadDatasets,
+      lookAgain,
       reloadSkipped,
       reportKeptEdits,
     ],
@@ -529,7 +551,7 @@ function View(props: SharedWorkspaceViewProps) {
       return pulled === "held" || pulled === "level-changed" ? pulled : "other";
     },
     endWait: () => void bridge().endSharedViewWait({ workspaceId }).catch(NOOP),
-    followStatedLevel: () => refreshRef.current("manual"),
+    followStatedLevel: () => refreshRef.current("stated-level"),
     onPersistentFailure: (error) =>
       reportShellError(
         "dohc could not refresh the shared view.",
@@ -556,7 +578,8 @@ function View(props: SharedWorkspaceViewProps) {
     if (!access || access === before || membership || ended || damaged || editingNotReady) return;
     seenAccess.current = access;
     if (!before) return;
-    setRefreshed((n) => n + 1);
+    // A Refresh the person pressed reads them when it ends.
+    if (pressedRefresh.current === 0) setRefreshed((n) => n + 1);
     const words = `${view.sharerName || granter} changed your access to ${LEVEL_WORDS[access]}.`;
     if (shareAccessRank(access) < shareAccessRank(before))
       showWarningNotice(words, { change: true, identity: "share-level-lowered" });
@@ -986,7 +1009,12 @@ function View(props: SharedWorkspaceViewProps) {
   const allows = selected ? allowsFor(selected) : null;
   const collectionFolder = selected ? documentCollectionFolder(selected) : null;
   const collectionLineage = useCollectionWriteLineage(workspaceId);
-  const listed = datasets.value?.kind === "list" ? datasets.value.datasets : [];
+  const listed = datasets.value?.kind === "list" ? datasets.value.datasets : NO_LISTS;
+  // What the server last said each list gives this person, to tell when that changes.
+  const listGrants = useMemo(
+    () => new Map(listed.map((list) => [list.datasetId, JSON.stringify(list)])),
+    [listed],
+  );
   const dataset =
     selected && isDatasetDescriptor(selected)
       ? listed.find((entry) => entry.datasetPath === selected)
@@ -1269,7 +1297,10 @@ function View(props: SharedWorkspaceViewProps) {
                 files={allFiles}
                 folders={files.value?.folders ?? NO_FOLDERS}
                 revision={reopenKey + epoch}
-                listRevision={reopenKey + epoch + refreshed + signIns}
+                checks={reopenKey + refreshed + signIns + looked}
+                listRevision={refreshed + signIns}
+                looked={looked}
+                listGrants={listGrants}
                 roomChecks={roomChecks}
                 refreshCauses={causes}
                 accessEnded={ended}
