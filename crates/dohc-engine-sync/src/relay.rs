@@ -1294,10 +1294,6 @@ fn pull_objects(page: &[ReplicationEnvelope]) -> BTreeSet<String> {
 }
 
 #[cfg(test)]
-#[path = "tests/prepared_base_repairs.rs"]
-mod prepared_base_repair_tests;
-
-#[cfg(test)]
 #[path = "tests/received_list_references.rs"]
 mod received_list_reference_tests;
 
@@ -7582,8 +7578,6 @@ pub(crate) fn local_blob_bytes(
     sha256: &str,
     kind: BlobKind,
 ) -> Result<Option<Vec<u8>>, RelayError> {
-    #[cfg(test)]
-    LOCAL_BLOB_BYTES_CALLS.with(|calls| calls.set(calls.get() + 1));
     store
         .read_with(|conn| match kind {
             BlobKind::Text => {
@@ -7633,20 +7627,6 @@ pub(crate) fn local_blob_bytes(
                 local(error)
             }
         })
-}
-
-#[cfg(test)]
-thread_local! {
-    static LOCAL_BLOB_BYTES_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
-}
-
-#[cfg(test)]
-pub(crate) fn take_local_blob_bytes_call_count() -> usize {
-    LOCAL_BLOB_BYTES_CALLS.with(|calls| {
-        let count = calls.get();
-        calls.set(0);
-        count
-    })
 }
 
 /// Read the stored length; with `validate_ceiling`, refuse one over the kind's

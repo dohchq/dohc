@@ -242,6 +242,9 @@ export const OpenQuestions = z.object({
 });
 export type OpenQuestions = z.output<typeof OpenQuestions>;
 
+/** How many people a page people read names, few enough to show whole on a small screen in large text. */
+export const PHONE_PAGE_PEOPLE_MAX = 5;
+
 export const PHONE_READS = {
   listFiles: z.discriminatedUnion("ok", [
     z.object({
@@ -347,8 +350,8 @@ export const PHONE_READS = {
   }),
   /**
    * Every save of one file, at `path` now, since the change the phone last showed, newest first. `more` says the list
-   * leaves some out, and `clashed` that the file may not have taken every one of them. `since` is when the version it had then was saved, or null when the server can't tell which
-   * that was, and then only the latest change is listed.
+   * leaves some out, and `clashed` that the file may not have taken every one of them. `since` is when the version it
+   * had then was saved, or null when the server can't tell which that was, and then only the latest change is listed.
    */
   fileChanges: z.discriminatedUnion("ok", [
     z.object({
@@ -364,6 +367,13 @@ export const PHONE_READS = {
     }),
     refused("missing"),
   ]),
+  /** The people who have a page open to edit, less the owner. A null name has none to show. */
+  pagePeople: z.object({
+    ok: z.literal(true),
+    people: z.array(z.object({ name: z.nullable(text(256)) })).max(PHONE_PAGE_PEOPLE_MAX),
+    /** How many more have it open than are named. */
+    more: count,
+  }),
   documentRead: z.discriminatedUnion("ok", [
     z.object({ ok: z.literal(true), markdown: z.string(), objectId: z.optional(id) }),
     refused("missing", "too-large"),

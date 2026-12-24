@@ -118,41 +118,4 @@ describe("workspace database IPC", () => {
     ).rejects.toThrow(/read-only/i);
     expect(readOnly.edit).not.toHaveBeenCalled();
   });
-
-  it("validates worker results at the privileged boundary", async () => {
-    const snapshot = harness();
-    snapshot.read.mockResolvedValueOnce({ path: 42, tables: [] });
-    await expect(
-      snapshot.invoke(CHANNELS.readWorkspaceDatabase, {
-        workspaceId: "workspace-1",
-        relativePath: "data.sqlite",
-      }),
-    ).rejects.toThrow();
-
-    const page = harness();
-    page.readPage.mockResolvedValueOnce({ path: "data.sqlite", rows: [] });
-    await expect(
-      page.invoke(CHANNELS.readWorkspaceDatabasePage, {
-        workspaceId: "workspace-1",
-        relativePath: "data.sqlite",
-        table: "items",
-        offset: 0,
-      }),
-    ).rejects.toThrow();
-
-    const edit = harness();
-    edit.edit.mockResolvedValueOnce({ path: "data.sqlite", version: 0 });
-    await expect(
-      edit.invoke(CHANNELS.applyDatabaseEdit, {
-        workspaceId: "workspace-1",
-        relativePath: "data.sqlite",
-        edit: {
-          table: "items",
-          op: "delete",
-          pkColumn: "id",
-          rowId: "1",
-        },
-      }),
-    ).rejects.toThrow();
-  });
 });

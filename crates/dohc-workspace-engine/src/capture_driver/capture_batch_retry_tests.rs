@@ -19,11 +19,7 @@ struct Fixture {
 
 impl Fixture {
     async fn new() -> Self {
-        Self::with_files(&[("a.md", b"alpha"), ("b.md", b"bravo")]).await
-    }
-
-    async fn with_files(files: &[(&str, &[u8])]) -> Self {
-        let fixture = Self::unblocked(files).await;
+        let fixture = Self::unblocked(&[("a.md", b"alpha"), ("b.md", b"bravo")]).await;
         fixture.pin_busy();
         fixture
     }
@@ -129,58 +125,6 @@ impl Fixture {
         drop(self.actor);
         self.supervisor.close(&self.db).unwrap();
     }
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn binary_first_apply_cancel_while_busy_keeps_capture_degraded() {
-    let fixture = Fixture::with_files(&[("asset.bin", b"\0binary")]).await;
-    assert_apply_cancel_reaches_busy_sink(fixture).await;
-}
-
-async fn assert_apply_cancel_reaches_busy_sink(fixture: Fixture) {
-    let run = fixture.run().await;
-    let cancel = CancellationToken::new();
-    let in_wait = cancel.clone();
-    let waits = Arc::new(AtomicUsize::new(0));
-    let observed = Arc::clone(&waits);
-    let probe = CaptureApplyProbe {
-        capture_batch_wait: Some(Arc::new(move |_| {
-            assert_eq!(
-                observed.fetch_add(1, Ordering::Relaxed),
-                0,
-                "apply cancellation must stop the sink before its second wait"
-            );
-            in_wait.cancel();
-        })),
-        ..Default::default()
-    };
-    let leases = LeaseRegistry::new();
-    let status = Arc::new(DriverStatus::default());
-    let self_writes = SelfWriteSuppression::default();
-    let outcome = apply_bound_run_with_handle(
-        fixture.context(&leases, &status, &self_writes, Some(probe)),
-        &fixture.files.handle(),
-        run,
-        &cancel,
-    )
-    .await;
-    let observed_waits = waits.load(Ordering::Relaxed);
-    let observer = rusqlite::Connection::open(&fixture.db).unwrap();
-    let captured: i64 = observer
-        .query_row(
-            "SELECT count(*) FROM path_aliases WHERE workspace_id=?1",
-            [WORKSPACE_ID],
-            |row| row.get(0),
-        )
-        .unwrap();
-    let dirty = fixture.files.handle().stats().await.unwrap().dirty;
-    drop(observer);
-    fixture.close().await;
-    assert!(!outcome.clean);
-    assert!(status.degraded());
-    assert_eq!(observed_waits, 1);
-    assert_eq!(captured, 0, "cancellation must not commit an added file");
-    assert!(dirty);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

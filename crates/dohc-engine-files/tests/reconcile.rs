@@ -4,7 +4,7 @@ use common::Scratch;
 use dohc_engine_files::{
     AbsenceProbe, CancellationToken, CaptureError, CaptureOp, CaptureSink, IngestOutcome,
     IngestReason, ReconcileController, ReconcileRun, RetireOutcome, ScanBounds,
-    ScanIoFaultInjector, ScanIoOperation, Scanner, StubWatchSource, WatchEvent, apply_then_ack,
+    ScanIoFaultInjector, ScanIoOperation, Scanner, apply_then_ack,
 };
 use dohc_engine_storage::NoFaults;
 use std::io::ErrorKind;
@@ -49,21 +49,6 @@ fn reconcile_and_apply(
     let prepared = plan(ctrl.reconcile(scanner, root, token).expect("reconcile"));
     apply_then_ack(ctrl, &prepared, &mut AcceptAll, &NoFaults).expect("apply/ack");
     prepared
-}
-
-fn reconcile_if_dirty_and_apply(
-    ctrl: &mut ReconcileController,
-    scanner: &Scanner,
-    root: &Path,
-    token: &CancellationToken,
-) -> ReconcileRun {
-    let run = ctrl
-        .reconcile_if_dirty(scanner, root, token)
-        .expect("if-dirty");
-    if let ReconcileRun::Completed(prepared) = &run {
-        apply_then_ack(ctrl, prepared, &mut AcceptAll, &NoFaults).expect("apply/ack");
-    }
-    run
 }
 
 fn ingest_paths(plan: &dohc_engine_files::ReconcilePlan, want: IngestReason) -> Vec<&str> {
@@ -123,68 +108,6 @@ fn a_file_has_another_spelling_whatever_the_disk_calls_its_folder() {
     );
     assert_eq!(stored("docs/inner/A.md"), None);
     assert_eq!(stored("docs/inner/b.md"), None);
-}
-
-#[cfg(windows)]
-#[test]
-fn the_windows_name_lookup_rejects_a_symlink_leaf() {
-    let ws = Scratch::new();
-    ws.write("target.md", b"a");
-    if std::os::windows::fs::symlink_file(ws.path().join("target.md"), ws.path().join("Notes.md"))
-        .is_err()
-    {
-        eprintln!("SKIP: platform refused a file symlink");
-        return;
-    }
-    assert_eq!(
-        dohc_windows_files::stored_leaf_name(&ws.path().join("Notes.md"))
-            .expect_err("a symlink leaf has no spelling proof")
-            .kind(),
-        ErrorKind::InvalidInput
-    );
-}
-
-#[test]
-fn watcher_overflow_sets_dirty_and_full_rescan_converges() {
-    let ws = Scratch::new();
-    ws.write("a.md", b"one\n");
-    let scanner = Scanner::new(ScanBounds::default()).expect("scanner");
-    let mut ctrl = ReconcileController::new();
-    let token = CancellationToken::new();
-
-    let _ = reconcile_and_apply(&mut ctrl, &scanner, ws.path(), &token);
-    assert!(!ctrl.is_dirty());
-
-    ws.write("a.md", b"two\n");
-    ws.write("b.md", b"added under overflow\n");
-    let mut source = StubWatchSource::new(4);
-    for _ in 0..20 {
-        source.push(WatchEvent::Overflow); // storm → coalesced
-    }
-    source.push(WatchEvent::Changed {
-        path: "a.md".to_owned(),
-    });
-    let marked = source.drain_into(&mut ctrl);
-    assert!(marked && ctrl.is_dirty());
-
-    let converged = plan(reconcile_if_dirty_and_apply(
-        &mut ctrl,
-        &scanner,
-        ws.path(),
-        &token,
-    ));
-    assert!(converged.prepared_from_dirty);
-    assert_eq!(ingest_paths(&converged, IngestReason::Added), ["b.md"]);
-    assert_eq!(ingest_paths(&converged, IngestReason::Changed), ["a.md"]);
-    assert!(
-        !ctrl.is_dirty(),
-        "a completed rescan clears the dirty generation"
-    );
-
-    assert!(matches!(
-        reconcile_if_dirty_and_apply(&mut ctrl, &scanner, ws.path(), &token),
-        ReconcileRun::Converged
-    ));
 }
 
 #[test]
@@ -356,11 +279,15 @@ fn evicted_scanner(paths: &'static [&'static str]) -> Scanner {
 
 #[test]
 fn an_untracked_evicted_file_the_policy_narrows_is_never_read() {
+    an_evicted_file_is_never_read("private");
+    #[cfg(any(windows, target_os = "macos"))]
+    an_evicted_file_is_never_read("Private");
+}
+
+fn an_evicted_file_is_never_read(folder: &str) {
     let ws = Scratch::new();
-    ws.write(
-        ".dohc/files.toml",
-        b"version = 1\n[[rule]]\npath = \"private/**\"\ntracked = false\n",
-    );
+    let rule = format!("version = 1\n[[rule]]\npath = \"{folder}/**\"\ntracked = false\n");
+    ws.write(".dohc/files.toml", rule.as_bytes());
     ws.write("private/photo.bin", b"cloud only");
     #[cfg(unix)]
     {

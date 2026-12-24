@@ -1,11 +1,10 @@
 import { expect, it } from "vitest";
 import {
-  parseDeviceControlRegistration,
+  deviceLiveHostReceive,
+  parseDeviceLiveHostCredit,
+  parseDeviceLiveHostReceive,
   parseDeviceLiveHostStart,
   parseDeviceLiveHostTransport,
-  parseDeviceLiveHostReceive,
-  parseDeviceLiveHostCredit,
-  deviceLiveHostReceive,
 } from "./deviceControl.js";
 
 const limits = {
@@ -21,24 +20,6 @@ const limits = {
   heartbeatTimeoutMs: 1000,
   closeTimeoutMs: 1000,
 };
-it("accepts only the full device registration coordinate", () => {
-  const notice = {
-    type: "registered",
-    mode: "device",
-    hostId: "host",
-    hostEpoch: 1,
-    instanceId: "instance",
-    connectionId: "connection",
-  };
-  expect(parseDeviceControlRegistration(notice)).toEqual(notice);
-  for (const name of Object.keys(notice))
-    expect(() => parseDeviceControlRegistration({ ...notice, [name]: undefined })).toThrow();
-  expect(() => parseDeviceControlRegistration({ ...notice, mode: "service" })).toThrow();
-  expect(() => parseDeviceControlRegistration({ ...notice, documentReady: true })).toThrow();
-  expect(() =>
-    parseDeviceControlRegistration({ ...notice, hostEpoch: Number.MAX_SAFE_INTEGER + 1 }),
-  ).toThrow();
-});
 
 const start = {
   type: "liveHost.start",

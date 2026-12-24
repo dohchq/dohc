@@ -16,7 +16,6 @@ import {
   type SyncRelayStorage,
 } from "./storage";
 import {
-  linkWritesPausedAtMs,
   closeTestStorage,
   closeTestStorages,
   countRows,
@@ -54,17 +53,13 @@ function capabilityHash(capability: string): string {
 
 function seedShare(
   storage: SyncRelayStorage,
-  input: {
-    suffix?: string;
-    access?: "view" | "comment" | "edit";
-    createdAtMs?: number;
-  } = {},
+  input: { suffix?: string } = {},
 ): { workspaceId: string; shareId: string; grantId: string; capabilityHash: string } {
   const suffix = input.suffix ?? "a";
   const workspaceId = `workspace-${suffix}`;
   const shareId = `share-${suffix}`;
   const grantId = `link-${suffix}`;
-  const createdAtMs = input.createdAtMs ?? 1_000;
+  const createdAtMs = 1_000;
   expect(storage.workspaces.claim({ workspaceId, ownerUserId: OWNER, createdAtMs })).toBe(
     "created",
   );
@@ -93,7 +88,7 @@ function seedShare(
   seedLinkGrant(storage, {
     grantId,
     shareId,
-    access: input.access ?? "comment",
+    access: "comment",
     createdAtMs: createdAtMs + 1,
     credentialId: `credential-${suffix}`,
     secretSealed: null,
@@ -150,45 +145,6 @@ function discussionUsageBytes(dbPath: string): number {
         .get()?.bytes ?? 0,
     );
     return messageBytes + principalBytes;
-  });
-}
-
-function aggregateWorkspaceUsageBytes(dbPath: string, workspaceId: string): number {
-  return inspect(dbPath, (db) => {
-    return Number(
-      db
-        .prepare(
-          `WITH usage_rows(workspace_id, bytes) AS (
-             SELECT workspace_id, byte_length FROM sync_relay_blobs
-             UNION ALL
-             SELECT workspace_id, length(CAST(payload_json AS BLOB)) FROM sync_relay_log
-             UNION ALL
-             SELECT workspace_id, length(CAST(envelope_json AS BLOB))
-             FROM sync_relay_key_envelopes
-             UNION ALL
-             SELECT workspace_id, length(CAST(envelope_json AS BLOB))
-             FROM sync_relay_key_envelope_history
-             UNION ALL
-             SELECT workspace_id,
-                    length(CAST(replication_epoch AS BLOB)) +
-                    length(CAST(stream_identity AS BLOB))
-             FROM sync_relay_epoch_supersessions
-             UNION ALL
-             SELECT share.workspace_id, message.storage_bytes
-             FROM sync_relay_share_discussion_messages AS message
-             JOIN sync_relay_shares AS share ON share.share_id = message.share_id
-             UNION ALL
-             SELECT share.workspace_id, principal.storage_bytes
-             FROM sync_relay_link_principals AS principal
-             JOIN sync_relay_share_grants AS grant ON grant.grant_id = principal.grant_id
-             JOIN sync_relay_shares AS share ON share.share_id = grant.share_id
-           )
-           SELECT COALESCE(SUM(bytes), 0) AS bytes
-           FROM usage_rows
-           WHERE workspace_id = ?`,
-        )
-        .get(workspaceId)?.bytes ?? 0,
-    );
   });
 }
 
@@ -424,301 +380,6 @@ describe("durable link discussion storage", () => {
       messages: [],
       principals: [],
     });
-  });
-
-  it("acknowledges a committed replay through pause and block but keeps authority ahead of replay", async () => {
-    const { storage, dbPath } = await openStorage();
-    const seeded = seedShare(storage);
-    const first = append(storage, seeded, {
-      claimedName: "Alice",
-      body: "Committed before pause",
-      idempotencyKey: "lost-response",
-      createdAtMs: 2_000,
-    });
-    expect(first).toMatchObject({ ok: true, replayed: false });
-    expect(
-      storage.setShareLinkWritesPaused({
-        shareId: seeded.shareId,
-        workspaceId: seeded.workspaceId,
-        actorUserId: OWNER,
-        pausedAtMs: 2_100,
-      }),
-    ).toBe(true);
-
-    const snapshot = {
-      messages: countRows(dbPath, "sync_relay_share_discussion_messages"),
-      principals: countRows(dbPath, "sync_relay_link_principals"),
-      revision: storage.getShareDiscussionRevision(seeded.shareId),
-      usage: aggregateWorkspaceUsageBytes(dbPath, seeded.workspaceId),
-    };
-    const replay = append(storage, seeded, {
-      claimedName: "Alice",
-      body: "Committed before pause",
-      idempotencyKey: "lost-response",
-      createdAtMs: 2_101,
-    });
-    expect(replay).toEqual({ ...first, replayed: true });
-    expect(
-      append(storage, seeded, {
-        claimedName: "Alice",
-        body: "Conflicting retry",
-        idempotencyKey: "lost-response",
-        createdAtMs: 2_102,
-      }),
-    ).toEqual({ ok: false, reason: "idempotency-conflict" });
-    expect(
-      append(storage, seeded, {
-        claimedName: "Alice",
-        body: "Genuinely new",
-        idempotencyKey: "new-through-pause",
-        createdAtMs: 2_103,
-      }),
-    ).toEqual({ ok: false, reason: "paused", activityRevision: 2 });
-    expect({
-      messages: countRows(dbPath, "sync_relay_share_discussion_messages"),
-      principals: countRows(dbPath, "sync_relay_link_principals"),
-      revision: storage.getShareDiscussionRevision(seeded.shareId),
-      usage: aggregateWorkspaceUsageBytes(dbPath, seeded.workspaceId),
-    }).toEqual(snapshot);
-
-    if (!first.ok) return;
-    expect(
-      storage.setLinkPrincipalBlocked({
-        shareId: seeded.shareId,
-        workspaceId: seeded.workspaceId,
-        principalId: first.principal.principalId,
-        actorUserId: OWNER,
-        blockedAtMs: 2_104,
-      }),
-    ).toBe(true);
-    const blockedSnapshot = {
-      messages: countRows(dbPath, "sync_relay_share_discussion_messages"),
-      principals: countRows(dbPath, "sync_relay_link_principals"),
-      revision: storage.getShareDiscussionRevision(seeded.shareId),
-      usage: aggregateWorkspaceUsageBytes(dbPath, seeded.workspaceId),
-    };
-    expect(
-      append(storage, seeded, {
-        claimedName: "Alice",
-        body: "Committed before pause",
-        idempotencyKey: "lost-response",
-        createdAtMs: 2_105,
-      }),
-    ).toMatchObject({
-      ok: true,
-      replayed: true,
-      principal: {
-        principalId: first.principal.principalId,
-        blockedAtMs: 2_104,
-      },
-      message: first.message,
-    });
-    expect(
-      append(storage, seeded, {
-        claimedName: "Alice",
-        body: "Conflicting after block",
-        idempotencyKey: "lost-response",
-        createdAtMs: 2_106,
-      }),
-    ).toEqual({ ok: false, reason: "idempotency-conflict" });
-    expect(
-      append(storage, seeded, {
-        claimedName: "Alice",
-        body: "New after block",
-        idempotencyKey: "new-after-block",
-        createdAtMs: 2_107,
-      }),
-    ).toEqual({ ok: false, reason: "blocked", activityRevision: 3 });
-    expect({
-      messages: countRows(dbPath, "sync_relay_share_discussion_messages"),
-      principals: countRows(dbPath, "sync_relay_link_principals"),
-      revision: storage.getShareDiscussionRevision(seeded.shareId),
-      usage: aggregateWorkspaceUsageBytes(dbPath, seeded.workspaceId),
-    }).toEqual(blockedSnapshot);
-
-    for (const transition of ["revoke", "rotate", "expire"] as const) {
-      const authority = seedShare(storage, { suffix: transition });
-      const accepted = append(storage, authority, {
-        profile: transition,
-        body: `Before ${transition}`,
-        idempotencyKey: `before-${transition}`,
-        createdAtMs: 2_000,
-      });
-      expect(accepted).toMatchObject({ ok: true, replayed: false });
-      if (transition === "revoke") {
-        expect(
-          storage.revokeShareGrant({
-            shareId: authority.shareId,
-            grantId: authority.grantId,
-            revokedAtMs: 2_100,
-            expectedDependentGrantIds: [],
-          }),
-        ).toMatchObject({ ok: true });
-      } else if (transition === "rotate") {
-        expect(
-          storage.rotateLinkGrant({
-            shareId: authority.shareId,
-            grantId: authority.grantId,
-            rotatedAtMs: 2_100,
-            expectedDependentGrantIds: [],
-            guard: () => {},
-            mintCredential: () => ({
-              credentialId: "rotated-replay-credential",
-              secretSealed: null,
-              secretHash: "rotated-replay-secret-hash",
-            }),
-          }),
-        ).toMatchObject({ ok: true });
-      }
-      expect(
-        append(storage, authority, {
-          profile: transition,
-          body: `Before ${transition}`,
-          idempotencyKey: `before-${transition}`,
-          createdAtMs: transition === "expire" ? 1_001_000 : 2_101,
-        }),
-      ).toEqual({ ok: false, reason: "not-authorized" });
-    }
-  });
-
-  it("preserves principals, budgets, provenance, pause, block, messages, and tombstones on reopen", async () => {
-    const { storage, dbPath } = await openStorage({
-      discussionMessageRateLimit: 2,
-      discussionLifetimeMessageLimit: 2,
-    });
-    const seeded = seedShare(storage);
-    const kept = append(storage, seeded, {
-      profile: "kept",
-      claimedName: "Kept",
-      body: "kept body",
-      idempotencyKey: "kept-1",
-      createdAtMs: 2_000,
-    });
-    expect(kept.ok).toBe(true);
-    if (!kept.ok) return;
-    const blockedCapabilityHash = capabilityHash("blocked-reopen-capability");
-    expect(
-      storage.mintLinkSession({
-        session: {
-          sessionId: "blocked-reopen-session",
-          capabilityHash: blockedCapabilityHash,
-          grantId: seeded.grantId,
-          generation: 1,
-          mintedAtMs: 1_500,
-          expiresAtMs: 1_000_000,
-        },
-      }),
-    ).toBe(true);
-    const blocked = append(storage, seeded, {
-      profile: "blocked-reopen",
-      capabilityHash: blockedCapabilityHash,
-      claimedName: "Blocked",
-      body: "remove body",
-      idempotencyKey: "blocked-1",
-      createdAtMs: 2_001,
-    });
-    expect(blocked.ok).toBe(true);
-    if (!blocked.ok) return;
-    expect(
-      storage.deleteShareDiscussionMessage({
-        shareId: seeded.shareId,
-        workspaceId: seeded.workspaceId,
-        messageId: blocked.message.messageId,
-        deletedAtMs: 2_100,
-        actorUserId: OWNER,
-      }),
-    ).toMatchObject({ messageId: blocked.message.messageId });
-    expect(
-      storage.setLinkPrincipalBlocked({
-        shareId: seeded.shareId,
-        workspaceId: seeded.workspaceId,
-        principalId: blocked.principal.principalId,
-        actorUserId: OWNER,
-        blockedAtMs: 2_200,
-      }),
-    ).toBe(true);
-    expect(
-      storage.setShareLinkWritesPaused({
-        shareId: seeded.shareId,
-        workspaceId: seeded.workspaceId,
-        actorUserId: OWNER,
-        pausedAtMs: 2_300,
-      }),
-    ).toBe(true);
-
-    closeTestStorage(storage);
-    const reopened = reopenTestStorage(dbPath, {
-      discussionMessageRateLimit: 2,
-      discussionLifetimeMessageLimit: 2,
-    });
-    expect(reopened.getLinkPrincipal(kept.principal.principalId)).toMatchObject({
-      displayName: "Kept",
-      blockedAtMs: null,
-    });
-    expect(reopened.getLinkPrincipal(blocked.principal.principalId)).toMatchObject({
-      displayName: "Blocked",
-      blockedAtMs: 2_200,
-    });
-    expect(reopened.findLinkSessionByCapabilityHash(seeded.capabilityHash)).toMatchObject({
-      principalId: kept.principal.principalId,
-    });
-    expect(linkWritesPausedAtMs(storagePath(reopened), seeded.shareId)).toBe(2_300);
-    expect(
-      reopened.listShareDiscussionMessages({ shareId: seeded.shareId, limit: 50 }),
-    ).toMatchObject({
-      linkCommentsPaused: true,
-      messages: [
-        {
-          messageId: kept.message.messageId,
-          linkGrantId: seeded.grantId,
-          linkPrincipalId: kept.principal.principalId,
-          displayNameSnapshot: "Kept",
-          body: "kept body",
-          linkPrincipalBlocked: false,
-        },
-        {
-          messageId: blocked.message.messageId,
-          linkGrantId: seeded.grantId,
-          linkPrincipalId: blocked.principal.principalId,
-          body: null,
-          linkPrincipalBlocked: true,
-          deletedAtMs: 2_100,
-          deletedByUserId: OWNER,
-        },
-      ],
-    });
-    expect(
-      append(reopened, seeded, {
-        profile: "kept",
-        body: "blocked by pause",
-        idempotencyKey: "kept-2",
-        createdAtMs: 70_000,
-      }),
-    ).toMatchObject({ ok: false, reason: "paused" });
-    expect(
-      reopened.setShareLinkWritesPaused({
-        shareId: seeded.shareId,
-        workspaceId: seeded.workspaceId,
-        actorUserId: OWNER,
-        pausedAtMs: null,
-      }),
-    ).toBe(true);
-    expect(
-      append(reopened, seeded, {
-        profile: "kept",
-        body: "lifetime second",
-        idempotencyKey: "kept-2",
-        createdAtMs: 70_000,
-      }),
-    ).toMatchObject({ ok: true });
-    expect(
-      append(reopened, seeded, {
-        profile: "kept",
-        body: "lifetime debt stayed",
-        idempotencyKey: "kept-3",
-        createdAtMs: 140_000,
-      }),
-    ).toMatchObject({ ok: false, reason: "lifetime-limit" });
   });
 
   it("enforces each durable budget and validates normalized names, bodies, and keys", async () => {

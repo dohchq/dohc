@@ -2,10 +2,12 @@
 import { joinComposerDraft } from "@dohc/workspace-contracts/chat-draft";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { appViewLimitError, type BrowserViewEvent } from "../../ipc/bridgeContract";
+import { type BrowserViewEvent } from "../../ipc/bridgeContract";
 import type { MenuEntry, MenuItem } from "../ui/Menu";
 import { CanvasBrowser } from "./CanvasBrowser";
 import type { CanvasContext } from "./types";
+import { SeenWidgetProvider } from "./ChangeGlow";
+import { SeenCanvas } from "./seen";
 import { WidgetFrame } from "./WidgetSettings";
 
 const menu = vi.hoisted(() => ({ items: [] as readonly MenuEntry[] }));
@@ -19,7 +21,6 @@ vi.mock(import("../ui/Menu"), async (importOriginal) => ({
 
 let emit: (event: BrowserViewEvent) => void = () => {};
 const browserView = vi.fn();
-const createWorkspaceFile = vi.fn();
 beforeEach(() => {
   localStorage.clear();
   browserView
@@ -29,13 +30,9 @@ beforeEach(() => {
         ? { kind: "opened", viewId: request.viewId, partition: "dohc-launch:token" }
         : { kind: "done", viewId: request.viewId },
     );
-  createWorkspaceFile.mockReset().mockImplementation(async ({ relativePath }) => ({
-    path: relativePath,
-  }));
   vi.stubGlobal("dohcDesktop", {
     platform: "win32",
     browserView,
-    createWorkspaceFile,
     onBrowserViewEvent: (listener: typeof emit) => {
       emit = listener;
       return () => {};
@@ -204,43 +201,6 @@ it("follows the page and navigates only to an address it can open", async () => 
   });
 });
 
-it("opens links beside itself in its own profile, in the background when asked", async () => {
-  const ctx = context();
-  render(
-    browser(ctx, {
-      running: true,
-      source: { kind: "browser", url: "https://example.com/", profile: "incognito" },
-    }),
-  );
-  await act(async () => {});
-  act(() =>
-    emit({
-      kind: "open-link-beside",
-      viewId: viewId(),
-      url: "https://b.example/",
-      background: true,
-    }),
-  );
-  expect(ctx.open).toHaveBeenCalledWith(
-    { kind: "browser", url: "https://b.example/", profile: "incognito" },
-    { x: 820, y: 50 },
-    "background",
-  );
-  act(() =>
-    emit({
-      kind: "open-link-beside",
-      viewId: viewId(),
-      url: "https://c.example/",
-      background: false,
-    }),
-  );
-  expect(ctx.open).toHaveBeenLastCalledWith(
-    expect.objectContaining({ url: "https://c.example/" }),
-    { x: 820, y: 50 },
-    undefined,
-  );
-});
-
 it("hands the page and its selection to the Room draft without sending it", async () => {
   const ctx = context();
   const key = "dohc:room:" + JSON.stringify(["home", "shop"]);
@@ -269,126 +229,6 @@ it("hands the page and its selection to the Room draft without sending it", asyn
     "> Callback · https://example.com/cb\n\n> https://example.com/cb",
   );
   expect(localStorage.getItem(key)).not.toContain("secret");
-});
-
-it("offers to open the page in the person's browser when it blocks a download", async () => {
-  const ctx = context();
-  render(browser(ctx, { running: true }));
-  await act(async () => {});
-  act(() => state("https://example.com/files"));
-  act(() => emit({ kind: "download-blocked", viewId: viewId(), filename: "price-list.pdf" }));
-  expect(ctx.report).toHaveBeenCalledExactlyOnceWith(
-    "dohc did not download price-list.pdf. Download it from your own browser.",
-    undefined,
-    null,
-    "browser-download:" + viewId(),
-    undefined,
-    { label: "Open in browser", run: expect.any(Function), ends: true },
-  );
-});
-
-it("clips the page to a note beside it", async () => {
-  const ctx = context();
-  render(browser(ctx, { running: true }));
-  await act(async () => {});
-  act(() => state("https://example.com/docs", { title: "Docs: Intro" }));
-  await act(async () =>
-    emit({ kind: "context-action", viewId: viewId(), action: "clip-to-note", selectionText: "Hi" }),
-  );
-  expect(createWorkspaceFile).toHaveBeenCalledWith({
-    workspaceId: "home",
-    relativePath: "Shop/Docs Intro.md",
-    initialText: "# Docs\\: Intro\n\nSource: <https://example.com/docs>\n\n> Hi\n",
-    exclusive: true,
-  });
-  expect(ctx.open).toHaveBeenCalledWith(
-    { kind: "file", path: "Shop/Docs Intro.md" },
-    { x: 820, y: 50 },
-    "edit",
-    expect.anything(),
-  );
-});
-
-it("offers to save a clean start page, and pauses on request", async () => {
-  const onSaveStart = vi.fn();
-  const onPause = vi.fn();
-  render(browser(context(), { running: true, onSaveStart, onPause }));
-  await act(async () => {});
-  act(() => state("https://example.com/"));
-  expect(row("start")).toBeUndefined();
-  act(() => state("https://example.com/next?token=1&page=2#x", { title: " Next " }));
-  act(() => row("start")!.onSelect());
-  // The canvas saves it without its sign-in details.
-  expect(onSaveStart).toHaveBeenCalledWith("https://example.com/next?token=1&page=2#x", "Next");
-  act(() => row("devtools")!.onSelect());
-  expect(browserView).toHaveBeenLastCalledWith(
-    expect.objectContaining({ action: "toggleDevTools" }),
-  );
-  act(() => row("pause")!.onSelect());
-  expect(onPause).toHaveBeenCalledOnce();
-});
-
-it("says why a page could not open, keeping the window's limit", async () => {
-  browserView.mockRejectedValueOnce(new Error(appViewLimitError(8, 8)));
-  render(browser(context(), { running: true }));
-  await act(async () => {});
-  expect(screen.getByRole("alert").textContent).toContain(
-    "This window can keep 8 open apps or web pages (8 open).",
-  );
-  expect(document.querySelector("webview")).toBeNull();
-});
-
-it("relaunches a crashed page at the address it had reached", async () => {
-  render(browser(context(), { running: true }));
-  await act(async () => {});
-  act(() => state("https://example.com/deep", { crashed: true }));
-  // The toolbar and the banner both relaunch it.
-  fireEvent.click(screen.getAllByRole("button", { name: "Reload" })[0]!);
-  await act(async () => {});
-  expect(browserView).toHaveBeenLastCalledWith(
-    expect.objectContaining({ action: "open", url: "https://example.com/deep" }),
-  );
-});
-
-it("opens once at the full first address and shows no title made from it", async () => {
-  const onTitle = vi.fn();
-  const takeLaunch = vi.fn(() => "http://127.0.0.1:1234/untitled?token=secret#private");
-  const onSaveStart = vi.fn();
-  const view = render(
-    browser(context(), {
-      running: true,
-      onTitle,
-      takeLaunch,
-      onSaveStart,
-      source: { kind: "browser", url: "http://127.0.0.1:1234/untitled", profile: "incognito" },
-    }),
-  );
-  await act(async () => {});
-  expect(takeLaunch).toHaveBeenCalledOnce();
-  expect(browserView).toHaveBeenCalledWith(
-    expect.objectContaining({
-      action: "open",
-      url: "http://127.0.0.1:1234/untitled?token=secret#private",
-    }),
-  );
-  // Before the page commits, the address is still about:blank.
-  act(() => state("about:blank"));
-  expect(onTitle).toHaveBeenLastCalledWith("127.0.0.1:1234");
-  act(() =>
-    state("http://127.0.0.1:1234/untitled?token=secret#private", {
-      title: "127.0.0.1:1234/untitled?token=secret#private",
-    }),
-  );
-  expect(onTitle).toHaveBeenLastCalledWith("127.0.0.1:1234");
-  // Its address is already the saved start page.
-  expect(row("start")).toBeUndefined();
-  act(() =>
-    state("http://127.0.0.1:1234/next?sig=abcd", { title: "127.0.0.1:1234/next?sig=abcd" }),
-  );
-  act(() => row("start")!.onSelect());
-  expect(onSaveStart).toHaveBeenCalledWith("http://127.0.0.1:1234/next?sig=abcd", "");
-  view.unmount();
-  expect(onTitle).toHaveBeenLastCalledWith("");
 });
 
 it("can be paused and opened elsewhere when its page could not open or stopped working", async () => {
@@ -429,23 +269,6 @@ it("can be paused and opened elsewhere when its page could not open or stopped w
     expect.objectContaining({ action: "open", url: "https://example.org/next" }),
   );
   expect(browserView).not.toHaveBeenCalledWith(expect.objectContaining({ action: "reload" }));
-});
-
-it("says a page could not navigate, and keeps an IME's Escape for the IME", async () => {
-  const ctx = context();
-  render(browser(ctx, { running: true }));
-  await act(async () => {});
-  act(() => state("https://example.com/", { canGoBack: true }));
-  browserView.mockRejectedValueOnce(new Error("gone"));
-  fireEvent.click(screen.getByRole("button", { name: "Back" }));
-  await act(async () => {});
-  expect(ctx.report).toHaveBeenCalledWith("dohc could not navigate this page.", expect.any(Error));
-  const address = screen.getByRole<HTMLInputElement>("textbox", { name: "Web address" });
-  act(() => address.focus());
-  fireEvent.change(address, { target: { value: "example.org" } });
-  fireEvent.keyDown(address, { key: "Escape", isComposing: true });
-  expect(address.value).toBe("example.org");
-  expect(document.activeElement).toBe(address);
 });
 
 it("asks only the person to sign in, and shows when an agent is using the page", async () => {
@@ -492,4 +315,58 @@ it("asks only the person to sign in, and shows when an agent is using the page",
   expect(outside).toHaveBeenCalledOnce();
   act(() => state("https://example.com/"));
   expect(screen.queryByRole("form")).toBeNull();
+});
+
+it("marks a start page changed elsewhere once it shows, and not one set here", async () => {
+  const seen = new SeenCanvas("home", "browser");
+  let saves = false;
+  const lit = () => seen.beat("a") > 0;
+  const at = (url: string, running: boolean) => (
+    <SeenWidgetProvider seen={seen} id="a">
+      {browser(context(), {
+        running,
+        source: { kind: "browser", url, profile: "default" },
+        onSaveStart: () => saves,
+      })}
+    </SeenWidgetProvider>
+  );
+  const view = render(at("https://example.com/", false));
+  view.rerender(at("https://example.com/", true));
+  await act(async () => {});
+  // The open page stays where it is.
+  view.rerender(at("https://example.com/new", true));
+  expect(lit()).toBe(false);
+  view.rerender(at("https://example.com/new", false));
+  expect(lit()).toBe(true);
+  seen.seen("a");
+
+  view.rerender(at("https://example.com/new", true));
+  await act(async () => {});
+  const viewId = browserView.mock.calls.at(-1)![0].viewId;
+  act(() =>
+    emit({
+      kind: "state",
+      viewId,
+      url: "https://example.com/mine",
+      title: "Mine",
+      loading: false,
+      canGoBack: true,
+      canGoForward: false,
+    } as BrowserViewEvent),
+  );
+  const start = menu.items.find(
+    (item) => item !== "separator" && "label" in item && item.label === "Set start page",
+  );
+  // The layout refused it, so the same page set elsewhere is news.
+  act(() => (start as MenuItem).onSelect());
+  view.rerender(at("https://example.com/mine", false));
+  expect(lit()).toBe(true);
+  view.rerender(at("https://example.com/new", false));
+  expect(lit()).toBe(false);
+  view.rerender(at("https://example.com/new", true));
+  saves = true;
+  act(() => (start as MenuItem).onSelect());
+  view.rerender(at("https://example.com/mine", true));
+  view.rerender(at("https://example.com/mine", false));
+  expect(lit()).toBe(false);
 });

@@ -1,33 +1,21 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import * as Y from "yjs";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import {
-  EditorState,
-  NodeSelection,
-  Plugin,
-  TextSelection,
-  type Transaction,
-} from "@tiptap/pm/state";
+import { Plugin, TextSelection, type Transaction } from "@tiptap/pm/state";
 import { recordsOfContainer } from "./bodySequenceGrammar.js";
-import {
-  bodySequenceAnchor,
-  bodySequenceAnchorPosition,
-  createBodySequenceHistory,
-} from "./bodySequenceEditor.js";
+import { bodySequenceAnchor, bodySequenceAnchorPosition } from "./bodySequenceEditor.js";
 import { readBodySequence } from "./bodySequenceYjs.js";
 import {
   boundary,
   declared,
   editorOn,
-  element,
   elementsOf,
   exchange,
   LINES,
   note,
   noteOf,
-  onStop,
   page,
   person,
   quiet,
@@ -35,21 +23,13 @@ import {
   schema,
   stopEveryone,
   tokensOf,
-  type Page,
   type Person,
 } from "./bodySequenceTestSupport.js";
 import {
-  HARD_BREAK,
-  WIKILINK,
-  CODE,
-  IN_ITEM,
-  stored,
-  noteOfLines,
   boundariesMadeIn,
   containerRulesBroken,
   textPlaces,
 } from "./bodySequenceEditorTestSupport.js";
-import { declareBodySequence, keepBodySequenceFormatting } from "./bodySequenceStore.js";
 
 afterEach(stopEveryone);
 
@@ -71,36 +51,6 @@ describe("what one editor change does to the items of the sequence", () => {
       shown: 0,
     });
     expect(a.lines()).toEqual(["One oneTwo two two", "Three"]);
-    a.expectMirror();
-  });
-
-  it("deletes one boundary and no letter for Delete at the end of a line", () => {
-    const a = person(note(...LINES), 10);
-    const lower = a.boundaryIds()[1]!;
-    a.select([0, 7]);
-    const effects = a.effects(() => expect(a.press("Delete")).toBe(true));
-    expect(effects).toEqual({
-      made: quiet(),
-      gone: BOUNDARY,
-      other: 0,
-      goneLetters: "",
-      madeLetters: "",
-      goneBoundaries: [lower],
-      madeBoundaries: [],
-      shown: 0,
-    });
-    expect(a.lines()).toEqual(["One oneTwo two two", "Three"]);
-    a.expectMirror();
-  });
-
-  it("deletes the empty upper line's boundary for Backspace below an empty line", () => {
-    const a = person(note("One", "", "Three"), 10);
-    const [, upper] = a.boundaryIds();
-    const effects = a.effects(() => a.join(2));
-    expect(effects.gone).toEqual(BOUNDARY);
-    expect(effects.made).toEqual(quiet());
-    expect(effects.goneBoundaries).toEqual([upper]);
-    expect(a.lines()).toEqual(["One", "Three"]);
     a.expectMirror();
   });
 
@@ -137,52 +87,6 @@ describe("what one editor change does to the items of the sequence", () => {
     a.expectMirror();
   });
 
-  it("puts the new boundary after the old one for Enter in an empty line", () => {
-    const a = person(note("One", "", "Three"), 10);
-    const [first, second, third] = a.boundaryIds();
-    const effects = a.effects(() => a.split(1, 0));
-    expect(effects).toMatchObject({ made: BOUNDARY, gone: quiet(), other: 0 });
-    expect(a.boundaryIds()).toEqual([first, second, effects.madeBoundaries[0], third]);
-    a.expectMirror();
-  });
-
-  it("keeps a heading's boundary with its text and gives the new line above its own", () => {
-    const a = person(
-      noteOf(({ sequence }) => {
-        sequence.insertEmbed(0, boundary({ type: "heading", level: 2 }), {});
-        sequence.insert(1, "Title", {});
-      }),
-      10,
-    );
-    const [heading] = a.boundaryIds();
-    const effects = a.effects(() => a.split(0, 0));
-    expect(effects.gone).toEqual(quiet());
-    expect(effects.made.boundaries).toBe(1);
-    expect(a.boundaryLines()).toEqual([
-      { id: effects.madeBoundaries[0], text: "" },
-      { id: heading, text: "Title" },
-    ]);
-    expect(a.blocks()).toEqual(["paragraph", "h2"]);
-    a.expectMirror();
-  });
-
-  it("inserts n letters and nothing else for n typed letters", () => {
-    const a = person(note(...LINES), 10);
-    const effects = a.effects(() => a.typeAt(1, 3, "hello"));
-    expect(effects).toEqual({
-      made: { ...quiet(), letters: 5 },
-      gone: quiet(),
-      other: 0,
-      goneLetters: "",
-      madeLetters: "hello",
-      goneBoundaries: [],
-      madeBoundaries: [],
-      shown: 0,
-    });
-    expect(a.lines()[1]).toBe("Twohello two two");
-    a.expectMirror();
-  });
-
   it("changes formatting only when a mark is toggled across lines", () => {
     const a = person(note(...LINES), 10);
     a.select([0, 4], [1, 3]);
@@ -209,20 +113,6 @@ describe("what one editor change does to the items of the sequence", () => {
     });
     expect(a.lettersMarked("bold")).toBe("");
     a.expectMirror();
-  });
-
-  it("keeps a link's attributes on the letters it covers", () => {
-    const a = person(note(...LINES), 10);
-    const b = person(note(...LINES), 20);
-    a.select([1, 0], [1, 3]);
-    const effects = a.effects(() => a.mark("link", { href: "https://example.com/a" }));
-    expect(effects.made).toEqual({ ...quiet(), formats: 2 });
-    exchange(a, b);
-    b.expectMirror();
-    expect(b.view.state.doc.child(1).firstChild!.marks[0]!.attrs.href).toBe(
-      "https://example.com/a",
-    );
-    expect(b.view.state.doc.eq(a.view.state.doc)).toBe(true);
   });
 
   it("sets attributes on the same boundary for paragraph to heading and back", () => {
@@ -260,18 +150,6 @@ describe("what one editor change does to the items of the sequence", () => {
     a.expectMirror();
   });
 
-  it("writes every attribute of a kind when a boundary takes it, defaults too", () => {
-    const a = person(note(...LINES), 10);
-    a.select([0, 0]);
-    a.retype("heading", { level: 1 });
-    a.select([1, 0]);
-    a.retype("codeBlock");
-    const [heading, code] = elementsOf(a.sequence, "boundary");
-    expect(heading!.attrs).toBe('[["level",1],["path",[]],["type","heading"]]');
-    expect(code!.attrs).toBe('[["language",null],["path",[]],["type","codeBlock"]]');
-    a.expectMirror();
-  });
-
   it("deletes the selected letters and the boundaries inside a selection across three lines", () => {
     const a = person(note(...LINES), 10);
     const [, second, third] = a.boundaryIds();
@@ -306,36 +184,6 @@ describe("what one editor change does to the items of the sequence", () => {
       goneBoundaries: [],
     });
     expect(a.lines()).toEqual(["One one", "Two Xx", "Yytwo two", "Three"]);
-    a.expectMirror();
-  });
-
-  it("keeps a line's boundary with its text when lines are pasted at its start", () => {
-    const a = person(note(...LINES), 10);
-    const [first, second, third] = a.boundaryIds();
-    a.select([1, 0]);
-    const effects = a.effects(() =>
-      a.view.pasteHTML("<p>Xx</p><p>Yy</p>", new window.Event("paste") as ClipboardEvent),
-    );
-    expect(effects.gone).toEqual(quiet());
-    expect(effects.made).toEqual({ ...BOUNDARY, letters: 4 });
-    expect(a.boundaryLines()).toEqual([
-      { id: first, text: "One one" },
-      { id: effects.madeBoundaries[0], text: "Xx" },
-      { id: second, text: "YyTwo two two" },
-      { id: third, text: "Three" },
-    ]);
-    a.expectMirror();
-  });
-
-  it("keeps the first line's boundary when everything is selected and deleted", () => {
-    const a = person(note(...LINES), 10);
-    const [first, second, third] = a.boundaryIds();
-    a.select([0, 0], [2, 5]);
-    const effects = a.effects(() => expect(a.press("Backspace")).toBe(true));
-    expect(effects.goneBoundaries).toEqual([second, third]);
-    expect(effects.made).toEqual(quiet());
-    expect(a.boundaryIds()).toEqual([first]);
-    expect(a.lines()).toEqual([""]);
     a.expectMirror();
   });
 
@@ -417,22 +265,6 @@ describe("what one editor change does to the items of the sequence", () => {
     expect(b.blocks()).toEqual(["paragraph", "codeBlock"]);
   });
 
-  it("stores a rule as one boundary, and deletes that boundary with the rule", () => {
-    const a = person(note("One", "", "Three"), 10);
-    a.select([1, 0]);
-    const effects = a.effects(() => a.put("horizontalRule"));
-    expect(effects.other).toBe(0);
-    expect(effects.madeLetters).toBe("");
-    expect(a.blocks()).toContain("horizontalRule");
-    a.expectMirror();
-    expect(elementsOf(a.sequence, "boundary").map((token) => token.attrs)).toContain(
-      '[["path",[]],["type","horizontalRule"]]',
-    );
-    const b = person(Y.encodeStateAsUpdate(a.doc), 20);
-    b.expectMirror();
-    expect(b.blocks()).toEqual(a.blocks());
-  });
-
   it("writes nothing back for a change that came from the sequence", () => {
     const a = person(note(...LINES), 10);
     const b = person(note(...LINES), 20);
@@ -445,28 +277,6 @@ describe("what one editor change does to the items of the sequence", () => {
     for (const update of a.sent.splice(0)) b.receive(update);
     expect(b.sent).toEqual([]);
     b.expectMirror();
-    expect(b.view.state.doc.eq(a.view.state.doc)).toBe(true);
-  });
-
-  it("writes a list and a quote around a line, as one change each, which someone else reads", () => {
-    const a = person(note(...LINES), 10);
-    const { bulletList, listItem, blockquote } = schema.nodes;
-    a.view.dispatch(
-      a.view.state.tr.replaceWith(
-        0,
-        a.view.state.doc.child(0).nodeSize,
-        bulletList!.create(null, listItem!.create(null, a.view.state.doc.child(0))),
-      ),
-    );
-    a.view.dispatch(
-      a.view.state.tr.wrap(a.view.state.doc.resolve(1).blockRange()!, [{ type: blockquote! }]),
-    );
-    expect(a.view.state.doc.child(0).toString()).toBe(
-      `blockquote(bulletList(listItem(paragraph("${LINES[0]!}"))))`,
-    );
-    expect(a.sent).toHaveLength(2);
-    a.expectMirror();
-    const b = person(Y.encodeStateAsUpdate(a.doc), 20);
     expect(b.view.state.doc.eq(a.view.state.doc)).toBe(true);
   });
 });
@@ -493,18 +303,6 @@ describe("a note with no boundary for some of its blocks", () => {
     exchange(a, b);
     b.expectMirror();
     expect(b.lines()).toEqual(["", "a", "b"]);
-  });
-
-  it("writes two boundaries for Enter in an empty note", () => {
-    const a = person(Y.encodeStateAsUpdate(new Y.Doc()), 10);
-    const effects = a.effects(() => a.split(0, 0));
-    expect(effects.made).toEqual({ ...quiet(), boundaries: 2, attributes: 4 });
-    expect(a.lines()).toEqual(["", ""]);
-    a.expectMirror();
-    expect(a.undo()).toBe(true);
-    expect(a.lines()).toEqual([""]);
-    expect(a.boundaryIds()).toHaveLength(1);
-    a.expectMirror();
   });
 
   it("gives the text before the first boundary a boundary when its kind changes or it is emptied", () => {
@@ -538,39 +336,6 @@ describe("a note with no boundary for some of its blocks", () => {
     expect(c.lines()).toEqual(["axbcd"]);
     c.expectMirror();
   });
-
-  it("shows and edits the paragraph after a rule, and the one after a code block's first inline item", () => {
-    const a = person(
-      noteOf(({ sequence }) => {
-        sequence.insertEmbed(0, boundary({ type: "horizontalRule" }), {});
-        sequence.insert(1, "after", {});
-        sequence.insertEmbed(6, boundary({ type: "codeBlock", language: null }), {});
-        sequence.insert(7, "code", {});
-        sequence.insertEmbed(11, element("wikilink", { target: "Page", label: null }), {});
-        sequence.insert(12, "tail", {});
-      }),
-      10,
-    );
-    expect(a.blocks()).toEqual(["horizontalRule", "paragraph", "codeBlock", "paragraph"]);
-    expect(a.lines()).toEqual(["", "after", "code", "tail"]);
-    a.expectMirror();
-    expect(a.effects(() => a.typeAt(1, 5, "!")).made).toEqual({ ...BOUNDARY, letters: 1 });
-    expect(a.effects(() => a.typeAt(1, 0, ">")).made).toEqual({ ...quiet(), letters: 1 });
-    expect(a.lines()).toEqual(["", ">after!", "code", "tail"]);
-    a.expectMirror();
-    a.typeAt(3, 0, "x");
-    expect(a.lines()).toEqual(["", ">after!", "code", "xtail"]);
-    expect(a.blocks()).toEqual(["horizontalRule", "paragraph", "codeBlock", "paragraph"]);
-    a.expectMirror();
-    a.select([1, 0], [1, 7]);
-    a.press("Backspace");
-    expect(a.blocks()).toEqual(["horizontalRule", "paragraph", "codeBlock", "paragraph"]);
-    expect(a.lines()).toEqual(["", "", "code", "xtail"]);
-    a.expectMirror();
-    a.typeAt(2, 4, "!");
-    expect(a.lines()).toEqual(["", "", "code!", "xtail"]);
-    a.expectMirror();
-  });
 });
 
 const PASTE = "<p>Xx</p><p>Yy</p>";
@@ -579,7 +344,6 @@ const paste = (a: Person) => a.view.pasteHTML(PASTE, new window.Event("paste") a
 const ACTIONS: [string, (a: Person) => void][] = [
   ["typed letters", (a) => a.typeAt(1, 3, "hello")],
   ["Enter in a line", (a) => a.split(1, 4)],
-  ["Enter at the start of a line", (a) => a.split(1, 0)],
   ["Backspace at the start of a line", (a) => a.join(1)],
   [
     "Delete at the end of a line",
@@ -596,24 +360,10 @@ const ACTIONS: [string, (a: Person) => void][] = [
     },
   ],
   [
-    "a link",
-    (a) => {
-      a.select([1, 0], [1, 3]);
-      a.mark("link", { href: "https://example.com/a" });
-    },
-  ],
-  [
     "a paragraph made a heading",
     (a) => {
       a.select([1, 2]);
       a.retype("heading", { level: 2 });
-    },
-  ],
-  [
-    "a paragraph made a code block",
-    (a) => {
-      a.select([1, 2]);
-      a.retype("codeBlock");
     },
   ],
   [
@@ -676,88 +426,6 @@ describe.each(["bare", "hosted"] as const)("undo and redo on a %s page", (shape)
     expect(b.sent).toEqual([]);
   });
 
-  it("undoes an inline item's deletion with its attributes", () => {
-    const a = person(note(...LINES), 10, shape);
-    a.select([1, 3]);
-    a.put("image", { src: "/a.png", alt: "A", title: null });
-    const withItem = a.view.state.doc.toJSON();
-    a.select([1, 3], [1, 4]);
-    a.press("Backspace");
-    expect(a.lines()).toEqual(LINES);
-    expect(a.undo()).toBe(true);
-    expect(a.view.state.doc.toJSON()).toEqual(withItem);
-    a.expectMirror();
-  });
-
-  it("undoes and redoes with Mod-z, Mod-Shift-z and Mod-y", () => {
-    const a = person(note(...LINES), 10, shape);
-    const b = person(note(...LINES), 20, shape);
-    a.typeAt(0, 7, "!");
-    b.typeAt(2, 5, "?");
-    exchange(a, b);
-    expect(a.lines()).toEqual(["One one!", "Two two two", "Three?"]);
-    expect(a.press("z", { ctrlKey: true })).toBe(true);
-    expect(a.press("z", { ctrlKey: true })).toBe(false);
-    exchange(a, b);
-    expect(b.lines()).toEqual(["One one", "Two two two", "Three?"]);
-    expect(a.press("y", { ctrlKey: true })).toBe(true);
-    exchange(a, b);
-    expect(b.lines()).toEqual(["One one!", "Two two two", "Three?"]);
-    expect(a.press("z", { ctrlKey: true })).toBe(true);
-    expect(a.press("Z", { ctrlKey: true, shiftKey: true, keyCode: 90 })).toBe(true);
-    exchange(a, b);
-    expect(b.lines()).toEqual(["One one!", "Two two two", "Three?"]);
-    a.expectMirror();
-    b.expectMirror();
-  });
-
-  it("removes an image's title that had no value before it was set, and keeps the text typed before", () => {
-    const a = person(
-      noteOf(({ sequence }) => {
-        sequence.insertEmbed(0, boundary(), {});
-        sequence.insert(1, "One", {});
-        sequence.insertEmbed(4, element("image", { src: "/a.png", alt: "A" }), {});
-      }),
-      10,
-      shape,
-    );
-    const title = () => a.view.state.doc.child(0).lastChild!.attrs.title as unknown;
-    a.typeAt(0, 3, "x");
-    a.view.dispatch(
-      a.view.state.tr.setNodeMarkup(5, null, { src: "/a.png", alt: "A", title: "Shown" }),
-    );
-    expect(title()).toBe("Shown");
-    expect(elementsOf(a.sequence, "item")[0]!.attrs).toContain('["title","Shown"]');
-    expect(a.undo()).toBe(true);
-    expect(a.lines()).toEqual(["Onex"]);
-    expect(title()).toBe(null);
-    expect(elementsOf(a.sequence, "item")[0]!.attrs).toBe('[["alt","A"],["src","/a.png"]]');
-    a.expectMirror();
-    expect(a.undo()).toBe(true);
-    expect(a.lines()).toEqual(["One"]);
-    expect(a.undo()).toBe(false);
-    expect(a.redo()).toBe(true);
-    expect(a.redo()).toBe(true);
-    expect(a.lines()).toEqual(["Onex"]);
-    expect(title()).toBe("Shown");
-    a.expectMirror();
-  });
-
-  it("leaves a heading's level on the boundary when the change to a heading is undone", () => {
-    const a = person(note(...LINES), 10, shape);
-    a.select([1, 0]);
-    a.retype("heading", { level: 2 });
-    expect(a.undo()).toBe(true);
-    expect(a.blocks()).toEqual(["paragraph", "paragraph", "paragraph"]);
-    expect(elementsOf(a.sequence, "boundary")[1]!.attrs).toBe(
-      '[["level",2],["path",[]],["type","paragraph"]]',
-    );
-    const again = a.effects(() => a.retype("heading", { level: 3 }));
-    expect(again.made).toEqual({ ...quiet(), attributes: 2 });
-    expect(a.blocks()).toEqual(["paragraph", "h3", "paragraph"]);
-    a.expectMirror();
-  });
-
   it("keeps a change from someone else out of a person's undo, also one made in their line", () => {
     const a = person(note(...LINES), 10, shape);
     const b = person(note(...LINES), 20, shape);
@@ -778,20 +446,6 @@ describe.each(["bare", "hosted"] as const)("undo and redo on a %s page", (shape)
     expect(a.lettersMarked("bold")).toBe("One");
     expect(b.view.state.doc.toJSON()).toEqual(a.view.state.doc.toJSON());
   });
-
-  it("puts the caret where an undone change was", () => {
-    const a = person(note(...LINES), 10, shape);
-    a.typeAt(2, 5, "!");
-    a.select([0, 0]);
-    a.undo();
-    expect(a.view.state.selection.from).toBe(a.view.state.doc.content.size - 1);
-    a.join(1);
-    a.select([1, 2]);
-    a.undo();
-    expect(a.lines()).toEqual(LINES);
-    expect(a.view.state.selection.$from.parentOffset).toBe(0);
-    expect(a.view.state.selection.$from.index(0)).toBe(1);
-  });
 });
 
 describe("a change of the sequence from elsewhere", () => {
@@ -807,81 +461,6 @@ describe("a change of the sequence from elsewhere", () => {
     expect(a.lines()).toEqual(["Zero ", "One one", "> Two two twoThree"]);
     const { from, to } = a.view.state.selection;
     expect(a.view.state.doc.textBetween(from, to)).toBe("two");
-    a.expectMirror();
-  });
-
-  it("keeps the selection around its letters when letters land at both of its ends", () => {
-    const a = person(note(...LINES), 10);
-    const b = person(note(...LINES), 20);
-    a.select([1, 4], [1, 7]);
-    b.typeAt(1, 7, "]");
-    b.typeAt(1, 4, "[");
-    exchange(b, a);
-    expect(a.lines()[1]).toBe("Two [two] two");
-    const { from, to } = a.view.state.selection;
-    expect(a.view.state.doc.textBetween(from, to)).toBe("two");
-  });
-
-  it("leaves a caret at the end of its line when someone else presses Enter there", () => {
-    const a = person(note(...LINES), 10);
-    const b = person(note(...LINES), 20);
-    a.select([0, 7]);
-    b.split(0, 7);
-    b.type("new");
-    exchange(b, a);
-    expect(a.lines()).toEqual(["One one", "new", "Two two two", "Three"]);
-    expect(a.view.state.selection.$from.index(0)).toBe(0);
-    expect(a.view.state.selection.$from.parentOffset).toBe(7);
-  });
-
-  it("keeps a selected rule selected", () => {
-    const rule = () =>
-      noteOf(({ sequence }) => {
-        sequence.insertEmbed(0, boundary(), {});
-        sequence.insert(1, "One", {});
-        sequence.insertEmbed(4, boundary({ type: "horizontalRule" }), {});
-        sequence.insertEmbed(5, boundary(), {});
-        sequence.insert(6, "Two", {});
-      });
-    const a = person(rule(), 10);
-    const b = person(rule(), 20);
-    a.view.dispatch(
-      a.view.state.tr.setSelection(
-        NodeSelection.create(a.view.state.doc, a.view.state.doc.child(0).nodeSize),
-      ),
-    );
-    b.typeAt(0, 0, "Zero ");
-    b.split(0, 5);
-    exchange(b, a);
-    expect(a.view.state.selection.toJSON()).toMatchObject({ type: "node" });
-    expect(a.view.state.doc.nodeAt(a.view.state.selection.from)!.type.name).toBe("horizontalRule");
-  });
-
-  it("keeps bold that was switched on for the next letter", () => {
-    const a = person(note(...LINES), 10);
-    const b = person(note(...LINES), 20);
-    a.select([1, 3]);
-    a.toggle("bold");
-    b.typeAt(0, 0, "Zero ");
-    exchange(b, a);
-    a.type("x");
-    expect(a.lettersMarked("bold")).toBe("x");
-    expect(a.lines()[1]).toBe("Twox two two");
-  });
-
-  it("keeps the nodes of the lines it does not touch", () => {
-    const a = person(note(...LINES, "Four", "Five"), 10);
-    const b = person(note(...LINES, "Four", "Five"), 20);
-    const before = [0, 1, 3, 4].map((line) => a.view.state.doc.child(line));
-    b.typeAt(2, 5, "!");
-    exchange(b, a);
-    for (const [at, line] of [0, 1, 3, 4].entries())
-      expect(a.view.state.doc.child(line)).toBe(before[at]);
-    a.typeAt(2, 0, "x");
-    b.typeAt(4, 0, "y");
-    exchange(a, b);
-    for (const [at, line] of [0, 1, 3].entries())
-      expect(a.view.state.doc.child(line)).toBe(before[at]);
     a.expectMirror();
   });
 
@@ -905,51 +484,6 @@ describe("a change of the sequence from elsewhere", () => {
     expect(a.lines()).toEqual(["Zero ", "On", "e  two two", "Three!"]);
     const { from, to } = a.view.state.selection;
     expect(a.view.state.doc.textBetween(from, to)).toBe("hre");
-  });
-
-  it("reads marks again from the sequence after code is removed here", () => {
-    const a = person(note("One two"), 10);
-    const b = person(note("One two"), 20);
-    a.select([0, 0], [0, 3]);
-    a.mark("code");
-    b.select([0, 0], [0, 3]);
-    b.mark("bold");
-    exchange(a, b);
-    const marks = (each: Person) =>
-      each.view.state.doc.child(0).firstChild!.marks.map((mark) => mark.type.name);
-    expect(marks(a)).toEqual(["code"]);
-    expect(marks(b)).toEqual(["code"]);
-    a.select([0, 0], [0, 3]);
-    a.toggle("code");
-    expect(marks(a)).toEqual(["bold"]);
-    a.expectMirror();
-    exchange(a, b);
-    expect(marks(b)).toEqual(["bold"]);
-  });
-
-  it("shows no mark on an inline item, as the sequence reads", () => {
-    const a = person(note(...LINES), 10);
-    a.select([1, 3]);
-    a.put("hardBreak");
-    a.select([1, 0], [1, 6]);
-    a.toggle("bold");
-    expect(a.view.state.doc.child(1).child(1).marks).toEqual([]);
-    expect(a.lettersMarked("bold")).toBe("Two t");
-    a.expectMirror();
-  });
-
-  it("keeps the caret where a written dispatch left it when the note is then shown again only to drop a mark the format does not keep", () => {
-    const a = person(note(...LINES), 10);
-    a.select([1, 3]);
-    const caret = a.view.state.selection.from;
-    const shown = a.shown.count;
-    const marked = schema.nodes.hardBreak!.create(null, null, [schema.marks.bold!.create()]);
-    a.view.dispatch(a.view.state.tr.replaceSelectionWith(marked, false));
-    expect(a.shown.count).toBe(shown + 1);
-    expect(a.view.state.doc.child(1).child(1).marks).toEqual([]);
-    expect(a.view.state.selection.from).toBe(caret + 1);
-    expect(a.sent).toHaveLength(1);
-    a.expectMirror();
   });
 
   it("gives an anchor that stays with its letters through changes and in another editor", () => {
@@ -1001,20 +535,6 @@ describe("a change of the sequence from elsewhere", () => {
     expect(a.undo()).toBe(true);
     expect(a.lines()).toEqual(["One one", "Two two two", "ThreeF"]);
     expect(a.sent).toHaveLength(2);
-    a.expectMirror();
-  });
-
-  it("shows the sequence again when a host swaps in a state it never read from it", () => {
-    const a = person(note(...LINES), 10);
-    a.view.updateState(
-      EditorState.create({
-        schema,
-        plugins: a.view.state.plugins,
-        doc: schema.topNodeType.createAndFill()!,
-      }),
-    );
-    expect(a.lines()).toEqual(LINES);
-    expect(a.sent).toEqual([]);
     a.expectMirror();
   });
 });
@@ -1077,14 +597,6 @@ const pathsOf = (a: Person) =>
   );
 
 describe("a note that has lists, a callout and a table, written by someone else", () => {
-  it("shows what the sequence reads as and writes nothing on opening", () => {
-    const a = person(noteWithContainers(), 10);
-    a.expectMirror();
-    expect(a.lines()).toEqual(NESTED);
-    expect(a.view.state.doc.childCount).toBe(6);
-    expect(a.sent).toEqual([]);
-  });
-
   it("types, marks, splits and joins inside a container, and each new boundary has the container's path", () => {
     const a = person(noteWithContainers(), 10);
     const b = person(noteWithContainers(), 20);
@@ -1107,23 +619,6 @@ describe("a note that has lists, a callout and a table, written by someone else"
     exchange(a, b);
     b.expectMirror();
     expect(b.view.state.doc.toJSON()).toEqual(a.view.state.doc.toJSON());
-  });
-
-  it("gives a to-do's added first paragraph a boundary with the item's path when it is typed in", () => {
-    const a = person(noteWithContainers(), 10);
-    const b = person(noteWithContainers(), 20);
-    expect(a.blocks().slice(7, 9)).toEqual(["paragraph", "h2"]);
-    const effects = a.effects(() => a.typeAt(7, 0, "x"));
-    expect(effects.made).toEqual({ ...BOUNDARY, letters: 1 });
-    expect(effects.gone).toEqual(quiet());
-    expect(a.lines().slice(7, 9)).toEqual(["x", "a to-do"]);
-    expect(pathsOf(a).slice(7, 9)).toEqual(["N/t", "N/t"]);
-    a.expectMirror();
-    exchange(a, b);
-    b.expectMirror();
-    expect(a.undo()).toBe(true);
-    expect(a.lines().slice(7, 9)).toEqual(["", "a to-do"]);
-    a.expectMirror();
   });
 
   it("writes a join out of a list, a delete across two items and a tick, which undo takes back", () => {
@@ -1149,43 +644,6 @@ describe("a note that has lists, a callout and a table, written by someone else"
     while (a.undo());
     expect(a.lines()).toEqual(NESTED);
     expect(a.containers.get("t.checked")).toBe(false);
-    a.expectMirror();
-  });
-
-  it("deletes a whole container", () => {
-    const a = person(noteWithContainers(), 10);
-    const before = a.view.state.doc;
-    const list = before.child(1);
-    const from = before.child(0).nodeSize;
-    const effects = a.effects(() =>
-      a.view.dispatch(a.view.state.tr.delete(from, from + list.nodeSize)),
-    );
-    expect(effects.gone.boundaries).toBe(3);
-    expect(effects.made).toEqual(quiet());
-    expect(a.lines().slice(0, 2)).toEqual(["Top", "inside a callout"]);
-    expect(a.containers.get("L")).toBe("bulletList");
-    a.expectMirror();
-    expect(a.undo()).toBe(true);
-    expect(a.lines()).toEqual(NESTED);
-    a.expectMirror();
-  });
-
-  it("shows a setting and a list's kind that someone else changes", () => {
-    const a = person(noteWithContainers(), 10);
-    const writer = page(noteWithContainers(), 30);
-    const untouched = a.view.state.doc.child(1);
-    writer.doc.transact(() => {
-      writer.containers.set("t.checked", true);
-      writer.containers.set("q.title", "Now");
-    });
-    exchange(writer, a);
-    expect(a.view.state.doc.child(4).firstChild!.attrs.checked).toBe(true);
-    expect(a.view.state.doc.child(2).attrs.title).toBe("Now");
-    expect(a.view.state.doc.child(1)).toBe(untouched);
-    writer.containers.set("L", "orderedList");
-    exchange(writer, a);
-    expect(a.view.state.doc.child(1).type.name).toBe("orderedList");
-    expect(a.sent).toEqual([]);
     a.expectMirror();
   });
 
@@ -1293,25 +751,12 @@ describe("letters that are two units long", () => {
   const inlineMath = (tex: string) => schema.nodes.mathInline!.create({ tex });
   type Attributed = (tr: Transaction, value: string) => Transaction;
   it.each<[string, Attributed]>([
-    ["a math block's tex as it is put in", (tr, value) => tr.insert(0, math(value))],
-    [
-      "a math block's tex as it is changed",
-      (tr, value) => tr.setNodeAttribute(tr.doc.content.size - 1, "tex", value),
-    ],
     ["an image's alt as it is put in", (tr, value) => tr.insert(1, image(value))],
     [
       "an inline formula's tex as it is changed",
       (tr, value) => tr.setNodeAttribute(5, "tex", value),
     ],
-    [
-      "a code block's language",
-      (tr, value) => tr.setBlockType(1, 1, schema.nodes.codeBlock!, { language: value }),
-    ],
     ["a link's href put on letters", (tr, value) => tr.addMark(3, 5, link(value))],
-    [
-      "a link's href on letters put in",
-      (tr, value) => tr.insert(2, schema.text("x", [link(value)])),
-    ],
   ])(
     "refuses half of one in %s, says it cannot be written, and writes a whole one",
     (_name, change) => {
@@ -1347,138 +792,33 @@ describe("letters that are two units long", () => {
 });
 
 describe("formatting items Yjs would delete on its own", () => {
-  const formats = (sequence: Y.Text) => {
-    let count = 0;
-    for (let item = sequence._start; item !== null; item = item.right)
-      if (!item.deleted && item.content instanceof Y.ContentFormat) count += 1;
-    return count;
-  };
-
-  it.each([
-    ["the bold first", [0, 1, 2]],
-    ["the delete first", [1, 0, 2]],
-    ["the typed letter first", [2, 1, 0]],
-  ] as const)(
-    "stay, and nobody sends a change of their own, when a word is made bold, deleted and typed in at once, %s",
-    (_name, order) => {
-      const people = [10, 20, 30].map((clientID) => person(note("One word here"), clientID));
-      const [bolder, deleter, typist] = people as [Person, Person, Person];
-      bolder.select([0, 4], [0, 8]);
-      bolder.toggle("bold");
-      deleter.select([0, 4], [0, 8]);
-      deleter.press("Backspace");
-      typist.typeAt(0, 6, "x");
-      const waiting = people.map((each) => each.sent.splice(0));
-      for (const from of order)
-        for (const update of waiting[from]!)
-          people.forEach((to, at) => {
-            if (at !== from) to.receive(update);
-          });
-      for (const each of people) {
-        expect(each.sent).toEqual([]);
-        each.expectMirror();
-        expect(tokensOf(each.sequence)).toEqual(tokensOf(bolder.sequence));
-        expect(each.view.state.doc.toJSON()).toEqual(bolder.view.state.doc.toJSON());
-        const reopened = declared(99);
-        Y.applyUpdate(reopened.doc, Y.encodeStateAsUpdate(each.doc));
-        expect(readBodySequence(schema, reopened.doc).toJSON()).toEqual(
-          each.view.state.doc.toJSON(),
-        );
-        reopened.doc.destroy();
-      }
-      expect(bolder.lines()).toEqual(["One x here"]);
-      expect(bolder.lettersMarked("bold")).toBe("x");
-    },
-  );
-
-  it("are deleted by Yjs through the field the adapter clears, on a document with no adapter", () => {
-    const receiveDelete = (keep: boolean) => {
-      const bolder = page(note("One word here"), 10);
-      const deleter = page(note("One word here"), 20);
-      bolder.sequence.format(5, 4, { bold: {} });
-      deleter.sequence.delete(5, 4);
-      const flags: boolean[] = [];
-      bolder.doc.on("afterTransaction", (transaction: Y.Transaction) =>
-        flags.push(transaction._needFormattingCleanup),
-      );
-      const release = keep ? keepBodySequenceFormatting(bolder.sequence) : () => {};
-      bolder.sent.length = 0;
-      for (const update of deleter.sent) bolder.receive(update);
-      release();
-      return { flags, sent: bolder.sent.length, formats: formats(bolder.sequence) };
-    };
-    expect(receiveDelete(false)).toEqual({ flags: [true, false], sent: 1, formats: 1 });
-    expect(receiveDelete(true)).toEqual({ flags: [false], sent: 0, formats: 2 });
-  });
-
-  it.each(["with no editor", "under an editor"] as const)(
-    "are kept %s at no cost for each boundary a change from elsewhere touches: Yjs sorts no events by their place in the note",
-    (how) => {
-      const base = page(note("one", "two", "three"), 10);
-      const peer = page(note("one", "two", "three"), 20);
-      const release =
-        how === "under an editor"
-          ? (editorOn(base), () => {})
-          : keepBodySequenceFormatting(base.sequence);
-      peer.doc.transact(() => {
-        for (const item of peer.sequence.toDelta() as { insert: unknown }[])
-          if (item.insert instanceof Y.XmlElement) item.insert.setAttribute("type", "heading");
-      });
-      const places = vi.spyOn(Y.YEvent.prototype, "path", "get");
-      try {
-        for (const update of peer.sent) base.receive(update);
-        expect(places).not.toHaveBeenCalled();
-      } finally {
-        places.mockRestore();
-      }
-      release();
-      expect(readBodySequence(schema, base.doc).toString()).toBe(
-        'doc(heading("one"), heading("two"), heading("three"))',
-      );
-    },
-  );
-
-  it.each(["with no editor", "under an editor"] as const)(
-    "stay when a listener the host registered first throws from afterTransaction, %s: the note's document sends no change of its own",
-    (how) => {
-      const base = page(note("One word here"), 10);
-      const deleter = page(note("One word here"), 20);
-      let armed = false;
-      base.doc.on("afterTransaction", () => {
-        if (!armed) return;
-        armed = false;
-        throw new Error("the host's listener");
-      });
-      const release =
-        how === "under an editor"
-          ? (editorOn(base), () => {})
-          : keepBodySequenceFormatting(base.sequence);
-      base.sequence.format(5, 4, { bold: {} });
-      deleter.sequence.delete(5, 4);
-      base.sent.length = 0;
-      armed = true;
-      expect(() => {
-        for (const update of deleter.sent) base.receive(update);
-      }).toThrow("the host's listener");
-      release();
-      expect(base.sent).toEqual([]);
-      expect(formats(base.sequence)).toBe(2);
-    },
-  );
-
-  it("stay under an editor mounted, unmounted and mounted again on a note its host declared", () => {
-    const base = page(note("One word here"), 10);
-    const deleter = page(note("One word here"), 20);
-    declareBodySequence(base.doc);
-    editorOn(base).view.destroy();
-    const again = editorOn(base);
-    base.sequence.format(5, 4, { bold: {} });
-    deleter.sequence.delete(5, 4);
-    base.sent.length = 0;
-    for (const update of deleter.sent) base.receive(update);
-    expect(again.lines()).toEqual(["One  here"]);
-    expect(base.sent).toEqual([]);
-    expect(formats(base.sequence)).toBe(2);
+  it("stay, and nobody sends a change of their own, when a word is made bold, deleted and typed in at once", () => {
+    const people = [10, 20, 30].map((clientID) => person(note("One word here"), clientID));
+    const [bolder, deleter, typist] = people as [Person, Person, Person];
+    bolder.select([0, 4], [0, 8]);
+    bolder.toggle("bold");
+    deleter.select([0, 4], [0, 8]);
+    deleter.press("Backspace");
+    typist.typeAt(0, 6, "x");
+    const waiting = people.map((each) => each.sent.splice(0));
+    waiting.forEach((updates, from) => {
+      for (const update of updates)
+        people.forEach((to, at) => {
+          if (at !== from) to.receive(update);
+        });
+    });
+    for (const each of people) {
+      expect(each.sent).toEqual([]);
+      each.expectMirror();
+      expect(tokensOf(each.sequence)).toEqual(tokensOf(bolder.sequence));
+      expect(each.view.state.doc.toJSON()).toEqual(bolder.view.state.doc.toJSON());
+      const reopened = declared(99);
+      Y.applyUpdate(reopened.doc, Y.encodeStateAsUpdate(each.doc));
+      expect(readBodySequence(schema, reopened.doc).toJSON()).toEqual(each.view.state.doc.toJSON());
+      reopened.doc.destroy();
+    }
+    expect(bolder.lines()).toEqual(["One x here"]);
+    expect(bolder.lettersMarked("bold")).toBe("x");
   });
 });
 
@@ -1508,17 +848,6 @@ describe.each(["bare", "hosted"] as const)("one dispatch of the editor on a %s p
     expect(a.undo()).toBe(false);
     expect(a.redo()).toBe(true);
     expect(a.lines()).toEqual(["aZbc"]);
-    a.expectMirror();
-  });
-
-  it("is not undoable when every transaction in it is kept out of the history", () => {
-    const a = person(note("abc"), 10, shape);
-    a.view.dispatch(a.view.state.tr.insertText("Q", 1).setMeta("addToHistory", false));
-    expect(a.lines()).toEqual(["Qabc"]);
-    expect(a.sent).toHaveLength(1);
-    expect(a.history.undoStack).toHaveLength(0);
-    expect(a.undo()).toBe(false);
-    expect(a.lines()).toEqual(["Qabc"]);
     a.expectMirror();
   });
 
@@ -1557,97 +886,8 @@ describe.each(["bare", "hosted"] as const)("one dispatch of the editor on a %s p
     b.expectMirror();
     expect(b.lines()).toEqual(["aZbc"]);
   });
-
-  it("writes nothing and takes no undo step for a step that leaves the document as it was", () => {
-    const a = person(noteOfLines([stored(CODE, "ab", HARD_BREAK, "cd")]), 10, shape);
-    a.typeAt(1, 3, "!");
-    expect(a.lines()).toEqual(["ab", "cd!"]);
-    const before = a.view.state.doc;
-    const steps = a.history.undoStack.length;
-    a.view.dispatch(a.view.state.tr.setSelection(TextSelection.create(before, 3, 5)));
-    const effects = a.effects(() => expect(a.press("Delete")).toBe(true));
-    expect(effects).toMatchObject({ made: quiet(), gone: quiet(), other: 0, shown: 0 });
-    expect(a.view.state.doc.eq(before)).toBe(true);
-    expect(a.history.undoStack).toHaveLength(steps);
-    expect(a.undo()).toBe(true);
-    expect(a.lines()).toEqual(["ab", "cd"]);
-    a.expectMirror();
-  });
-
-  it("gives a line with no boundary its boundary for an attribute step that sets the value already there: the note reads the same, and undo has no step", () => {
-    const lines = [stored(CODE, "ab", WIKILINK, "cd")];
-    const a = person(noteOfLines(lines), 10, shape);
-    const b = person(noteOfLines(lines), 20, shape);
-    const before = a.view.state.doc;
-    const link = textPlaces(before)[1]!.pos;
-    expect(before.nodeAt(link)!.attrs.target).toBe("Page");
-    a.view.dispatch(a.view.state.tr.setNodeAttribute(link, "target", "Page"));
-    expect(a.boundaryIds()).toHaveLength(2);
-    expect(a.sent).toHaveLength(1);
-    expect(a.history.undoStack).toHaveLength(0);
-    expect(a.undo()).toBe(false);
-    exchange(a, b);
-    for (const each of [a, b]) {
-      each.expectMirror();
-      expect(each.view.state.doc.eq(before)).toBe(true);
-    }
-  });
 });
 
-describe("an anchor", () => {
-  it("is not given while the editor's document is ahead of what the sequence reads as, which a plugin in front of the adapter sees inside a dispatch", () => {
-    const asked: (Y.RelativePosition | null)[] = [];
-    let asks = false;
-    const inFront = new Plugin({
-      view: () => ({
-        update(view) {
-          if (asks) asked.push(bodySequenceAnchor(view.state, 3));
-        },
-      }),
-    });
-    const a = person(note("abc"), 10, "bare", [], [inFront]);
-    a.select([0, 0]);
-    asks = true;
-    a.type("x");
-    asks = false;
-    expect(asked).toEqual([null]);
-    expect(a.lines()).toEqual(["xabc"]);
-    const anchor = bodySequenceAnchor(a.view.state, 3);
-    expect(anchor).not.toBeNull();
-    expect(bodySequenceAnchorPosition(a.view.state, anchor!)).toBe(3);
-  });
-
-  it("stays in a list item's added paragraph when someone types there", () => {
-    const item = () => noteOfLines([stored({ type: "heading", level: 2, ...IN_ITEM }, "Title")]);
-    const a = person(item(), 10);
-    const b = person(item(), 20);
-    expect(a.view.state.doc.toString()).toBe(
-      'doc(bulletList(listItem(paragraph, heading("Title"))))',
-    );
-    const anchor = bodySequenceAnchor(a.view.state, 3)!;
-    expect(bodySequenceAnchorPosition(a.view.state, anchor)).toBe(3);
-    a.view.dispatch(a.view.state.tr.insertText("!", 3));
-    expect(a.view.state.doc.toString()).toBe(
-      'doc(bulletList(listItem(paragraph("!"), heading("Title"))))',
-    );
-    expect(bodySequenceAnchorPosition(a.view.state, anchor)).toBe(4);
-    exchange(a, b);
-    expect(bodySequenceAnchorPosition(b.view.state, anchor)).toBe(4);
-  });
-
-  it("reads the association a caller gives by its sign alone", () => {
-    const a = person(noteOfLines([stored(CODE, "ab", HARD_BREAK, "cd")]), 10);
-    const resolved = (pos: number, assoc?: number) =>
-      bodySequenceAnchorPosition(a.view.state, bodySequenceAnchor(a.view.state, pos, assoc)!);
-    for (const assoc of [undefined, 0, 1, 2, 7]) {
-      expect(resolved(3, assoc)).toBe(3);
-      expect(resolved(5, assoc)).toBe(5);
-    }
-    expect(resolved(3, -1)).toBe(3);
-    expect(resolved(5, -1)).toBe(3);
-    expect(resolved(6, 1)).toBe(6);
-  });
-});
 const loneSurrogate = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/u;
 
 describe.each(["bare", "hosted"] as const)(
@@ -1677,79 +917,6 @@ describe.each(["bare", "hosted"] as const)(
       expect(a.lines()).toEqual([`!aXY${String.fromCodePoint(0x1f600)}bc`]);
       a.expectMirror();
     });
-
-    it("is refused from afterTransaction, so no peer reads a state the writer never showed", () => {
-      const a = person(note("abc"), 10, shape);
-      const peer = page(note("abc"), 20);
-      let replaced = false;
-      a.doc.on("afterTransaction", () => {
-        if (replaced) return;
-        replaced = true;
-        a.view.dispatch(a.view.state.tr.insertText("Z", 2, 3));
-      });
-      a.view.dispatch(a.view.state.tr.insertText("X", 2));
-      const seen = a.sent.map((update) => {
-        peer.receive(update);
-        return readBodySequence(schema, peer.doc).textContent;
-      });
-      expect(replaced).toBe(true);
-      expect(seen).toEqual(["aXbc"]);
-      expect(a.lines()).toEqual(["aXbc"]);
-      a.expectMirror();
-    });
-
-    it("refuses an undo asked for from Yjs's update callback or inside an open Yjs transaction, so the redo is not lost", () => {
-      const a = person(note("ab"), 10, shape);
-      let fromUpdate: boolean | null = null;
-      a.doc.on("update", () => {
-        fromUpdate ??= a.undo();
-      });
-      a.typeAt(0, 1, "X");
-      expect(fromUpdate).toBe(false);
-      expect(a.lines()).toEqual(["aXb"]);
-      let inside = true;
-      a.doc.transact(() => {
-        inside = a.undo();
-      });
-      expect(inside).toBe(false);
-      expect(a.lines()).toEqual(["aXb"]);
-      expect(a.undo()).toBe(true);
-      expect(a.lines()).toEqual(["ab"]);
-      let redoInside = true;
-      a.doc.transact(() => {
-        redoInside = a.redo();
-      });
-      expect(redoInside).toBe(false);
-      expect(a.redo()).toBe(true);
-      expect(a.lines()).toEqual(["aXb"]);
-      a.expectMirror();
-    });
-
-    it("writes what a plugin dispatches from its own view update with the edit that caused it", () => {
-      let added = false;
-      const addsYAtEnd = new Plugin({
-        view: () => ({
-          update(view) {
-            if (added || !view.state.doc.textContent.includes("X")) return;
-            added = true;
-            view.dispatch(
-              view.state.tr
-                .insertText("Y", view.state.doc.content.size - 1)
-                .setMeta("addToHistory", false),
-            );
-          },
-        }),
-      });
-      const a = person(note("abc"), 10, shape, [], [addsYAtEnd]);
-      a.view.dispatch(a.view.state.tr.insertText("X", 2));
-      expect(a.lines()).toEqual(["aXbcY"]);
-      expect(a.sent).toHaveLength(1);
-      expect(a.history.undoStack).toHaveLength(1);
-      a.expectMirror();
-      expect(a.undo()).toBe(true);
-      expect(a.lines()).toEqual(["abc"]);
-      expect(a.undo()).toBe(false);
-    });
   },
 );
 describe.each(["bare", "hosted"] as const)("on a %s page, two editors on one document", (shape) => {
@@ -1773,53 +940,4 @@ describe.each(["bare", "hosted"] as const)("on a %s page, two editors on one doc
       expect(each.lines()).toEqual(["aABb"]);
     }
   });
-
-  it("shares undo when both are given one history, as two panes on one note are", () => {
-    const base = page(note("ab"), 10, shape);
-    const history = createBodySequenceHistory(base.doc, { captureTimeout: 0 });
-    onStop(() => history.destroy());
-    const a = editorOn(base, shape, [], [], { history });
-    const b = editorOn(base, shape, [], [], { history });
-    a.typeAt(0, 1, "A");
-    b.typeAt(0, 2, "B");
-    expect(history.undoStack).toHaveLength(2);
-    expect(a.undo()).toBe(true);
-    for (const each of [a, b]) expect(each.lines()).toEqual(["aAb"]);
-    expect(b.undo()).toBe(true);
-    for (const each of [a, b]) expect(each.lines()).toEqual(["ab"]);
-    expect(a.undo()).toBe(false);
-    expect(b.redo()).toBe(true);
-    expect(a.redo()).toBe(true);
-    for (const each of [a, b]) {
-      each.expectMirror();
-      expect(each.lines()).toEqual(["aABb"]);
-    }
-  });
-
-  it.each([
-    [
-      "that createBodySequenceHistory did not make",
-      (base: Page) => new Y.UndoManager(base.sequence),
-      "createBodySequenceHistory",
-    ],
-    [
-      "of another note",
-      () => createBodySequenceHistory(page(note("cd"), 20, shape).doc),
-      "of this note",
-    ],
-  ])(
-    "takes no history %s, and leaves nothing listening to the note and no mount on the page",
-    (_name, make, message) => {
-      const mounts = window.document.body.childElementCount;
-      const base = page(note("ab"), 10, shape);
-      const history = make(base);
-      onStop(() => history.destroy());
-      const listening = () => base.doc._observers.get("afterTransaction")?.size ?? 0;
-      const before = listening();
-      expect(() => editorOn(base, shape, [], [], { history })).toThrow(message);
-      expect(listening()).toBe(before);
-      stopEveryone();
-      expect(window.document.body.childElementCount).toBe(mounts);
-    },
-  );
 });

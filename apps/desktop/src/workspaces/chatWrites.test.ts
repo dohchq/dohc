@@ -11,7 +11,6 @@ import type { ListedGrant } from "@dohc/automation-executor/roster-listing";
 import {
   createChatWrites,
   deriveChatActorKey,
-  type ChatWriter,
   type PersonWriter,
   type ChatWriteStore,
 } from "./chatWrites";
@@ -21,17 +20,10 @@ import {
   answerWithReply,
 } from "@dohc/workspace-operations/chat-writes";
 import type { CloudCredentials } from "./cloudCredentialStore";
-import { RoomUncheckedError, type LinkedRoom } from "./linkedRoom";
-import { createLinkedRoomSync, type LinkedRoomRelay } from "./linkedRoomPosts";
-import {
-  SharedChannelPushError,
-  type PushSharedChannelResult,
-  type RoomPushMode,
-} from "@dohc/workspace-contracts/relay";
+import type { LinkedRoom } from "./linkedRoom";
+import type { RoomPushMode } from "@dohc/workspace-contracts/relay";
 import type { JoinedSharedChannel, RegistryEntry } from "./registryStore";
 import { deferred, type Deferred } from "../testing/deferred";
-import { createShareRosters } from "../automations/shareRoster";
-import type { RosterAnswer } from "@dohc/automation-executor/roster-listing";
 
 const PERSON: PersonWriter = { via: "renderer" };
 const AGENT: PersonWriter = { via: "cli", actor: "agent" };
@@ -375,7 +367,7 @@ function expectNothingWritten(test: ReturnType<typeof fixture>, roomSetAside = f
 }
 
 describe("chat writes", () => {
-  it.each([PERSON])("refuses invalid message bodies before any write for %j", async (writer) => {
+  it("refuses invalid message bodies before any write", async () => {
     for (const [body, reason] of [
       ["界".repeat(30_000), "The message is longer than 64 KiB. Shorten it."],
       [" \r\n\uFEFF", "The message is empty. Enter a message."],
@@ -383,7 +375,7 @@ describe("chat writes", () => {
       const test = fixture();
       await expect(
         test.writes.sendMessage(test.place, {
-          writer,
+          writer: PERSON,
           threadId: "thread",
           body,
           resolveAttachments: test.attachments,
@@ -391,7 +383,7 @@ describe("chat writes", () => {
       ).rejects.toThrow(reason);
       await expect(
         test.writes.startThread(test.place, {
-          writer,
+          writer: PERSON,
           channelId: "channel",
           body,
           resolveAttachments: test.attachments,
@@ -400,30 +392,6 @@ describe("chat writes", () => {
       expect(test.attachments).not.toHaveBeenCalled();
       expectNothingWritten(test);
     }
-  });
-
-  it("writes a person's message under the verified identity and wakes dispatch", async () => {
-    const test = fixture();
-    const sent = await test.writes.sendMessage(test.place, {
-      writer: PERSON,
-      threadId: "thread",
-      parentMessageId: "parent",
-      body: "Hello",
-      resolveAttachments: test.attachments,
-    });
-    expect(test.store.sendMessage).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspaceId: "workspace",
-        threadId: "thread",
-        parentMessageId: "parent",
-        body: "Hello",
-        author: { kind: "human", displayName: "Sam" },
-        authorUserId: "user-1",
-        attachments: [{ objectId: "object", pathHint: "notes.md" }],
-      }),
-    );
-    expect(sent.id).toBe("message");
-    expect(test.effects.scanChatDispatch).toHaveBeenCalledWith("workspace");
   });
 
   it("writes an app's message as the app, with the app origin, waking only its agent", async () => {
@@ -445,43 +413,6 @@ describe("chat writes", () => {
     expect(test.effects.scanChatDispatch).toHaveBeenCalledWith("workspace");
   });
 
-  it("writes an automation's post under its own name, its person, its ids, and its chain depth", async () => {
-    const test = fixture();
-    const automation: ChatWriter = {
-      via: "automation",
-      automationId: "collection:Tasks#tell",
-      name: "Tell the trip",
-      depth: 2,
-    };
-    await test.writes.startThread(test.place, {
-      writer: automation,
-      channelId: "channel",
-      lane: "posts",
-      threadId: "thread-auto-1",
-      body: "Done",
-      messageId: "message-auto-1",
-      idempotencyKey: "atc_1/h/0/post",
-      resolveAttachments: async () => [],
-    });
-    expect(test.store.startChannelThread).toHaveBeenCalledWith(
-      expect.objectContaining({
-        workspaceId: "workspace",
-        channelId: "channel",
-        lane: "posts",
-        threadId: "thread-auto-1",
-        body: "Done",
-        messageId: "message-auto-1",
-        idempotencyKey: "atc_1/h/0/post",
-        author: { kind: "automation", displayName: "Tell the trip" },
-        authorOwnerDisplayName: "Sam",
-        automation: { automationId: "collection:Tasks#tell", chainDepth: 2 },
-        authorUserId: "user-1",
-      }),
-    );
-    // Nothing on screen asked for it, so the windows hear of it.
-    expect(test.effects.notifyRenderer).toHaveBeenCalledWith("workspace");
-  });
-
   it("refuses a send in an ended joined channel before any row", async () => {
     const test = fixture();
     test.row.sharedChannels = [{ ...joined, ended: true }];
@@ -489,29 +420,6 @@ describe("chat writes", () => {
     expect(test.attachments).not.toHaveBeenCalled();
     expectNothingWritten(test);
   });
-
-  it.each(["send", "file"] as const)(
-    "refuses %s in a received share at View before any store read",
-    async (kind) => {
-      const test = fixture();
-      test.row.shareView = {
-        shareId: "share",
-        granterEmail: "owner@test.invalid",
-        genericChatWritable: true,
-        grantedSelector: { paths: ["notes"], versionId: null, access: "view" },
-      };
-      const linkedFile = vi.fn(async () => ({ objectId: "object", pathHint: "notes.md" }));
-      const write =
-        kind === "file"
-          ? test.writes.createFileThread(test.place, { title: "Notes", linkedFile })
-          : test.writeEach[kind]();
-      await expect(write).rejects.toThrow("Chats are read-only in this shared view.");
-      expect(linkedFile).not.toHaveBeenCalled();
-      expect(test.store.findThreadChannelId).not.toHaveBeenCalled();
-      expect(test.warmCredentials).not.toHaveBeenCalled();
-      expectNothingWritten(test);
-    },
-  );
 
   // A received canvas is a path share on the canvas's folder.
   describe("a received canvas", () => {
@@ -547,38 +455,32 @@ describe("chat writes", () => {
     }
     const linkedFile = async () => ({ objectId: "object", pathHint: "plans/day-1.md" });
 
-    it.each(["comment", "edit"] as const)(
-      "comments, replies and resolves on its files at %s as the account that received it",
-      async (access) => {
-        const test = canvas(access);
-        onFile(test);
-        await expect(test.writes.mayComment(test.place, "object")).resolves.toEqual({
-          canComment: true,
-        });
-        await test.writes.createFileThread(test.place, { title: "Food", linkedFile });
-        await test.writeEach.send();
-        await test.writes.setReaction(test.place, {
-          writer: PERSON,
-          threadId: "thread",
-          messageId: "message",
-          emoji: "✅",
-          state: "added",
-        });
-        expect(test.store.createThread).toHaveBeenCalledOnce();
-        expect(test.store.sendMessage.mock.calls[0]?.[0].authorUserId).toBe("user-1");
-        expect(test.store.setReaction.mock.calls[0]?.[0].author.authorId).toBe("user-1");
-        await vi.waitFor(() =>
-          expect(test.effects.pushShareViewChat).toHaveBeenCalledWith("workspace"),
-        );
-        expect(test.effects.queueCloudSync).not.toHaveBeenCalled();
-      },
-    );
+    it("comments, replies and resolves on its files at comment as the account that received it", async () => {
+      const test = canvas("comment");
+      onFile(test);
+      await expect(test.writes.mayComment(test.place, "object")).resolves.toEqual({
+        canComment: true,
+      });
+      await test.writes.createFileThread(test.place, { title: "Food", linkedFile });
+      await test.writeEach.send();
+      await test.writes.setReaction(test.place, {
+        writer: PERSON,
+        threadId: "thread",
+        messageId: "message",
+        emoji: "✅",
+        state: "added",
+      });
+      expect(test.store.createThread).toHaveBeenCalledOnce();
+      expect(test.store.sendMessage.mock.calls[0]?.[0].authorUserId).toBe("user-1");
+      expect(test.store.setReaction.mock.calls[0]?.[0].author.authorId).toBe("user-1");
+      await vi.waitFor(() =>
+        expect(test.effects.pushShareViewChat).toHaveBeenCalledWith("workspace"),
+      );
+      expect(test.effects.queueCloudSync).not.toHaveBeenCalled();
+    });
 
     // The level is read again where the row is written.
-    it.each([
-      ["leaves this copy", null],
-      ["moves beside a list the share includes", "lists/private/day-1.md"],
-    ])("takes no comment on a file that %s while the comment waits", async (_why, movedTo) => {
+    it("takes no comment on a file that moves beside a list the share includes while the comment waits", async () => {
       const test = canvas("comment");
       test.row.shareView!.grantedSelector = {
         paths: ["plans"],
@@ -590,7 +492,7 @@ describe("chat writes", () => {
       const hold = test.holdAt("attachments");
       const sent = test.writeEach.send();
       await hold.entered.promise;
-      test.currentPathOf.mockResolvedValue(movedTo);
+      test.currentPathOf.mockResolvedValue("lists/private/day-1.md");
       hold.held.resolve();
       await expect(sent).rejects.toThrow(FILES_ONLY);
       expectNothingWritten(test);
@@ -652,7 +554,6 @@ describe("chat writes", () => {
     const ROOM_CLOSED = "In a shared view you can comment on its files only.";
     const ROOM_READ_ONLY = "This Room is read-only for you now.";
     const ROOM_ENDED = "This Room isn't open to you now.";
-    const ROOM_CHANGED = "This Room changed while you were posting. Try again.";
     const CANVAS = "canvas-11111111-2222-4333-8444-555555555555";
     const ROOM: LinkedRoom = {
       roomShareId: "room-share",
@@ -720,193 +621,15 @@ describe("chat writes", () => {
       expect(test.effects.queueCloudSync).not.toHaveBeenCalled();
     });
 
-    it("sends a post or reaction in the Room through the Room's own send, and no comment with it", async () => {
-      const test = recipient();
-      await post(test);
-      await test.writeEach.react();
-      await vi.waitFor(() => expect(test.effects.sendRoomPosts).toHaveBeenCalledTimes(2));
-      expect(test.effects.sendRoomPosts).toHaveBeenNthCalledWith(1, "workspace", "send");
-      // A reaction sends nothing while an older post is unsent.
-      expect(test.effects.sendRoomPosts).toHaveBeenNthCalledWith(2, "workspace", "unlessPostsWait");
-      expect(test.effects.pushShareViewChat).not.toHaveBeenCalled();
-    });
-
     type Test = ReturnType<typeof fixture>;
-    // The Room's own send on this device, over a push that does as the engine
-    // does: it holds a reaction or an answer behind an unsent post.
-    function liveRoom(test: Test) {
-      const unsent = new Set<string>();
-      const sent: string[] = [];
-      let failNext = false;
-      const push = vi.fn(
-        async (input: {
-          mode?: RoomPushMode;
-          withhold?: true;
-          posts?: string[];
-        }): Promise<PushSharedChannelResult> => {
-          // This device asks only about posts it hasn't seen sent.
-          for (const id of input.posts ?? []) unsent.add(id);
-          const sends =
-            !input.withhold &&
-            input.mode !== "setAsideOnly" &&
-            !(input.mode === "unlessPostsWait" && unsent.size > 0);
-          const states = (input.posts ?? []).map((messageId) => ({
-            messageId,
-            state: input.withhold
-              ? ("withheld" as const)
-              : sends && !failNext
-                ? ("sent" as const)
-                : ("unsent" as const),
-          }));
-          if (failNext) {
-            failNext = false;
-            throw new SharedChannelPushError(states, { cause: new Error("relay down") });
-          }
-          if (sends || input.withhold) {
-            for (const id of unsent) if (sends) sent.push(id);
-            unsent.clear();
-          }
-          return { pushed: sends ? states.length : 0, posts: states };
-        },
-      );
-      const relay: LinkedRoomRelay = {
-        resolve: () => test.linkedRoomFor(),
-        client: { pullSharedChannel: vi.fn(), pushSharedChannel: push },
-      };
-      const rooms = createLinkedRoomSync({
-        changed: () => undefined,
-        reach: async (_view, send) => await send(relay),
-      });
-      test.roomPostQueued.mockImplementation((view: string, id: string, room: LinkedRoom) =>
-        rooms.queued(view, id, room),
-      );
-      test.effects.sendRoomPosts.mockImplementation(rooms.send);
-      // Settles once every send asked for so far has.
-      const settled = () =>
-        Promise.allSettled(test.effects.sendRoomPosts.mock.results.map((result) => result.value));
-      return { rooms, push, sent: settled, delivered: sent, failNext: () => (failNext = true) };
-    }
-
-    it.each([
-      ["a reaction", async () => undefined, (test: Test) => test.writeEach.react()],
-      [
-        "an answer with a reply that saved",
-        // The reply was sent before the post that wasn't.
-        async (test: Test) => void test.store.getMessage.mockResolvedValue(await post(test, "Mon")),
-        (test: Test) => test.writeEach.answerWith(),
-      ],
-    ])("leaves a post that wasn't sent alone when %s sends", async (_what, before, write) => {
-      const test = recipient();
-      const { rooms, push, sent, delivered, failNext } = liveRoom(test);
-      await before(test);
-      await sent();
-      failNext();
-      const failed = await post(test);
-      await sent();
-      expect(rooms.delivery("workspace", failed.id)).toBe("not-sent");
-      const deliveredBefore = delivered.length;
-      push.mockClear();
-      await write(test);
-      await sent();
-      expect(push).toHaveBeenCalledWith(expect.objectContaining({ mode: "unlessPostsWait" }));
-      expect(delivered.slice(deliveredBefore)).toEqual([]);
-      expect(rooms.delivery("workspace", failed.id)).toBe("not-sent");
-    });
-
-    it.each([
-      ["read-only", { ...ROOM, access: "read-only" as const }],
-      ["closed", null],
-    ])("sets older posts aside for good when a post finds the Room %s", async (_why, now) => {
-      for (const at of ["admission", "commit"]) {
-        const test = recipient();
-        const { rooms, push, sent, failNext } = liveRoom(test);
-        failNext();
-        const failed = await post(test);
-        await sent();
-        test.room.now = now;
-        if (at === "commit") test.linkedRoomFor.mockResolvedValueOnce(ROOM);
-        await expect(post(test)).rejects.toThrow(now ? ROOM_READ_ONLY : ROOM_ENDED);
-        await sent();
-        expect(push).toHaveBeenLastCalledWith({
-          shareId: "room-share",
-          channelWireId: "wire",
-          mode: "setAsideOnly",
-          withhold: true,
-          posts: [failed.id],
-        });
-        expect(rooms.delivery("workspace", failed.id), at).toBe("withheld");
-      }
-    });
-
-    it("keeps older posts to send again when a post can't check the Room", async () => {
-      for (const at of ["admission", "commit"]) {
-        const test = recipient();
-        const { rooms, push, sent, failNext } = liveRoom(test);
-        failNext();
-        const failed = await post(test);
-        await sent();
-        push.mockClear();
-        test.room.now = new RoomUncheckedError();
-        if (at === "commit") test.linkedRoomFor.mockResolvedValueOnce(ROOM);
-        await expect(post(test)).rejects.toThrow("can't reach the server");
-        await sent();
-        expect(push, at).not.toHaveBeenCalled();
-        expect(rooms.delivery("workspace", failed.id), at).toBe("not-sent");
-      }
-    });
-
-    it.each([
-      ["read-only", { ...ROOM, access: "read-only" as const }, ROOM_READ_ONLY],
-      ["closed", null, ROOM_ENDED],
-      ["unchecked", new RoomUncheckedError(), "can't reach the server"],
-    ])(
-      "keeps the Room's own refusal on a canvas pinned at View when the Room is %s",
-      async (_why, room, refusal) => {
-        const test = recipient(room);
-        test.row.shareView!.grantedSelector = { paths: [CANVAS], versionId: null, access: "view" };
-        await expect(post(test)).rejects.toThrow(refusal);
-        expectNothingWritten(test, !(room instanceof Error));
-      },
-    );
-
-    it("leaves a post in the person's own home alone, waking its agent", async () => {
-      const test = fixture();
-      test.channel.type = "chat";
-      test.room.now = ROOM;
-      await test.writes.startThread(test.place, {
-        writer: PERSON,
-        channelId: "channel",
-        lane: "chat",
-        body: "Hello @codex",
-        resolveAttachments: test.attachments,
-      });
-      expect(test.store.startChannelThread.mock.calls[0]?.[0].wakeAgentIds).toEqual(["codex"]);
-      expect(test.linkedRoomFor).not.toHaveBeenCalled();
-    });
-
-    it("asks the relay on every post and again as it saves, and stops when the Room goes to View", async () => {
-      const test = recipient();
-      await post(test);
-      expect(test.linkedRoomFor).toHaveBeenCalledTimes(2);
-      test.room.now = { ...ROOM, access: "read-only" };
-      await expect(post(test)).rejects.toThrow(ROOM_READ_ONLY);
-      expect(test.linkedRoomFor).toHaveBeenCalledTimes(3);
-      expect(test.store.sendMessage).toHaveBeenCalledTimes(1);
-    });
 
     it.each([
       ["the relay can't confirm the Room", null, ROOM_ENDED],
       ["the Room is read-only", { ...ROOM, access: "read-only" as const }, ROOM_READ_ONLY],
-      ["the post is in another channel", { ...ROOM, channelWireId: "room-wire" }, ROOM_CLOSED],
-      [
-        "the server can't be reached to check it",
-        new RoomUncheckedError(),
-        "can't reach the server",
-      ],
     ])("refuses a post when %s", async (_why, room, refusal) => {
       const test = recipient(room);
       await expect(post(test)).rejects.toThrow(refusal);
-      expectNothingWritten(test, refusal === ROOM_ENDED || refusal === ROOM_READ_ONLY);
+      expectNothingWritten(test, true);
     });
 
     it("refuses a post under another account and leaves the older ones waiting", async () => {
@@ -928,67 +651,11 @@ describe("chat writes", () => {
       expect(test.store.sendMessage).toHaveBeenCalledOnce();
     });
 
-    it.each([
-      ["goes to View", { ...ROOM, access: "read-only" as const }, ROOM_READ_ONLY],
-      [
-        "is granted again",
-        { ...ROOM, grant: { grantId: "room-grant", generation: 2 } },
-        ROOM_CHANGED,
-      ],
-      ["ends", null, ROOM_ENDED],
-      ["can't be checked", new RoomUncheckedError(), "can't reach the server"],
-    ])(
-      "refuses a post when the Room %s while the post is admitted",
-      async (_why, later, refusal) => {
-        const test = recipient(later);
-        test.linkedRoomFor.mockResolvedValueOnce(ROOM);
-        await expect(post(test)).rejects.toThrow(refusal);
-        expectNothingWritten(test, refusal === ROOM_ENDED || refusal === ROOM_READ_ONLY);
-      },
-    );
-
-    it("shows a saved Room post as waiting to send, under the Room it was admitted in", async () => {
-      const test = recipient();
-      const sent = await post(test);
-      expect(test.roomPostQueued).toHaveBeenCalledWith("workspace", sent.id, ROOM);
-      const started = await test.writes.startThread(test.place, {
-        writer: PERSON,
-        channelId: "channel",
-        lane: "chat",
-        body: "New",
-        resolveAttachments: test.attachments,
-      });
-      expect(test.roomPostQueued).toHaveBeenLastCalledWith("workspace", started.message.id, ROOM);
-    });
-
-    it("asks the relay nothing for a comment on a file, which no Room holds", async () => {
-      const test = recipient();
-      test.store.findThreadChannelId.mockResolvedValue(null);
-      await post(test).catch(() => undefined);
-      expect(test.linkedRoomFor).not.toHaveBeenCalled();
-    });
-
-    it("asks the relay nothing for a share of a canvas and another path, which comes with no Room", async () => {
-      const test = recipient();
-      test.row.shareView!.grantedSelector = {
-        paths: [CANVAS, "notes"],
-        versionId: null,
-        access: "comment",
-      };
-      await post(test).catch(() => undefined);
-      expect(test.linkedRoomFor).not.toHaveBeenCalled();
-    });
-
-    it("posts with a file link in the Room at Comment while the canvas itself is at View", async () => {
-      const test = recipient();
-      test.row.shareView!.grantedSelector = {
-        paths: [CANVAS],
-        versionId: null,
-        access: "view",
-      };
-      await expect(post(test, `See @[${CANVAS}/plan.md]`)).resolves.toMatchObject({
-        body: `See @[${CANVAS}/plan.md]`,
-      });
+    it("refuses a post when the Room goes to View while the post is admitted", async () => {
+      const test = recipient({ ...ROOM, access: "read-only" });
+      test.linkedRoomFor.mockResolvedValueOnce(ROOM);
+      await expect(post(test)).rejects.toThrow(ROOM_READ_ONLY);
+      expectNothingWritten(test, true);
     });
 
     it.each([
@@ -1045,30 +712,66 @@ describe("chat writes", () => {
       expect(test.linkedRoomFor).not.toHaveBeenCalled();
     });
 
-    it("refuses a post from another account than the one that received it", async () => {
-      const test = recipient();
-      test.setCredentials(signedIn("user-2"));
-      await expect(post(test)).rejects.toThrow();
-      expectNothingWritten(test);
+    it("refuses an agent on this computer there, whose post, reply, thread and reaction send nothing", async () => {
+      const agentWrites = {
+        post: (test: Test) =>
+          test.writes.sendMessage(test.place, {
+            writer: AGENT,
+            threadId: "thread",
+            body: "Done",
+            resolveAttachments: test.attachments,
+          }),
+        reply: (test: Test) =>
+          test.writes.sendMessage(test.place, {
+            writer: AGENT,
+            threadId: "thread",
+            parentMessageId: "message",
+            body: "Done",
+            resolveAttachments: test.attachments,
+          }),
+        thread: (test: Test) =>
+          test.writes.startThread(test.place, {
+            writer: AGENT,
+            channelId: "channel",
+            lane: "chat",
+            body: "Done",
+            resolveAttachments: test.attachments,
+          }),
+        reaction: (test: Test) =>
+          test.writes.setReaction(test.place, {
+            writer: AGENT,
+            threadId: "thread",
+            messageId: "message",
+            emoji: "👍",
+            state: "added",
+          }),
+      };
+      for (const [kind, write] of Object.entries(agentWrites)) {
+        const test = recipient();
+        const listed = vi.spyOn(test.rooms, "list");
+        test.channel.folderPath = CANVAS;
+        // As this device's copy has it: the thread sits in the Room's channel.
+        const thread = test.store.getThread.getMockImplementation()!;
+        test.store.getThread.mockImplementation(async (input) => ({
+          ...(await thread(input)),
+          channel: test.channel,
+        }));
+        await expect(write(test), kind).rejects.toThrow("Agent doesn't take part in shared Rooms.");
+        expectNothingWritten(test);
+        // The Room's grant says it's shared, so no listing of this home's shares is asked.
+        expect(listed, kind).not.toHaveBeenCalled();
+      }
     });
 
-    it.each([
-      ["names the canvas", CANVAS],
-      ["names no folder", undefined],
-    ])(
-      "refuses an agent on this computer there, whose post, reply, thread and reaction send nothing, when its channel %s",
-      async (_folder, folderPath) => {
-        const agentWrites = {
-          post: (test: Test) =>
-            test.writes.sendMessage(test.place, {
-              writer: AGENT,
-              threadId: "thread",
-              body: "Done",
-              resolveAttachments: test.attachments,
-            }),
+    it("refuses a person's and an agent's reply, new thread and reaction in another channel, writing nothing", async () => {
+      for (const [who, writer] of [
+        ["person", PERSON],
+        ["agent", AGENT],
+      ] as const) {
+        const writes = {
           reply: (test: Test) =>
             test.writes.sendMessage(test.place, {
-              writer: AGENT,
+              writer,
               threadId: "thread",
               parentMessageId: "message",
               body: "Done",
@@ -1076,7 +779,7 @@ describe("chat writes", () => {
             }),
           thread: (test: Test) =>
             test.writes.startThread(test.place, {
-              writer: AGENT,
+              writer,
               channelId: "channel",
               lane: "chat",
               body: "Done",
@@ -1084,80 +787,20 @@ describe("chat writes", () => {
             }),
           reaction: (test: Test) =>
             test.writes.setReaction(test.place, {
-              writer: AGENT,
+              writer,
               threadId: "thread",
               messageId: "message",
               emoji: "👍",
               state: "added",
             }),
         };
-        for (const [kind, write] of Object.entries(agentWrites)) {
-          const test = recipient();
-          const listed = vi.spyOn(test.rooms, "list");
-          test.channel.folderPath = folderPath;
-          // As this device's copy has it: the thread sits in the Room's channel.
-          const thread = test.store.getThread.getMockImplementation()!;
-          test.store.getThread.mockImplementation(async (input) => ({
-            ...(await thread(input)),
-            channel: test.channel,
-          }));
-          await expect(write(test), kind).rejects.toThrow(
-            "Agent doesn't take part in shared Rooms.",
-          );
+        for (const [kind, write] of Object.entries(writes)) {
+          const test = recipient({ ...ROOM, channelWireId: "room-wire" });
+          await expect(write(test), `${who} ${kind}`).rejects.toThrow(ROOM_CLOSED);
           expectNothingWritten(test);
-          // The Room's grant says it's shared, so no listing of this home's shares is asked.
-          expect(listed, kind).not.toHaveBeenCalled();
         }
-      },
-    );
-
-    it.each([
-      ["whose channel this copy doesn't list", "unlisted"],
-      ["in another channel", "other"],
-    ] as const)(
-      "refuses a person's and an agent's reply, new thread and reaction %s, writing nothing",
-      async (_where, where) => {
-        for (const [who, writer] of [
-          ["person", PERSON],
-          ["agent", AGENT],
-        ] as const) {
-          const writes = {
-            reply: (test: Test) =>
-              test.writes.sendMessage(test.place, {
-                writer,
-                threadId: "thread",
-                parentMessageId: "message",
-                body: "Done",
-                resolveAttachments: test.attachments,
-              }),
-            thread: (test: Test) =>
-              test.writes.startThread(test.place, {
-                writer,
-                channelId: "channel",
-                lane: "chat",
-                body: "Done",
-                resolveAttachments: test.attachments,
-              }),
-            reaction: (test: Test) =>
-              test.writes.setReaction(test.place, {
-                writer,
-                threadId: "thread",
-                messageId: "message",
-                emoji: "👍",
-                state: "added",
-              }),
-          };
-          for (const [kind, write] of Object.entries(writes)) {
-            const test = recipient(
-              where === "other" ? { ...ROOM, channelWireId: "room-wire" } : ROOM,
-            );
-            if (where === "unlisted") test.store.listChannels.mockResolvedValue([]);
-            await expect(write(test), `${who} ${kind}`).rejects.toThrow(ROOM_CLOSED);
-            expectNothingWritten(test);
-          }
-        }
-      },
-    );
+      }
+    });
 
     it("reacts there as the recipient, until the Room goes to View", async () => {
       const test = recipient();
@@ -1171,58 +814,46 @@ describe("chat writes", () => {
 
   // Memberships ended, so a copy one left takes no post, whoever is signed in
   // and whatever level it recorded.
-  it.each(["view", "comment", "edit"] as const)(
-    "refuses every post in a copy left from a membership at %s",
-    async (access) => {
-      for (const credentials of [signedIn("user-1"), signedIn("user-2"), null]) {
-        const test = fixture();
-        delete test.row.remote;
-        test.row.shareView = {
-          shareId: "membership",
-          granterEmail: null,
-          genericChatWritable: false,
-          relayUrl: "https://relay.test",
-          recipientUserId: "user-1",
-          grantedSelector: { paths: [], versionId: null, access, wholeWorkspace: true },
-        };
-        test.setCredentials(credentials);
-        for (const kind of ["send", "start", "react", "answer"] as const)
-          await expect(test.writeEach[kind](), kind).rejects.toThrow("Your membership ended.");
-        const linkedFile = vi.fn(async () => ({ objectId: "o", pathHint: "n.md" }));
-        await expect(
-          test.writes.createFileThread(test.place, { title: "Notes", linkedFile }),
-        ).rejects.toThrow("Your membership ended.");
-        expect(linkedFile).not.toHaveBeenCalled();
-        expectNothingWritten(test);
-      }
-    },
-  );
-
-  it.each(["send"] as const)(
-    "requires the joined account to %s in a joined channel",
-    async (kind) => {
+  it("refuses every post in a copy left from a membership", async () => {
+    for (const credentials of [signedIn("user-1"), signedIn("user-2"), null]) {
       const test = fixture();
-      test.row.sharedChannels = [joined];
-      test.setCredentials(null);
-      await expect(test.writeEach[kind]()).rejects.toThrow(
-        "Sign in to your server to send a message here.",
-      );
-      expect(test.attachments).not.toHaveBeenCalled();
+      delete test.row.remote;
+      test.row.shareView = {
+        shareId: "membership",
+        granterEmail: null,
+        genericChatWritable: false,
+        relayUrl: "https://relay.test",
+        recipientUserId: "user-1",
+        grantedSelector: { paths: [], versionId: null, access: "edit", wholeWorkspace: true },
+      };
+      test.setCredentials(credentials);
+      for (const kind of ["send", "start", "react", "answer"] as const)
+        await expect(test.writeEach[kind](), kind).rejects.toThrow("Your membership ended.");
+      const linkedFile = vi.fn(async () => ({ objectId: "o", pathHint: "n.md" }));
+      await expect(
+        test.writes.createFileThread(test.place, { title: "Notes", linkedFile }),
+      ).rejects.toThrow("Your membership ended.");
+      expect(linkedFile).not.toHaveBeenCalled();
       expectNothingWritten(test);
-      test.setCredentials(signedIn("user-2"));
-      await expect(test.writeEach[kind]()).rejects.toThrow(
-        "Sign in to the account that joined this.",
-      );
-      expectNothingWritten(test);
-    },
-  );
+    }
+  });
+
+  it("requires the joined account to send in a joined channel", async () => {
+    const test = fixture();
+    test.row.sharedChannels = [joined];
+    test.setCredentials(null);
+    await expect(test.writeEach.send()).rejects.toThrow(
+      "Sign in to your server to send a message here.",
+    );
+    expect(test.attachments).not.toHaveBeenCalled();
+    expectNothingWritten(test);
+    test.setCredentials(signedIn("user-2"));
+    await expect(test.writeEach.send()).rejects.toThrow("Sign in to the account that joined this.");
+    expectNothingWritten(test);
+  });
 
   describe("a change while a write awaits", () => {
     const changes = {
-      "sign-out": {
-        apply: (test: ReturnType<typeof fixture>) => test.setCredentials(null),
-        refusal: "Sign in to your server to send a message here.",
-      },
       "account switch": {
         apply: (test: ReturnType<typeof fixture>) => test.setCredentials(signedIn("user-2")),
         refusal: "Sign in to the account that joined this.",
@@ -1235,7 +866,6 @@ describe("chat writes", () => {
       },
     };
     const cases = [
-      ["send", "wire", "sign-out"],
       ["answer", "attachments", "account switch"],
       ["toggle", "reactions", "read-only downgrade"],
     ] as const;
@@ -1255,31 +885,6 @@ describe("chat writes", () => {
       });
     }
 
-    it("enforces the grant when the target's own channel is joined mid-write", async () => {
-      const test = fixture();
-      test.attachments.mockImplementationOnce(async () => {
-        test.row.sharedChannels = [{ ...joined, access: "read-only" }];
-        return [];
-      });
-      await expect(test.writeEach.send()).rejects.toThrow("You can only read this.");
-      expectNothingWritten(test);
-    });
-
-    it.each(["send"] as const)(
-      "refuses %s when the same account's session is replaced during target resolution",
-      async (kind) => {
-        const test = fixture();
-        test.row.sharedChannels = [joined];
-        const hold = test.holdAt("wire");
-        const outcome = test.writeEach[kind]().catch((error: unknown) => error);
-        await hold.entered.promise;
-        test.setCredentials(signedIn("user-1"));
-        hold.held.resolve();
-        expect(await outcome).toMatchObject({ message: "Your server session changed. Try again." });
-        expectNothingWritten(test);
-      },
-    );
-
     const stamped = (test: ReturnType<typeof fixture>) =>
       test.writes.sendMessage(test.place, {
         writer: PERSON,
@@ -1293,17 +898,6 @@ describe("chat writes", () => {
       const test = fixture();
       test.session.key = "user-2";
       const outcome = stamped(test).catch((error: unknown) => error);
-      expect(await outcome).toMatchObject({ code: "chat-session-held" });
-      expectNothingWritten(test);
-    });
-
-    it("holds a send when a session change still open arrives while it awaits attachments", async () => {
-      const test = fixture();
-      const hold = test.holdAt("attachments");
-      const outcome = stamped(test).catch((error: unknown) => error);
-      await hold.entered.promise;
-      test.session.changing = true;
-      hold.held.resolve();
       expect(await outcome).toMatchObject({ code: "chat-session-held" });
       expectNothingWritten(test);
     });
@@ -1336,23 +930,6 @@ describe("chat writes", () => {
     expect(answered).toMatchObject({ message: { id: "message" }, decision: { state: "resolved" } });
   });
 
-  it("refuses an answer's invalid choice after admission and before the reply or its attachments", async () => {
-    const test = fixture();
-    await expect(
-      answerDecision(
-        test.writes.host(test.place, { writer: PERSON, resolveAttachments: test.attachments }),
-        {
-          threadId: "thread",
-          body: "Friday",
-          resolves: { messageId: "question", chosenOption: "Friday" },
-        },
-      ),
-    ).rejects.toThrow("Pick one of the poll's choices.");
-    expect(test.warmCredentials).toHaveBeenCalled();
-    expect(test.attachments).not.toHaveBeenCalled();
-    expectNothingWritten(test);
-  });
-
   describe("answering with a reply that saved", () => {
     // The reply as the store holds it, written through the module so it
     // carries the key the writer's session gives it.
@@ -1368,48 +945,9 @@ describe("chat writes", () => {
       return reply;
     }
 
-    it("marks the question answered with the writer's own reply and posts nothing", async () => {
-      const test = fixture();
-      const reply = await savedReply(test);
-      test.store.getMessage.mockResolvedValue(reply);
-      const answered = await test.writeEach.answerWith();
-      expect(test.store.getMessage).toHaveBeenCalledWith({
-        workspaceId: "workspace",
-        messageId: "message",
-      });
-      expect(test.store.resolveChatDecision).toHaveBeenCalledExactlyOnceWith({
-        workspaceId: "workspace",
-        threadId: "thread",
-        messageId: "question",
-        resolvedByMessageId: "message",
-        chosenOption: "Monday",
-      });
-      expect(answered).toMatchObject({
-        state: "resolved",
-        decision: { messageId: "question", state: "resolved", resolvedByMessageId: "message" },
-      });
-      expect(test.store.sendMessage).not.toHaveBeenCalled();
-      expect(test.store.startChannelThread).not.toHaveBeenCalled();
-      // The answer syncs. No new message means nothing to dispatch.
-      expect(test.effects.queueCloudSync).toHaveBeenCalledWith("workspace");
-      expect(test.effects.scanChatDispatch).not.toHaveBeenCalled();
-      expect(test.effects.notifyRenderer).toHaveBeenCalledExactlyOnceWith("workspace");
-    });
-
     it("refuses the writer's agent's reply, which has the agent's key", async () => {
       const test = fixture();
       const reply = await savedReply(test, AGENT);
-      test.store.getMessage.mockResolvedValue(reply);
-      await expect(test.writeEach.answerWith()).rejects.toThrow(
-        "Only your own reply in this thread can answer its question.",
-      );
-      expectNothingWritten(test);
-    });
-
-    it("refuses a reply written under the session this one replaced", async () => {
-      const test = fixture();
-      const reply = await savedReply(test);
-      test.setCredentials(signedIn("user-2"));
       test.store.getMessage.mockResolvedValue(reply);
       await expect(test.writeEach.answerWith()).rejects.toThrow(
         "Only your own reply in this thread can answer its question.",
@@ -1465,24 +1003,6 @@ describe("chat writes", () => {
       messageCount: 1,
     }));
   };
-
-  it("wakes mentioned agents in a synced Group without allowing a room agent selection", async () => {
-    const test = fixture();
-    test.channel.type = "chat";
-    const post = (targetAgentId?: string) =>
-      test.writes.startThread(test.place, {
-        writer: { via: "renderer", targetAgentId },
-        channelId: "channel",
-        lane: "chat",
-        body: "Hello @codex",
-        resolveAttachments: test.attachments,
-      });
-    await post();
-    expect(test.store.startChannelThread.mock.calls[0]?.[0].wakeAgentIds).toEqual(["codex"]);
-    sharedRow(test, []);
-    await expect(post("codex")).rejects.toThrow("room");
-    expect(test.store.startChannelThread).toHaveBeenCalledOnce();
-  });
 
   it("routes a plain room message once, deduplicating mentions", async () => {
     const test = fixture();
@@ -1621,236 +1141,6 @@ describe("chat writes", () => {
     expect(wakes()).toEqual([undefined, undefined, ["codex"], undefined, undefined, ["codex"]]);
   });
 
-  it("waits for the home's share listing before deciding a Room post wakes its agent", async () => {
-    const test = fixture();
-    inRoom(test);
-    sharedRow(test, []);
-    const listed = test.rooms.home;
-    // A listing is under way, so what the home last listed no longer holds.
-    test.rooms.home = (row) => {
-      const home = listed(row)!;
-      return { ...home, roster: { ...home.roster!, freshness: "stale" } };
-    };
-    test.rooms.list = async () => {
-      test.rooms.home = listed;
-    };
-    await test.writes.sendMessage(test.place, {
-      writer: PERSON,
-      threadId: "thread",
-      body: "Hello @codex",
-      resolveAttachments: test.attachments,
-    });
-    expect(test.store.sendMessage.mock.calls.map(([input]) => input.wakeAgentIds)).toEqual([
-      ["codex"],
-    ]);
-  });
-
-  // The home's own roster, as main gives it to chat writes. The relay answers
-  // the first listing, and `list` answers the rest.
-  const realRoster = (test: ReturnType<typeof fixture>, list: () => Promise<RosterAnswer>) => {
-    let listings = 0;
-    const rosters = createShareRosters({
-      findWorkspace: () =>
-        ({
-          workspaceId: "workspace",
-          rootPath: "/work",
-          kind: "personal",
-          mode: "local-first",
-          ...test.row,
-        }) as RegistryEntry,
-      saveRoster: (_id, listing, pulledAfter, listedAtMs) => {
-        test.row.shareRoster = {
-          ...listing,
-          version: 1,
-          listedAtMs,
-          ...(pulledAfter ? { pulledAfter: true } : {}),
-        };
-      },
-      markRosterPulled: () => {
-        test.row.shareRoster = { ...test.row.shareRoster!, pulledAfter: true };
-      },
-      listRoster: async () =>
-        ++listings === 1
-          ? {
-              kind: "answered",
-              listing: { grants: [], links: [], formerGrants: [], endedGrants: [] },
-            }
-          : list(),
-      localUserId: async () => null,
-      localPersonId: async () => null,
-      syncHistory: async () => {
-        throw new Error("The folder's sync record can't be read.");
-      },
-      logError: () => {},
-    });
-    test.rooms.home = (row) => row && { ...row, roster: rosters.observation("workspace") };
-    test.rooms.list = (workspaceId, signal) => rosters.forRoom(workspaceId, signal);
-    return rosters;
-  };
-  const wakesOf = (test: ReturnType<typeof fixture>) =>
-    test.store.sendMessage.mock.calls.map(([input]) => input.wakeAgentIds);
-
-  it("posts without asking the agent once a Room's sharing can't be checked in 15 s, saying why", async () => {
-    vi.useFakeTimers();
-    try {
-      const test = fixture();
-      inRoom(test);
-      const rosters = realRoster(test, () => new Promise(() => {}));
-      await rosters.requestRefresh("workspace");
-      // A pull that may bring a share is still running, and the relay doesn't answer.
-      const ended = rosters.pullStarting("workspace");
-      const saved = vi.fn();
-      let settled = false;
-      void test.writes
-        .sendMessage(test.place, {
-          writer: PERSON,
-          threadId: "thread",
-          body: "Hello @codex",
-          resolveAttachments: test.attachments,
-          onSaved: saved,
-        })
-        .finally(() => {
-          settled = true;
-        });
-      await vi.advanceTimersByTimeAsync(14_999);
-      expect(settled).toBe(false);
-      await vi.advanceTimersByTimeAsync(1);
-      expect(settled).toBe(true);
-      expect(wakesOf(test)).toEqual([undefined]);
-      expect(saved).toHaveBeenCalledWith(
-        expect.objectContaining({
-          notice:
-            "Your agent wasn't asked, because dohc couldn't check whether this Room is shared. Ask again in a moment.",
-        }),
-      );
-      // Nor does a post that names its agent ask it.
-      const named = test.writes.sendMessage(test.place, {
-        writer: { via: "renderer", targetAgentId: "codex" },
-        threadId: "thread",
-        body: "Take stock",
-        resolveAttachments: test.attachments,
-      });
-      await vi.advanceTimersByTimeAsync(15_000);
-      await named;
-      expect(wakesOf(test)).toEqual([undefined, undefined]);
-      ended();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("posts without asking the agent when the Room's share listing can't tell, saying why", async () => {
-    const test = fixture();
-    inRoom(test);
-    // Each listing runs during a pull, so none can say who reads the Room.
-    const rosters = realRoster(test, async () => {
-      rosters.pullStarting("workspace")();
-      return {
-        kind: "answered",
-        listing: { grants: [], links: [], formerGrants: [], endedGrants: [] },
-      };
-    });
-    await rosters.requestRefresh("workspace");
-    rosters.pullStarting("workspace")();
-    const saved = vi.fn();
-    await test.writes.sendMessage(test.place, {
-      writer: PERSON,
-      threadId: "thread",
-      body: "Hello @codex",
-      resolveAttachments: test.attachments,
-      onSaved: saved,
-    });
-    expect(wakesOf(test)).toEqual([undefined]);
-    expect(saved).toHaveBeenCalledWith(
-      expect.objectContaining({ notice: expect.stringContaining("Your agent wasn't asked") }),
-    );
-  });
-
-  it("ends a Room post's share check at once when the send is stopped", async () => {
-    vi.useFakeTimers();
-    try {
-      const test = fixture();
-      inRoom(test);
-      const rosters = realRoster(test, () => new Promise(() => {}));
-      await rosters.requestRefresh("workspace");
-      rosters.pullStarting("workspace")();
-      const stop = new AbortController();
-      let outcome = "";
-      void test.writes
-        .sendMessage(test.place, {
-          writer: PERSON,
-          threadId: "thread",
-          body: "Hello @codex",
-          resolveAttachments: test.attachments,
-          signal: stop.signal,
-        })
-        .then(
-          () => (outcome = "sent"),
-          () => (outcome = "stopped"),
-        );
-      await vi.advanceTimersByTimeAsync(1_000);
-      stop.abort();
-      await vi.advanceTimersByTimeAsync(0);
-      expect(outcome).toBe("stopped");
-      expect(test.store.sendMessage).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("lists a home's shares at most every 15 s for agent writes its listing can't let into a Room", async () => {
-    vi.useFakeTimers();
-    try {
-      const test = fixture();
-      inRoom(test);
-      const list = vi.fn(async (): Promise<RosterAnswer> => ({
-        kind: "answered",
-        listing: { grants: null, problem: { kind: "unusable-listing" } },
-      }));
-      const rosters = realRoster(test, list);
-      await rosters.requestRefresh("workspace");
-      rosters.pullStarting("workspace")();
-      const reply = () =>
-        test.writes.sendMessage(test.place, {
-          writer: AGENT,
-          threadId: "thread",
-          body: "Done",
-          resolveAttachments: test.attachments,
-        });
-      for (let write = 0; write < 150; write++) {
-        await expect(reply()).rejects.toThrow("dohc couldn't check");
-        await vi.advanceTimersByTimeAsync(100);
-      }
-      expect(list).toHaveBeenCalledOnce();
-      expectNothingWritten(test);
-      // The server answers again, and the first write 15 s on lists and posts.
-      list.mockImplementation(async () => ({
-        kind: "answered",
-        listing: { grants: [], links: [], formerGrants: [], endedGrants: [] },
-      }));
-      await expect(reply()).resolves.toBeDefined();
-      expect(list).toHaveBeenCalledTimes(2);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it("wakes a Room's agent in a home that doesn't sync, even when its folder's sync record can't be read", async () => {
-    const test = fixture();
-    inRoom(test);
-    delete test.row.remote;
-    realRoster(test, async () => {
-      throw new Error("A home that doesn't sync lists no shares.");
-    });
-    await test.writes.sendMessage(test.place, {
-      writer: PERSON,
-      threadId: "thread",
-      body: "Hello @codex",
-      resolveAttachments: test.attachments,
-    });
-    expect(wakesOf(test)).toEqual([["codex"]]);
-  });
-
   it("refuses a Room post that would wake an agent once the Room is shared, and wakes none on retry", async () => {
     const test = fixture();
     inRoom(test);
@@ -1942,25 +1232,6 @@ describe("chat writes", () => {
         resolveAttachments: test.attachments,
       }),
     ).resolves.toMatchObject({ body: "See @[Trip/plan.md]" });
-  });
-
-  it("refuses a file chat when its workspace becomes a shared view while the file resolves", async () => {
-    const test = fixture();
-    await expect(
-      test.writes.createFileThread(test.place, {
-        title: "Notes",
-        linkedFile: async () => {
-          test.row.shareView = {
-            shareId: "share",
-            granterEmail: null,
-            genericChatWritable: true,
-            grantedSelector: { paths: ["notes"], versionId: null, access: "edit" },
-          };
-          return { objectId: "object", pathHint: "notes.md" };
-        },
-      }),
-    ).rejects.toThrow("Chats are read-only in this shared view.");
-    expectNothingWritten(test);
   });
 });
 

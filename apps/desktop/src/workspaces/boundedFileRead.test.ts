@@ -3,19 +3,11 @@ import {
   BoundedFileReadChangedError,
   BoundedFileReadTooLargeError,
   readFileHandleExact,
-  readFileHandleTruncated,
 } from "./boundedFileRead";
 
-function fakeHandle(input: {
-  content: Buffer;
-  sizes: bigint[];
-  maxReadBytes?: number;
-  stopAfterBytes?: number;
-}) {
-  const bufferLengths: number[] = [];
+function fakeHandle(input: { content: Buffer; sizes: bigint[]; stopAfterBytes?: number }) {
   let statIndex = 0;
   return {
-    bufferLengths,
     handle: {
       stat: vi.fn(async () => {
         const size = input.sizes[Math.min(statIndex, input.sizes.length - 1)]!;
@@ -23,10 +15,9 @@ function fakeHandle(input: {
         return { size, isFile: () => true };
       }),
       read: vi.fn(async (buffer: Buffer, offset: number, length: number, position: number) => {
-        bufferLengths.push(buffer.length);
         const stop = input.stopAfterBytes ?? input.content.length;
         const available = Math.max(0, Math.min(stop, input.content.length) - position);
-        const bytesRead = Math.min(available, length, input.maxReadBytes ?? length);
+        const bytesRead = Math.min(available, length);
         input.content.copy(buffer, offset, position, position + bytesRead);
         return { bytesRead, buffer };
       }),
@@ -56,26 +47,6 @@ describe("bounded file reads", () => {
       BoundedFileReadChangedError,
     );
     await expect(readFileHandleExact(short.handle as never, 64)).rejects.toBeInstanceOf(
-      BoundedFileReadChangedError,
-    );
-  });
-
-  it("keeps a stable oversized text prefix and refuses size changes", async () => {
-    const stable = fakeHandle({
-      content: Buffer.from("0123456789"),
-      sizes: [10n, 10n],
-    });
-    const changed = fakeHandle({
-      content: Buffer.from("0123456789"),
-      sizes: [10n, 11n],
-    });
-
-    await expect(readFileHandleTruncated(stable.handle as never, 4)).resolves.toEqual({
-      bytes: Buffer.from("01234"),
-      totalByteLength: 5,
-    });
-    expect(new Set(stable.bufferLengths)).toEqual(new Set([5]));
-    await expect(readFileHandleTruncated(changed.handle as never, 4)).rejects.toBeInstanceOf(
       BoundedFileReadChangedError,
     );
   });

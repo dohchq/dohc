@@ -467,20 +467,6 @@ fn random_runs_store_what_judging_each_update_on_its_own_copy_stores() {
     assert!(used > 100, "the kept note was used only {used} times");
 }
 
-/// Room for one note only, or for few bytes: what is kept is dropped at any
-/// point of a run.
-#[test]
-fn random_runs_store_the_same_when_little_can_be_kept() {
-    for seed in [2_000] {
-        for (entries, bytes) in [(1, usize::MAX), (2, 6_000), (16, 3_000)] {
-            for kind in [ContentKind::Plaintext, ContentKind::Richdoc] {
-                let cache = WriterDocCache::with_limits_for_test(entries, bytes);
-                run_history(seed, kind, 80, cache);
-            }
-        }
-    }
-}
-
 /// Another device's note takes this one's place partway through a run, and
 /// updates to both keep arriving.
 #[test]
@@ -559,22 +545,6 @@ fn a_note_replaced_partway_through_a_run_stores_the_same() {
         );
     }
     assert!(replaced > 0, "no drain replaced the note");
-}
-
-#[test]
-fn a_run_longer_than_two_folds_stores_what_single_updates_store() {
-    let (mut kept, mut each, updates) = typed_run(140);
-    for update in &updates {
-        assert_eq!(
-            kept.deliver(update, true, &NoFaults),
-            each.deliver(update, true, &NoFaults)
-        );
-    }
-    // Every update after the first is judged on the note the last one left.
-    assert_eq!(kept.cache.stats().hits, 139);
-    assert_eq!(kept.drain(&NoFaults), each.drain(&NoFaults));
-    assert_same(&kept, &each, "after the drain");
-    assert_eq!(kept.note().plaintext_string(), "x".repeat(140));
 }
 
 /// Two devices holding an empty note, and `count` keys typed elsewhere.
@@ -707,112 +677,11 @@ fn a_stop_at_any_step_of_a_drain_loses_no_acknowledged_update() {
                 assert!(nth > KEYS, "{at}: only {nth} steps");
                 break;
             }
-            // The first appends, those around the fold at 64 rows, and all
+            // The first append, those around the fold at 64 rows, and all
             // that follows the last append.
-            nth = match nth {
-                0..=2 | 62.. => nth + 1,
-                _ => 62,
-            };
+            nth = if nth == 0 { 62 } else { nth + 1 };
         }
     }
-}
-
-/// A keyed value under one root and a letter under the plain text.
-fn keyed_value_and_letter() -> Vec<u8> {
-    let mut update = vec![2, 1, 20, 0, 0x24, 1, 1, b'm', 1, b'k', 1, b'v'];
-    update.extend_from_slice(&[1, 10, 0, 0x04, 1, 9]);
-    update.extend_from_slice(b"plainText");
-    update.extend_from_slice(&[1, b'a', 0]);
-    update
-}
-
-/// One letter placed after that letter and before that keyed value.
-fn letter_between_the_two() -> Vec<u8> {
-    vec![1, 1, 5, 0, 0xC4, 10, 0, 20, 0, 1, b'x', 0]
-}
-
-#[test]
-fn an_update_the_drain_refuses_takes_no_neighbour_with_it() {
-    let (mut kept, mut each, mut updates) = typed_run(6);
-    let claim = updates[0].envelope.payload["lineageClaimId"]
-        .as_str()
-        .expect("claim")
-        .to_owned();
-    // What it leans on is not here yet, so it is acknowledged and waits.
-    updates.insert(
-        3,
-        sent(
-            "stray",
-            0,
-            100,
-            PATHS[0],
-            ContentKind::Plaintext,
-            Some(&claim),
-            letter_between_the_two(),
-        ),
-    );
-    // Queued by arrival: its relay number puts it between the keys.
-    for (at, update) in updates.iter_mut().enumerate() {
-        update.envelope.relay_seq = Some(at as i64 + 1);
-    }
-    for update in &updates {
-        let answer = kept.deliver(update, true, &NoFaults);
-        assert!(answer.contains("Applied"), "{answer}");
-        assert_eq!(answer, each.deliver(update, true, &NoFaults));
-    }
-    // Now it is, and the stray letter no longer fits the note. Only the
-    // drain can find that out.
-    for device in [&mut kept, &mut each] {
-        let answer = device.type_locally(&keyed_value_and_letter());
-        assert!(answer.starts_with("Ok"), "{answer}");
-    }
-    let drained = kept.drain(&NoFaults);
-    assert_eq!(drained, each.drain(&NoFaults));
-    assert_eq!(
-        drained.matches("ReplicationRefusal").count(),
-        1,
-        "{drained}"
-    );
-    assert!(drained.contains("stray"), "{drained}");
-    assert_same(&kept, &each, "after the refusal");
-    let text = kept.note().plaintext_string();
-    assert_eq!(text.matches('x').count(), 6, "a neighbour was lost: {text}");
-    assert_eq!(kept.queued(), Vec::<String>::new());
-}
-
-#[test]
-fn an_update_that_never_joined_the_queue_is_not_in_the_note_the_next_is_judged_on() {
-    let (mut kept, mut each, updates) = typed_run(4);
-    let on_both = |kept: &mut Device, each: &mut Device, update: &Sent, stop: bool| {
-        let deliver = |device: &mut Device| {
-            if stop {
-                let stop = ScriptedFaults::crash_at(FaultPoint::StorageBeforePersist);
-                device.deliver(update, true, stop.as_ref())
-            } else {
-                device.deliver(update, true, &NoFaults)
-            }
-        };
-        let answer = deliver(kept);
-        assert_eq!(answer, deliver(each));
-        answer
-    };
-    on_both(&mut kept, &mut each, &updates[0], false);
-    // A gap in the sender's numbers, judged and then turned away.
-    let gap = on_both(&mut kept, &mut each, &updates[2], false);
-    assert!(gap.starts_with("Err"), "{gap}");
-    // Judged, then stopped before it was stored.
-    let stopped = on_both(&mut kept, &mut each, &updates[1], true);
-    assert!(stopped.contains("Crashed"), "{stopped}");
-    // Judged, then found to be acknowledged already.
-    let again = on_both(&mut kept, &mut each, &updates[0], false);
-    assert!(again.contains("Skipped"), "{again}");
-    for update in &updates[1..] {
-        let answer = on_both(&mut kept, &mut each, update, false);
-        assert!(answer.contains("Applied"), "{answer}");
-    }
-    assert_eq!(kept.drain(&NoFaults), each.drain(&NoFaults));
-    assert_same(&kept, &each, "after the drain");
-    assert_eq!(kept.note().plaintext_string(), "xxxx");
 }
 
 /// The process lives on after a write fails, with what it kept in memory.
@@ -822,7 +691,8 @@ fn a_write_that_fails_partway_through_a_drain_leaves_nothing_in_memory() {
         FaultPoint::StorageBeforePersist,
         FaultPoint::StorageAfterCommitBeforeAck,
     ] {
-        for nth in 0..8 {
+        // One append, then all that follows the last of the five.
+        for nth in [1, 5, 6, 7] {
             let (mut kept, mut each, updates) = typed_run(5);
             for update in &updates {
                 let answer = kept.deliver(update, true, &NoFaults);

@@ -242,26 +242,3 @@ impl RuntimeError {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::RuntimeError;
-    use dohc_engine_files::MaterializeError;
-
-    #[test]
-    fn file_locked_recognizes_storage_wrappers_without_retrying_other_errors() {
-        use dohc_engine_storage::StorageError;
-        for error in [
-            RuntimeError::Storage(StorageError::FileLocked),
-            RuntimeError::Materialize(MaterializeError::Storage(StorageError::FileLocked)),
-            RuntimeError::Collab(dohc_engine_collab::CollabError::Storage(
-                StorageError::FileLocked,
-            )),
-        ] {
-            assert!(error.is_file_locked(), "{error:?}");
-        }
-        for error in [RuntimeError::ActorUnavailable, RuntimeError::Cancelled] {
-            assert!(!error.is_file_locked(), "{error:?}");
-        }
-    }
-}

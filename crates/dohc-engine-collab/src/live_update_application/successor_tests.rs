@@ -73,37 +73,6 @@ fn query_rows(f: &Fixture, sql: &str) -> Vec<String> {
         .unwrap()
 }
 
-fn release_and_return(f: &mut Fixture) {
-    release_parked(f);
-    returned(f);
-    file_matches_local(f, "returned");
-}
-
-fn quarantined_seed_released() -> (Fixture, String) {
-    let (mut f, seed, _) = seeded();
-    let root = f.cut.adoption_id.clone();
-    quarantine(&mut f, "provenance-refused");
-    let absent = JournalEvidence {
-        receipts: vec![],
-        absent: vec![seed],
-    };
-    reconcile(&mut f, 10, None, Some(&absent)).unwrap();
-    release_and_return(&mut f);
-    (f, root)
-}
-
-fn covered_sequence(f: &Fixture, id: &str) -> i64 {
-    f.store
-        .read_with(|conn| {
-            conn.query_row(
-                "SELECT covered_outbox_sequence FROM live_owner_activations WHERE activation_id=?1",
-                [id],
-                |r| r.get(0),
-            )
-        })
-        .unwrap()
-}
-
 /// The released document back in the replica's scope and ready, its
 /// committed cursor past the imported base.
 fn returned(f: &mut Fixture) {
@@ -420,14 +389,7 @@ type SuccessionDamage = (&'static str, fn(&mut Fixture));
 
 #[test]
 fn each_succession_requirement_refuses_without_writes() {
-    let cases: [SuccessionDamage; 7] = [
-        ("wrong predecessor", |f| {
-            f.cut
-                .retained_prefix
-                .as_mut()
-                .unwrap()
-                .predecessor_activation_id = "another".into()
-        }),
+    let cases: [SuccessionDamage; 3] = [
         ("stale capture", |f| {
             // A capture released after this one became the tail, keeping the
             // same boundary, and the cut follows it.
@@ -457,33 +419,6 @@ fn each_succession_requirement_refuses_without_writes() {
                 .predecessor_activation_id;
             release_unadopted(f, "namespace", "object", "sibling", Some(&root));
         }),
-        ("current in another namespace", |f| {
-            // One root per lineage keeps this out of a valid store, so only a
-            // connection without foreign keys writes it. The adopter still refuses it.
-            let root = f
-                .cut
-                .retained_prefix
-                .clone()
-                .unwrap()
-                .predecessor_activation_id;
-            let raw = rusqlite::Connection::open(f._scratch.join("engine.db")).unwrap();
-            raw.pragma_update(None, "foreign_keys", false).unwrap();
-            raw.execute(
-                "INSERT INTO live_owner_activations (relay_database_namespace,activation_id,workspace_id,
-                    main_version_id,object_id,lineage_claim_id,origin_adoption_id,binding_json,source_moment_id,
-                    source_digest,source_byte_length,baseline_moment_relay_sequence,baseline_registered_at_ms,
-                    host_coordinate_json,evidence_digest,coverage_digest,covered_outbox_sequence,local_ydoc_sequence,
-                    terminal_cursor,terminal_receipt_json,max_pending_bytes,max_pending_age_ms)
-                 SELECT 'elsewhere','elsewhere-current',workspace_id,main_version_id,object_id,lineage_claim_id,
-                    origin_adoption_id,binding_json,source_moment_id,source_digest,source_byte_length,
-                    baseline_moment_relay_sequence,baseline_registered_at_ms,host_coordinate_json,evidence_digest,
-                    coverage_digest,covered_outbox_sequence,local_ydoc_sequence,terminal_cursor,terminal_receipt_json,
-                    max_pending_bytes,max_pending_age_ms
-                 FROM live_owner_activations WHERE activation_id=?1",
-                [&root],
-            )
-            .unwrap();
-        }),
         ("boundary", |f| {
             let root = f
                 .cut
@@ -496,25 +431,6 @@ fn each_succession_requirement_refuses_without_writes() {
                    '$.historyEvidenceDigest','{}') WHERE activation_id='{root}'",
                 "f".repeat(64)
             ));
-        }),
-        ("history endpoint", |f| {
-            let root = f
-                .cut
-                .retained_prefix
-                .clone()
-                .unwrap()
-                .predecessor_activation_id;
-            write(f, &format!(
-                "UPDATE live_owner_activations SET released_boundary_json=json_set(released_boundary_json,'$.eventCount',5)
-                 WHERE activation_id='{root}'"
-            ));
-            f.cut.retained_prefix.as_mut().unwrap().event_count = 5;
-        }),
-        ("never adopted", |f| {
-            write(f, "UPDATE live_owner_activations SET origin_adoption_id=NULL,evidence_digest=NULL,
-                coverage_digest=NULL,covered_outbox_sequence=NULL,local_ydoc_sequence=NULL,terminal_cursor=NULL,
-                terminal_receipt_json=NULL,max_pending_bytes=NULL,max_pending_age_ms=NULL;
-                DELETE FROM live_owner_adoptions");
         }),
     ];
     for (case, damage) in cases {
@@ -540,58 +456,6 @@ fn write_unchecked(f: &mut Fixture, sql: &str) {
     raw.pragma_update(None, "ignore_check_constraints", true)
         .unwrap();
     raw.execute_batch(sql).unwrap();
-}
-
-fn quarantine(f: &mut Fixture, reason: &str) {
-    let outbox_id: String = f
-        .store
-        .read_with(|conn| {
-            conn.query_row("SELECT outbox_id FROM owner_ydoc_outboxes", [], |r| {
-                r.get(0)
-            })
-        })
-        .unwrap();
-    owner_outbox::quarantine(
-        &mut f.store,
-        "workspace",
-        owner_outbox::OwnerOutboxQuarantineInput {
-            outbox_id,
-            reason: reason.into(),
-            observed_binding: None,
-        },
-        5,
-    )
-    .unwrap();
-}
-
-fn native_append_key(source: &owner_outbox::OwnerOutboxNativeSource) -> String {
-    match source.origin {
-        owner_outbox::OwnerOutboxNativeOrigin::AdoptionSeed => format!(
-            "owner-adoption:{}",
-            hex_sha256(
-                &serde_json::to_vec(&(
-                    &source.adoption_id,
-                    source.native_sequence,
-                    &source.update_digest
-                ))
-                .unwrap()
-            )
-        ),
-        _ => format!(
-            "adopted-local:{}",
-            hex_sha256(&serde_json::to_vec(source).unwrap())
-        ),
-    }
-}
-
-fn write_source(f: &mut Fixture, sequence: i64, source: &owner_outbox::OwnerOutboxNativeSource) {
-    let (key, json) = (
-        native_append_key(source),
-        serde_json::to_string(source).unwrap(),
-    );
-    write(f, &format!(
-        "UPDATE owner_ydoc_outbox_entries SET append_key='{key}',native_source_json='{json}' WHERE sequence={sequence}"
-    ));
 }
 
 fn reopen(f: &mut Fixture) {

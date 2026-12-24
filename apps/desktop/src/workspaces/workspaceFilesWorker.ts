@@ -1,13 +1,11 @@
 import { Worker } from "node:worker_threads";
 import type { WorkspaceFileListingScope } from "@dohc/workspace-contracts/workspace-paths";
-import type { WorkspaceFileListingEntry } from "./workspaceFiles";
+import type { WorkspaceFileEntry } from "../ipc/bridgeContract";
 
 type FileLookupScope = WorkspaceFileListingScope & { paths?: readonly string[] };
 
-export type FilesRequest =
-  | { kind: "list"; rootPath: string; scope?: FileLookupScope }
-  | { kind: "metadata"; rootPath: string; paths: readonly string[] };
-export type FilesResult = { files: WorkspaceFileListingEntry[]; folders: string[] };
+export type FilesRequest = { rootPath: string; scope?: FileLookupScope };
+type FilesResult = { files: WorkspaceFileEntry[]; folders: string[] };
 
 export function createWorkspaceFilesWorker() {
   let worker: Worker | undefined;
@@ -60,9 +58,7 @@ export function createWorkspaceFilesWorker() {
     return result;
   }
   return {
-    list: (rootPath: string, scope?: FileLookupScope) => run({ kind: "list", rootPath, scope }),
-    metadata: (rootPath: string, paths: readonly string[]) =>
-      run({ kind: "metadata", rootPath, paths }),
+    list: (rootPath: string, scope?: FileLookupScope) => run({ rootPath, scope }),
     async dispose() {
       disposed = true;
       await serial;

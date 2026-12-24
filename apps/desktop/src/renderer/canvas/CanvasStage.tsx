@@ -47,6 +47,8 @@ import {
   type Edge,
   type Guide,
 } from "./stageGeometry";
+import { ChangeGlow, SeenWidgetProvider } from "./ChangeGlow";
+import type { SeenCanvas } from "./seen";
 import { useCardMotion } from "./cardMotion";
 import { usePeek } from "./peek";
 import { flyToTab } from "./tabFlight";
@@ -59,6 +61,7 @@ import type { MenuEntry } from "../ui/Menu";
 import { CanvasInk, InkFailed, type InkProps } from "./CanvasInkLayer";
 import type { CameraLink } from "./types";
 import { CANVAS_MOVED } from "../editor/floatingMenuPosition";
+import { playSound } from "../sound";
 import "./stage.css";
 
 export type CanvasPosition = { center: Point; zoom: number };
@@ -97,6 +100,8 @@ interface Props {
   visible?: boolean;
   // True until every widget here has loaded. Late ones appear without a motion.
   loading?: boolean;
+  // What each widget last showed. Left out: widgets never light up for a change.
+  seen?: SeenCanvas;
   activeId: string | null;
   expandedId: string | null;
   onCamera(camera: Camera, position: CanvasPosition | null): void;
@@ -269,7 +274,7 @@ const InkOverlay = memo(function InkOverlay(props: {
 });
 
 function CanvasStageInner(props: Props) {
-  const { activeId, expandedId, camera, zoomLabel, renderBody, renderTitle } = props;
+  const { activeId, expandedId, camera, zoomLabel, renderBody, renderTitle, seen } = props;
   // Where widgets were dropped, until their moves are saved.
   const [held, setHeld] = useState<ReadonlyMap<string, Bounds>>(() => new Map());
   const placements = useMemo(
@@ -321,6 +326,7 @@ function CanvasStageInner(props: Props) {
     for (const listener of draftCardListeners.current) listener();
   }
   const guideElements = useRef<Record<Guide["axis"], HTMLElement | null>>({ x: null, y: null });
+  const snappedAt = useRef<{ x?: number | undefined; y?: number | undefined }>({});
   const lifted = useRef<{ element: HTMLElement; by: number; motion: Animation } | null>(null);
   const lastHandle = useRef<string | null>(null);
   const cardElements = useRef(new Map<string, HTMLElement>());
@@ -481,10 +487,14 @@ function CanvasStageInner(props: Props) {
         .toSorted((a, b) => (order.get(a.id) ?? order.size) - (order.get(b.id) ?? order.size))
         .map((p) => ({
           p,
-          body: renderBody(p),
+          body: (
+            <SeenWidgetProvider seen={seen} id={p.seenAs ?? p.id}>
+              {renderBody(p)}
+            </SeenWidgetProvider>
+          ),
           title: renderTitle(p),
         })),
-    [placements, order, renderBody, renderTitle],
+    [placements, order, renderBody, renderTitle, seen],
   );
   const inkPlacements = useMemo(() => placements.filter((p) => !p.privateThread), [placements]);
   const shownPlacements = useRef(inkPlacements);
@@ -750,11 +760,18 @@ function CanvasStageInner(props: Props) {
     );
   }
 
-  function showGuides(camera: Camera, guides: readonly Guide[]) {
+  function showGuides(camera: Camera, guides: readonly Guide[], b?: Bounds) {
     for (const axis of ["x", "y"] as const) {
+      const guide = guides.find((item) => item.axis === axis);
+      // Two widgets just as wide line up at both edges, and rounding picks which one shows.
+      // The middle stays put, so only a new place ticks.
+      const middle = guide && b && b[axis] + b[axis === "x" ? "width" : "height"] / 2;
+      const before = snappedAt.current[axis];
+      snappedAt.current[axis] = middle;
+      if (middle !== undefined && (before === undefined || Math.abs(middle - before) > 0.5))
+        playSound("snap");
       const line = guideElements.current[axis];
       if (!line) continue;
-      const guide = guides.find((item) => item.axis === axis);
       line.hidden = !guide;
       if (!guide) continue;
       const at = Math.round(guide.at * camera.zoom + camera[axis]);
@@ -823,7 +840,7 @@ function CanvasStageInner(props: Props) {
       showCards(draftCards.current);
       // It goes home over a tab, and back to the pointer when it leaves.
       if (crossed && was) cardMotion.jump(next.id, was, next.bounds);
-      showGuides(g.camera, next.guides);
+      showGuides(g.camera, next.guides, next.bounds);
       if (!g.edge && travel.current > CLICK_PX) {
         const longest = Math.max(next.bounds.width, next.bounds.height) * g.camera.zoom;
         lift(cardElements.current.get(next.id) ?? null, Math.min(LIFT, LIFT_PX / longest));
@@ -906,6 +923,8 @@ function CanvasStageInner(props: Props) {
         change(course?.to ?? next.camera, course);
       } else if (hadPanDraft) paint(shown.current);
     }
+    // Letting go of a dragged widget always sounds, even back where it was.
+    if (g.placement && !g.edge && travel.current > CLICK_PX) playSound("drop");
     if (!g.placement || !next.bounds) return;
     const landing = landingOf(g, at, next.bounds, near, releasedAt);
     const to = landing ?? next.bounds;
@@ -1576,6 +1595,13 @@ function CanvasStageInner(props: Props) {
                   </ErrorBoundary>
                 </ToastClearanceEnabled>
               </WidgetFrame>
+              {seen && (
+                <ChangeGlow
+                  seen={seen}
+                  id={p.seenAs ?? p.id}
+                  open={props.visible !== false && (!expandedId || expanded)}
+                />
+              )}
               {!expanded &&
                 onMove &&
                 edges.map((edge) => (

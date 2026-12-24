@@ -5,7 +5,7 @@ import {
 } from "../../../../desktop/src/renderer/workbench/workbenchState";
 import { TabGlyph, tabMark, type TabMark } from "./tabGlyph";
 import type { ObjectKind } from "../../../../desktop/src/renderer/ui/KindGlyph";
-import type { WorkspaceFileEntry } from "../../../../desktop/src/ipc/bridgeContract";
+import type { DemoFile } from "../../demoFile";
 import { MiddleCutName } from "../../../../desktop/src/renderer/ui/MiddleCutName";
 import { FolderLabel } from "../../../../desktop/src/renderer/ui/PathLine";
 import { focusSurface, useFocusSurface } from "../../../../desktop/src/renderer/ui/focusReturn";
@@ -787,7 +787,7 @@ export const EditorTabs = memo(function EditorTabs(props: {
   // Hidden conversations' unread message counts, by path.
   tabUnread?: ReadonlyMap<string, number>;
   /** The listing by path: a file tab's header-checked kind and page emoji. */
-  files?: ReadonlyMap<string, WorkspaceFileEntry>;
+  files?: ReadonlyMap<string, DemoFile>;
   // Paths with a set-aside draft. Unlike `activeTabDirty`, this is
   // knowable for every tab — the store outlives the keyed inspectors — so an
   // inactive tab keeps its marker.

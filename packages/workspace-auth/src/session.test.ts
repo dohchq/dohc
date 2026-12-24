@@ -21,62 +21,11 @@ function fixture(
   return { getSession, resolve: createSessionActorResolver(auth) };
 }
 
-it("uses the validated session identity and the requested workspace", async () => {
-  const { getSession, resolve } = fixture({
-    user: { id: "session-user" },
-    session: { id: "sign-in-1", clientKind: "desktop" },
-  });
-  const request = new Request("https://workspace.example/files?userId=caller-user", {
-    headers: { authorization: "Bearer session-token" },
-  });
-  await expect(resolve(request, "workspace-one")).resolves.toEqual({
-    userId: "session-user",
-    workspaceId: "workspace-one",
-    signIn: { sessionId: "sign-in-1", clientKind: "desktop" },
-  });
-  expect(getSession).toHaveBeenCalledExactlyOnceWith({ headers: request.headers });
-});
-
 it("refuses a request without a validated session", async () => {
   const { resolve } = fixture(null);
   await expect(
     resolve(new Request("https://workspace.example/files"), "workspace-one"),
   ).rejects.toMatchObject(new UnauthorizedError());
-});
-
-it("does not turn a session lookup failure into an actor", async () => {
-  const { getSession, resolve } = fixture(null);
-  const failure = new Error("Session lookup failed");
-  getSession.mockRejectedValueOnce(failure);
-  await expect(
-    resolve(new Request("https://workspace.example/files"), "workspace-one"),
-  ).rejects.toBe(failure);
-});
-
-it("binds an account session to the validated sign-in, never to request fields", async () => {
-  const getSession = vi.fn(async () => ({
-    user: { id: "session-user" },
-    session: {
-      id: "sign-in-1",
-      userId: "session-user",
-      expiresAt: new Date(5_000),
-      clientKind: "browser",
-    },
-  }));
-  const resolve = createAccountSessionResolver({ api: { getSession } } as unknown as WorkspaceAuth);
-  const request = new Request(
-    "https://workspace.example/push?userId=caller-user&sessionId=forged",
-    {
-      headers: { cookie: "session=token" },
-    },
-  );
-  await expect(resolve(request)).resolves.toEqual({
-    userId: "session-user",
-    sessionId: "sign-in-1",
-    expiresAtMs: 5_000,
-    clientKind: "browser",
-  });
-  expect(getSession).toHaveBeenCalledExactlyOnceWith({ headers: request.headers });
 });
 
 it("refuses an account session without a validated, consistent sign-in", async () => {

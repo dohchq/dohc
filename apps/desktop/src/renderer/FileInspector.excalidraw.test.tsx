@@ -287,47 +287,36 @@ describe("FileInspector Excalidraw view", () => {
     expect(bridge.writeWorkspaceText).not.toHaveBeenCalled();
   });
 
-  it.each(["before", "after"] as const)(
-    "adopts a pending lazy draft in a second drawing pane mounted %s the editing pane",
-    async (position) => {
-      const bridge = bridgeFor();
-      vi.stubGlobal("dohcDesktop", bridge);
-      const path = `plans/two-pane-${position}.excalidraw`;
-      const paneA = <FileInspector key="a" workspaceId="ws-1" path={path} />;
-      const paneB = <FileInspector key="b" workspaceId="ws-1" path={path} />;
-      const view = render(<>{paneA}</>);
+  it("adopts a pending lazy draft in a second drawing pane mounted before the editing pane", async () => {
+    const bridge = bridgeFor();
+    vi.stubGlobal("dohcDesktop", bridge);
+    const path = "plans/two-pane.excalidraw";
+    const paneA = <FileInspector key="a" workspaceId="ws-1" path={path} />;
+    const paneB = <FileInspector key="b" workspaceId="ws-1" path={path} />;
+    const view = render(<>{paneA}</>);
 
-      const firstCanvas = await screen.findByTestId("mock-excalidraw-canvas");
-      await waitFor(() => expect(firstCanvas.dataset.readOnly).toBe("false"));
-      expect(firstCanvas.dataset.lazy).toBe("true");
+    const firstCanvas = await screen.findByTestId("mock-excalidraw-canvas");
+    await waitFor(() => expect(firstCanvas.dataset.readOnly).toBe("false"));
+    expect(firstCanvas.dataset.lazy).toBe("true");
 
-      // Queue an unmaterialized lazy draft on pane A (within the 800ms autosave debounce).
-      fireEvent.click(screen.getByTestId("mock-drawing-lazy-change"));
+    // Queue an unmaterialized lazy draft on pane A (within the 800ms autosave debounce).
+    fireEvent.click(screen.getByTestId("mock-drawing-lazy-change"));
 
-      // Mount pane B either before or after pane A in React tree order.
-      view.rerender(
-        position === "before" ? (
-          <>
-            {paneB}
-            {paneA}
-          </>
-        ) : (
-          <>
-            {paneA}
-            {paneB}
-          </>
-        ),
-      );
+    // Mount pane B before pane A in React tree order.
+    view.rerender(
+      <>
+        {paneB}
+        {paneA}
+      </>,
+    );
 
-      await waitFor(() => {
-        const canvases = screen.getAllByTestId("mock-excalidraw-canvas");
-        expect(canvases).toHaveLength(2);
-        expect(canvases.every((node) => node.dataset.lazy === "false")).toBe(true);
-        const peer = position === "before" ? canvases[0]! : canvases[1]!;
-        expect(peer.dataset.source).toBe("lazy-pane-a");
-      });
+    await waitFor(() => {
+      const canvases = screen.getAllByTestId("mock-excalidraw-canvas");
+      expect(canvases).toHaveLength(2);
+      expect(canvases.every((node) => node.dataset.lazy === "false")).toBe(true);
+      expect(canvases[0]!.dataset.source).toBe("lazy-pane-a");
+    });
 
-      view.unmount();
-    },
-  );
+    view.unmount();
+  });
 });

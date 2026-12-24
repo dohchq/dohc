@@ -7,7 +7,7 @@ import type { FieldDefinition, ViewDefinition, ViewSort } from "./collection";
 // cases every one of them must agree on.
 
 /** A field value as a View reads it: a `CollectionValue`, which a caller may hold read-only. */
-export type DocumentViewValue =
+type DocumentViewValue =
   | null
   | boolean
   | number
@@ -78,7 +78,7 @@ const json = (value: DocumentViewValue) =>
  * The engine's order of two field values: a missing value first, then null, booleans, numbers, text in code point
  * order, lists and objects. A descending sort reverses it, so missing values come last there.
  */
-export function compareDocumentValues(
+function compareDocumentValues(
   a: DocumentViewValue | undefined,
   b: DocumentViewValue | undefined,
 ): number {

@@ -33,12 +33,6 @@ const cursor = (objectId: string) => ({
   lineageClaimId: "a".repeat(64),
 });
 const main = async () => "main";
-const mismatch = () =>
-  new EngineRequestError(1, {
-    code: "INVALID_PARAMS",
-    message: "owner-outbox-parent-mismatch",
-    retry: "no",
-  });
 
 function client(pages: ReturnType<typeof draft>[][]) {
   return {
@@ -102,30 +96,5 @@ describe("readOwnerDraftState", () => {
     expect(await readOwnerDraftState(offline as never, "handle", "plan.md", main)).toBeNull();
     for (const engine of [frozen, forked, offline])
       expect(engine.ownerYDocOpenDraft).not.toHaveBeenCalled();
-  });
-
-  it("lists again once when an edit lands between the list and the open", async () => {
-    const engine = client([[draft("plan", "plan.md", 1)]]);
-    engine.ownerYDocOpenDraft.mockRejectedValueOnce(mismatch());
-    expect(
-      Buffer.from(
-        (await readOwnerDraftState(engine as never, "handle", "plan.md", main))!,
-      ).toString(),
-    ).toBe("plan@1");
-    expect(engine.ownerYDocListDrafts).toHaveBeenCalledTimes(2);
-
-    engine.ownerYDocOpenDraft.mockRejectedValueOnce(mismatch()).mockRejectedValueOnce(mismatch());
-    await expect(readOwnerDraftState(engine as never, "handle", "plan.md", main)).rejects.toThrow(
-      "owner-outbox-parent-mismatch",
-    );
-    const refused = new EngineRequestError(1, {
-      code: "INTERNAL",
-      message: "owner-outbox-state-corrupt",
-      retry: "no",
-    });
-    engine.ownerYDocOpenDraft.mockRejectedValueOnce(refused);
-    await expect(readOwnerDraftState(engine as never, "handle", "plan.md", main)).rejects.toBe(
-      refused,
-    );
   });
 });

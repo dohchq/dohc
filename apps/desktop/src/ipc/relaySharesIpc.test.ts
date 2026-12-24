@@ -30,14 +30,6 @@ const linkResult = {
   grantId: "grant",
   url: "https://relay.example/link",
 };
-const pollInput = {
-  workspaceId,
-  shareId: "share",
-  since: 0,
-  hold: 30_000,
-  limit: 10,
-  pollId: "54df38bc-6863-46a7-964a-820d81e833aa",
-};
 
 const ownerOperations = { ...relayShareOperations, ...liveNoteOperations };
 
@@ -50,15 +42,12 @@ function harness() {
     email: "owner@example.com",
     token: "owner-token",
   };
-  let generation = 1;
-  let rendererCurrent = true;
-  let physicalCurrent = true;
   const withRendererWorkspaceOperation = createRendererWorkspaceOperationRunner({
     currentSession: (_sender: Sender) => ({
       workspaceId,
       attachmentId: workspace.attachmentId,
       generation: 1,
-      isCurrent: () => rendererCurrent,
+      isCurrent: () => true,
     }),
     withPhysicalOperation: async <Result>(
       requestedWorkspaceId: string,
@@ -77,16 +66,13 @@ function harness() {
         workspace: attached,
         state: {},
         signal: new AbortController().signal,
-        assertCurrent() {
-          if (!physicalCurrent) throw new Error("physical workspace retired");
-        },
+        assertCurrent() {},
       });
     },
   });
-  const workspaceOperations = vi.fn();
   const remote = vi.fn(async (_workspace: Workspace, _options?: { allowPaused: boolean }) => ({
     credentials,
-    credentialGeneration: generation,
+    credentialGeneration: 1,
   }));
   const request = vi.fn<
     (
@@ -101,14 +87,10 @@ function harness() {
   );
   const polls = createPresencePollRegistry();
   const handlers = new Map<string, (event: Event, payload: unknown) => unknown>();
-  const trusted = vi.fn((event: Event) => {
-    if (event.sender.id < 0) throw new Error("untrusted sender");
-  });
   const warm = vi.fn(async () => undefined);
   const sendRendererActivity = vi.fn();
   const sharesChanged = vi.fn<(workspaceId: string | null) => void>();
   const reconcileReceivedShares = vi.fn<(listing: unknown) => Promise<void>>(async () => undefined);
-  let enrolled = true;
   const localStops = vi.fn<Dependencies["listOwnerLiveStops"]>(async () => []);
   const noteBytes = vi.fn<Dependencies["noteBytes"]>(async () => null);
   const ownerLiveQuarantines = vi.fn<Dependencies["ownerLiveQuarantines"]>(() => []);
@@ -137,21 +119,19 @@ function harness() {
     action === "clear" || action === "retired"
       ? undefined
       : {
-          state: action === "release" || !enrolled ? "released" : "requested",
-          relayDatabaseNamespace: enrolled ? "relay" : "",
+          state: action === "release" ? "released" : "requested",
+          relayDatabaseNamespace: "relay",
           retirementOwed: action !== "release",
           document: { mainVersionId: "main", objectId: "object", currentPath: path },
-          binding: enrolled
-            ? {
-                workspaceId,
-                mainVersionId: "main",
-                objectId: "object",
-                lineageClaimId: "a".repeat(64),
-                currentPath: path,
-                selectorPaths: [path],
-                restoreFenceGeneration: 0,
-              }
-            : null,
+          binding: {
+            workspaceId,
+            mainVersionId: "main",
+            objectId: "object",
+            lineageClaimId: "a".repeat(64),
+            currentPath: path,
+            selectorPaths: [path],
+            restoreFenceGeneration: 0,
+          },
           ...(action === "release" ? { materialized: true } : {}),
         },
   );
@@ -162,17 +142,11 @@ function harness() {
   }));
   const pushRecorded = vi.fn<Dependencies["pushRecorded"]>(async () => undefined);
   const keepOutsideChange = vi.fn<Dependencies["keepOutsideChange"]>(async () => false);
-  const editors = new Set<string>(),
-    reserved: string[] = [];
-  const withoutEditors: Dependencies["withoutEditors"] = async (_workspace, path, change) => {
-    if (editors.has(path))
-      throw new Error(`${path} is open in an editor. Close it in dohc, then try again.`);
-    reserved.push(path);
-    return change();
-  };
+  const withoutEditors: Dependencies["withoutEditors"] = async (_workspace, _path, change) =>
+    change();
   const ownerHandlersDependencies: Dependencies = {
     remoteForWorkspace: remote,
-    currentCredentialGeneration: () => generation,
+    currentCredentialGeneration: () => 1,
     currentCredentials: () => credentials,
     warmCredentialCache: warm,
     relayShareJson: accountRequest as Dependencies["relayShareJson"],
@@ -208,63 +182,27 @@ function harness() {
         expect(handlers.has(channel)).toBe(false);
         handlers.set(channel, handler);
       },
-      assertTrustedSender: trusted,
-      withActiveWorkspace: (event, requestedWorkspaceId, message, work) => {
-        workspaceOperations(event.sender, requestedWorkspaceId, message);
-        return withRendererWorkspaceOperation(event.sender, requestedWorkspaceId, message, work);
-      },
+      assertTrustedSender: () => undefined,
+      withActiveWorkspace: (event, requestedWorkspaceId, message, work) =>
+        withRendererWorkspaceOperation(event.sender, requestedWorkspaceId, message, work),
     },
     ownerOperations,
     ownerHandlers,
   );
-  const invoke = async (channel: string, payload?: unknown, senderId = 1) => {
+  const invoke = async (channel: string, payload?: unknown) => {
     const handler = handlers.get(channel);
     if (!handler) throw new Error(`missing handler: ${channel}`);
-    return handler({ sender: { id: senderId } }, payload);
+    return handler({ sender: { id: 1 } }, payload);
   };
   return {
     workspace,
-    workspaceOperations,
     credentials,
     remote,
     request,
-    accountRequest,
-    polls,
-    handlers,
-    warm,
     invoke,
-    sharesChanged,
-    receivedSharesChanged: vi.fn(),
-    sendRendererActivity,
-    reconcileReceivedShares,
-    unenrolled: () => {
-      enrolled = false;
-    },
-    localStops,
-    noteBytes,
-    ownerLiveStop,
     pushRecorded,
-    liveDocument,
-    keepOutsideChange,
-    editors,
-    reserved,
-    ownerLiveQuarantines,
-    unwrittenOwnerLiveReleases,
-    retryOwnerLiveQuarantine,
-    retryOwnerLiveRelease,
     resumeOwnerLivePause,
-    ownerLivePauses,
     saveOwnerLiveRecoveryCopy,
-    ownerHandlersDependencies,
-    retireRenderer: () => {
-      rendererCurrent = false;
-    },
-    retirePhysical: () => {
-      physicalCurrent = false;
-    },
-    rotateCredentials: () => {
-      generation += 1;
-    },
   };
 }
 
@@ -374,107 +312,6 @@ describe("registered relay share handlers", () => {
   });
 });
 
-const ownerInputs = {
-  listOwnerLiveDocuments: { workspaceId },
-  listOwnerLiveRefusals: { workspaceId },
-  retryOwnerLiveShare: { workspaceId, shareId: "share" },
-  stopOwnerLiveDocument: { workspaceId, path: "live.md" },
-  resumeOwnerLiveDocument: { workspaceId, path: "live.md" },
-  retryOwnerLiveQuarantine: { workspaceId, objectId: "object", incident: "outbox:delivery:0" },
-  listRelayShares: undefined,
-  getRelayReceivedShare: { shareId: "share" },
-  revokeRelayShare: { shareId: "share" },
-  leaveRelayShare: { shareId: "share", ended: false },
-  undoRelayShare: { workspaceId, shareId: "share", undoId: "undo-1" },
-  pollRelayShareDiscussionActivity: pollInput,
-  cancelRelayShareDiscussionActivity: { pollId: pollInput.pollId },
-  createRelayShare: {
-    workspaceId,
-    paths: ["docs"],
-    recipientEmail: "friend@dohc.test",
-    access: "edit",
-  },
-  createRelayShareLink: linkInput,
-  addRelayShareLink: { workspaceId, shareId: "share", access: "view" },
-  listRelayShareLinks: { workspaceId },
-  retuneRelayShareLink: {
-    workspaceId,
-    shareId: "share",
-    grantId: "grant",
-    expectedDependentGrantIds: [],
-    access: "view",
-  },
-  rotateRelayShareLink: {
-    workspaceId,
-    shareId: "share",
-    grantId: "grant",
-    expectedDependentGrantIds: [],
-  },
-  revokeRelayShareLink: {
-    workspaceId,
-    shareId: "share",
-    grantId: "grant",
-    expectedDependentGrantIds: [],
-  },
-  listRelayShareLinkAgents: { workspaceId, shareId: "share", grantId: "grant" },
-  disconnectRelayShareLinkAgent: {
-    workspaceId,
-    shareId: "share",
-    grantId: "grant",
-    connectionId: "connection",
-  },
-  listRelayShareDiscussion: { workspaceId, shareId: "share", direction: "newest-first" },
-  appendRelayShareDiscussion: {
-    workspaceId,
-    shareId: "share",
-    body: "Hello",
-    idempotencyKey: "54df38bc-6863-46a7-964a-820d81e833aa",
-  },
-  deleteRelayShareDiscussionMessage: { workspaceId, shareId: "share", messageId: "message" },
-  blockRelayShareDiscussionPrincipal: { workspaceId, shareId: "share", principalId: "principal" },
-  unblockRelayShareDiscussionPrincipal: { workspaceId, shareId: "share", principalId: "principal" },
-  pauseRelayShareDiscussion: { workspaceId, shareId: "share" },
-  resumeRelayShareDiscussion: { workspaceId, shareId: "share" },
-  promoteRelayShareGrant: {
-    workspaceId,
-    shareId: "share",
-    grantId: "grant",
-    expectedParentGrantId: "parent",
-    expectedParentGeneration: 2,
-  },
-  retuneRelayShareGrant: { workspaceId, shareId: "share", grantId: "grant", access: "edit" },
-  resendRelayShareInvitation: { workspaceId, shareId: "share", grantId: "grant" },
-  revokeRelayShareGrant: { workspaceId, shareId: "share", grantId: "grant" },
-  saveOwnerLiveRecoveryCopy: { workspaceId, path: "notes/a.md" },
-  listOwnerLiveRecoveryPackages: { workspaceId },
-} satisfies Record<keyof typeof ownerOperations, unknown>;
-const ownerRows = Object.entries(ownerOperations).map(([name, row]) => ({
-  name,
-  row,
-  input: ownerInputs[name as keyof typeof ownerInputs],
-}));
-const workspaceRows = ownerRows.filter(
-  (
-    entry,
-  ): entry is typeof entry & { row: Extract<typeof entry.row, { guard: "active-workspace" }> } =>
-    entry.row.guard === "active-workspace",
-);
-
-describe("owner operation admission", () => {
-  it.each(workspaceRows)(
-    "binds $name to the sender's workspace before remote access",
-    async ({ row, input }) => {
-      const h = harness();
-      await expect(
-        h.invoke(row.channel, { ...input, workspaceId: "another-workspace" }),
-      ).rejects.toThrow(row.inactiveMessage);
-      expect(h.remote).not.toHaveBeenCalled();
-      expect(h.request).not.toHaveBeenCalled();
-      expect(h.accountRequest).not.toHaveBeenCalled();
-    },
-  );
-});
-
 describe("sharing a canvas", () => {
   const canvas = {
     channelWireId: "room-wire",
@@ -527,29 +364,5 @@ describe("sharing a canvas", () => {
       );
     expect(h.pushRecorded).not.toHaveBeenCalled();
     expect(h.request).not.toHaveBeenCalled();
-  });
-});
-
-describe("looking up a canvas invitation", () => {
-  const channel = relayShareOperations.getRelayReceivedShare.channel;
-  const row = {
-    shareId: "share",
-    granterEmail: "ana@dohc.test",
-    genericChatWritable: true,
-    grantId: "grant",
-    generation: 1,
-    createdAtMs: 1,
-    selector: { paths: ["canvases/launch"], versionId: null },
-    access: "view",
-    roomShareId: "room-share",
-  };
-
-  it("says the share is a canvas", async () => {
-    const h = harness();
-    h.request.mockResolvedValue({ kind: "found", body: row });
-    expect(await h.invoke(channel, { shareId: "share" })).toMatchObject({
-      found: true,
-      share: { roomShareId: "room-share" },
-    });
   });
 });

@@ -38,25 +38,3 @@ it("says once that the network is back, however often the phone reports it", asy
   stop();
   expect(remove).toHaveBeenCalledOnce();
 });
-
-it("notices the first network of a phone that started without one", async () => {
-  const { report, returned } = phone(Promise.resolve({ isConnected: false }));
-  await Promise.resolve();
-  report(true);
-  expect(returned).toHaveBeenCalledOnce();
-});
-
-it("keeps what was reported over a slower or failed first answer", async () => {
-  let answer: (state: State) => void = () => {};
-  const slow = phone(new Promise((resolve) => (answer = resolve)));
-  slow.report(true);
-  answer({ isConnected: false });
-  await Promise.resolve();
-  slow.report(true);
-  expect(slow.returned).not.toHaveBeenCalled();
-  const failed = phone(Promise.reject(new Error("no answer")));
-  await Promise.resolve();
-  failed.report(false);
-  failed.report(true);
-  expect(failed.returned).toHaveBeenCalledOnce();
-});

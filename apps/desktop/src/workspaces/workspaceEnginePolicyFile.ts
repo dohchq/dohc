@@ -3,7 +3,9 @@ import { errorMessage } from "./workspaceError";
 import {
   parseFilesPolicy,
   parseVisibilityPolicy,
+  policyAdmitsNewFile,
   policyGlobMatches,
+  policyShowsInSearch,
   resolveEffectivePolicy,
   type FilesPolicyRule,
   type PolicyParseResult,
@@ -17,6 +19,7 @@ import {
 } from "@dohc/workspace-contracts/engine";
 import { lstat, readFile, realpath } from "node:fs/promises";
 import { join } from "node:path";
+import { diskSpelling } from "./diskSpelling";
 import { MAX_WORKSPACE_SETTINGS_FILE_BYTES } from "./workspaceSettingsFile";
 import { resolveWorkspaceMetadataDir } from "./workspaceMetadata";
 
@@ -26,6 +29,9 @@ export interface WorkspaceEnginePolicySnapshot {
   errors: string[];
   // Where `errors` came from, so a person can be told which file to fix.
   unreadable: WorkspacePolicyPath[];
+  // Whether the workspace's disk does, so a rule applies to a new file under
+  // every spelling of a name. Unset when there are no rules.
+  ignoresCase?: boolean;
 }
 
 type PolicyReadResult<T> = { rules: T[] | null; errors: string[] };
@@ -95,6 +101,23 @@ export function historyPathAdmission(
   };
 }
 
+// Whether History may take in a file it doesn't have yet at `path`, or a file
+// it has at `from` that moves there. A file moves freely inside a folder the
+// rules leave out.
+export function policyAdmitsNewPath(
+  policy: WorkspaceEnginePolicySnapshot,
+  path: string,
+  from?: string,
+): boolean {
+  const admits = (path: string) =>
+    policyAdmitsNewFile({
+      path,
+      filesPolicy: policy.filesPolicy,
+      ignoresCase: policy.ignoresCase === true,
+    });
+  return admits(path) || (from !== undefined && !admits(from));
+}
+
 export function historyMomentPathsAdmitted(
   admitted: (path: string) => boolean,
   moment: Pick<VersionedTextMoment, "path" | "payload">,
@@ -154,16 +177,17 @@ export function resolveEngineSearchPolicy(
   return {
     kind: "search",
     fileVisibility: (file) => {
-      const resolved = resolveEffectivePolicy({
+      const input = {
         path: file.path,
         filesPolicy: policy.filesPolicy,
         visibilityPolicy: policy.visibilityPolicy,
-      });
-      return resolved.tracked && resolved.searchable && resolved.visibility !== "hidden"
+        ignoresCase: policy.ignoresCase === true,
+      };
+      return policyShowsInSearch(input)
         ? { searchable: true }
         : {
             searchable: false,
-            reason: resolved.floor === "secret" ? "secret" : "ignored",
+            reason: resolveEffectivePolicy(input).floor === "secret" ? "secret" : "ignored",
           };
     },
   };
@@ -195,7 +219,21 @@ export async function readWorkspaceEnginePolicy(
       ...(files.errors.length ? [".dohc/files.toml" as const] : []),
       ...(visibility.errors.length ? [".dohc/visibility.toml" as const] : []),
     ],
+    ...(files.rules || visibility.rules ? { ignoresCase: await ignoresCase(rootPath) } : {}),
   };
+}
+
+// Asked of the folder the rules are in. When the disk can't say, the rules
+// apply as if it does.
+async function ignoresCase(rootPath: string): Promise<boolean> {
+  try {
+    const [stored, other] = await Promise.all(
+      [".dohc", ".DOHC"].map((name) => diskSpelling(rootPath, join(rootPath, name))),
+    );
+    return stored != null && stored === other;
+  } catch {
+    return true;
+  }
 }
 
 /** Read the same visibility policy as search without applying files.toml admission. */

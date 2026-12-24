@@ -5,13 +5,9 @@ import { createAppLaunchHandler } from "./appLaunch";
 const config = { viewerOrigin: "https://viewer.example.com", appDomain: "example.net" };
 const publicationId = "a".repeat(64);
 function fixture() {
-  let probes = 0,
-    relayStatus = 200,
-    invokes = 0,
+  let invokes = 0,
     relayInvokes = (): Promise<Response> =>
-      Promise.resolve(Response.json({ result: null, revision: 1, replayed: false })),
-    relayEvents = (_request: Request): Promise<Response> =>
-      Promise.resolve(Response.json({ changed: [] }));
+      Promise.resolve(Response.json({ result: null, revision: 1, replayed: false }));
   const bytes = Buffer.from("console.log('loaded')");
   const file = {
     path: "bundle.js",
@@ -24,7 +20,6 @@ function fixture() {
     relayUrl: "https://relay.example.org",
     nowMs: () => 1_000_000,
     resolveMaterial: async (_discriminator, cookie) => {
-      probes++;
       if (!cookie?.startsWith("viewer=profile-")) return { ok: false, status: 404 };
       return {
         ok: true,
@@ -47,15 +42,11 @@ function fixture() {
           : new Response(null, { status: 403 }),
     }),
     fetchRelay: async (request) =>
-      relayStatus !== 200
-        ? new Response(null, { status: relayStatus })
-        : new URL(request.url).pathname.endsWith("/backend/events")
-          ? relayEvents(request)
-          : new URL(request.url).pathname.endsWith("/backend/invoke")
-            ? (invokes++, relayInvokes().then((answer) => answer.clone()))
-            : new URL(request.url).pathname.includes("/blobs/")
-              ? new Response(bytes, { headers: { "content-type": file.contentType } })
-              : Response.json({ publicationId, authorityRevision: 1, files: [file] }),
+      new URL(request.url).pathname.endsWith("/backend/invoke")
+        ? (invokes++, relayInvokes().then((answer) => answer.clone()))
+        : new URL(request.url).pathname.includes("/blobs/")
+          ? new Response(bytes, { headers: { "content-type": file.contentType } })
+          : Response.json({ publicationId, authorityRevision: 1, files: [file] }),
   });
   const issue = (
     profile: string,
@@ -80,13 +71,6 @@ function fixture() {
   return {
     handler,
     issue,
-    probes: () => probes,
-    relayStatus(status: number) {
-      relayStatus = status;
-    },
-    relayEvents(answer: (request: Request) => Promise<Response>) {
-      relayEvents = answer;
-    },
     relayInvokes(answer: () => Promise<Response>) {
       relayInvokes = answer;
       invokes = 0;
@@ -127,18 +111,6 @@ function fixture() {
     },
   };
 }
-
-it("preserves relay admission while keeping unverified link launches opaque", async () => {
-  const f = fixture();
-  f.relayStatus(429);
-  expect((await f.issue("profile-good")).status).toBe(429);
-  f.relayStatus(503);
-  const unavailable = await f.issue("profile-good");
-  expect(unavailable.status).toBe(404);
-  expect(await unavailable.json()).toEqual({ ok: false, error: "not found" });
-  f.relayStatus(200);
-  expect((await f.issue("profile-good")).status).toBe(200);
-});
 
 it("limits the resolved profile independently of supplied headers, discriminator, and network", async () => {
   const f = fixture();

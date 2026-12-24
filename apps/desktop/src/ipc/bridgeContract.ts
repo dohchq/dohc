@@ -1,5 +1,5 @@
 import { WorkRecordId, WorkReference } from "@dohc/workspace-contracts/links";
-import { WRITE_ASSET_MAX_BYTES } from "./bridgeConstants";
+import { MAX_FILE_TOKENS, WRITE_ASSET_MAX_BYTES } from "./bridgeConstants";
 import { RESTORE_FENCED_RECOVERY_LIMIT } from "../workspaces/ownerLiveRecoveryLimits";
 import { ChatFileMentionEntry } from "@dohc/workspace-contracts/chat-file-mentions";
 import { WorkspaceSyncPauseStatus } from "@dohc/workspace-contracts/workspace-sync";
@@ -799,10 +799,6 @@ export const WorkspaceFileEntry = z.object({
   path: PATH_STRING,
   listChangesWaiting: z.literal(true).optional(),
   kind: z.enum(["file", "database"]),
-  // Optional page emoji, read from the file's `icon` frontmatter key. The
-  // explorer shows it in place of the generic file glyph. Read-only metadata,
-  // bounded on the main side; absent for files without an icon.
-  icon: z.string().max(64).optional(),
 });
 export type WorkspaceFileEntry = z.infer<typeof WorkspaceFileEntry>;
 
@@ -1401,6 +1397,14 @@ export const ReadWorkspaceTextPayload = z.object({
   expectedVersionId: z.string().min(1).max(200).optional(),
 });
 export type ReadWorkspaceTextPayload = z.infer<typeof ReadWorkspaceTextPayload>;
+
+// What each file holds, as short tokens a widget compares with the ones it last showed.
+export const FileTokensPayload = z.object({
+  workspaceId: WORKSPACE_ID,
+  paths: z.array(PATH_STRING).max(MAX_FILE_TOKENS),
+});
+// In the order asked. Null when a file can't be read now, "gone" when there is none.
+export const FileTokensResult = z.object({ tokens: z.array(z.string().max(100).nullable()) });
 
 const previewRequest = z.strictObject({ workspaceId: WORKSPACE_ID, requestId: z.uuid() });
 export const ReadDocumentPreviewPayload = z.union([
@@ -4264,6 +4268,48 @@ const ViewShortcutEvent = z
     metaKey: z.boolean(),
   })
   .strict();
+const AppDataRead = {
+  kind: z.literal("read"),
+  // The Collection it read, the read itself and its answer, the last two as hashes.
+  dataset: z.string(),
+  read: z.string(),
+  // The same read with each time in it given from now, for an app that asks about now or today.
+  like: z.string().optional(),
+  answer: z.string(),
+  // It is from before a revision this app already knew when it asked, so the Collection was restored.
+  back: z.boolean().optional(),
+};
+/** What a canvas app read and wrote. A write ends with where it was saved, if it was. */
+export const AppData = z.union([
+  z.strictObject({ ...AppDataRead, revision: z.number() }),
+  // Files have no revision: a token for what they held, and when they were read. `from`: the token
+  // before it, when this app itself made all that is new since.
+  z.strictObject({
+    ...AppDataRead,
+    token: z.string(),
+    from: z.string().optional(),
+    at: z.number(),
+  }),
+  z.strictObject({ kind: z.literal("write"), id: z.string() }),
+  z.strictObject({
+    kind: z.literal("wrote"),
+    id: z.string(),
+    saved: z
+      .strictObject({
+        dataset: z.string(),
+        revision: z.number(),
+        back: z.boolean().optional(),
+        // A retry, which gets the revision of the write it repeats.
+        replayed: z.boolean().optional(),
+      })
+      .optional(),
+  }),
+  // The newest arrival in a work summary it read.
+  z.strictObject({ kind: z.literal("work"), id: z.number() }),
+  // The files it runs.
+  z.strictObject({ kind: z.literal("files"), digest: z.string() }),
+]);
+export type AppData = z.infer<typeof AppData>;
 export const AppViewEvent = z.discriminatedUnion("kind", [
   CanvasInputEvent,
   z.object({ viewId: AppViewId, kind: z.literal("approval-ended") }).strict(),
@@ -4284,6 +4330,7 @@ export const AppViewEvent = z.discriminatedUnion("kind", [
     kind: z.literal("app-crashed"),
     message: appNoticeLine(500),
   }),
+  z.strictObject({ viewId: AppViewId, kind: z.literal("app-data"), data: AppData }),
   z.strictObject({ viewId: AppViewId, kind: z.literal("app-open-access") }),
   // A preview visitor signed in or out in the app, so the tab opens again as that visitor.
   z.strictObject({
@@ -8339,11 +8386,13 @@ export type UsageRecordResult = z.infer<typeof UsageRecordResult>;
 export const UsageRecordStoppedEvent = z.undefined();
 
 // Disconnect removed this sign-in from this computer, but its server did not
-// confirm that it ended there.
-export const SignInNotEndedEvent = z.object({
-  serverUrl: z.string().min(1).max(2048),
-  email: z.string().min(1).max(320),
-});
+// confirm that it ended there. Null when dohc could not read whose it was.
+export const SignInNotEndedEvent = z
+  .object({
+    serverUrl: z.string().min(1).max(2048),
+    email: z.string().min(1).max(320),
+  })
+  .nullable();
 export type SignInNotEndedEvent = z.infer<typeof SignInNotEndedEvent>;
 
 export const usageRecordOperations = {
@@ -8595,6 +8644,10 @@ export const phoneAppOperations = {
 // wait while it is paused. The pause lasts until it is resumed or dohc quits.
 export const ChatDispatchPausedEvent = z.strictObject({ paused: z.boolean() });
 export type ChatDispatchPausedEvent = z.infer<typeof ChatDispatchPausedEvent>;
+const AgentRunFinishedEvent = z.strictObject({
+  workspaceId: z.string().min(1),
+  channelId: z.string().min(1),
+});
 export const chatDispatchPauseOperations = {
   readChatDispatchPaused: {
     capabilityId: "chat.dispatch.pause.read",
@@ -8793,6 +8846,8 @@ export const CanvasThreadView = z.strictObject({
     z.strictObject({ id: z.string(), title: z.string(), status: z.string(), waiting: z.boolean() }),
   ),
   more: z.boolean(),
+  // When each recent run of the main thread, and of the child shown, did what it was asked.
+  finishedAtMs: z.strictObject({ main: z.array(z.number()), child: z.array(z.number()) }),
 });
 export type CanvasThreadView = z.infer<typeof CanvasThreadView>;
 export const canvasThreadOperations = {
@@ -10136,6 +10191,12 @@ export const windowEvents = {
     channel: "desktop:chat-dispatch-paused",
     payload: ChatDispatchPausedEvent,
     audience: "every-window",
+  },
+  // An agent's run in this chat did its work and replied.
+  agentRunFinished: {
+    channel: "desktop:agent-run-finished",
+    payload: AgentRunFinishedEvent,
+    audience: "workspace",
   },
   // An agent you run started or stopped waiting for messages on this computer.
   agentsListening: {

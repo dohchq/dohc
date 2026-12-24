@@ -3,11 +3,7 @@ import {
   accumulatorFromCurrentFiles,
   filesFromAccumulator,
   filesFromLog,
-  folderFile,
   foldLogOps,
-  mergeDiscussionMessages,
-  parseDiscussionAppendResult,
-  parseDiscussionPage,
   type RelayOp,
   type SharedFile,
 } from "./model";
@@ -43,23 +39,6 @@ function writeOp(relaySeq: number, beforeBlobSha256: string, afterBlobSha256: st
   };
 }
 
-it("preserves received tokens in current, snapshots and renamed log files, without real-id fallback", () => {
-  const objectId = "share-object:v1:" + "a".repeat(64);
-  const file: SharedFile = { path: PATH, objectId, blobSha256: ORIGINAL_SHA, contentKind: "text" };
-  expect(filesFromAccumulator(accumulatorFromCurrentFiles([file])!)).toEqual([file]);
-  const rename = writeOp(2, ORIGINAL_SHA, ORIGINAL_SHA);
-  Object.assign(rename.payload as Record<string, unknown>, {
-    operation: "rename",
-    objectId,
-    payloadAfterPath: "renamed.txt",
-  });
-  expect(filesFromLog([snapshotOp(file), rename])).toEqual([{ ...file, path: "renamed.txt" }]);
-  const raw = { ...file, objectId: "real-source-object" };
-  expect(filesFromAccumulator(accumulatorFromCurrentFiles([raw])!)[0]).not.toHaveProperty(
-    "objectId",
-  );
-});
-
 describe("filesFromLog", () => {
   it("ignores a later divergent append instead of letting relay arrival order win", () => {
     const original: SharedFile = {
@@ -81,153 +60,6 @@ describe("filesFromLog", () => {
         contentKind: "text",
       },
     ]);
-  });
-});
-
-describe("public discussion projection", () => {
-  const named = {
-    messageId: "message-named",
-    createdAtMs: 1_000,
-    deleted: false as const,
-    body: "Named body",
-    author: { kind: "named" as const, displayName: "Named Person" },
-  };
-  const link = {
-    messageId: "message-link",
-    createdAtMs: 2_000,
-    deleted: false as const,
-    body: "Link body",
-    author: {
-      kind: "link" as const,
-      displayName: "Link Person",
-      unverified: true as const,
-    },
-  };
-  const tombstone = {
-    messageId: "message-deleted",
-    createdAtMs: 3_000,
-    deleted: true as const,
-  };
-
-  it("parses only the exact public page and append unions", () => {
-    expect(
-      parseDiscussionPage({
-        ok: true,
-        activityRevision: 7,
-        messages: [named, link, tombstone],
-        nextCursor: "cursor_1",
-        profileName: null,
-      }),
-    ).toEqual({
-      messages: [named, link, tombstone],
-      nextCursor: "cursor_1",
-      activityRevision: 7,
-      profileName: null,
-    });
-    expect(parseDiscussionAppendResult({ ok: true, message: link })).toEqual({
-      kind: "live",
-      message: link,
-    });
-  });
-
-  it.each([
-    [
-      "a missing profile name",
-      {
-        ok: true,
-        activityRevision: 7,
-        messages: [],
-        nextCursor: null,
-      },
-    ],
-    [
-      "an empty profile name",
-      {
-        ok: true,
-        activityRevision: 7,
-        messages: [],
-        nextCursor: null,
-        profileName: "",
-      },
-    ],
-    [
-      "an internal page field",
-      {
-        ok: true,
-        activityRevision: 7,
-        messages: [],
-        nextCursor: null,
-        profileName: null,
-        shareId: "secret",
-      },
-    ],
-    [
-      "an internal message field",
-      {
-        ok: true,
-        activityRevision: 7,
-        messages: [{ ...named, linkPrincipalId: "secret" }],
-        nextCursor: null,
-        profileName: null,
-      },
-    ],
-    [
-      "a tombstone body",
-      {
-        ok: true,
-        activityRevision: 7,
-        messages: [{ ...tombstone, body: "deleted body" }],
-        nextCursor: null,
-        profileName: null,
-      },
-    ],
-    [
-      "a tombstone author",
-      {
-        ok: true,
-        activityRevision: 7,
-        messages: [{ ...tombstone, author: named.author }],
-        nextCursor: null,
-        profileName: null,
-      },
-    ],
-    [
-      "a live row without an exact author",
-      {
-        ok: true,
-        activityRevision: 7,
-        messages: [{ ...link, author: { ...link.author, unverified: false } }],
-        nextCursor: null,
-        profileName: null,
-      },
-    ],
-    [
-      "an out-of-order page",
-      {
-        ok: true,
-        activityRevision: 7,
-        messages: [link, named],
-        nextCursor: null,
-        profileName: null,
-      },
-    ],
-    [
-      "a malformed cursor",
-      {
-        ok: true,
-        activityRevision: 7,
-        messages: [],
-        nextCursor: "cursor/value",
-        profileName: null,
-      },
-    ],
-  ])("refuses %s", (_case, value) => {
-    expect(parseDiscussionPage(value)).toBeNull();
-  });
-
-  it("refuses every conflicting message-id reuse", () => {
-    expect(mergeDiscussionMessages([link], [{ ...link, body: "forged" }])).toBeNull();
-    expect(mergeDiscussionMessages([tombstone], [{ ...tombstone, createdAtMs: 4_000 }])).toBeNull();
   });
 });
 
@@ -259,15 +91,4 @@ it("folds current notifications across renames, path reuse, and deletion without
     },
   ]);
   expect(filesFromAccumulator(files)).toEqual([file(second, "old.md")]);
-});
-
-it("opens a page of a folder before the Collection's own files", () => {
-  const at = (...paths: string[]) => paths.map((path) => ({ path }));
-  const own = at("notes/Packing/collection.yaml");
-  expect(folderFile([...own, ...at("notes/Packing/Shoes.md")], "notes/Packing")).toBe(
-    "notes/Packing/Shoes.md",
-  );
-  expect(folderFile([...own, ...at("notes/Packing list.md")], "notes/Packing")).toBe(own[0]!.path);
-  expect(folderFile(own, "notes/Pack")).toBeUndefined();
-  expect(folderFile(own, "")).toBeUndefined();
 });

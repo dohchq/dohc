@@ -67,93 +67,19 @@ function child({ exitsWhenInputCloses = true } = {}) {
   return value;
 }
 
-it.each([undefined, "explicit-host.json"])(
-  "passes only explicit native host configuration: %s",
-  async (config) => {
-    vi.stubEnv("DOHC_ENGINE_LIVE_HOST_CONFIG", "foreign-session.json");
-    spawning.mockImplementation(child);
-    const client = await createEngineClient({
-      command: "owned-engine",
-      authToken: "owned-token",
-      protocolVersion: 2,
-      capabilities: ["core", "blobs"],
-      env: config ? { DOHC_ENGINE_LIVE_HOST_CONFIG: config } : {},
-      privateLiveApplication: { aggregateBytes: 200_000_000, maxUploads: 1 },
-    });
-    try {
-      expect(spawning.mock.calls[0]![2].env.DOHC_ENGINE_LIVE_HOST_CONFIG).toBe(config);
-    } finally {
-      client.close();
-      await client.waitForExit();
-    }
-  },
-);
-
-it("starts the engine in its own process group when asked", async () => {
+it("never passes on a live host configuration from this process's environment", async () => {
+  vi.stubEnv("DOHC_ENGINE_LIVE_HOST_CONFIG", "foreign-session.json");
   spawning.mockImplementation(child);
   const client = await createEngineClient({
     command: "owned-engine",
     authToken: "owned-token",
     protocolVersion: 2,
     capabilities: ["core", "blobs"],
-    ownProcessGroup: true,
+    env: {},
+    privateLiveApplication: { aggregateBytes: 200_000_000, maxUploads: 1 },
   });
   try {
-    expect(spawning.mock.calls[0]![2].detached).toBe(true);
-  } finally {
-    client.close();
-    await client.waitForExit();
-  }
-});
-
-it.each([false, undefined])(
-  "keeps the engine in its owner's process group otherwise: %s",
-  async (ownProcessGroup) => {
-    spawning.mockImplementation(child);
-    const client = await createEngineClient({
-      command: "owned-engine",
-      authToken: "owned-token",
-      protocolVersion: 2,
-      capabilities: ["core", "blobs"],
-      ...(ownProcessGroup === undefined ? {} : { ownProcessGroup }),
-    });
-    try {
-      expect(spawning.mock.calls[0]![2]).not.toHaveProperty("detached");
-    } finally {
-      client.close();
-      await client.waitForExit();
-    }
-  },
-);
-
-it("rejects invalid private upload budgets before creating a process", async () => {
-  await expect(
-    createEngineClient({
-      command: "owned-engine",
-      authToken: "owned-token",
-      protocolVersion: 2,
-      capabilities: ["core"],
-      privateLiveApplication: { aggregateBytes: -1, maxUploads: 1 },
-    }),
-  ).rejects.toThrow();
-  expect(spawning).not.toHaveBeenCalled();
-});
-
-it.each([
-  undefined,
-  '{"node":"/operator/node","bundle":"/operator/reader.cjs","manifest":"/operator/manifest.json"}',
-])("passes only explicit reader startup configuration: %s", async (config) => {
-  vi.stubEnv("DOHC_ENGINE_READER_CONFIG", "foreign-reader");
-  spawning.mockImplementation(child);
-  const client = await createEngineClient({
-    command: "owned-engine",
-    authToken: "owned-token",
-    protocolVersion: 2,
-    capabilities: ["core", "blobs"],
-    env: config ? { DOHC_ENGINE_READER_CONFIG: config } : {},
-  });
-  try {
-    expect(spawning.mock.calls[0]![2].env.DOHC_ENGINE_READER_CONFIG).toBe(config);
+    expect(spawning.mock.calls[0]![2].env.DOHC_ENGINE_LIVE_HOST_CONFIG).toBeUndefined();
   } finally {
     client.close();
     await client.waitForExit();

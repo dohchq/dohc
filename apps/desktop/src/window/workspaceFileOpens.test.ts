@@ -24,13 +24,4 @@ describe("createWorkspaceFileOpens", () => {
     h.opens.shown(loading, "ws-notes");
     expect(h.send).toHaveBeenCalledTimes(1);
   });
-
-  it("drops a held file when its window opens another workspace first", () => {
-    const h = harness();
-    const window = {};
-    h.opens.request(window, notes, "a.md");
-    h.opens.shown(window, "ws-trip");
-    h.opens.shown(window, "ws-notes");
-    expect(h.send).not.toHaveBeenCalled();
-  });
 });

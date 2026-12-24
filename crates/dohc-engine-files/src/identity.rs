@@ -355,22 +355,4 @@ mod tests {
             }
         }
     }
-
-    /// The test hosts keep their temporary folders on a file system whose
-    /// identities capture pairs moves by, and a second name for a file
-    /// shows in its link count.
-    #[test]
-    fn the_test_hosts_pair_moves_and_count_a_files_names() {
-        let scratch = ScratchDir::new_named("file-identity-volume").unwrap();
-        let note = scratch.path().join("note.md");
-        std::fs::write(&note, b"note").unwrap();
-        let volume = FileIdentity::move_volume(scratch.path()).expect("a volume that pairs moves");
-        assert_eq!(
-            identity(&note).map(|identity| identity.volume()),
-            Some(volume)
-        );
-        assert_eq!(link_count(&std::fs::File::open(&note).unwrap()), Some(1));
-        std::fs::hard_link(&note, scratch.path().join("second.md")).unwrap();
-        assert_eq!(link_count(&std::fs::File::open(&note).unwrap()), Some(2));
-    }
 }

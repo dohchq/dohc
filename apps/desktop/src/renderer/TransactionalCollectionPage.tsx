@@ -1,3 +1,4 @@
+import { useSeenWidget } from "./canvas/seen";
 import type { DateChoice } from "./collections/calendarDateChoice";
 import { useFieldRemovalBlocker } from "./fieldRemoval";
 import { supportsDatasetSort } from "@dohc/security-contract/dataset-sort";
@@ -241,7 +242,11 @@ export interface TransactionalCollectionPageProps extends CollectionResources {
   tableId: string;
   datasetPath?: string;
   onOpenRelatedTable?(target: { datasetPath: string; tableId: string; datasetId: string }): boolean;
-  invoke(request: TransactionalInvoke, signal: AbortSignal): Promise<{ result: AppBackendJson }>;
+  /** `revision`: how many changes the Collection had saved when it answered. `asked`: when it was asked. */
+  invoke(
+    request: TransactionalInvoke,
+    signal: AbortSignal,
+  ): Promise<{ result: AppBackendJson; revision?: number; asked?: number }>;
   /** `identity` names one row in Notices, which a newer report with it replaces. */
   onError(fallback: string, error: unknown, retry: (() => void) | null, identity?: string): void;
   /** The records loaded, so the row their last failed load left in Notices goes. */
@@ -682,6 +687,18 @@ export function clearRememberedFieldLookupsForTests(): void {
 }
 function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
   const { workspaceId, dataset, tableId, invoke, onError, confirmDelete, onCustomAction } = props;
+  // On a canvas, the widget compares the records it now shows with those it last showed.
+  const seen = useSeenWidget();
+  // An answer can come after it is known who looks, so it goes to the record in use then.
+  const seenNow = useRef(seen);
+  seenNow.current = seen;
+  const nowShows = (
+    { operationId, input }: { operationId: string; input: AppBackendJson },
+    { result, revision, asked }: { result: AppBackendJson; revision?: number; asked?: number },
+  ) => {
+    if (revision !== undefined)
+      seenNow.current?.list({ operationId, input }, { result, revision, asked });
+  };
   const offline = props.copy?.offline ?? false;
   const savedPages =
     props.copy !== undefined && "coverage" in props.copy && props.copy.coverage === "saved-pages";
@@ -985,12 +1002,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
     setReplacing(replaces);
     let shown: readonly TransactionalRow[] | null = null;
     try {
-      const response = await invoke(
-        request(read, pageInput(next), crypto.randomUUID()),
-        abort.signal,
-      );
+      const asked = request(read, pageInput(next), crypto.randomUUID());
+      const response = await invoke(asked, abort.signal);
       if (!alive.current || sequence.current !== mine || abort.signal.aborted) return;
       const loaded = parsePage(response.result, read.fieldIds);
+      nowShows(asked, response);
       if (replaces) {
         const grid = tableBox.current?.querySelector('[role="grid"]');
         if (grid) grid.scrollTop = 0;
@@ -1056,6 +1072,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       updateFailed: props.copy?.updateFailed ?? false,
       offlineHost: props.copy?.host,
       persistOfflineWrites: props.onSaveOfflineWrites,
+      widget: seen,
       verifyOfflineReplay: props.onVerifyOfflineReplay,
       invoke,
       onError,
@@ -1307,12 +1324,11 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       next = currentQuery.current,
       shows = view.readStarted();
     try {
-      const response = await invoke(
-        request(read, pageInput(next), crypto.randomUUID()),
-        abort.signal,
-      );
+      const asked = request(read, pageInput(next), crypto.randomUUID());
+      const response = await invoke(asked, abort.signal);
       if (!alive.current || sequence.current !== mine || abort.signal.aborted) return;
       const loaded = parsePage(response.result, read.fieldIds);
+      nowShows(asked, response);
       setPage(loaded);
       setPageReadVersion((value) => value + 1);
       settle();
@@ -1465,16 +1481,15 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       !abort.signal.aborted &&
       openKeyRef.current === key;
     try {
-      const response = await invoke(
-        request(
-          lookupOp,
-          { limit: 1, filters: [{ fieldId: filterFieldId, value: filterValue }] },
-          crypto.randomUUID(),
-        ),
-        abort.signal,
+      const asked = request(
+        lookupOp,
+        { limit: 1, filters: [{ fieldId: filterFieldId, value: filterValue }] },
+        crypto.randomUUID(),
       );
+      const response = await invoke(asked, abort.signal);
       if (!current()) return;
       const rowsFound = parsePage(response.result, lookupOp.fieldIds).rows;
+      nowShows(asked, response);
       const found = resolvingField
         ? rowsFound.find((row) => row.values[lookup.fieldId] === lookup.value)
         : rowsFound.find((row) => JSON.stringify(row.id) === key);
@@ -2360,6 +2375,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
       const next = new Map<string, ReadonlyMap<string, string>>();
       let failed = false;
       let firstError: unknown = null;
+      const names: Parameters<NonNullable<typeof seen>["list"]>[] = [];
       await Promise.all(
         populatedRelationTargets.map(async (target) => {
           try {
@@ -2390,6 +2406,18 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
               }
             }
             for (const fieldId of target.fieldIds) next.set(fieldId, map);
+            if (response.revision === undefined) return;
+            // The names the page's records show. Others can come and go without changing it.
+            const named = new Set(
+              (page?.rows ?? []).flatMap((row) =>
+                target.fieldIds.flatMap((id) => row.values[id] ?? []).map((v) => JSON.stringify(v)),
+              ),
+            );
+            const rows = [...map]
+              .filter(([id]) => named.has(id))
+              .map(([id, name]) => ({ id, name }));
+            const operationId = `names:${target.representativeFieldId}`;
+            names.push([{ operationId }, { result: { rows }, revision: response.revision }]);
           } catch (cause) {
             if (abort.signal.aborted) return;
             if (!failed) {
@@ -2400,6 +2428,7 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
         }),
       );
       if (abort.signal.aborted) return;
+      for (const read of names) seenNow.current?.list(...read);
       if (next.size > 0 || failed) {
         setRelationLabelsState((previous) => ({
           scope: relationScope,
@@ -3917,6 +3946,10 @@ function ScopedCollectionPage(props: TransactionalCollectionPageProps) {
                 changed={visualChanged}
                 rules={contractKey}
                 cellStatuses={view.statuses}
+                onShows={(answers) => {
+                  for (const { input, ...answer } of answers)
+                    nowShows({ operationId: read.operationId, input }, answer);
+                }}
                 onReadInPlace={(rows) => {
                   const shows = Number.isFinite(visualRead.current) ? visualRead.current : -1;
                   visualRead.current = Number.POSITIVE_INFINITY;

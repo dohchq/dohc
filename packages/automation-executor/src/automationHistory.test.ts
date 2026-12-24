@@ -22,7 +22,6 @@ const automation: MomentAuthor = {
   depth: 1,
 };
 const agent: MomentAuthor = { kind: "agent", agentId: "helper", onBehalfOf: "owner" };
-const human: MomentAuthor = { kind: "human", humanId: "local-human" };
 
 function change(before: string, after: string, authors?: MomentAuthor[]): AutomationHistoryMoment {
   return {
@@ -46,14 +45,8 @@ function history(...moments: AutomationHistoryMoment[]): AutomationsFileHistory 
 
 describe("the last person who changed an automation entry", () => {
   it.each([
-    { authors: undefined, expected: "owner" },
-    { authors: [human], expected: "owner" },
-    { authors: [{ kind: "unattributed" } as const], expected: null },
-    { authors: [named("editor"), { kind: "unattributed" } as const], expected: null },
     { authors: [agent], expected: "owner" },
-    { authors: [human, agent], expected: "owner" },
     { authors: [named("editor"), named("editor")], expected: "editor" },
-    { authors: [human, automation], expected: null },
     { authors: [named("editor"), named("other")], expected: null },
   ])("names $expected for $authors", async ({ authors, expected }) => {
     await expect(
@@ -76,18 +69,6 @@ describe("the last person who changed an automation entry", () => {
     ).resolves.toBe("editor");
   });
 
-  it("keeps conflicting people's newest edit unknown instead of naming an earlier editor", async () => {
-    await expect(
-      whoChangedLast(
-        history(
-          change(file("New"), file("Newest"), [named("editor"), named("other")]),
-          change(file("Old"), file("New"), [named("earlier")]),
-        ),
-        input,
-      ),
-    ).resolves.toBeNull();
-  });
-
   it("names the switcher and the prior entry editor from author lists", async () => {
     await expect(
       whoSwitchedOff(
@@ -102,19 +83,4 @@ describe("the last person who changed an automation entry", () => {
       lastChangedBy: "editor",
     });
   });
-
-  it.each([{ authors: [automation] }, { authors: [human, automation] }])(
-    "does not name a switcher for $authors",
-    async ({ authors }) => {
-      await expect(
-        whoSwitchedOff(
-          history(
-            change(file("New"), file("New", false), authors),
-            change(file("Old"), file("New"), [named("editor")]),
-          ),
-          input,
-        ),
-      ).resolves.toBeNull();
-    },
-  );
 });

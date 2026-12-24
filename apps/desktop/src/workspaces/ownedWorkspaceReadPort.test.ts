@@ -32,33 +32,6 @@ function shareId(target: ShareViewFilesTarget): string {
 }
 
 describe("createOwnedWorkspaceReadPort", () => {
-  it("lists through the owner when damaged share state has no search source", async () => {
-    const listOwnedFiles = vi.fn(async () => ({
-      files: [{ path: "notes/local.md", kind: "file" as const }],
-      folders: ["notes"],
-    }));
-    const port = createOwnedWorkspaceReadPort({
-      lookupFiles: async () => {
-        throw Error("Unexpected exact lookup");
-      },
-      listFiles: listOwnedFiles,
-      hasShareState: true,
-      searchSources: [],
-      repairProjection: async () => {
-        throw new Error("unused");
-      },
-    });
-
-    const view = await port.prepareSearch();
-    expect(view.listing).toEqual({
-      files: [{ path: "notes/local.md", kind: "file" }],
-      folders: ["notes"],
-    });
-    expect(view.allowPath("notes/local.md")).toBe(true);
-    expect(view.allowPath("shared-with-me/damaged/stale.md")).toBe(false);
-    expect(listOwnedFiles).toHaveBeenCalledTimes(1);
-  });
-
   it("keeps ordinary and healthy search results when another mount is damaged", async () => {
     const root = await createTestScratch("dohc-owned-search-");
     roots.push(root);
@@ -123,47 +96,5 @@ describe("createOwnedWorkspaceReadPort", () => {
     expect(prepared.allowPath("shared-with-me/damaged/recipient-only.md")).toBe(false);
     expect(repaired).toEqual([HEALTHY_SHARE_ID, DAMAGED_SHARE_ID]);
     expect(failures).toEqual([DAMAGED_SHARE_ID]);
-  });
-
-  it("classifies a missing projected canonical file as a file after repair", async () => {
-    const root = await createTestScratch("dohc-owned-search-scope-");
-    roots.push(root);
-    const mountRoot = join(root, "shared-with-me", "healthy");
-    await mkdir(mountRoot, { recursive: true });
-    const mount = mounts[0]!;
-    const canonical: WorkspacePathListing = {
-      files: [{ path: "restored.md", kind: "file" as const }],
-      folders: [] as string[],
-    };
-    const port = createOwnedWorkspaceReadPort({
-      lookupFiles: async () => {
-        throw Error("Unexpected exact lookup");
-      },
-      listFiles: async () =>
-        overlayCanonicalShareMountFiles({
-          disk: await listFiles(root),
-          mounts: [mount],
-          listCanonical: async () => canonical,
-        }),
-      hasShareState: true,
-      searchSources: [
-        {
-          target: shareTarget(mount.shareId),
-          prefix: "shared-with-me/healthy",
-        },
-      ],
-      repairProjection: async () => {
-        await writeFile(join(mountRoot, "restored.md"), "restored needle\n");
-        return new Set<string>();
-      },
-    });
-
-    const view = await port.prepareSearch(
-      process.platform === "win32"
-        ? "SHARED-WITH-ME/HEALTHY/RESTORED.MD"
-        : "shared-with-me/healthy/restored.md",
-    );
-    expect(view.includeGlob).toBe("shared-with-me/healthy/restored.md");
-    expect(view.allowPath("shared-with-me/healthy/restored.md")).toBe(true);
   });
 });

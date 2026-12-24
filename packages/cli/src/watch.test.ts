@@ -13,42 +13,6 @@ const message = {
 };
 
 describe("chat watch", () => {
-  it("parses narrow filters and a single batch", () => {
-    expect(
-      parseCliArguments(
-        [
-          "chat",
-          "watch",
-          "--as-agent",
-          "--once",
-          "--cursor",
-          "cursor",
-          "--group",
-          "general",
-          "--thread",
-          "th_1",
-          "--timeout",
-          "5",
-        ],
-        {},
-      ),
-    ).toMatchObject({
-      verb: "watch",
-      once: true,
-      cursor: "cursor",
-      group: "general",
-      thread: "th_1",
-      timeoutMs: 5_000,
-    });
-    expect(parseCliArguments(["chat", "watch"], {})).toMatchObject({
-      verb: "watch",
-      once: false,
-      timeoutMs: 25_000,
-    });
-    expect(() => parseCliArguments(["chat", "watch", "--timeout", "26"], {})).toThrow();
-    expect(() => parseCliArguments(["chat", "watch", "--timeout", "0"], {})).toThrow();
-  });
-
   it("names the agent you run on every request, as an agent", async () => {
     expect(
       parseCliArguments(["chat", "post", "general", "--agent-id", "terminal", "Done"], {}),

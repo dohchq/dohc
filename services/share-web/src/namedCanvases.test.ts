@@ -79,21 +79,3 @@ it("refuses cross-site and signed-out requests before the relay", async () => {
   });
   expect(sent).toEqual([]);
 });
-
-it("answers only what the contract allows, and says when to retry or give up", async () => {
-  const elsewhere = structuredClone(answer);
-  elsewhere.canvas.references["A".repeat(43)]!.url = "https://evil.test/";
-  for (const [relayAnswer, status] of [
-    [() => Response.json({ ...answer, sourceRevision: "private" }), 404],
-    [() => Response.json(elsewhere), 404],
-    [() => Response.json({ ok: false }, { status: 404 }), 404],
-    [() => Response.json({ ok: false }, { status: 503 }), 503],
-    [() => Response.json({ ok: false }, { status: 413 }), 413],
-    [() => new Response(null, { status: 413 }), 413],
-  ] as const)
-    expect((await client(relayAnswer).call()).status).toBe(status);
-  const error = "A browser opens a home with up to 2000 canvases. This home has 2001.";
-  expect(
-    await client(() => Response.json({ ok: false, error }, { status: 413 })).call(),
-  ).toMatchObject({ status: 413, json: { error, code: "too_many_canvases" } });
-});

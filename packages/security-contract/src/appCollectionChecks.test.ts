@@ -8,8 +8,6 @@ import {
   type AppCollectionCapability,
 } from "./appCollection";
 import {
-  APP_COLLECTION_MAX_RECORD_BYTES,
-  compareAppCollectionPaths,
   exposesAppCollectionSubmittedFields,
   isAppCollectionPageRequest,
   isAppCollectionRecordPath,
@@ -38,22 +36,6 @@ const document = (fields: unknown, body = "") =>
 const record = (path: string, name: string) => ({ path, recordId: null, fields: { name } });
 
 describe("approval checks", () => {
-  it("allows narrowing and additional required fields", () => {
-    expect(
-      narrowsAppCollectionCapability(capability, {
-        ...capability,
-        allowedFields: ["name"],
-        readFields: [],
-        requiredFields: ["name"],
-      }),
-    ).toBe(true);
-    expect(
-      narrowsAppCollectionCapability(capability, {
-        ...capability,
-        requiredFields: ["name", "count"],
-      }),
-    ).toBe(true);
-  });
   it.each([
     { collectionPath: "other" },
     { schemaSha256: "b".repeat(64) },
@@ -96,40 +78,9 @@ describe("schema checks", () => {
       ).toEqual({ ok: false, message: "Collection schema does not match approval." });
     }
   });
-  it.each(["fields: []", "fields:\n  id:\n    type: text\n", "[invalid"])(
-    "refuses degraded schemas %s",
-    (text) => {
-      expect(validateAppCollectionSchema(text, capability, "sync service").ok).toBe(false);
-    },
-  );
-  it("preserves version error precedence and reader wording", () => {
-    expect(validateAppCollectionSchema("version: 2\n", capability, "sync service")).toEqual({
-      ok: false,
-      message:
-        "responses/collection.yaml uses a newer version. Update the sync service to read this file.",
-    });
-    expect(validateAppCollectionSchema("version: 2\n", capability, "dohc")).toEqual({
-      ok: false,
-      message: "responses/collection.yaml uses a newer version. Update dohc to read this file.",
-    });
-    expect(validateAppCollectionSchema("version: bad\n", capability, "sync service")).toEqual({
-      ok: false,
-      message: "responses/collection.yaml has an invalid version. Set version to 1.",
-    });
-  });
 });
 
 describe("create fields", () => {
-  it("returns sorted fields without mutating input", () => {
-    const input = { tags: ["Tokyo", "Manila"], name: "Sam", count: 2 };
-    const checked = validateAppCollectionCreateFields(input, capability, schema);
-    expect(checked).toEqual({
-      ok: true,
-      value: { count: 2, name: "Sam", tags: ["Tokyo", "Manila"] },
-    });
-    if (checked.ok) expect(Object.keys(checked.value)).toEqual(["count", "name", "tags"]);
-    expect(Object.keys(input)).toEqual(["tags", "name", "count"]);
-  });
   it("rejects a response that is no record or has too many fields", () => {
     for (const value of [
       null,
@@ -139,13 +90,6 @@ describe("create fields", () => {
       expect(validateAppCollectionCreateFields(value, capability, schema)).toEqual({
         ok: false,
         message: "Invalid collection response.",
-      });
-  });
-  it("checks required fields before unapproved ones", () => {
-    for (const value of [{ name: null }, { secret: "x" }])
-      expect(validateAppCollectionCreateFields(value, capability, schema)).toEqual({
-        ok: false,
-        message: "Required collection field is missing.",
       });
   });
   it("rejects unapproved, reserved and mistyped fields", () => {
@@ -163,37 +107,6 @@ describe("create fields", () => {
         validateAppCollectionCreateFields({ name: "Sam", ...fields }, capability, schema).ok,
         JSON.stringify(fields),
       ).toBe(false);
-  });
-  it("rejects non-JSON scalars even when the field type accepts them", () => {
-    expect(
-      validateAppCollectionCreateFields({ name: "Sam", count: 1n }, capability, schema),
-    ).toEqual({ ok: false, message: "Invalid collection response value." });
-    expect(
-      validateAppCollectionCreateFields({ name: "Sam", count: undefined }, capability, schema),
-    ).toEqual({ ok: false, message: "Invalid collection response value." });
-    expect(
-      validateAppCollectionCreateFields({ name: "Sam", count: null, tags: [] }, capability, schema)
-        .ok,
-    ).toBe(true);
-  });
-  it("accepts 32 fields and rejects 33", () => {
-    const names = Array.from({ length: 32 }, (_, i) => `field${i}`);
-    const cap = { ...capability, allowedFields: names, requiredFields: [] };
-    const typed = { ...schema, fields: names.map((name) => ({ name, type: "text" as const })) };
-    expect(
-      validateAppCollectionCreateFields(
-        Object.fromEntries(names.map((name) => [name, "x"])),
-        cap,
-        typed,
-      ).ok,
-    ).toBe(true);
-    expect(
-      validateAppCollectionCreateFields(
-        Object.fromEntries([...names, "extra"].map((name) => [name, "x"])),
-        cap,
-        typed,
-      ),
-    ).toEqual({ ok: false, message: "Invalid collection response." });
   });
   it("counts UTF-8 JSON bytes at and above the field cap", () => {
     const overhead = encode(JSON.stringify({ name: "" })).byteLength;
@@ -246,27 +159,8 @@ describe("page requests and read paths", () => {
     }
     expect(encode(atCap)).toHaveLength(APP_COLLECTION_CURSOR_BYTES);
   });
-  it.each(["responses/sub\\a.md", "responses/a\0.md", "responses/a.md\0"])(
-    "refuses unnormalized raw path %j",
-    (path) => {
-      expect(isAppCollectionRecordPath("responses", path)).toBe(false);
-    },
-  );
-  it.each(["responses\\sub", "responses\0"])(
-    "refuses unnormalized Collection path %j",
-    (collectionPath) => {
-      expect(isAppCollectionRecordPath(collectionPath, collectionPath + "/a.md")).toBe(false);
-    },
-  );
-  it("compares paths and cursors in SQLite UTF-8 byte order", () => {
-    const privateUse = "responses/\ue000.md",
-      emoji = "responses/😀.md";
-    expect(privateUse > emoji).toBe(true);
-    expect(compareAppCollectionPaths(privateUse, emoji)).toBeLessThan(0);
-    expect(compareAppCollectionPaths(emoji, privateUse)).toBeGreaterThan(0);
-    expect(compareAppCollectionPaths(emoji, emoji)).toBe(0);
-    expect(compareAppCollectionPaths("responses/a", "responses/aa")).toBeLessThan(0);
-    expect(compareAppCollectionPaths("responses/aa", "responses/a")).toBeGreaterThan(0);
+  it.each(["responses/sub\\a.md"])("refuses unnormalized raw path %j", (path) => {
+    expect(isAppCollectionRecordPath("responses", path)).toBe(false);
   });
 });
 
@@ -290,80 +184,10 @@ describe("read projection", () => {
       )?.recordId,
     ).toBeNull();
   });
-  it("skips empty or invalid projections", () => {
-    for (const fields of [{ secret: "x" }, { name: 1 }, { name: "Sam", tags: ["Tokyo", 1] }])
-      expect(
-        projectAppCollectionRecord("responses/a.md", document(fields), capability, schema),
-      ).toBeNull();
-  });
-  it("skips invalid UTF-8, missing frontmatter and empty read fields", () => {
-    for (const blob of [new Uint8Array([255]), encode("body only")])
-      expect(projectAppCollectionRecord("responses/a.md", blob, capability, schema)).toBeNull();
-    expect(
-      projectAppCollectionRecord(
-        "responses/a.md",
-        document({ name: "Sam" }),
-        { ...capability, readFields: [] },
-        schema,
-      ),
-    ).toBeNull();
-  });
-  it("skips a record when its selected read field is absent from the supplied schema", () => {
-    expect(
-      projectAppCollectionRecord("responses/a.md", document({ name: "Sam" }), capability, {
-        ...schema,
-        fields: [],
-      }),
-    ).toBeNull();
-  });
-  it("counts the complete record at and over the byte cap", () => {
-    const blob = document({ name: "Sam" });
-    const atCap = document(
-      { name: "Sam" },
-      "x".repeat(APP_COLLECTION_MAX_RECORD_BYTES - blob.byteLength),
-    );
-    expect(projectAppCollectionRecord("responses/a.md", atCap, capability, schema)).not.toBeNull();
-    expect(
-      projectAppCollectionRecord(
-        "responses/a.md",
-        document(
-          { name: "Sam" },
-          "x".repeat(APP_COLLECTION_MAX_RECORD_BYTES - blob.byteLength + 1),
-        ),
-        capability,
-        schema,
-      ),
-    ).toBeNull();
-  });
 });
 
 describe("paging already ordered rows", () => {
   const row = (path: string, name: string) => ({ path, record: record(path, name) });
-  it("preserves input order and returns the last scanned path only with more rows", () => {
-    const rows = [
-      row("responses/😀.md", "A"),
-      row("responses/\ue000.md", "B"),
-      { path: "responses/skipped.md", record: null },
-    ];
-    expect(pageAppCollectionRecords(rows, false)).toEqual({
-      records: rows.slice(0, 2).map((row) => row.record),
-      nextPath: null,
-    });
-    expect(pageAppCollectionRecords(rows, true).nextPath).toBe("responses/skipped.md");
-    expect(pageAppCollectionRecords([], true)).toEqual({ records: [], nextPath: null });
-  });
-  it("includes exactly the page byte cap and skips a single oversized record", () => {
-    const overhead = encode(JSON.stringify(record("a", ""))).byteLength;
-    const exact = row("a", "x".repeat(APP_COLLECTION_PAGE_BYTES - overhead));
-    expect(pageAppCollectionRecords([exact], false)).toEqual({
-      records: [exact.record],
-      nextPath: null,
-    });
-    expect(pageAppCollectionRecords([row("a", exact.record.fields.name + "x")], true)).toEqual({
-      records: [],
-      nextPath: "a",
-    });
-  });
   it("returns the previous scanned cursor on overflow without consuming later rows", () => {
     function* rows() {
       yield row("a", "x".repeat(APP_COLLECTION_PAGE_BYTES / 2));

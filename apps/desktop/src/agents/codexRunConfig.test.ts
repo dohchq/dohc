@@ -5,7 +5,6 @@ import { parse } from "smol-toml";
 import {
   type CodexConfigFiles,
   codexConfigFiles,
-  codexMayRunWithoutLogin,
   codexProfileName,
   codexRequirementsRefuseReadOnly,
   codexRunConfig,
@@ -517,24 +516,5 @@ describe("a dohc Codex run", () => {
       "[sandbox_workspace_write]\nnetwork_access = true\n",
     );
     expect(entry(run(), "permissions.")).toContain("network={enabled=true}");
-  });
-});
-
-describe("Codex without a saved login", () => {
-  const paths: CodexConfigFiles = {
-    requirements: [REQUIREMENTS],
-    config: [SYSTEM, USER],
-    managedPreferences: [],
-  };
-  const mayRun = (
-    files: Record<string, string>,
-    env: NodeJS.ProcessEnv = {},
-    given: CodexConfigFiles | null = paths,
-  ) => codexMayRunWithoutLogin(env, given, (path) => files[path] ?? missing(path));
-
-  it("may reach a model through CODEX_API_KEY, but not OPENAI_API_KEY", () => {
-    expect(mayRun({}, { CODEX_API_KEY: "key" })).toBe(true);
-    expect(mayRun({}, { OPENAI_API_KEY: "key" })).toBe(false);
-    expect(mayRun({})).toBe(false);
   });
 });

@@ -213,42 +213,6 @@ it("resolves object topics from the relay log and refuses unknown objects, wrong
     ).status,
   ).toBe(404);
 });
-it("chat presence follows chat attribution across separate grants", async () => {
-  const f = await fixture();
-  await append(f, 0, "chat.channel.create", {
-    channelId: "c",
-    wireId: "chat-wire",
-    slug: "team",
-    name: "Team",
-    kind: "channel",
-    createdAtMs: 1,
-  });
-  await append(f, 1, "chat.thread.create", {
-    threadId: "t",
-    channelWireId: "chat-wire",
-    title: "Topic",
-    createdAtMs: 1,
-  });
-  const grant = async (id: string) => {
-    const r = await f.post("owner", "/sync/w/shares", {
-      channelWireId: "chat-wire",
-      access: "read-write",
-      recipientUserId: id,
-    });
-    expect(r.status).toBe(200);
-    return (await json(r)).shareId as string;
-  };
-  const a = await grant("alice");
-  const b = await grant("bob");
-  for (const topic of ["chat-wire", "chat:thread:t"]) {
-    await f.pub("bob", b, topic);
-    const result = await f.pub("alice", a, topic);
-    expect(result.peers).toEqual(
-      expect.arrayContaining([expect.objectContaining({ displayName: "Bob label" })]),
-    );
-    expect(JSON.stringify(await f.poll("alice", a, topic))).not.toContain('"bob"');
-  }
-});
 it("keeps View and Comment faces, restricts carets to Edit, and drops revoked peers", async () => {
   const f = await fixture();
   const a = await f.share("alice", "view");

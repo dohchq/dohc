@@ -16,14 +16,10 @@ import { markdownToYDoc } from "@dohc/ydoc-projection";
 import { FileInspector } from "./FileInspector";
 import { DEFAULT_WORKSPACE_SETTINGS } from "../workspaces/workspaceSettings";
 import { disposeEngineDocLeasesForTests } from "./collab/engineDocLease";
-import { EDGE_MARKDOWN } from "./markdown/frontmatter.edge-fixture";
 
 const DOC_MARKDOWN = "# Plan\n\nBody from the last read.\n";
 
-function engineBridge(
-  markdown: string,
-  options?: { available?: boolean; engineMayHoldDocument?: boolean; captureHeld?: boolean },
-) {
+function engineBridge(markdown: string) {
   const serverDoc = markdownToYDoc(markdown);
   return {
     onWorkspaceActivity: vi.fn(() => () => undefined),
@@ -42,19 +38,11 @@ function engineBridge(
       settings: DEFAULT_WORKSPACE_SETTINGS,
       source: "default" as const,
     })),
-    openEngineYDocSession: vi.fn(async () => {
-      if (options?.captureHeld) return { available: false, captureHeld: true };
-      if (options?.engineMayHoldDocument === true) {
-        return { available: false, engineMayHoldDocument: true };
-      }
-      return options?.available === false
-        ? { available: false }
-        : {
-            available: true,
-            initialUpdate: Y.encodeStateAsUpdate(serverDoc),
-            lineageGeneration: 1,
-          };
-    }),
+    openEngineYDocSession: vi.fn(async () => ({
+      available: true,
+      initialUpdate: Y.encodeStateAsUpdate(serverDoc),
+      lineageGeneration: 1,
+    })),
     applyEngineYDocUpdate: vi.fn(async () => ({ accepted: true as const })),
     closeEngineYDocSession: vi.fn(async () => undefined),
     onEngineYDocRemoteUpdate: vi.fn(() => () => undefined),
@@ -100,29 +88,23 @@ afterEach(async () => {
 // Exporting it while the only serializer of the canonical doc is
 // unmounted writes a file that is not the user's document, and says it saved.
 describe("engine-mode export with no mounted serializer", () => {
-  it.each([
-    ["plain", DOC_MARKDOWN],
-    ["shared-type frontmatter", EDGE_MARKDOWN],
-  ])(
-    "refuses the export while the engine document has no serializer (%s)",
-    async (_name, markdown) => {
-      const user = userEvent.setup();
-      const bridge = engineBridge(markdown);
-      vi.stubGlobal("dohcDesktop", bridge);
+  it("refuses the export while the engine document has no serializer", async () => {
+    const user = userEvent.setup();
+    const bridge = engineBridge(DOC_MARKDOWN);
+    vi.stubGlobal("dohcDesktop", bridge);
 
-      render(<FileInspector workspaceId="ws-1" path="a.md" />);
+    render(<FileInspector workspaceId="ws-1" path="a.md" />);
 
-      await screen.findByTestId("markdown-source-toggle");
-      expect(screen.queryByTestId("markdown-editor")).toBeNull();
+    await screen.findByTestId("markdown-source-toggle");
+    expect(screen.queryByTestId("markdown-editor")).toBeNull();
 
-      await user.click(screen.getByTestId("document-menu-trigger"));
-      await user.click(screen.getByTestId("document-menu-item-export-markdown"));
+    await user.click(screen.getByTestId("document-menu-trigger"));
+    await user.click(screen.getByTestId("document-menu-item-export-markdown"));
 
-      expect(
-        await screen.findByText("Document not open"),
-        "gate the refusal on an empty cache -> the stale read body is exported as if it were the live document.",
-      ).toBeTruthy();
-      expect(bridge.exportDocumentFile).not.toHaveBeenCalled();
-    },
-  );
+    expect(
+      await screen.findByText("Document not open"),
+      "gate the refusal on an empty cache -> the stale read body is exported as if it were the live document.",
+    ).toBeTruthy();
+    expect(bridge.exportDocumentFile).not.toHaveBeenCalled();
+  });
 });

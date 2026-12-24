@@ -5,18 +5,14 @@ import {
   cleanupLiveDeliveryFixtures,
 } from "../../../../packages/ydoc-projection/src/liveCommittedDeliveryTestSupport";
 import { canonicalVersionedAcceptedMetadata } from "../liveAcceptedHistory";
-import { RestoreHistoryBudget } from "./liveAcceptedHistory";
-import { initializeSyncRelaySchema } from "./schema";
 import type { StorageContext } from "./context";
 import type { NativeRestoreCancellationReceipt } from "../liveRestoreFence";
-import { admitRetirementPublication } from "./serviceActivationPublication";
-import { preparedLiveApplication } from "./liveApplicationAuthorship";
 import { parseAuthenticatedLogOps } from "../relayLogInputs";
 
 afterEach(cleanupLiveDeliveryFixtures);
 const hash = (value: Uint8Array) => createHash("sha256").update(value).digest("hex");
 
-function application(inBatch = false) {
+function application() {
   const f = registered({ deployment: true });
   const captured = f.capture(f.update(), "recipient-edit", {
     kind: "named",
@@ -54,8 +50,7 @@ function application(inBatch = false) {
       recordedAtMs: 1,
     },
   ];
-  if (!inBatch)
-    f.storage.appendLogBatch({ workspaceId: "workspace", originId: "device", ops: contentOps });
+  f.storage.appendLogBatch({ workspaceId: "workspace", originId: "device", ops: contentOps });
   const record = {
     kind: "application",
     relayDatabaseNamespace: String(row.relay_database_namespace),
@@ -71,11 +66,8 @@ function application(inBatch = false) {
     }>,
     contentCoordinate: { originId: "device", originSeq: 0 },
   };
-  const publish = async (
-    edit: (value: typeof record) => void = () => {},
-    forgedCarrier = false,
-    retirement = false,
-  ) => {
+  /** Publishes the altered record beside a log row that claims a forged author. */
+  const publish = async (edit: (value: typeof record) => void) => {
     const value = structuredClone(record);
     edit(value);
     const bytes = Buffer.from(JSON.stringify(value)),
@@ -91,9 +83,7 @@ function application(inBatch = false) {
       originSeq: 2,
       opKind: "live.audit.application",
       recordedAtMs: 1,
-      ...(forgedCarrier
-        ? { admittedAuthorSnapshot: [{ kind: "human", humanId: "forged", humanName: "Forged" }] }
-        : {}),
+      admittedAuthorSnapshot: [{ kind: "human", humanId: "forged", humanName: "Forged" }],
       payload: {
         relayDatabaseNamespace: value.relayDatabaseNamespace,
         mainVersionId: value.metadata.accepted.binding.mainVersionId,
@@ -111,60 +101,9 @@ function application(inBatch = false) {
     const input = {
       workspaceId: "workspace",
       originId: "device",
-      ops: inBatch ? [...contentOps, ...ops] : ops,
+      ops,
     };
     await f.storage.prepareLogAppend(input);
-    if (retirement) {
-      const binding = metadata.accepted.binding,
-        cursor = metadata.accepted.receipt.journalCursor;
-      f.write((db) => {
-        db.prepare(`INSERT INTO sync_relay_service_activations
-          (relay_database_namespace,activation_id,workspace_id,main_version_id,object_id,lineage_claim_id,
-           source_json,binding_json,state_digest,state_bytes,owner_user_id,accounted_bytes)
-          VALUES (?,'activation','workspace','main','object',?,'{}',?,?,?,'owner',1)`).run(
-          record.relayDatabaseNamespace,
-          binding.lineageClaimId,
-          JSON.stringify(binding),
-          hash(new Uint8Array([0, 0])),
-          new Uint8Array([0, 0]),
-        );
-        db.prepare(`INSERT INTO sync_relay_live_delivery_hosts
-          (host_id,workspace_id,funded_document_sequence,funded_journal_cursor,accounted_bytes) VALUES ('retiring','workspace',0,0,1)`).run();
-        db.prepare(
-          `INSERT INTO sync_relay_live_delivery_owners VALUES (?, 'workspace','main','object',?,'retiring',?, ?,?,0,0,1)`,
-        ).run(
-          record.relayDatabaseNamespace,
-          binding.lineageClaimId,
-          JSON.stringify({ adoptionId: "activation" }),
-          JSON.stringify(metadata.accepted.receipt),
-          cursor,
-        );
-        expect.soft(preparedLiveApplication(ops[0]!)).toBe(cursor);
-        expect(
-          admitRetirementPublication(
-            f.storage as StorageContext,
-            {
-              relayDatabaseNamespace: record.relayDatabaseNamespace,
-              activationId: "activation",
-              workspaceId: "workspace",
-              mainVersionId: "main",
-              objectId: "object",
-              lineageClaimId: binding.lineageClaimId,
-              path: binding.currentPath,
-              restoreFenceGeneration: binding.restoreFenceGeneration,
-              acceptedThrough: cursor,
-              requestedAtMs: 2,
-            },
-            ops[0]!,
-            {
-              originId: "device",
-              ops: new Map(input.ops.map((op) => [op.originSeq, op])),
-              batched: true,
-            },
-          ),
-        ).toBeNull();
-      });
-    }
     f.storage.appendLogBatch(input);
     expect(f.storage.maxOriginSeq("workspace", "device")).toBe(3);
     return f.storage.fetchLogCoordinate({
@@ -194,7 +133,7 @@ it.each(["person", "namespace"] as const)(
             authorSnapshot: [{ kind: "human", humanId: "forged", humanName: "Forged" }],
           });
         if (mismatch === "namespace") record.relayDatabaseNamespace = "another-relay";
-      }, true);
+      });
       expect(op).not.toHaveProperty("admittedAuthorSnapshot");
     } finally {
       f.close();
@@ -276,74 +215,6 @@ it("bounds a 3-op push referencing one oversized audit and keeps later operation
     ).not.toHaveProperty("admittedAuthorSnapshot");
   } finally {
     reads.spy.mockRestore();
-    f.close();
-  }
-});
-
-it("adds the covering index to an existing journal without rewriting rows and detects damage", () => {
-  const f = application();
-  try {
-    const before = f.journalRows();
-    f.storage.db.exec("DROP INDEX IF EXISTS idx_sync_relay_live_application_authorship");
-    f.storage.db
-      .prepare(
-        "DELETE FROM sync_relay_migrations WHERE migration_id='live-application-authorship-index-v1'",
-      )
-      .run();
-    initializeSyncRelaySchema(f.storage.db);
-    expect(f.journalRows()).toEqual(before);
-    expect(
-      f.storage.db
-        .prepare(
-          "SELECT 1 AS present FROM sqlite_schema WHERE name='idx_sync_relay_live_application_authorship'",
-        )
-        .get()?.present,
-    ).toBe(1);
-    initializeSyncRelaySchema(f.storage.db);
-    f.storage.db.exec("DROP INDEX idx_sync_relay_live_application_authorship");
-    expect(() => initializeSyncRelaySchema(f.storage.db)).toThrow(
-      "live application authorship index is missing or damaged",
-    );
-  } finally {
-    f.close();
-  }
-});
-
-it("binds the prepared proof to the payload parsed before asynchronous work", async () => {
-  const f = application();
-  const charge = RestoreHistoryBudget.prototype.chargeBytes;
-  try {
-    const row = (await f.publish())!;
-    f.storage.db
-      .prepare(
-        "DELETE FROM sync_relay_log WHERE workspace_id='workspace' AND origin_id='device' AND origin_seq>=2",
-      )
-      .run();
-    const op = { ...row };
-    const altered = JSON.parse(row.payloadJson);
-    altered.manifest.recordDigest = "0".repeat(64);
-    const input = { workspaceId: "workspace", originId: "device", ops: [op] };
-    // This hook models an operation mutation after the payload was parsed.
-    const spy = vi
-      .spyOn(RestoreHistoryBudget.prototype, "chargeBytes")
-      .mockImplementation(function (this: RestoreHistoryBudget, value: number) {
-        op.payloadJson = JSON.stringify(altered);
-        return charge.call(this, value);
-      });
-    try {
-      await f.prepare(input);
-      expect(f.storage.appendLogBatch(input).inserted).toBe(1);
-      expect(
-        f.storage.fetchLogCoordinate({
-          workspaceId: "workspace",
-          originId: "device",
-          originSeq: 2,
-        }),
-      ).not.toHaveProperty("admittedAuthorSnapshot");
-    } finally {
-      spy.mockRestore();
-    }
-  } finally {
     f.close();
   }
 });

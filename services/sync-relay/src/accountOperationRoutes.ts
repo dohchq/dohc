@@ -67,6 +67,7 @@ import {
   type PhoneShareLinksConfig,
 } from "./phoneShareLinks";
 import { PHONE_FILE_CHANGES, runPhoneFileChanges } from "./phoneFileChanges";
+import { PHONE_PAGE_PEOPLE, runPhonePagePeople, type PeopleOnPage } from "./phonePagePeople";
 import { PHONE_WORK_REFERENCES, runPhoneWorkReferences } from "./phoneWorkReferences";
 import { listRosterGrants, type RosterListing } from "@dohc/automation-executor/roster-listing";
 import { accountIsFenced } from "./storage/accountDeletion";
@@ -265,6 +266,10 @@ export function createAccountOperationRoute(options: {
   phoneCollections?: PhoneCollections;
   /** Opens a page for the phone to edit live. Absent while this server hosts no live pages. */
   phonePages?: () => PhonePages | undefined;
+  /** Who has a page open now. Absent while this server hosts no live pages. */
+  peopleOnPage?: PeopleOnPage;
+  /** An account's name, looked up without recording it. */
+  lookupPresenceName?: LookupUserDisplayName;
   /** The self-hosted live host, for cleanly retiring idle enrollments on rename/delete. */
   liveHost?: () => AccountFileWriteLiveHost | undefined;
   /** Live rooms, so rename/delete saves buffered live edits before retiring idle enrollments. */
@@ -354,9 +359,11 @@ export function createAccountOperationRoute(options: {
         ? untilAborted(session(request, browser, readSignal), readSignal)
         : session(request, browser);
     const caller = await checkSignIn();
-    if (page && !browser && caller.clientKind !== "phone") throw notFound();
+    const pagePeople = options.peopleOnPage !== undefined && route.operation === PHONE_PAGE_PEOPLE;
     // Only the owner's phone is told that a placed file changed, so only it reads what did.
-    if (route.operation === PHONE_FILE_CHANGES && caller.clientKind !== "phone") throw notFound();
+    const fileChanges = route.operation === PHONE_FILE_CHANGES;
+    if (((page && !browser) || pagePeople || fileChanges) && caller.clientKind !== "phone")
+      throw notFound();
     if (
       !limiter.allow(caller.sessionId, options.nowMs()) ||
       // An open can enroll a page, so the account's sign-ins also share one pace for it.
@@ -377,7 +384,6 @@ export function createAccountOperationRoute(options: {
     const write = isPhoneWriteOperation(route.operation);
     const deletedFiles = route.operation === "deletedFiles";
     const workReferences = route.operation === PHONE_WORK_REFERENCES;
-    const fileChanges = route.operation === PHONE_FILE_CHANGES;
     const shareFileLink =
       options.phoneShareLinks !== undefined && route.operation === PHONE_SHARE_FILE_LINK;
     if (
@@ -394,6 +400,7 @@ export function createAccountOperationRoute(options: {
       !docCollectionWrite &&
       !workReferences &&
       !fileChanges &&
+      !pagePeople &&
       !shareFileLink &&
       // The owner's browser learns that search is off for this home before it learns the server has no copies.
       !(browser && search) &&
@@ -425,6 +432,7 @@ export function createAccountOperationRoute(options: {
         deletedFiles ||
         workReferences ||
         fileChanges ||
+        pagePeople ||
         shareFileLink ||
         sketch ||
         mark ||
@@ -636,6 +644,24 @@ export function createAccountOperationRoute(options: {
           args,
         }),
       });
+    // It checks the sign-in again once the names are in, just before it answers.
+    if (pagePeople)
+      return jsonResponse(
+        {
+          ok: true,
+          result: await runPhonePagePeople({
+            storage,
+            workspaceId: route.workspaceId,
+            ownerId: caller.userId,
+            args,
+            peopleOnPage: options.peopleOnPage!,
+            lookupName: options.lookupPresenceName,
+            authorize,
+          }),
+        },
+        200,
+        { "cache-control": "no-store" },
+      );
     if (shareFileLink) {
       const result = runPhoneShareFileLink(storage, options.phoneShareLinks!, {
         caller,

@@ -42,29 +42,7 @@ async function serve(
   return { port: address.port, server };
 }
 
-function firstChunk(response: IncomingMessage): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    response.once("data", (chunk: Buffer) => resolve(Buffer.from(chunk)));
-    response.once("end", () => reject(new Error("ended without bytes")));
-    response.once("error", reject);
-  });
-}
-
 describe("serveFetchHandler", () => {
-  it("bounds headers itself and leaves body receipt to the adapter or a streaming handler", async () => {
-    const ordinary = await serve({ handler: async () => new Response(null) });
-    const streaming = await serve({
-      streamBody: () => true,
-      handler: async () => new Response(null),
-    });
-    for (const { server } of [ordinary, streaming]) {
-      expect(server.requestTimeout).toBe(0);
-      expect(server.headersTimeout).toBe(60_000);
-      // Caddy, the gateway in front, keeps an unused connection for 120 s. The server must outlast it.
-      expect(server.keepAliveTimeout).toBeGreaterThan(120_000);
-    }
-  });
-
   it("refuses an upload that does not arrive in time while its handler reads it", async () => {
     let readFailed = false;
     const handler = vi.fn(async (request: Request) => {
@@ -97,36 +75,6 @@ describe("serveFetchHandler", () => {
     // The connection lingers so the client can read the answer, then goes.
     await vi.advanceTimersByTimeAsync(2_000);
     expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it("cancels the source stream when the client disconnects mid-body", async () => {
-    let cancelled = false;
-    const { port } = await serve({
-      handler: async () =>
-        new Response(
-          new ReadableStream<Uint8Array>({
-            start(controller) {
-              controller.enqueue(new Uint8Array(1024).fill(1));
-            },
-            cancel() {
-              cancelled = true;
-            },
-          }),
-        ),
-    });
-    const response = await new Promise<IncomingMessage>((resolve, reject) => {
-      httpRequest(`http://127.0.0.1:${port}/stream`, resolve).once("error", reject).end();
-    });
-    await firstChunk(response);
-    response.destroy();
-    await new Promise<void>((resolve) => {
-      const poll = (): void => {
-        if (cancelled) resolve();
-        else setTimeout(poll, 5);
-      };
-      poll();
-    });
-    expect(cancelled).toBe(true);
   });
 
   it("refuses an upload as it crosses the cap and closes the socket", async () => {

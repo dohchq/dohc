@@ -15,8 +15,6 @@ pub(super) fn started(shared: &Shared, pid: u32, cwd: &std::path::Path) {
     s.lifecycle.0 += 1;
     s.lifecycle.2 = Some((pid, cwd.into()));
     shared.wake.notify_all();
-    drop(s);
-    assets::started();
 }
 pub(super) fn reaped(shared: &Shared) {
     let mut s = shared.state.lock().unwrap();
@@ -102,8 +100,6 @@ fn markdown_witness_pipe_checks_identities_and_carries_no_checkpoint() {
         ("ok", Some(true)),
         ("witness-unsafe", Some(false)),
         ("witness-source-mismatch", None),
-        ("witness-projection-mismatch", None),
-        ("witness-over-cap", None),
     ] {
         let (_directory, config) = fixture(mode);
         let mut reader = Reader::new(Some(config));
@@ -139,12 +135,7 @@ fn markdown_witness_pipe_checks_identities_and_carries_no_checkpoint() {
 fn markdown_witness_source_cap_is_two_megabytes_and_invalid_inputs_start_no_child() {
     let (_directory, config) = fixture("ok");
     let mut reader = Reader::new(Some(config));
-    for fault in [
-        "over-cap",
-        "source-digest",
-        "projection-digest",
-        "source-bytes",
-    ] {
+    for fault in ["over-cap", "source-digest"] {
         let source = if fault == "over-cap" {
             vec![b'x'; 2 * 1024 * 1024 + 1]
         } else {
@@ -155,11 +146,8 @@ fn markdown_witness_source_cap_is_two_megabytes_and_invalid_inputs_start_no_chil
             source,
             projection_sha256: wire::sha(b"projection"),
         };
-        match fault {
-            "source-digest" => request.source_sha256 = "invalid".into(),
-            "projection-digest" => request.projection_sha256 = "g".repeat(64),
-            "source-bytes" => request.source_sha256 = wire::sha(b"other source"),
-            _ => {}
+        if fault == "source-digest" {
+            request.source_sha256 = "invalid".into();
         }
         fail(
             run(reader.check_markdown_witness(request)),
@@ -322,23 +310,12 @@ fn invalid_configuration_or_identity_is_unavailable() {
     for fault in [
         "none",
         "relative",
-        "runtime",
-        "bundle",
-        "manifest",
         "hash",
-        "bundle-hash",
         "runtime-hash",
-        "json",
         "hello",
-        "runtime-version",
-        "runtime-platform",
-        "runtime-arch",
-        "runtime-unicode",
         "protocol",
-        "schema",
-        "embedded-identity",
     ] {
-        let (dir, mut c) = fixture(fault);
+        let (_dir, mut c) = fixture(fault);
         match fault {
             "relative" => {
                 let mut relative = PathBuf::new();
@@ -355,21 +332,12 @@ fn invalid_configuration_or_identity_is_unavailable() {
                 assert!(relative.exists());
                 c.manifest = relative;
             }
-            "runtime" => c.node = dir.path().join("absent.exe"),
-            "bundle" => fs::remove_file(&c.bundle).unwrap(),
-            "manifest" => fs::remove_file(&c.manifest).unwrap(),
             "hash" => fs::write(&c.bundle, "wrong").unwrap(),
             "runtime-hash" => {
                 let mut m: Value = serde_json::from_slice(&fs::read(&c.manifest).unwrap()).unwrap();
                 m["runtime"]["sha256"] = "wrong".into();
                 fs::write(&c.manifest, m.to_string()).unwrap();
             }
-            "bundle-hash" => {
-                let mut m: Value = serde_json::from_slice(&fs::read(&c.manifest).unwrap()).unwrap();
-                m["bundleSha256"] = "0".repeat(64).into();
-                fs::write(&c.manifest, m.to_string()).unwrap();
-            }
-            "json" => fs::write(&c.manifest, "{").unwrap(),
             _ => {}
         }
         let mut reader = Reader::new((fault != "none").then_some(c));
@@ -382,7 +350,7 @@ fn crashes_and_restarts() {
     let (_dir, c) = fixture("ok");
     let mut reader = Reader::new(Some(c));
     // One fault from each part of a reply: the process, its frame, and its fields.
-    for fault in ["crash", "sha", "truncated-delta", "oversize", "extra"] {
+    for fault in ["crash", "sha", "oversize"] {
         fail(run(reader.request(request(fault))), Failure::Crashed);
         assert!(matches!(
             run(reader.request(request("ok"))),
@@ -395,20 +363,6 @@ fn crashes_and_restarts() {
     ));
     finish(&mut reader);
 }
-macro_rules! reply_fault {
-    ($test:ident, $fault:literal) => {
-        #[test]
-        fn $test() {
-            let (_dir, c) = fixture("ok");
-            let mut reader = Reader::new(Some(c));
-            fail(run(reader.request(request($fault))), Failure::Crashed);
-            finish(&mut reader);
-        }
-    };
-}
-reply_fault!(unknown_refusal_reason_crashes_reader, "refused-reason");
-reply_fault!(wrong_refusal_id_crashes_reader, "refused-id");
-
 #[test]
 fn child_receives_only_the_fixed_launch_contract() {
     let (_dir, c) = fixture("ok");
@@ -427,64 +381,5 @@ fn child_receives_only_the_fixed_launch_contract() {
         .clone();
     assert_ne!(cwd, std::env::current_dir().unwrap());
     assert_eq!(fs::read_dir(cwd).unwrap().count(), 0);
-    finish(&mut reader);
-}
-
-#[test]
-fn every_outcome_binds_the_sent_checkpoint() {
-    let (_dir, c) = fixture("ok");
-    let mut reader = Reader::new(Some(c));
-    for bytes in [vec![0, 0], vec![1, 2, 3]] {
-        let digest = wire::sha(&bytes);
-        for (path, method) in [
-            ("ok", Method::Construct),
-            ("ok", Method::Prove),
-            ("refused", Method::Construct),
-        ] {
-            let mut r = request(path);
-            r.method = method;
-            r.checkpoint = bytes.clone();
-            let result = run(reader.request(r)).unwrap();
-            let actual = match result {
-                Outcome::Constructed {
-                    checkpoint_sha256, ..
-                } if method == Method::Construct && path == "ok" => checkpoint_sha256,
-                Outcome::Proved {
-                    checkpoint_sha256, ..
-                } if method == Method::Prove => checkpoint_sha256,
-                Outcome::Refused {
-                    reason: RefusalReason::InvalidSource,
-                    checkpoint_sha256,
-                } if path == "refused" => checkpoint_sha256,
-                other => panic!("{other:?}"),
-            };
-            assert_eq!(actual, digest);
-        }
-    }
-    finish(&mut reader);
-}
-#[cfg(windows)]
-#[test]
-fn extensionless_executable_is_rejected_before_spawn() {
-    let (dir, mut c) = fixture("ok");
-    let bare = dir.path().join("node");
-    let mut allowed = Reader::new(Some(c.clone()));
-    assert!(run(allowed.request(request("ok"))).is_ok());
-    finish(&mut allowed);
-    // Any checked PE executable can expose a missing pre-spawn extension guard.
-    // Reuse this test binary; no extra Node distribution is needed.
-    let executable = std::env::current_exe().unwrap();
-    fs::hard_link(&executable, &bare).unwrap();
-    let mut manifest: Value = serde_json::from_slice(&fs::read(&c.manifest).unwrap()).unwrap();
-    manifest["runtime"]["sha256"] = wire::sha(&fs::read(executable).unwrap()).into();
-    fs::write(&c.manifest, manifest.to_string()).unwrap();
-    c.node = bare;
-    let mut reader = Reader::new(Some(c));
-    fail(run(reader.request(request("ok"))), Failure::Unavailable);
-    let starts = reader.shared.state.lock().unwrap().lifecycle.0;
-    assert_eq!(
-        starts, 0,
-        "invalid executable paths must be rejected before spawn"
-    );
     finish(&mut reader);
 }

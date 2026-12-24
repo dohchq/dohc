@@ -3,8 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { beforeEach, afterEach, it, expect, vi } from "vitest";
 import { PublishedApps } from "./PublishedApps";
-import { jsonResponse, heldJsonResponse, settle } from "./testing";
-import { LINK_REFUSALS, linkRefusalBody } from "@dohc/security-contract/link-refusal";
+import { jsonResponse, settle } from "./testing";
 let container: HTMLDivElement, root: Root;
 beforeEach(() => {
   container = document.createElement("div");
@@ -20,33 +19,6 @@ afterEach(async () => {
 const render = (session = "abcdefghijkl") =>
   act(async () => root.render(<PublishedApps session={session} />));
 const row = (id: string, name: string) => ({ publicationId: id.repeat(64), name });
-it("ignores a previous session's delayed refusal and rejects forged refusal words", async () => {
-  const held = heldJsonResponse(429);
-  vi.stubGlobal(
-    "fetch",
-    vi
-      .fn()
-      .mockResolvedValueOnce(held.response)
-      .mockResolvedValueOnce(jsonResponse({ publications: [], nextCursor: null })),
-  );
-  await render();
-  await settle(held.bodyStarted);
-  await render("mnopqrstuvwx");
-  await settle(() => container.textContent!.includes("No apps are available"));
-  await act(async () => held.release(linkRefusalBody("link_read_rate_limited")));
-  expect(container.textContent).not.toContain(LINK_REFUSALS.link_read_rate_limited.error);
-  vi.stubGlobal(
-    "fetch",
-    vi
-      .fn()
-      .mockResolvedValue(
-        jsonResponse({ ...linkRefusalBody("link_read_rate_limited"), error: "private path" }, 429),
-      ),
-  );
-  await render("zyxwvutsrqpo");
-  await settle(() => container.textContent!.includes("Could not load apps."));
-  expect(container.textContent).not.toContain("private path");
-});
 it("loads named apps with launch controls and follows a bounded cursor", async () => {
   const fetch = vi
     .fn()

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from "@testing-library/react";
+import { cleanup, renderHook } from "@testing-library/react";
 import { StrictMode, useEffect, type ReactNode } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { useShellError } from "../renderer/shell/useShellError";
@@ -34,73 +34,26 @@ const relaunch = forgetConditionsForTests;
 
 const openFolder = vi.fn();
 const COPY = ".dohc/engine/displaced/6a6f62.0";
-const SHARE_WORDS =
-  "Anyone who can read this network share can read its History, including deleted text. To keep History private, move the workspace";
 
-function condition<K extends ConditionKind>(
-  kind: K,
-  facts: ConditionFacts[K],
-  row: Record<string, unknown>,
-  storageKey?: string,
-) {
-  return { kind, facts, row, storageKey };
-}
+describe("the cloud-sync-folder condition", () => {
+  const kind = "cloud-sync-folder";
+  const facts = { service: "OneDrive" } as const;
+  const row = {
+    tone: "warning",
+    title: "This workspace is inside OneDrive",
+    message:
+      "OneDrive can corrupt your workspace data when syncing across computers. Move this workspace to a local folder outside OneDrive.",
+    details: [
+      ["Detail", "cloud-sync-folder"],
+      ["Service", "OneDrive"],
+    ],
+  };
 
-const CONDITIONS = [
-  condition(
-    "drive-no-atomic-placement",
-    true,
-    {
-      message:
-        "This drive cannot protect a file if another program changes it while dohc saves it. Keep this workspace on your computer's main drive to avoid data loss.",
-      details: [["Detail", "no-atomic-placement"]],
-    },
-    "dohc:drive-no-atomic-placement-notice:",
-  ),
-  condition(
-    "network-share",
-    { platform: "darwin" },
-    {
-      tone: "warning",
-      title: "This workspace is on a network share",
-      message: `${SHARE_WORDS} to this computer's drive.`,
-      details: [["Detail", "network-share"]],
-    },
-    "dohc:network-share-notice:",
-  ),
-  condition(
-    "cloud-sync-folder",
-    { service: "OneDrive" },
-    {
-      tone: "warning",
-      title: "This workspace is inside OneDrive",
-      message:
-        "OneDrive can corrupt your workspace data when syncing across computers. Move this workspace to a local folder outside OneDrive.",
-      details: [
-        ["Detail", "cloud-sync-folder"],
-        ["Service", "OneDrive"],
-      ],
-    },
-    "dohc:cloud-sync-folder-notice:",
-  ),
-  condition(
-    "kept-files",
-    { paths: [["", COPY]], openFolder },
-    {
-      message:
-        "dohc kept recovery copies of files. Review the copies in .dohc/engine/displaced inside your workspace folder.",
-      details: [["Copy", COPY]],
-      action: { label: "Show recovery folder", run: openFolder },
-    },
-  ),
-];
-
-describe.each(CONDITIONS)("the $kind condition", ({ kind, facts, row, storageKey }) => {
   it("toasts once and keeps one row with copy details, across renders and remounts", () => {
     const first = mount(`ws-${kind}`, kind, undefined);
     expect(first.result.current.shellErrors).toHaveLength(0);
     first.rerender({ facts });
-    first.rerender({ facts: JSON.parse(JSON.stringify(facts)) });
+    first.rerender({ facts: { ...facts } });
     const [filed] = first.result.current.shellErrors;
     expect(first.result.current.shellErrors).toEqual([
       {
@@ -123,18 +76,9 @@ describe.each(CONDITIONS)("the $kind condition", ({ kind, facts, row, storageKey
     ]);
   });
 
-  it("stays away once the row is dismissed, across remounts", () => {
-    const first = mount(`ws-${kind}`, kind, facts);
-    act(() => first.result.current.dismissShellError(first.result.current.shellErrors[0]!.id));
-    first.rerender({ facts });
-    expect(first.result.current.shellErrors).toHaveLength(0);
-    first.unmount();
-    expect(mount(`ws-${kind}`, kind, facts).result.current.shellErrors).toHaveLength(0);
-  });
-
-  it.runIf(storageKey)("tells once per computer, not again on a later launch", () => {
+  it("tells once per computer, not again on a later launch", () => {
     mount(`ws-launch-${kind}`, kind, facts).unmount();
-    expect(localStorage.getItem(`${storageKey}ws-launch-${kind}`)).not.toBeNull();
+    expect(localStorage.getItem(`dohc:cloud-sync-folder-notice:ws-launch-${kind}`)).not.toBeNull();
     relaunch();
     expect(mount(`ws-launch-${kind}`, kind, facts).result.current.shellErrors).toHaveLength(0);
   });

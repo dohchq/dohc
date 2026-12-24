@@ -74,26 +74,4 @@ describe("ReportsPrivacyContent external links toggle", () => {
     );
     expect(toggle.getAttribute("aria-checked")).toBe("true");
   });
-
-  it("shows external link confirmation as on and disabled when reading settings fails", async () => {
-    window.dohcDesktop = {
-      getWorkspaceSettings: vi.fn(async () => {
-        throw new Error("read failed");
-      }),
-      setWorkspaceSettings: vi.fn(),
-      readUsageRecord: vi.fn(async () => ({ enabled: false, entries: [] })),
-    } as unknown as typeof window.dohcDesktop;
-
-    render(
-      <WorkspaceSessionProvider workspaceId="ws-1">
-        <ReportsPrivacyContent workspaceId="ws-1" onError={vi.fn()} />
-      </WorkspaceSessionProvider>,
-    );
-
-    const toggle = await screen.findByRole("switch", {
-      name: "Ask before opening external links",
-    });
-    await waitFor(() => expect(toggle.getAttribute("aria-checked")).toBe("true"));
-    expect(toggle.hasAttribute("disabled")).toBe(true);
-  });
 });

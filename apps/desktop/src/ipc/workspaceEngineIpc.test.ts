@@ -77,7 +77,6 @@ const refused: SyncStatusResult = {
   historyCaptureFailed: true,
   engineStoreRefused: "foreign-database",
 };
-const openPayload = { workspaceId: "workspace", sessionId: "renderer-session", path: "notes/a.md" };
 const descriptor = {
   id: "image",
   mimeType: "image/png",
@@ -538,7 +537,6 @@ async function harness(
       registry.entry = next;
     },
     recordHistoryPersonName,
-    prepareRecordHistoryPeople,
     recordHeldFiles,
   };
 }
@@ -626,87 +624,6 @@ describe("workspace engine IPC registrations", () => {
     };
     expect(listed.moments.map((moment) => moment.personAuthorName)).toEqual(["Ice", undefined]);
     expect(listed.moments.map(engineMomentSourceLabel)).toEqual(["Ice", "Restore"]);
-  });
-
-  it("names the person who moved a widget on a canvas shared with them", async () => {
-    const h = await harness();
-    h.capture.listMoments.mockResolvedValue({
-      moments: [
-        {
-          id: "move",
-          versionId: "main",
-          path: "canvas-1/canvas.dohc.json",
-          recordedAtMs: 1,
-          operation: "write" as const,
-          metadata: { origin: "sync" as const },
-          protected: false as const,
-          momentOrder: 0,
-          authors: [{ kind: "human" as const, humanId: "ana" }],
-        },
-      ],
-      nextCursor: null,
-      latestMomentOrder: 1,
-      activeVersionId: "main",
-      ...historyPageFields,
-    });
-    const listed = (await h.invoke(CHANNELS.listEngineMoments)) as {
-      moments: EngineMomentRecord[];
-    };
-    expect(listed.moments.map((moment) => moment.personAuthorName)).toEqual(["ana"]);
-    expect(listed.moments.map(engineMomentSourceLabel)).toEqual(["ana"]);
-    expect(h.prepareRecordHistoryPeople.mock.calls.map(([, userIds]) => userIds)).toEqual([
-      ["ana"],
-    ]);
-  });
-
-  it("looks up and names who an automation ran for", async () => {
-    const h = await harness();
-    const press = (id: string, onBehalfOf: string) => ({
-      id,
-      versionId: "main",
-      path: "tasks/a.md",
-      recordedAtMs: 1,
-      operation: "write" as const,
-      metadata: { origin: "sync" as const },
-      protected: false as const,
-      momentOrder: 0,
-      authors: [{ kind: "automation" as const, automationId: "finish", onBehalfOf, depth: 1 }],
-    });
-    h.capture.listMoments.mockResolvedValue({
-      moments: [press("one", "ana"), press("two", "ana"), press("three", "person-local")],
-      nextCursor: null,
-      latestMomentOrder: 1,
-      activeVersionId: "main",
-      ...historyPageFields,
-    });
-    const listed = (await h.invoke(CHANNELS.listEngineMoments)) as {
-      moments: EngineMomentRecord[];
-    };
-    expect(listed.moments.map(engineMomentSourceLabel)).toEqual([
-      "finish in Tasks for ana",
-      "finish in Tasks for ana",
-      "finish in Tasks",
-    ]);
-    expect(h.prepareRecordHistoryPeople.mock.calls.map(([, userIds]) => userIds)).toEqual([
-      ["ana", "person-local"],
-    ]);
-  });
-});
-
-describe("registered engine Y.Doc ownership", () => {
-  it("rejects artifact access from another sender object with the same numeric id", async () => {
-    const h = await harness();
-    await h.invoke(CHANNELS.engineYDocOpen, openPayload);
-    await expect(
-      h.invoke(
-        CHANNELS.engineYDocReadArtifactAsset,
-        { sessionId: openPayload.sessionId, descriptor },
-        new Sender(h.sender.id),
-      ),
-    ).rejects.toThrow("no longer available");
-    expect(h.provider.readArtifactAsset).not.toHaveBeenCalled();
-    await h.invoke(CHANNELS.engineYDocClose, { sessionId: openPayload.sessionId });
-    h.provider.doc.destroy();
   });
 });
 

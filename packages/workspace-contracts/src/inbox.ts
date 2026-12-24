@@ -158,7 +158,7 @@ export function safeInboxSlug(seed: string, fallback = "item", maxChars = 60): s
   return slug;
 }
 
-export function safeCodeFence(
+function safeCodeFence(
   content: string,
   info = "",
   options?: { readonly preserveVerbatim?: boolean },

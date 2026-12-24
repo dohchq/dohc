@@ -369,19 +369,6 @@ impl YdocSession {
             && self.path == binding.current_path
             && self.lineage_claim_id.as_deref() == Some(binding.lineage_claim_id.as_str())
     }
-
-    /// Whether the queued author settle is held until the session's inputs
-    /// change.
-    #[cfg(test)]
-    pub(super) fn author_settlement_held(&self) -> bool {
-        self.author_settlement.held
-    }
-
-    /// Whether no queued author settle is running or waiting to retry.
-    #[cfg(test)]
-    pub(super) fn author_settlement_idle(&self) -> bool {
-        !self.author_settlement.queued && self.author_settlement.retry_after.is_none()
-    }
 }
 
 #[derive(Clone)]

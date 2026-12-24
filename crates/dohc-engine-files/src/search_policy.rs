@@ -24,7 +24,8 @@
 //! Reserved names share the capture floor's Unicode folding on every host.
 //! On-disk trailing aliases remain platform-specific.
 
-use crate::floor::{has_ignored_segment, normalize_segment};
+use crate::floor::{ENGINE_STORAGE_SEGMENT, fold_segment, has_ignored_segment, normalize_segment};
+use crate::folder_names::folder_key;
 use std::path::Path;
 
 /// The desktop policy reader's cap (`MAX_WORKSPACE_SETTINGS_FILE_BYTES`, 256
@@ -278,6 +279,20 @@ pub fn policy_glob_matches(pattern: &str, path: &str) -> bool {
     pattern_segments.iter().enumerate().all(|(index, segment)| {
         segment_matches(segment, path_segments.get(index).copied().unwrap_or(""))
     })
+}
+
+/// A validated policy glob for paths folded by [`folder_key`]. Ports
+/// `foldPolicyPath` (`effectivePolicy.ts`).
+pub fn fold_policy_glob(pattern: &str) -> String {
+    // Folding joins an accent to the letter before it, never to a `*`.
+    let folded: Vec<String> = pattern
+        .split('/')
+        .map(|segment| {
+            let parts: Vec<String> = segment.split('*').map(fold_segment).collect();
+            parts.join("*")
+        })
+        .collect();
+    folded.join("/")
 }
 
 /// The rest of a validated policy glob below `folder`, if it can match anything
@@ -622,9 +637,60 @@ pub struct SearchPolicySnapshot {
     pub files_policy: Option<Vec<FilesPolicyRule>>,
     pub visibility_policy: Option<Vec<VisibilityPolicyRule>>,
     pub diagnostics: Vec<PolicyDiagnostic>,
+    /// The same rules for folded paths, on a disk that ignores case.
+    folded: Option<FoldedRules>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FoldedRules {
+    files: Option<Vec<FilesPolicyRule>>,
+    visibility: Option<Vec<VisibilityPolicyRule>>,
 }
 
 impl SearchPolicySnapshot {
+    /// Apply these rules under every spelling of a name, as a disk that ignores
+    /// case does.
+    pub fn ignoring_case(mut self) -> Self {
+        let files = self.files_policy.as_ref().map(|rules| {
+            let fold = |rule: &FilesPolicyRule| FilesPolicyRule {
+                path: fold_policy_glob(&rule.path),
+                ..rule.clone()
+            };
+            rules.iter().map(fold).collect()
+        });
+        let visibility = self.visibility_policy.as_ref().map(|rules| {
+            let fold = |rule: &VisibilityPolicyRule| VisibilityPolicyRule {
+                path: fold_policy_glob(&rule.path),
+                ..rule.clone()
+            };
+            rules.iter().map(fold).collect()
+        });
+        self.folded = Some(FoldedRules { files, visibility });
+        self
+    }
+
+    /// Whether the rules let dohc start to keep the file at `path`, which
+    /// History doesn't have yet. On a disk that ignores case a rule applies
+    /// under every spelling of a name. A file History has keeps to
+    /// [`resolve_effective_policy`], so another spelling never takes it out.
+    /// The path floor isn't consulted.
+    pub fn admits_new_file(&self, path: &str) -> bool {
+        let tracked = |path: &str, rules: &Option<Vec<FilesPolicyRule>>| {
+            let mut last_first = rules.iter().flatten().rev();
+            last_first
+                .find_map(|rule| {
+                    rule.tracked
+                        .filter(|_| policy_glob_matches(&rule.path, path))
+                })
+                .unwrap_or(true)
+        };
+        tracked(path, &self.files_policy)
+            && self
+                .folded
+                .as_ref()
+                .is_none_or(|folded| tracked(&folder_key(path), &folded.files))
+    }
+
     /// Capture cannot interpret the user's narrowing rules yet.
     pub fn holds_file_capture(&self) -> bool {
         self.diagnostics.iter().any(|diagnostic| {
@@ -661,6 +727,7 @@ impl SearchPolicySnapshot {
             files_policy: Some(files.collect()),
             visibility_policy: Some(visibility.collect()),
             diagnostics: Vec::new(),
+            folded: None,
         }
     }
 
@@ -767,13 +834,29 @@ pub fn read_engine_search_policy(root_dir: &Path) -> SearchPolicySnapshot {
         PolicyRead::Rules(rules) => snapshot.visibility_policy = rules,
         PolicyRead::Broken(diag) => snapshot.diagnostics.push(diag),
     }
+    let has_rules = snapshot.files_policy.is_some() || snapshot.visibility_policy.is_some();
+    if has_rules && ignores_case(root_dir) {
+        return snapshot.ignoring_case();
+    }
     snapshot
+}
+
+/// Whether the disk ignores case, asked of the folder the rules are in. When it
+/// can't say, the rules apply as if it does.
+fn ignores_case(root_dir: &Path) -> bool {
+    let other = ENGINE_STORAGE_SEGMENT.to_ascii_uppercase();
+    let stored = |name: &str| crate::reconcile::disk_spelling(root_dir, name);
+    match (stored(ENGINE_STORAGE_SEGMENT), stored(&other)) {
+        (Ok(stored), Ok(other)) => stored.is_some() && stored == other,
+        _ => true,
+    }
 }
 
 /// Whether `path` is search-indexed under `policy`. Ports `pathIsSearchIndexed`:
 /// a degraded policy fails closed (`false`); otherwise the
 /// path must be tracked and searchable and not hidden (the stricter answer of
-/// `files.toml` and `visibility.toml` wins).
+/// `files.toml` and `visibility.toml` wins, and on a disk that ignores case the
+/// stricter answer for any spelling of the path).
 pub fn path_is_search_indexed(policy: &SearchPolicySnapshot, path: &str) -> bool {
     if policy.is_degraded() {
         return false;
@@ -783,7 +866,19 @@ pub fn path_is_search_indexed(policy: &SearchPolicySnapshot, path: &str) -> bool
         policy.files_policy.as_deref(),
         policy.visibility_policy.as_deref(),
     );
-    resolved.tracked && resolved.searchable && resolved.visibility != Visibility::Hidden
+    let shown =
+        |rules: &EffectivePolicy| rules.searchable && rules.visibility != Visibility::Hidden;
+    // Only `path` itself says whether the file is tracked: what search has,
+    // History has.
+    resolved.tracked
+        && shown(&resolved)
+        && policy.folded.as_ref().is_none_or(|folded| {
+            shown(&resolve_effective_policy(
+                &folder_key(path),
+                folded.files.as_deref(),
+                folded.visibility.as_deref(),
+            ))
+        })
 }
 
 #[cfg(test)]
@@ -903,6 +998,59 @@ mod tests {
     }
 
     #[test]
+    fn a_rule_applies_to_a_new_file_under_any_spelling() {
+        let policy = |rules: &str, ignoring_case: bool| {
+            let policy = SearchPolicySnapshot {
+                files_policy: Some(parse_files_policy(rules).expect("files rules")),
+                ..SearchPolicySnapshot::default()
+            };
+            if ignoring_case {
+                policy.ignoring_case()
+            } else {
+                policy
+            }
+        };
+        let out = "[[rule]]\npath = \"docs/private/**\"\ntracked = false\n";
+        for (ignoring_case, path, admitted) in [
+            (true, "docs/private/a.md", false),
+            (true, "Docs/private/a.md", false),
+            (true, "docs/PRIVATE/a.md", false),
+            (true, "docs/open/a.md", true),
+            (false, "docs/private/a.md", false),
+            (false, "Docs/private/a.md", true),
+        ] {
+            let policy = policy(out, ignoring_case);
+            assert_eq!(policy.admits_new_file(path), admitted, "{path}");
+        }
+        // A rule that tracks some files never lets in more under another
+        // spelling than it does as written.
+        let only = "[[rule]]\npath = \"**\"\ntracked = false\n\
+                    [[rule]]\npath = \"Notes/**\"\ntracked = true\n";
+        assert!(policy(only, true).admits_new_file("Notes/a.md"));
+        assert!(!policy(only, true).admits_new_file("notes/a.md"));
+    }
+
+    #[test]
+    fn search_leaves_a_file_out_under_any_spelling() {
+        for (files, visibility) in [
+            ("searchable = false", None),
+            ("", Some("visibility = \"hidden\"")),
+        ] {
+            let rule = |line: &str| format!("[[rule]]\npath = \"docs/private/**\"\n{line}\n");
+            let policy = SearchPolicySnapshot {
+                files_policy: Some(parse_files_policy(&rule(files)).expect("files rule")),
+                visibility_policy: visibility
+                    .map(|line| parse_visibility_policy(&rule(line)).expect("rule")),
+                ..SearchPolicySnapshot::default()
+            };
+            assert!(path_is_search_indexed(&policy, "Docs/private/a.md"));
+            let policy = policy.ignoring_case();
+            assert!(!path_is_search_indexed(&policy, "Docs/private/a.md"));
+            assert!(path_is_search_indexed(&policy, "Docs/a.md"));
+        }
+    }
+
+    #[test]
     fn degraded_policy_fails_closed() {
         let snapshot = SearchPolicySnapshot {
             files_policy: None,
@@ -912,6 +1060,7 @@ mod tests {
                 reason: DiagnosticReason::Invalid,
                 detail: "boom".to_owned(),
             }],
+            ..SearchPolicySnapshot::default()
         };
         // Even a plainly-tracked path is not indexed while degraded.
         assert!(!path_is_search_indexed(&snapshot, "notes/plan.md"));

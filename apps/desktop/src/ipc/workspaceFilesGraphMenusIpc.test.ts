@@ -361,6 +361,11 @@ describe("registered workspace file handlers", () => {
       "Preview stopped because this window changed workspaces.",
     ],
     [
+      "fileTokens",
+      { paths: ["notes.md"] },
+      "File check stopped because this window changed workspaces.",
+    ],
+    [
       "openFileExternally",
       { relativePath: "notes.md" },
       "External file open stopped because this window changed workspaces.",

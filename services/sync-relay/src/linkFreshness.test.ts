@@ -38,10 +38,18 @@ const CANVAS = "canvas-00000000-0000-4000-8000-000000000001";
 function memoryLog(pageSize = PAGE) {
   const rows: SyncRelayLogRow[] = [];
   const lists = new Map<string, string[]>();
+  /** Rows the relay applied as another change than the one they say, by sequence. */
+  const applied = new Map<number, Pick<Row, "payloadJson">>();
   let read = 0;
   const storage = {
     readShareTx: (run) => run(),
     canvasListFolders: (workspaceId) => [...(lists.get(workspaceId) ?? [])],
+    largeFiles: {
+      asApplied: <Row extends { relaySeq: number }>(row: Row) => ({
+        ...row,
+        ...applied.get(row.relaySeq),
+      }),
+    } as Storage["largeFiles"],
     fetchLogPageDescending: ({ workspaceId, afterRelaySeq, beforeRelaySeq, limit }) => {
       const page = rows
         .filter(
@@ -59,6 +67,7 @@ function memoryLog(pageSize = PAGE) {
   return {
     rows,
     lists,
+    applied,
     storage,
     /** Rows fetched since the last call. */
     rowsRead: () => {
@@ -129,6 +138,16 @@ describe("what a link remembers about the log", () => {
     expect(log.rowsRead()).toBe(1);
     const newer = log.append({ workspaceId: "w", ...rename("docs/a.md", "private/a.md") });
     expect(read()).toEqual(known(newer));
+  });
+
+  it("dates a change as the relay applied it, not as its row says", () => {
+    const log = memoryLog();
+    const read = () => log.queries().newestFilteredOpFreshness("w", () => docs, 0);
+    const first = log.append({ workspaceId: "w", ...write("docs/a.mov") });
+    const answer = log.append({ workspaceId: "w", ...write("private/b.mov") });
+    expect(read()).toEqual(known(first));
+    log.applied.set(answer, write("docs/a.mov"));
+    expect(read()).toEqual(known(answer));
   });
 
   it("stays unknown past the page budget without reading those rows again", () => {

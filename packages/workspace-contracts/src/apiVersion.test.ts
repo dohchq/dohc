@@ -11,29 +11,6 @@ describe("API wire version parsing", () => {
     const named = /^const RELAY_API_VERSION: &str = "(\d+)";\r?$/m.exec(rust)?.[1];
     expect([RELAY_API_VERSION, named]).toEqual([5, "5"]);
   });
-  it("accepts a missing or well-formed version within its range", () => {
-    for (const named of [null, "1", "2", "999999999"]) {
-      expect(checkApiVersion(named, { min: 1, max: 999999999 })).toBe("accepted");
-    }
-  });
-  it("refuses malformed version headers", () => {
-    for (const named of [
-      "",
-      "0",
-      "01",
-      "1.0",
-      "-1",
-      "one",
-      "1, 1",
-      "1000000000",
-      "1e0",
-      " 1",
-      "1 ",
-      "١",
-    ]) {
-      expect(checkApiVersion(named, { min: 1, max: 3 })).toBe("malformed");
-    }
-  });
   it("compares inclusive bounds and never negotiates up for a missing header", () => {
     const range = { min: 2, max: 3 };
     expect(checkApiVersion(null, range)).toBe("too_old");

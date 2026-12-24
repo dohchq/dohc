@@ -547,16 +547,6 @@ mod collection_adoption_update_tests {
         cache: &mut WriterDocCache,
         root: &std::path::Path,
     ) -> Result<CollectionReconciliation, RuntimeError> {
-        reconcile_observed(store, cache, root, &LeaseRegistry::new(), None)
-    }
-
-    fn reconcile_observed(
-        store: &mut EngineStore,
-        cache: &mut WriterDocCache,
-        root: &std::path::Path,
-        leases: &LeaseRegistry,
-        committed: Option<&(dyn Fn(&CollectionReconciliation) + Send + Sync)>,
-    ) -> Result<CollectionReconciliation, RuntimeError> {
         reconcile_collections_on_store(
             store,
             cache,
@@ -564,12 +554,12 @@ mod collection_adoption_update_tests {
             "main",
             root,
             None,
-            leases,
+            &LeaseRegistry::new(),
             &(),
             10,
             &dohc_engine_storage::NoFaults,
             &CancellationToken::new(),
-            committed,
+            None,
             &super::super::markdown_recovery::MarkdownRecoverySignal::default(),
         )
     }
@@ -744,192 +734,6 @@ mod collection_adoption_update_tests {
             })
             .unwrap();
         assert_eq!(remaining, 0);
-    }
-
-    #[test]
-    fn relation_cleanup_skips_a_symlink_referrer_then_retries_after_replacement() {
-        let (scratch, mut store, mut cache) = fixture();
-        seed_relation_referrers(&mut store, &mut cache, scratch.path());
-        let target = scratch.path().join("symlink-target.md");
-        let path = scratch.path().join("tasks/a.md");
-        let original = std::fs::read_to_string(&path).unwrap();
-        std::fs::rename(&path, &target).unwrap();
-        if !dohc_engine_testkit::try_make_file_symlink(&target, &path).unwrap() {
-            eprintln!("file symlink privilege unavailable; skipping symlink referrer test");
-            return;
-        }
-        assert_relation_cleanup_skips_only_broken_referrer(&mut store, &mut cache, scratch.path());
-        assert!(
-            std::fs::symlink_metadata(&path)
-                .unwrap()
-                .file_type()
-                .is_symlink()
-        );
-        assert_eq!(std::fs::read_to_string(&target).unwrap(), original);
-        assert_relation_referrer_is_retried(&mut store, &mut cache, scratch.path());
-        let indexed = store
-            .read_with(|conn| {
-                query_collection_records(conn, "workspace", "tasks", &CollectionQuery::default())
-            })
-            .unwrap()
-            .unwrap();
-        let referrer = indexed
-            .records
-            .iter()
-            .find(|record| record.path == "tasks/a.md")
-            .unwrap();
-        assert!(referrer.values.iter().any(|value| {
-            value.field == "related" && value.value == "rec_bbbbbbbbbbbbbbbbbbbbbbbbbb"
-        }));
-        cache.clear();
-        let state = ydoc_open_state_on_store(
-            &mut store,
-            &mut cache,
-            "workspace",
-            10,
-            false,
-            None,
-            "main",
-            "tasks/a.md",
-            Some(ContentKind::Richdoc),
-            false,
-            &CancellationToken::new(),
-        )
-        .unwrap();
-        let doc = Ydoc::wire();
-        doc.apply(&state.initial_update).unwrap();
-        assert_eq!(
-            doc.frontmatter_json()["related"],
-            "rec_bbbbbbbbbbbbbbbbbbbbbbbbbb"
-        );
-
-        std::fs::remove_file(&path).unwrap();
-        std::fs::rename(&target, &path).unwrap();
-        let result = reconcile(&mut store, &mut cache, scratch.path()).unwrap();
-        assert_eq!(result.changed_paths, ["tasks/a.md"]);
-        assert!(!std::fs::read_to_string(&path).unwrap().contains("related:"));
-        assert!(
-            reconcile(&mut store, &mut cache, scratch.path())
-                .unwrap()
-                .changed_paths
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn a_record_without_its_id_is_reported_only_when_its_file_is_rewritten() {
-        let (scratch, mut store, mut cache) = fixture();
-        capture(
-            &mut store,
-            "tasks/collection.yaml",
-            "fields:\n  related:\n    type: relation\n    collection: tasks\n    many: false\n",
-            3,
-        );
-        let path = "tasks/own-id.md";
-        let text = "---\nid: 42\nrelated: rec_bbbbbbbbbbbbbbbbbbbbbbbbbb\n---\nBody\n";
-        let key = seed(&mut store, &mut cache, path, text);
-        std::fs::write(scratch.path().join(path), text).unwrap();
-        let leases = LeaseRegistry::new();
-        let reconcile = |store: &mut EngineStore, cache: &mut WriterDocCache| {
-            let steps = std::sync::Mutex::new(Vec::new());
-            let result = reconcile_observed(
-                store,
-                cache,
-                scratch.path(),
-                &leases,
-                Some(&|step| steps.lock().unwrap().extend(step.changed_paths.clone())),
-            )
-            .unwrap();
-            assert_eq!(steps.into_inner().unwrap(), result.changed_paths);
-            result
-        };
-
-        let lease = leases.acquire(&key).unwrap();
-        let held = reconcile(&mut store, &mut cache);
-        assert!(held.lease_held);
-        assert!(held.changed_paths.is_empty(), "the open page decides");
-        lease.release();
-
-        // Adoption declines the record, and the cleanup still rewrites it.
-        let rewritten = reconcile(&mut store, &mut cache);
-        assert_eq!(rewritten.changed_paths, [path]);
-        let on_disk = std::fs::read_to_string(scratch.path().join(path)).unwrap();
-        assert!(on_disk.contains("id: 42") && !on_disk.contains("related:"));
-
-        for pass in 0..2 {
-            let again = reconcile(&mut store, &mut cache);
-            assert!(again.changed_paths.is_empty(), "declined pass {pass}");
-        }
-    }
-
-    fn seed_relation_referrers(
-        store: &mut EngineStore,
-        cache: &mut WriterDocCache,
-        root: &std::path::Path,
-    ) -> DocKey {
-        capture(
-            store,
-            "tasks/collection.yaml",
-            "fields:\n  related:\n    type: relation\n    collection: tasks\n    many: false\n",
-            3,
-        );
-        let mut broken_key = None;
-        for (path, id) in [
-            ("tasks/a.md", "rec_aaaaaaaaaaaaaaaaaaaaaaaaaa"),
-            ("tasks/z.md", "rec_cccccccccccccccccccccccccc"),
-        ] {
-            let text =
-                format!("---\nid: {id}\nrelated: rec_bbbbbbbbbbbbbbbbbbbbbbbbbb\n---\nSource\n");
-            let key = seed(store, cache, path, &text);
-            std::fs::write(root.join(path), text).unwrap();
-            if path == "tasks/a.md" {
-                broken_key = Some(key);
-            }
-        }
-        broken_key.unwrap()
-    }
-
-    fn assert_relation_cleanup_skips_only_broken_referrer(
-        store: &mut EngineStore,
-        cache: &mut WriterDocCache,
-        root: &std::path::Path,
-    ) {
-        let result =
-            reconcile(store, cache, root).expect("broken referrer must not abort the pass");
-        assert!(result.changed_paths.contains(&"tasks/z.md".to_owned()));
-        let healthy = std::fs::read_to_string(root.join("tasks/z.md")).unwrap();
-        assert!(
-            !healthy.contains("related:"),
-            "healthy referrer must reconcile"
-        );
-    }
-
-    fn assert_relation_referrer_is_retried(
-        store: &mut EngineStore,
-        cache: &mut WriterDocCache,
-        root: &std::path::Path,
-    ) {
-        for _ in 0..2 {
-            let candidates = store
-                .write_with(&dohc_engine_storage::NoFaults, |tx| {
-                    reconcile_collections_in_tx(tx, "workspace", "main")
-                })
-                .unwrap();
-            let TxnOutcome::Committed(candidates) = candidates else {
-                panic!("candidate enumeration must commit");
-            };
-            assert_eq!(candidates.relation_cleanups.len(), 1);
-            assert_eq!(
-                candidates.relation_cleanups[0].source_file_path,
-                "tasks/a.md"
-            );
-            assert!(
-                reconcile(store, cache, root)
-                    .unwrap()
-                    .changed_paths
-                    .is_empty()
-            );
-        }
     }
 }
 

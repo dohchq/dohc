@@ -32,9 +32,14 @@ import {
   parseAppCollectionCreateRequest,
 } from "@dohc/security-contract/app-publication";
 import { isAppCollectionPageRequest } from "@dohc/security-contract/app-collection-checks";
-import { appViewLimitError, encodeTransactionalRecordKey } from "../ipc/bridgeContract";
+import {
+  appViewLimitError,
+  encodeTransactionalRecordKey,
+  type AppData,
+} from "../ipc/bridgeContract";
 import { palette } from "../renderer/tokens";
 import { trackInternalLoopbackServer } from "../security/internalLoopbackPorts";
+import { appFilesDigest, watchedRequest, type CollectionFile } from "./appData";
 import type { WorkArrival } from "./workSummaryStore";
 const BULK_INVOKE_REPLY_BYTES = APP_BACKEND_BULK_LIMITS.resultBytes + 4096;
 export type LocalAppAction = "invoke" | "query" | "upload" | "attempt" | "list" | "create";
@@ -69,6 +74,19 @@ export interface LocalAppLaunchBackend {
     activated?: boolean,
     visitor?: AppPreviewVisitor,
   ): Promise<unknown>;
+  /** The Collection a named operation reaches, and whether it only reads. Null when it isn't approved. */
+  operation?(
+    publicationId: string,
+    authorityRevision: number,
+    name: string,
+    dataset: string | undefined,
+  ): { dataset: string; readOnly: boolean } | null;
+  /** Every record file in the app's document Collection. */
+  collectionFiles?(
+    publicationId: string,
+    authorityRevision: number,
+    signal: AbortSignal | undefined,
+  ): Promise<CollectionFile[]>;
   external?(
     publicationId: string,
     input: { authorityRevision: number; operation: string; input: unknown },
@@ -128,6 +146,8 @@ export type AppLaunchActions = {
   onNotice?(notice: AppNotice): void;
   /** The app's frame showed nothing after an uncaught error, which `message` names. */
   onCrash?(message: string): void;
+  /** What the app read and wrote, as hashes and revision numbers, for its widget to compare. */
+  onData?(data: AppData): void;
   /** The app's sign-in and sign-out switch the tab to the other visitor. */
   visitor?: AppPreviewVisitor & { switchTo(signedIn: boolean): boolean };
   beginOpenCollection?(): ((target: AppCollectionTarget) => boolean) | undefined;
@@ -390,6 +410,10 @@ export async function createLocalAppLaunchHost(options: {
         const approved = options.backend.browserPublication(publicationId);
         const { authorityRevision } = approved;
         const files = launchOptions?.files ?? approved.files;
+        const onData = launchOptions?.keepAlive ? launchOptions.onData : undefined;
+        const requestData = onData
+          ? watchedRequest(options.backend, onData)
+          : options.backend.request.bind(options.backend);
         const checkSignal = AbortSignal.any([
           signal,
           options.lifetime,
@@ -570,6 +594,8 @@ export async function createLocalAppLaunchHost(options: {
                 current();
               }
               const arrivals = read(after);
+              if (arrivals)
+                onData?.({ kind: "work", id: Math.max(0, ...arrivals.map(({ id }) => id)) });
               return arrivals ? { on: true, arrivals } : { on: false };
             };
           if (beginOpenAccess) host.openAccess = () => beginOpenAccess()?.() ?? false;
@@ -921,7 +947,7 @@ export async function createLocalAppLaunchHost(options: {
               const bytes = await readBinary(request, input.byteLength, activeSignal, renew);
               renew(90_000 + Math.ceil(input.byteLength / 131.072));
               if (bytes.byteLength !== input.byteLength) return reply(response, 400);
-              const uploaded = await options.backend.request(
+              const uploaded = await requestData(
                 publicationId,
                 "upload",
                 { ...input, bytes },
@@ -966,7 +992,7 @@ export async function createLocalAppLaunchHost(options: {
             ) {
               if (!isAppCollectionPageRequest(row.limit, row.afterPath))
                 return reply(response, 400);
-              result = await options.backend.request(
+              result = await requestData(
                 publicationId,
                 "list",
                 {
@@ -987,7 +1013,7 @@ export async function createLocalAppLaunchHost(options: {
                 idempotencyKey: row.idempotencyKey,
                 fields: row.fields,
               });
-              result = await options.backend.request(
+              result = await requestData(
                 publicationId,
                 "create",
                 input,
@@ -1006,7 +1032,7 @@ export async function createLocalAppLaunchHost(options: {
                 input: {},
                 ...(Object.hasOwn(row, "dataset") ? { dataset: row.dataset } : {}),
               });
-              result = await options.backend.request(
+              result = await requestData(
                 publicationId,
                 "attempt",
                 {
@@ -1030,7 +1056,7 @@ export async function createLocalAppLaunchHost(options: {
               if (Object.hasOwn(row, "readOnly") && row.readOnly !== true)
                 return reply(response, 400);
               // Every backend parses an invoke's whole request before it acts, so its input is walked once.
-              result = await options.backend.request(
+              result = await requestData(
                 publicationId,
                 row.readOnly === true ? "query" : "invoke",
                 {
@@ -1274,6 +1300,7 @@ export async function createLocalAppLaunchHost(options: {
             await stop();
             throw Error("The local app session ended.");
           }
+          onData?.({ kind: "files", digest: appFilesDigest(files) });
           return {
             url: origin + "/bootstrap#" + (dev ? proof : handoff),
             ended: ended.signal,

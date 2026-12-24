@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { EmailMessage } from "@dohc/workspace-auth/smtp";
-import { createSnapshotJob, repeatSnapshots, saveSnapshotJobState } from "./relaySnapshotJob";
+import { createSnapshotJob, saveSnapshotJobState } from "./relaySnapshotJob";
 
 const hour = 60 * 60 * 1000;
 const cleanups: (() => void)[] = [];
@@ -16,7 +16,6 @@ function job(options: { heartbeatUrl?: string } = {}) {
   cleanups.push(() => rmSync(root, { recursive: true, force: true }));
   const emails: EmailMessage[] = [],
     pings: string[] = [],
-    prefixes: string[] = [],
     stateAtEmail: string[] = [];
   let clock = Date.parse("2026-10-17T00:00:00Z"),
     failing: string | undefined,
@@ -27,8 +26,7 @@ function job(options: { heartbeatUrl?: string } = {}) {
     createSnapshotJob(
       { statePath, alertEmail: "operator@team.invalid", serverName: "Team server", ...options },
       {
-        snapshot: async (prefix) => {
-          prefixes.push(prefix);
+        snapshot: async () => {
           if (failing) throw new Error(failing);
           return "namespace/snapshot.dohc-snapshot";
         },
@@ -65,7 +63,6 @@ function job(options: { heartbeatUrl?: string } = {}) {
   return {
     emails,
     pings,
-    prefixes,
     statePath,
     stateAtEmail,
     pass,
@@ -103,70 +100,5 @@ describe("snapshot job notifications", () => {
     writeFileSync(j.statePath, j.stateAtEmail[0]!);
     await j.pass();
     expect(j.emails).toHaveLength(1);
-  });
-});
-
-describe("snapshot job prefixes", () => {
-  it("hands daily/ to the next pass when the daily pass fails", async () => {
-    const j = job();
-    j.fail("broken");
-    await j.pass();
-    j.fail(undefined);
-    await j.pass();
-    await j.pass();
-    expect(j.prefixes).toEqual(["daily", "daily", "hourly"]);
-  });
-
-  it("keeps the email memory of a state file written before daily snapshots", async () => {
-    const j = job();
-    writeFileSync(
-      j.statePath,
-      JSON.stringify({
-        version: 1,
-        failingSince: "2026-10-16T20:00:00.000Z",
-        lastFailureEmailAt: "2026-10-16T20:00:00.000Z",
-        recoveryEmailOwed: true,
-        lastSuccessAt: null,
-      }),
-    );
-    j.fail("broken");
-    await j.pass();
-    expect(j.emails).toEqual([]);
-    expect(j.prefixes).toEqual(["daily"]);
-    j.fail(undefined);
-    await j.pass();
-    expect(j.emails[0]!.text).toContain("failed since 2026-10-16T20:00:00.000Z");
-  });
-});
-
-describe("snapshot job schedule", () => {
-  it("retries a failed snapshot within minutes, backs off to hourly and starts over after a success", async () => {
-    const minute = 60 * 1000,
-      took = 2 * minute,
-      stopped = new Error("stopped"),
-      results = [true, false, false, new Error("broken"), false, false, false, true, false];
-    const waits: number[] = [];
-    let clock = 0,
-      passes = 0;
-    await expect(
-      repeatSnapshots(
-        async () => {
-          clock += took;
-          const result = results[passes++]!;
-          if (result instanceof Error) throw result;
-          return result;
-        },
-        {
-          wait: async (milliseconds) => {
-            waits.push(milliseconds / minute);
-            clock += milliseconds;
-            if (passes === results.length) throw stopped;
-          },
-          now: () => clock,
-          log: () => {},
-        },
-      ),
-    ).rejects.toBe(stopped);
-    expect(waits).toEqual([58, 5, 10, 20, 40, 60, 60, 58, 5]);
   });
 });

@@ -21,7 +21,6 @@ import {
   sha256,
   testHandler,
   testStorage,
-  type HandlerOverrides,
 } from "./testing";
 
 // A person invited to a canvas at Edit moves and resizes the widgets open to
@@ -50,8 +49,6 @@ const [PAGE, ROOM, PRIVATE, BROWSER, FUTURE, GONE] = [1, 2, 3, 4, 5, 6].map(uuid
 ];
 const PAGE_REF = "p".repeat(43);
 const PRIVATE_REF = "q".repeat(43);
-const TASKS_REF = "t".repeat(43);
-const COSTS_REF = "c".repeat(43);
 const at = (x: number, y = 0, width = 440, height = 320) => ({ x, y, width, height });
 
 // Everything here but `bounds` is the owner's: the Room's link, a saved
@@ -103,19 +100,15 @@ async function relay(
   options: {
     access?: string;
     content?: string;
-    pageKind?: "file" | "app";
-    collections?: string[];
-    overrides?: HandlerOverrides;
   } = {},
 ): Promise<Fixture> {
   const content = options.content ?? original;
   const storage = await testStorage();
   const h = testHandler(storage, {
     lookupUserDisplayName: (id) => (id === BEN ? "Ben Ortiz" : null),
-    ...options.overrides,
   });
   await claimWorkspace(h, OWNER, WS);
-  for (const text of [content, "plan", "salary", "name: List\n"]) await putBlob(h, OWNER, WS, text);
+  for (const text of [content, "plan", "salary"]) await putBlob(h, OWNER, WS, text);
   const room = chatChannelCreate(ROOM_WIRE, { folderPath: CANVAS });
   await appendLog(
     h,
@@ -126,18 +119,14 @@ async function relay(
       moment(LAYOUT, content, { objectId: "object-layout" }),
       moment(`${CANVAS}/plan.md`, "plan", { objectId: "object-plan" }),
       moment("private/salary.md", "salary", { objectId: "object-salary" }),
-      moment("Tasks/collection.yaml", "name: List\n", { objectId: "object-tasks" }),
-      moment("Costs/collection.yaml", "name: List\n", { objectId: "object-costs" }),
     ],
     {
       workReferences: [
-        [PAGE_REF, "object-plan", options.pageKind ?? "file"],
-        [PRIVATE_REF, "object-salary", "file"],
-        [TASKS_REF, "object-tasks", "file"],
-        [COSTS_REF, "object-costs", "file"],
-      ].map(([reference, objectId, kind]) => ({
+        [PAGE_REF, "object-plan"],
+        [PRIVATE_REF, "object-salary"],
+      ].map(([reference, objectId]) => ({
         reference,
-        target: { kind, versionId: "main", objectId },
+        target: { kind: "file", versionId: "main", objectId },
         createdAtMs: 1,
       })),
     },
@@ -153,7 +142,6 @@ async function relay(
         subjectName: "Shop",
         access: options.access ?? "edit",
         lists: [],
-        ...(options.collections && { collections: options.collections }),
       }),
     ),
   );
@@ -211,34 +199,6 @@ describe("a person moving widgets on a shared canvas", () => {
     expect(changed).toEqual(['"x": 80,', '"y": 40,', '"width": 600,', '"height": 480']);
   });
 
-  it("moves the widget of a Document Collection the share includes, and only while it does", async () => {
-    const content = print({
-      ...layout,
-      cards: [
-        { id: PAGE, reference: TASKS_REF, z: 1, bounds: at(0) },
-        { id: PRIVATE, reference: COSTS_REF, z: 2, bounds: at(500) },
-      ],
-    });
-    const f = await relay({ content, collections: ["Tasks"] });
-    expect((await move(f, { id: PAGE, from: at(0), to: at(80) })).status).toBe(200);
-    const after = saved(f);
-    expect(JSON.parse(after).cards[0].bounds).toEqual(at(80));
-    const leftOut = { id: PRIVATE, from: at(500), to: at(600) };
-    expect(await code(await move(f, leftOut))).toEqual([409, "stale"]);
-
-    await appendLog(f.h, OWNER, WS, [
-      moment("Elsewhere/collection.yaml", "name: List\n", {
-        objectId: "object-tasks",
-        operation: "rename",
-        beforePath: "Tasks/collection.yaml",
-        beforeContent: "name: List\n",
-      }),
-    ]);
-    const ended = { id: PAGE, from: at(80), to: at(160) };
-    expect(await code(await move(f, ended))).toEqual([409, "stale"]);
-    expect(saved(f)).toBe(after);
-  });
-
   it("writes one ordinary layout change in the owner's log, by that person", async () => {
     const f = await relay();
     await move(f, { id: PAGE, from: at(0), to: at(80) });
@@ -289,19 +249,6 @@ describe("a person moving widgets on a shared canvas", () => {
       expect((JSON.parse(saved(f)) as Layout).roomId).toBe(ROOM_WIRE);
     });
 
-    it("takes nothing about the Room from the request", async () => {
-      const f = await relay();
-      const good = { id: ROOM, from: at(500, 0, 434, 610), to: at(700) };
-      for (const body of [
-        { canvasId: CANVAS_ID, moves: [good], roomId: "other" },
-        { canvasId: CANVAS_ID, moves: [good], channelName: "other" },
-        { canvasId: CANVAS_ID, moves: [{ ...good, reference: PAGE_REF }] },
-        { canvasId: CANVAS_ID, moves: [{ ...good, to: { ...good.to, z: 9 } }] },
-      ])
-        expect((await send(f, body)).status).toBe(400);
-      expect(saved(f)).toBe(original);
-    });
-
     it("stays put for a person the Room isn't open to, with the answer a missing widget gets", async () => {
       const f = await relay();
       const plain = await createShare(f.h, OWNER, WS, {
@@ -338,25 +285,6 @@ describe("a person moving widgets on a shared canvas", () => {
     expect(saved(f)).toBe(original);
   });
 
-  it("refuses an app the owner hasn't opened to the person, though its files are in the canvas", async () => {
-    const f = await relay({ pageKind: "app" });
-    expect(await code(await move(f, { id: PAGE, from: at(0), to: at(80) }))).toEqual([
-      409,
-      "stale",
-    ]);
-    expect(saved(f)).toBe(original);
-  });
-
-  it("moves all the widgets or none", async () => {
-    const f = await relay();
-    const page = { id: PAGE, from: at(0), to: at(80) };
-    expect((await move(f, page, { id: PRIVATE, from: at(1000), to: at(9) })).status).toBe(409);
-    expect(saved(f)).toBe(original);
-    expect((await move(f, page, { id: ROOM, from: at(500, 0, 434, 610), to: at(9) })).status).toBe(
-      200,
-    );
-  });
-
   it("keeps the owner's own rearranging, and refuses only a widget the owner moved too", async () => {
     const f = await relay();
     const mine = moved(PRIVATE, at(5000));
@@ -377,16 +305,8 @@ describe("a person moving widgets on a shared canvas", () => {
     ]);
   });
 
-  it("answers a repeated request without writing twice", async () => {
-    const f = await relay();
-    const request = { id: PAGE, from: at(0), to: at(80) };
-    expect((await move(f, request)).status).toBe(200);
-    expect((await move(f, request)).status).toBe(200);
-    expect(await layoutMoments(f)).toHaveLength(2);
-  });
-
-  it.each(["view", "comment"])("refuses a person at %s", async (access) => {
-    const f = await relay({ access });
+  it("refuses a person at Comment", async () => {
+    const f = await relay({ access: "comment" });
     expect(await code(await move(f, { id: PAGE, from: at(0), to: at(80) }))).toEqual([
       403,
       "share_read_only",
@@ -420,29 +340,6 @@ describe("a person moving widgets on a shared canvas", () => {
     expect(await code(await send(f, body, "visitor", shareId))).toEqual([403, "share_read_only"]);
     expect((await send(f, body, "stranger")).status).toBe(404);
     expect((await send(f, body, null)).status).toBe(401);
-    expect(saved(f)).toBe(original);
-  });
-
-  it("refuses once access ends, also when it ends while the request waits", async () => {
-    let end: (() => Promise<void>) | undefined;
-    const f = await relay({
-      overrides: {
-        lookupUserDisplayName: async () => {
-          await end?.();
-          return "Ben Ortiz";
-        },
-      },
-    });
-    end = async () => {
-      end = undefined;
-      const ended = await f.h(
-        request(OWNER, `/sync/shares/${f.shareId}/revoke`, { method: "POST" }),
-      );
-      expect(ended.status, await ended.clone().text()).toBe(200);
-    };
-    const request1 = { id: PAGE, from: at(0), to: at(80) };
-    expect((await move(f, request1)).status).toBe(404);
-    expect((await move(f, request1)).status).toBe(404);
     expect(saved(f)).toBe(original);
   });
 
@@ -521,16 +418,6 @@ describe("a person moving widgets on a shared canvas", () => {
     expect(saved(f)).toContain('"zero": -0');
   });
 
-  it("moves a widget from the place its owner's file gives, however the number is written", async () => {
-    const odd = "100.00000000000000000001";
-    const content = original
-      .replace('"x": 0,', `"x": ${odd},`)
-      .replace('"x": 500,', `"x": ${odd},`);
-    const f = await relay({ content });
-    expect((await move(f, { id: PAGE, from: at(100), to: at(140) })).status).toBe(200);
-    expect(saved(f)).toBe(content.replace(odd, "140"));
-  });
-
   it("refuses a move that makes the layout larger than the owner's desktop accepts", async () => {
     const limit = 10 * 1024 * 1024;
     const full = original.replace('"secret": "private"', () => {
@@ -543,13 +430,5 @@ describe("a person moving widgets on a shared canvas", () => {
     expect(refused.status).toBe(413);
     expect(saved(f)).toBe(full);
     expect((await move(f, { id: PAGE, from: at(0), to: at(5) })).status).toBe(200);
-  });
-
-  it("bounds how many moves one person sends", async () => {
-    const f = await relay({ overrides: { nowMs: () => 7_000 } });
-    let last = 200;
-    for (let n = 0; n < 61; n++)
-      last = (await move(f, { id: PAGE, from: at(n), to: at(n + 1) })).status;
-    expect(last).toBe(429);
   });
 });

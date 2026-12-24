@@ -1,6 +1,10 @@
 import { ArrowLeft, ArrowUp, ExternalLink, LockKeyhole, UserPlus } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { CanvasThreadLink, T3CodeModelChoice } from "../../ipc/bridgeContract";
+import type {
+  CanvasThreadLink,
+  CanvasThreadView,
+  T3CodeModelChoice,
+} from "../../ipc/bridgeContract";
 import { withErrorWords } from "../../ipc/errorWords";
 import { bridge } from "../bridge";
 import {
@@ -11,10 +15,14 @@ import {
 } from "../settings/T3CodeThread";
 import type { MenuEntry } from "../ui/Menu";
 import { animate } from "../reducedMotion";
+import { playSound } from "../sound";
+import { textHash } from "../textHash";
+import { windowFocused, windowWasFocused } from "../windowFocus";
 import { useRequestSequence } from "../useRequestSequence";
 import { useWorkspaceQuery } from "../workspace/useWorkspaceQuery";
 import { useWorkspaceSession } from "../workspace/workspaceSession";
 import { AgentThreadAnswerDialog } from "../workbench/AgentThreadAnswerDialog";
+import { useSeenWidget, type Items } from "./seen";
 import type { Bounds } from "./types";
 import { WidgetMenuItems } from "./WidgetSettings";
 import "./threads.css";
@@ -169,6 +177,19 @@ const statusOf = (thread: { status: string; waiting: boolean; readOnly?: boolean
         ? undefined
         : thread.status;
 
+const WORKING = new Set(["queued", "starting", "running", "waiting"]);
+// A fingerprint of each thing a thread shows. A finished thread is compared, and so is one that needs
+// this person. While it runs it changes all the time, which is its agent's work.
+function itemsOf(view: CanvasThreadView): Items | undefined {
+  if (!view.waiting && WORKING.has(view.status)) return undefined;
+  // A question stands for itself, so the next one is news and the last one's answer is not.
+  const items: Record<string, string> = { status: view.questionId ? "" : (statusOf(view) ?? "") };
+  if (view.questionId) items["question/" + view.questionId] = "";
+  for (const { id, text } of view.messages) items[id] = print(text);
+  return items;
+}
+const print = (text: string) => textHash(text.trim()).toString(36);
+
 // Session-only drafts survive a canvas switch. Never put thread text in the layout.
 export type ThreadDrafts = Map<string, { message: string; requestId: string }>;
 export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: ThreadDrafts }) {
@@ -183,8 +204,23 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
   });
   const { retry, pending, value } = read;
   const view = value && "messages" in value ? value : undefined;
+  // This and its way back stay on show until a read answers, as an ask for access may be waiting.
   const accessProblem = value && "accessProblem" in value ? value.accessProblem : undefined;
-  const failed = read.error !== null || !!accessProblem;
+  // A new read forgets the last failure. It stays on show until that read has an answer.
+  const failure = useRef<unknown>(null);
+  if (!pending) failure.current = read.error;
+  const failed = failure.current !== null || !!accessProblem;
+  const widget = useSeenWidget();
+  useEffect(() => {
+    if (!view || !widget) return;
+    const part = "thread:" + (childId ?? "");
+    const needs = view.children.filter((c) => c.waiting && c.id !== childId);
+    widget.items(part + ":needs", Object.fromEntries(needs.map((c) => ["needs/" + c.id, ""])));
+    const items = itemsOf(view);
+    // T3 Code gives the newest messages only.
+    if (items) widget.items(part, items, true);
+    else widget.begin(part);
+  }, [widget, view, childId]);
   const [guest, share] = useState(false);
   const [question, answer] = useState<string>();
   const [error, setError] = useState("");
@@ -211,6 +247,26 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
     const last = log.current?.querySelector(":scope > [data-author=agent]:last-child");
     if (last) animate(last, [{ transform: "translateY(6px)" }, { transform: "none" }], "move");
   }, [view]);
+  // The sound can't wait for a run seen at work, as a short one ends between two reads. It goes by
+  // when each run finished: after this thread was opened here, and with dohc in focus. A read while
+  // dohc is away changes nothing, so what finished just before someone left sounds when they are back.
+  const heard = useRef({ main: Infinity, child: Infinity });
+  useEffect(() => {
+    heard.current.main = Date.now();
+  }, []);
+  useEffect(() => {
+    heard.current.child = Date.now();
+  }, [childId]);
+  useEffect(() => {
+    if (!view || !windowFocused()) return;
+    let finished = false;
+    for (const who of ["main", "child"] as const) {
+      const news = view.finishedAtMs[who].filter((at) => at > heard.current[who]);
+      heard.current[who] = Math.max(heard.current[who], ...news);
+      finished ||= news.some(windowWasFocused);
+    }
+    if (finished) playSound("done");
+  }, [view]);
   useEffect(() => {
     const hide = () => {
       if (document.hidden) seenRunning.current = false;
@@ -219,7 +275,8 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
     return () => document.removeEventListener("visibilitychange", hide);
   }, []);
   useEffect(() => {
-    if (pending || failed) return;
+    // Also after a failure. It can pass on its own, and access can be given again elsewhere in dohc.
+    if (pending) return;
     const timer = window.setInterval(
       () => {
         if (!document.hidden) void retry();
@@ -227,7 +284,7 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
       view?.status === "running" ? 5000 : 15000,
     );
     return () => window.clearInterval(timer);
-  }, [retry, pending, failed, view?.status]);
+  }, [retry, pending, view?.status]);
   // Someone coming back from T3 Code sees what they changed there at once. This also reads a
   // thread again after a failure, such as access that has since been given.
   useEffect(() => {
@@ -248,8 +305,10 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
     const token = sends.next();
     setBusy(true);
     setError("");
+    const end = widget?.writing();
     try {
       await bridge().sendCanvasThread({ ...target, ...draft });
+      widget?.mine(print(draft.message));
       if (props.drafts.get(draftKey) === draft) props.drafts.delete(draftKey);
       if (!sends.isCurrent(token)) return;
       setDraftVersion((v) => v + 1);
@@ -259,6 +318,7 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
       if (sends.isCurrent(token))
         setError(withErrorWords("Check T3 Code before retrying this message.", cause));
     } finally {
+      end?.([]);
       if (sends.isCurrent(token)) setBusy(false);
     }
   }
@@ -355,7 +415,7 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
       )}
       {failed && (
         <div className="cv-thread-notice" role="alert">
-          {accessProblem ?? withErrorWords("Could not refresh this thread.", read.error)}
+          {accessProblem ?? withErrorWords("Could not refresh this thread.", failure.current)}
           {accessProblem ? (
             <Reconnect retry={retry} />
           ) : (
@@ -466,6 +526,14 @@ export function CanvasThread(props: Scope & { link: CanvasThreadLink; drafts: Th
           requestId={question}
           asked={question === view?.questionId}
           onOpenInTool={() => void open()}
+          onAnswering={() => {
+            const written = widget?.writing();
+            return (answered) => {
+              if (answered)
+                widget?.mine("question/" + question, ...(childId ? ["needs/" + childId] : []));
+              written?.([]);
+            };
+          }}
           onClose={() => {
             answer(undefined);
             void retry();

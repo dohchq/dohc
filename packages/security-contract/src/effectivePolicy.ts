@@ -14,6 +14,7 @@ export {
 import { isRecord } from "@dohc/workspace-core/records";
 import { parse as parseToml } from "smol-toml";
 import { classifyEngineFilePath } from "./enginePathFloor";
+import { foldPathSegment } from "@dohc/workspace-contracts/path-floor";
 import { fileVersionError } from "@dohc/workspace-contracts/file-version";
 
 // Where a workspace keeps the rules for which files History tracks and who
@@ -205,6 +206,59 @@ export function parseVisibilityPolicy(tomlText: string): PolicyParseResult<Visib
     }
   }
   return errors.length > 0 ? { ok: false, errors } : { ok: true, rules };
+}
+
+/** A path or a validated policy glob with every name folded. */
+function foldPolicyPath(path: string): string {
+  // Folding joins an accent to the letter before it, never to a `*`.
+  return path
+    .split("/")
+    .map((segment) => segment.split("*").map(foldPathSegment).join("*"))
+    .join("/");
+}
+
+function resolveFoldedPolicy(input: EffectivePolicyInput): EffectivePolicyResult {
+  const fold = <Rule extends { path: string }>(rules?: readonly Rule[] | null) =>
+    rules?.map((rule) => ({ ...rule, path: foldPolicyPath(rule.path) }));
+  return resolveEffectivePolicy({
+    path: foldPolicyPath(input.path),
+    filesPolicy: fold(input.filesPolicy),
+    visibilityPolicy: fold(input.visibilityPolicy),
+  });
+}
+
+/** `ignoresCase`: whether the workspace's disk does. */
+type SpelledPolicyInput = EffectivePolicyInput & { ignoresCase: boolean };
+
+/**
+ * Whether the rules let dohc start to keep a file History doesn't have yet. On
+ * a disk that ignores case a rule applies under every spelling of a name. A
+ * file History has keeps to resolveEffectivePolicy, so another spelling never
+ * takes it out.
+ */
+export function policyAdmitsNewFile(input: SpelledPolicyInput): boolean {
+  return (
+    resolveEffectivePolicy(input).tracked &&
+    (!input.ignoresCase || resolveFoldedPolicy(input).tracked)
+  );
+}
+
+/** Whether visibility rules hide a file, under any spelling of its path. */
+export function policyHidesFile(input: SpelledPolicyInput): boolean {
+  const hidden = (rules: EffectivePolicyResult) => rules.visibility === "hidden";
+  return (
+    hidden(resolveEffectivePolicy(input)) ||
+    (input.ignoresCase && hidden(resolveFoldedPolicy(input)))
+  );
+}
+
+/** Whether search shows a file History has. The stricter spelling decides. */
+export function policyShowsInSearch(input: SpelledPolicyInput): boolean {
+  const shown = (rules: EffectivePolicyResult) => rules.searchable && rules.visibility !== "hidden";
+  const resolved = resolveEffectivePolicy(input);
+  return (
+    resolved.tracked && shown(resolved) && (!input.ignoresCase || shown(resolveFoldedPolicy(input)))
+  );
 }
 
 export function resolveEffectivePolicy(input: EffectivePolicyInput): EffectivePolicyResult {

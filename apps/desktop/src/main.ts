@@ -1066,7 +1066,6 @@ import {
 } from "./workspaces/shareViewFiles";
 import {
   resolveRegisteredShareViewFilesTarget,
-  shareMountRegistryIsPresent,
   storedShareMounts,
 } from "./workspaces/shareViewFilesTarget";
 import { createOwnedProjectionRepairer } from "./workspaces/ownedProjectionRepair";
@@ -1611,30 +1610,7 @@ function cloudLogin(): CloudLogin {
 // genuinely cross-workspace event (logout, registry change, daemon
 // relaunch) broadcasts scope-free.
 const workspaceFilesWorker = createWorkspaceFilesWorker();
-const workspaceFileListings = new WorkspaceFileListingCache(
-  process.platform,
-  async (workspaceId, attachmentId, paths) => {
-    const lease = requireWorkspaceAuthority(workspaceId);
-    try {
-      if (lease.binding.attachmentId !== attachmentId) return [];
-      const workspace = canonicalWorkspaceFor(lease);
-      const diskPaths = sharedViewOf(workspaceId)
-        ? []
-        : paths.filter(
-            (path) =>
-              !shareMountRegistryIsPresent(workspace) || !path.startsWith("shared-with-me/"),
-          );
-      const result = await workspaceFilesWorker.metadata(
-        lease.binding.canonicalRootPath,
-        diskPaths,
-      );
-      lease.assertCurrent();
-      return result.files;
-    } finally {
-      lease.release();
-    }
-  },
-);
+const workspaceFileListings = new WorkspaceFileListingCache();
 
 function canUseCachedFileListing(workspaceId: string, attachmentId: symbol): boolean {
   return (
@@ -5429,6 +5405,8 @@ const chatDispatchService = createChatDispatchService({
     windowEmit.chatDispatchPaused({ paused });
   },
   onRunUpdated: notifyStatusChanged,
+  onRunFinished: ({ workspaceId }, channelId) =>
+    windowEmit.agentRunFinished({ workspaceId, channelId }),
   setRunAttribution: (workspace, run) =>
     withWorkspaceAttachmentAsync(workspace, async (lease) => {
       const workspaceId = workspace.workspaceId;
@@ -8871,7 +8849,7 @@ async function receivedFilesForAgent(operation: DesktopWorkspaceOperation) {
   const { selector, grant, assertCurrent } = await receivedCanvasForAgent(operation, []);
   const { files } = await createShareViewFilesForOperation(operation).list(
     { kind: "standalone", workspaceId: operation.workspace.workspaceId },
-    { projectedOnly: true, includeIcons: false },
+    { projectedOnly: true },
   );
   assertCurrent();
   operation.assertCurrent();

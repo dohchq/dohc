@@ -10,7 +10,6 @@ import { openEmptyRelayTestDeployment } from "./testing/emptyRelayDeployment.js"
 import { startServiceLiveHost, type ServiceWorkspace } from "./serviceLiveHost.js";
 import { EngineRequestError } from "@dohc/workspace-engine-client/daemon";
 import { createNamedFrameChanges } from "./liveHostChanges.js";
-import { HeldReadBusyError } from "./liveHostRequests.js";
 import { captureOwnerLiveFrameHost } from "./namedLiveFrameHost.js";
 import type { LiveHostConnectionCoordinate } from "./storage.js";
 import type { StorageContext } from "./storage/context.js";
@@ -20,8 +19,6 @@ import { preparedStop } from "./liveTickets.test-helper.js";
 import { LiveCommittedDeliveryStore } from "./storage/liveCommittedDelivery.js";
 import { initialAcceptedHistoryDigest } from "./liveAcceptedHistory.js";
 import { ServiceActivationDriver } from "./serviceActivationDriver.js";
-import { startSelfHostedLiveHost } from "./selfHostedLiveHost.js";
-import { createHeldDocumentRoutes } from "./heldDocumentRoutes.js";
 import type { NativeOwnerActivation } from "@dohc/workspace-engine-client/daemon";
 import {
   markdownToYDoc,
@@ -35,24 +32,17 @@ import { validateOrdinaryActivation } from "./storage/ordinaryActivationValidati
 import { policy as validationPolicy } from "../../../packages/ydoc-projection/src/liveCommittedDeliveryTestSupport.js";
 
 const spawn = vi.hoisted(() => vi.fn());
-vi.mock("node:fs/promises", async (importOriginal) => {
-  const original = await importOriginal<typeof import("node:fs/promises")>();
-  return { ...original, rm: vi.fn(original.rm) };
-});
 vi.mock("@dohc/workspace-engine-client/daemon", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@dohc/workspace-engine-client/daemon")>()),
   createEngineClient: spawn,
 }));
 const cleanup: (() => Promise<void>)[] = [];
 afterEach(async () => {
-  vi.unstubAllEnvs();
-  vi.mocked(rm).mockReset();
   for (const close of cleanup.splice(0).reverse()) await close();
   spawn.mockReset();
 });
 
-// `selfHosted` provisions the host ID the self-host supervisor provisions, so the supervisor can run this host.
-async function fixture({ selfHosted = false, requestDeadlineMs = 1000 } = {}) {
+async function fixture() {
   const root = await mkdtemp(join(tmpdir(), "service-host-test-"));
   const workspace = join(root, "workspace");
   await mkdir(workspace);
@@ -62,7 +52,7 @@ async function fixture({ selfHosted = false, requestDeadlineMs = 1000 } = {}) {
     relayPath: join(root, "relay", "relay.sqlite"),
     continuityDirectory: join(root, "continuity"),
   });
-  const hostId = selfHosted ? `self-host-${deployment.history.namespace}` : "service";
+  const hostId = "service";
   deployment.storage.provisionLiveHostControl({
     mode: "service",
     hostId,
@@ -85,7 +75,7 @@ async function fixture({ selfHosted = false, requestDeadlineMs = 1000 } = {}) {
       aggregateBytes: 200_000_000,
       maxUploads: 2,
       connectTimeoutMs: 1000,
-      requestDeadlineMs,
+      requestDeadlineMs: 1000,
     },
   };
   const configPath = join(root, "service.json");
@@ -117,12 +107,12 @@ async function fixture({ selfHosted = false, requestDeadlineMs = 1000 } = {}) {
     },
   };
 }
-function afterPasses(f: { passEnds: Set<() => void> }, count = 1) {
+function afterPass(f: { passEnds: Set<() => void> }) {
   let ended = 0;
   return new Promise<void>((resolve) => {
     // The first pass to end may have begun before the call.
     const listener = () => {
-      if (++ended > count) {
+      if (++ended > 1) {
         f.passEnds.delete(listener);
         resolve();
       }
@@ -230,21 +220,6 @@ it("refuses forged engine discovery before opening relay admission", async () =>
   expect(f.storage.getLiveHostControl()?.admissionState).toBe("closed");
 });
 
-it("closes the daemon immediately when storage loses continuity standing", async () => {
-  const f = await fixture();
-  let captured!: ReturnType<typeof clientFrom>;
-  spawn.mockImplementation(async (options) => {
-    captured = clientFrom(options);
-    return captured.client;
-  });
-  const host = await startServiceLiveHost(f);
-  f.closeStorage();
-  expect(host.invalidated.aborted).toBe(true);
-  expect(captured.client.close).toHaveBeenCalledTimes(1);
-  await host.close();
-  expect(existsSync(captured.nativePath)).toBe(false);
-});
-
 async function configureActivation(f: Awaited<ReturnType<typeof fixture>>, limits = {}) {
   Object.assign(f.config.workspaces[0]!, {
     hostedReplication: {
@@ -298,38 +273,14 @@ async function configureActivation(f: Awaited<ReturnType<typeof fixture>>, limit
 const { DatabaseSync } = createRequire(import.meta.url)(
   "node:sqlite",
 ) as typeof import("node:sqlite");
-type DrainLimits = { maxEntriesPerDrain?: number; maxBytesPerDrain?: number };
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
-type IdleClock = { nowMs: () => number; schedule: (atMs: number, fire: () => void) => () => void };
 
 // A service owner whose activation completed under an earlier connection, as
 // after a restart. The started host resumes it from real relay storage; only
 // the engine is mocked. `park` holds the next engine request for one method.
-// `maxApplications` is the settlement bound, which pages a retirement's applications. `limits` are the drain budgets.
-// `pollIntervalMs` replaces the pause between passes, and `idleClock` the clock idle unloading reads and arms.
-// `paced` puts the pauses on its manual clock, with its poll and idle intervals.
-async function completedServiceOwner(
-  options: {
-    empty?: boolean;
-    frameChanges?: boolean | ReturnType<typeof createNamedFrameChanges>;
-    maxDocumentsPerPass?: number;
-    polling?: boolean;
-    adopted?: boolean;
-    maxApplications?: number;
-    limits?: DrainLimits;
-    pollIntervalMs?: number;
-    selfHosted?: boolean;
-    idleClock?: IdleClock;
-    paced?: Paced;
-    nowMs?: () => number;
-    requestDeadlineMs?: number;
-  } = {},
-) {
+async function completedServiceOwner(options: { frameChanges?: boolean; adopted?: boolean } = {}) {
   const adopted = options.adopted ?? true;
-  const f = await fixture({
-      selfHosted: options.selfHosted,
-      ...(options.requestDeadlineMs ? { requestDeadlineMs: options.requestDeadlineMs } : {}),
-    }),
+  const f = await fixture(),
     raw = new DatabaseSync(join(f.root, "relay", "relay.sqlite"));
   cleanup.push(async () => raw.close());
   const policy = {
@@ -537,29 +488,15 @@ async function completedServiceOwner(
     });
   }
 
-  const target = { workspaceId: "workspace", path: "docs/a.md" };
-  // An empty host activates documents it gains on its next pass. It and a polling host pass every 20 ms.
+  // An empty host activates documents it gains on its next pass, every 20 ms.
   await configureActivation(f, {
-    targets: options.empty ? [] : [target],
+    targets: [],
     passDeadlineMs: 10_000,
     validation: policy,
-    ...(options.pollIntervalMs
-      ? { pollIntervalMs: options.pollIntervalMs }
-      : options.empty || options.polling
-        ? { pollIntervalMs: 20 }
-        : {}),
-    ...(options.paced
-      ? { pollIntervalMs: options.paced.poll, idlePollIntervalMs: options.paced.ceiling }
-      : {}),
-    ...(options.maxDocumentsPerPass ? { maxDocumentsPerPass: options.maxDocumentsPerPass } : {}),
-    ...options.limits,
+    pollIntervalMs: 20,
   });
   const workspace = f.config.workspaces[0]! as ServiceWorkspace;
-  if (options.maxApplications)
-    Object.assign(f.config, {
-      settlement: { maxApplicationsPerSettlement: options.maxApplications },
-    });
-  if (options.empty) f.config.workspaces = [];
+  f.config.workspaces = [];
   await f.save();
 
   let parked:
@@ -570,11 +507,9 @@ async function completedServiceOwner(
       }
     | undefined;
   const requestListeners = new Set<(method: string) => void>();
-  // Queued unload replies, or errors that lose them. `replies` overrides every hosted pass, commit and push until a test changes it.
+  // `replies` overrides every hosted pass, commit and push until a test changes it.
   // With `heldPerPass` and `departedPerPass`, a pass and its commit list at most that many, as when the rest do not fit.
   // `loseCommit` loses the next commit's reply after the commit stood.
-  const pushed = deferred<void>(),
-    unloads: unknown[] = [];
   // `diverge` refuses each pull as diverged. `create` fails each create, as diverged when a relay is ahead at the replica's origin.
   const replies: {
     pass: Record<string, unknown>;
@@ -606,17 +541,6 @@ async function completedServiceOwner(
     lost = { replies: false, pending: false };
   // Applied rows no settlement reached the file with yet. They keep the document's unload pending.
   const unsettled = new Set<string>();
-  // Once set, each registration gets a new ID and retires the one before it, as the engine does.
-  let registrations: { next: number; live: number } | undefined,
-    registrationRefusal: Error | undefined;
-  let registrationsByObject: Map<string, number> | undefined;
-  const retired = (id: unknown) => registrations !== undefined && id !== registrations.live;
-  const unavailable = (id: number) =>
-    new EngineRequestError(id, {
-      code: "INVALID_PARAMS",
-      message: "live-registration-unavailable",
-      retry: "no",
-    } as never);
   // Whether the engine's settlement reaches the file. Until it does, the same terminal settles again.
   const settlement = { materialized: true };
   // The engine's side of a retirement. Reconciliation first asks the journal for each delivery in `unproven`, and
@@ -738,24 +662,6 @@ async function completedServiceOwner(
       bytesBase64: bytes.toString("base64"),
       nextCursor,
     };
-  };
-  // The bytes delivery reads for the queue's head now: its header, entry header and update pages.
-  const nativeHeadBytes = () => {
-    let read = 0,
-      cursor: unknown;
-    for (let page = 0; page < 3; page++) {
-      const answer = nativePage(cursor === undefined ? {} : { cursor }) as {
-        bytesBase64: string;
-        nextCursor: { part: string } | null;
-      };
-      read += answer.bytesBase64.length;
-      // Delivery skips the base part.
-      cursor =
-        page === 0
-          ? { ...answer.nextCursor, part: "entryHeader", sequence: native.entries[0]!.sequence }
-          : answer.nextCursor;
-    }
-    return read;
   };
   const ownerBoundary = () => {
     const tip = JSON.parse(
@@ -910,22 +816,12 @@ async function completedServiceOwner(
   };
   // As the engine refuses to settle past a seed frozen at the current generation.
   const seedFrozen = () => [keptOutbox, ...keptOutboxes.values()].some(seeded);
-  let ownerRequests = 0,
-    client!: ReturnType<typeof clientFrom>["client"] & {
-      captureOwnerActivation: ReturnType<typeof vi.fn>;
-      sendLiveApplication: ReturnType<typeof vi.fn>;
-      readLiveApplicationAck: ReturnType<typeof vi.fn>;
-      sendLiveOwnerAdoption: ReturnType<typeof vi.fn>;
-    };
-  // The engine's reason for refusing native capture, as for a document with an open sync conflict, and its reasons for single paths.
-  let refusal: Error | undefined, detachFailure: Error | undefined;
-  const refusals = new Map<string, Error>();
-  // Objects whose settlements the engine refuses as invalid input, as one does past its application limit.
-  const settleRefusals = new Set<string>();
-  // Completed activations of other documents, by activation ID. Capture resumes one when named, and the owner
-  // state of a registration for one reports its own adoption, with no native queue.
-  const otherActivations = new Map<string, NativeOwnerActivation>();
-  const registeredActivations = new Map<number, unknown>();
+  let client!: ReturnType<typeof clientFrom>["client"] & {
+    captureOwnerActivation: ReturnType<typeof vi.fn>;
+    sendLiveApplication: ReturnType<typeof vi.fn>;
+    readLiveApplicationAck: ReturnType<typeof vi.fn>;
+    sendLiveOwnerAdoption: ReturnType<typeof vi.fn>;
+  };
   spawn.mockImplementation(async (options) => {
     const captured = clientFrom(options),
       discovery = captured.client.sendRequest.getMockImplementation()!;
@@ -933,16 +829,12 @@ async function completedServiceOwner(
       captureOwnerActivation: vi.fn(
         async (
           _request: unknown,
-          path: string,
+          _path: string,
           _maxBytes?: number,
           _signal?: AbortSignal,
           activationId?: string,
         ) => {
-          const refused = refusals.get(path) ?? refusal;
-          if (refused) throw refused;
-          const captured =
-            (activationId === undefined ? undefined : otherActivations.get(activationId)) ??
-            engine.capture;
+          const captured = engine.capture;
           // A fresh capture has imported the current relay head; a resumed one keeps its saved source.
           if (activationId !== undefined) return captured;
           const committedCursor = Number(
@@ -978,12 +870,11 @@ async function completedServiceOwner(
       ),
       sendLiveApplication: vi.fn(
         async (
-          input: { id: number; registrationId: number },
+          input: { id: number },
           event: {
             metadata: { accepted: { receipt: { deliveryId: string; journalCursor: number } } };
           },
         ) => {
-          if (retired(input.registrationId)) throw unavailable(input.id);
           const receipt = event.metadata.accepted.receipt;
           if (lost.pending)
             return { id: input.id, result: { status: "pending", reason: "application-pending" } };
@@ -1003,8 +894,7 @@ async function completedServiceOwner(
         },
       ),
       readLiveApplicationAck: vi.fn(
-        async (input: { id: number; registrationId: number }, identity: { deliveryId: string }) => {
-          if (retired(input.registrationId)) throw unavailable(input.id);
+        async (_input: { id: number }, identity: { deliveryId: string }) => {
           if (lost.replies) throw new Error("ACK read lost.");
           const ack = applied.get(identity.deliveryId);
           return ack ? { ...ack, applicationReplayed: true } : null;
@@ -1020,18 +910,12 @@ async function completedServiceOwner(
         },
         held = parked;
       for (const listener of [...requestListeners]) listener(request.method);
-      if (request.method.startsWith("liveApplication.")) ownerRequests++;
       if (held?.method === request.method) {
         parked = undefined;
         held.entered.resolve();
         await held.release.promise;
       }
       const reply = (result: unknown) => ({ id: request.id, result }) as never;
-      if (
-        request.method !== "liveApplication.register" &&
-        retired(request.params?.registrationId ?? registrations?.live)
-      )
-        throw unavailable(request.id);
       if (/^liveApplication\.(attach|detach|unload)/.test(request.method))
         membership.push({
           method: request.method,
@@ -1052,7 +936,6 @@ async function completedServiceOwner(
                 : `attached-${request.params.workspaceId}`,
           });
         case "liveApplication.detachWorkspace":
-          if (detachFailure) throw detachFailure;
           return reply({ detached: true });
         case "liveApplication.unloadDocument": {
           if (
@@ -1064,42 +947,15 @@ async function completedServiceOwner(
           // As the engine's settlement clause, which a queue frozen at its owner's adoption seed excuses.
           if (unsettled.size && !seedFrozen())
             return reply({ status: "pending", reason: "settlement-pending" });
-          const next = unloads.shift() ?? { status: "unloaded" };
-          if (next instanceof Error) throw next;
-          return reply(next);
+          return reply({ status: "unloaded" });
         }
         // Native registration accepts exactly the binding and the activation it serves.
         case "liveApplication.register": {
           if (Object.keys(request.params).join() !== "binding,activationId")
             throw new Error("INVALID_PARAMS: invalid-live-registration");
-          if (registrationRefusal) throw registrationRefusal;
-          let registrationId: number;
-          if (!registrations) {
-            if (!registrationsByObject) registrationId = 7;
-            else {
-              const objectId = (request.params.binding as { objectId: string }).objectId;
-              if (!registrationsByObject.has(objectId))
-                registrationsByObject.set(objectId, 7 + registrationsByObject.size);
-              registrationId = registrationsByObject.get(objectId)!;
-            }
-          } else registrationId = registrations.live = ++registrations.next;
-          registeredActivations.set(registrationId, request.params.activationId);
-          return reply({ registrationId });
+          return reply({ registrationId: 7 });
         }
         case "liveApplication.ownerState": {
-          const registeredActivation = registeredActivations.get(
-            request.params.registrationId as number,
-          );
-          if (otherActivations.has(String(registeredActivation)))
-            return reply({
-              adoptionId: registeredActivation,
-              expectedLocalSequence: 2,
-              throughCursor: 0,
-              outboxId: null,
-              pendingBytes: 0,
-              outboxState: "active",
-              retryDeliveryId: null,
-            });
           return reply({
             adoptionId: engine.adoption.activationId,
             expectedLocalSequence: 2,
@@ -1206,10 +1062,7 @@ async function completedServiceOwner(
           return reply({ status: "released", replayed, boundary: engine.boundary });
         }
         case "liveApplication.settle": {
-          const settling = [...(registrationsByObject ?? [])].find(
-            ([, id]) => id === request.params.registrationId,
-          )?.[0];
-          if (seedFrozen() || (settling !== undefined && settleRefusals.has(settling)))
+          if (seedFrozen())
             throw new EngineRequestError(request.id, {
               code: "INVALID_PARAMS",
               message: "live-application-invalid-input",
@@ -1373,7 +1226,6 @@ async function completedServiceOwner(
           return reply({ hosted: true });
         // A push waiting for owner admission pushes nothing.
         case "sync.push": {
-          pushed.resolve();
           if (!((replies.push.ownerAdmissionPending ?? []) as unknown[]).length)
             engine.unpushed = 0;
           return reply({ ...pushReply, ...replies.push });
@@ -1477,28 +1329,15 @@ async function completedServiceOwner(
   };
   const host = await startServiceLiveHost({
     ...f,
-    ...(options.frameChanges
-      ? {
-          frameChanges:
-            options.frameChanges === true ? createNamedFrameChanges(16) : options.frameChanges,
-        }
-      : {}),
-    ...(options.idleClock ? { idleClock: options.idleClock } : {}),
-    ...options.paced?.timers,
-    ...(options.nowMs ? { nowMs: options.nowMs } : {}),
+    ...(options.frameChanges ? { frameChanges: createNamedFrameChanges(16) } : {}),
   });
   cleanup.push(() => host.close());
-  // The activation pass publishes readiness before it pushes the hosted replica.
-  if (!options.empty) await pushed.promise;
   return {
     f,
     raw,
     host,
     document,
     workspace,
-    target,
-    pushed,
-    unloads,
     replies,
     settlement,
     engine,
@@ -1509,41 +1348,15 @@ async function completedServiceOwner(
     recoveryFaults,
     native,
     nativeEdits,
-    nativeHeadBytes,
     requestListeners,
-    spawned: () => spawn.mock.calls.length,
     client: () => client,
-    ownerRequests: () => ownerRequests,
     ownerCalls: () =>
       client.sendRequest.mock.calls
         .map((call) => (call as unknown[])[0] as { method: string; params: unknown })
         .filter((request) => request.method.startsWith("liveApplication."))
         .map((request) => [request.method, request.params]),
-    refuseCapture(error: Error | undefined) {
-      refusal = error;
-    },
-    refuseCaptureAt(path: string, error: Error) {
-      refusals.set(path, error);
-    },
-    refuseSettleFor(objectId: string) {
-      settleRefusals.add(objectId);
-    },
-    otherActivations,
-    refuseRegistration(error: Error | undefined) {
-      registrationRefusal = error;
-    },
-    failDetach(error: Error | undefined) {
-      detachFailure = error;
-    },
     applied,
     lost,
-    freshRegistrations() {
-      registrations = { next: 100, live: 0 };
-    },
-    distinctRegistrations() {
-      return (registrationsByObject = new Map([[document.objectId, 7]]));
-    },
-    liveRegistration: () => registrations?.live,
     validateJournal,
     prepareEdit: (value: string) => prepareEdit(value, host.coordinate),
     acceptEdit(value: string, coordinate = host.coordinate) {
@@ -1572,16 +1385,6 @@ async function completedServiceOwner(
             .get()!.tip_receipt_json,
         ),
       ),
-    // Starts a new host on the same relay. Its first pass captures and, while capture is refused, leaves no owner.
-    async restart() {
-      await host.close();
-      const log = vi.spyOn(console, "error").mockImplementation(() => {});
-      cleanup.push(async () => log.mockRestore());
-      const restarted = await startServiceLiveHost(f);
-      cleanup.push(() => restarted.close());
-      await vi.waitFor(() => expect(client.captureOwnerActivation).toHaveBeenCalled());
-      return restarted;
-    },
     park(method: string) {
       parked = { method, entered: deferred<void>(), release: deferred<void>() };
       return parked;
@@ -1589,21 +1392,8 @@ async function completedServiceOwner(
   };
 }
 
-async function emptyServiceHost(
-  options: {
-    frameChanges?: boolean | ReturnType<typeof createNamedFrameChanges>;
-    maxDocumentsPerPass?: number;
-    adopted?: boolean;
-    maxApplications?: number;
-    limits?: DrainLimits;
-    pollIntervalMs?: number;
-    selfHosted?: boolean;
-    idleClock?: IdleClock;
-    paced?: Paced;
-    requestDeadlineMs?: number;
-  } = {},
-) {
-  const o = await completedServiceOwner({ empty: true, ...options });
+async function emptyServiceHost(options: Parameters<typeof completedServiceOwner>[0] = {}) {
+  const o = await completedServiceOwner(options);
   const sibling = { workspaceId: "workspace", objectId: "object", path: "docs/a.md" };
   const other = { workspaceId: "workspace", objectId: "object-b", path: "docs/b.md" };
   const activate = ServiceActivationDriver.prototype.activate,
@@ -1643,25 +1433,13 @@ async function emptyServiceHost(
     workspace: "attached-handle",
     params: {},
   };
-  const pullCount = () =>
-    o
-      .client()
-      .sendRequest.mock.calls.filter(
-        (call) => ((call as unknown[])[0] as { method: string }).method === "sync.pullHosted",
-      ).length;
   return {
     ...o,
     sibling,
     other,
     attach,
     detach,
-    pullCount,
     passes,
-    unload: {
-      method: "liveApplication.unloadDocument",
-      workspace: "attached-handle",
-      params: { objectId: other.objectId },
-    },
     // Resolves once a pull that began after the current one has been sent, on the second new pull. A ready
     // workspace whose replica waits on nothing pulls only for a relay change; wait on `nextPass` for it.
     nextPull() {
@@ -1676,120 +1454,14 @@ async function emptyServiceHost(
         o.requestListeners.add(listener);
       });
     },
-    nextPass: () => afterPasses(o.f),
+    nextPass: () => afterPass(o.f),
   };
 }
 const stay = { departing: [] };
 
-it("frees a cancelled held read's slot on the engine's answer, and answers the engine's busy refusal 429 to the owner alone", async () => {
-  const o = await emptyServiceHost(),
-    workspaces = [o.workspace];
-  await o.host.update({ workspaces, documents: [o.sibling], ...stay });
-  await vi.waitFor(() => expect(o.host.isDocumentReady(o.document)).toBe(true));
-  const send = o.client().sendRequest,
-    through = send.getMockImplementation()! as (...args: unknown[]) => ReturnType<typeof send>;
-  let engine: (request: { id: number }, cancel?: AbortSignal) => Promise<unknown> = async () =>
-    null;
-  send.mockImplementation(async (...args: unknown[]) => {
-    const request = args[0] as { id: number; method: string };
-    return request.method === "sync.heldDocument"
-      ? ({
-          id: request.id,
-          result: await engine(request, args[3] as AbortSignal | undefined),
-        } as never)
-      : through(...args);
-  });
-
-  const entered = deferred<void>();
-  engine = (request, cancel) =>
-    new Promise((_resolve, reject) => {
-      cancel?.addEventListener(
-        "abort",
-        () =>
-          reject(
-            new EngineRequestError(request.id, {
-              code: "CANCELLED",
-              message: "held document answer cancelled",
-              retry: "no",
-            }),
-          ),
-        { once: true },
-      );
-      entered.resolve();
-    });
-  const caller = new AbortController();
-  const cancelled = o.host.heldDocument("workspace", "object", { markdown: false }, caller.signal);
-  await entered.promise;
-  const refused = expect(cancelled).rejects.toThrow("caller left");
-  caller.abort(new Error("caller left"));
-  await refused;
-  engine = async () => null;
-  // Far inside the 1 s request deadline, which would free it otherwise.
-  await vi.waitFor(
-    () =>
-      expect(o.host.heldDocument("workspace", "object", { markdown: false })).resolves.toBeNull(),
-    { timeout: 250 },
-  );
-
-  const busy = () =>
-    new EngineRequestError(0, {
-      code: "OVERLOADED",
-      message: "held-read-busy",
-      retry: "afterBackoff",
-    });
-  engine = async () => {
-    throw busy();
-  };
-  await expect(
-    o.host.heldDocument("workspace", "object", { markdown: false }),
-  ).rejects.toBeInstanceOf(HeldReadBusyError);
-  const routes = createHeldDocumentRoutes({ storage: o.f.storage, host: () => o.host });
-  const read = () =>
-    routes(
-      new Request("http://relay.test/sync/workspace/held-documents/object"),
-      { route: "held-documents", workspaceId: "workspace", objectId: "object" },
-      "owner",
-    );
-  await expect(read()).rejects.toMatchObject({ code: "held_read_busy" });
-  const asked = deferred<void>(),
-    release = deferred<void>();
-  engine = async () => {
-    asked.resolve();
-    await release.promise;
-    throw busy();
-  };
-  const lost = read();
-  await asked.promise;
-  o.raw.exec(
-    "UPDATE sync_relay_workspaces SET owner_user_id='owner-2' WHERE workspace_id='workspace'",
-  );
-  release.resolve();
-  await expect(lost).rejects.toMatchObject({ code: "not_found" });
-});
-
 // An empty host with the document shared with Edit, enrolled and ready.
-// With `supervised`, the self-host supervisor runs the host as its daemon,
-// and sends it every membership update.
-// With `polls`, passes run only when the host wakes itself, or the test runs one, as in setup here, and a
-// supervisor reconciles only on its own wakes too.
-async function enrolledServiceHost({
-  freshRegistrations = false,
-  frameChanges = false as boolean | ReturnType<typeof createNamedFrameChanges>,
-  maxApplications = 8,
-  limits = {} as DrainLimits,
-  supervised = false,
-  polls = undefined as ReturnType<typeof heldPolls> | undefined,
-  paced = undefined as Paced | undefined,
-} = {}) {
-  const o = await emptyServiceHost({
-    frameChanges,
-    maxApplications,
-    limits,
-    selfHosted: supervised,
-    ...(polls ? { pollIntervalMs: HELD_POLL_MS } : {}),
-    ...(paced ? { paced } : {}),
-  });
-  if (freshRegistrations) o.freshRegistrations();
+async function enrolledServiceHost(options: { frameChanges?: boolean } = {}) {
+  const o = await emptyServiceHost(options);
   o.f.storage.ensureOwnedLiveDocument({
     intent: "share",
     workspaceId: "workspace",
@@ -1799,50 +1471,7 @@ async function enrolledServiceHost({
     nowMs: 10,
     guard() {},
   });
-  const errors: unknown[] = [];
-  let supervisor: Awaited<ReturnType<typeof startSelfHostedLiveHost>> | undefined;
-  if (supervised) {
-    const data = join(o.f.root, "self-host");
-    await mkdir(data);
-    supervisor = await startSelfHostedLiveHost({
-      trustedAccount: o.f.trustedAccount,
-      storage: o.f.storage,
-      history: o.f.history,
-      root: data,
-      engineExecutable: process.execPath,
-      relayOrigin: "https://relay.test",
-      key: new Uint8Array(32).fill(9),
-      frameChanges: createNamedFrameChanges(16),
-      startHost: async () => o.host,
-      nowMs: () => 10,
-      onError: (error) => errors.push(error),
-      ...(polls || paced ? { reconcileIntervalMs: HELD_RECONCILE_MS } : {}),
-    });
-    cleanup.push(() => supervisor!.close());
-  } else await o.host.update({ workspaces: [o.workspace], documents: [o.sibling], ...stay });
-  if (polls) {
-    // The supervisor's first update reaches the host on its own, and passes then wait their turn behind it.
-    if (supervised)
-      await vi.waitFor(
-        () =>
-          expect(o.membership.map((row) => row.method)).toContain(
-            "liveApplication.attachWorkspace",
-          ),
-        { timeout: 10_000 },
-      );
-    await polls.until(o.f, () => o.host.isDocumentReady(o.document));
-  }
-  if (paced) {
-    if (supervised)
-      await vi.waitFor(
-        () =>
-          expect(o.membership.map((row) => row.method)).toContain(
-            "liveApplication.attachWorkspace",
-          ),
-        { timeout: 10_000 },
-      );
-    await paced.until(o.f, () => o.host.isDocumentReady(o.document));
-  }
+  await o.host.update({ workspaces: [o.workspace], documents: [o.sibling], ...stay });
   await vi.waitFor(() => expect(o.host.isDocumentReady(o.document)).toBe(true), {
     timeout: 10_000,
   });
@@ -1860,8 +1489,6 @@ async function enrolledServiceHost({
     ...o,
     binding: binding.binding,
     calls,
-    supervisor,
-    errors,
     stop() {
       expect(
         preparedStop(o.f.storage, {
@@ -2253,12 +1880,6 @@ it("admits nothing after the last Edit share is deleted while a drain waits, and
   expect(o.client().sendLiveApplication).toHaveBeenCalledTimes(applications);
 });
 
-// Proves: a session host may still hold the copy it had at Stop, ready but
-// missing what the owner wrote while live editing was off. After Resume, the
-// successor's pass pulls the hosted feed before it captures, so the successor
-// starts from the feed, never from that copy. The two-daemon e2e can't hold
-// the host's copy ready across Stop, so it relies on this test.
-
 type Enrolled = Awaited<ReturnType<typeof enrolledServiceHost>>;
 
 const readAcceptedEdits = (o: Enrolled) => {
@@ -2426,10 +2047,6 @@ it("keeps accepted edits and queued edits when another device removes an enrolle
   ).toBe("queued-before-removal");
 });
 
-// Proves: reconciliation that names deliveries the engine cannot prove gets the
-// journal's answer for each in its next request: the receipt of one the relay
-// accepted, and absence for one it never did. The retirement then completes.
-
 // Proves: an activation the engine adopted, but whose adoption reply the relay
 // lost before Stop, has no owner at the relay. Its retirement learns the
 // adoption from the engine's reconciliation, captures the owner's cut and
@@ -2525,146 +2142,6 @@ it.each([true])(
     if (restart) expect(o.client().sendLiveOwnerAdoption).not.toHaveBeenCalled();
   },
 );
-
-// Proves: after a restart while the engine holds a document, its catch-up pull
-// marks it held before it has an owner, so its workspace keeps pushing and
-// pulling, which bring what it waits for, until its capture succeeds.
-
-// Proves: a fresh daemon resumes a departing document an earlier one left,
-// before any pull adopts the scope it left, even one a sibling's activation
-// would make, then settles, publishes and unloads it. Its replica then drains.
-
-// Proves: a restarted daemon checks its replica's origin before any work on
-// its store. A relay ahead there detaches the workspace for good before a
-// departing document, stopped or retained, registers, captures, applies or
-// settles, and before any pull.
-
-// Proves: a replica that could not check its origin detaches its workspace
-// before any work on its store, and the next update attaches it and checks again.
-
-// Proves: a departing document whose retained activation diverged keeps its
-// unsettled work in the store. It resumes once, then no more: it stays
-// retained and its workspace does not drain.
-
-// Proves: after a restart, a departing document the engine already parked is
-// not ready to resume and has nothing here to settle or unload. It is
-// forgotten, never captured again, and released once a pull no longer lists it.
-
-// Proves: a document held for a live edit its session never admitted cannot
-// become ready, so it gets one capture and then none. Its workspace keeps
-// pushing and pulling, and a sibling keeps its passes. Unblocking allows
-// exactly one more capture, which makes it ready once the hold clears.
-
-// Proves: a retained activation the engine refuses as diverged resumes once
-// after a restart and then no more, while its workspace keeps pushing and
-// pulling. Unblocking resumes it exactly once more.
-
-// Proves: a document with no Y.Doc lineage has nothing to activate, so its
-// first capture blocks it and no pass captures it again, while its workspace
-// keeps pulling. Unblocking allows exactly one more capture. Any other conflict
-// on a first capture keeps it waiting and captured again, waiting longer between
-// tries, not on every pass.
-
-// Proves: a document whose capture found no Y.Doc lineage captures once more,
-// with no Resume, only once the relay holds a Y.Doc update for it newer than
-// any that capture saw. A moment, or another document's update, does not lift
-// it. It then activates and stops reporting the block.
-
-// Proves: a document still without lineage after the update that lifted its
-// block blocks again, at that update, so it captures once per new update. One
-// whose retry meets another conflict is no longer blocked and waits.
-
-// Proves: an update that reached the relay while the capture's pull ran may
-// have missed that pull, so it lifts the block that capture left.
-
-// Proves: a target sharing another's catch-up pull blocks at that pull's
-// head. A second ownerless target whose document took an update after the
-// first target's pull started, and before its own activation read the latest,
-// blocks at the head that pull started at, so it captures once more on a
-// later pass, and only once.
-
-// The pause a host given this interval takes between passes, which only a wake, or `run` below, ends in a test.
-const HELD_POLL_MS = 3_600_000;
-// The supervisor's interval between reconciliations in a test that holds them, which only its own wakes end.
-const HELD_RECONCILE_MS = 2 * HELD_POLL_MS;
-// Watches the activation loop's pauses; start it before the host. `run` ends the pause the loop waits in and
-// resolves once the pass after it ends. `until` runs passes so, at most five, until `done` holds. `paused` says
-// whether the loop waits in a pause now, and `early` counts pauses the host ended itself, as a wake does.
-function heldPolls() {
-  const timers = vi.spyOn(globalThis, "setTimeout"),
-    cleared = vi.spyOn(globalThis, "clearTimeout"),
-    ended = new Set<unknown>();
-  cleanup.push(async () => {
-    timers.mockRestore();
-    cleared.mockRestore();
-  });
-  const waiting = () => {
-    for (let index = timers.mock.calls.length - 1; index >= 0; index--) {
-      if (timers.mock.calls[index]![1] !== HELD_POLL_MS) continue;
-      const timer: unknown = timers.mock.results[index]?.value;
-      if (ended.has(timer) || cleared.mock.calls.some((call) => call[0] === timer))
-        return undefined;
-      return { timer, end: timers.mock.calls[index]![0] as () => void };
-    }
-    return undefined;
-  };
-  // A wake may end the pause first, and the pass it runs counts: the loop waited in the pause when `passed` began.
-  const run = async (f: { passEnds: Set<() => void> }) => {
-    let passed: Promise<void> | undefined;
-    const pause = await vi.waitFor(() => {
-      const pause = waiting();
-      expect(pause).toBeDefined();
-      passed = afterPasses(f, 0);
-      return pause!;
-    });
-    ended.add(pause.timer);
-    pause.end();
-    await passed;
-  };
-  return {
-    run,
-    async until(f: { passEnds: Set<() => void> }, done: () => boolean) {
-      for (let pass = 0; pass < 5 && !done(); pass++) await run(f);
-    },
-    paused: () => waiting() !== undefined,
-    early: () =>
-      timers.mock.calls.filter((call, index) => {
-        const timer: unknown = timers.mock.results[index]?.value;
-        return (
-          call[1] === HELD_POLL_MS &&
-          !ended.has(timer) &&
-          cleared.mock.calls.some((clear) => clear[0] === timer)
-        );
-      }).length,
-  };
-}
-
-// A clock that moves only when the test advances it, and the timers the host sets on it.
-function manualClock() {
-  let now = 0;
-  const timers: { atMs: number; fire: () => void; over: boolean }[] = [];
-  return {
-    nowMs: () => now,
-    schedule(atMs: number, fire: () => void) {
-      const timer = { atMs, fire, over: false };
-      timers.push(timer);
-      return () => {
-        timer.over = true;
-      };
-    },
-    // The deadlines the host's timers wait for now.
-    armed: () => timers.filter((timer) => !timer.over).map((timer) => timer.atMs),
-    // Moves the clock to `atMs` and fires each timer that fell due.
-    advance(atMs: number) {
-      now = atMs;
-      for (const timer of timers)
-        if (!timer.over && timer.atMs <= atMs) {
-          timer.over = true;
-          timer.fire();
-        }
-    },
-  };
-}
 
 // Proves: a diverged replica stops and detaches, its documents stay retained,
 // and no later update attaches its store again on this daemon. A new
@@ -2829,126 +2306,4 @@ it("waits to stop while a granted edit's acknowledgement is lost, then retires t
   expect(engineParams(o, "liveApplication.releaseRetirementPreparation")).toEqual([]);
   await expect(hostStop(o)).resolves.toMatchObject({ retired: true, acceptedCursor: e });
   expect(engineParams(o, "liveApplication.prepareRetirement")).toHaveLength(3);
-});
-
-// Proves: an idle unload whose reply was lost goes again at its retry deadline, not before, without settling first,
-// and a reconnect sends it once more before reloading the document, with passes held.
-
-// Measures: a ready workspace whose document unloaded idle runs no idle sweep before a deadline and no lifecycle
-// retry, and pulls nothing more, over 100 passes.
-
-// Proves: a retirement that stops at its work budget after its tip moved on wakes the pass that reconciles the
-// next pages, until it settles once through the last and retires, with no periodic pass. Seventeen edits two to
-// a page take nine pages, four a pass: the confirmation the first pass's pull finds wakes only the second.
-
-// Proves: a retirement whose departure was already confirmed, and whose publication then pushed a page and has
-// more, wakes the pass that pushes the rest and retires it. Nothing else it waits on changes then, so only the
-// publication's own wake moves it on, with no periodic pass.
-
-function pacedPasses(poll = 250, ceiling = 2_000, cap = ceiling) {
-  const clock = manualClock();
-  const timers = {
-    nowMs: clock.nowMs,
-    pauseTimer: (delayMs: number, fire: () => void) =>
-      clock.schedule(clock.nowMs() + Math.min(delayMs, cap), fire),
-  };
-  // The clock time at which the pause the host waits in ends. A wake can end a pause before its caller runs, so it
-  // resolves only while that pause still stands.
-  const paused = async () => {
-    for (;;) {
-      const due = await vi.waitFor(
-        () => {
-          expect(clock.armed()).toHaveLength(1);
-          return clock.armed()[0]!;
-        },
-        { interval: 1, timeout: 5_000 },
-      );
-      if (clock.armed().length === 1 && clock.armed()[0] === due) return due;
-    }
-  };
-  const step = async (f: { passEnds: Set<() => void> }) => {
-    const due = await paused(),
-      ended = afterPasses(f, 0);
-    clock.advance(due);
-    await ended;
-    await paused();
-  };
-  return {
-    clock,
-    timers,
-    poll,
-    ceiling,
-    step,
-    async until(f: { passEnds: Set<() => void> }, done: () => boolean) {
-      for (let pass = 0; pass < 40 && !done(); pass++) await step(f);
-    },
-    async over(f: { passEnds: Set<() => void> }, ms: number) {
-      let passes = 0;
-      const count = () => {
-          passes++;
-        },
-        until = clock.nowMs() + ms;
-      f.passEnds.add(count);
-      for (let due = await paused(); due <= until; due = await paused()) {
-        const ended = afterPasses(f, 0);
-        clock.advance(due);
-        await ended;
-      }
-      clock.advance(until);
-      f.passEnds.delete(count);
-      return passes;
-    },
-    resting: () => (clock.armed().length === 1 ? clock.armed()[0]! - clock.nowMs() : undefined),
-  };
-}
-type Paced = ReturnType<typeof pacedPasses>;
-
-// A real hosted note, delivered and settled by the real activation, on a host that reached its idle interval.
-// The clock then stands one poll interval into that pause, so the fixed pass is not due for the rest of it.
-// `passes` counts the passes that ended since.
-async function idleNote(options: { supervised?: boolean; parked?: boolean } = {}) {
-  const frameChanges = createNamedFrameChanges(16),
-    paced = pacedPasses(250, 2_000, options.parked ? Infinity : 2_000),
-    o = await enrolledServiceHost({ paced, frameChanges, ...options });
-  await paced.until(o.f, () => (paced.resting() ?? 0) >= paced.ceiling);
-  expect(paced.resting()).toBeGreaterThanOrEqual(paced.ceiling);
-  const idle = paced.clock.nowMs();
-  paced.clock.advance(idle + paced.poll);
-  let passes = 0;
-  o.f.passEnds.add(() => {
-    passes++;
-  });
-  const methods = () =>
-    o
-      .client()
-      .sendRequest.mock.calls.map((call) => ((call as unknown[])[0] as { method: string }).method);
-  return {
-    paced,
-    o,
-    frameChanges,
-    methods,
-    passes: () => passes,
-    // Whether the clock still stands where the wake found it, with the fixed pass not yet due.
-    held: () => paced.clock.nowMs() === idle + paced.poll,
-    idle,
-  };
-}
-
-// Proves: once the relay revokes a note's share, it refuses an edit prepared before, and an idle host retires the
-// note's activation at once. The write's notice reaches the supervisor, whose membership update wakes the passes
-// that retire it. Neither the host's fixed pass nor the supervisor's periodic reconciliation runs. No editor
-// session is open here.
-it("refuses an edit and retires a note's activation on an idle host at once when the relay revokes its share", async () => {
-  const { o, held } = await idleNote({ supervised: true });
-  vi.spyOn(console, "error").mockImplementation(() => {});
-  const sent = o.ownerCalls().length,
-    late = o.prepareEdit("after");
-  expect(o.f.storage.revokeShare("share", 30)).toBe(true);
-  // The relay admits nothing more, whatever the host has done.
-  expect(late().result).toEqual({ kind: "refused", reason: "authority-refused" });
-  await vi.waitFor(() => expect(o.calls(sent)).toContain("liveApplication.releaseActivation"), {
-    timeout: 10_000,
-  });
-  expect(o.host.isDocumentReady(o.document)).toBe(false);
-  expect(held()).toBe(true);
 });

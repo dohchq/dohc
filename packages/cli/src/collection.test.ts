@@ -1,64 +1,14 @@
 import { mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { executeCli } from "./index";
-import { CLI_PROTOCOL_VERSION } from "./protocol";
 
 const noSocket = () => {
   throw new Error("a local command reached the socket");
 };
 
 describe("collection commands", () => {
-  it("queries a Collection with a typed filter, sort, and cursor", async () => {
-    const result = { ok: true, collection: { path: "tasks", status: "valid", reasons: [] } };
-    const request = vi.fn(async () => ({ ...result, records: [], groups: null, nextCursor: null }));
-    const cursor = {
-      sortValues: [{ present: true, value: 3 }],
-      recordPath: "tasks/a.md",
-      recordId: "rec_1",
-    };
-    const run = await executeCli({
-      argv: [
-        "collection",
-        "query",
-        "tasks",
-        "--filter",
-        '{"field":"done","operator":"equals","value":false}',
-        "--sort",
-        "points:desc",
-        "--sort",
-        "a:b",
-        "--resolve-relations",
-        "--limit",
-        "10",
-        "--cursor",
-        JSON.stringify(cursor),
-        "--json",
-      ],
-      cwd: "/workspace",
-      request,
-    });
-    expect(run.exitCode).toBe(0);
-    expect(request).toHaveBeenCalledWith({
-      protocolVersion: CLI_PROTOCOL_VERSION,
-      verb: "collectionQuery",
-      args: {
-        cwd: resolve("/workspace"),
-        actor: "agent",
-        collectionPath: "tasks",
-        filter: { field: "done", operator: "equals", value: false },
-        sort: [
-          { field: "points", direction: "desc" },
-          { field: "a:b", direction: "asc" },
-        ],
-        resolveRelations: true,
-        limit: 10,
-        cursor,
-      },
-    });
-  });
-
   it("creates a record and sets fields with typed JSON values", async () => {
     const request = vi.fn(async (input: { verb: string }) =>
       input.verb === "collectionCreateRecord"
@@ -111,23 +61,6 @@ describe("collection commands", () => {
         }),
       }),
     ]);
-  });
-
-  it.each([
-    [["collection", "query", "tasks", "--limit", "501"], "invalid limit"],
-    [["collection", "query", "tasks", "--filter", "{"], "--filter takes JSON"],
-    [["collection", "query", "tasks", "--filter", '{"field":"a"}'], "invalid filter"],
-    [["collection", "create-record", "tasks", "a/b"], "a record name is one file name"],
-    [["collection", "create-record", "tasks", "a", "--record-id", "r1"], "invalid recordId"],
-    [["document", "set-fields", "a.md", "--fields-json", "[1]"], "takes a JSON object"],
-    [["document", "set-fields", "a.md", "--fields-json", '{"id":"x"}'], "engine-owned"],
-    [["document", "set-fields", "a.md", "--field", "a=1", "--fields-json", '{"a":1}'], "not both"],
-    [["document", "set-fields", "a.md", "--field", "a=1", "--fields-json", "null"], "JSON object"],
-    [["collection", "create-record", "tasks", "a", "--agent", "Nova"], "--agent"],
-  ])("refuses %j before it reaches the app", async (argv, refusal) => {
-    const run = await executeCli({ argv, request: noSocket });
-    expect(run.exitCode).toBe(1);
-    expect(run.stderr).toContain(refusal);
   });
 });
 

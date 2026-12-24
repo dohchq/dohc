@@ -8,7 +8,7 @@
 //
 // A constant that reads a schema while it is set waits too. Statements and
 // functions that run at start still build what they read, so read schemas
-// inside the function that needs them. build-cli-bin.test.mjs counts them.
+// inside the function that needs them.
 //
 // Nothing builds a constant that nothing reads. So don't set one from a call
 // that must run at start, such as `const off = register(Note)`. Make that call

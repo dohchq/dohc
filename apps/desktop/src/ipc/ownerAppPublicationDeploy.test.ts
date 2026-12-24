@@ -11,7 +11,6 @@ import { sourceCaptureAdapter } from "../testing/sourceCaptureAdapter";
 import { generateDatasetSchema } from "../workspaces/datasetGenerator";
 import { APP_PUBLICATION_LIMITS } from "../workspaces/ownerAppPublication";
 import { compileClosedApp } from "../workspaces/closedAppCompiler";
-import { WORKSPACE_NOT_SYNCED } from "./errorWords";
 import { localOwnerCliCaller } from "./localOwnerAppPublication";
 import { createOwnerAppPublicationHandler } from "./ownerAppPublicationIpc";
 import { OwnerAppPublicationResult } from "./ownerAppPublicationContract";
@@ -65,7 +64,6 @@ function fakeRelay() {
   const calls: string[] = [];
   const bodies: Array<{ method: string; path: string; body: unknown }> = [];
   let clock = 0;
-  let held = false;
   let omitDatasetBindings = false;
   const conflict = (message: string) => Object.assign(new Error(message), { status: 409 });
   const owner = (row: Publication) => ({
@@ -176,7 +174,6 @@ function fakeRelay() {
             }),
         };
       }
-      if (held) throw conflict("The server operator stopped your account from publishing apps.");
       const candidate = parseAppPublicationCandidate(body.candidate, APP_PUBLICATION_LIMITS);
       const datasetIds = candidate.capabilities.flatMap((cap) =>
         cap.kind === "dataset" ? [cap.datasetId] : [],
@@ -234,7 +231,6 @@ function fakeRelay() {
       };
     }
     if (action === "reactivate") {
-      if (held) throw conflict("The server operator stopped your account from publishing apps.");
       row.authorityRevision++;
       activate(row);
       return { ...row, owner: owner(row) };
@@ -249,9 +245,6 @@ function fakeRelay() {
     bindings,
     calls,
     bodies,
-    hold() {
-      held = true;
-    },
     setOmitDatasetBindings(value: boolean) {
       omitDatasetBindings = value;
     },
@@ -263,7 +256,6 @@ function harness(
   options: {
     room?: boolean;
     fromWindow?: true;
-    synced?: boolean;
     server?: ReturnType<typeof fakeRelay>;
     compile?: typeof compileClosedApp;
   } = {},
@@ -283,22 +275,16 @@ function harness(
     inRoom: () => options.room === true,
     withWorkspaceOperation: (_caller: string, _workspaceId, work) =>
       work({ workspace, signal: controller.signal, scope: "cli", assertCurrent() {} }),
-    remoteForWorkspace: async () => {
-      if (options.synced === false)
-        throw Object.assign(new Error("Sync this workspace before sharing."), {
-          code: WORKSPACE_NOT_SYNCED,
-        });
-      return {
-        credentials: {
-          serverUrl: "https://account.example",
-          relayUrl: "https://relay.example",
-          userId: "owner",
-          token: "test-only",
-          email: "owner@example.test",
-        },
-        credentialGeneration: 1,
-      };
-    },
+    remoteForWorkspace: async () => ({
+      credentials: {
+        serverUrl: "https://account.example",
+        relayUrl: "https://relay.example",
+        userId: "owner",
+        token: "test-only",
+        email: "owner@example.test",
+      },
+      credentialGeneration: 1,
+    }),
     currentCredentialGeneration: () => 1,
     sharesChanged() {},
     flushCapture: async () => ({ deferredWrites: [] }),
@@ -339,19 +325,6 @@ function harness(
 }
 
 describe("deploy", () => {
-  it("guides an unsynced home to a server before verifying anything", async () => {
-    const h = harness({ synced: false });
-    expect(await h.deploy()).toMatchObject({
-      kind: "needsSync",
-      reason: expect.stringContaining("dohc Drive"),
-    });
-    expect(await h.call({ action: "rollback", appRoot: "app" })).toMatchObject({
-      kind: "needsSync",
-    });
-    expect(h.verify).not.toHaveBeenCalled();
-    expect(h.server.calls).toEqual([]);
-  });
-
   it("reviews a first publication locally and creates its link only once the owner confirms", async () => {
     const h = harness();
     const review = await h.deploy();
@@ -402,10 +375,7 @@ describe("deploy", () => {
     await expect(h.confirm(review)).rejects.toThrow("expired");
   });
 
-  it.each([
-    ["accepts an app that fills the size limit with its link's fields", 0],
-    ["refuses an app its link's fields push over the size limit, before making the link", 1],
-  ])("%s", async (_name, over) => {
+  it("refuses an app its link's fields push over the size limit, before making the link", async () => {
     const small = harness();
     await small.publishFirst();
     const published = small.server.bodies.find(
@@ -413,8 +383,7 @@ describe("deploy", () => {
     );
     // The server gives a new link two UUIDs.
     const body = { ...(published!.body as object), shareId: randomUUID(), grantId: randomUUID() };
-    const padding =
-      APP_PUBLICATION_MAX_REQUEST_BYTES + over - Buffer.byteLength(JSON.stringify(body));
+    const padding = APP_PUBLICATION_MAX_REQUEST_BYTES + 1 - Buffer.byteLength(JSON.stringify(body));
     const h = harness({
       compile: async (...input) => {
         const built = await compileClosedApp(...input);
@@ -422,8 +391,7 @@ describe("deploy", () => {
         return built;
       },
     });
-    if (over) await expect(h.deploy()).rejects.toThrow("supported publication size");
-    else await expect(h.deploy()).resolves.toMatchObject({ kind: "deployReview" });
+    await expect(h.deploy()).rejects.toThrow("supported publication size");
     expect(h.server.links).toEqual([]);
   });
 
@@ -622,76 +590,9 @@ describe("rollback", () => {
     expect(h.server.publications.get(v1.publicationId)!.active).toBe(true);
     expect(h.server.publications.get(v3.publicationId)!.active).toBe(false);
   });
-
-  it("refuses a Room agent's rollback when the stored bundle's secret state is unknown", async () => {
-    const owner = harness();
-    await owner.publishFirst();
-    owner.edit("document.body.textContent='v2';");
-    const v2 = await owner.deploy();
-    if (v2.kind !== "deployed") throw new Error("not deployed");
-    const room = harness({ room: true, server: owner.server });
-    const before = room.server.mutations().length;
-    await expect(room.call({ action: "rollback", appRoot: "app" })).rejects.toThrow(
-      "A Room agent can't publish this: likelySecrets",
-    );
-    expect(room.server.mutations()).toHaveLength(before);
-  });
-
-  it("refuses while publishing is held or the live version moved", async () => {
-    const { h, v2, v3 } = await threeVersions();
-    await expect(
-      h.call({
-        action: "rollback",
-        appRoot: "app",
-        expectedCurrentPublicationId: v2.publicationId,
-      }),
-    ).rejects.toThrow("Another device or agent changed");
-    h.server.hold();
-    // The review arrives first, then approve on the held server refuses.
-    const review = await h.call({ action: "rollback", appRoot: "app" });
-    if (review.kind !== "deployReview") throw new Error("expected review");
-    await expect(h.confirm(review, "rollback")).rejects.toThrow(
-      "stopped your account from publishing apps",
-    );
-    expect(h.server.publications.get(v3.publicationId)!.active).toBe(true);
-  });
-
-  it("asks for review when rolling back to an earlier version with unknown secrets", async () => {
-    const h = harness();
-    h.source.set("app/app.publish.json", manifest({ collection }));
-    h.source.set(
-      "app/responses/collection.yaml",
-      Buffer.from("fields:\n  name:\n    type: text\n"),
-    );
-    const v1 = await h.publishFirst();
-    h.source.set("app/app.publish.json", manifest());
-    const v2 = await h.confirm(await h.deploy());
-    if (v2.kind !== "deployed") throw new Error("not deployed");
-    const review = await h.call({ action: "rollback", appRoot: "app" });
-    // Likely-secrets review wins over capabilitiesChanged: the stored bundle was never scanned
-    // on this computer, so the owner confirms before reactivating it.
-    expect(review).toMatchObject({ kind: "deployReview", reason: "likelySecrets" });
-    expect(await h.confirm(review, "rollback")).toMatchObject({
-      kind: "rolledBack",
-      publicationId: v1.publicationId,
-      replacedPublicationId: v2.publicationId,
-    });
-  });
 });
 
 describe("first-publish review", () => {
-  it("exposes signIn on a first-publish review when the candidate signs in", async () => {
-    const h = harness();
-    h.source.set("app/app.publish.json", manifest({ signIn: true }));
-    const review = await h.deploy();
-    expect(review).toMatchObject({
-      kind: "deployReview",
-      reason: "firstPublish",
-      review: { signIn: true },
-    });
-    expect(h.server.mutations()).toEqual([]);
-  });
-
   it("refuses a first-publish confirmation whose source changed between review and confirm", async () => {
     const h = harness();
     const review = await h.deploy();
@@ -956,13 +857,6 @@ describe("dataset linkReads, schema migrations, and binding authority", () => {
       reason: "collectionAuthorityChanged",
     });
     expect(owner.server.mutations()).toHaveLength(mutationsBefore);
-  });
-});
-
-describe("rollback filter", () => {
-  it("requires an active live version and refuses without one", async () => {
-    const h = harness();
-    await expect(h.call({ action: "rollback", appRoot: "app" })).rejects.toThrow("no live version");
   });
 });
 

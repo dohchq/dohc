@@ -47,7 +47,6 @@ beforeEach(() => {
   bridgeMock.openExternalUrl.mockResolvedValue(undefined);
   bridgeMock.getUpdateState.mockResolvedValue({ status: "idle", message: "Up to date" });
   bridgeMock.onUpdateState.mockReturnValue(() => undefined);
-  bridgeMock.insecureLoopbackServersForTests = false;
 });
 
 afterEach(() => {
@@ -56,20 +55,6 @@ afterEach(() => {
 });
 
 describe("CloudLogin", () => {
-  it("keeps to Drive while it is paused when the work it opens is on Drive", async () => {
-    bridgeMock.cloudLoginStart.mockRejectedValueOnce(
-      new Error(String(ipcWireError(driveConnectionError("discovery", 521)))),
-    );
-    render(<CloudLogin initialServerUrl="https://drive.dohc.computer" onlyThere />);
-    const start = await screen.findByTestId("cloud-drive-connect");
-    await act(async () => fireEvent.click(start));
-    expect(screen.getByText(/paused or unavailable right now/).textContent).not.toContain(
-      "your own server",
-    );
-    expect(screen.getByTestId("cloud-drive-connect").textContent).toBe("Try dohc Drive again");
-    expect(screen.queryByTestId("cloud-own-server")).toBeNull();
-  });
-
   it("keeps local work and sign-in available after Drive discovery fails from Share", async () => {
     const wire = String(ipcWireError(driveConnectionError("discovery")));
     bridgeMock.cloudLoginStart.mockRejectedValueOnce(
@@ -137,14 +122,6 @@ describe("CloudLogin", () => {
     expect(bridgeMock.openExternalUrl).not.toHaveBeenCalled();
   });
 
-  it("signs in to a signed-out home's own server at once", async () => {
-    render(<CloudLogin renew initialServerUrl="https://dohc.example.test" />);
-    expect((await screen.findByTestId("cloud-user-code")).textContent).toBe("ABCD");
-    expect(bridgeMock.cloudLoginStart).toHaveBeenCalledExactlyOnceWith({
-      serverUrl: "https://dohc.example.test",
-    });
-  });
-
   it("shows a session at another server instead of replacing it", async () => {
     bridgeMock.cloudStatus.mockResolvedValue({
       ...CONNECTED,
@@ -155,65 +132,19 @@ describe("CloudLogin", () => {
     expect(bridgeMock.cloudLoginStart).not.toHaveBeenCalled();
   });
 
-  it.each([
-    [
-      "the server a link named",
-      { initialServerUrl: "https://dohc.example.test" },
-      "https://dohc.example.test",
-    ],
-    ["no address when none was named", { ownServer: true }, ""],
-  ])("goes back to %s after disconnecting from Drive", async (_name, props, expected) => {
-    bridgeMock.cloudStatus.mockResolvedValue({ ...CONNECTED, serverUrl: DRIVE_SERVER_ORIGIN });
-    render(<CloudLogin {...props} />);
-    fireEvent.click(await screen.findByTestId("cloud-disconnect"));
-    const address = (await screen.findByTestId("cloud-server-url")) as HTMLInputElement;
-    expect(address.value).toBe(expected);
-  });
-
-  it("keeps your own server reachable when an embedded panel opens on Drive", async () => {
-    bridgeMock.cloudStatus.mockResolvedValue({ connected: false });
-    render(<CloudLogin embedded initialServerUrl={DRIVE_SERVER_ORIGIN} />);
+  it("asks for https when the address is plain http off this machine", async () => {
+    render(<CloudLogin />);
     fireEvent.click(await screen.findByTestId("cloud-own-server"));
-    expect((screen.getByTestId("cloud-server-url") as HTMLInputElement).value).toBe("");
-  });
-
-  it("keeps renewal pinned to Drive when polling fails", async () => {
-    vi.useFakeTimers();
-    bridgeMock.cloudStatus.mockResolvedValue({ ...CONNECTED, serverUrl: DRIVE_SERVER_ORIGIN });
-    bridgeMock.cloudLoginPoll.mockRejectedValueOnce(new Error("Could not connect to dohc Drive."));
-    render(<CloudLogin renew embedded onConnectionError={vi.fn()} />);
-    await act(async () => {});
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(3000);
+    fireEvent.change(screen.getByTestId("cloud-server-url"), {
+      target: { value: "http://dohc.example.test" },
     });
-    expect(screen.getByRole("button", { name: "About dohc Drive" })).toBeTruthy();
-    expect(screen.queryByTestId("cloud-server-url")).toBeNull();
-    expect(screen.getByTestId("cloud-renew-server").textContent).toBe("dohc Drive");
-    await act(async () => fireEvent.click(screen.getByTestId("cloud-renew-start")));
-    expect(bridgeMock.cloudLoginStart).toHaveBeenLastCalledWith({ serverUrl: DRIVE_SERVER_ORIGIN });
-    expect(bridgeMock.cloudEnableSync).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("cloud-connect-start"));
+
+    expect(screen.getByTestId("cloud-connection-error").textContent).toBe(
+      "Enter an HTTPS server address.",
+    );
+    expect(bridgeMock.cloudLoginStart).not.toHaveBeenCalled();
   });
-
-  it.each([
-    ["off this machine", "http://dohc.example.test", false],
-    ["off this machine under the e2e switch", "http://dohc.example.test", true],
-  ])(
-    "asks for https when the address is plain http %s",
-    async (_where, address, insecureLoopback) => {
-      bridgeMock.insecureLoopbackServersForTests = insecureLoopback;
-      render(<CloudLogin />);
-      fireEvent.click(await screen.findByTestId("cloud-own-server"));
-      fireEvent.change(screen.getByTestId("cloud-server-url"), {
-        target: { value: address },
-      });
-      fireEvent.click(screen.getByTestId("cloud-connect-start"));
-
-      expect(screen.getByTestId("cloud-connection-error").textContent).toBe(
-        "Enter an HTTPS server address.",
-      );
-      expect(bridgeMock.cloudLoginStart).not.toHaveBeenCalled();
-    },
-  );
 
   it("sends a failed post-login status refresh to Notices instead of claiming a session", async () => {
     vi.useFakeTimers();

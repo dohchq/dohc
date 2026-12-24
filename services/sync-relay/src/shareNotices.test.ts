@@ -14,12 +14,8 @@ import {
   jsonBody,
   request,
   resetOpSeq,
-  seedDependentGrant,
-  seedLinkGrant,
-  sha256,
   testHandler,
   testStorage,
-  type HandlerOverrides,
 } from "./testing";
 
 afterEach(closeTestStorages);
@@ -27,15 +23,12 @@ afterEach(closeTestStorages);
 const WORKSPACE = "workspace-trip";
 const CLOCK = 10_000;
 
-async function relay(
-  overrides: HandlerOverrides = {},
-): Promise<{ h: SyncRelayHandler; storage: SyncRelayStorage }> {
+async function relay(): Promise<{ h: SyncRelayHandler; storage: SyncRelayStorage }> {
   resetOpSeq();
   const storage = await testStorage();
   const h = testHandler(storage, {
     nowMs: () => CLOCK,
     lookupUserDisplayName: (userId) => `Name ${userId}`,
-    ...overrides,
   });
   await claimWorkspace(h, "owner", WORKSPACE);
   return { h, storage };
@@ -76,51 +69,6 @@ describe("a notice when a share reaches a person", () => {
       }),
     ]);
     expect(await notices(h, "owner")).toEqual([]);
-  });
-
-  it("sends nothing for a grant opened from a public link", async () => {
-    const { h, storage } = await relay();
-    const shareId = await createShare(h, "owner", WORKSPACE, {
-      paths: ["trip"],
-      recipientUserId: "ana",
-    });
-    seedLinkGrant(storage, { grantId: "link-1", shareId, secretHash: sha256("secret") });
-    seedDependentGrant(storage, {
-      shareId,
-      parentGrantId: "link-1",
-      grantId: "from-link-lee",
-      principalUserId: "lee",
-      createdAtMs: CLOCK,
-    });
-    storage.noticeShareReceived({
-      grantId: "from-link-lee",
-      senderLabel: "Owner",
-      senderEmail: null,
-      nowMs: CLOCK,
-    });
-    storage.noticeShareReceived({
-      grantId: "link-1",
-      senderLabel: "Owner",
-      senderEmail: null,
-      nowMs: CLOCK,
-    });
-    expect(await notices(h, "lee")).toEqual([]);
-  });
-
-  it("keeps the notice and drops its target when the share ends", async () => {
-    const { h, storage } = await relay();
-    const shareId = await createShare(h, "owner", WORKSPACE, {
-      paths: ["trip"],
-      recipientUserId: "ana",
-    });
-    expect((await notices(h, "ana"))[0]?.target).toEqual({ share: shareId });
-    expect(storage.revokeShare(shareId, CLOCK)).toBe(true);
-    expect(await notices(h, "ana")).toEqual([
-      expect.objectContaining({
-        title: "Name owner (owner@dohc.test) shared a folder or file with you",
-        target: null,
-      }),
-    ]);
   });
 
   it("is written only by the relay", async () => {

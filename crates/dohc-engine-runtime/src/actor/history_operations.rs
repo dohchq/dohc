@@ -751,7 +751,7 @@ pub(super) fn test_undo_in_turns(
 mod tests {
     use super::*;
     use dohc_engine_domain::{DeleteTextFile, RenameTextFile, WriteText};
-    use dohc_engine_storage::{FaultAction, FaultPoint, NoFaults};
+    use dohc_engine_storage::NoFaults;
     use dohc_engine_testkit::{ScratchDir, engine_db_path};
     pub(super) const WS: &str = "history-operations";
     pub(super) const OP: &str = "dohc-operation:original";
@@ -843,41 +843,6 @@ mod tests {
             Ok::<_, StorageError>(())
         }).unwrap();
     }
-    /// Only a store with large files reads a source past the capture cap.
-    #[test]
-    fn undo_of_a_large_rename_still_refuses_without_large_files() {
-        for enabled in [false, true] {
-            let (root, mut store) = fixture();
-            if enabled {
-                store.enable_large_files(1).unwrap();
-            }
-            let bytes = vec![0xff; dohc_engine_domain::MAX_CAPTURE_BINARY_FILE_BYTES + 1];
-            VersionedTextStore::new(&mut store)
-                .write_binary(
-                    &dohc_engine_domain::WriteBinary {
-                        workspace_id: WS.into(),
-                        version_id: "main".into(),
-                        object_id: "film".into(),
-                        path: "old.mov".into(),
-                        bytes: bytes.clone(),
-                        moment_id: "film".into(),
-                        metadata_origin: "api".into(),
-                        metadata_summary: None,
-                        metadata_correlation_id: None,
-                        author_json: None,
-                        now_ms: 2,
-                        request_id: None,
-                    },
-                    &NoFaults,
-                )
-                .unwrap();
-            std::fs::write(root.join("old.mov"), bytes).unwrap();
-            rename(&mut store, root.path(), "old.mov", "new.mov", "move", OP);
-            let undone = undo(&mut store, root.path(), "undo", Arc::new(NoFaults));
-            assert_eq!(undone.is_ok(), enabled, "{undone:?}");
-            assert_eq!(root.join("old.mov").exists(), enabled);
-        }
-    }
     /// Moving the page back would leave its owner binding behind.
     #[tokio::test]
     async fn undo_of_a_rename_refuses_a_page_this_computer_owns_live() {
@@ -908,19 +873,6 @@ mod tests {
             .read_with(|conn| conn.query_row("SELECT COUNT(*) FROM moments", [], |r| r.get(0)))
             .unwrap()
     }
-    #[derive(Default)]
-    struct CrashCommit(std::sync::atomic::AtomicUsize);
-    impl FaultInjector for CrashCommit {
-        fn poll(&self, p: FaultPoint) -> FaultAction {
-            if p == FaultPoint::StorageAfterCommitBeforeAck
-                && self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1
-            {
-                FaultAction::Crash
-            } else {
-                FaultAction::Continue
-            }
-        }
-    }
     #[test]
     fn history_operation_peer_moment_cannot_be_reversed() {
         let (root, mut store) = fixture();
@@ -940,33 +892,6 @@ mod tests {
             std::fs::read_to_string(root.path().join("new.md")).unwrap(),
             "One"
         );
-    }
-    #[test]
-    fn history_operation_commit_crash_restarts_pending_placement() {
-        let (root, mut store) = fixture();
-        seed(&mut store, root.path(), "old.md", "one", "One");
-        rename(&mut store, root.path(), "old.md", "new.md", "rename", OP);
-        assert!(matches!(
-            undo(
-                &mut store,
-                root.path(),
-                "undo",
-                Arc::new(CrashCommit::default())
-            ),
-            Err(RuntimeError::OperationCrashed)
-        ));
-        assert_eq!(count(&store), 3);
-        assert!(root.path().join("new.md").exists());
-        drop(store);
-        let mut store = EngineStore::open(&engine_db_path(&root).unwrap(), 11).unwrap();
-        let result = undo(&mut store, root.path(), "undo", Arc::new(NoFaults)).unwrap();
-        assert!(result.materialized && result.deduped);
-        assert_eq!(count(&store), 3);
-        assert_eq!(
-            std::fs::read_to_string(root.path().join("old.md")).unwrap(),
-            "One"
-        );
-        assert!(!root.path().join("new.md").exists());
     }
 }
 

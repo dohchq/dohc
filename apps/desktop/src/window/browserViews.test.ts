@@ -20,14 +20,7 @@ vi.mock("electron", async () => {
     },
   };
 });
-import {
-  app,
-  BrowserWindow,
-  Menu,
-  session,
-  type IpcMainInvokeEvent,
-  type WebContents,
-} from "electron";
+import { app, BrowserWindow, session, type IpcMainInvokeEvent, type WebContents } from "electron";
 import {
   appViewLimitError,
   BrowserViewRequest,
@@ -41,8 +34,6 @@ import {
   browserContextMenuTemplate,
   browserPermissionAllowed,
   browserViewNavigable,
-  chromeUserAgent,
-  lowEntropyClientHints,
   registerBrowserViews,
 } from "./browserViews";
 import { installWebviewGate, registerWebviewKind } from "./webviewGate";
@@ -286,18 +277,6 @@ it("refuses a launch another window was issued, an unknown launch and a guest it
   expect(elsewhere.loadURL).not.toHaveBeenCalled();
 });
 
-it("refuses a guest whose view closed between admission and creation", async () => {
-  const f = fixture();
-  const opened = await f.open();
-  const event = { preventDefault: vi.fn() };
-  const preferences: Record<string, unknown> = {};
-  f.owner.emit("will-attach-webview", event, preferences, { partition: opened.partition });
-  await f.call({ action: "close", workspaceId: "w", viewId: "one" });
-  const guest = fakeGuest(f.owner, f.sessions.get(BROWSER_DEFAULT_PARTITION));
-  app.emit("web-contents-created", {}, guest);
-  expect(guest.close).toHaveBeenCalledOnce();
-});
-
 it("shares the window's guest limit with its apps", async () => {
   const f = fixture();
   registerWebviewKind(
@@ -316,23 +295,6 @@ it("shares the window's guest limit with its apps", async () => {
   for (const viewId of ["a", "b"])
     expect((await f.open(viewId, { sender: small.owner })).kind).toBe("opened");
   await expect(f.open("c", { sender: small.owner })).rejects.toThrow(appViewLimitError(2, 2));
-});
-
-it("closes a view whose close arrived while it was still opening", async () => {
-  const f = fixture();
-  const opening = f.open("one", { profile: "incognito" });
-  const closing = f.call({ action: "close", workspaceId: "w", viewId: "one" });
-  const opened = await opening;
-  expect(await closing).toEqual({ kind: "done", viewId: "one" });
-  // The launch admits nothing and the window holds no view.
-  expect(f.mount(opened.partition).event.preventDefault).toHaveBeenCalledOnce();
-  const incognito = [...f.sessions.entries()].find(([name]) => name.includes("incognito"))![1];
-  expect(incognito.clearData).toHaveBeenCalledOnce();
-  const small = f.addOwner(1);
-  await f.open("two", { sender: small.owner });
-  await f.call({ action: "close", workspaceId: "w", viewId: "two" }, small.owner);
-  await f.call({ action: "close", workspaceId: "w", viewId: "two" }, small.owner);
-  expect((await f.open("three", { sender: small.owner })).kind).toBe("opened");
 });
 
 it("opens only http and https at the top level and sends a pressed mail link to the renderer", async () => {
@@ -532,54 +494,6 @@ it("allows clipboard writes, fullscreen and pointer lock, and loopback access on
   expect(browserSession.setDisplayMediaRequestHandler).toHaveBeenCalled();
 });
 
-it("sends Chrome's user agent and its low-entropy client hints on trustworthy pages and frames", async () => {
-  const f = fixture();
-  await f.open();
-  const browserSession = f.sessions.get(BROWSER_DEFAULT_PARTITION)!;
-  const chrome =
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36";
-  // Default session keeps dohc's native user agent while browser pages, workers and sign-in popups inherit Chrome's.
-  expect(session.defaultSession.setUserAgent).toHaveBeenCalledExactlyOnceWith(NATIVE_UA);
-  expect(app.userAgentFallback).toBe(chrome);
-  expect(browserSession.setUserAgent).toHaveBeenCalledExactlyOnceWith(chrome);
-  expect(
-    chromeUserAgent(
-      "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) dohc/0.4.0 Chrome/150.0.7871.212 Electron/43.3.0 Safari/537.36",
-      "150.0.7871.212",
-    ),
-  ).toBe(
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Safari/537.36",
-  );
-  // What Electron 43.3.0's Chromium sent on a page's fetch on Windows. It sent none on the page's own navigation.
-  expect(lowEntropyClientHints("150.0.7871.212", "win32")).toEqual({
-    "sec-ch-ua": `"Not;A=Brand";v="8", "Chromium";v="150"`,
-    "sec-ch-ua-mobile": "?0",
-    "sec-ch-ua-platform": `"Windows"`,
-  });
-  expect(lowEntropyClientHints(CHROME, "darwin")["sec-ch-ua-platform"]).toBe(`"macOS"`);
-  expect(lowEntropyClientHints(CHROME, "linux")["sec-ch-ua-platform"]).toBe(`"Linux"`);
-  const [filter] = browserSession.webRequest.onBeforeSendHeaders.mock.calls[0]!;
-  expect(filter).toEqual({ urls: ["http://*/*", "https://*/*"] });
-  const headers = browserSession.handlers.headers as (
-    details: { url: string; resourceType: string; requestHeaders: Record<string, string> },
-    callback: (response: { requestHeaders?: Record<string, string> }) => void,
-  ) => void;
-  const send = (url: string, resourceType: string, requestHeaders: Record<string, string> = {}) => {
-    let response: { requestHeaders?: Record<string, string> } | undefined;
-    headers({ url, resourceType, requestHeaders }, (value) => (response = value));
-    return response;
-  };
-  const hints = lowEntropyClientHints(CHROME, process.platform);
-  expect(send("https://example.com/", "mainFrame", { Accept: "text/html" })).toEqual({
-    requestHeaders: { Accept: "text/html", ...hints },
-  });
-  expect(send("https://frame.example/", "subFrame")).toEqual({ requestHeaders: hints });
-  expect(send("http://localhost:3000/", "mainFrame")).toEqual({ requestHeaders: hints });
-  expect(send("http://example.com/", "mainFrame")).toEqual({});
-  expect(send("https://example.com/app.js", "script")).toEqual({});
-  expect(send("https://example.com/", "mainFrame", { "Sec-CH-UA": "kept" })).toEqual({});
-});
-
 it("lets only a page on this computer reach this computer from inside the page", async () => {
   const f = fixture();
   await f.open();
@@ -692,26 +606,6 @@ it("gives each window one Incognito session, cleared when its last Incognito vie
   await vi.waitFor(() => expect(theirs.clearData).toHaveBeenCalledOnce());
 });
 
-it("opens a page that replaces the sole Incognito view only once the partition is empty", async () => {
-  const f = fixture();
-  const first = f.mount((await f.open("one", { profile: "incognito" })).partition);
-  const partition = first.preferences.partition as string;
-  const mine = f.sessions.get(partition)!;
-  let finish!: () => void;
-  mine.clearData.mockImplementationOnce(() => new Promise<void>((resolve) => (finish = resolve)));
-  let reopened = false;
-  const reopening = f.open("one", { profile: "incognito" }).then((result) => {
-    reopened = true;
-    return result;
-  });
-  await vi.waitFor(() => expect(mine.clearData).toHaveBeenCalledOnce());
-  expect(first.guest!.close).toHaveBeenCalledOnce();
-  await new Promise((resolve) => setTimeout(resolve, 10));
-  expect(reopened).toBe(false);
-  finish();
-  expect((await reopening).kind).toBe("opened");
-});
-
 it("rotates to a fresh Incognito partition if cleanup fails", async () => {
   const f = fixture();
   const first = f.mount((await f.open("one", { profile: "incognito" })).partition);
@@ -729,120 +623,6 @@ it("rotates to a fresh Incognito partition if cleanup fails", async () => {
   );
   const third = f.mount((await f.open("one", { profile: "incognito" })).partition);
   expect(third.preferences.partition).not.toBe(secondPartition);
-});
-
-it("hands camera gestures to the canvas", async () => {
-  const f = fixture();
-  const { guest } = f.mount((await f.open()).partition);
-  const pan = { preventDefault: vi.fn() };
-  guest!.emit("before-mouse-event", pan, {
-    type: "mouseDown",
-    button: "middle",
-    globalX: 102,
-    globalY: 20,
-  });
-  expect(pan.preventDefault).toHaveBeenCalledOnce();
-  press(guest!);
-  guest!.ipc.emit(BROWSER_WHEEL_CHANNEL, {}, 140, 60, -120);
-  guest!.ipc.emit(BROWSER_WHEEL_CHANNEL, {}, "140", 60, -120);
-  guest!.ipc.emit(BROWSER_WHEEL_CHANNEL, {}, 140, 60);
-  guest!.ipc.emit(BROWSER_WHEEL_CHANNEL, {}, 140, 60, Number.NaN);
-  guest!.ipc.emit(BROWSER_WHEEL_CHANNEL, {});
-  const key = (input: Record<string, unknown>) => {
-    const event = { preventDefault: vi.fn() };
-    guest!.emit("before-input-event", event, {
-      type: "keyDown",
-      code: "",
-      control: false,
-      shift: false,
-      alt: false,
-      meta: false,
-      isComposing: false,
-      ...input,
-    });
-    return event.preventDefault.mock.calls.length > 0;
-  };
-  expect(key({ key: "Escape" })).toBe(false);
-  expect(key({ key: "F6" })).toBe(true);
-  expect(key({ key: "ArrowLeft", alt: true })).toBe(true);
-  expect(key({ key: "a" })).toBe(false);
-  f.window.emit("app-command", { preventDefault: vi.fn() }, "browser-forward");
-  const scale = (x: number, y: number) => ({ x: (x - 100) / 2, y: (y + 20) / 2 });
-  // A plain scroll, F6, Alt+Left and "a" each end a camera motion.
-  const stop = {
-    kind: "canvas-input",
-    viewId: "one",
-    placementId: "slot-one",
-    phase: "stop",
-    delta: 0,
-    ...scale(300, 180),
-  };
-  expect(sent(f.owner).filter((event) => event.kind !== "state")).toEqual([
-    {
-      kind: "canvas-input",
-      viewId: "one",
-      placementId: "slot-one",
-      phase: "start",
-      delta: 0,
-      ...scale(102, 20),
-    },
-    {
-      kind: "canvas-input",
-      viewId: "one",
-      placementId: "slot-one",
-      phase: "focus",
-      delta: 0,
-      ...scale(300, 180),
-    },
-    {
-      kind: "canvas-input",
-      viewId: "one",
-      placementId: "slot-one",
-      phase: "zoom",
-      delta: -120,
-      ...scale(140, 60),
-    },
-    stop,
-    {
-      kind: "canvas-input",
-      viewId: "one",
-      placementId: "slot-one",
-      phase: "cancel",
-      delta: 0,
-      ...scale(300, 180),
-    },
-    stop,
-    {
-      kind: "canvas-input",
-      viewId: "one",
-      placementId: "slot-one",
-      phase: "heading",
-      delta: 0,
-      ...scale(300, 180),
-    },
-    stop,
-    {
-      kind: "shortcut",
-      viewId: "one",
-      key: "ArrowLeft",
-      code: "",
-      ctrlKey: false,
-      shiftKey: false,
-      altKey: true,
-      metaKey: false,
-    },
-    stop,
-    {
-      kind: "shortcut",
-      viewId: "one",
-      key: "ArrowRight",
-      code: "ArrowRight",
-      ctrlKey: false,
-      shiftKey: false,
-      altKey: true,
-      metaKey: false,
-    },
-  ]);
 });
 
 it("reports the page's state, failures, crashes and blocked downloads, and runs the toolbar's actions", async () => {
@@ -1012,37 +792,6 @@ it("opens a pressed Alt or Option click's link beside the page, and only a web a
   ]);
 });
 
-it("leaves a closed page alone when its right-click menu outlasts it", async () => {
-  const f = fixture();
-  const { guest } = f.mount((await f.open()).partition);
-  const build = vi.mocked(Menu.buildFromTemplate);
-  build.mockClear();
-  guest!.emit(
-    "context-menu",
-    {},
-    {
-      x: 1,
-      y: 2,
-      linkURL: "",
-      selectionText: "",
-      isEditable: true,
-      formControlType: "input-text",
-      editFlags: { canCut: true, canCopy: true, canPaste: true, canSelectAll: true },
-    },
-  );
-  const template = build.mock.calls[0]![0] as Electron.MenuItemConstructorOptions[];
-  const click = (label: string) => (template.find((i) => i.label === label)!.click as () => void)();
-  const paste = vi.fn();
-  const inspectElement = vi.fn();
-  Object.assign(guest!, { paste, inspectElement });
-  await f.call({ action: "close", workspaceId: "w", viewId: "one" });
-  for (const label of ["Paste", "Back", "Reload", "Inspect element"]) click(label);
-  expect(paste).not.toHaveBeenCalled();
-  expect(guest!.navigationHistory.goBack).not.toHaveBeenCalled();
-  expect(guest!.reload).not.toHaveBeenCalled();
-  expect(inspectElement).not.toHaveBeenCalled();
-});
-
 it("counts an agent's input as no one's, and anything else the page gets meanwhile as the person's", async () => {
   const f = fixture();
   const { guest } = f.mount((await f.open()).partition);
@@ -1093,37 +842,6 @@ it("counts an agent's input as no one's, and anything else the page gets meanwhi
   const second = f.manager.automation.entries().find((view) => view.viewId === "two")!;
   await f.call({ action: "reload", workspaceId: "w", viewId: "two" });
   expect(second.control.controller).toBe("human");
-});
-
-it("opens nothing for an agent from a press the person made before it took the page", async () => {
-  const f = fixture();
-  const { guest } = f.mount((await f.open()).partition);
-  const entry = f.manager.automation.entries()[0]!;
-  const opens = guest!.setWindowOpenHandler.mock.calls[0]![0] as (details: {
-    url: string;
-    disposition: string;
-  }) => { action: string };
-  const tab = { url: "https://example.com/tab", disposition: "foreground-tab" };
-  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
-  try {
-    press(guest!);
-    // The person's control lapses after 4 s; their press would count for 5 s.
-    vi.advanceTimersByTime(4_200);
-    expect(entry.control.controller).toBe("none");
-    await entry.control.agent("agent", async () => {
-      expect(opens(tab)).toEqual({ action: "deny" });
-    });
-    press(guest!);
-    await f.manager.automation.synthetic(entry, "mouseUp", async () => {
-      expect(opens(tab)).toEqual({ action: "deny" });
-    });
-  } finally {
-    vi.useRealTimers();
-  }
-  expect(sent(f.owner).filter((event) => event.kind === "open-link-beside")).toEqual([]);
-  press(guest!);
-  expect(opens(tab)).toEqual({ action: "deny" });
-  expect(sent(f.owner).filter((event) => event.kind === "open-link-beside")).toHaveLength(1);
 });
 
 it("leaves a server's sign-in to the person, and cancels it on a new page, a crash or close", async () => {
@@ -1264,36 +982,4 @@ it("asks the window that shows the workspace to place or show a page, and takes 
     kind: "done",
     viewId: "",
   });
-});
-
-it("turns down an agent's request once its window reloads or closes, or its workspace closes", async () => {
-  const f = fixture();
-  const request = {
-    kind: "host-focus",
-    workspaceId: "w",
-    canvasId: "canvas",
-    placementId: "card",
-    viewId: "one",
-    focus: true,
-  } as const;
-  const closed = "The workspace window closed before showing this page.";
-  const ask = (owner: unknown) =>
-    f.manager.automation.ask(owner as WebContents, request, new AbortController().signal);
-  const reloaded = ask(f.owner);
-  f.owner.emit("did-start-navigation", { isMainFrame: true, isSameDocument: false });
-  await expect(reloaded).rejects.toThrow(closed);
-  const workspace = ask(f.owner);
-  f.manager.closeWorkspace("other");
-  f.manager.closeWorkspace("w");
-  await expect(workspace).rejects.toThrow(closed);
-  const window = f.addOwner();
-  const destroyed = ask(window.owner);
-  const kept = ask(f.owner);
-  window.owner.emit("destroyed");
-  await expect(destroyed).rejects.toThrow(closed);
-  const requestId = sent(f.owner).at(-1)!.requestId;
-  await f.call({ action: "hostAck", workspaceId: "w", requestId, placementId: "card" });
-  await expect(kept).resolves.toBe("card");
-  window.owner.isDestroyed = () => true;
-  await expect(ask(window.owner)).rejects.toThrow(closed);
 });

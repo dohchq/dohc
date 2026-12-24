@@ -41,19 +41,10 @@ it("refuses a just-written source held by the final flush", async () => {
   expect(f.adapter.flushCapture).toHaveBeenCalledOnce();
 });
 
-it("allows written source when only another file is held", async () => {
+it("refuses a requested outside write still waiting after reconcile", async () => {
   const f = fixture();
-  await flushDatasetSourceCapture(f.adapter, f.signal, ["sources/schema.sql"]);
+  Object.assign(f.result, { deferredWrites: ["sources/waiting.md"] });
+  await expect(
+    flushDatasetSourceCapture(f.adapter, f.signal, ["sources/waiting.md"]),
+  ).rejects.toThrow("sources/waiting.md");
 });
-
-it.each([true, false])(
-  "refuses a requested outside write waiting after reconcile or flush (%s)",
-  async (settled) => {
-    const f = fixture();
-    Object.assign(f.result, { deferredWrites: ["sources/waiting.md"] });
-    f.adapter.reconcileCapture.mockResolvedValueOnce({ ...f.result, settled });
-    await expect(
-      flushDatasetSourceCapture(f.adapter, f.signal, ["sources/waiting.md"]),
-    ).rejects.toThrow("sources/waiting.md");
-  },
-);

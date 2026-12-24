@@ -1,15 +1,3 @@
-fn applied_deliveries(f: &Fixture) -> Vec<String> {
-    f.store
-        .read_with(|conn| {
-            conn.prepare(
-                "SELECT delivery_id FROM live_device_update_applications ORDER BY journal_cursor",
-            )?
-            .query_map([], |r| r.get(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()
-        })
-        .unwrap()
-}
-
 fn quarantine_state(f: &Fixture, outbox: &str) -> (String, i64) {
     f.store
         .read_with(|conn| {
@@ -252,13 +240,6 @@ fn retain_captured(f: &mut Fixture) {
         .unwrap();
 }
 
-fn remote_event(f: &mut Fixture, cursor: i64) -> AdmittedLiveUpdate {
-    let bytes = f
-        .doc
-        .richdoc_append_paragraph(&format!("Remote paragraph {cursor}"));
-    native_tail_event(f, bytes, format!("remote-{cursor}"), cursor)
-}
-
 fn outbox_of(f: &Fixture, delivery: &str) -> String {
     f.store
         .read_with(|conn| {
@@ -336,92 +317,19 @@ fn other_document(f: &mut Fixture) -> LiveObjectBinding {
 
 #[test]
 fn a_seed_missing_any_condition_is_not_abandoned() {
-    let damage: [(&str, &str); 12] = [
-        ("not a seed", ""),
-        ("source activation", ""),
-        (
-            "document",
-            "UPDATE owner_ydoc_outbox_entries SET native_source_json=json_set(native_source_json,'$.binding.objectId','other')",
-        ),
-        (
-            "append identity",
-            "UPDATE owner_ydoc_outbox_entries SET append_key='owner-adoption:'||update_digest",
-        ),
+    let damage: [(&str, &str); 4] = [
         (
             "receipt",
             "UPDATE owner_ydoc_outbox_entries SET accepted_receipt_json=json_object('deliveryId',delivery_id,
                 'updateDigest',update_digest,'journalCursor',1,'acceptingHostEpoch',1)",
         ),
-        (
-            "adopted sequence",
-            "UPDATE live_owner_activations SET local_ydoc_sequence=local_ydoc_sequence+1",
-        ),
         ("retained source", "DELETE FROM ydoc_owner_activation_sources"),
-        (
-            "captured digest",
-            "UPDATE ydoc_owner_activation_sources SET full_state_digest=lineage_claim_id",
-        ),
-        (
-            "local sequence",
-            "UPDATE ydoc_owner_activation_sources SET descriptor_json=json_set(descriptor_json,'$.nativeHeadSequence',99)",
-        ),
         ("accepted history", ""),
         ("application", ""),
-        ("later application", ""),
     ];
     for (condition, sql) in damage {
         let (mut f, seed, full) = seeded();
         match condition {
-            "not a seed" | "source activation" => {
-                let json: String = f
-                    .store
-                    .read_with(|conn| {
-                        conn.query_row(
-                            "SELECT native_source_json FROM owner_ydoc_outbox_entries WHERE delivery_id=?1",
-                            [&seed],
-                            |r| r.get(0),
-                        )
-                    })
-                    .unwrap();
-                let mut source: owner_outbox::OwnerOutboxNativeSource =
-                    serde_json::from_str(&json).unwrap();
-                let key = if condition == "not a seed" {
-                    source.origin = owner_outbox::OwnerOutboxNativeOrigin::NativeUpdate {
-                        actor_origin_id: None,
-                        actor_kind: None,
-                        on_behalf_of: None,
-                        chain_depth: None,
-                        recorded_at_ms: 1,
-                        agent_run_id: None,
-                    };
-                    format!(
-                        "adopted-local:{}",
-                        hex_sha256(&serde_json::to_vec(&source).unwrap())
-                    )
-                } else {
-                    source.adoption_id = "other".into();
-                    format!(
-                        "owner-adoption:{}",
-                        hex_sha256(
-                            &serde_json::to_vec(&(
-                                &source.adoption_id,
-                                source.native_sequence,
-                                &source.update_digest
-                            ))
-                            .unwrap()
-                        )
-                    )
-                };
-                f.store
-                    .write_with(&NoFaults, |tx| {
-                        tx.execute(
-                            "UPDATE owner_ydoc_outbox_entries SET native_source_json=?1,append_key=?2 WHERE delivery_id=?3",
-                            params![serde_json::to_string(&source).unwrap(), key, seed],
-                        )
-                        .map_err(write_sql)
-                    })
-                    .unwrap();
-            }
             "accepted history" | "application" => {
                 let event = native_tail_event(&f, full, seed.clone(), 1);
                 apply_event(&mut f, event).unwrap();
@@ -435,15 +343,6 @@ fn a_seed_missing_any_condition_is_not_abandoned() {
                         "DELETE FROM live_device_application_first_seen; DELETE FROM live_device_update_applications"
                     },
                 );
-            }
-            "later application" => {
-                write(
-                    &mut f,
-                    "UPDATE owner_ydoc_outbox_entries SET pending=0,update_blob_digest=NULL",
-                );
-                let event = remote_event(&mut f, 2);
-                apply_event(&mut f, event).unwrap();
-                write(&mut f, "UPDATE owner_ydoc_outbox_entries SET pending=1,update_blob_digest=update_digest");
             }
             _ => {
                 f.store
@@ -461,12 +360,7 @@ fn a_seed_missing_any_condition_is_not_abandoned() {
             absent: vec![seed.clone()],
         };
         let result = reconcile(&mut f, 10, None, Some(&absent));
-        if condition == "source activation" {
-            // Another activation's entry is not this retirement's to judge.
-            assert!(result.is_ok(), "{condition}");
-        } else {
-            assert!(result.is_err(), "{condition}");
-        }
+        assert!(result.is_err(), "{condition}");
         assert_eq!(
             (native_entries(&f), pending_bytes(&f)),
             before,

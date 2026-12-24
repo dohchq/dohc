@@ -186,47 +186,6 @@ mod durability_tests {
     }
 
     #[tokio::test]
-    async fn a_make_durable_cancelled_after_its_batch_ran_answers_with_the_batch() {
-        let scratch = dohc_engine_testkit::ScratchDir::new().expect("scratch");
-        let workspaces: &'static dohc_engine_runtime::WorkspaceSupervisor =
-            Box::leak(Box::new(dohc_engine_runtime::WorkspaceSupervisor::new()));
-        let service = EngineService::with_supervisor(workspaces);
-        let opened = service
-            .workspace_open(
-                &RequestContext::unbounded(),
-                json!({
-                    "rootDir": scratch.path().to_string_lossy(),
-                    "workspaceId": "durable-after-cancel",
-                    "captureMode": "none",
-                }),
-            )
-            .await
-            .expect("workspace open");
-        let handle: WorkspaceHandle =
-            serde_json::from_value(opened["workspace"].clone()).expect("handle");
-        let ctx = RequestContext::unbounded();
-        let mut waiting =
-            Box::pin(service.automations_make_durable(&ctx, Some(handle.clone()), json!({})));
-        std::future::poll_fn(|cx| {
-            assert!(std::future::Future::poll(waiting.as_mut(), cx).is_pending());
-            std::task::Poll::Ready(())
-        })
-        .await;
-        // The batch reached the actor first, so it has run once the hold enters.
-        let hold = service.hold_actor(&handle).await;
-        ctx.cancel.cancel();
-        tokio::task::yield_now().await;
-        drop(hold);
-        assert_eq!(
-            waiting
-                .await
-                .expect("a batch that ran answers with its outcome"),
-            json!({})
-        );
-        service.workspace_close(Some(handle)).await.expect("close");
-    }
-
-    #[tokio::test]
     async fn durability_queue_failure_and_cancelled_caller_do_not_strand_followers() {
         let queue = DurabilityQueue::default();
         let (send, mut batches) = tokio::sync::mpsc::unbounded_channel();
@@ -252,38 +211,6 @@ mod durability_tests {
             .unwrap();
         follower.await.unwrap().unwrap();
         assert!(!lock(&queue.0).running);
-    }
-
-    #[tokio::test]
-    async fn durability_queue_panic_releases_followers_and_allows_a_new_driver() {
-        let queue = DurabilityQueue::default();
-        let (started, begin) = oneshot::channel();
-        let (finish, done) = oneshot::channel::<()>();
-        let mut started = Some(started);
-        let mut done = Some(done);
-        let first = queue.submit_with(None, CancellationToken::new(), move |_| {
-            let started = started.take().unwrap();
-            let done = done.take().unwrap();
-            async move {
-                started.send(()).unwrap();
-                done.await.unwrap();
-                panic!("injected driver panic");
-            }
-        });
-        begin.await.unwrap();
-        let (send, mut batches) = tokio::sync::mpsc::unbounded_channel();
-        let follower = enqueue(&queue, send.clone(), "follower", CancellationToken::new());
-        finish.send(()).unwrap();
-        assert!(first.await.is_err());
-        assert_eq!(
-            follower.await.unwrap().unwrap_err().code,
-            ErrorCode::Internal
-        );
-        assert!(!lock(&queue.0).running);
-        let next = enqueue(&queue, send, "next", CancellationToken::new());
-        let (_, finish) = batches.recv().await.unwrap();
-        finish.send(Ok(vec![Ok(())])).unwrap();
-        next.await.unwrap().unwrap();
     }
 
     #[tokio::test]

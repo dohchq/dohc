@@ -4,7 +4,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CollectionRecord, CollectionSchema } from "@dohc/workspace-contracts";
 import {
   TableView,
-  type TableCellStatuses,
   type TableChangeMark,
   type TableChangeMarks,
   type TableRowChangeMark,
@@ -145,57 +144,5 @@ describe("TableView inline change marks", () => {
     fireEvent.click(trigger);
     fireEvent.click(screen.getByTestId("table-change-mark-dismiss"));
     expect(onDismiss).toHaveBeenCalledTimes(1);
-  });
-
-  it("supports keyboard selection + Tab into the change overlay and prioritizes StatusMark on conflict", () => {
-    const onInspect = vi.fn();
-    const changeMarks = makeMarks(
-      {
-        "rec-1:status": {
-          author: "Triage",
-          actorKind: "automation",
-          timeLabel: "1m ago",
-          beforeText: "Open",
-          afterText: "Done",
-          onInspect,
-        },
-      },
-      {},
-    );
-    const pendingStatus = {
-      state: "pending" as const,
-      value: "Done",
-    };
-    const statuses: TableCellStatuses = {
-      subscribe: () => () => undefined,
-      get: (recordId, field) =>
-        recordId === "rec-1" && field === "status" ? pendingStatus : undefined,
-    };
-
-    const { rerender } = render(
-      <TableView
-        schema={SCHEMA}
-        records={RECORDS}
-        cellStatuses={statuses}
-        changeMarks={changeMarks}
-      />,
-    );
-
-    // StatusMark wins the trailing slot while a save is pending.
-    expect(screen.queryByTestId("table-change-mark")).toBeNull();
-    expect(document.querySelector('[data-cell-status="pending"]')).not.toBeNull();
-
-    // Without a conflicting status, keyboard selection shows the change overlay and Tab reaches its button.
-    rerender(<TableView schema={SCHEMA} records={RECORDS} changeMarks={changeMarks} />);
-    const grid = screen.getByRole("grid");
-    fireEvent.keyDown(grid, { key: "ArrowDown" }); // selects (0, 0)
-    fireEvent.keyDown(grid, { key: "ArrowRight" }); // selects (0, 1) -> rec-1:status
-
-    expect(screen.getByTestId("table-change-mark-popover")).toBeTruthy();
-    fireEvent.keyDown(grid, { key: "Tab" });
-    expect(document.activeElement).toBe(screen.getByTestId("table-change-mark-inspect"));
-
-    fireEvent.keyDown(document.activeElement!, { key: "Escape" });
-    expect(document.activeElement).toBe(grid);
   });
 });

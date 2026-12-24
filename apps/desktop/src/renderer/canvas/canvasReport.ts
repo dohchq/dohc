@@ -63,6 +63,6 @@ export function useSourcesOpening(
     setFirst({ key, value: lookup.value });
   return (
     (lookup.pending && first.value === undefined) ||
-    (lookup.error === null && lookup.value !== undefined && lookup.value === first.value)
+    (lookup.error === null && lookup.value === first.value)
   );
 }

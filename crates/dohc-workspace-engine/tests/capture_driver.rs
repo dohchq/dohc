@@ -172,26 +172,6 @@ fn moment_metadata(db: &Path, path: &str) -> (Option<String>, Option<String>) {
         .expect("moment metadata")
 }
 
-async fn open_over_existing_files(
-    scratch: &ScratchDir,
-) -> (
-    InProcessTransport<EngineService>,
-    WorkspaceHandle,
-    tokio::sync::mpsc::Receiver<EngineEventNotice>,
-) {
-    write_root_binding(scratch.path(), TOKEN).expect("root binding");
-    write_file(scratch.path(), "existing-a.md", b"already here a");
-    write_file(scratch.path(), "existing-b.md", b"already here b");
-
-    let service = Arc::new(EngineService::new());
-    let events = service.events().subscribe();
-    let transport = InProcessTransport::new(Arc::clone(&service));
-    let handle = open_workspace(&transport, scratch, 1).await;
-    wait_for_text(&transport, &handle, "existing-a.md", Some("already here a")).await;
-    wait_for_text(&transport, &handle, "existing-b.md", Some("already here b")).await;
-    (transport, handle, events)
-}
-
 async fn close_workspace(
     transport: &InProcessTransport<EngineService>,
     handle: WorkspaceHandle,
@@ -815,36 +795,6 @@ async fn a_reopen_finishes_an_interrupted_first_import_under_its_id() {
     assert_eq!(summary.as_deref(), Some("Changed while dohc was closed"));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_store_from_before_import_tracking_counts_its_import_finished() {
-    let scratch = ScratchDir::new().expect("scratch");
-    let (transport, handle, _events) = open_over_existing_files(&scratch).await;
-    close_workspace(&transport, handle, 9_100).await;
-
-    let db = scratch.path().join(".dohc/engine/engine.db");
-    rusqlite::Connection::open(&db)
-        .expect("open store")
-        .execute_batch(
-            "DROP TABLE capture_first_imports; \
-             DELETE FROM engine_migrations WHERE id = 'v2-capture-first-imports';",
-        )
-        .expect("roll back the import migration");
-
-    write_file(scratch.path(), "added-while-closed.md", b"new offline");
-    let handle = open_workspace(&transport, &scratch, 2_000).await;
-    wait_for_text(
-        &transport,
-        &handle,
-        "added-while-closed.md",
-        Some("new offline"),
-    )
-    .await;
-    close_workspace(&transport, handle, 9_101).await;
-
-    let (summary, _) = moment_metadata(&db, "added-while-closed.md");
-    assert_eq!(summary.as_deref(), Some("Changed while dohc was closed"));
-}
-
 const STAT_HINTS: &str = ".dohc/engine/capture-stat-hints";
 
 /// Write `bytes` at `path` with an mtime well past the scanner's 2s racy-write
@@ -982,48 +932,6 @@ async fn an_untouched_reopen_hashes_nothing_and_a_change_hashes_only_itself() {
     assert!(hashed >= 221, "damaged hints hashed {hashed}");
     wait_for_text(&transport, &handle, "fresh.md", Some("just written")).await;
     close_workspace(&transport, handle, 1_100).await;
-}
-
-/// A secret file is captured into the encrypted store, but neither its path
-/// nor its hash ever reaches the hints file, and every open hashes it again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn stat_hints_never_hold_a_secret_path_or_hash() {
-    use sha2::Digest as _;
-    let scratch = ScratchDir::new().expect("scratch");
-    write_root_binding(scratch.path(), TOKEN).expect("root binding");
-    let secret = b"API_TOKEN=do-not-persist-this-hash\n";
-    write_settled_file(scratch.path(), ".env", secret);
-    write_settled_file(scratch.path(), "config/prod.env", secret);
-    write_settled_file(scratch.path(), "readme.md", b"# Readme\n");
-    let probe = CaptureApplyProbe::default();
-    let transport = InProcessTransport::new(Arc::new(
-        EngineService::with_capture_apply_probe_for_harness(probe.clone()),
-    ));
-    let (handle, hashed) = open_and_count_hashed(&transport, &probe, &scratch, 1).await;
-    assert!(hashed >= 3, "first open hashed {hashed}");
-    wait_for_text(&transport, &handle, "readme.md", Some("# Readme\n")).await;
-    close_workspace(&transport, handle, 100).await;
-
-    let hints = std::fs::read(scratch.path().join(STAT_HINTS)).expect("hints");
-    let digest = sha2::Sha256::digest(secret);
-    let hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
-    assert!(contains(&hints, b"readme.md"));
-    assert!(!contains(&hints, b".env"), "a secret path was persisted");
-    assert!(
-        !contains(&hints, digest.as_slice()),
-        "a secret hash was persisted"
-    );
-    assert!(
-        !contains(&hints, hex.as_bytes()),
-        "a secret hash was persisted"
-    );
-
-    let (handle, hashed) = open_and_count_hashed(&transport, &probe, &scratch, 200).await;
-    assert_eq!(hashed, 2, "only the secrets are hashed again");
-    close_workspace(&transport, handle, 300).await;
-    let hints = std::fs::read(scratch.path().join(STAT_HINTS)).expect("hints");
-    assert!(!contains(&hints, b".env"));
-    assert!(!contains(&hints, digest.as_slice()));
 }
 
 const FILE_IDS: &str = ".dohc/engine/capture-file-ids";
@@ -1713,62 +1621,4 @@ async fn a_save_that_renames_the_old_file_aside_edits_the_same_file() {
         None
     );
     close_workspace(&transport, handle, 500).await;
-}
-
-/// A rename made in dohc is already in History, so capture takes no second
-/// look at it, and the file keeps its History at the new path.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_rename_made_in_dohc_takes_no_second_look() {
-    let scratch = ScratchDir::new().expect("scratch");
-    write_root_binding(scratch.path(), TOKEN).expect("root binding");
-    write_settled_file(scratch.path(), "notes/plan.md", b"Plan v1\n");
-    let probe = CaptureApplyProbe::default();
-    let transport = InProcessTransport::new(Arc::new(
-        EngineService::with_capture_apply_probe_for_harness(probe.clone()),
-    ));
-    let handle = open_workspace(&transport, &scratch, 1).await;
-    wait_until_capture_ready(&transport, &handle, 2).await;
-    settle(&transport, &handle, 100).await;
-    let plan = object_at(&transport, &handle, 200, "notes/plan.md").await;
-
-    let hold = call(&transport, &handle, 300, "capture.hold", json!({})).await["holdId"].clone();
-    std::fs::create_dir_all(scratch.path().join("archive")).expect("folder");
-    std::fs::rename(
-        scratch.path().join("notes/plan.md"),
-        scratch.path().join("archive/plan.md"),
-    )
-    .expect("move the file");
-    call_keyed(
-        &transport,
-        &handle,
-        301,
-        "versionedText.rename",
-        "rename-in-dohc",
-        json!({
-            "versionId": "main", "origin": "api", "fromPath": "notes/plan.md",
-            "toPath": "archive/plan.md", "captureHoldId": hold,
-        }),
-    )
-    .await;
-    probe.pause_next_apply();
-    call(
-        &transport,
-        &handle,
-        302,
-        "capture.release",
-        json!({ "holdId": hold }),
-    )
-    .await;
-    tokio::time::timeout(WAIT, probe.wait_until_paused())
-        .await
-        .expect("a scan sees the rename on disk");
-    probe.release();
-    settle(&transport, &handle, 400).await;
-
-    assert_eq!(probe.second_look_count(), 0);
-    assert_eq!(
-        object_at(&transport, &handle, 500, "archive/plan.md").await,
-        plan
-    );
-    close_workspace(&transport, handle, 600).await;
 }

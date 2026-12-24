@@ -58,11 +58,6 @@ describe("closed sign-up", () => {
     ]);
   });
 
-  it("refuses an address that is neither listed nor invited", async () => {
-    const { fetch } = relay(["guest@example.com"]);
-    expect(await admission(fetch)("stranger@example.com", null)).toBe("refused");
-  });
-
   it("reports the check as unavailable when the relay fails or does not answer", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const failing = [

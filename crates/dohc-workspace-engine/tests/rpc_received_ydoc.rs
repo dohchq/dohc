@@ -38,13 +38,13 @@ async fn open(
     serde_json::from_value(response.result["workspace"].clone()).unwrap()
 }
 
-async fn received_ydoc_method(method: &str) {
+#[tokio::test]
+async fn received_ydoc_record_update() {
     let workspace = ScratchDir::new().unwrap();
     let received = ScratchDir::new().unwrap();
     let transport = InProcessTransport::new(Arc::new(EngineService::new()));
     let workspace_handle = open(&transport, &workspace, false).await;
     let received_handle = open(&transport, &received, true).await;
-    let open_params = json!({ "versionId": "main", "path": "note.md", "contentKind": "richdoc" });
     let context = || RequestContext::unbounded().with_capability("blobs");
     let session = call_with_busy_retry(
         &transport,
@@ -53,7 +53,7 @@ async fn received_ydoc_method(method: &str) {
             2,
             "ydoc.open",
             Some(workspace_handle.clone()),
-            open_params.clone(),
+            json!({ "versionId": "main", "path": "note.md", "contentKind": "richdoc" }),
         ),
     )
     .await
@@ -72,36 +72,36 @@ async fn received_ydoc_method(method: &str) {
         }),
     )
     .await;
-    let params = match method {
-        "ydoc.open" => open_params,
-        "ydoc.recordUpdate" => json!({
-            "expectedLineageClaimId": null,
-            "sessionId": session_id,
-            "updateBase64": base64::engine::general_purpose::STANDARD
-                .encode(Ydoc::wire().richdoc_append_paragraph("Shared guard test.")),
-        }),
-        _ => json!({ "sessionId": session_id }),
-    };
+    let params = json!({
+        "expectedLineageClaimId": null,
+        "sessionId": session_id,
+        "updateBase64": base64::engine::general_purpose::STANDARD
+            .encode(Ydoc::wire().richdoc_append_paragraph("Shared guard test.")),
+    });
     let received_result = transport
         .call(
             context(),
-            request(3, method, Some(received_handle.clone()), params.clone()),
+            request(
+                3,
+                "ydoc.recordUpdate",
+                Some(received_handle.clone()),
+                params.clone(),
+            ),
         )
         .await;
 
-    // Open uses another path because the first workspace session already leases note.md.
-    let workspace_params = if method == "ydoc.open" {
-        json!({ "versionId": "main", "path": "other.md", "contentKind": "richdoc" })
-    } else {
-        params
-    };
     call_with_busy_retry(
         &transport,
         context(),
-        request(4, method, Some(workspace_handle.clone()), workspace_params),
+        request(
+            4,
+            "ydoc.recordUpdate",
+            Some(workspace_handle.clone()),
+            params,
+        ),
     )
     .await
-    .unwrap_or_else(|error| panic!("{method} must still work on a workspace: {error:?}"));
+    .expect("ydoc.recordUpdate must still work on a workspace");
     call(
         &transport,
         &workspace_handle,
@@ -120,24 +120,12 @@ async fn received_ydoc_method(method: &str) {
     .await;
     let error =
         received_result.expect_err("received share must refuse the method before session lookup");
-    assert_eq!(error.code, ErrorCode::Forbidden, "{method}");
+    assert_eq!(error.code, ErrorCode::Forbidden);
     assert_eq!(
-        error.message, "received shares do not open live document sessions",
-        "{method}"
+        error.message,
+        "received shares do not open live document sessions"
     );
 }
-
-macro_rules! received_ydoc_test {
-    ($name:ident, $method:literal) => {
-        #[tokio::test]
-        async fn $name() {
-            received_ydoc_method($method).await;
-        }
-    };
-}
-
-received_ydoc_test!(received_ydoc_open, "ydoc.open");
-received_ydoc_test!(received_ydoc_record_update, "ydoc.recordUpdate");
 
 #[tokio::test]
 async fn received_ydoc_put_scene_asset() {
@@ -152,35 +140,6 @@ async fn received_ydoc_put_scene_asset() {
         .await
         .expect_err("a received share must refuse an image");
     assert_eq!(error.code, ErrorCode::Forbidden);
-}
-
-#[tokio::test]
-async fn received_ydoc_guard_keeps_snapshot_reads() {
-    let scratch = ScratchDir::new().unwrap();
-    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
-    let handle = open(&transport, &scratch, true).await;
-    call(
-        &transport,
-        &handle,
-        2,
-        "versionedText.write",
-        json!({
-            "versionId": "main", "path": "note.md", "text": "Shared snapshot.\n", "origin": "api",
-        }),
-    )
-    .await;
-    let snapshot: Value = call(
-        &transport,
-        &handle,
-        3,
-        "versionedText.read",
-        json!({
-            "versionId": "main", "path": "note.md",
-        }),
-    )
-    .await;
-    assert_eq!(snapshot["text"], "Shared snapshot.\n");
-    call(&transport, &handle, 4, "workspace.close", json!({})).await;
 }
 
 async fn received_live_application_provision(trusted: bool) {

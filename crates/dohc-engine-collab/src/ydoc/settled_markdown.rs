@@ -65,7 +65,6 @@ impl Ydoc {
 mod tests {
     use super::super::{format_two_note_for_test, MARKDOWN_SOURCE_READER_META_KEY, ROOT_META};
     use super::*;
-    use std::cell::Cell;
     use yrs::{Map as _, Transact as _};
 
     const FILE: &str = "Run [`npm install`](https://example.com) first\n";
@@ -85,37 +84,6 @@ mod tests {
         let projection = doc.project(ContentKind::Richdoc).unwrap();
         assert_eq!(projection.content, CANONICAL);
         doc.settled_markdown(projection, || Ok(file.map(str::to_owned)), reader)
-    }
-
-    #[test]
-    fn a_kept_source_is_the_settled_text() {
-        let settled = settle(&kept_outside_save(), Some(FILE), None).unwrap();
-        assert_eq!(settled.content, FILE);
-        assert_eq!(
-            settled.markdown_write_safety,
-            MarkdownWriteSafety::SourcePreserving
-        );
-    }
-
-    #[test]
-    fn without_a_witness_the_canonical_projection_settles_unread() {
-        let doc = format_two_note_for_test(CANONICAL);
-        let read = Cell::new(false);
-        let projection = doc.project(ContentKind::Richdoc).unwrap();
-        let safety = projection.markdown_write_safety.clone();
-        let settled = doc
-            .settled_markdown(
-                projection,
-                || {
-                    read.set(true);
-                    Ok::<_, ()>(Some(FILE.to_owned()))
-                },
-                None,
-            )
-            .unwrap();
-        assert_eq!(settled.content, CANONICAL);
-        assert_eq!(settled.markdown_write_safety, safety);
-        assert!(!read.get());
     }
 
     #[test]

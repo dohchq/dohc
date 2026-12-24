@@ -14,7 +14,7 @@ import { basename, join, posix } from "node:path";
 import type { MomentWriteAuthor } from "@dohc/workspace-contracts/engine";
 import { withExclusiveWorkspaceOperation } from "./workspaceAssets";
 import type { WorkspaceEngineCapture } from "./workspaceEngineCapture";
-import { historyPathAdmission } from "./workspaceEnginePolicyFile";
+import { historyPathAdmission, policyAdmitsNewPath } from "./workspaceEnginePolicyFile";
 import { admitPath } from "./workspaceFileMoves";
 import { StoredEntryIdentityUnavailable } from "./storedEntryPath";
 import { refuseMoveAcrossShareMount } from "./shareMounts";
@@ -179,7 +179,11 @@ export async function duplicateWorkspaceFile(
                   : ` (copy${n === 1 ? "" : ` ${n}`})`;
             target = posix.join(folder, stem + suffix + extension);
             const admitted = await admitPath(workspace.rootPath, target);
-            if (!allowed(target) || !allowed(admitted.physical))
+            if (
+              !allowed(target) ||
+              !allowed(admitted.physical) ||
+              !policyAdmitsNewPath(engine.policy, target)
+            )
               throw new Error(
                 "History cannot record the copy at this path. Choose another source file.",
               );

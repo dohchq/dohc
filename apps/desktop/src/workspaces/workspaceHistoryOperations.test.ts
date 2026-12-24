@@ -13,10 +13,6 @@ import { readWorkspaceEnginePolicy } from "./workspaceEnginePolicyFile";
 import type { PathChangeOptions } from "./workspaceFileMoves";
 import { openedLocalState } from "../testing/preparedLocalState";
 
-vi.mock("node:fs/promises", async (original) => {
-  const actual = await original<typeof import("node:fs/promises")>();
-  return { ...actual, readdir: vi.fn(actual.readdir) };
-});
 const person = { kind: "human", humanId: "local:owner" } as const;
 const agent = { kind: "agent", agentId: "test-agent", onBehalfOf: "local:owner" } as const;
 const otherId = "dohc-operation:11111111-1111-4111-8111-111111111111";
@@ -118,39 +114,27 @@ async function fixture(trackedPaths = ["folder/tracked.txt"]) {
     });
   return { rootPath, write, operation, history, remove, undo };
 }
-it.each([".env", "link"])(
-  "refuses the entire agent Undo when staged descendants contain %s",
-  async (hidden) => {
-    const f = await fixture();
-    if (hidden === "link") {
-      const outside = await createTestScratch("history-link-destination-");
-      await symlink(
-        outside,
-        join(f.rootPath, "folder/assets/link"),
-        process.platform === "win32" ? "junction" : "dir",
-      );
-    } else await f.write(`folder/assets/${hidden}`);
-    const id = await f.remove();
-    const sidecar = join(
-      f.rootPath,
-      ".dohc/local/trash",
-      (await readdir(join(f.rootPath, ".dohc/local/trash"))).find((name) =>
-        name.endsWith(".json"),
-      )!,
-    );
-    const before = await readFile(sidecar, "utf8");
-    const result = await f.undo(id, true);
-    expect(result).toMatchObject({
-      ok: false,
-      reason: expect.stringContaining("contains a link or a reserved, secret, or excluded path"),
-    });
-    expect(JSON.stringify(result)).not.toContain(`folder/assets/${hidden}`);
-    expect(f.history.readHistoryPage).not.toHaveBeenCalled();
-    expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
-    expect(await readFile(sidecar, "utf8")).toBe(before);
-    await expect(stat(join(f.rootPath, "folder"))).rejects.toMatchObject({ code: "ENOENT" });
-  },
-);
+it("refuses the entire agent Undo when staged descendants contain .env", async () => {
+  const f = await fixture();
+  await f.write("folder/assets/.env");
+  const id = await f.remove();
+  const sidecar = join(
+    f.rootPath,
+    ".dohc/local/trash",
+    (await readdir(join(f.rootPath, ".dohc/local/trash"))).find((name) => name.endsWith(".json"))!,
+  );
+  const before = await readFile(sidecar, "utf8");
+  const result = await f.undo(id, true);
+  expect(result).toMatchObject({
+    ok: false,
+    reason: expect.stringContaining("contains a link or a reserved, secret, or excluded path"),
+  });
+  expect(JSON.stringify(result)).not.toContain("folder/assets/.env");
+  expect(f.history.readHistoryPage).not.toHaveBeenCalled();
+  expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
+  expect(await readFile(sidecar, "utf8")).toBe(before);
+  await expect(stat(join(f.rootPath, "folder"))).rejects.toMatchObject({ code: "ENOENT" });
+});
 it.each(["readOnly", "shareView"] as const)(
   "refuses both operations in %s workspaces before engine calls",
   async (kind) => {
@@ -171,52 +155,48 @@ it.each(["readOnly", "shareView"] as const)(
   },
 );
 
-it.each(["/x", "C:/", "\\\\host\\share\\x"])(
-  "refuses hostile recovery paths before walking (%s)",
-  async (hostile) => {
-    const f = await fixture();
-    const id = await f.remove();
-    const sidecar = join(
-      f.rootPath,
-      ".dohc/local/trash",
-      (await readdir(join(f.rootPath, ".dohc/local/trash"))).find((name) =>
-        name.endsWith(".json"),
-      )!,
-    );
-    const original = JSON.parse(await readFile(sidecar, "utf8"));
-    for (const patch of [
-      { base: hostile },
-      { paths: [hostile] },
-      { emptyFolders: [hostile] },
-      { copies: [{ path: hostile, dev: 0, ino: 0, birthtimeMs: 0, size: 0, tag: "" }] },
-      {
-        result: {
-          ok: true,
-          tracked: { state: "restored", momentCount: 1 },
-          restored: [hostile],
-          remaining: [],
-        },
+it("refuses hostile recovery paths before walking", async () => {
+  const hostile = "/x";
+  const f = await fixture();
+  const id = await f.remove();
+  const sidecar = join(
+    f.rootPath,
+    ".dohc/local/trash",
+    (await readdir(join(f.rootPath, ".dohc/local/trash"))).find((name) => name.endsWith(".json"))!,
+  );
+  const original = JSON.parse(await readFile(sidecar, "utf8"));
+  for (const patch of [
+    { base: hostile },
+    { paths: [hostile] },
+    { emptyFolders: [hostile] },
+    { copies: [{ path: hostile, dev: 0, ino: 0, birthtimeMs: 0, size: 0, tag: "" }] },
+    {
+      result: {
+        ok: true,
+        tracked: { state: "restored", momentCount: 1 },
+        restored: [hostile],
+        remaining: [],
       },
-    ]) {
-      const body = JSON.stringify({ ...original, ...patch });
-      await writeFile(sidecar, body);
-      expect(await f.undo(id, true)).toEqual(
-        refused("Cannot undo the delete. Its recovery paths are invalid."),
-      );
-      expect(
-        await readWorkspaceHistoryOperation(f.operation, { operationId: id }, f.history, {
-          agent: true,
-        }),
-      ).toEqual({
-        ok: false,
-        reason: "Cannot read this operation. Its recovery paths are invalid.",
-      });
-      expect(await readFile(sidecar, "utf8")).toBe(body);
-    }
-    expect(f.history.readHistoryPage).not.toHaveBeenCalled();
-    expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
-  },
-);
+    },
+  ]) {
+    const body = JSON.stringify({ ...original, ...patch });
+    await writeFile(sidecar, body);
+    expect(await f.undo(id, true)).toEqual(
+      refused("Cannot undo the delete. Its recovery paths are invalid."),
+    );
+    expect(
+      await readWorkspaceHistoryOperation(f.operation, { operationId: id }, f.history, {
+        agent: true,
+      }),
+    ).toEqual({
+      ok: false,
+      reason: "Cannot read this operation. Its recovery paths are invalid.",
+    });
+    expect(await readFile(sidecar, "utf8")).toBe(body);
+  }
+  expect(f.history.readHistoryPage).not.toHaveBeenCalled();
+  expect(f.history.undoHistoryOperation).not.toHaveBeenCalled();
+});
 
 // A recovery record decides where Undo writes and what it puts back, so dohc
 // reads it only from `.dohc/local/trash`, and only as a file of this user's

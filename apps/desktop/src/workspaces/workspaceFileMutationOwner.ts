@@ -54,6 +54,7 @@ import {
   AuthoredTextChangedError,
   AuthoredVersionChangedError,
   CaptureNotReadyError,
+  EngineWritePolicyError,
   requirePublishedWrite,
   type WorkspaceEngineCapture,
 } from "./workspaceEngineCapture";
@@ -202,7 +203,8 @@ async function writeAsPerson(
     requirePublishedWrite(path, outcome);
     return true;
   } catch (error) {
-    const notReady = error instanceof CaptureNotReadyError;
+    const notReady =
+      error instanceof CaptureNotReadyError || error instanceof EngineWritePolicyError;
     // Nothing was written, and the caller may write the disk next.
     if (notReady || targetExists(error)) await stillChecked(rootPath, absolutePath);
     if (notReady) return false;

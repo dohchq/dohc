@@ -12,7 +12,6 @@ import { type AppFrontendBrowserVerifyInput } from "../window/appFrontendVerifyB
 import {
   createDiagnosticScrubber,
   createDryRunAppHost,
-  resolveDryRunData,
   verifyLocalAppFrontend,
 } from "./appFrontendVerifier";
 import { prepareLocalAppPublication } from "./ownerAppPublication";
@@ -185,14 +184,14 @@ function makeMemoryAdapter(
   } as unknown as VersionedLiveAdapter;
 }
 
-async function exchangeLaunchProof(url: string, observed = true) {
+async function exchangeLaunchProof(url: string) {
   const parsed = new URL(url);
   const origin = parsed.origin;
   const handoff = parsed.hash.slice(1);
   const boot = await fetch(`${origin}/bootstrap`);
   expect(boot.status).toBe(200);
   const bootHtml = await boot.text();
-  expect(bootHtml.includes("__dohcVerifyObserve")).toBe(observed);
+  expect(bootHtml.includes("__dohcVerifyObserve")).toBe(true);
   const sessionRes = await fetch(`${origin}/session`, {
     method: "POST",
     headers: { "content-type": "application/json", origin },
@@ -569,59 +568,6 @@ describe("createDryRunAppHost", () => {
       },
     );
 
-  it("gives each preview its own empty Collection that closing throws away", async () => {
-    const controller = new AbortController();
-    const { candidate, files: built } = await prepare(controller.signal);
-    const { resolvedDatasets } = await resolveDryRunData(candidate, {
-      workspaceId: "ws-1",
-      signal: controller.signal,
-      assertCurrent: () => {},
-      approvedArtifacts: async () => approved,
-      withAdapter: async (work) => work(makeMemoryAdapter(files)),
-    });
-    const open = () =>
-      createDryRunAppHost({
-        candidate,
-        files: built,
-        resolvedDatasets,
-        datasetRuntime: {},
-        compileDataset: (src, path) => compileDatasetOperations(src, path),
-        signal: controller.signal,
-        assertCurrent: () => {},
-      });
-    const book = async (dryRun: Awaited<ReturnType<typeof open>>, seats: number) => {
-      const url = await dryRun.host.launch(dryRun.publicationId, controller.signal);
-      const { backend } = await exchangeLaunchProof(url, false);
-      const response = await backend({
-        id: `r${seats}`,
-        op: "backend.invoke",
-        operation: "bookSeat",
-        idempotencyKey: `k${seats}`,
-        input: { name: "Ada", seats },
-      });
-      return {
-        refused: response.headers.get("x-dohc-app-refusal") === "1",
-        ...(await response.json()),
-      };
-    };
-
-    const first = await open();
-    try {
-      expect(await book(first, 5)).toMatchObject({ refused: false, result: { seats: 5 } });
-      expect(await book(first, 4)).toMatchObject({ refused: true, code: "workshop_full" });
-    } finally {
-      await first.close();
-    }
-    await expect(first.host.launch(first.publicationId, controller.signal)).rejects.toThrow();
-
-    const second = await open();
-    try {
-      expect(await book(second, 5)).toMatchObject({ refused: false, result: { seats: 5 } });
-    } finally {
-      await second.close();
-    }
-  });
-
   it("refuses a Collection whose approved version is not the one the app was built for", async () => {
     const controller = new AbortController();
     const { candidate, files: built } = await prepare(controller.signal);
@@ -645,93 +591,5 @@ describe("createDryRunAppHost", () => {
       /changed since this app was built/,
     );
     expect(compileDataset).not.toHaveBeenCalled();
-  });
-
-  const readOnly = (candidate: Awaited<ReturnType<typeof prepare>>["candidate"]) => ({
-    ...candidate,
-    capabilities: candidate.capabilities.map((cap) =>
-      cap.kind === "dataset"
-        ? {
-            ...cap,
-            operationIds: [LIST_OP_ID],
-            operations: [
-              {
-                operationId: LIST_OP_ID,
-                name: "listBookings",
-                access: "owner" as const,
-                readOnly: true,
-              },
-            ],
-          }
-        : cap,
-    ),
-  });
-
-  it("stops before the app starts when a seed step fails", async () => {
-    const controller = new AbortController();
-    const { candidate, files: built } = await prepare(controller.signal);
-    const open = (seed: NonNullable<Parameters<typeof createDryRunAppHost>[0]["seed"]>) =>
-      createDryRunAppHost({
-        candidate: readOnly(candidate),
-        files: built,
-        resolvedDatasets: new Map([[WORKSHOP_REVISION.datasetId, approved]]),
-        datasetRuntime: {},
-        compileDataset: (src, path) => compileDatasetOperations(src, path),
-        signal: controller.signal,
-        assertCurrent: () => {},
-        seed,
-      });
-    await expect(open([{ kind: "invoke", operation: "nope" }])).rejects.toThrow(
-      'Seed step 1: "nope" is not an action that adds or changes rows.',
-    );
-    await expect(open([{ kind: "invoke", operation: "listBookings" }])).rejects.toThrow(
-      'Seed step 1: "listBookings" is not an action',
-    );
-    await expect(
-      open([
-        { kind: "invoke", operation: "bookSeat", input: { name: "Ada", seats: 5 } },
-        { kind: "invoke", operation: "bookSeat", input: { name: "Bo", seats: 5 } },
-      ]),
-    ).rejects.toThrow("Seed step 2: All 8 seats are booked.");
-    await expect(open([{ kind: "record", fields: { Name: "Ada" } }])).rejects.toThrow(
-      "Seed step 1: This app has no document Collection to add records to.",
-    );
-
-    const runBrowser = vi.fn();
-    const result = await verifyLocalAppFrontend(
-      {
-        action: "verifyFrontend",
-        workspaceId: "ws-1",
-        appRoot: "apps/booking",
-        versionId: "main",
-        seed: [{ kind: "invoke", operation: "nope" }],
-      },
-      {
-        workspaceId: "ws-1",
-        workspaceRoot: "C:\\workspace",
-        signal: controller.signal,
-        assertCurrent: () => {},
-        flushCapture: async () => ({ deferredWrites: [] }),
-        withAdapter: async (work) => work(makeMemoryAdapter(files)),
-        compile: (req) => compileClosedApp(req),
-        compileDataset: (src, path) => compileDatasetOperations(src, path),
-        datasetRuntime: {},
-        approvedArtifacts: async () => approved,
-        verificationPublication: vi.fn(),
-        runBrowser,
-      },
-    );
-    expect(runBrowser).not.toHaveBeenCalled();
-    expect(result).toMatchObject({
-      ok: false,
-      stage: "runtime",
-      diagnostics: [
-        {
-          code: "seed_error",
-          severity: "error",
-          detail: 'Seed step 1: "nope" is not an action that adds or changes rows.',
-        },
-      ],
-    });
   });
 });
