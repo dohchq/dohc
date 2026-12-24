@@ -2,6 +2,7 @@ import {
   RelayOriginDivergedError,
   RelayUnauthorizedError,
   RelayIdentityMissingError,
+  RelayUnreachableError,
   RelayWorkspaceUnavailableError,
   type MaterializeRelayPullPage,
   type PullWorkspaceFromRelayResult,
@@ -397,6 +398,7 @@ describe("relaySyncEngine", () => {
       const afterSuccessfulPull = vi.fn(async () => undefined);
       const sync = engine({ capture: capture(), afterSuccessfulPull });
       pushMock.mockRejectedValueOnce(new Error("offline"));
+      pullMock.mockRejectedValueOnce(new Error("offline"));
       await sync.start().catch(() => undefined);
       pushMock.mockRejectedValue(new RelayLimitReachedError());
       await sync.retryNow({ countsAsAttempt: true });
@@ -470,6 +472,98 @@ describe("relaySyncEngine", () => {
         pendingChangeCount: 1,
         syncFailure: { cause: "limit-reached" },
       });
+      await sync.stop();
+    });
+  });
+
+  describe("when an upload keeps failing", () => {
+    const timedOut = () => new Error("sync.push deadline elapsed");
+
+    it("still receives, reports the upload, and keeps the change marked as not sent", async () => {
+      const afterSuccessfulPull = vi.fn(async () => undefined);
+      const sync = engine({ capture: capture(), afterSuccessfulPull });
+      await sync.start();
+      afterSuccessfulPull.mockClear();
+      pullMock.mockClear();
+      pushMock.mockRejectedValue(timedOut());
+      pullMock.mockResolvedValue(pullResult({ fetched: 1, applied: 1, nextCursor: 7 }));
+      for (const attempts of [1, 2]) {
+        await sync.retryNow({ countsAsAttempt: true });
+        expect(pullMock).toHaveBeenCalledTimes(attempts);
+        expect(sync.snapshot()).toMatchObject({
+          pendingChangeCount: 1,
+          syncFailure: { detail: "Error: sync.push deadline elapsed", attempts },
+        });
+        // Each try ends the same way, so none of them is the server coming back.
+        expect(afterSuccessfulPull).toHaveBeenLastCalledWith(
+          expect.objectContaining({ applied: true, uploadRefused: true, recovered: false }),
+        );
+      }
+      await sync.stop();
+    });
+
+    it("receives when a large upload drops the connection", async () => {
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      pullMock.mockClear();
+      pushMock.mockRejectedValueOnce(new RelayUnreachableError());
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(pullMock).toHaveBeenCalledTimes(1);
+      expect(sync.snapshot().syncFailure).toMatchObject({ cause: "server-unreachable" });
+      await sync.stop();
+    });
+
+    it("does not call a home with nothing to send unsent while it is offline", async () => {
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      pushMock.mockRejectedValue(new RelayUnreachableError());
+      pullMock.mockRejectedValue(new RelayUnreachableError());
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(sync.snapshot()).toMatchObject({
+        pendingChangeCount: 0,
+        syncFailure: { cause: "server-unreachable" },
+      });
+      await sync.stop();
+    });
+
+    it("does not count work as unsent when a move stopped waiting before the download", async () => {
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      pullMock.mockClear();
+      const waiting = new AbortController();
+      pushMock.mockImplementationOnce(async () => {
+        waiting.abort();
+        throw new RelayUnreachableError();
+      });
+      await sync.catchUp({ signal: waiting.signal });
+      expect(pullMock).not.toHaveBeenCalled();
+      expect(sync.snapshot()).toMatchObject({
+        pendingChangeCount: 0,
+        syncFailure: { cause: "server-unreachable" },
+      });
+      await sync.stop();
+    });
+
+    it("reports a claim that failed, and does not download without one", async () => {
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      pullMock.mockClear();
+      pushMock.mockRejectedValueOnce(new RelayIdentityMissingError());
+      claimMock.mockRejectedValueOnce(new RelayUnreachableError());
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(pullMock).not.toHaveBeenCalled();
+      expect(sync.snapshot().syncFailure).toMatchObject({ cause: "server-unreachable" });
+      await sync.stop();
+    });
+
+    it("does not download when the server turns this computer away", async () => {
+      const sync = engine({ capture: capture() });
+      await sync.start();
+      pullMock.mockClear();
+      pushMock.mockRejectedValueOnce(new RelayUnauthorizedError());
+      await sync.retryNow({ countsAsAttempt: true });
+      expect(pullMock).not.toHaveBeenCalled();
+      expect(sync.snapshot().authExpired).toBe(true);
       await sync.stop();
     });
   });
