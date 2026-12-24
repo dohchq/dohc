@@ -95,6 +95,36 @@ export async function saveShareDrafts(workspaceId: string): Promise<boolean> {
   }
 }
 
+/**
+ * Saves the workspace's open edits before its version changes. A recovery
+ * copy does not count: the edit belongs to the version being left. Failed
+ * text stays in its editor, still unsaved.
+ */
+export async function saveDraftsBeforeVersionChange(workspaceId: string): Promise<boolean> {
+  const pending = () =>
+    [...editors].filter(
+      (editor) =>
+        editor.pending() && (!editor.target || editor.target().workspaceId === workspaceId),
+    );
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stalled = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), EDITOR_WRITE_STALL_MS);
+  });
+  try {
+    // Someone can type while a save runs. An editor that can't write stays pending however often it is asked.
+    for (let pass = 0; pass < 3 && pending().length > 0; pass += 1) {
+      const saving = Promise.all(pending().map((editor) => editor.flush())).then(
+        () => true,
+        () => false,
+      );
+      if (!(await Promise.race([saving, stalled]))) return false;
+    }
+    return pending().length === 0;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function settlePendingEditorDrafts(): Promise<boolean> {
   for (;;) {
     const pending = [...editors].filter((editor) => editor.pending());

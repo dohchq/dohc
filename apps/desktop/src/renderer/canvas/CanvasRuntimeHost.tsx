@@ -54,7 +54,8 @@ import { DialogBoundary } from "../DialogBoundary";
 import { dialogPanel, Overlay } from "../Overlay";
 import { closeTopOverlay, onOverlayClose, onOverlayOpen } from "../overlayStack";
 import { closeTopMenu } from "../ui/useDismiss";
-import { settlePendingEditorDrafts } from "../pendingEditorDrafts";
+import { isMain } from "../../canvasLayout";
+import { saveDraftsBeforeVersionChange } from "../pendingEditorDrafts";
 import { settleYDocDeliveries } from "../pendingYDocDeliveries";
 import { shareLevel } from "../OpenSharedView";
 import type { RelayShareTarget } from "../RelayShareDialog";
@@ -73,7 +74,7 @@ import {
   type NoticeAutomationPlace,
 } from "../shell/findNoticeAutomation";
 import type { StatusReads } from "../shell/useLiveEditingSteps";
-import { useOpenVersion, type OpenVersion } from "../shell/useOpenVersion";
+import { useActiveVersion, useBackToMain, type ActiveVersion } from "../shell/useOpenVersion";
 import { useVersionRounds } from "../shell/useVersionRounds";
 import { useWorkLinkOpener } from "../shell/useWorkLinkOpener";
 import { reportInstallationFailure } from "../shell/installationNotices";
@@ -175,7 +176,8 @@ export interface CanvasRuntimeHandle {
   syncStatus: SyncStatusResult | null;
   mountContentEpoch: number;
   versionEpoch: number;
-  openVersion: OpenVersion | null;
+  /** The version open instead of Main, or null. `switching` while any version change is under way. */
+  openVersion: (ActiveVersion & { switching: boolean; backToMain: () => void }) | null;
   workspaceStopped: boolean;
   statusBar: ReactNode;
   update: DesktopUpdate;
@@ -939,7 +941,7 @@ export function CanvasRuntimeHost(props: {
     const release = await beginCollectionLineageOperation(workspaceId, async () => {
       // An open document's typing reaches main as Y.Doc updates, apart from
       // the drafts; both must land before the version changes under them.
-      if (!(await settleYDocDeliveries()) || !(await settlePendingEditorDrafts())) {
+      if (!(await settleYDocDeliveries()) || !(await saveDraftsBeforeVersionChange(workspaceId))) {
         throw new Error("Open edits could not be saved before changing versions.");
       }
     });
@@ -956,24 +958,45 @@ export function CanvasRuntimeHost(props: {
     };
   }, [workspaceId]);
 
-  const onWorkspaceStateChanged = useCallback(() => {
-    records.advanceCollectionWriteLineage(workspaceId);
-    advanceReopenKey(workspaceId);
-    setFileRevision((n) => n + 1);
-    void deskRef.current?.refreshFiles();
-    props.onWorkspaceStateChanged?.();
-    refreshSyncStatus();
-  }, [workspaceId, setFileRevision, deskRef, props.onWorkspaceStateChanged, refreshSyncStatus]);
-
-  useVersionRounds(workspaceId, beginLineageOperation, onWorkspaceStateChanged);
-  const openVersion = useOpenVersion({
+  const { version, changedTo } = useActiveVersion({
     workspaceId,
     ready: statusReady,
     versionEpoch,
+  });
+  const onWorkspaceStateChanged = useCallback(
+    (activeVersionId?: string) => {
+      if (activeVersionId !== undefined) changedTo(activeVersionId);
+      records.advanceCollectionWriteLineage(workspaceId);
+      advanceReopenKey(workspaceId);
+      setFileRevision((n) => n + 1);
+      void deskRef.current?.refreshFiles();
+      props.onWorkspaceStateChanged?.();
+      refreshSyncStatus();
+    },
+    [
+      workspaceId,
+      changedTo,
+      setFileRevision,
+      deskRef,
+      props.onWorkspaceStateChanged,
+      refreshSyncStatus,
+    ],
+  );
+
+  const changing = useVersionRounds(workspaceId, beginLineageOperation, onWorkspaceStateChanged);
+  const { switching, backToMain } = useBackToMain({
+    workspaceId,
     beginLineageOperation,
     onWorkspaceStateChanged,
     reportError: notices.reportError,
   });
+  const openVersion = useMemo(
+    () =>
+      version && !isMain(version.id)
+        ? { ...version, switching: switching || changing, backToMain }
+        : null,
+    [version, switching, changing, backToMain],
+  );
 
   const shareAfterSetup = useShareAfterSetup({
     workspaceId,

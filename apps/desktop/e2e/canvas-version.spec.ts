@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { readFile } from "node:fs/promises";
+import { readFile, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { createRecord, fieldCells } from "./helpers/dataCollection";
 import { launchDesktopApp } from "./helpers/desktopApp";
@@ -14,6 +14,7 @@ import {
   placeCanvasApp,
   placeCanvasFile,
   writeWorkspaceFiles,
+  widgetMenu,
   type TempWorkspace,
 } from "./helpers/workspace";
 
@@ -100,6 +101,83 @@ test("@canvas-cutover-home a canvas shows the open version's work and goes back 
     await expect(tickets).toHaveCount(0);
     await expect(canvasWidget(page, "Unavailable")).toHaveCount(0);
     await page.screenshot({ path: shot("4-version-again") });
+  } finally {
+    await cleanupDesktopWorkspace(desktop, temp);
+  }
+});
+
+test("@canvas-cutover-home a widget never shows other work a version keeps at its path, and an app's review is that version's", async ({}, info) => {
+  test.setTimeout(150_000);
+  const shot = (name: string) => info.outputPath(name + ".png");
+  const temp = await createTempWorkspace();
+  let desktop: Awaited<ReturnType<typeof launchDesktopApp>> | null = null;
+  try {
+    await writeWorkspaceFiles(temp, [
+      { path: "Plan.txt", contents: "Dinner at eight\n" },
+      { path: "Budget.txt", contents: "Two hundred euros\n" },
+      {
+        path: "garden/index.html",
+        contents: "<!doctype html><title>Garden</title><p>Main garden</p>",
+      },
+    ]);
+    desktop = await launchDesktopApp({ workspace: temp });
+    const { page } = desktop;
+    await openWorkspaceFromFirstRun(page, temp);
+    await waitForCliEndpoint(temp.homeDir);
+    await createCanvas(page);
+    const garden = await placeCanvasApp(page, "garden");
+    await expect(garden.getByTestId("app-view-webview")).toBeVisible();
+    const plan = await placeCanvasFile(page, "Plan.txt");
+    await expect(plan).toContainText("Dinner at eight");
+    const review = page.getByTestId("app-publication-dialog");
+    await widgetMenu(garden, "App access");
+    await expect(review.getByTestId("app-publish-unsynced")).toBeVisible();
+    await review.getByRole("button", { name: "Close", exact: true }).click();
+
+    await agent(temp, "create", "Cheaper trip");
+    const version = page.getByRole("status", { name: "Open version" });
+    await expect(version).toContainText("Cheaper trip");
+
+    // The app's review says whose approval it is, and leaves out Main's publishing.
+    await garden.getByTestId("app-view-review").click();
+    await expect(review).toContainText("Version: Cheaper trip");
+    await expect(review.getByTestId("app-publication-approve")).toBeEnabled();
+    await expect(review.getByTestId("app-publish-unsynced")).toHaveCount(0);
+    await expect(review.getByRole("heading", { name: "Publish" })).toHaveCount(0);
+    await page.screenshot({ path: shot("1-review") });
+    await review.getByTestId("app-publication-approve").click();
+    await expect(garden.getByTestId("app-view-webview")).toBeVisible();
+
+    // Budget takes the deleted plan's path here. Text files, since an open page keeps a deleted file's text. The plan's widget must not become the budget.
+    const gone = canvasWidget(page, "Unavailable");
+    await rm(join(temp.rootPath, "Plan.txt"));
+    await expect(gone).toContainText("Not in the version “Cheaper trip”.");
+    await rename(join(temp.rootPath, "Budget.txt"), join(temp.rootPath, "Plan.txt"));
+    const budget = await placeCanvasFile(page, "Plan.txt");
+    await expect(budget).toContainText("Two hundred euros");
+    await expect(gone).toHaveCount(1);
+    await expect(gone).toContainText("Not in the version “Cheaper trip”.");
+    await page.screenshot({ path: shot("2-other-work") });
+    await version.getByRole("button", { name: "Back to Main", exact: true }).click();
+    await expect(version).toBeHidden();
+    await expect(canvasWidget(page, "Plan.txt")).toContainText("Dinner at eight");
+    expect(await onDisk(temp, "Plan.txt")).toBe("Dinner at eight\n");
+
+    // A merge gives a file made in the version a new id on Main. Its widget finds that copy, both ways.
+    await agent(temp, "create", "Seats");
+    await writeWorkspaceFiles(temp, [{ path: "Tickets.md", contents: "Two seats\n" }]);
+    const tickets = await placeCanvasFile(page, "Tickets.md");
+    await expect(tickets).toContainText("Two seats");
+    await expect(page.getByText("Saving…")).toHaveCount(0);
+    await agent(temp, "switch", "Main");
+    await expect(tickets).toHaveCount(0);
+    await agent(temp, "merge", "Seats");
+    await expect(tickets).toContainText("Two seats");
+    await expect(gone).toHaveCount(0);
+    await page.screenshot({ path: shot("3-merged") });
+    await agent(temp, "switch", "Seats");
+    await expect(version).toContainText("Seats");
+    await expect(tickets).toContainText("Two seats");
   } finally {
     await cleanupDesktopWorkspace(desktop, temp);
   }

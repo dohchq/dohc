@@ -7,7 +7,11 @@ import { draftFilesForTests } from "../orphanedDraftFiles.testHarness";
 import { clearStoredDrafts, loadDraftFiles } from "../orphanedDraftStorage";
 import { canRemoveField } from "../fieldRemoval";
 import { WorkspaceSessionProvider, useWorkspaceSession } from "../workspace/workspaceSession";
-import { hasPendingEditorDrafts, settlePendingEditorDrafts } from "../pendingEditorDrafts";
+import {
+  hasPendingEditorDrafts,
+  saveDraftsBeforeVersionChange,
+  settlePendingEditorDrafts,
+} from "../pendingEditorDrafts";
 import { canvasFolder, newCanvas, type CanvasRecord, type Layout } from "./canvasStore";
 import { useCanvasLayouts } from "./useCanvasLayouts";
 import { changeView, restoreCard } from "./canvasPlacement";
@@ -318,6 +322,24 @@ it("keeps exit blocked when disk and recovery storage fail, then drains on retry
   }
   expect(hasPendingEditorDrafts()).toBe(false);
   expect(store.rows()).toMatchObject([{ draft: { title: "In memory" } }]);
+});
+
+it("lets a window close on a kept arrangement that didn't save, but not change versions on it", async () => {
+  const { desk, id, open } = fixture();
+  const { result } = open();
+  const saving = deferred<void>();
+  vi.spyOn(desk, "writeWorkspaceText").mockImplementationOnce(async () => {
+    await saving.promise;
+    throw Error("disk full");
+  });
+  act(() => void result.current.edit(id, (l) => ({ ...l, title: "Not saved" })));
+  const changing = saveDraftsBeforeVersionChange("home");
+  const closing = settlePendingEditorDrafts();
+  await act(async () => {
+    saving.resolve();
+    expect(await changing).toBe(false);
+    expect(await closing).toBe(true);
+  });
 });
 
 it("does not overwrite a conflicting title when a queued edit races an independent merge", async () => {

@@ -8698,7 +8698,7 @@ const agentRunUndo = createAgentRunUndoActions<WebContents>({
 const workspaceVersions = createWorkspaceVersionActions({
   requireEngineCapture,
   // Created after the windows, so read when a version change runs.
-  versionRound: (workspaceId, change, announce) => versionRounds.run(workspaceId, change, announce),
+  versionRound: (...round) => versionRounds.run(...round),
   notifyRenderer,
   refreshPendingShare: (workspaceId) => ownerPendingShare.refresh(workspaceId),
   queueCloudSync: (workspaceId) => activity.queueCloudSync(workspaceId),
@@ -14498,6 +14498,7 @@ function registerIpcHandlers(): AgentDoors {
       authorNames: (workspaceId, event: IpcMainInvokeEvent) =>
         workspaceEngineIpc.authorNames(workspaceId, event.sender, () => []),
       onRefusalsChanged: notifyNoticesChanged,
+      windowOf: ({ sender }: IpcMainInvokeEvent) => sender.id,
       versions: workspaceVersions,
     }),
     rendererUsage.version,

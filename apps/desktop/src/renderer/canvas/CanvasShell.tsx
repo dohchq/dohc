@@ -174,6 +174,7 @@ import {
   threadsOn,
   activityMovesSources,
   listHistoryCards,
+  resolveCards,
   resolveCardsReporting,
   OccupiedFolder,
   Layout,
@@ -181,7 +182,7 @@ import {
   type CanvasRecord,
 } from "./canvasStore";
 import { starterTitle } from "@dohc/workspace-contracts/canvas";
-import { browserCardSource, type Card } from "../../canvasLayout";
+import { browserCardSource, isMain, type Card } from "../../canvasLayout";
 import type {
   Bounds,
   CanvasContext,
@@ -215,6 +216,7 @@ import {
   restoreCard,
   sameBounds,
   startView,
+  appVersion,
 } from "./canvasPlacement";
 import { beside, freeSpace, tidyCards, tidySome, viewport, world } from "./stageGeometry";
 import { endTypeAhead, isTypingAhead, takeTypeAhead, type TypeAheadHold } from "./typeAhead";
@@ -973,6 +975,9 @@ function Desk({
     workspace.mode === "local-first" && !workspace.shareView && !runtime.workspaceStopped;
   const canAskFor = (record: CanvasRecord | undefined) =>
     roomUse({ drawHere, sync: !!workspace.sync }, record?.channel).canAsk;
+  // Only Main's app opens without App access.
+  const opensDirectly = (record: CanvasRecord | undefined) =>
+    canAskFor(record) && !runtime.openVersion;
   useLayoutEffect(() => {
     setDrawing(undefined);
   }, [id]);
@@ -1203,15 +1208,28 @@ function Desk({
     new Set(workReferences(visited.flatMap((r) => r.layout.cards))),
   ).sort();
   const sources = useRef(new Map<string, Source>());
+  const openId = runtime.openVersion?.id;
+  const openName = runtime.openVersion?.name;
+  const openVersion = useMemo(
+    () => (openId === undefined ? null : { id: openId, name: openName }),
+    [openId, openName],
+  );
+  // The same path can hold other work in another version, so nothing found in one shows in the next.
+  const sourcesIn = useRef(openId);
+  if (sourcesIn.current !== openId) {
+    sourcesIn.current = openId;
+    sources.current = new Map();
+  }
+  const lookupKey = [...(openId === undefined ? [] : [openId]), ...references].join(",");
   const statusChanged = useRef(false);
   const lookup = useWorkspaceQuery(session, {
-    key: references.join(","),
+    key: lookupKey,
     load: () => {
       statusChanged.current = false;
       return resolveCardsReporting(workspaceId, references, sources.current);
     },
   });
-  const opening = useSourcesOpening(references.join(","), lookup);
+  const opening = useSourcesOpening(lookupKey, lookup);
   const resolved = lookup.value?.sources;
   useLayoutEffect(() => {
     // Keep mounted guests across transient lookup failures. A successful
@@ -1321,6 +1339,8 @@ function Desk({
     close();
     setAppAccess({ root, versionId });
   }
+  // A review belongs to the version it opened in.
+  useEffect(() => setAppAccess(null), [openId]);
   useLayoutEffect(() => {
     if (!openingApp) return;
     const card = current?.layout.cards.find(
@@ -1337,6 +1357,14 @@ function Desk({
       cancelAppOpen();
     }
   });
+  // Shows a widget placed just now before the next lookup answers. An app waits
+  // for its own lookup, which says which version's app it is.
+  async function keepSource(reference: string, source: Source) {
+    let here: Source | undefined = source;
+    if (source.kind === "app")
+      here = (await resolveCards(workspaceId, [reference]).catch(() => null))?.get(reference);
+    if (here && sourcesIn.current === openId) sources.current.set(reference, here);
+  }
   function openApp(canvas: string, card: string, root: string, direct: boolean) {
     if (!limit || selected.current !== canvas) return;
     const key = appKey(canvas, card);
@@ -2142,7 +2170,11 @@ function Desk({
       for (let i = 0; i < pending.length; i += 16) {
         const batch = pending.slice(i, i + 16);
         const results = await Promise.allSettled(
-          batch.map((source) => referenceFor(workspaceId, source)),
+          batch.map(async (source) => {
+            const reference = await referenceFor(workspaceId, source);
+            await keepSource(reference, source);
+            return reference;
+          }),
         );
         if (!live.current || (visit !== undefined && visit !== openRequest.current)) return;
         for (const [j, result] of results.entries()) {
@@ -2164,7 +2196,6 @@ function Desk({
             continue;
           }
           clearReport(identity);
-          sources.current.set(result.value, source);
           items.push({ source, reference: result.value });
         }
       }
@@ -2259,7 +2290,7 @@ function Desk({
         return placed.layout;
       });
       if (appCard && (placedAll || alreadyPlaced) && !Array.isArray(input) && input.kind === "app")
-        openApp(canvas, appCard, input.path, canAskFor(record));
+        openApp(canvas, appCard, input.path, opensDirectly(record));
       // A web page someone just placed opens right away.
       if (placedAll && limit > 0)
         pages.forEach((page, i) => {
@@ -2301,12 +2332,13 @@ function Desk({
       notice,
       refresh,
       appEdits,
-      directOpen: canAskFor(record),
+      directOpen: opensDirectly(record),
       sharePath: runtime.openSharePath,
       openToEditFor: runtime.openToEditFor,
       undoAgentRun: runtime.undoAgentRun,
       mountContentEpoch: runtime.mountContentEpoch,
       versionEpoch: runtime.versionEpoch,
+      openVersion,
     };
   }
   const canvasTitles = useMemo(
@@ -2333,7 +2365,7 @@ function Desk({
       return;
     }
     if (!live.current) return;
-    sources.current.set(reference, chosen);
+    await keepSource(reference, chosen);
     // The widget shows another source and view. Its place and size stay as they are.
     let found = false;
     const { step } = change(target.canvas, (now) => ({
@@ -2836,7 +2868,7 @@ function Desk({
             undoAgentRun={runtime.undoAgentRun}
             mountContentEpoch={runtime.mountContentEpoch}
             versionEpoch={runtime.versionEpoch}
-            openVersionName={runtime.openVersion?.name}
+            openVersion={openVersion}
             openingAppHere={openingAppHere}
             stageRef={visible ? stage : null}
             zoomLabel={visible ? zoomLabel : undefined}
@@ -2925,7 +2957,9 @@ function Desk({
             title={runtime.openVersion.name}
           >
             <Layers size={15} aria-hidden />
-            <span>Version: {runtime.openVersion.name}</span>
+            <span>
+              {runtime.openVersion.name ? `Version: ${runtime.openVersion.name}` : "Not Main"}
+            </span>
             <button
               className="cv-btn"
               disabled={runtime.openVersion.switching}
@@ -3556,7 +3590,7 @@ function Desk({
             <LazyOwnerAppReviewDialog
               workspaceId={workspaceId}
               appRoot={appAccess.root}
-              versionId={appAccess.versionId}
+              version={appVersion(appAccess.versionId, openVersion)}
               title={basenameOf(appAccess.root)}
               reportError={report}
               onCollectionsChange={refresh}
@@ -3693,7 +3727,7 @@ type CanvasLayerProps = {
   undoAgentRun: CanvasContext["undoAgentRun"];
   mountContentEpoch: CanvasContext["mountContentEpoch"];
   versionEpoch: CanvasContext["versionEpoch"];
-  openVersionName: string | undefined;
+  openVersion: CanvasContext["openVersion"];
   openingAppHere: OpenAppRequest | undefined;
   stageRef: RefObject<CanvasStageHandle | null> | null;
   zoomLabel: RefObject<HTMLButtonElement | null> | undefined;
@@ -3754,7 +3788,7 @@ const CanvasLayer = memo(function CanvasLayer({
   undoAgentRun,
   mountContentEpoch,
   versionEpoch,
-  openVersionName,
+  openVersion,
   openingAppHere,
   stageRef,
   zoomLabel,
@@ -3779,12 +3813,13 @@ const CanvasLayer = memo(function CanvasLayer({
       notice,
       refresh,
       appEdits,
-      directOpen: canAsk,
+      directOpen: canAsk && !openVersion,
       sharePath,
       openToEditFor,
       undoAgentRun,
       mountContentEpoch,
       versionEpoch,
+      openVersion,
     }),
     [
       actions,
@@ -3807,6 +3842,7 @@ const CanvasLayer = memo(function CanvasLayer({
       undoAgentRun,
       mountContentEpoch,
       versionEpoch,
+      openVersion,
     ],
   );
   const sourceFor = useCallback(
@@ -4080,8 +4116,10 @@ const CanvasLayer = memo(function CanvasLayer({
                 <p>
                   {unread
                     ? "Couldn’t check this widget’s source. Try again to reload it."
-                    : openVersionName
-                      ? `Not in the version “${openVersionName}”.`
+                    : openVersion
+                      ? openVersion.name
+                        ? `Not in the version “${openVersion.name}”.`
+                        : "Not in this version."
                       : "This item is unavailable. A file over 10 MB stays on the computer that added it. If you moved or renamed this item, choose it again in the Library."}
                 </p>
                 <button className="cv-btn" onClick={() => void deskRef.current.retryLookup()}>
@@ -4105,7 +4143,7 @@ const CanvasLayer = memo(function CanvasLayer({
       if (source.kind === "app" && !runningKeys.has(key)) {
         const direct =
           canAsk &&
-          !source.versionId &&
+          isMain(source.versionId) &&
           !filePaths.has(source.path + "/app.publish.json") &&
           filePaths.has(source.path + "/index.html");
         return (
@@ -4237,7 +4275,7 @@ const CanvasLayer = memo(function CanvasLayer({
       cards,
       lookupError,
       lookupUnread,
-      openVersionName,
+      openVersion,
       opening,
       runningKeys,
       canAsk,

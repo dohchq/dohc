@@ -405,8 +405,17 @@ export function useCanvasLayouts(
         () =>
           unsafe.current.size > 0 ||
           [...writers.current.keys()].some((id) => !stalled.current.has(id)),
-        async () => {
+        async (options) => {
           await Promise.all(writers.current.values());
+          // A recovery copy is enough to close on, but not to change versions on.
+          if (
+            !options?.captureOnFailure &&
+            [...latest.current].some(
+              ([id, { layout }]) =>
+                !paused.current.has(id) && layout !== written.current.get(id)?.layout,
+            )
+          )
+            throw Error("Couldn’t save the latest canvas layout.");
           await Promise.all([...unsafe.current].map((id) => checkpoint(id)));
           if (unsafe.current.size) throw Error("Couldn’t save the latest canvas layout.");
         },

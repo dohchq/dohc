@@ -48,6 +48,7 @@ import {
 import { useCardMotion } from "./cardMotion";
 import { usePeek } from "./peek";
 import type { Bounds, Camera, Move, MoveInput, Placement, Point } from "./types";
+import { isMain } from "../../canvasLayout";
 import { overlaps, widgetSize } from "./canvasPlacement";
 import { isTypingAhead } from "./typeAhead";
 import { WidgetFrame } from "./WidgetSettings";
@@ -1417,7 +1418,7 @@ function CanvasStageInner(props: Props) {
               onSelect: () => props.onAppAccess?.(appRoot, versionId),
             });
           }
-          if (p.source?.kind === "app" && !p.source.versionId && props.onPublish) {
+          if (p.source?.kind === "app" && isMain(p.source.versionId) && props.onPublish) {
             const appRoot = p.source.path;
             actions.push({
               id: "publish",

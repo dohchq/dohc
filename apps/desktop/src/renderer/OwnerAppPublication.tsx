@@ -1,4 +1,5 @@
 import { ISLAND_APP_ROOT } from "../ipc/bridgeConstants";
+import { isMain } from "../canvasLayout";
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   AppWindow,
@@ -169,7 +170,7 @@ type PublicationProps = {
   workspaceId: string;
   appRoot: string;
   /** The version whose copy of the app this reviews. Main when left out. */
-  versionId?: string;
+  version?: { id: string; name?: string };
   title?: string;
   publishOnly?: boolean;
   reportError?: ReportPermissionError;
@@ -521,7 +522,9 @@ function PublicationDialog(
     setLocalReload((value) => value + 1);
     props.onLocalChange?.();
   };
-  const versionId = props.versionId ?? "main";
+  const versionId = props.version?.id ?? "main";
+  // Publishing and the work summary are Main's, and only Main's app updates by itself.
+  const main = isMain(versionId);
   const folder = props.appRoot.split("/").pop() || props.appRoot;
   const title = props.title || folder;
   const closePreview = () => {
@@ -813,7 +816,7 @@ function PublicationDialog(
   const changed = review?.review === "changed";
   // Only a first review stages the island, which creates its Collections. A changed source prepares like any app, so an
   // island that now calls outside services can still be approved here.
-  const stageIsland = props.appRoot === ISLAND_APP_ROOT && versionId === "main" && !approval;
+  const stageIsland = props.appRoot === ISLAND_APP_ROOT && main && !approval;
   const needsCandidate = !!review && !staged && (!approval || changed);
 
   // A first review or changed source shows the exact candidate, so approval binds what the person read.
@@ -1509,7 +1512,7 @@ function PublicationDialog(
       ? !!approval.signIn
       : !!localCandidate?.signIn;
   // The approved build keeps its access while changed source waits, so its switch stays too.
-  const shownSummary = approval?.workSummary;
+  const shownSummary = main ? approval?.workSummary : undefined;
   // Turning it on grants access, so the switch moves only once main confirms.
   const workSummarySwitch = shownSummary
     ? {
@@ -1554,6 +1557,7 @@ function PublicationDialog(
     return appLinkUrl(match?.url ?? created, publication.publicationId);
   };
   const showLinks =
+    main &&
     (props.publishOnly || !!review) &&
     synced === true &&
     !linksHidden &&
@@ -1817,6 +1821,11 @@ function PublicationDialog(
               <X size={14} aria-hidden />
             </IconButton>
             <div className="col-span-2 col-start-2 mt-1 flex min-w-0 items-center gap-3 text-[12px] text-muted empty:hidden">
+              {main ? null : (
+                <span className="min-w-0 truncate" title={props.version?.name}>
+                  {props.version?.name ? `Version: ${props.version.name}` : "Not Main"}
+                </span>
+              )}
               {nameWords(title) !== nameWords(folder) ? (
                 <span className="min-w-0 truncate" title={props.appRoot}>
                   {folder}
@@ -1989,7 +1998,7 @@ function PublicationDialog(
                     <StateLine
                       icon={CircleCheck}
                       tone={approval.active ? "text-success" : "text-muted"}
-                      text="Approved on this device"
+                      text={main ? "Approved on this device" : "Approved for this version"}
                     >
                       {approval.active ? null : <More>Inactive on this device</More>}
                     </StateLine>
@@ -1999,17 +2008,24 @@ function PublicationDialog(
                       tone="text-warning"
                       text="The app's source changed since you approved it."
                     >
-                      <More>Changes that need new access wait for your permission.</More>
+                      {main ? (
+                        <More>Changes that need new access wait for your permission.</More>
+                      ) : null}
                     </StateLine>
                   ) : (
                     <StateLine
                       icon={CircleDashed}
                       tone="text-muted"
-                      text="Approve this app to run it on this device."
+                      text={
+                        main
+                          ? "Approve this app to run it on this device."
+                          : "Approve this app to preview it in this version."
+                      }
                     >
                       <More>
-                        In a private home, saved edits can appear here automatically with the same
-                        access.
+                        {main
+                          ? "In a private home, saved edits can appear here automatically with the same access."
+                          : "The preview is read-only. Main keeps its own approval."}
                       </More>
                     </StateLine>
                   )}
@@ -2046,7 +2062,7 @@ function PublicationDialog(
                     external={boxExternal}
                     approvedExternal={changed && approval ? (approval.external ?? null) : null}
                     onServer={externalRunHost}
-                    workSummary={boxWorkSummary}
+                    workSummary={main && boxWorkSummary}
                     approvedWorkSummary={changed && approval ? !!approval.workSummary : null}
                     workSummarySwitch={workSummarySwitch}
                     agent={boxAgent}
@@ -2193,7 +2209,7 @@ function PublicationDialog(
                 <p role="status" className="m-0 text-[13px] text-muted">
                   Preparing app…
                 </p>
-              ) : (props.publishOnly || review) && synced === false ? (
+              ) : main && (props.publishOnly || review) && synced === false ? (
                 <p data-testid="app-publish-unsynced" className="m-0 text-[12px] text-muted">
                   {publishGuidance}
                 </p>

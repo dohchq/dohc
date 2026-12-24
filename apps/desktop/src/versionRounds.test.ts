@@ -47,6 +47,20 @@ describe("version rounds", () => {
       });
   });
 
+  it("leaves out the window that asked, and still waits for the others", async () => {
+    const [a, b] = [window(1), window(2)];
+    const { run, answer } = rounds([a, b]);
+    const change = vi.fn(async () => ({ activeVersionId: "main" }));
+    const result = run("workspace", change, { done: (value) => value }, 1);
+    await settled();
+    expect(a.heard).toEqual([]);
+    expect(change).not.toHaveBeenCalled();
+    answer(2, 1, { ready: true });
+    await result;
+    expect(b.heard.at(-1)).toMatchObject({ kind: "end", activeVersionId: "main" });
+    expect(a.heard).toEqual([]);
+  });
+
   it("changes nothing when a window refuses, and every window hears the round end unchanged", async () => {
     const [a, b] = [window(1), window(2)];
     const { run, answer } = rounds([a, b]);

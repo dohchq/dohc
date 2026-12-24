@@ -11,7 +11,9 @@ import {
 
 export type DescribeWorkRefAdapter = Pick<
   VersionedLiveAdapter,
+  | "compareTextFileVersions"
   | "getActiveVersion"
+  | "listMoments"
   | "resolveFiles"
   | "resolveWorkReference"
   | "captureSourceMetadata"
@@ -22,10 +24,57 @@ export type DescribeWorkRefAdapter = Pick<
 
 type Resolution = Awaited<ReturnType<DescribeWorkRefAdapter["resolveWorkReference"]>>;
 
+type VersionFile = { versionId: string; objectId: string };
+
+/** Whether a merge or an update between two versions wrote one of these files at `path` as a copy of the other. */
+async function copiedByMerge(
+  adapter: DescribeWorkRefAdapter,
+  workspaceId: string,
+  path: string,
+  one: VersionFile,
+  other: VersionFile,
+  signal: AbortSignal,
+): Promise<boolean> {
+  // What the last merge at this path copied, or the file both versions started from.
+  const { base } = await adapter.compareTextFileVersions({
+    workspaceId,
+    sourceVersionId: one.versionId,
+    targetVersionId: other.versionId,
+    path,
+  });
+  signal.throwIfAborted();
+  const copy =
+    base?.objectId === one.objectId ? other : base?.objectId === other.objectId ? one : null;
+  if (!copy) return false;
+  // The other file is that copy only if the merge is how it began here.
+  let beforeMomentOrder: number | undefined;
+  for (;;) {
+    const page = await adapter.listMoments({
+      workspaceId,
+      ...copy,
+      limit: 500,
+      metadataOnly: true,
+      ...(beforeMomentOrder !== undefined ? { beforeMomentOrder } : {}),
+    });
+    signal.throwIfAborted();
+    if (page.nextBeforeMomentOrder === null) {
+      const began = page.moments.at(-1);
+      return (
+        began !== undefined &&
+        !began.beforePresent &&
+        began.path === path &&
+        /^version-(?:merge|update)-/.test(began.metadataCorrelationId ?? "")
+      );
+    }
+    beforeMomentOrder = page.nextBeforeMomentOrder;
+  }
+}
+
 /**
  * The same file or app in the open version, for a reference made in another.
  * A version starts with the ids of the version it was made from. A merge gives
- * a file that is new to Main a new id at the same path, so the path comes second.
+ * a file that is new to the other version its own id at the same path. Any
+ * other file at that path is different work.
  */
 async function inOpenVersion(
   adapter: DescribeWorkRefAdapter,
@@ -44,7 +93,12 @@ async function inOpenVersion(
     targets: [{ objectId: target.objectId }, ...(path === undefined ? [] : [{ path }])],
     signal,
   });
-  const here = results.find((result) => result.status === "found");
+  const [byId, byPath] = results;
+  let here = byId?.status === "found" ? byId : null;
+  if (!here && path !== undefined && byPath?.status === "found") {
+    const found = { versionId, objectId: byPath.objectId };
+    if (await copiedByMerge(adapter, workspaceId, path, target, found, signal)) here = byPath;
+  }
   return here
     ? {
         ...resolution,
@@ -92,10 +146,12 @@ export function createDescribeWorkReferencesHandler<
           reference,
           signal: operation.signal,
         });
-        // Agent lookups keep to references made in the open version.
-        const resolution = agent
-          ? made
-          : await inOpenVersion(adapter, workspaceId, activeVersionId, made, operation.signal);
+        // Agent lookups keep to references made in the open version, and so does a
+        // received share, which agents read through here too.
+        const resolution =
+          agent || shareView
+            ? made
+            : await inOpenVersion(adapter, workspaceId, activeVersionId, made, operation.signal);
         // A received share opens a list by its id, so it never looks for a dataset.json.
         const isData =
           resolution?.status === "found" &&

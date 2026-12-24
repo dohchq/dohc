@@ -1,10 +1,10 @@
 // The version round: how the CLI and the MCP change a workspace's versions
 // without losing what an open window holds.
 //
-// Before the window changes versions itself, it saves the edits it hasn't
-// sent and finishes its queued Collection writes, then moves its editors and
-// history to the new version. A change from the CLI reaches main directly, so
-// main asks each window showing the workspace to do the same first. Every
+// Before a window changes versions itself, it saves the edits it hasn't sent
+// and finishes its queued Collection writes, then moves its editors and
+// history to the new version. Main asks every other window showing the
+// workspace to do the same first, and all of them for a change from the CLI. Every
 // window answers ready, holding new Collection writes, or refused with the
 // reason. Only when all are ready does the change run. Then main sends the
 // round's end, and each window moves to the version the change left active
@@ -71,12 +71,15 @@ export function createVersionRounds<Window>(options: {
     workspaceId: string,
     change: () => Promise<Result>,
     announce: { done(result: Result): VersionChange; failed?: VersionChange },
+    // The window that asked. It saved its own edits and moves itself.
+    asker?: number,
   ): Promise<Result> {
     const roundId = ++sequence;
     const members = new Map(
       options
         .windowsShowing(workspaceId)
-        .map((window) => [options.windowId(window), window] as const),
+        .map((window) => [options.windowId(window), window] as const)
+        .filter(([id]) => id !== asker),
     );
     const end = (changed: VersionChange | null) => {
       for (const window of members.values()) {

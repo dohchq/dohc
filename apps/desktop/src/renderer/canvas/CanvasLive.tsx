@@ -21,7 +21,8 @@ import { LazyOwnerAppReviewDialog } from "./lazyModals";
 import { useReviewStatus } from "./useReviewStatus";
 import { useRoomAgentId } from "./CanvasRoom";
 import type { DateChoice } from "../collections/calendarDateChoice";
-import { savedView, tableView } from "./canvasPlacement";
+import { isMain } from "../../canvasLayout";
+import { appVersion, savedView, tableView } from "./canvasPlacement";
 import { WidgetMenuItems } from "./WidgetSettings";
 import type { CollectionTableView } from "../collectionTableViews";
 import type { CanvasContext, Placement } from "./types";
@@ -47,15 +48,8 @@ type LiveProps = {
   claimFirstRow?: () => boolean;
 };
 
-async function inspectApp(
-  workspaceId: string,
-  appRoot: string,
-  current: () => boolean,
-  versionId = "main",
-) {
-  // Only Main's app opens from its widget. Another version's preview goes through App access.
-  if (versionId !== "main") return null;
-  const source = { workspaceId, appRoot, versionId };
+async function inspectApp(workspaceId: string, appRoot: string, current: () => boolean) {
+  const source = { workspaceId, appRoot, versionId: "main" };
   const status = await bridge()
     .publishOwnerApp({ action: "checkLocal", ...source, sourceIfApproved: true })
     .catch(() => {
@@ -106,9 +100,8 @@ export async function openStandaloneApp(
   workspaceId: string,
   appRoot: string,
   current: () => boolean,
-  versionId?: string,
 ) {
-  const checked = await inspectApp(workspaceId, appRoot, current, versionId).catch(() => null);
+  const checked = await inspectApp(workspaceId, appRoot, current).catch(() => null);
   if (current() && checked?.kind === "openingAccess" && !checked.capabilities.length)
     await openCandidate(workspaceId, appRoot, checked.candidateDigest, current, true);
 }
@@ -169,9 +162,11 @@ function OpenApp({
     error,
     retry,
   } = useWorkspaceQuery(useWorkspaceSession(), {
-    key: JSON.stringify([appRoot, versionId]),
+    key: appRoot,
+    // Only Main's app opens from its widget. Another version's preview goes through App access.
+    manual: !isMain(versionId),
     load: async (signal) => {
-      const result = await inspectApp(workspaceId, appRoot, () => !signal.aborted, versionId);
+      const result = await inspectApp(workspaceId, appRoot, () => !signal.aborted);
       if (!result) return null;
       if (result.kind === "missingDoctype" && !signal.aborted) {
         const read = await bridge()
@@ -409,8 +404,8 @@ function CanvasApp({
       return;
     }
     if (view.state.status === "temporary") openingApp.consume(view.openSession);
-    else if (view.state.status === "unapproved" && !view.state.ended)
-      openingApp.consume((current) => openStandaloneApp(workspaceId, appRoot, current, versionId));
+    else if (view.state.status === "unapproved" && !view.state.ended && isMain(versionId))
+      openingApp.consume((current) => openStandaloneApp(workspaceId, appRoot, current));
     else openingApp.consume();
   }, [
     openingApp,
@@ -568,10 +563,9 @@ function CanvasApp({
         createPortal(
           <LazyOwnerAppReviewDialog
             // A review belongs to one version's app. Another version starts over, and this one's is cancelled.
-            key={versionId ?? "main"}
             workspaceId={workspaceId}
             appRoot={appRoot}
-            versionId={versionId}
+            version={appVersion(versionId, ctx.openVersion)}
             title={title}
             reportError={report}
             onLocalChange={() => changed((count) => count + 1)}
@@ -613,6 +607,7 @@ const sameLive = (a: LiveProps, b: LiveProps) => {
         "open",
         "openSettings",
         "openChat",
+        "openVersion",
       ])
     );
   if (x?.kind === "table" && y?.kind === "table")
@@ -655,7 +650,13 @@ export const CanvasLive = memo(function CanvasLive(props: LiveProps) {
   const onOpenScheduleSettings = useCallback(() => openSettings("automations"), [openSettings]);
   if (source?.kind === "app")
     return (
-      <CanvasApp key={placement.id} {...props} appRoot={source.path} versionId={source.versionId} />
+      // Another version's copy starts over, so no open, review or approval carries across.
+      <CanvasApp
+        key={JSON.stringify([placement.id, source.versionId])}
+        {...props}
+        appRoot={source.path}
+        versionId={source.versionId}
+      />
     );
   if (source?.kind !== "table") return null;
   return (

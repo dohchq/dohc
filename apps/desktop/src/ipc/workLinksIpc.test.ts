@@ -49,7 +49,9 @@ function workspace() {
     (await describe({ workspaceId, references }, { operation, agent: "placement" })).links;
   const shown = async (...references: string[]) =>
     (await describe({ workspaceId, references }, { operation })).links;
-  return { adapter, files, active, link, resolve, placement, shown };
+  const shared = async (...references: string[]) =>
+    (await describe({ workspaceId, references }, { operation, shareView: true })).links;
+  return { adapter, files, active, link, resolve, placement, shown, shared };
 }
 afterEach(() => invalidateDatasetAddresses({ workspaceId }));
 
@@ -85,55 +87,139 @@ it("resolves Markdown pages only for placement without disclosing file paths to 
   expect(await placement(...refs)).toEqual(refs.map(hidden));
 });
 
+// The engine as the lookup sees it: each version's files by id, what the last merge at a path carried
+// or the versions started from, and how each file began.
+function versions(
+  adapter: ReturnType<typeof workspace>["adapter"],
+  files: Record<string, Record<string, string>>,
+  history: {
+    base?: Record<string, string>;
+    began?: Record<string, { by: "merge" | "update" | "save"; path: string }>;
+  } = {},
+) {
+  vi.spyOn(adapter, "compareTextFileVersions").mockImplementation(
+    async ({ path }) =>
+      ({ base: history.base?.[path] ? { objectId: history.base[path] } : null }) as never,
+  );
+  vi.spyOn(adapter, "listMoments").mockImplementation(async ({ objectId, beforeMomentOrder }) => {
+    const began = history.began?.[objectId!];
+    const edit = { momentOrder: 9, operation: "write", beforePresent: true, path: "Later.md" };
+    // Two pages, so the lookup has to read back to how the file began.
+    const moments =
+      beforeMomentOrder === undefined
+        ? [edit]
+        : began
+          ? [
+              {
+                ...edit,
+                momentOrder: 1,
+                beforePresent: false,
+                path: began.path,
+                metadataCorrelationId:
+                  began.by === "save" ? "authored-write-1" : `version-${began.by}-1`,
+              },
+            ]
+          : [];
+    return {
+      moments,
+      nextBeforeMomentOrder: beforeMomentOrder === undefined ? 9 : null,
+      latestMomentOrder: 9,
+    } as never;
+  });
+  return vi.spyOn(adapter, "resolveFiles").mockImplementation(async ({ versionId, targets }) => ({
+    versionId: versionId!,
+    results: targets.map((target) => {
+      const [objectId, path] =
+        Object.entries(files[versionId!] ?? {}).find(([id, at]) =>
+          "objectId" in target ? id === target.objectId : at === target.path,
+        ) ?? [];
+      return objectId && path ? { status: "found", objectId, path } : { status: "absent" };
+    }),
+  }));
+}
+const draft = { ...version, id: "draft", kind: "named" as const, name: "Draft" };
+
 it("shows the window the open version's copy of work made in another version, and agents nothing new", async () => {
-  const { adapter, link, resolve, placement, shown, active } = workspace();
+  const { adapter, link, resolve, placement, shown, shared, active } = workspace();
   const file = { ...app, kind: "file" as const };
-  const inDraft = new Map([
-    ["kept", "Kept.md"],
-    ["renamed", "New name.md"],
-    ["app", "Garden/index.html"],
-  ]);
-  const lookups = vi
-    .spyOn(adapter, "resolveFiles")
-    .mockImplementation(async ({ versionId, targets }) => ({
-      versionId: versionId!,
-      results: targets.map((target) => {
-        const [objectId, path] =
-          [...inDraft].find(([id, at]) =>
-            "objectId" in target ? id === target.objectId : at === target.path,
-          ) ?? [];
-        return objectId && path ? { status: "found", objectId, path } : { status: "absent" };
-      }),
-    }));
+  const lookups = versions(adapter, {
+    draft: { kept: "Kept.md", renamed: "New name.md", app: "Garden/index.html" },
+  });
   const refs = [
     link({ ...file, objectId: "kept" }, { path: "Kept.md" }),
     link({ ...file, objectId: "renamed" }, { path: "Old name.md" }),
     link({ ...app, objectId: "app" }, { path: "Garden/index.html" }),
-    // A merge or an edit outside dohc can leave the same path under another id.
-    link({ ...file, objectId: "other-id" }, { path: "Kept.md" }),
     link({ ...file, objectId: "main-only" }, { path: "Main only.md" }),
   ];
   const paths = async () => (await shown(...refs)).map(({ label }) => label);
-  expect(await paths()).toEqual(["Kept.md", "Old name.md", "Garden", "Kept.md", "Main only.md"]);
+  const onMain = ["Kept.md", "Old name.md", "Garden", "Main only.md"];
+  expect(await paths()).toEqual(onMain);
   expect(lookups).not.toHaveBeenCalled();
 
-  active.mockResolvedValue({ ...version, id: "draft", kind: "named", name: "Draft" });
+  active.mockResolvedValue(draft);
   expect(await resolve(...refs)).toEqual(refs.map(hidden));
   expect(await placement(...refs)).toEqual(refs.map(hidden));
+  // A received canvas answers its agents through the same read.
+  expect(await shared(...refs)).toEqual(refs.map(hidden));
   expect(lookups).not.toHaveBeenCalled();
   const views = await shown(...refs);
-  expect(views.map(({ label }) => label)).toEqual([
-    "Kept.md",
-    "New name.md",
-    "Garden",
-    "Kept.md",
-    "",
-  ]);
-  expect(views.slice(0, 4).every(({ versionId }) => versionId === "draft")).toBe(true);
-  expect(views[4]).toEqual(hidden(refs[4]!));
+  expect(views.map(({ label }) => label)).toEqual(["Kept.md", "New name.md", "Garden", ""]);
+  expect(views.slice(0, 3).every(({ versionId }) => versionId === "draft")).toBe(true);
+  expect(views[3]).toEqual(hidden(refs[3]!));
 
   active.mockResolvedValue(version);
-  expect(await paths()).toEqual(["Kept.md", "Old name.md", "Garden", "Kept.md", "Main only.md"]);
+  expect(await paths()).toEqual(onMain);
+});
+
+it.each([
+  ["another file renamed onto the path of one deleted here", { budget: "Plan.md" }, "plan", "save"],
+  ["a file deleted and made again here", { again: "Plan.md" }, "plan", "save"],
+  ["a file made here that Main made on its own too", { again: "Plan.md" }, undefined, "save"],
+  ["a file an update brought here at another path", { again: "Plan.md" }, "plan", "elsewhere"],
+] as const)("never shows a widget %s", async (_, files, base, began) => {
+  const { adapter, link, shown, active } = workspace();
+  const [found] = Object.keys(files);
+  versions(
+    adapter,
+    { draft: files },
+    {
+      base: base && { "Plan.md": base },
+      began: {
+        [found!]:
+          began === "save"
+            ? { by: "save", path: "Plan.md" }
+            : { by: "update", path: "Somewhere else.md" },
+        plan: { by: "save", path: "Plan.md" },
+      },
+    },
+  );
+  const page = link({ ...app, kind: "file", objectId: "plan" }, { path: "Plan.md" });
+  active.mockResolvedValue(draft);
+  expect(await shown(page)).toEqual([hidden(page)]);
+});
+
+it("follows a file that a merge or an update copied under a new id, both ways", async () => {
+  const { adapter, link, shown, active } = workspace();
+  const file = { ...app, kind: "file" as const };
+  versions(
+    adapter,
+    { main: { "main-copy": "Tickets.md" }, draft: { "draft-copy": "Tickets.md" } },
+    {
+      base: { "Tickets.md": "draft-copy" },
+      began: {
+        "draft-copy": { by: "save", path: "Tickets.md" },
+        "main-copy": { by: "merge", path: "Tickets.md" },
+      },
+    },
+  );
+  const inDraft = link(
+    { ...file, versionId: "draft", objectId: "draft-copy" },
+    { path: "Tickets.md" },
+  );
+  const inMain = link({ ...file, objectId: "main-copy" }, { path: "Tickets.md" });
+  expect((await shown(inDraft))[0]).toMatchObject({ label: "Tickets.md", versionId: "main" });
+  active.mockResolvedValue(draft);
+  expect((await shown(inMain))[0]).toMatchObject({ label: "Tickets.md", versionId: "draft" });
 });
 
 it("gives an owner helper the active app and typed address without revealing other work", async () => {
