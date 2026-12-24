@@ -187,6 +187,23 @@ async fn close_workspace(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_home_that_recorded_a_change_can_be_moved_once_it_closes() {
+    let scratch = ScratchDir::new().expect("scratch");
+    write_root_binding(scratch.path(), TOKEN).expect("root binding");
+    write_file(scratch.path(), "note.md", b"first");
+    let transport = InProcessTransport::new(Arc::new(EngineService::new()));
+    let handle = open_workspace(&transport, &scratch, 1).await;
+    wait_until_capture_ready(&transport, &handle, 2).await;
+    write_file(scratch.path(), "note.md", b"second");
+    wait_for_text(&transport, &handle, "note.md", Some("second")).await;
+    close_workspace(&transport, handle, 9_000).await;
+    dohc_engine_testkit::assert_store_let_go(
+        scratch.path(),
+        &scratch.path().join(".dohc/engine/engine.db"),
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn policy_narrowed_while_closed_retires_on_reopen() {
     let scratch = ScratchDir::new().expect("scratch");
     write_root_binding(scratch.path(), TOKEN).expect("root binding");
