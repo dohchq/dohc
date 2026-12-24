@@ -150,18 +150,18 @@ export function useSeenDoc(doc: Y.Doc | null, workspaceId: string, path: string)
       notes.delete(note);
       stop();
     };
-    const read = () =>
+    const read = (last: boolean) =>
       bridge()
         .fileTokens({ workspaceId, paths: [path] })
         .then(({ tokens: [token] }) => {
-          if (!ended && token) seen.file(token);
+          if (!ended && (last || !left) && token) seen.file(token);
         })
         .catch(() => {
           // Compared the next time it opens.
         });
     // The document closes once its last edits are saved, or stays open for another page of it.
     const saved = () => {
-      if (!ended) void read().finally(() => left ?? end());
+      if (!ended) void read(false).finally(() => left ?? end());
     };
     let left: Promise<void> | undefined;
     const note = {
@@ -176,7 +176,10 @@ export function useSeenDoc(doc: Y.Doc | null, workspaceId: string, path: string)
             ? Promise.resolve()
             : bridge()
                 .retryEngineYDocSave({ workspaceId, path })
-                .then(read, () => {});
+                .then(
+                  () => read(true),
+                  () => {},
+                );
         return open ? left : left.finally(end);
       },
     };

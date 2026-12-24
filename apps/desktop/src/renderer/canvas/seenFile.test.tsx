@@ -22,6 +22,7 @@ let own: Record<string, string | null> = {};
 // What a file holds once the edits still on their way to it are saved.
 let unsaved: string | undefined;
 let save: () => Promise<void> = async () => {};
+let reading: Promise<void> | undefined;
 vi.mock("../bridge", () => ({
   bridge: () => ({
     retryEngineYDocSave: async () => {
@@ -29,9 +30,11 @@ vi.mock("../bridge", () => ({
       token = unsaved ?? token;
       return "settled";
     },
-    fileTokens: async ({ paths }: { paths: string[] }) => ({
-      tokens: paths.map((path) => (path in own ? own[path] : token)),
-    }),
+    fileTokens: async ({ paths }: { paths: string[] }) => {
+      const tokens = paths.map((path) => (path in own ? own[path] : token));
+      await reading;
+      return { tokens };
+    },
   }),
 }));
 
@@ -43,6 +46,7 @@ beforeEach(() => {
   own = {};
   unsaved = undefined;
   save = async () => {};
+  reading = undefined;
   seen = new SeenCanvas("home", "canvas");
 });
 afterEach(() => {
@@ -333,6 +337,27 @@ it.each([
   await left;
   await open();
   expect(lit()).toBe(refused);
+});
+
+it("lights for someone else's file that a closing note was already reading", async () => {
+  const doc = new Y.Doc();
+  const { view } = await open(doc);
+  act(() => view.getByText("Type").focus());
+  await type(doc, "mine");
+  view.unmount();
+  token = "theirs";
+  let read!: () => void;
+  reading = new Promise((done) => (read = done));
+  await pass(2_000);
+  save = async () => {
+    throw new Error("conflict-stale-target");
+  };
+  const left = leaveSeenNotes("w");
+  read();
+  await left;
+  await pass();
+  await open();
+  expect(lit()).toBe(true);
 });
 
 it("lights for someone else's edit that comes while a closed note is still saving", async () => {
