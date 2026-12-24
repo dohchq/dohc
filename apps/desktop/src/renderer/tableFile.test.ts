@@ -1475,6 +1475,113 @@ describe("the warning says what is so, whoever can act on it", () => {
     expect([words(), tableDelivery("w")]).toEqual([[], "pending"]);
   });
 
+  it.each(["fails", "hangs"] as const)(
+    "when the last of three saves %s, though the first was the same",
+    async (how) => {
+      const { a, slowly, words, tryAgain } = await opened([], { offline: true });
+      const file = slowly();
+      a.queue.enqueue(create("Lisbon"));
+      await pass(SAVE_WAIT_MS + 100);
+      a.page.sync({ ...a, offline: false });
+      await pass();
+      a.page.sync({ ...a, offline: true });
+      a.queue.rulesChanged();
+      await pass();
+      const [first, second, third] = file.puts("Lisbon");
+      const [was, between, again] = [first, second, third].map((call) => call!.change.put[0]);
+      expect(again).toEqual(was);
+      expect(between).not.toEqual(was);
+      await first!.works();
+      await second!.works();
+      if (how === "fails") for (const call of file.puts("Lisbon")) await call.fails();
+      else await pass(SAVE_WAIT_MS + 100);
+      expect([words(), tableDelivery("w"), a.sent]).toEqual([[notKept], "attention", []]);
+      tryAgain();
+      await file.recovers();
+      expect([words(), tableDelivery("w")]).toEqual([[], "waiting"]);
+    },
+  );
+
+  it("while a slow save may still replace what the file has, though another change was saved", async () => {
+    const all = await opened([], { offline: true }),
+      file = all.slowly();
+    all.a.queue.enqueue(create("Lisbon"));
+    await pass();
+    await file.puts("Lisbon")[0]!.works();
+    all.a.page.sync({ ...all.a, offline: false });
+    await pass();
+    all.a.queue.enqueue(create("Porto"));
+    await pass();
+    await turn(stay("A", { expired: true }));
+    await pass(SAVE_WAIT_MS + 100);
+    await file.puts("Porto")[0]!.works();
+    expect([all.words(), tableDelivery("w")]).toEqual([[notKept], "attention"]);
+    await file.puts("Lisbon")[0]!.works();
+    expect([all.words(), tableDelivery("w")]).toEqual([[], "waiting"]);
+  });
+
+  it("and the sync mark says the same, each time either changes", async () => {
+    const { a, slowly, words, tryAgain } = await opened([], { offline: true });
+    const file = slowly();
+    const marks: unknown[] = [];
+    const stop = subscribeToTableChanges(() => marks.push(tableDelivery("w")));
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    await file.puts("Lisbon")[0]!.works();
+    a.page.sync({ ...a, offline: false });
+    await pass();
+    await file.puts("Lisbon")[0]!.fails();
+    expect([words(), marks.at(-1)]).toEqual([[notKept], "attention"]);
+    // The change is once more what the file has.
+    a.sent[0]!.answer.reject(refused("offline"));
+    await pass();
+    expect([words(), marks.at(-1)]).toEqual([[], tableDelivery("w")]);
+    expect(marks.at(-1)).not.toBe("attention");
+    a.queue.enqueue(create("Porto"));
+    await pass();
+    await file.puts("Porto")[0]!.fails();
+    for (const call of file.puts("Porto")) await call.fails();
+    expect([words(), marks.at(-1)]).toEqual([[notKept], "attention"]);
+    tryAgain();
+    expect(marks.at(-1)).not.toBe("attention");
+    stop();
+  });
+
+  it("not of a new save, once a slow one of an earlier form that was tried twice works", async () => {
+    const { a, slowly, words, tryAgain } = await opened([], { offline: true });
+    const file = slowly();
+    a.queue.enqueue(create("Lisbon"));
+    await pass(SAVE_WAIT_MS + 100);
+    tryAgain();
+    await pass(SAVE_WAIT_MS + 100);
+    a.page.sync({ ...a, offline: false });
+    await pass();
+    expect(file.puts("Lisbon")).toHaveLength(3);
+    await file.puts("Lisbon")[0]!.works();
+    expect([words(), tableDelivery("w")]).toEqual([[], "pending"]);
+  });
+
+  it("not of a new save, as another change's removal makes room for an earlier form", async () => {
+    const { a, keys, slowly, words } = await opened(["Faro"]);
+    a.page.sync({ ...a, offline: true });
+    const file = slowly();
+    a.queue.enqueue(create("Lisbon"));
+    await pass();
+    const [save] = file.puts("Lisbon");
+    await save!.answers({
+      notKept: [{ key: save!.change.put[0]!.key, reason: "full" }],
+      gone: [],
+    });
+    expect(words()).toEqual([notKept]);
+    a.page.sync({ ...a, offline: false });
+    await pass();
+    discard(a.queue, "Faro");
+    await pass();
+    expect(words()).toEqual([]);
+    await file.removals(keys.Faro!)[0]!.works();
+    expect(words()).toEqual([]);
+  });
+
   it("until the slow save of a change that was taken back works", async () => {
     const all = await opened([], { offline: true }),
       call = await takenBack(all, all.slowly());

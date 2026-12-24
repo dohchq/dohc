@@ -219,6 +219,8 @@ const NOT_SAVED = "dohc has not saved this change yet.";
 let queuesMade = 0;
 // Over every queue, so two of one account can become one.
 let nextId = 1;
+/** The canvas widget each change was made in, whichever queue has the change now. */
+const widgets = new WeakMap<QueuedWrite, SeenWidget>();
 const isOnServer = (host: WriteQueueRules): boolean =>
   host.onServer === true || host.allowOfflineQueue === true;
 const WAITING_BEHIND = "Waiting for an earlier change to this record";
@@ -446,7 +448,6 @@ export class WriteQueue {
   private rulesFrom: Page | null = null;
   /** The page that made each change, which hears first what became of it. */
   private readonly madeBy = new WeakMap<QueuedWrite, WriteQueuePage>();
-  private readonly widgets = new WeakMap<QueuedWrite, SeenWidget>();
   /** The table's row in Notices for the changes that need the person, as its words and whether it offers Try again. Null while Notices holds none. */
   private reminded: string | null = null;
   /** The shell whose Notices hold that row and the rows below. A shell that opens later starts with none. */
@@ -778,7 +779,7 @@ export class WriteQueue {
     if (this.expired) write.waited = true;
     if (from) this.madeBy.set(write, from);
     const widget = [...this.pages].find((page) => page.view === from)?.host?.widget;
-    if (widget) this.widgets.set(write, widget);
+    if (widget) widgets.set(write, widget);
     const waiting = queuedOffline ? this.wanted().size : 0;
     if (waiting >= MAX_OFFLINE_WRITES_PER_TABLE) {
       const reason = `Offline queue limit exceeded: maximum ${MAX_OFFLINE_WRITES_PER_TABLE} queued changes per table (got ${waiting + 1}).`;
@@ -1718,7 +1719,7 @@ export class WriteQueue {
     flight.session = this.sessions;
     let answer: Promise<{ result: AppBackendJson }>;
     try {
-      madeIn(request, this.widgets.get(write) ?? null);
+      madeIn(request, widgets.get(write) ?? null);
       answer = rules.invoke(request, flight.abort.signal);
     } catch (cause) {
       answer = Promise.reject(cause);

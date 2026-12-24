@@ -37,9 +37,14 @@ type Note = {
   answered?: number;
   /** The newest request that has not ended. */
   out?: Request;
-  /** The newest one of these failed or took too long. It stays while the same is tried again. */
-  trouble?: "save" | "removal";
+  /** What each request that has not ended saves, oldest first. Any of them may still reach the file. */
+  pending: Map<number, string | null>;
+  /** What the newest one that failed or took too long was to save, or null for a removal. It stays while that is tried again. */
+  trouble?: string | null;
 };
+/** Whether the file holds this, and nothing that is still out can replace it. */
+const holds = (note: Note, json: string): boolean =>
+  note.saved === json && [...note.pending.values()].every((out) => out === json);
 
 const files = new Map<string, TableFile>();
 /** The server address main last named, which each account has a file of its own for. */
@@ -100,8 +105,7 @@ export class TableFile {
   /** What main still has to remove from the file. At an address no longer used, only what it was asked to there. */
   private owed(): (Note & { key: string })[] {
     return [...this.notes].flatMap(([key, note]) =>
-      settledKeys.has(key) &&
-      (this.current || note.trouble === "removal" || note.out?.json === null)
+      settledKeys.has(key) && (this.current || note.trouble === null || note.out?.json === null)
         ? { ...note, key }
         : [],
     );
@@ -116,7 +120,7 @@ export class TableFile {
   }
   private note(key: string): Note {
     let note = this.notes.get(key);
-    if (!note) this.notes.set(key, (note = {}));
+    if (!note) this.notes.set(key, (note = { pending: new Map() }));
     return note;
   }
 
@@ -196,8 +200,9 @@ export class TableFile {
     const trouble = (error: unknown, ended: boolean) => {
       for (const [key, json] of sent) {
         const note = notes.get(key);
+        if (ended) note?.pending.delete(call);
         if (note?.out?.call !== call) continue;
-        note.trouble = json === null ? "removal" : "save";
+        note.trouble = json;
         if (ended) delete note.out;
         else note.out.slow = true;
       }
@@ -224,7 +229,10 @@ export class TableFile {
         tellTableChanges();
       });
     this.requests.add(request);
-    for (const [key, json] of sent) this.note(key).out = { json, call, slow: false, ready: until };
+    for (const [key, json] of sent) {
+      this.note(key).out = { json, call, slow: false, ready: until };
+      this.note(key).pending.set(call, json);
+    }
   }
 
   private answered(
@@ -240,6 +248,7 @@ export class TableFile {
       // Main writes nothing more of it, whatever an older save still carries.
       if (json === null) removed = notes.delete(key) || removed;
       else if (note) {
+        note.pending.delete(call);
         if (note.out?.call === call) {
           delete note.out;
           delete note.trouble;
@@ -250,8 +259,9 @@ export class TableFile {
         else {
           note.saved = json;
           delete note.unfit;
+          if (note.trouble === json) delete note.trouble;
           // Whatever else was asked to save the same has nothing left to do.
-          if (note.out?.json === json) delete note.out;
+          if (note.out?.json === json && holds(note, json)) delete note.out;
           // The person was asked about this one too, so it leaves memory, whatever address the file is for now.
           const now = this.discarded && files.get(idNow(this.scope, this.owner))?.get(key);
           if (now) now.saved = json;
@@ -262,12 +272,12 @@ export class TableFile {
     for (const note of notes.values()) {
       if (note.out?.slow && note.out.call < call) delete note.out;
       if (removed && note.unfit !== undefined) {
-        // It is still not in the file, so the warning stays until it is.
+        // It is still not in the file, so the warning stays until it is, or a newer form is on its way.
+        if (!note.out && note.trouble === undefined) note.trouble = note.unfit;
         delete note.unfit;
-        note.trouble ??= "save";
       }
     }
-    if (removed || [...notes.values()].some(({ trouble }) => trouble)) this.sync();
+    if (removed || [...notes.values()].some(({ trouble }) => trouble !== undefined)) this.sync();
     letGoElsewhere(gone);
     this.report(notKept[0] && new Error(notKept[0].reason));
   }
@@ -288,9 +298,10 @@ export class TableFile {
   private lacks(): boolean {
     return this.desks().some((queue) =>
       [...queue.wanted()].some(([key, entry]) => {
-        const note = this.notes.get(key);
+        const note = this.notes.get(key),
+          json = JSON.stringify(entry);
         if (!note || settledKeys.has(key)) return false;
-        return !!note.trouble || note.unfit === JSON.stringify(entry);
+        return note.unfit === json || (note.trouble !== undefined && !holds(note, json));
       }),
     );
   }
@@ -299,7 +310,7 @@ export class TableFile {
     if (!this.shows || !this.current) return null;
     if (this.lacks())
       return `dohc can't keep changes to ${list} on this computer right now. Keep dohc open until they're saved.`;
-    return this.owed().some(({ trouble }) => trouble === "removal")
+    return this.owed().some(({ trouble }) => trouble === null)
       ? `dohc could not remove settled changes to ${list} from this computer. Retry before closing, or they may come back and be sent.`
       : null;
   }
@@ -308,7 +319,7 @@ export class TableFile {
     // What went wrong with a change is over once the file has it, so its next save starts afresh.
     for (const [key, entry] of this.desks().flatMap((queue) => [...queue.wanted()])) {
       const note = this.notes.get(key);
-      if (note && !note.out && note.saved === JSON.stringify(entry)) delete note.trouble;
+      if (note && holds(note, JSON.stringify(entry))) delete note.trouble;
     }
     const words = this.words();
     if (words === null) return this.quiet();
@@ -344,6 +355,7 @@ export class TableFile {
         if (note.out?.slow) delete note.out;
       }
     this.syncNow();
+    tellTableChanges();
   }
   /** Main takes the workspace's requests again, and its Notices start empty. */
   resume(workspaceId: string): void {
@@ -377,7 +389,7 @@ export class TableFile {
       rows.push({
         key: `${key}-removal`,
         label: `Settled changes in ${list}`,
-        reason: owed.some(({ trouble }) => trouble === "removal")
+        reason: owed.some(({ trouble }) => trouble === null)
           ? "dohc could not remove these changes from this computer. Retry before closing, or they may come back and be sent."
           : "dohc has not removed these changes from this computer yet. If it closes now, they may come back and be sent.",
         settling: owed.every(({ out }) => out?.json === null),
@@ -398,7 +410,9 @@ export class TableFile {
   }
   /** The file is another one now, or a new one, so nothing is known of what it holds. A late answer about the old one says nothing of it. */
   renew(): void {
-    this.notes = new Map([...this.notes.keys()].map((key): [string, Note] => [key, {}]));
+    this.notes = new Map(
+      [...this.notes.keys()].map((key): [string, Note] => [key, { pending: new Map() }]),
+    );
   }
   /** Its account's session came back or ran out, or a sign-in ended with nobody. */
   accountChanged(): void {

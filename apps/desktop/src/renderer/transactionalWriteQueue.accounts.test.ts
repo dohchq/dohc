@@ -17,6 +17,8 @@ import {
   windowOn,
   type Computer,
 } from "../testing/listWindow";
+import { makerOf } from "./canvas/ownWrites";
+import type { SeenWidget } from "./canvas/seen";
 import { accountReports, resetAccountNoticesForTests, type ListReports } from "./accountNotices";
 import {
   admitCollectionChanges,
@@ -370,6 +372,25 @@ describe("what was typed while nobody was signed in", () => {
     );
     expect(opened.queue.size).toBe(0);
     expect(opened.queue.attention()).toEqual([]);
+  });
+
+  it("joins the account's own, and each change still goes out as its own widget's", async () => {
+    const pc = computer(),
+      a = windowOn(pc, here);
+    a.queue.hold({ id: 2 }, name, "A's own text", "Not a name");
+    await become(null);
+    const widget = {} as SeenWidget,
+      out = windowOn(pc, { ...here, widget } as Partial<WriteQueueHost>);
+    out.queue.enqueue(create("Faro"), out.page);
+    out.queue.enqueue(create("Porto"), out.page);
+    await vi.waitFor(() => expect(out.sent).toHaveLength(1));
+    await become("A");
+    out.sent[0]!.answer.resolve({ result: { id: 9 } });
+    await tick();
+    const again = windowOn(pc, here);
+    await vi.waitFor(() => expect(a.sent.length + out.sent.length + again.sent.length).toBe(2));
+    const { request } = [...a.sent, ...again.sent, ...out.sent.slice(1)][0]!;
+    expect(makerOf(request, null)).toBe(widget);
   });
 
   it("keeps both apart again when the account leaves before its list was opened", async () => {
