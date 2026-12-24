@@ -679,7 +679,10 @@ test("the owner's phone hears an agent start, keep working and end, and how each
   const owner = "phone-hears-runs-owner";
   const workspaceId = "phone-hears-runs";
   try {
-    relay = await spawnSyncRelay({ dbPath: join(temp.baseDir, "relay", "relay.sqlite") });
+    relay = await spawnSyncRelay({
+      dbPath: join(temp.baseDir, "relay", "relay.sqlite"),
+      env: { SYNC_RELAY_TEST_COMPUTER_ROUTES: "1" },
+    });
     const { baseUrl } = relay;
     const claim = await fetch(`${baseUrl}/sync/workspaces`, {
       method: "POST",
