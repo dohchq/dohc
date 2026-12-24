@@ -144,7 +144,7 @@ it("claims a share from a cold launch once it knows who is signed in", () => {
   native.arrive("Before launch");
   follow();
   expect(store.next()).toBeNull();
-  become({ status: "unreadable" });
+  become({ status: "unreadable", what: "sign-in" });
   expect(store.next()).toBeNull();
   become(signedIn("ana"));
   expect(store.next()).toMatchObject({ text: "Before launch", unclaimed: false });
