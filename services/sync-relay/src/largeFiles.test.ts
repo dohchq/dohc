@@ -767,6 +767,44 @@ describe("access", () => {
     },
   );
 
+  it.each(["same", "later"])(
+    "shares no small file that a version names where it has a large one (%s operation)",
+    async (sent) => {
+      const { h, now } = await synced();
+      await putBlob(h, OWNER, HOME, "note");
+      const row = (objectId: string, blobSha256: string) => ({
+        path: "docs/clip.mov",
+        objectId,
+        blobSha256,
+        contentKind: "binary",
+        updatedAtMs: 1,
+        latestMomentId: `${objectId}-0`,
+        metadata: {},
+      });
+      const film = row("video", file.sha256);
+      const note = row("note", sha256Hex("note"));
+      const rows = [{ ...film, path: undefined }, film];
+      const version = { versionId: "copy", name: "Copy", kind: "named", createdAtMs: 1 };
+      const begins = sent === "same" ? [[...rows, note]] : [rows, [note]];
+      for (const [originSeq, forkSnapshots] of begins.entries()) {
+        const op = { ...logOp("version.create", { ...version, forkSnapshots }), originSeq };
+        const response = await now.append([op], "origin-b");
+        expect(response.status, await response.clone().text()).toBe(200);
+      }
+      for (const access of ["view", "edit"]) {
+        const share = await createShare(h, OWNER, HOME, {
+          recipientUserId: `copy-${access}`,
+          paths: ["docs"],
+          access,
+          versionId: "copy",
+        });
+        const get = (path: string) => h(request(`copy-${access}`, `/sync/shares/${share}${path}`));
+        expect(filesFromLog((await json(await get("/log?since=0"))).ops as RelayOp[])).toEqual([]);
+        expect((await get(`/blobs/${sha256Hex("note")}`)).status).toBe(404);
+      }
+    },
+  );
+
   it("goes on sharing a version's small file after the file became large elsewhere", async () => {
     const { h, storage, write } = await shared();
     const small = sha256Hex("first");

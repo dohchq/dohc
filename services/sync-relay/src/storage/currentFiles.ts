@@ -457,7 +457,7 @@ export function applyCurrentFileOp(
   opKind: string,
   payloadJson: string,
   relaySeq: number,
-  largeFiles: Pick<LargeFiles, "wasLarge" | "beginsWith" | "takenSnapshots">,
+  largeFiles: Pick<LargeFiles, "wasLarge" | "beginsWith" | "isAt" | "takenSnapshots">,
   replacesStoredFile: () => boolean = () => false,
 ): LargeFileChange | undefined {
   let parsed: unknown;
@@ -493,7 +493,11 @@ export function applyCurrentFileOp(
           continue;
         }
       }
-      if (!isFree) continue;
+      if (!isFree) {
+        // A large file has the name, so a share must not show this one there.
+        if (path !== null && largeFiles.isAt(workspaceId, versionId, path)) leftOut.push(ordinal);
+        continue;
+      }
       putCurrentFile(statements, {
         workspaceId,
         versionId,
