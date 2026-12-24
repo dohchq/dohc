@@ -261,6 +261,11 @@ function fakeRoster(relay: ReturnType<typeof fakeRelay>) {
     hangWithdrawals: () => {
       withdrawal = new Promise<void>(() => undefined);
     },
+    holdWithdrawals: () => {
+      const held = deferred<void>();
+      withdrawal = held.promise;
+      return held;
+    },
   };
 }
 
@@ -332,6 +337,29 @@ describe("the chat wake lifetime", () => {
     expect(a.unauthorized).toHaveBeenCalledOnce();
     expect(b.unauthorized).not.toHaveBeenCalled();
     expect(w.deps.log).not.toHaveBeenCalledWith(expect.any(RelayUnauthorizedError));
+    await w.lifetime.stop();
+  });
+});
+
+describe("the withdrawal a sign-out waits for", () => {
+  it("settles once the account that left is withdrawn, and at once when none has left", async () => {
+    const w = setup();
+    const held = w.roster.holdWithdrawals();
+    const a = session("A");
+    w.lifetime.credentialsChanged(a, true);
+    w.lifetime.start();
+    await w.relay.untilReads(1);
+    await w.lifetime.withdrawn();
+    a.end();
+    w.lifetime.credentialsChanged(null, true);
+    const settled = vi.fn();
+    const withdrawn = w.lifetime.withdrawn().then(settled);
+    await w.roster.untilCalls(2);
+    await turn();
+    expect(w.roster.calls.map(({ kind }) => kind)).toEqual(["reconcile", "withdraw"]);
+    expect(settled).not.toHaveBeenCalled();
+    held.resolve();
+    await withdrawn;
     await w.lifetime.stop();
   });
 });

@@ -23,6 +23,9 @@ function memoryStore(): CloudLoginStore & {
     async load() {
       return box.saved;
     },
+    async loadAccount() {
+      return box.saved && { serverUrl: box.saved.serverUrl, email: box.saved.email };
+    },
     async save(credentials: CloudCredentials) {
       box.saved = credentials;
     },
@@ -402,9 +405,41 @@ describe("cloud device-flow login", () => {
 
       fetch: fakeFetch({}).impl,
     });
-    await login.logout();
+    const left = store.saved;
+    // It answers the session it removed, for the caller to end on the server. Its own part sends nothing.
+    expect(await login.logout()).toEqual(left);
     expect(store.saved).toBeNull();
     expect(await login.status()).toEqual({ connected: false });
+    expect(await login.logout()).toBeNull();
+  });
+
+  it("logout() answers nothing to end when the sign-in stays or is dead, and no token for a server dohc won't call", async () => {
+    const session = {
+      serverUrl: "https://cloud.test",
+      email: "x@y.z",
+      userId: "usr_x",
+      token: "t",
+    };
+    const kept = memoryStore();
+    kept.saved = session;
+    kept.clear = async () => {
+      throw new Error("disk full");
+    };
+    await expect(createCloudLogin({ store: kept }).logout()).rejects.toThrow("disk full");
+
+    const dead = memoryStore();
+    dead.saved = session;
+    dead.deletedAccounts = [{ serverUrl: session.serverUrl, userId: session.userId }];
+    expect(await createCloudLogin({ store: dead }).logout()).toBeNull();
+    expect(dead.saved).toBeNull();
+
+    const clearText = memoryStore();
+    clearText.saved = { ...session, serverUrl: "http://cloud.test" };
+    expect(await createCloudLogin({ store: clearText }).logout()).toEqual({
+      serverUrl: "http://cloud.test",
+      email: session.email,
+    });
+    expect(clearText.saved).toBeNull();
   });
 });
 

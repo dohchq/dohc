@@ -36,6 +36,7 @@ import {
   SquarePen,
   LayoutGrid,
   FileQuestion,
+  FileText,
   MessageCircle,
   Moon,
   PenLine,
@@ -1026,6 +1027,14 @@ function Desk({
     const target = document.activeElement;
     if (!target || target === document.body) page.editor.focus("start");
   }, []);
+  // Counts each press on the desk and sheet opened, so work that finishes later can tell the person moved on.
+  const departures = useRef(0);
+  // A new list opens on its first row, unless the person has gone elsewhere.
+  const claimCreatedList = useCallback(() => {
+    setFocusFile(undefined);
+    const target = document.activeElement;
+    return !target || target === document.body;
+  }, []);
   const [focusRoom, setFocusRoom] = useState<string>();
   const focused = useCallback(() => setFocusRoom(undefined), []);
   const [revision, setRevision] = useState(0);
@@ -1588,6 +1597,9 @@ function Desk({
   }
   function show(next: Sheet) {
     close();
+    departures.current += 1;
+    // A new table must not take focus after this closes. A new note keeps the typing it holds.
+    if (!focusHold.current) setFocusFile(undefined);
     setSheetOwner(selected.current);
     if (next === "history") {
       void refresh();
@@ -2087,6 +2099,7 @@ function Desk({
     ) => {
       const fullUrls: string[] = [];
       const visit = intent === "openApp" ? ++openRequest.current : undefined;
+      const departuresBefore = departures.current;
       if (visit !== undefined) setOpeningApp(undefined);
       const pending = (Array.isArray(input) ? input : [input]).flatMap((source): Source[] => {
         if (source.kind !== "browser") return [source];
@@ -2154,7 +2167,8 @@ function Desk({
         if (focus && selected.current === canvas && intent !== "background") {
           // A newer note took over, and its editor takes focus.
           if (!hold?.replaced) setActive(focus.id);
-          if (intent === "edit" && placed.layout !== now && !hold?.replaced) {
+          const left = !hold && departures.current !== departuresBefore;
+          if (intent === "edit" && placed.layout !== now && !hold?.replaced && !left) {
             // Library returns focus to Add. Space must not reopen it while the editor loads.
             const target = document.activeElement;
             if (target instanceof HTMLElement && target.matches(".cv-add-button, .cv-stage"))
@@ -2610,6 +2624,7 @@ function Desk({
     retryLookup: lookup.retry,
     matchLanded,
     focusCreatedFile,
+    claimCreatedList,
     focused,
     cancelAppOpen,
     openRequest,
@@ -2722,6 +2737,7 @@ function Desk({
     <div
       className="cv-desk"
       onPointerDownCapture={(event) => {
+        departures.current += 1;
         if (focusFile) setFocusFile(undefined);
         if (!(event.target as Element).closest("button:disabled")) navigateOnCreate.current = false;
       }}
@@ -3569,6 +3585,7 @@ interface LayerDeskBridge {
   retryLookup: () => Promise<void>;
   matchLanded: (nonce: number) => void;
   focusCreatedFile: (page: PageEditor | null) => void;
+  claimCreatedList: () => boolean;
   focused: () => void;
   cancelAppOpen: () => void;
   openRequest: RefObject<number>;
@@ -4150,6 +4167,11 @@ const CanvasLayer = memo(function CanvasLayer({
           focused={visible && activeId === p.id}
           visible={visible && (!expandedId || expandedId === p.id)}
           onTitle={d.namesFor.current.get(key)}
+          claimFirstRow={
+            visible && focusFileHere === p.id && activeId === p.id && !sheetOpenHere
+              ? d.claimCreatedList
+              : undefined
+          }
         />
       );
     },
@@ -4244,6 +4266,10 @@ const CanvasLayer = memo(function CanvasLayer({
                 </button>
               </>
             )}
+            <button className="cv-btn" onClick={() => void createMarkdown(contextForCard)}>
+              <FileText size={15} />
+              Note
+            </button>
             <button className="cv-btn" onClick={() => contextForCard.open({ kind: "room" })}>
               <MessageCircle size={15} />
               Room

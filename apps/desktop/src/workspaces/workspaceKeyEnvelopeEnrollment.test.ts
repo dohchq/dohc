@@ -44,7 +44,7 @@ type KeyStep =
   | { method: "keys.upload"; result: "accept" | "conflict" }
   | {
       method: "keys.download";
-      result: "found" | "missing";
+      result: "found" | "missing" | "unreachable";
       etag?: string;
       envelopeJson?: string;
     };
@@ -170,6 +170,13 @@ class BoundaryRecordingDaemon implements EngineDaemonClient {
             code: "KEY_ENVELOPE_MISSING",
             message: "relay key envelope missing",
             retry: "no",
+          });
+        }
+        if (step?.method === "keys.download" && step.result === "unreachable") {
+          this.refuse(request, {
+            code: "WORKSPACE_UNAVAILABLE",
+            message: "relay-unreachable",
+            retry: "afterBackoff",
           });
         }
         const envelopeJson =
@@ -452,6 +459,30 @@ describe("workspace key-envelope resume", () => {
 });
 
 describe("workspace key-envelope conflict retries", () => {
+  it("reports an outage instead of taking it for a server without an envelope", async () => {
+    const context = await harness({
+      kind: "scripted",
+      steps: [
+        { method: "keys.upload", result: "conflict" },
+        { method: "keys.download", result: "unreachable" },
+      ],
+    });
+
+    await expect(
+      enrollWorkspaceKeyEnvelope({
+        workspaceId: WORKSPACE_ID,
+        dataKey: Buffer.from(SENTINEL),
+        passphrase: PASSPHRASE,
+        transport: context.client,
+        installDataKey: async () => undefined,
+      }),
+    ).rejects.toMatchObject({ name: "RelayUnreachableError" });
+    expect(
+      context.daemon.outboundFrames.filter((frame) => frame.method === "keys.upload"),
+    ).toHaveLength(1);
+    await context.sessions.closeAll();
+  });
+
   it("refuses to replace an envelope that wraps a different key", async () => {
     const { envelopeJson } = await wrapWorkspaceDataKey({
       dataKey: Buffer.alloc(32, 3),
