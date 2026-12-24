@@ -12,6 +12,7 @@ import {
 import { compileDatasetOperations } from "@dohc/app-backend-runtime/dataset-compiler";
 import { openPersistentAppBackend } from "@dohc/app-backend-runtime/persistent";
 import { addedAppAccess } from "@dohc/security-contract/app-access";
+import type { AppBackendJson } from "@dohc/security-contract/app-backend";
 import { parseAppCollectionCapability } from "@dohc/security-contract/app-publication";
 import {
   datasetColumnFields,
@@ -30,8 +31,10 @@ import {
 } from "@dohc/security-contract/dataset";
 import {
   assessAppDatasetDrift,
+  hasGeneratedDatasetRevision,
   resolveAppDatasetCapability,
 } from "@dohc/security-contract/dataset-authorization";
+import { resolveNamedDatasetCall } from "@dohc/security-contract/dataset-call";
 import { generateDatasetOperations } from "@dohc/security-contract/dataset-operations";
 import { automationDefinitionList } from "@dohc/workspace-contracts/automation-controls";
 import {
@@ -41,7 +44,12 @@ import {
 import { WorkspaceSearchInput, WorkspaceSearchResult } from "@dohc/workspace-contracts/retrieval";
 import { validateUserMaterializePath, validateUserReadPath } from "@dohc/workspace-core/paths";
 import { realRelativeInRoot, resolvedAreaRefusal } from "@dohc/workspace-core/realPath";
-import type { DatasetBoundApp, DatasetRequest, DatasetSchemaChange } from "@dohc/cli/dataset";
+import type {
+  DatasetBoundApp,
+  DatasetCallRequest,
+  DatasetRequest,
+  DatasetSchemaChange,
+} from "@dohc/cli/dataset";
 import type {
   AppFrontendBrokerCall,
   AppFrontendDiagnostic,
@@ -1078,7 +1086,7 @@ export async function createEverydayDesktop(
     return { nextDefinition, schemaSql, operationSource, migrationSql };
   }
 
-  async function handleDataset(req: DatasetRequest): Promise<unknown> {
+  async function handleDataset(req: DatasetRequest | DatasetCallRequest): Promise<unknown> {
     assertWorkspace(req.workspaceId);
     switch (req.action) {
       case "list": {
@@ -1650,6 +1658,36 @@ export async function createEverydayDesktop(
           appRoot,
           paths: [htmlPath, jsPath, manifestPath],
         };
+      }
+      case "call": {
+        const datasetPath = (await resolveWorkspacePath(root, req.datasetPath, "read")).normalized;
+        const stored = datasetsByPath.get(datasetPath);
+        if (!stored) throw new Error(`Collection reference broken: ${datasetPath}.`);
+        const call = resolveNamedDatasetCall(stored.revision.definition, req, {
+          generated: hasGeneratedDatasetRevision(stored.revision),
+        });
+        if ("refused" in call) return { kind: "refused", ...call.refused };
+        if (!call.readOnly && req.idempotencyKey === undefined)
+          return {
+            kind: "refused",
+            code: "idempotency_key_required",
+            message: `${req.operation} changes records, so send expectedDatasetId "${stored.revision.datasetId}" and an idempotencyKey you have never used, such as a short name and random characters. If no answer comes, send the same call with both again and it saves once.`,
+          };
+        const answer = (await handleDataset({
+          action: "invoke",
+          workspaceId: req.workspaceId,
+          datasetPath: req.datasetPath,
+          operationId: call.operationId,
+          revision: stored.revision.revision,
+          revisionSha256: stored.revision.revisionSha256,
+          input: call.input,
+          idempotencyKey: req.idempotencyKey ?? randomUUID(),
+        })) as
+          | { kind: "invoked"; result: AppBackendJson }
+          | { kind: "refused"; code: string; message: string };
+        return answer.kind === "invoked"
+          ? { ...answer, result: call.result(answer.result) }
+          : { kind: "refused", ...call.refusal({ code: answer.code, message: answer.message }) };
       }
       case "invoke": {
         const datasetPath = (await resolveWorkspacePath(root, req.datasetPath, "read")).normalized;

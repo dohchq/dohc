@@ -11,9 +11,11 @@ import {
   storedDraftSettled,
   loadDraftFiles,
   onDraftFilesChanged,
+  onDraftRemovedWithWorkspace,
   persistable,
   remapStoredDraftPaths,
   replaceStoredDraft,
+  startDraftRetention,
   storeDraft,
   type DraftRecoveryIdentity,
 } from "./orphanedDraftStorage";
@@ -152,6 +154,7 @@ export function loadLiveDraftRecovery(
       }
     }
     captureLiveDraftRecovery(workspaceId, records);
+    startDraftRetention(workspaceId);
   });
 }
 
@@ -163,6 +166,13 @@ function keyFor(workspaceId: string, path: string): string {
 // Deferred because some captures still run during document-view render. A
 // synchronous notification there would schedule subscriber renders mid-render.
 onDraftFilesChanged(scheduleNotify);
+onDraftRemovedWithWorkspace((id) => {
+  for (const [key, kept] of [...drafts]) {
+    if (!kept.some((draft) => draft.id === id)) continue;
+    const [workspaceId, path] = JSON.parse(key) as [string, string];
+    retireOrphanedDraft(workspaceId, path, id);
+  }
+});
 
 function scheduleNotify(): void {
   // Every caller just mutated the map; the bump invalidates snapshot caches.

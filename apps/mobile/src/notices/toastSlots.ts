@@ -77,26 +77,35 @@ export function captureFeedback(
   event: CaptureEvent,
   currentWorkspaceId: string | null,
   list: WorkspaceList,
+  open?: (saved: { readonly path: string; readonly objectId: string }) => void,
 ): { toast?: ToastMessage; notice?: PhoneNotice } {
   const { workspaceId, kind, seq } = event;
   const here = workspaceId === currentWorkspaceId;
   const id = `capture:${kind}:${seq}`;
-  if (kind !== "refused") {
+  if (event.kind !== "refused") {
     if (!here) return {};
     return {
       toast: {
         id,
         workspaceId,
         tone: "success",
-        ...(kind === "saved"
-          ? { title: workspaceWords.captureSaved }
+        ...(event.kind === "saved"
+          ? {
+              title: event.title,
+              titleLines: 2,
+              body: workspaceWords.captureSaved,
+              landed: true,
+              ...(open
+                ? { action: { label: workspaceWords.captureOpen, onPress: () => open(event) } }
+                : {}),
+            }
           : { title: workspaceWords.captureQueued, body: workspaceWords.captureQueuedBody }),
       },
     };
   }
   const home =
     list.status === "ready" && list.workspaces.find((w) => w.workspaceId === workspaceId);
-  const title = workspaceWords.captureFailed(event.title ?? "Captured item");
+  const title = workspaceWords.captureFailed(event.title);
   const body = [event.reason, workspaceWords.captureRecovery].filter(Boolean).join(" ");
   return {
     ...(here ? { toast: { workspaceId, id, tone: "failure", title, body } } : {}),

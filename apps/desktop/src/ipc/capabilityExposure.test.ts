@@ -297,9 +297,11 @@ describe("capability identities and exposure", () => {
     expect(row.payload).toBe(DesktopDatasetRequest);
     expect(row.result).toBe(DesktopDatasetResult);
     expect(Object.keys(row.capabilityIdsByAction!).sort()).toEqual(
-      DesktopDatasetRequest.options[0].options.map((option) => option.shape.action.value).sort(),
+      [...DesktopDatasetRequest.options[0].options, DesktopDatasetRequest.options[1]]
+        .map((option) => option.shape.action.value)
+        .sort(),
     );
-    expect(Object.values(row.capabilityIdsByAction!)).toHaveLength(42);
+    expect(Object.values(row.capabilityIdsByAction!)).toHaveLength(43);
     assertAdmission(row);
   });
 

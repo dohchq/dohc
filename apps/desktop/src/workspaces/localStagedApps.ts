@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { VersionedLiveAdapter } from "@dohc/workspace-engine-client";
 import { isSharedWithMePath } from "@dohc/workspace-core";
@@ -29,6 +29,7 @@ import type { DatasetCursor } from "@dohc/app-backend-runtime/journal";
 import type { MigrateDatasetInput } from "@dohc/app-backend-runtime/dataset-host";
 import { DatasetMigrationCandidate } from "@dohc/cli/dataset";
 import { StagedAppSummary, type StagedAppCollectionSummary } from "@dohc/cli/app-publication";
+import { atomicReplaceFile } from "../atomicReplaceFile";
 import type { ClosedAppBuild, ClosedAppBuildRequest } from "./closedAppCompiler";
 import { collectionChangeRows, describeCollectionChangeRow } from "./collectionChange";
 import { hasGeneratedDatasetSources } from "./datasetFieldMigration";
@@ -265,14 +266,7 @@ function memorySourceAdapter(
 }
 
 async function writeAtomicFile(path: string, content: string | Uint8Array): Promise<void> {
-  const temp = `${path}.tmp-${randomUUID()}`;
-  await writeFile(temp, content, { mode: 0o600 });
-  try {
-    await rename(temp, path);
-  } catch (error) {
-    await rm(temp, { force: true }).catch(() => undefined);
-    throw error;
-  }
+  await atomicReplaceFile(path, (temporary) => writeFile(temporary, content, { mode: 0o600 }));
 }
 
 function summarizeStage(proposal: StoredStageProposal): StagedAppSummary {

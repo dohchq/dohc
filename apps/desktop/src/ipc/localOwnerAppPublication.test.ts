@@ -284,12 +284,12 @@ describe("local app publication review", () => {
       if (change === "version") h.switchVersion("draft");
       await expect(
         approve(result.approvalId, change === "version" ? undefined : hash),
-      ).rejects.toThrow(change === "version" ? "Switch to Main" : "changed");
+      ).rejects.toThrow(change === "version" ? "switch to Main" : "changed");
       h.switchVersion(null);
       await expect(approve(result.approvalId)).resolves.toBeNull();
     }
     h.switchVersion("draft");
-    await expect(prepare()).rejects.toThrow("Switch to Main");
+    await expect(prepare()).rejects.toThrow("switch to Main");
     h.switchVersion(null);
     await expect(prepare(await inspect({ ...page, capabilities: [capability] }))).rejects.toThrow(
       "App access",
@@ -941,7 +941,9 @@ describe("local apps in a workspace whose Collections another computer keeps", (
         "caller",
         h.operation,
       ),
-    ).rejects.toThrow("Switch to Main to restore an earlier app version.");
+    ).rejects.toThrow(
+      "To restore an earlier app version, ask your agent to switch to Main, or run dohc version switch main.",
+    );
 
     activeVersion = null;
     const prepared = await handler(
@@ -964,7 +966,9 @@ describe("local apps in a workspace whose Collections another computer keeps", (
         "caller",
         h.operation,
       ),
-    ).rejects.toThrow("Switch to Main to restore an earlier app version.");
+    ).rejects.toThrow(
+      "To restore an earlier app version, ask your agent to switch to Main, or run dohc version switch main.",
+    );
     expect(activate).not.toHaveBeenCalled();
   });
 });

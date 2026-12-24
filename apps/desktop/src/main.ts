@@ -97,9 +97,9 @@ import {
   removeKeptTyping,
   removeLiveDraftCopies,
   preserveLiveDraft,
-  removeWorkspaceLiveDrafts,
   workspaceDraftStore,
 } from "./workspaces/liveDraftRecovery";
+import { createKeptTypingRemoval } from "./workspaces/keptTypingRemoval";
 import { setAsideDraftFiles } from "./workspaces/setAsideDraftFiles";
 import { isRoomOrAutomationRun, tokenMatches } from "./cli/socketAdmission";
 import {
@@ -3219,6 +3219,37 @@ async function removeWorkspaceSecrets(workspaceId: string): Promise<void> {
   if (approvals.status === "rejected") throw approvals.reason;
 }
 
+let cachedSetAsideDrafts: ReturnType<typeof setAsideDraftFiles> | null = null;
+function setAsideDrafts() {
+  cachedSetAsideDrafts ??= setAsideDraftFiles(join(stateDir(), "set-aside-drafts"), (change) => {
+    for (const window of BrowserWindow.getAllWindows())
+      if (desktopWindows.showsNotices(window))
+        sendIfOpen(window, CHANNELS.setAsideDraftChanged, change);
+  });
+  return cachedSetAsideDrafts;
+}
+
+const keptTypingRemoval = createKeptTypingRemoval({
+  liveDraftDirectory: () => join(stateDir(), "live-draft-recovery"),
+  setAsideDrafts,
+  flushTyping: flushTypingCheckpoints,
+  hasSecrets: (workspaceId) => localWorkspaceSecrets().hasSaved(workspaceId),
+  ask: async ({ typing, secrets }) => {
+    const answer = await showMessageBox({
+      type: "warning",
+      title: "Remove this workspace from the list?",
+      message: `This workspace has ${[typing && "typing waiting to recover", secrets && "secrets saved on this computer"].filter(Boolean).join(" and ")}.`,
+      detail: secrets
+        ? "Removing it deletes them from this computer. The folder stays. This cannot be undone."
+        : "Removing it deletes its kept copies from dohc. The folder stays. This cannot be undone.",
+      buttons: ["Remove from list", "Cancel"],
+      defaultId: 1,
+      cancelId: 1,
+    });
+    return answer.response === 0;
+  },
+});
+
 const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
   retireBinding: (binding, retirement) => workspaceAuthorities.retireBinding(binding, retirement),
   removeSecrets: removeWorkspaceSecrets,
@@ -3234,29 +3265,8 @@ const removePhysicalWorkspace = createPhysicalWorkspaceRemoval({
     forwardProblems.delete(workspaceId);
     chatDispatchNotices.clear(workspaceId, "forward-stuck");
   },
-  confirmRemoval: async (workspaceId) => {
-    await flushTypingCheckpoints(workspaceId);
-    const drafts = await hasWorkspaceLiveDrafts(
-      join(stateDir(), "live-draft-recovery"),
-      workspaceId,
-    );
-    const secrets = await localWorkspaceSecrets().hasSaved(workspaceId);
-    if (!drafts && !secrets) return true;
-    const answer = await showMessageBox({
-      type: "warning",
-      title: "Remove this workspace from the list?",
-      message: `This workspace has ${[drafts && "typing waiting to recover", secrets && "secrets saved on this computer"].filter(Boolean).join(" and ")}.`,
-      detail: secrets
-        ? "Removing it deletes them from this computer. The folder stays. This cannot be undone."
-        : "Removing it deletes its kept copies from dohc. The folder stays. This cannot be undone.",
-      buttons: ["Remove from list", "Cancel"],
-      defaultId: 1,
-      cancelId: 1,
-    });
-    return answer.response === 0;
-  },
-  removeDrafts: (workspaceId) =>
-    removeWorkspaceLiveDrafts(join(stateDir(), "live-draft-recovery"), workspaceId),
+  confirmRemoval: keptTypingRemoval.confirmRemoval,
+  removeDrafts: keptTypingRemoval.removeDrafts,
   onError: (workspaceId, error) =>
     console.warn(
       `[desktop] Could not remove recovery records for workspace "${workspaceId}":`,
@@ -12072,7 +12082,7 @@ function registerIpcHandlers(): AgentDoors {
           ).length <= 1
       );
     },
-    hasDrafts: (workspaceId: string) => setAsideDrafts.hasDrafts(workspaceId),
+    hasDrafts: (workspaceId: string) => setAsideDrafts().hasDrafts(workspaceId),
     numberMarks: () => numberMarks(app.getLocale()),
     collectionRulesChanged: notifyCollectionRulesChanged,
     collectionPlace: async (
@@ -13897,16 +13907,11 @@ function registerIpcHandlers(): AgentDoors {
   });
   clearButtonInspections = buttonsIpc.clearInspections;
 
-  const setAsideDrafts = setAsideDraftFiles(join(stateDir(), "set-aside-drafts"), (change) => {
-    for (const window of BrowserWindow.getAllWindows())
-      if (desktopWindows.showsNotices(window))
-        sendIfOpen(window, CHANNELS.setAsideDraftChanged, change);
-  });
   registerOperations(operationBoundary, setAsideDraftOperations, {
-    listSetAsideDrafts: () => setAsideDrafts.list(),
-    writeSetAsideDraft: ({ key, raw, ifCurrent }) => setAsideDrafts.write(key, raw, ifCurrent),
-    removeSetAsideDraft: ({ key, ifCurrent }) => setAsideDrafts.remove(key, ifCurrent),
-    moveSetAsideDrafts: ({ workspaceId, changes }) => setAsideDrafts.move(workspaceId, changes),
+    listSetAsideDrafts: () => setAsideDrafts().list(),
+    writeSetAsideDraft: ({ key, raw, ifCurrent }) => setAsideDrafts().write(key, raw, ifCurrent),
+    removeSetAsideDraft: ({ key, ifCurrent }) => setAsideDrafts().remove(key, ifCurrent),
+    moveSetAsideDrafts: ({ workspaceId, changes }) => setAsideDrafts().move(workspaceId, changes),
   });
 
   registerOperations(operationBoundary, liveDraftRecoveryOperations, {
