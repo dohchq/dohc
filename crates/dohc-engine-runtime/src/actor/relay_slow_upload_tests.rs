@@ -304,6 +304,15 @@ const SENDING: Duration = Duration::from_secs(25);
 impl Lane {
     /// Waits for files named by one letter each, as a push that begins now.
     async fn send(&self, files: &str, epoch: &str) -> Option<Result<(), RelayError>> {
+        self.send_for(files, epoch, Instant::now()).await
+    }
+
+    async fn send_for(
+        &self,
+        files: &str,
+        epoch: &str,
+        began: Instant,
+    ) -> Option<Result<(), RelayError>> {
         let files: Vec<_> = files
             .chars()
             .map(|name| BlobUploadRequest {
@@ -330,7 +339,7 @@ impl Lane {
             }
         };
         self.uploads
-            .send(&files, None, Instant::now(), &self.stop, &execute_io)
+            .send(&files, None, began, &self.stop, &execute_io)
             .await
     }
 
@@ -351,6 +360,19 @@ async fn a_push_that_wants_other_files_waits_and_sends_only_those() {
     assert_eq!(lane.send("bc", "epoch").await, None);
     assert_eq!(lane.send("c", "epoch").await, Some(Ok(())));
     assert_eq!(lane.requests(), [answered("ab"), answered("c")]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_push_that_learns_late_what_was_missing_does_not_send_it_again() {
+    let lane = Lane::default();
+    assert_eq!(lane.send("a", "epoch").await, None);
+    // This one asked the server just before the file arrived.
+    let began = Instant::now();
+    assert_eq!(lane.send("a", "epoch").await, Some(Ok(())));
+    // The answer took longer than a push waits for its files.
+    tokio::time::sleep(Duration::from_secs(29)).await;
+    assert_eq!(lane.send_for("a", "epoch", began).await, Some(Ok(())));
+    assert_eq!(lane.requests(), [answered("a")]);
 }
 
 #[tokio::test(start_paused = true)]

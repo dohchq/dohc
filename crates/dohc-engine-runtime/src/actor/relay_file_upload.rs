@@ -2,6 +2,7 @@
 //! The next push finds it here.
 use super::relay_file_downloads::UNCLAIMED_FOR;
 use super::*;
+use std::collections::HashMap;
 use std::time::Duration;
 use tokio::time::Instant;
 
@@ -36,7 +37,7 @@ struct Uploads {
     running: Option<Upload>,
     /// The files that arrived a short time ago, and when. A push that asked the
     /// server before then was told they are missing.
-    arrived: Vec<(String, Instant)>,
+    arrived: HashMap<String, Instant>,
     /// The last failure that a push heard, and when it came. Every push that
     /// began before then hears it. Some of the files may have arrived, which
     /// only the next push asks the server.
@@ -84,17 +85,13 @@ impl FileUploads {
                 ..Uploads::default()
             };
         }
-        uploads
-            .arrived
-            .retain(|(_, at)| at.elapsed() < MAX_FILE_PUSH);
+        uploads.arrived.retain(|_, at| at.elapsed() < UNCLAIMED_FOR);
         loop {
             let missing: Vec<_> = files
                 .iter()
                 .filter(|file| {
-                    let arrived = &uploads.arrived;
-                    !arrived
-                        .iter()
-                        .any(|(sha256, at)| *sha256 == file.sha256 && *at >= began)
+                    let arrived = uploads.arrived.get(&file.sha256);
+                    arrived.is_none_or(|at| *at < began)
                 })
                 .collect();
             if missing.is_empty() {
