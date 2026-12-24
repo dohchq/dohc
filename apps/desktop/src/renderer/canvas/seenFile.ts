@@ -161,17 +161,22 @@ export function useSeenDoc(doc: Y.Doc | null, workspaceId: string, path: string)
         });
     // The document closes once its last edits are saved, or stays open for another page of it.
     const saved = () => {
-      if (!ended) void read().finally(end);
+      if (!ended) void read().finally(() => left ?? end());
     };
     let left: Promise<void> | undefined;
     const note = {
       workspaceId,
       leave: () => {
-        // Its file is written a moment after the last edit, which is too late here.
+        clearTimeout(late);
+        doc.off("destroy", saved);
+        // Its file is written a moment after the last edit, which is too late here. When that is
+        // refused, the file can be someone else's, so it is compared the next time it opens.
         left ??=
           open && !seen.typed()
             ? Promise.resolve()
-            : bridge().retryEngineYDocSave({ workspaceId, path }).then(read, read);
+            : bridge()
+                .retryEngineYDocSave({ workspaceId, path })
+                .then(read, () => {});
         return open ? left : left.finally(end);
       },
     };
