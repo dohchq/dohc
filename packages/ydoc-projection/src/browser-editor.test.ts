@@ -35,6 +35,7 @@ beforeAll(() => {
   if (!HTMLElement.prototype.scrollIntoView) {
     HTMLElement.prototype.scrollIntoView = () => {};
   }
+  document.elementFromPoint ??= () => null;
 });
 
 function setup(
@@ -993,6 +994,40 @@ describe("mountLiveBodyEditor with a change from someone else", () => {
       document.removeEventListener("selectionchange", unmoved, true);
       there.cleanup();
       here.cleanup();
+    }
+  });
+
+  it("types where a tap put the caret, even when the editor hears of it late", async () => {
+    const page = setup("Alpha line\n\nBravo line\n", { phone: true });
+    try {
+      document.addEventListener("selectionchange", unmoved, true);
+      page.textbox.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+      page.textbox.focus();
+      window.getSelection()!.collapse(page.textbox.querySelectorAll("p")[1]!.firstChild, 5);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      page.paste("!");
+      expect(yDocToMarkdown(page.doc)).toBe("Alpha line\n\nBravo! line\n");
+    } finally {
+      document.removeEventListener("selectionchange", unmoved, true);
+      page.cleanup();
+    }
+  });
+
+  it("goes back to its own caret when it takes focus without a tap", async () => {
+    const page = setup("Alpha line\n\nBravo line\n", { phone: true });
+    const lines = page.textbox.querySelectorAll("p");
+    try {
+      page.setCaretAt(lines[1]!.firstChild!, 5);
+      page.textbox.blur();
+      document.addEventListener("selectionchange", unmoved, true);
+      page.textbox.focus();
+      window.getSelection()!.collapse(lines[0]!.firstChild, 0);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      page.paste("!");
+      expect(yDocToMarkdown(page.doc)).toBe("Alpha line\n\nBravo! line\n");
+    } finally {
+      document.removeEventListener("selectionchange", unmoved, true);
+      page.cleanup();
     }
   });
 });
